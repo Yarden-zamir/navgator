@@ -248,7 +248,15 @@ The "Settings" button (or `#settings` in the URL) opens a form for the user conf
 
 The full behavior is in [docs/web-app-spec.md](docs/web-app-spec.md).
 
-The page uses the CSS variables of T3 Code themes. When `~/.t3/userdata/settings.json` names a theme file in `~/.t3/userdata/themes/`, the page takes its colors, fonts, border width, radius and shadow.
+The page uses the CSS variables of T3 Code themes. When `~/.t3/userdata/settings.json` names a theme file in `~/.t3/userdata/themes/`, the page takes its colors, fonts, border width, radius and shadow. Set the page font in the `[web]` section of the config, or on the settings page:
+
+```toml
+[web]
+font_family = "JetBrains Mono Nerd Font"  # default: the T3 theme font, else the system font
+font_size = 18                            # CSS pixels, 6 to 72; default: the Ghostty font-size, else 14
+```
+
+The Ghostty font size comes from `~/.config/ghostty/config` or `~/Library/Application Support/com.mitchellh.ghostty/config`.
 
 Security: the server listens on `127.0.0.1` only. It rejects requests whose `Host` is not this server (DNS rebinding) and non-GET requests from another origin. It sends no CORS headers.
 

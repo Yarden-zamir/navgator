@@ -120,6 +120,18 @@
           "type": "null"
         }
       ]
+    },
+    "web": {
+      "title": "Web",
+      "description": "Settings of the web app (`navgator web`).",
+      "anyOf": [
+        {
+          "$ref": "#/definitions/ConfigWeb"
+        },
+        {
+          "type": "null"
+        }
+      ]
     }
   },
   "definitions": {
@@ -869,6 +881,34 @@
               "type": "null"
             }
           ]
+        }
+      }
+    },
+    "ConfigWeb": {
+      "title": "Web Settings",
+      "description": "Font settings of the web app.",
+      "type": "object",
+      "properties": {
+        "font_family": {
+          "title": "Font Family",
+          "description": "CSS font family list for the page text, for example \"JetBrains Mono Nerd Font\". Defaults to the T3 theme font, else the system font.",
+          "default": null,
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "font_size": {
+          "title": "Font Size",
+          "description": "Body text size in CSS pixels. All other text scales with it. Defaults to the Ghostty font-size, else 14.",
+          "default": null,
+          "type": [
+            "number",
+            "null"
+          ],
+          "format": "double",
+          "maximum": 72.0,
+          "minimum": 6.0
         }
       }
     }

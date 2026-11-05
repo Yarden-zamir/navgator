@@ -7,7 +7,8 @@ use crate::model::{
     default_create_picker_bindings, default_preview_settings, ActionBinding, ActionBindingKey,
     ActionDefinition, ActionKind, ActionSettings, AppResult, BranchSelectBehavior, BranchSettings,
     CreateDefinition, CreatePrompt, CreatePromptKind, CreateSettings, LoadedConfig,
-    PreviewSettings, RemoteSettings, SortMode, SortSettings, ThemeColors, CONFIG_SCHEMA_URL,
+    PreviewSettings, RemoteSettings, SortMode, SortSettings, ThemeColors, WebSettings,
+    CONFIG_SCHEMA_URL, WEB_FONT_SIZE_RANGE,
 };
 use schemars::JsonSchema;
 use serde::Deserialize;
@@ -70,6 +71,12 @@ struct ConfigFile {
         description = "User interface color and display settings."
     )]
     ui: Option<ConfigUi>,
+    #[serde(default)]
+    #[schemars(
+        title = "Web",
+        description = "Settings of the web app (`navgator web`)."
+    )]
+    web: Option<ConfigWeb>,
 }
 
 #[derive(Clone)]
@@ -92,6 +99,7 @@ struct ConfigLoadState {
     action_settings: ActionSettings,
     create_settings: CreateSettings,
     theme_colors: ThemeColors,
+    web_settings: WebSettings,
     legacy_action_bindings: Option<Vec<ActionBinding>>,
     legacy_create_bindings: Option<Vec<ActionBinding>>,
     keybinding_layer: Keymap,
@@ -115,6 +123,7 @@ impl ConfigLoadState {
             action_settings: ActionSettings::default(),
             create_settings: CreateSettings::default(),
             theme_colors: defaults.theme_colors,
+            web_settings: WebSettings::default(),
             legacy_action_bindings: None,
             legacy_create_bindings: None,
             keybinding_layer: Keymap::default(),
@@ -136,6 +145,7 @@ impl ConfigLoadState {
             action_settings: self.action_settings,
             create_settings: self.create_settings,
             theme_colors: self.theme_colors,
+            web_settings: self.web_settings,
             keymap,
         })
     }
@@ -716,6 +726,24 @@ struct ConfigUi {
     theme: Option<ConfigTheme>,
 }
 
+#[derive(Default, Deserialize, JsonSchema)]
+#[schemars(title = "Web Settings", description = "Font settings of the web app.")]
+struct ConfigWeb {
+    #[serde(default)]
+    #[schemars(
+        title = "Font Family",
+        description = "CSS font family list for the page text, for example \"JetBrains Mono Nerd Font\". Defaults to the T3 theme font, else the system font."
+    )]
+    font_family: Option<String>,
+    #[serde(default)]
+    #[schemars(
+        title = "Font Size",
+        description = "Body text size in CSS pixels. All other text scales with it. Defaults to the Ghostty font-size, else 14.",
+        range(min = 6, max = 72)
+    )]
+    font_size: Option<f64>,
+}
+
 #[derive(Clone, Copy, Deserialize, JsonSchema)]
 #[serde(rename_all = "kebab-case")]
 enum ConfigTheme {
@@ -876,6 +904,28 @@ impl ConfigLoadState {
         if let Some(ui) = config.ui {
             if let Some(theme) = ui.theme {
                 self.theme_colors = theme.colors();
+            }
+        }
+        if let Some(web) = config.web {
+            if let Some(family) = non_empty_trimmed(web.font_family) {
+                if family.contains([';', '{', '}', '<']) {
+                    return Err(format!(
+                        "web.font_family {family:?} must not contain ; {{ }} or <"
+                    )
+                    .into());
+                }
+                self.web_settings.font_family = Some(family);
+            }
+            if let Some(size) = web.font_size {
+                if !WEB_FONT_SIZE_RANGE.contains(&size) {
+                    return Err(format!(
+                        "web.font_size must be between {} and {}, got {size}",
+                        WEB_FONT_SIZE_RANGE.start(),
+                        WEB_FONT_SIZE_RANGE.end()
+                    )
+                    .into());
+                }
+                self.web_settings.font_size = Some(size);
             }
         }
         Ok(())
@@ -1395,6 +1445,28 @@ mod tests {
         assert!(keybindings.create_completions.is_some());
         assert!(keybindings.progress_overlay.is_some());
         assert!(keybindings.error_overlay.is_some());
+    }
+
+    #[test]
+    fn web_config_sets_fonts_and_rejects_unsafe_values() {
+        let apply = |text: &str| {
+            let mut state = ConfigLoadState::new();
+            state
+                .apply_config_file(
+                    toml_config(text),
+                    &PathBuf::from("/tmp"),
+                    &PathBuf::from("/home/example"),
+                    ConfigLayerSource::File,
+                )
+                .map(|()| state.web_settings)
+        };
+
+        let web = apply("[web]\nfont_family = \"JetBrains Mono\"\nfont_size = 18\n")
+            .expect("valid web config");
+        assert_eq!(web.font_family.as_deref(), Some("JetBrains Mono"));
+        assert_eq!(web.font_size, Some(18.0));
+        assert!(apply("[web]\nfont_size = 200\n").is_err());
+        assert!(apply("[web]\nfont_family = \"x; color: red\"\n").is_err());
     }
 
     #[test]

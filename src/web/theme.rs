@@ -7,6 +7,7 @@
 // Limit: built-in T3 themes have no JSON file, so the page keeps its own
 // defaults for them. Revisit if T3 starts to ship built-in themes as files.
 
+use crate::model::WebSettings;
 use serde_json::{Map, Value};
 use std::{fs, path::Path};
 
@@ -33,6 +34,85 @@ pub fn t3_theme_css(home: &Path) -> Result<Option<String>, String> {
         return Ok(None);
     };
     Ok(Some(theme_css(&theme)))
+}
+
+/// The page font size, in CSS pixels, that `styles.css` scales from.
+const PAGE_FONT_SIZE: f64 = 14.0;
+
+/// The fallback stack after a sans font, the same as T3 (`apps/web/src/appearanceFonts.ts`).
+const SANS_FALLBACK: &str =
+    "-apple-system, BlinkMacSystemFont, \"Segoe UI\", system-ui, sans-serif";
+
+/// A `:root` rule for the page font. The `[web]` config comes first, then the
+/// Ghostty `font-size`. Empty when nothing sets a font.
+pub fn font_css(home: &Path, web: &WebSettings) -> Result<String, String> {
+    let size = match web.font_size {
+        Some(size) => Some(size),
+        None => ghostty_font_size(home)?,
+    };
+    let mut declarations = Vec::new();
+    if let Some(size) = size {
+        declarations.push(format!("  --font-scale: {};", size / PAGE_FONT_SIZE));
+    }
+    if let Some(families) = web.font_family.as_deref().and_then(css_font_families) {
+        // The config load rejects these characters; a value must never end the rule.
+        assert!(
+            !families.contains([';', '{', '}', '<']),
+            "web.font_family {families:?} passed the config check"
+        );
+        declarations.push(format!("  --font-sans: {families}, {SANS_FALLBACK};"));
+    }
+    Ok(if declarations.is_empty() {
+        String::new()
+    } else {
+        format!(":root {{\n{}\n}}\n", declarations.join("\n"))
+    })
+}
+
+/// The Ghostty `font-size` in points. On macOS, one point is one CSS pixel.
+/// Ghostty reads the XDG file first and the macOS file second; the last value wins.
+// Limit: `config-file` includes are not followed. Revisit if the font size
+// moves to an included file.
+fn ghostty_font_size(home: &Path) -> Result<Option<f64>, String> {
+    let mut size = None;
+    for dir in [
+        gator::config::config_home(home).join("ghostty"),
+        home.join("Library/Application Support/com.mitchellh.ghostty"),
+    ] {
+        for name in ["config", "config.ghostty"] {
+            let path = dir.join(name);
+            let contents = match fs::read_to_string(&path) {
+                Ok(contents) => contents,
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
+                Err(error) => return Err(format!("failed to read {}: {error}", path.display())),
+            };
+            if let Some(value) = last_font_size(&contents) {
+                size = Some(
+                    value
+                        .parse::<f64>()
+                        .ok()
+                        .filter(|size| *size > 0.0)
+                        .ok_or_else(|| {
+                            format!(
+                                "unexpected Ghostty font-size {value:?} in {}",
+                                path.display()
+                            )
+                        })?,
+                );
+            }
+        }
+    }
+    Ok(size)
+}
+
+/// The value of the last `font-size = N` line of a Ghostty config.
+fn last_font_size(contents: &str) -> Option<&str> {
+    contents
+        .lines()
+        .rev()
+        .filter_map(|line| line.trim().split_once('='))
+        .find(|(key, _)| key.trim() == "font-size")
+        .map(|(_, value)| value.trim().trim_matches('"'))
 }
 
 fn read_json(path: &Path) -> Result<Option<Value>, String> {
@@ -93,10 +173,7 @@ fn theme_css(theme: &Value) -> String {
     // proportional system font.
     let fonts = theme.get("fonts").and_then(Value::as_object);
     for (key, fallback) in [
-        (
-            "sans",
-            "-apple-system, BlinkMacSystemFont, \"Segoe UI\", system-ui, sans-serif",
-        ),
+        ("sans", SANS_FALLBACK),
         (
             "code",
             "\"SF Mono\", \"SFMono-Regular\", Menlo, Consolas, \"Liberation Mono\", monospace",
@@ -153,8 +230,42 @@ fn kebab_case(key: &str) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::theme_css;
+    use super::{font_css, last_font_size, theme_css};
+    use crate::model::WebSettings;
     use serde_json::json;
+
+    #[test]
+    fn web_config_overrides_the_ghostty_font_size() {
+        let home = std::env::temp_dir().join(format!("navgator-font-css-{}", std::process::id()));
+        // Ghostty reads the macOS file last, so its value wins over any XDG file.
+        let ghostty = home.join("Library/Application Support/com.mitchellh.ghostty");
+        std::fs::create_dir_all(&ghostty).expect("create Ghostty config folder");
+        std::fs::write(ghostty.join("config"), "font-size = 21\n").expect("write Ghostty config");
+        let from_ghostty = font_css(&home, &WebSettings::default());
+        let from_config = font_css(
+            &home,
+            &WebSettings {
+                font_family: Some("JetBrains Mono".to_string()),
+                font_size: Some(28.0),
+            },
+        );
+        std::fs::remove_dir_all(&home).expect("remove test home");
+
+        assert!(from_ghostty
+            .expect("Ghostty font css")
+            .contains("--font-scale: 1.5;"));
+        let from_config = from_config.expect("config font css");
+        assert!(from_config.contains("--font-scale: 2;"));
+        assert!(from_config.contains("--font-sans: \"JetBrains Mono\", -apple-system"));
+    }
+
+    #[test]
+    fn ghostty_font_size_takes_the_last_value() {
+        let config =
+            "font-size=12\n# font-size=30\nfont-family=\"JetBrains Mono\"\nfont-size = 20\n";
+        assert_eq!(last_font_size(config), Some("20"));
+        assert_eq!(last_font_size("theme=dark\n"), None);
+    }
 
     #[test]
     fn maps_theme_fields_to_t3_variable_names() {

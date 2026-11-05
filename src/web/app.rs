@@ -6,7 +6,7 @@ use crate::model::keybindings::Keymap;
 use crate::model::{
     ActionSettings, BranchSettings, BuildItemsResult, CreateSettings, MetaResult, NavigateEntry,
     NavigateEntryKind, PreviewSettings, RemoteSettings, ResultUpdate, SortMeta, SortMode,
-    SortSettings, TagResult, DATE_PLACEHOLDER,
+    SortSettings, TagResult, WebSettings, DATE_PLACEHOLDER,
 };
 use crate::results::{
     build_items_with_config_entries, spawn_remote_branch_result_provider,
@@ -31,6 +31,7 @@ pub struct Settings {
     pub create: CreateSettings,
     pub keymap: Keymap,
     pub default_sort: SortMode,
+    pub web: WebSettings,
 }
 
 #[derive(Default)]
@@ -62,6 +63,7 @@ impl Settings {
             create: built.create_settings.clone(),
             keymap: built.keymap.clone(),
             default_sort: built.sort_settings.default_mode,
+            web: built.web_settings.clone(),
         }
     }
 }

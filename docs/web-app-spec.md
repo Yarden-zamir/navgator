@@ -59,3 +59,8 @@
 42. The page title names the selected result.
 43. When the page runs inside a frame, a run action asks the host to close the frame: the page posts `{ type: "t3:close-overlay" }` to the parent window. The create flow posts nothing.
 44. When the selection stays on a row, the page loads the preview of that row, the row before it and the two rows after it in the background.
+46. Body text has the size of `web.font_size` in CSS pixels, else the Ghostty `font-size`, else 14 px. All other text scales with it.
+47. Page text uses the `web.font_family` font, else the T3 theme font, else the system font.
+48. After a save on the settings page, the page applies the new font settings without a reload.
+49. In the navigator, Esc moves the focus to the search input, then clears the query. When the query is empty and the page runs inside a frame, Esc asks the host to close the frame with the message of requirement 43.
+50. When the event stream connects, the page compares its script and stylesheet files with the files that the server page lists. When they differ, the page reloads.

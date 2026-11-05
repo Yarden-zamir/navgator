@@ -60,6 +60,31 @@ function visibleTabIndexes(tabs: PreviewTabView[], filter: string): number[] {
   return matches.length > 0 ? matches : all;
 }
 
+/** In a host page's frame (T3 Code), ask the host to close it. A plain browser tab stays. */
+function closeHostOverlay() {
+  if (window.parent !== window) window.parent.postMessage({ type: "t3:close-overlay" }, "*");
+}
+
+/** The hashed script and stylesheet files of a page, for example `/assets/index-BfbYbq0f.js`. */
+function assetUrls(page: Document): string[] {
+  return [...page.querySelectorAll<HTMLScriptElement | HTMLLinkElement>('script[src], link[rel="stylesheet"]')]
+    .map((element) => element.getAttribute(element instanceof HTMLScriptElement ? "src" : "href") ?? "")
+    .filter((url) => url.startsWith("/assets/"))
+    .sort();
+}
+
+/** Reload the page when the server serves other UI assets than the ones this page runs. */
+async function reloadWhenAssetsChanged() {
+  const current = assetUrls(document);
+  // The Vite dev server serves source files and reloads the page by itself.
+  if (current.length === 0) return;
+  const response = await fetch("/", { cache: "no-store" });
+  if (!response.ok) throw new Error(`GET / failed with ${response.status}`);
+  const served = assetUrls(new DOMParser().parseFromString(await response.text(), "text/html"));
+  if (served.length === 0) throw new Error("the served page lists no /assets/ files");
+  if (served.join(" ") !== current.join(" ")) window.location.reload();
+}
+
 /** The tab a result opens on: its preferred worktree, else the first tab. */
 function preferredTabIndex(preview: LocalPreview): number {
   const preferred = preview.preferredPath;
@@ -136,6 +161,11 @@ export function App({ bootstrap }: { bootstrap: Bootstrap }) {
   // this stream; refetch at most every 150 ms while changes flood in.
   useEffect(() => {
     const events = new EventSource("/api/events");
+    // The stream opens again after a server restart. A new binary can serve new UI assets, and a
+    // host page (T3 Code) keeps this page loaded while it is hidden, so compare and reload.
+    events.addEventListener("open", () => {
+      reloadWhenAssetsChanged().catch(showError);
+    });
     let timer: number | null = null;
     events.addEventListener("change", () => {
       if (timer !== null) return;
@@ -282,7 +312,7 @@ export function App({ bootstrap }: { bootstrap: Bootstrap }) {
       setOverlay(null);
       // In a host page's overlay (T3 Code), a run action is a deliberate choice: the user is done
       // with the navigator, so ask the host to close it. The create flow does not come here.
-      if (window.parent !== window) window.parent.postMessage({ type: "t3:close-overlay" }, "*");
+      closeHostOverlay();
       setNotice({
         text: result.stillRunning ? `${label} is still running` : result.output ?? `Ran ${label}`,
         error: false,
@@ -736,10 +766,10 @@ export function App({ bootstrap }: { bootstrap: Bootstrap }) {
     if (action === "cancel") {
       event.preventDefault();
       if (effectiveFocus !== "search") setFocus("search");
-      else {
+      else if (query !== "") {
         setQuery("");
         setStickToFirst(true);
-      }
+      } else closeHostOverlay();
       return;
     }
 

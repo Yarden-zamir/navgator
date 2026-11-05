@@ -11,6 +11,7 @@ mod settings;
 mod theme;
 
 use axum::{
+    extract::State,
     http::{header, StatusCode},
     middleware,
     response::IntoResponse,
@@ -179,10 +180,14 @@ async fn health() -> String {
     format!("{HEALTH_MARKER} {}", env!("CARGO_PKG_VERSION"))
 }
 
-async fn theme_css() -> impl IntoResponse {
+async fn theme_css(State(app): State<Arc<app::App>>) -> impl IntoResponse {
     let css = gator::config::home_dir()
         .map_err(|error| format!("cannot find the home folder: {error}"))
-        .and_then(|home| theme::t3_theme_css(&home));
+        .and_then(|home| {
+            let theme = theme::t3_theme_css(&home)?.unwrap_or_default();
+            let font = theme::font_css(&home, &app.settings().web)?;
+            Ok(format!("{theme}{font}"))
+        });
     let headers = |content_type| {
         [
             (header::CONTENT_TYPE, content_type),
@@ -190,7 +195,7 @@ async fn theme_css() -> impl IntoResponse {
         ]
     };
     match css {
-        Ok(css) => (StatusCode::OK, headers("text/css"), css.unwrap_or_default()),
+        Ok(css) => (StatusCode::OK, headers("text/css"), css),
         Err(error) => (
             StatusCode::INTERNAL_SERVER_ERROR,
             headers("text/plain"),

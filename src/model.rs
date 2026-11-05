@@ -204,6 +204,17 @@ pub struct DetailTab {
     pub text: Text<'static>,
 }
 
+/// The `[web]` config section. `None` values follow the T3 theme and Ghostty.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct WebSettings {
+    /// CSS font family list for the page text.
+    pub font_family: Option<String>,
+    /// Body text size in CSS pixels, inside `WEB_FONT_SIZE_RANGE`.
+    pub font_size: Option<f64>,
+}
+
+pub const WEB_FONT_SIZE_RANGE: std::ops::RangeInclusive<f64> = 6.0..=72.0;
+
 pub struct BuildItemsResult {
     pub entries: Vec<NavigateEntry>,
     pub preview_settings: PreviewSettings,
@@ -213,6 +224,7 @@ pub struct BuildItemsResult {
     pub action_settings: ActionSettings,
     pub create_settings: CreateSettings,
     pub theme_colors: ThemeColors,
+    pub web_settings: WebSettings,
     pub keymap: Keymap,
 }
 
@@ -240,6 +252,7 @@ pub struct LoadedConfig {
     pub action_settings: ActionSettings,
     pub create_settings: CreateSettings,
     pub theme_colors: ThemeColors,
+    pub web_settings: WebSettings,
     pub keymap: Keymap,
 }
 

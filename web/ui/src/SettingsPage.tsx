@@ -55,6 +55,7 @@ export function SettingsPage({ onClose }: { onClose: () => void }) {
     try {
       const saved = await api.saveSettings(tab === "form" ? { kind: "values", values: draft } : { kind: "text", text });
       show(saved);
+      reloadThemeStylesheet();
       setStatus({ text: "Saved. navgator loaded the new config.", error: false });
     } catch (error) {
       setStatus({ text: error instanceof Error ? error.message : String(error), error: true });
@@ -201,4 +202,11 @@ export function SettingsPage({ onClose }: { onClose: () => void }) {
       )}
     </div>
   );
+}
+
+/** Fetch `/theme.css` again, because the `[web]` font settings live there. */
+function reloadThemeStylesheet() {
+  const link = document.querySelector<HTMLLinkElement>('link[rel="stylesheet"][href^="/theme.css"]');
+  if (!link) throw new Error("the page has no /theme.css stylesheet link");
+  link.href = `/theme.css?v=${Date.now()}`;
 }
