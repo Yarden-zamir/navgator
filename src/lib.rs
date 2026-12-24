@@ -1,6 +1,10 @@
 //! Shared navgator core: config, git and worktree logic, search ranking,
-//! tags, usage history and preview data. The terminal UI (`src/main.rs`)
-//! and the web app (`navgator web`, `src/web/`) both build on it.
+//! tags, usage history and preview data. The terminal UI (`src/main.rs`),
+//! the web app (`navgator web`, `src/web/`) and the native macOS app (`app/`)
+//! build on it.
+
+/// The version of navgator that the front ends report.
+pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 
 pub mod actions;
 pub mod appearance;

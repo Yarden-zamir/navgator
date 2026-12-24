@@ -13,7 +13,7 @@ use crate::model::keybindings::Keymap;
 use crate::model::{
     ActionSettings, AppSettings, BranchSettings, BuildItemsResult, CreateSettings, MetaResult,
     NavigateEntry, NavigateEntryKind, PreviewSettings, RemoteSettings, ResultUpdate, SortMeta,
-    SortMode, SortSettings, TagResult, WebSettings, DATE_PLACEHOLDER,
+    SortMode, SortSettings, TagResult, ThemeColors, WebSettings, DATE_PLACEHOLDER,
 };
 use crate::results::{
     build_items_with_config_entries, spawn_remote_branch_result_provider,
@@ -40,6 +40,7 @@ pub struct Settings {
     pub default_sort: SortMode,
     pub web: WebSettings,
     pub app: AppSettings,
+    pub theme: ThemeColors,
 }
 
 #[derive(Default)]
@@ -73,6 +74,7 @@ impl Settings {
             default_sort: built.sort_settings.default_mode,
             web: built.web_settings.clone(),
             app: built.app_settings.clone(),
+            theme: built.theme_colors,
         }
     }
 }

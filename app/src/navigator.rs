@@ -1,0 +1,2059 @@
+//! The navigator: state and behavior. `view.rs` draws it.
+//!
+//! The rules match the terminal UI and the web app (see
+//! `docs/app-spec.md`). Blocking work runs on the background executor; the
+//! caches keep the last value on screen while a fresh one loads.
+
+use crate::{keys, platform, settings_view::SettingsView, theme::Palette};
+use crossterm::event::KeyEvent;
+use gpui::{
+    prelude::*, px, AsyncWindowContext, ClipboardItem, Context, Entity, FocusHandle, Keystroke,
+    Pixels, ScrollHandle, ScrollStrategy, Subscription, UniformListScrollHandle, WeakEntity,
+    Window,
+};
+use gpui_component::input::{InputEvent, InputState};
+use navgator::{
+    content::{git_summary_for_path, GitSummary},
+    create::{
+        create_recipe_index, filtered_create_indexes, initial_prompt_values,
+        path_suggestions_for_input, refill_dependent_defaults, validate_create_values,
+        PathSuggestion,
+    },
+    engine::{
+        github_page, run_captured, target_path, tree_view, ActionRef, Engine, EntryKind,
+        GithubPage, Preview, PreviewTabView, ResultRow, Results, Settings, TreeView,
+    },
+    model::{
+        keybindings::{BindingContext, BindingTarget, CoreAction},
+        BranchSelectBehavior, CreatePromptKind, SortMode,
+    },
+    tags::collect_tag_suggestions,
+};
+use std::{
+    collections::HashMap,
+    sync::Arc,
+    time::{Duration, Instant},
+};
+
+/// Wait this long after the last selection move before git, GitHub and the
+/// neighbor rows load, so holding an arrow key starts no process per row.
+const SETTLE: Duration = Duration::from_millis(120);
+/// A task that finishes sooner shows no progress overlay.
+const PROGRESS_DELAY: Duration = Duration::from_millis(180);
+/// Read the folders and the config again when the panel shows and the last
+/// read is older than this.
+const RELOAD_AFTER: Duration = Duration::from_secs(10);
+pub const FADE: Duration = Duration::from_millis(90);
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Focus {
+    Search,
+    Preview,
+    Detail,
+    TagEdit,
+}
+
+impl Focus {
+    fn context(self) -> BindingContext {
+        match self {
+            Focus::Search => BindingContext::Navigator,
+            Focus::Preview => BindingContext::Preview,
+            Focus::Detail => BindingContext::Detail,
+            Focus::TagEdit => BindingContext::TagEditor,
+        }
+    }
+}
+
+/// What to do once the target path is known.
+#[derive(Clone)]
+pub enum TargetAction {
+    /// Run the first action of the picker.
+    Primary,
+    Picker,
+    Configured(String),
+}
+
+pub struct TagEdit {
+    pub path: String,
+    pub tags: Vec<String>,
+    pub input: Entity<InputState>,
+    pub suggestions: Vec<String>,
+}
+
+pub struct CreateForm {
+    pub index: usize,
+    pub path: Option<String>,
+    pub inputs: Vec<Entity<InputState>>,
+    pub active: usize,
+    pub error: Option<String>,
+    pub suggestions: Vec<PathSuggestion>,
+    pub suggestion: usize,
+    pub completions: bool,
+    _subscriptions: Vec<Subscription>,
+}
+
+pub enum Overlay {
+    Actions {
+        path: String,
+        query: String,
+        selected: usize,
+        visible: Vec<usize>,
+    },
+    CreatePicker {
+        path: Option<String>,
+        query: String,
+        selected: usize,
+    },
+    CreateForm(CreateForm),
+    Progress(Progress),
+    Keys,
+}
+
+pub struct Progress {
+    task: u64,
+    pub title: String,
+    pub messages: Vec<String>,
+    pub error: Option<String>,
+    /// The task may go on without the overlay.
+    pub detachable: bool,
+    /// False until `PROGRESS_DELAY` passed.
+    pub visible: bool,
+}
+
+pub struct Toast {
+    pub text: String,
+    pub error: bool,
+    id: u64,
+}
+
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub enum DetailTab {
+    Github,
+    Git,
+}
+
+/// A cached value that stays visible while a newer one loads.
+struct Slot<T> {
+    value: Option<Arc<T>>,
+    epoch: u64,
+    loading: bool,
+}
+
+type Slots<T> = HashMap<String, Slot<T>>;
+
+/// A request from the command line of a second `navgator-app` process.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Request {
+    Toggle,
+    Show,
+    Actions(Option<String>),
+    Create {
+        recipe: Option<String>,
+        path: Option<String>,
+    },
+    Settings,
+    Quit,
+}
+
+pub struct Navigator {
+    pub engine: Arc<Engine>,
+    pub settings: Arc<Settings>,
+    pub root_focus: FocusHandle,
+    pub search: Entity<InputState>,
+    pub query: String,
+    pub sort: SortMode,
+    pub remotes: bool,
+    pub remote_note: Option<String>,
+    pub results: Results,
+    pub selected: usize,
+    selected_id: Option<String>,
+    stick_to_first: bool,
+    pub focus: Focus,
+    pub list_scroll: UniformListScrollHandle,
+    pub tab_scroll: ScrollHandle,
+    pub preview_scroll: ScrollHandle,
+    pub detail_scroll: ScrollHandle,
+    pub picker_scroll: ScrollHandle,
+    previews: Slots<Preview>,
+    trees: Slots<TreeView>,
+    gits: Slots<Option<GitSummary>>,
+    pages: Slots<Option<GithubPage>>,
+    epoch: u64,
+    /// The entry whose preferred tab is already selected.
+    opened: Option<String>,
+    pub tab: usize,
+    pub worktree_filter: String,
+    detail: usize,
+    pub tag_edit: Option<TagEdit>,
+    pub overlay: Option<Overlay>,
+    pub toast: Option<Toast>,
+    pub settings_view: Option<Entity<SettingsView>>,
+    pub closing: bool,
+    pub visible: bool,
+    /// The page has room for the details beside the files.
+    pub wide: bool,
+    pub splits: platform::Splits,
+    /// The current day, to shorten the dates of the rows.
+    pub today: String,
+    last_reload: Instant,
+    counter: u64,
+    settle: u64,
+    _subscriptions: Vec<Subscription>,
+}
+
+fn wrap(index: usize, delta: isize, len: usize) -> usize {
+    if len == 0 {
+        return 0;
+    }
+    (index as isize + delta).rem_euclid(len as isize) as usize
+}
+
+/// Indexes of the tabs whose label or path contains the filter; all tabs
+/// when none match.
+pub fn visible_tab_indexes(tabs: &[PreviewTabView], filter: &str) -> Vec<usize> {
+    let needle = filter.trim().to_lowercase();
+    let matches = tabs
+        .iter()
+        .enumerate()
+        .filter(|(_, tab)| {
+            tab.label.to_lowercase().contains(&needle) || tab.path.to_lowercase().contains(&needle)
+        })
+        .map(|(index, _)| index)
+        .collect::<Vec<_>>();
+    if matches.is_empty() {
+        (0..tabs.len()).collect()
+    } else {
+        matches
+    }
+}
+
+/// Add `#tag` to the query, or remove it when the query has it.
+pub fn toggle_tag_filter(query: &str, tag: &str) -> String {
+    let token = format!("#{tag}");
+    let words = query.split_whitespace().collect::<Vec<_>>();
+    let mut kept = words
+        .iter()
+        .copied()
+        .filter(|word| *word != token)
+        .collect::<Vec<_>>();
+    if kept.len() == words.len() {
+        kept.push(&token);
+    }
+    kept.join(" ")
+}
+
+pub fn row_text(row: &ResultRow) -> String {
+    row.display.iter().map(|run| run.text.as_str()).collect()
+}
+
+impl Navigator {
+    pub fn new(engine: Arc<Engine>, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let settings = engine.settings();
+        let search = cx
+            .new(|cx| InputState::new(window, cx).placeholder("Search projects  ·  @folder  #tag"));
+        let subscriptions = vec![
+            cx.subscribe_in(&search, window, |this, input, event, window, cx| {
+                match event {
+                    InputEvent::Change => {
+                        let query = input.read(cx).value().to_string();
+                        if query != this.query {
+                            this.query = query;
+                            this.stick_to_first = true;
+                            this.refresh(cx);
+                        }
+                    }
+                    // A click into the input moves the navigator focus there.
+                    InputEvent::Focus if this.overlay.is_none() && this.focus != Focus::Search => {
+                        this.cancel_tags(cx);
+                        this.set_focus(Focus::Search, window, cx);
+                    }
+                    _ => {}
+                }
+            }),
+            cx.observe_window_activation(window, |this, window, cx| {
+                if !window.is_window_active() && this.visible && this.settings.app.hide_on_blur {
+                    this.blur(window, cx);
+                }
+            }),
+            cx.observe_window_appearance(window, |this, window, cx| {
+                this.reload(window, cx);
+            }),
+        ];
+
+        let mut changes = engine.subscribe();
+        cx.spawn_in(window, async move |this, cx| {
+            use tokio::sync::broadcast::error::RecvError;
+            loop {
+                match changes.recv().await {
+                    Ok(()) | Err(RecvError::Lagged(_)) => {}
+                    Err(RecvError::Closed) => return,
+                }
+                // Scans flood in; read at most about eight times a second.
+                cx.background_executor()
+                    .timer(Duration::from_millis(120))
+                    .await;
+                while changes.try_recv().is_ok() {}
+                if this
+                    .update_in(cx, |this, _, cx| this.engine_changed(cx))
+                    .is_err()
+                {
+                    return;
+                }
+            }
+        })
+        .detach();
+
+        let mut this = Self {
+            sort: settings.default_sort,
+            remotes: settings.remote.enabled_by_default,
+            settings,
+            root_focus: cx.focus_handle(),
+            search,
+            query: String::new(),
+            remote_note: None,
+            results: engine.results("", SortMode::Recents, false),
+            engine,
+            selected: 0,
+            selected_id: None,
+            stick_to_first: true,
+            focus: Focus::Search,
+            list_scroll: UniformListScrollHandle::new(),
+            tab_scroll: ScrollHandle::new(),
+            preview_scroll: ScrollHandle::new(),
+            detail_scroll: ScrollHandle::new(),
+            picker_scroll: ScrollHandle::new(),
+            previews: HashMap::new(),
+            trees: HashMap::new(),
+            gits: HashMap::new(),
+            pages: HashMap::new(),
+            epoch: 0,
+            opened: None,
+            tab: 0,
+            worktree_filter: String::new(),
+            detail: 0,
+            tag_edit: None,
+            overlay: None,
+            toast: None,
+            settings_view: None,
+            closing: false,
+            visible: false,
+            wide: false,
+            splits: platform::Splits::load(),
+            today: String::new(),
+            last_reload: Instant::now(),
+            counter: 0,
+            settle: 0,
+            _subscriptions: subscriptions,
+        };
+        this.refresh(cx);
+        if this.remotes {
+            if let Some(entry) = this.row().and_then(|row| this.engine.entry(&row.id)) {
+                this.engine.load_remote_branches(entry);
+            }
+        }
+        this
+    }
+
+    fn next_id(&mut self) -> u64 {
+        self.counter += 1;
+        self.counter
+    }
+
+    // ------------------------------------------------------------ results
+
+    fn engine_changed(&mut self, cx: &mut Context<Self>) {
+        let settings = self.engine.settings();
+        if !Arc::ptr_eq(&settings, &self.settings) {
+            self.settings = settings;
+            let palette = Palette::for_theme(&self.settings.theme);
+            if palette != Palette::get(cx) {
+                palette.install(cx);
+            }
+            platform::set_hotkey(self.settings.app.hotkey);
+        }
+        self.refresh(cx);
+    }
+
+    /// Read the rows again and keep the selection on its entry.
+    pub fn refresh(&mut self, cx: &mut Context<Self>) {
+        self.results = self.engine.results(&self.query, self.sort, self.remotes);
+        self.today = today();
+        let rows = &self.results.rows;
+        self.selected = if self.stick_to_first {
+            0
+        } else {
+            rows.iter()
+                .position(|row| Some(&row.id) == self.selected_id.as_ref())
+                .unwrap_or(self.selected)
+                .min(rows.len().saturating_sub(1))
+        };
+        if self.stick_to_first {
+            self.list_scroll.scroll_to_item(0, ScrollStrategy::Top);
+        }
+        self.selection_changed(cx);
+        cx.notify();
+    }
+
+    pub fn row(&self) -> Option<&ResultRow> {
+        self.results.rows.get(self.selected)
+    }
+
+    pub fn select(&mut self, index: usize, cx: &mut Context<Self>) {
+        let Some(row) = self.results.rows.get(index) else {
+            return;
+        };
+        self.stick_to_first = false;
+        self.selected_id = Some(row.id.clone());
+        self.selected = index;
+        self.list_scroll
+            .scroll_to_item(index, ScrollStrategy::Nearest);
+        self.selection_changed(cx);
+        cx.notify();
+    }
+
+    /// Keep the current row selected while the list changes around it.
+    fn pin_selection(&mut self) {
+        self.stick_to_first = false;
+        self.selected_id = self.row().map(|row| row.id.clone());
+    }
+
+    pub fn set_query(&mut self, query: String, window: &mut Window, cx: &mut Context<Self>) {
+        self.search.update(cx, |input, cx| {
+            input.set_value(query.clone(), window, cx);
+        });
+        self.query = query;
+        self.stick_to_first = true;
+        self.refresh(cx);
+    }
+
+    // ------------------------------------------------------------ preview
+
+    fn load<T: Send + Sync + 'static>(
+        &mut self,
+        slots: fn(&mut Self) -> &mut Slots<T>,
+        key: String,
+        cx: &mut Context<Self>,
+        work: impl FnOnce() -> Option<T> + Send + 'static,
+    ) {
+        let epoch = self.epoch;
+        let slot = slots(self).entry(key.clone()).or_insert(Slot {
+            value: None,
+            epoch: u64::MAX,
+            loading: false,
+        });
+        if slot.loading || slot.epoch == epoch {
+            return;
+        }
+        slot.loading = true;
+        cx.spawn(async move |this, cx| {
+            let value = cx.background_spawn(async move { work() }).await;
+            this.update(cx, |this, cx| {
+                match value {
+                    Some(value) => {
+                        slots(this).insert(
+                            key,
+                            Slot {
+                                value: Some(Arc::new(value)),
+                                epoch,
+                                loading: false,
+                            },
+                        );
+                    }
+                    None => {
+                        slots(this).remove(&key);
+                    }
+                }
+                this.preview_arrived(cx);
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    fn load_preview(&mut self, id: String, cx: &mut Context<Self>) {
+        let engine = Arc::clone(&self.engine);
+        let entry = id.clone();
+        self.load(
+            |this| &mut this.previews,
+            id,
+            cx,
+            move || Some(engine.preview(&engine.entry(&entry)?)),
+        );
+    }
+
+    fn load_tree(&mut self, path: String, cx: &mut Context<Self>) {
+        let target = path.clone();
+        self.load(
+            |this| &mut this.trees,
+            path,
+            cx,
+            move || Some(tree_view(&target)),
+        );
+    }
+
+    fn selection_changed(&mut self, cx: &mut Context<Self>) {
+        let id = self.row().map(|row| row.id.clone());
+        if self.opened != id {
+            self.opened = None;
+            self.worktree_filter.clear();
+            self.tab = 0;
+            self.detail = 0;
+            self.scroll_panels_to_top();
+        }
+        if let Some(id) = id {
+            self.load_preview(id, cx);
+        }
+        self.preview_arrived(cx);
+
+        self.settle += 1;
+        let settle = self.settle;
+        cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(SETTLE).await;
+            this.update(cx, |this, cx| {
+                if this.settle == settle {
+                    this.settled(cx);
+                }
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    /// Select the preferred tab once the preview of the selection is there.
+    fn preview_arrived(&mut self, cx: &mut Context<Self>) {
+        let id = self.row().map(|row| row.id.clone());
+        if self.opened != id && self.preview().is_some() {
+            self.tab = match self.preview().as_deref() {
+                Some(Preview::Local(local)) => preferred_tab(local),
+                _ => 0,
+            };
+            self.opened = id;
+        }
+        if let Some(path) = self.active_tab().map(|tab| tab.path) {
+            self.load_tree(path, cx);
+        }
+    }
+
+    /// The selection rests on a row: load its details and its neighbors.
+    fn settled(&mut self, cx: &mut Context<Self>) {
+        self.load_details(cx);
+        let first = self.selected.saturating_sub(1);
+        let neighbors = self
+            .results
+            .rows
+            .iter()
+            .skip(first)
+            .take(4)
+            .map(|row| row.id.clone())
+            .collect::<Vec<_>>();
+        for id in neighbors {
+            let tree = match self
+                .previews
+                .get(&id)
+                .and_then(|slot| slot.value.as_deref())
+            {
+                Some(Preview::Local(local)) => local
+                    .tabs
+                    .get(preferred_tab(local))
+                    .map(|tab| tab.path.clone()),
+                _ => None,
+            };
+            self.load_preview(id, cx);
+            if let Some(path) = tree {
+                self.load_tree(path, cx);
+            }
+        }
+    }
+
+    fn load_details(&mut self, cx: &mut Context<Self>) {
+        let Some(path) = self.active_tab().map(|tab| tab.path) else {
+            return;
+        };
+        let bare = matches!(self.preview().as_deref(), Some(Preview::Local(local)) if local.selected_repo_is_bare);
+        let target = path.clone();
+        self.load(
+            |this| &mut this.gits,
+            path.clone(),
+            cx,
+            move || Some(git_summary_for_path(&target, bare)),
+        );
+        let target = path.clone();
+        self.load(
+            |this| &mut this.pages,
+            path,
+            cx,
+            move || Some(github_page(&target)),
+        );
+    }
+
+    pub fn preview(&self) -> Option<Arc<Preview>> {
+        self.previews.get(&self.row()?.id)?.value.clone()
+    }
+
+    pub fn tabs(&self) -> Vec<PreviewTabView> {
+        match self.preview().as_deref() {
+            Some(Preview::Local(local)) => local.tabs.clone(),
+            _ => Vec::new(),
+        }
+    }
+
+    pub fn visible_tabs(&self) -> Vec<PreviewTabView> {
+        let tabs = self.tabs();
+        visible_tab_indexes(&tabs, &self.worktree_filter)
+            .into_iter()
+            .map(|index| tabs[index].clone())
+            .collect()
+    }
+
+    pub fn active_tab(&self) -> Option<PreviewTabView> {
+        let mut tabs = self.visible_tabs();
+        if tabs.is_empty() {
+            return None;
+        }
+        let index = self.tab.min(tabs.len() - 1);
+        Some(tabs.swap_remove(index))
+    }
+
+    pub fn tree(&self) -> Option<Arc<TreeView>> {
+        self.trees.get(&self.active_tab()?.path)?.value.clone()
+    }
+
+    pub fn git(&self) -> Option<Arc<Option<GitSummary>>> {
+        self.gits.get(&self.active_tab()?.path)?.value.clone()
+    }
+
+    pub fn page(&self) -> Option<Arc<Option<GithubPage>>> {
+        self.pages.get(&self.active_tab()?.path)?.value.clone()
+    }
+
+    pub fn detail_tabs(&self) -> Vec<DetailTab> {
+        let mut tabs = Vec::new();
+        if self.page().is_some_and(|page| page.is_some()) {
+            tabs.push(DetailTab::Github);
+        }
+        if self.git().is_some_and(|git| git.is_some()) {
+            tabs.push(DetailTab::Git);
+        }
+        tabs
+    }
+
+    pub fn detail_index(&self) -> usize {
+        self.detail.min(self.detail_tabs().len().saturating_sub(1))
+    }
+
+    /// True while the visible panels wait for data.
+    pub fn busy(&self) -> bool {
+        self.results.remote.fetching
+            || matches!(&self.overlay, Some(Overlay::Progress(progress)) if progress.error.is_none())
+            || (self.row().is_some() && self.preview().is_none())
+            || (self.active_tab().is_some() && self.tree().is_none())
+    }
+
+    fn scroll_panels_to_top(&self) {
+        let top = gpui::point(px(0.), px(0.));
+        self.preview_scroll.set_offset(top);
+        self.detail_scroll.set_offset(top);
+    }
+
+    pub fn select_tab(&mut self, index: usize, cx: &mut Context<Self>) {
+        self.tab = index;
+        self.detail = 0;
+        self.tab_scroll.scroll_to_item(index);
+        self.scroll_panels_to_top();
+        self.preview_arrived(cx);
+        self.load_details(cx);
+        cx.notify();
+    }
+
+    pub fn select_detail(&mut self, index: usize, cx: &mut Context<Self>) {
+        self.detail = index;
+        self.detail_scroll.set_offset(gpui::point(px(0.), px(0.)));
+        cx.notify();
+    }
+
+    fn move_tab(&mut self, delta: isize, cx: &mut Context<Self>) -> bool {
+        let next = self.tab as isize + delta;
+        if next < 0 || next >= self.visible_tabs().len() as isize {
+            return false;
+        }
+        self.select_tab(next as usize, cx);
+        true
+    }
+
+    // -------------------------------------------------------------- focus
+
+    pub fn set_focus(&mut self, focus: Focus, window: &mut Window, cx: &mut Context<Self>) {
+        self.focus = if focus == Focus::Detail && self.detail_tabs().is_empty() {
+            Focus::Preview
+        } else {
+            focus
+        };
+        self.apply_focus(window, cx);
+        cx.notify();
+    }
+
+    /// Give the keyboard to the widget that the current state needs.
+    pub fn apply_focus(&self, window: &mut Window, cx: &mut Context<Self>) {
+        let input = match &self.overlay {
+            Some(Overlay::CreateForm(form)) => form.inputs.get(form.active).cloned(),
+            Some(_) => None,
+            None => match self.focus {
+                Focus::Search => Some(self.search.clone()),
+                Focus::TagEdit => self.tag_edit.as_ref().map(|edit| edit.input.clone()),
+                Focus::Preview | Focus::Detail => None,
+            },
+        };
+        match input {
+            Some(input) => input.update(cx, |input, cx| input.focus(window, cx)),
+            None => self.root_focus.focus(window, cx),
+        }
+    }
+
+    fn set_overlay(
+        &mut self,
+        overlay: Option<Overlay>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.overlay = overlay;
+        self.apply_focus(window, cx);
+        cx.notify();
+    }
+
+    // --------------------------------------------------- show, hide, toast
+
+    pub fn show(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.closing = false;
+        self.visible = true;
+        platform::place(window, cx);
+        window.activate_window();
+        self.apply_focus(window, cx);
+        // Show what is there at once, then bring everything up to date.
+        self.epoch += 1;
+        self.selection_changed(cx);
+        if self.last_reload.elapsed() > RELOAD_AFTER {
+            self.reload(window, cx);
+        }
+        cx.notify();
+    }
+
+    fn reload(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.last_reload = Instant::now();
+        let engine = Arc::clone(&self.engine);
+        cx.spawn_in(window, async move |this, cx| {
+            let result = cx.background_spawn(async move { engine.reload() }).await;
+            if let Err(error) = result {
+                this.update_in(cx, |this, window, cx| {
+                    this.show_toast(error, true, window, cx)
+                })
+                .ok();
+            }
+        })
+        .detach();
+    }
+
+    /// Fade out, then hide the panel. `reset` starts the next session
+    /// with an empty search.
+    pub fn dismiss(&mut self, reset: bool, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.visible || self.closing {
+            return;
+        }
+        self.visible = false;
+        let wait = if cx.reduce_motion() {
+            Duration::ZERO
+        } else {
+            self.closing = true;
+            FADE
+        };
+        cx.notify();
+        cx.spawn_in(window, async move |this, cx| {
+            cx.background_executor().timer(wait).await;
+            this.update_in(cx, |this, window, cx| {
+                // A hotkey press during the fade shows the panel again.
+                if this.visible {
+                    return;
+                }
+                platform::hide(window);
+                this.closing = false;
+                if reset {
+                    this.reset(window, cx);
+                }
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    fn reset(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.tag_edit = None;
+        self.toast = None;
+        self.focus = Focus::Search;
+        self.set_query(String::new(), window, cx);
+    }
+
+    /// Another window took the keyboard. Keep the panel while it holds work
+    /// that a hide would hide from the user.
+    fn blur(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let keep = self.settings_view.is_some()
+            || matches!(
+                self.overlay,
+                Some(Overlay::Progress(_) | Overlay::CreateForm(_))
+            );
+        if !keep {
+            self.dismiss(false, window, cx);
+        }
+    }
+
+    pub fn show_toast(
+        &mut self,
+        text: impl Into<String>,
+        error: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let id = self.next_id();
+        self.toast = Some(Toast {
+            text: text.into(),
+            error,
+            id,
+        });
+        cx.notify();
+        let visible = Duration::from_secs(if error { 8 } else { 3 });
+        cx.spawn_in(window, async move |this, cx| {
+            cx.background_executor().timer(visible).await;
+            this.update(cx, |this, cx| {
+                if this.toast.as_ref().is_some_and(|toast| toast.id == id) {
+                    this.toast = None;
+                    cx.notify();
+                }
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    pub fn request(&mut self, request: Request, window: &mut Window, cx: &mut Context<Self>) {
+        match request {
+            Request::Toggle => {
+                if self.visible && window.is_window_active() {
+                    self.dismiss(false, window, cx);
+                } else {
+                    self.show(window, cx);
+                }
+            }
+            Request::Show => self.show(window, cx),
+            Request::Actions(path) => {
+                self.show(window, cx);
+                match path {
+                    Some(path) => self.open_actions(path, window, cx),
+                    None => self.start_target(TargetAction::Picker, None, window, cx),
+                }
+            }
+            Request::Create { recipe, path } => {
+                self.show(window, cx);
+                match recipe {
+                    None => self.set_overlay(
+                        Some(Overlay::CreatePicker {
+                            path,
+                            query: String::new(),
+                            selected: 0,
+                        }),
+                        window,
+                        cx,
+                    ),
+                    Some(recipe) => {
+                        match create_recipe_index(&self.settings.create.items, &recipe) {
+                            Some(index) => self.open_create_form(index, path, window, cx),
+                            None => self.show_toast(
+                                format!("No create recipe {recipe:?}"),
+                                true,
+                                window,
+                                cx,
+                            ),
+                        }
+                    }
+                }
+            }
+            Request::Settings => {
+                self.show(window, cx);
+                self.open_settings(window, cx);
+            }
+            Request::Quit => cx.quit(),
+        }
+    }
+
+    pub fn open_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.set_overlay(None, window, cx);
+        let engine = Arc::clone(&self.engine);
+        match navgator::settings::view(&engine) {
+            Ok(view) => {
+                let navigator = cx.weak_entity();
+                self.settings_view =
+                    Some(cx.new(|cx| SettingsView::new(engine, navigator, view, window, cx)));
+                cx.notify();
+            }
+            Err(error) => self.show_toast(error, true, window, cx),
+        }
+    }
+
+    pub fn close_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.settings_view = None;
+        self.apply_focus(window, cx);
+        self.reload(window, cx);
+        cx.notify();
+    }
+
+    // -------------------------------------------------------------- tasks
+
+    /// Run `work` off the UI thread. A progress overlay appears when it takes
+    /// a moment; an error stays on screen until the user closes it.
+    #[allow(clippy::too_many_arguments)]
+    fn run_task(
+        &mut self,
+        title: String,
+        first: String,
+        detachable: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+        work: impl FnOnce(&mut dyn FnMut(String)) -> Result<String, String> + Send + 'static,
+        done: impl FnOnce(&mut Self, String, &mut Window, &mut Context<Self>) + 'static,
+    ) {
+        let task = self.next_id();
+        self.set_overlay(
+            Some(Overlay::Progress(Progress {
+                task,
+                title: title.clone(),
+                messages: vec![first],
+                error: None,
+                detachable,
+                visible: false,
+            })),
+            window,
+            cx,
+        );
+        cx.spawn_in(window, async move |this, cx| {
+            cx.background_executor().timer(PROGRESS_DELAY).await;
+            this.update(cx, |this, cx| {
+                if let Some(progress) = this.progress(task) {
+                    progress.visible = true;
+                    cx.notify();
+                }
+            })
+            .ok();
+        })
+        .detach();
+
+        let (messages, mut incoming) = tokio::sync::mpsc::unbounded_channel::<String>();
+        let work = cx.background_spawn(async move {
+            // A closed channel means the app quits; the work still finishes.
+            work(&mut |text| {
+                let _ = messages.send(text);
+            })
+        });
+        cx.spawn_in(window, async move |this, cx: &mut AsyncWindowContext| {
+            while let Some(text) = incoming.recv().await {
+                this.update(cx, |this, cx| {
+                    if let Some(progress) = this.progress(task) {
+                        progress.messages.push(text);
+                        cx.notify();
+                    }
+                })
+                .ok();
+            }
+            let result = work.await;
+            this.update_in(cx, |this, window, cx| match result {
+                Ok(value) => {
+                    if this.progress(task).is_some() {
+                        this.set_overlay(None, window, cx);
+                    }
+                    done(this, value, window, cx);
+                }
+                Err(error) => {
+                    // The overlay may be gone or the panel hidden; an error
+                    // must not get lost.
+                    if this.progress(task).is_none() {
+                        let progress = Progress {
+                            task,
+                            title,
+                            messages: Vec::new(),
+                            error: None,
+                            detachable,
+                            visible: true,
+                        };
+                        this.set_overlay(Some(Overlay::Progress(progress)), window, cx);
+                    }
+                    if let Some(progress) = this.progress(task) {
+                        progress.error = Some(error);
+                        progress.visible = true;
+                    }
+                    if !this.visible {
+                        this.show(window, cx);
+                    }
+                    cx.notify();
+                }
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    fn progress(&mut self, task: u64) -> Option<&mut Progress> {
+        match &mut self.overlay {
+            Some(Overlay::Progress(progress)) if progress.task == task => Some(progress),
+            _ => None,
+        }
+    }
+
+    // ------------------------------------------------------------ actions
+
+    /// Resolve the path of `row` (default: the selection), then act on it. A
+    /// remote branch becomes a checkout first.
+    pub fn start_target(
+        &mut self,
+        action: TargetAction,
+        row: Option<usize>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let uses_tab = row.is_none_or(|row| row == self.selected)
+            && matches!(self.focus, Focus::Preview | Focus::Detail);
+        if let Some(row) = row {
+            self.select(row, cx);
+        }
+        self.pin_selection();
+        let Some(row) = self.row() else { return };
+        let (kind, name) = (row.kind, row_text(row));
+        let Some(entry) = self.engine.entry(&row.id) else {
+            return;
+        };
+        if matches!(kind, EntryKind::RemoteBranch) {
+            let verb = match self.settings.branch.on_select {
+                BranchSelectBehavior::Worktree => "Creating",
+                BranchSelectBehavior::Checkout => "Checking out",
+            };
+            let engine = Arc::clone(&self.engine);
+            self.run_task(
+                format!("{verb} {name}"),
+                "Starting".to_string(),
+                false,
+                window,
+                cx,
+                move |progress| engine.select_branch(&entry, progress),
+                move |this, path, window, cx| {
+                    this.forget_previews();
+                    this.dispatch(action, path, window, cx);
+                },
+            );
+            return;
+        }
+        let tab = uses_tab.then(|| self.active_tab()).flatten();
+        let path = target_path(&entry, tab.map(|tab| tab.path));
+        self.dispatch(action, path, window, cx);
+    }
+
+    fn dispatch(
+        &mut self,
+        action: TargetAction,
+        path: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match action {
+            TargetAction::Picker => self.open_actions(path, window, cx),
+            TargetAction::Primary => match self.engine.visible_actions(&path, "").first() {
+                Some(&index) => self.run_action(ActionRef::Index { index }, path, window, cx),
+                None => self.open_actions(path, window, cx),
+            },
+            TargetAction::Configured(id) => {
+                self.run_action(ActionRef::Id { id }, path, window, cx);
+            }
+        }
+    }
+
+    /// The label of the action that Enter runs, for the footer.
+    pub fn primary_label(&self) -> Option<String> {
+        let path = self
+            .active_tab()
+            .map(|tab| tab.path)
+            .or_else(|| self.row().map(|row| row.metadata_path.clone()))?;
+        let index = *self.engine.visible_actions(&path, "").first()?;
+        Some(self.settings.actions.items[index].label.clone())
+    }
+
+    pub fn open_actions(&mut self, path: String, window: &mut Window, cx: &mut Context<Self>) {
+        let visible = self.engine.visible_actions(&path, "");
+        self.picker_scroll.scroll_to_item(0);
+        self.set_overlay(
+            Some(Overlay::Actions {
+                path,
+                query: String::new(),
+                selected: 0,
+                visible,
+            }),
+            window,
+            cx,
+        );
+    }
+
+    pub fn run_action(
+        &mut self,
+        action: ActionRef,
+        path: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let items = &self.settings.actions.items;
+        let definition = match &action {
+            ActionRef::Index { index } => items.get(*index),
+            ActionRef::Id { id } => items
+                .iter()
+                .find(|item| item.id.as_deref() == Some(id.as_str())),
+        };
+        let label = definition.map_or_else(|| "action".to_string(), |item| item.label.clone());
+        let in_terminal = definition.is_some_and(|item| item.terminal);
+        let terminal = self.settings.app.terminal.clone();
+        let engine = Arc::clone(&self.engine);
+        self.run_task(
+            format!("Running {label}"),
+            path.clone(),
+            true,
+            window,
+            cx,
+            move |_| {
+                let mut runnable = engine.runnable_action(&action, &path)?;
+                if in_terminal {
+                    runnable = platform::in_terminal(runnable, terminal.as_deref())?;
+                }
+                let output = run_captured(runnable)?;
+                engine.record_run(&path)?;
+                Ok(output)
+            },
+            |this, _output, window, cx| {
+                // Running an action is a deliberate choice: the user is done
+                // with the navigator.
+                if this.overlay.is_none() {
+                    this.dismiss(true, window, cx);
+                }
+            },
+        );
+    }
+
+    pub fn delete_worktree(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.pin_selection();
+        let Some(row) = self.row() else { return };
+        if !matches!(row.kind, EntryKind::Worktree) {
+            return;
+        }
+        let name = row_text(row);
+        let Some(entry) = self.engine.entry(&row.id) else {
+            return;
+        };
+        let engine = Arc::clone(&self.engine);
+        self.run_task(
+            format!("Delete {name}"),
+            "Starting safety checks".to_string(),
+            false,
+            window,
+            cx,
+            move |progress| engine.delete_worktree(&entry, progress),
+            |this, path, window, cx| {
+                this.forget_previews();
+                this.show_toast(format!("Deleted {path}"), false, window, cx);
+            },
+        );
+    }
+
+    /// The checkouts on disk changed; load every preview again.
+    fn forget_previews(&mut self) {
+        self.epoch += 1;
+        self.previews.clear();
+        self.opened = None;
+    }
+
+    pub fn toggle_remotes(&mut self, cx: &mut Context<Self>) {
+        self.pin_selection();
+        self.remotes = !self.remotes;
+        self.remote_note = None;
+        if self.remotes {
+            match self.row().and_then(|row| self.engine.entry(&row.id)) {
+                Some(entry) => self.engine.load_remote_branches(entry),
+                None => self.remote_note = Some("No repo selected".to_string()),
+            }
+        }
+        self.refresh(cx);
+    }
+
+    pub fn set_sort(&mut self, sort: SortMode, cx: &mut Context<Self>) {
+        self.sort = sort;
+        self.stick_to_first = true;
+        self.refresh(cx);
+    }
+
+    pub fn copy_path(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let tab = matches!(self.focus, Focus::Preview | Focus::Detail)
+            .then(|| self.active_tab())
+            .flatten()
+            .map(|tab| tab.path);
+        let Some(entry) = self.row().and_then(|row| self.engine.entry(&row.id)) else {
+            return;
+        };
+        let path = target_path(&entry, tab);
+        cx.write_to_clipboard(ClipboardItem::new_string(path.clone()));
+        self.show_toast(format!("Copied {path}"), false, window, cx);
+    }
+
+    // --------------------------------------------------------------- tags
+
+    pub fn filter_by_tag(&mut self, tag: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let query = toggle_tag_filter(&self.query, tag);
+        self.set_query(query, window, cx);
+        self.set_focus(Focus::Search, window, cx);
+    }
+
+    pub fn edit_tags(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.pin_selection();
+        let Some(row) = self.row() else { return };
+        let path = row.metadata_path.clone();
+        let tags = row.tags.iter().map(|tag| tag.name.clone()).collect();
+        let suggestions = collect_tag_suggestions(&self.engine.store().tags);
+        let input = cx.new(|cx| InputState::new(window, cx).placeholder("new tag"));
+        self.tag_edit = Some(TagEdit {
+            path,
+            tags,
+            input,
+            suggestions,
+        });
+        self.set_focus(Focus::TagEdit, window, cx);
+    }
+
+    /// Known tags that contain the typed text and are not set yet.
+    pub fn tag_suggestions(&self, cx: &gpui::App) -> Vec<String> {
+        let Some(edit) = &self.tag_edit else {
+            return Vec::new();
+        };
+        let typed = edit.input.read(cx).value().trim().to_lowercase();
+        edit.suggestions
+            .iter()
+            .filter(|tag| !edit.tags.contains(tag) && tag.to_lowercase().contains(&typed))
+            .cloned()
+            .collect()
+    }
+
+    pub fn add_tag(&mut self, tag: String, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(edit) = &mut self.tag_edit {
+            if !edit.tags.contains(&tag) {
+                edit.tags.push(tag);
+            }
+            let input = edit.input.clone();
+            input.update(cx, |input, cx| {
+                input.set_value("", window, cx);
+                input.focus(window, cx);
+            });
+            cx.notify();
+        }
+    }
+
+    pub fn remove_tag(&mut self, tag: &str, cx: &mut Context<Self>) {
+        if let Some(edit) = &mut self.tag_edit {
+            edit.tags.retain(|kept| kept != tag);
+            cx.notify();
+        }
+    }
+
+    /// Turn the typed text into a tag; a known tag that starts with it wins.
+    fn commit_tag_input(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(edit) = &self.tag_edit else { return };
+        let raw = edit.input.read(cx).value().trim().to_string();
+        if raw.is_empty() {
+            return;
+        }
+        let lower = raw.to_lowercase();
+        let chosen = edit
+            .suggestions
+            .iter()
+            .find(|tag| tag.to_lowercase().starts_with(&lower))
+            .cloned()
+            .unwrap_or(raw);
+        self.add_tag(chosen, window, cx);
+    }
+
+    pub fn save_tags(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.commit_tag_input(window, cx);
+        let Some(edit) = self.tag_edit.take() else {
+            return;
+        };
+        if let Err(error) = self.engine.save_tags(edit.path, edit.tags) {
+            self.show_toast(error, true, window, cx);
+        }
+        self.set_focus(Focus::Preview, window, cx);
+    }
+
+    fn cancel_tags(&mut self, cx: &mut Context<Self>) {
+        self.tag_edit = None;
+        cx.notify();
+    }
+
+    pub fn close_tags(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.cancel_tags(cx);
+        self.set_focus(Focus::Preview, window, cx);
+    }
+
+    // ------------------------------------------------------------- create
+
+    pub fn open_create(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.settings.create.items.is_empty() {
+            return;
+        }
+        self.pin_selection();
+        let tab = matches!(self.focus, Focus::Preview | Focus::Detail)
+            .then(|| self.active_tab())
+            .flatten()
+            .map(|tab| tab.path);
+        let path = self
+            .row()
+            .and_then(|row| self.engine.entry(&row.id))
+            .map(|entry| target_path(&entry, tab));
+        self.set_overlay(
+            Some(Overlay::CreatePicker {
+                path,
+                query: String::new(),
+                selected: 0,
+            }),
+            window,
+            cx,
+        );
+    }
+
+    pub fn open_create_form(
+        &mut self,
+        index: usize,
+        path: Option<String>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let settings = Arc::clone(&self.settings);
+        let Some(item) = settings.create.items.get(index) else {
+            return;
+        };
+        if item.prompts.is_empty() {
+            self.start_create(index, path, Vec::new(), window, cx);
+            return;
+        }
+        let values = initial_prompt_values(item, path.as_deref());
+        self.show_create_form(index, path, values, 0, None, window, cx);
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn show_create_form(
+        &mut self,
+        index: usize,
+        path: Option<String>,
+        values: Vec<String>,
+        active: usize,
+        error: Option<String>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let inputs = values
+            .into_iter()
+            .map(|value| cx.new(|cx| InputState::new(window, cx).default_value(value)))
+            .collect::<Vec<Entity<InputState>>>();
+        let subscriptions = inputs
+            .iter()
+            .enumerate()
+            .map(|(prompt, input)| {
+                cx.subscribe_in(
+                    input,
+                    window,
+                    move |this, _, event, window, cx| match event {
+                        InputEvent::Change => this.create_input_changed(prompt, window, cx),
+                        InputEvent::Focus => this.activate_prompt(prompt, cx),
+                        _ => {}
+                    },
+                )
+            })
+            .collect();
+        self.set_overlay(
+            Some(Overlay::CreateForm(CreateForm {
+                index,
+                path,
+                inputs,
+                active,
+                error,
+                suggestions: Vec::new(),
+                suggestion: 0,
+                completions: false,
+                _subscriptions: subscriptions,
+            })),
+            window,
+            cx,
+        );
+        self.load_suggestions(cx);
+    }
+
+    fn form(&mut self) -> Option<&mut CreateForm> {
+        match &mut self.overlay {
+            Some(Overlay::CreateForm(form)) => Some(form),
+            _ => None,
+        }
+    }
+
+    fn form_values(&self, cx: &gpui::App) -> Vec<String> {
+        match &self.overlay {
+            Some(Overlay::CreateForm(form)) => form
+                .inputs
+                .iter()
+                .map(|input| input.read(cx).value().to_string())
+                .collect(),
+            _ => Vec::new(),
+        }
+    }
+
+    fn activate_prompt(&mut self, prompt: usize, cx: &mut Context<Self>) {
+        let Some(form) = self.form() else { return };
+        if form.active != prompt {
+            form.active = prompt;
+            form.completions = false;
+            form.suggestion = 0;
+            self.load_suggestions(cx);
+            cx.notify();
+        }
+    }
+
+    /// Later prompts can take their default from earlier values.
+    fn create_input_changed(&mut self, prompt: usize, window: &mut Window, cx: &mut Context<Self>) {
+        let values = self.form_values(cx);
+        let settings = Arc::clone(&self.settings);
+        let Some(form) = self.form() else { return };
+        form.error = None;
+        let filled = refill_dependent_defaults(
+            &settings.create.items[form.index],
+            form.path.as_deref(),
+            &values,
+            prompt,
+        );
+        let changed = form
+            .inputs
+            .iter()
+            .zip(filled)
+            .zip(&values)
+            .filter(|((_, new), old)| new != *old)
+            .map(|((input, new), _)| (input.clone(), new))
+            .collect::<Vec<_>>();
+        for (input, value) in changed {
+            input.update(cx, |input, cx| input.set_value(value, window, cx));
+        }
+        self.load_suggestions(cx);
+        cx.notify();
+    }
+
+    fn load_suggestions(&mut self, cx: &mut Context<Self>) {
+        let settings = Arc::clone(&self.settings);
+        let values = self.form_values(cx);
+        let Some(form) = self.form() else { return };
+        let active = form.active;
+        let is_path = settings.create.items[form.index]
+            .prompts
+            .get(active)
+            .is_some_and(|prompt| prompt.kind == CreatePromptKind::Path);
+        if !is_path {
+            form.suggestions.clear();
+            form.completions = false;
+            return;
+        }
+        let value = values.get(active).cloned().unwrap_or_default();
+        let request = self.next_id();
+        cx.spawn(async move |this, cx| {
+            let suggestions = cx
+                .background_spawn(async move { path_suggestions_for_input(&value) })
+                .await;
+            this.update(cx, |this, cx| {
+                // A newer request, or any newer task, replaces this one.
+                if this.counter != request {
+                    return;
+                }
+                if let Some(form) = this.form().filter(|form| form.active == active) {
+                    form.suggestion = form.suggestion.min(suggestions.len().saturating_sub(1));
+                    form.completions &= !suggestions.is_empty();
+                    form.suggestions = suggestions;
+                    cx.notify();
+                }
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    pub fn accept_suggestion(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(form) = self.form() else { return };
+        let Some(value) = form.suggestions.get(index).map(|item| item.value.clone()) else {
+            return;
+        };
+        form.completions = false;
+        let (input, active) = (form.inputs[form.active].clone(), form.active);
+        input.update(cx, |input, cx| {
+            input.set_value(value, window, cx);
+            input.focus(window, cx);
+        });
+        self.create_input_changed(active, window, cx);
+    }
+
+    pub fn submit_create(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let values = self.form_values(cx);
+        if let Some(form) = self.form() {
+            let (index, path) = (form.index, form.path.clone());
+            self.start_create(index, path, values, window, cx);
+        }
+    }
+
+    fn start_create(
+        &mut self,
+        index: usize,
+        path: Option<String>,
+        raw: Vec<String>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(item) = self.settings.create.items.get(index).cloned() else {
+            return;
+        };
+        let values = match validate_create_values(&item, &raw) {
+            Ok(values) => values,
+            Err(missing) => {
+                if let Some(form) = self.form() {
+                    form.active = missing.prompt_index;
+                    form.error = Some(missing.message);
+                    self.apply_focus(window, cx);
+                    cx.notify();
+                }
+                return;
+            }
+        };
+        let engine = Arc::clone(&self.engine);
+        self.run_task(
+            format!("Creating {}", item.label),
+            "Starting create recipe".to_string(),
+            false,
+            window,
+            cx,
+            move |progress| engine.create(&item, path.as_deref(), &values, progress),
+            |this, path, window, cx| {
+                this.forget_previews();
+                this.show_toast(format!("Created {path}"), false, window, cx);
+                this.open_actions(path, window, cx);
+            },
+        );
+    }
+
+    pub fn create_indexes(&self, query: &str) -> Vec<usize> {
+        filtered_create_indexes(&self.settings.create.items, query)
+    }
+
+    // --------------------------------------------------------------- keys
+
+    pub fn context(&self) -> BindingContext {
+        match &self.overlay {
+            None => self.focus.context(),
+            Some(Overlay::Actions { .. }) => BindingContext::ActionPicker,
+            Some(Overlay::CreatePicker { .. }) => BindingContext::CreatePicker,
+            Some(Overlay::CreateForm(form)) if form.completions => {
+                BindingContext::CreateCompletions
+            }
+            Some(Overlay::CreateForm(_)) => BindingContext::CreateForm,
+            Some(Overlay::Progress(progress)) if progress.error.is_none() => {
+                BindingContext::ProgressOverlay
+            }
+            Some(Overlay::Progress(_) | Overlay::Keys) => BindingContext::ErrorOverlay,
+        }
+    }
+
+    /// Handle a key before any widget sees it. Returns false to let the
+    /// focused text input have it.
+    pub fn on_key(
+        &mut self,
+        keystroke: &Keystroke,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        if let Some(settings) = self.settings_view.clone() {
+            return settings.update(cx, |settings, cx| settings.on_key(keystroke, window, cx));
+        }
+        let Some(event) = keys::key_event(keystroke) else {
+            return false;
+        };
+        if keystroke.key == "f1" {
+            let next = match self.overlay {
+                None => Some(Overlay::Keys),
+                Some(Overlay::Keys) => None,
+                Some(_) => return true,
+            };
+            self.set_overlay(next, window, cx);
+            return true;
+        }
+        // The usual macOS keys work next to the configured ones.
+        if keystroke.modifiers.platform && self.overlay.is_none() {
+            match keystroke.key.as_str() {
+                "," => {
+                    self.open_settings(window, cx);
+                    return true;
+                }
+                "k" => {
+                    self.start_target(TargetAction::Picker, None, window, cx);
+                    return true;
+                }
+                "w" => {
+                    self.dismiss(false, window, cx);
+                    return true;
+                }
+                _ => {}
+            }
+        }
+        let target = self
+            .settings
+            .keymap
+            .resolve(self.context(), &event)
+            .cloned();
+        if self.overlay.is_some() {
+            return self.on_overlay_key(keystroke, target, window, cx);
+        }
+        self.on_navigator_key(keystroke, &event, target, window, cx)
+    }
+
+    fn on_overlay_key(
+        &mut self,
+        keystroke: &Keystroke,
+        target: Option<BindingTarget>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let action = match &target {
+            Some(BindingTarget::Core(action)) => Some(*action),
+            _ => None,
+        };
+        let edit = || -> Option<Option<String>> {
+            if target.is_some() {
+                None
+            } else if keystroke.key == "backspace" {
+                Some(None)
+            } else {
+                keys::typed(keystroke).map(|text| Some(text.to_string()))
+            }
+        };
+        let apply = |query: &mut String, edit: Option<String>| match edit {
+            Some(text) => query.push_str(&text),
+            None => {
+                query.pop();
+            }
+        };
+        match &mut self.overlay {
+            None => return false,
+            Some(Overlay::Keys) => {
+                if matches!(
+                    action,
+                    Some(CoreAction::Cancel | CoreAction::Back | CoreAction::DismissOverlay)
+                ) {
+                    self.set_overlay(None, window, cx);
+                }
+            }
+            Some(Overlay::Progress(progress)) => {
+                // A git or create task cannot stop; an action can go on alone.
+                let closable = progress.error.is_some() || progress.detachable;
+                let close = matches!(
+                    action,
+                    Some(CoreAction::Cancel | CoreAction::Back | CoreAction::DismissOverlay)
+                ) || (progress.detachable && keystroke.key == "escape");
+                if closable && close {
+                    self.set_overlay(None, window, cx);
+                }
+            }
+            Some(Overlay::Actions {
+                path,
+                query,
+                selected,
+                visible,
+            }) => match action {
+                Some(CoreAction::Cancel) => self.set_overlay(None, window, cx),
+                Some(CoreAction::MoveUp | CoreAction::MoveDown) => {
+                    let delta = if action == Some(CoreAction::MoveUp) {
+                        -1
+                    } else {
+                        1
+                    };
+                    *selected = wrap(*selected, delta, visible.len());
+                    self.picker_scroll.scroll_to_item(*selected);
+                }
+                Some(CoreAction::Run | CoreAction::RunAndClose) => {
+                    if let Some(&index) = visible.get(*selected) {
+                        let path = path.clone();
+                        self.run_action(ActionRef::Index { index }, path, window, cx);
+                    }
+                }
+                _ => {
+                    if let Some(edit) = edit() {
+                        apply(query, edit);
+                        *visible = self.engine.visible_actions(path, query);
+                        *selected = (*selected).min(visible.len().saturating_sub(1));
+                    }
+                }
+            },
+            Some(Overlay::CreatePicker {
+                path,
+                query,
+                selected,
+            }) => {
+                let items = &self.settings.create.items;
+                let visible = filtered_create_indexes(items, query);
+                match action {
+                    Some(CoreAction::Cancel) => self.set_overlay(None, window, cx),
+                    Some(CoreAction::MoveUp) => *selected = wrap(*selected, -1, visible.len()),
+                    Some(CoreAction::MoveDown) => *selected = wrap(*selected, 1, visible.len()),
+                    Some(CoreAction::Confirm) => {
+                        if let Some(&index) = visible.get(*selected) {
+                            let path = path.clone();
+                            self.open_create_form(index, path, window, cx);
+                        }
+                    }
+                    _ => {
+                        if let Some(edit) = edit() {
+                            apply(query, edit);
+                            let count = filtered_create_indexes(items, query).len();
+                            *selected = (*selected).min(count.saturating_sub(1));
+                        }
+                    }
+                }
+            }
+            Some(Overlay::CreateForm(form)) => {
+                let count = form.inputs.len();
+                match action {
+                    Some(CoreAction::Back) => {
+                        let (path, selected) = (form.path.clone(), form.index);
+                        self.set_overlay(
+                            Some(Overlay::CreatePicker {
+                                path,
+                                query: String::new(),
+                                selected,
+                            }),
+                            window,
+                            cx,
+                        );
+                    }
+                    Some(CoreAction::Cancel) => self.set_overlay(None, window, cx),
+                    Some(CoreAction::Confirm) => self.submit_create(window, cx),
+                    Some(CoreAction::Accept) => {
+                        let index = form.suggestion;
+                        self.accept_suggestion(index, window, cx);
+                    }
+                    Some(CoreAction::MoveRight) => {
+                        // Inside the text, Right moves the cursor.
+                        let input = form.inputs[form.active].read(cx);
+                        if input.cursor() < input.value().len() || form.suggestions.is_empty() {
+                            return false;
+                        }
+                        form.completions = true;
+                    }
+                    Some(CoreAction::MoveLeft) => {
+                        if !form.completions {
+                            return false;
+                        }
+                        form.completions = false;
+                    }
+                    Some(CoreAction::MoveUp | CoreAction::MoveDown) => {
+                        let delta = if action == Some(CoreAction::MoveUp) {
+                            -1
+                        } else {
+                            1
+                        };
+                        if form.completions {
+                            form.suggestion = wrap(form.suggestion, delta, form.suggestions.len());
+                        } else {
+                            form.active = wrap(form.active, delta, count);
+                            form.suggestion = 0;
+                            form.error = None;
+                            self.apply_focus(window, cx);
+                            self.load_suggestions(cx);
+                        }
+                    }
+                    Some(CoreAction::ClearInput) => {
+                        let (input, active) = (form.inputs[form.active].clone(), form.active);
+                        input.update(cx, |input, cx| input.set_value("", window, cx));
+                        self.create_input_changed(active, window, cx);
+                    }
+                    // Other keys type into the active input.
+                    _ => return target.is_some(),
+                }
+            }
+        }
+        cx.notify();
+        true
+    }
+
+    fn on_navigator_key(
+        &mut self,
+        keystroke: &Keystroke,
+        event: &KeyEvent,
+        target: Option<BindingTarget>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let action = match &target {
+            Some(BindingTarget::Disabled) => return true,
+            Some(BindingTarget::Core(action)) => Some(*action),
+            Some(BindingTarget::Configured(id)) => {
+                self.start_target(TargetAction::Configured(id.clone()), None, window, cx);
+                return true;
+            }
+            None => None,
+        };
+        if self.focus == Focus::TagEdit {
+            return self.on_tag_key(action, window, cx);
+        }
+        match action {
+            Some(CoreAction::Navigate) => {
+                self.start_target(TargetAction::Primary, None, window, cx);
+            }
+            Some(CoreAction::Actions) => {
+                self.start_target(TargetAction::Picker, None, window, cx);
+            }
+            Some(CoreAction::Create) => self.open_create(window, cx),
+            Some(CoreAction::CopyPath) => self.copy_path(window, cx),
+            Some(CoreAction::DeleteWorktree) => self.delete_worktree(window, cx),
+            Some(CoreAction::ToggleRemotes) => self.toggle_remotes(cx),
+            Some(CoreAction::EditTags) => self.edit_tags(window, cx),
+            Some(CoreAction::CycleSort) => self.set_sort(self.sort.next(), cx),
+            Some(CoreAction::Cancel) => {
+                if self.focus != Focus::Search {
+                    self.set_focus(Focus::Search, window, cx);
+                } else if !self.query.is_empty() {
+                    self.set_query(String::new(), window, cx);
+                } else {
+                    self.dismiss(true, window, cx);
+                }
+            }
+            _ => {
+                return match self.focus {
+                    Focus::Search => self.on_search_key(action, window, cx),
+                    Focus::Preview => self.on_preview_key(keystroke, event, action, window, cx),
+                    _ => self.on_detail_key(action, window, cx),
+                }
+            }
+        }
+        true
+    }
+
+    fn on_search_key(
+        &mut self,
+        action: Option<CoreAction>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        match action {
+            Some(CoreAction::MoveUp) => self.select(self.selected.saturating_sub(1), cx),
+            Some(CoreAction::MoveDown) => self.select(self.selected + 1, cx),
+            Some(CoreAction::PageUp) => self.select(self.selected.saturating_sub(10), cx),
+            Some(CoreAction::PageDown) => {
+                let last = self.results.rows.len().saturating_sub(1);
+                self.select((self.selected + 10).min(last), cx);
+            }
+            Some(CoreAction::MoveRight) => {
+                let input = self.search.read(cx);
+                if input.cursor() < input.value().len() {
+                    return false;
+                }
+                self.pin_selection();
+                self.set_focus(Focus::Preview, window, cx);
+            }
+            Some(CoreAction::ClearInput) => self.set_query(String::new(), window, cx),
+            _ => return false,
+        }
+        true
+    }
+
+    /// Scroll a panel. Returns false when it is already at that end.
+    fn scroll(handle: &ScrollHandle, action: CoreAction, line: Pixels) -> bool {
+        let (offset, max) = (handle.offset().y, handle.max_offset().y.abs());
+        let page = handle.bounds().size.height * 0.9;
+        let next = match action {
+            CoreAction::MoveUp => offset + line * 3.,
+            CoreAction::MoveDown => offset - line * 3.,
+            CoreAction::PageUp => offset + page,
+            CoreAction::PageDown => offset - page,
+            CoreAction::MoveHome => px(0.),
+            CoreAction::MoveEnd => -max,
+            _ => return false,
+        }
+        .clamp(-max, px(0.));
+        let moved = (next - offset).abs() > px(0.5);
+        handle.set_offset(gpui::point(px(0.), next));
+        moved
+    }
+
+    fn on_preview_key(
+        &mut self,
+        keystroke: &Keystroke,
+        event: &KeyEvent,
+        action: Option<CoreAction>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let line = window.rem_size() * 1.3;
+        match action {
+            Some(CoreAction::ClearInput) => {
+                self.worktree_filter.clear();
+                self.select_tab(0, cx);
+            }
+            Some(CoreAction::MoveLeft) => {
+                if !self.move_tab(-1, cx) {
+                    self.set_focus(Focus::Search, window, cx);
+                }
+            }
+            Some(CoreAction::MoveRight) => {
+                if !self.move_tab(1, cx) && !self.detail_tabs().is_empty() {
+                    self.set_focus(Focus::Detail, window, cx);
+                }
+            }
+            Some(CoreAction::MoveUp) => {
+                if !Self::scroll(&self.preview_scroll, CoreAction::MoveUp, line)
+                    && !self.move_tab(-1, cx)
+                {
+                    self.set_focus(Focus::Search, window, cx);
+                }
+            }
+            Some(CoreAction::MoveDown) => {
+                if !Self::scroll(&self.preview_scroll, CoreAction::MoveDown, line)
+                    && !self.move_tab(1, cx)
+                    && !self.detail_tabs().is_empty()
+                {
+                    self.set_focus(Focus::Detail, window, cx);
+                }
+            }
+            Some(action) => {
+                Self::scroll(&self.preview_scroll, action, line);
+            }
+            // Typing filters the worktree tabs by label or path.
+            None => {
+                if event.code == crossterm::event::KeyCode::Backspace {
+                    self.worktree_filter.pop();
+                } else if let Some(text) = keys::typed(keystroke) {
+                    self.worktree_filter.push_str(text);
+                } else {
+                    return false;
+                }
+                self.select_tab(0, cx);
+            }
+        }
+        cx.notify();
+        true
+    }
+
+    fn on_detail_key(
+        &mut self,
+        action: Option<CoreAction>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let line = window.rem_size() * 1.3;
+        match action {
+            Some(CoreAction::MoveLeft) => match self.detail_index() {
+                0 => self.set_focus(Focus::Preview, window, cx),
+                index => self.select_detail(index - 1, cx),
+            },
+            Some(CoreAction::MoveRight) => {
+                let next = self.detail_index() + 1;
+                if next < self.detail_tabs().len() {
+                    self.select_detail(next, cx);
+                } else {
+                    self.set_focus(Focus::Preview, window, cx);
+                }
+            }
+            Some(CoreAction::MoveUp) => {
+                if !Self::scroll(&self.detail_scroll, CoreAction::MoveUp, line) {
+                    self.set_focus(Focus::Preview, window, cx);
+                }
+            }
+            Some(action) => {
+                Self::scroll(&self.detail_scroll, action, line);
+            }
+            None => return false,
+        }
+        cx.notify();
+        true
+    }
+
+    fn on_tag_key(
+        &mut self,
+        action: Option<CoreAction>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let Some(edit) = &mut self.tag_edit else {
+            return false;
+        };
+        match action {
+            Some(CoreAction::Confirm) => self.save_tags(window, cx),
+            Some(CoreAction::Accept) => self.commit_tag_input(window, cx),
+            Some(CoreAction::RemoveLastTag) => {
+                // With text in the input, Backspace edits the text instead.
+                if !edit.input.read(cx).value().is_empty() {
+                    return false;
+                }
+                edit.tags.pop();
+                cx.notify();
+            }
+            Some(CoreAction::ClearInput) => {
+                let input = edit.input.clone();
+                input.update(cx, |input, cx| input.set_value("", window, cx));
+            }
+            Some(CoreAction::Cancel) => self.close_tags(window, cx),
+            Some(CoreAction::CopyPath) => self.copy_path(window, cx),
+            Some(CoreAction::CycleSort) => self.set_sort(self.sort.next(), cx),
+            _ => return false,
+        }
+        true
+    }
+
+    /// Route every keystroke of the window through `on_key`.
+    pub fn intercept_keys(this: &WeakEntity<Self>, cx: &mut gpui::App) -> Subscription {
+        let this = this.clone();
+        cx.intercept_keystrokes(move |event, window, cx| {
+            let handled = this
+                .update(cx, |this, cx| this.on_key(&event.keystroke, window, cx))
+                .unwrap_or(false);
+            if handled {
+                cx.stop_propagation();
+            }
+        })
+    }
+
+    pub fn close_overlay(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let running = matches!(
+            &self.overlay,
+            Some(Overlay::Progress(progress)) if progress.error.is_none() && !progress.detachable
+        );
+        if !running {
+            self.set_overlay(None, window, cx);
+        }
+    }
+
+    pub fn show_keys(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.set_overlay(Some(Overlay::Keys), window, cx);
+    }
+}
+
+fn today() -> String {
+    let now = navgator::metadata::format_epoch_minutes(gator::xdg::unix_timestamp() as i64);
+    now.split_whitespace()
+        .next()
+        .unwrap_or_default()
+        .to_string()
+}
+
+/// The tab a result opens on: its preferred worktree, else the first tab.
+fn preferred_tab(local: &navgator::engine::LocalPreview) -> usize {
+    local
+        .preferred_path
+        .as_ref()
+        .and_then(|path| local.tabs.iter().position(|tab| &tab.path == path))
+        .unwrap_or(0)
+}
