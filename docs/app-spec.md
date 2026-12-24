@@ -25,7 +25,7 @@
 16. An action with `terminal = true` runs in a new terminal window. `app.terminal` sets the program; the default is Ghostty when it is installed, else Terminal.
 17. Other actions run without a terminal. Stdin is closed and the app captures the output.
 18. After an action succeeds, the panel hides. When an action fails, the panel shows the error, also when it was hidden.
-19. Esc on a running action closes its overlay and lets the action go on. Its success then changes nothing on screen; its error waits until the open form, settings or tag editor closes. A git or create task cannot close.
+19. Esc on a running action closes its overlay and lets the action go on. Its success then changes nothing on screen; its error waits until the open form, settings or tag editor closes. A git or create task cannot close. After a failed create task, the form returns with its values.
 20. A task that ends within 180 ms shows no overlay.
 21. In the navigator, Esc moves the focus to the search, then clears the query, then hides the panel.
 22. Cmd+K opens the action picker, Cmd+comma opens the settings, Cmd+W hides the panel and F1 lists every key binding. These work next to the configured keys.
@@ -35,7 +35,7 @@
 ## Freshness and speed
 
 25. The search runs on every key press, without a delay.
-26. The files of a row load after the selection stays on it for 50 ms; git, GitHub and the neighbor rows after 120 ms. A held arrow key loads nothing.
+26. The files of a row load at once. During fast moves, such as a held arrow key, they wait until the selection rests for 120 ms. git, GitHub and the neighbor rows always wait for that.
 27. When the panel shows, cached previews stay on screen while the app loads them again.
 28. When the panel shows and the last read is older than 10 seconds, the app reads the config, the folders, the dates and the tags again.
 

@@ -154,8 +154,13 @@ impl SettingsView {
                     cx.notify();
                 }
             }),
-            cx.subscribe(&toml, |_, _, event, cx| {
+            cx.subscribe(&toml, |this: &mut Self, _, event, cx| {
                 if matches!(event, InputEvent::Change) {
+                    // A new edit needs a new warning, and "Saved" is over.
+                    if this.tab == Tab::Toml && this.is_dirty(cx) {
+                        this.warned = false;
+                        this.status = None;
+                    }
                     cx.notify();
                 }
             }),
@@ -224,12 +229,18 @@ impl SettingsView {
     }
 
     fn show(&mut self, view: View, window: &mut Window, cx: &mut Context<Self>) {
-        self.draft = view.values.clone();
-        let text = view.text.clone();
-        self.toml
-            .update(cx, |toml, cx| toml.set_value(text, window, cx));
+        // Replacing the same text would lose the cursor, the scroll position
+        // and the undo history.
+        if self.toml.read(cx).value() != view.text.as_str() {
+            let text = view.text.clone();
+            self.toml
+                .update(cx, |toml, cx| toml.set_value(text, window, cx));
+        }
+        if self.draft != view.values {
+            self.draft = view.values.clone();
+            self.inputs.clear();
+        }
         self.view = view;
-        self.inputs.clear();
         self.new_keys.clear();
         self.completing = None;
         self.recording = None;
@@ -345,6 +356,10 @@ impl SettingsView {
         });
     }
 
+    pub fn show_toml(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.switch_tab(Tab::Toml, window, cx);
+    }
+
     fn switch_tab(&mut self, tab: Tab, window: &mut Window, cx: &mut Context<Self>) {
         if self.tab == tab {
             return;
@@ -385,7 +400,10 @@ impl SettingsView {
                 .filter
                 .update(cx, |filter, cx| filter.focus(window, cx)),
             ("w", true) => self.close(window, cx),
-            ("escape", _) if self.completing.take().is_some() => cx.notify(),
+            ("escape", _) if self.choices() > 0 => {
+                self.completing = None;
+                cx.notify();
+            }
             ("up" | "down", false) if self.choices() > 0 => {
                 let count = self.choices();
                 let next = match (self.choice, keystroke.key == "up") {

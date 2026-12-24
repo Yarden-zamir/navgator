@@ -420,6 +420,8 @@ type Step = (&'static str, fn(&Demo, &mut Ui));
 
 fn main() {
     let demo = Demo::create();
+    // First of all: no test may touch the real screen.
+    navgator_app::platform::stay_offscreen();
     let mut ui = Ui::open();
     let steps: &[Step] = &[
         ("lists projects and worktrees", lists_projects),
@@ -458,11 +460,25 @@ fn main() {
             "typing during a save keeps outside edits",
             overlapping_saves,
         ),
+        (
+            "a click on a button leaves the keyboard in the search",
+            click_focus,
+        ),
+        ("a failed create gives the form back", failed_create),
+        ("new TOML edits need a new warning", toml_warning),
+        ("a held arrow key waits before it loads", held_arrow),
         ("a wide screen puts the details beside the files", wide),
     ];
     for (name, step) in steps {
         let start = Instant::now();
         step(&demo, &mut ui);
+        ui.with(|_, window, _| {
+            assert_eq!(
+                window.viewport_size(),
+                page_size(),
+                "{name}: it stays offscreen"
+            );
+        });
         println!("ok   {name} ({:.1} s)", start.elapsed().as_secs_f32());
     }
     println!("\n{} UI checks passed", steps.len());
@@ -1017,12 +1033,7 @@ fn setting_completions(_: &Demo, ui: &mut Ui) {
     ui.shot("setting-completions");
     ui.keys("enter");
     ui.with(|_, _, cx| assert_eq!(settings.read(cx).choices(), 0, "Enter takes one"));
-    ui.keys("escape escape escape");
-    ui.with(|navigator, window, cx| {
-        if navigator.settings_view.is_some() {
-            navigator.close_settings(window, cx);
-        }
-    });
+    ui.with(|navigator, window, cx| navigator.close_settings(window, cx));
 }
 
 fn overlapping_saves(demo: &Demo, ui: &mut Ui) {
@@ -1064,12 +1075,99 @@ fn overlapping_saves(demo: &Demo, ui: &mut Ui) {
     ui.settle();
 }
 
+fn click_focus(_: &Demo, ui: &mut Ui) {
+    ui.with(|navigator, window, cx| {
+        navigator.set_focus(Focus::Search, window, cx);
+        navigator.set_query(String::new(), window, cx);
+    });
+    ui.settle();
+    // The empty middle of the footer belongs to the page.
+    let place = ui.with(|_, window, _| {
+        let size = window.viewport_size();
+        gpui::point(size.width * 0.8, size.height - px(8.))
+    });
+    ui.cx
+        .simulate_click(ui.window, place, gpui::Modifiers::default());
+    ui.settle();
+    ui.text("kelp");
+    ui.with(|navigator, window, cx| {
+        assert_eq!(navigator.query, "kelp");
+        navigator.set_query(String::new(), window, cx);
+    });
+}
+
+fn failed_create(_: &Demo, ui: &mut Ui) {
+    ui.with(|navigator, window, cx| {
+        let mut item = navigator.settings.create.items[0].clone();
+        item.prompts.truncate(1);
+        item.shell = "echo no >&2; exit 1".to_string();
+        item.success_path = "/".to_string();
+        navigator.open_create_form(0, item, None, window, cx);
+    });
+    ui.text("anemone-2");
+    ui.keys("enter");
+    ui.wait_for("the error", |navigator| overlay_name(navigator) == "error");
+    ui.keys("escape");
+    ui.with(|navigator, _, cx| {
+        let Some(Overlay::CreateForm(form)) = &navigator.overlay else {
+            panic!("the form returns");
+        };
+        assert_eq!(form.inputs[0].read(cx).value().as_str(), "anemone-2");
+    });
+    ui.keys("ctrl-c");
+}
+
+fn toml_warning(_: &Demo, ui: &mut Ui) {
+    ui.keys("cmd-,");
+    let settings = ui.with(|navigator, window, cx| {
+        let settings = navigator.settings_view.clone().expect("the settings open");
+        settings.update(cx, |settings, cx| settings.show_toml(window, cx));
+        settings
+    });
+    ui.settle();
+    ui.text("# one");
+    ui.keys("escape");
+    ui.text("# two");
+    ui.keys("escape");
+    assert!(
+        ui.with(|navigator, _, _| navigator.settings_view.is_some()),
+        "it warns again"
+    );
+    ui.with(|_, _, cx| assert!(settings.read(cx).is_dirty(cx)));
+    ui.keys("escape");
+    ui.wait_for("the settings close", |navigator| {
+        navigator.settings_view.is_none()
+    });
+}
+
+fn held_arrow(_: &Demo, ui: &mut Ui) {
+    ui.with(|navigator, _, cx| {
+        navigator.select(0, cx);
+        // The first move may load at once, the ones right after it may not.
+        navigator.select(1, cx);
+        for row in 2..7 {
+            navigator.select(row, cx);
+            assert!(!navigator.has_looked(), "row {row} waits");
+        }
+    });
+    ui.settle();
+    assert!(ui.with(|navigator, _, _| navigator.has_looked()));
+}
+
 fn wide(_: &Demo, ui: &mut Ui) {
     // 1720 points at 15 points per rem is a large external screen.
     let is_wide = page_size().width >= px(1600.);
     ui.with(|navigator, window, cx| navigator.set_query("mangrove".to_string(), window, cx));
     ui.wait_for("details", |navigator| navigator.detail_tabs().len() == 2);
-    ui.with(|navigator, _, _| assert_eq!(navigator.wide, is_wide));
+    ui.with(|navigator, window, _| {
+        assert_eq!(
+            navigator.wide,
+            is_wide,
+            "{:?} at {:?} per rem",
+            window.viewport_size(),
+            window.rem_size()
+        );
+    });
     ui.shot("page");
 }
 

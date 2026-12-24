@@ -40,9 +40,9 @@ use std::{
 /// Wait this long after the last selection move before git, GitHub and the
 /// neighbor rows load, so holding an arrow key starts no process per row.
 const SETTLE: Duration = Duration::from_millis(120);
-/// Shorter: the selection stays long enough on a row to read its files. A held
-/// arrow key moves on faster than this.
-const LOOK: Duration = Duration::from_millis(50);
+/// Moves that follow each other faster than this come from a held key or from
+/// typing. Each preview starts several processes, so those wait for `SETTLE`.
+const REPEAT: Duration = Duration::from_millis(200);
 /// A task that finishes sooner shows no progress overlay.
 const PROGRESS_DELAY: Duration = Duration::from_millis(180);
 /// Read the folders and the config again when the panel shows and the last
@@ -126,6 +126,9 @@ pub enum Overlay {
 
 pub struct Progress {
     task: u64,
+    /// The form that started the task. It returns when the user closes the
+    /// error, so nothing has to be typed again.
+    form: Option<Box<CreateForm>>,
     pub title: String,
     pub messages: Vec<String>,
     pub error: Option<String>,
@@ -198,7 +201,10 @@ pub struct Navigator {
     gits: Slots<Option<GitSummary>>,
     pages: Slots<Option<GithubPage>>,
     epoch: u64,
-    /// The entry that the selection stayed on for `LOOK`: its files load.
+    /// The entry that is selected, and when the selection moved to it.
+    current: Option<String>,
+    moved: Instant,
+    /// The entry whose files load.
     looked: Option<String>,
     /// The entry that it stayed on for `SETTLE`: its details load.
     rested: Option<String>,
@@ -214,6 +220,7 @@ pub struct Navigator {
     resolving: u64,
     pub quitting: bool,
     pub completion_scroll: ScrollHandle,
+    pub overlay_scroll: ScrollHandle,
     /// The entry whose preferred tab is already selected.
     opened: Option<String>,
     pub tab: usize,
@@ -366,6 +373,8 @@ impl Navigator {
             gits: HashMap::new(),
             pages: HashMap::new(),
             epoch: 0,
+            current: None,
+            moved: Instant::now(),
             looked: None,
             rested: None,
             tab_path: None,
@@ -375,6 +384,7 @@ impl Navigator {
             resolving: 0,
             quitting: false,
             completion_scroll: ScrollHandle::new(),
+            overlay_scroll: ScrollHandle::new(),
             opened: None,
             tab: 0,
             worktree_filter: String::new(),
@@ -550,7 +560,9 @@ impl Navigator {
 
     fn selection_changed(&mut self, cx: &mut Context<Self>) {
         let id = self.row().map(|row| row.id.clone());
-        if self.opened != id {
+        let moved = self.current != id;
+        if moved {
+            self.current.clone_from(&id);
             self.opened = None;
             self.looked = None;
             self.rested = None;
@@ -572,26 +584,31 @@ impl Navigator {
                 self.focus = Focus::Preview;
             }
         }
-        if self.looked == id {
+        if !moved {
+            // The same row after a reload or a scan. A pending timer stays.
+            if self.looked == id {
+                self.look(cx);
+            }
+            self.preview_arrived(cx);
+            if self.rested == id {
+                self.settled(cx);
+            }
+            return;
+        }
+        // The first move loads at once.
+        if self.moved.elapsed() > REPEAT {
             self.look(cx);
         }
+        self.moved = Instant::now();
         self.preview_arrived(cx);
 
-        // Each preview starts several processes, so a held arrow key must not
-        // load every row that it passes.
         self.settle += 1;
         let settle = self.settle;
         cx.spawn(async move |this, cx| {
-            cx.background_executor().timer(LOOK).await;
+            cx.background_executor().timer(SETTLE).await;
             this.update(cx, |this, cx| {
                 if this.settle == settle {
                     this.look(cx);
-                }
-            })
-            .ok();
-            cx.background_executor().timer(SETTLE - LOOK).await;
-            this.update(cx, |this, cx| {
-                if this.settle == settle {
                     this.rested = this.row().map(|row| row.id.clone());
                     this.settled(cx);
                 }
@@ -599,6 +616,11 @@ impl Navigator {
             .ok();
         })
         .detach();
+    }
+
+    /// The files of the selected row load or are there.
+    pub fn has_looked(&self) -> bool {
+        self.looked.is_some() && self.looked == self.current
     }
 
     /// Load the files of the selected row, and the worktree that Enter opens.
@@ -872,8 +894,7 @@ impl Navigator {
         self.closing = false;
         self.visible = true;
         cx.set_reduce_motion(platform::reduce_motion());
-        platform::place(window, cx);
-        window.activate_window();
+        platform::bring_up(window, cx);
         self.apply_focus(window, cx);
         // Show what is there at once, then bring everything up to date.
         self.epoch += 1;
@@ -1081,6 +1102,7 @@ impl Navigator {
         self.set_overlay(
             Some(Overlay::Progress(Progress {
                 task,
+                form: None,
                 title: title.clone(),
                 messages: vec![first],
                 error: None,
@@ -1132,8 +1154,13 @@ impl Navigator {
             this.update_in(cx, |this, window, cx| match result {
                 Ok(value) => {
                     if this.progress(task).is_some() {
-                        this.set_overlay(None, window, cx);
+                        this.overlay = None;
+                        this.apply_focus(window, cx);
                         done(this, value, window, cx);
+                        // Now a waiting error replaces nothing.
+                        if this.is_free() {
+                            this.set_overlay(None, window, cx);
+                        }
                     }
                     // Otherwise the user let the task go on and does something
                     // else now; its success needs no attention.
@@ -1148,6 +1175,7 @@ impl Navigator {
                         let text = format!("{title}: {error}");
                         this.waiting_errors.push(Progress {
                             task,
+                            form: None,
                             title,
                             messages: Vec::new(),
                             error: Some(error),
@@ -1775,6 +1803,10 @@ impl Navigator {
                 return;
             }
         };
+        let form = match self.overlay.take() {
+            Some(Overlay::CreateForm(form)) => Some(form),
+            _ => None,
+        };
         let engine = Arc::clone(&self.engine);
         self.run_task(
             format!("Creating {}", item.label),
@@ -1789,6 +1821,9 @@ impl Navigator {
                 this.open_actions(path, window, cx);
             },
         );
+        if let Some(Overlay::Progress(progress)) = &mut self.overlay {
+            progress.form = form;
+        }
     }
 
     // --------------------------------------------------------------- keys
@@ -1820,6 +1855,8 @@ impl Navigator {
         if let Some(settings) = self.settings_view.clone() {
             return settings.update(cx, |settings, cx| settings.on_key(keystroke, window, cx));
         }
+        // A key press replaces an Enter that still waits for git.
+        self.resolving += 1;
         let Some(event) = keys::key_event(keystroke) else {
             return false;
         };
@@ -1904,6 +1941,8 @@ impl Navigator {
                     Some(CoreAction::Cancel | CoreAction::Back | CoreAction::DismissOverlay)
                 ) {
                     self.set_overlay(None, window, cx);
+                } else {
+                    self.scroll_overlay(keystroke, window);
                 }
             }
             Some(Overlay::Progress(progress)) => {
@@ -1914,7 +1953,9 @@ impl Navigator {
                     Some(CoreAction::Cancel | CoreAction::Back | CoreAction::DismissOverlay)
                 ) || (progress.detachable && keystroke.key == "escape");
                 if closable && close {
-                    self.set_overlay(None, window, cx);
+                    self.close_overlay(window, cx);
+                } else {
+                    self.scroll_overlay(keystroke, window);
                 }
             }
             Some(Overlay::Actions {
@@ -2293,7 +2334,51 @@ impl Navigator {
             Some(Overlay::Progress(progress)) if progress.error.is_none() && !progress.detachable
         );
         if !running {
-            self.set_overlay(None, window, cx);
+            let form = match &mut self.overlay {
+                Some(Overlay::Progress(progress)) => progress.form.take(),
+                _ => None,
+            };
+            self.set_overlay(form.map(Overlay::CreateForm), window, cx);
+        }
+    }
+
+    /// Scroll the keys list or a long error.
+    fn scroll_overlay(&self, keystroke: &Keystroke, window: &Window) {
+        let action = match keystroke.key.as_str() {
+            "up" => CoreAction::MoveUp,
+            "down" => CoreAction::MoveDown,
+            "pageup" => CoreAction::PageUp,
+            "pagedown" => CoreAction::PageDown,
+            "home" => CoreAction::MoveHome,
+            "end" => CoreAction::MoveEnd,
+            _ => return,
+        };
+        Self::scroll(&self.overlay_scroll, action, window.rem_size() * 1.3);
+    }
+
+    /// A click on the page itself or on a button takes the keyboard from the
+    /// input that should have it. Give it back once the click is done.
+    pub fn keep_focus(&self, window: &mut Window, cx: &mut Context<Self>) {
+        let this = cx.weak_entity();
+        window.defer(cx, move |window, cx| {
+            this.update(cx, |this, cx| {
+                if this.settings_view.is_none() && this.root_focus.is_focused(window) {
+                    this.apply_focus(window, cx);
+                }
+            })
+            .ok();
+        });
+    }
+
+    /// The details of the active worktree still load. The panel keeps its
+    /// place meanwhile, so the files do not jump.
+    pub fn details_pending(&self) -> bool {
+        match self.active_tab() {
+            Some(tab) => self
+                .pages
+                .get(&tab.path)
+                .is_none_or(|slot| slot.value.is_none()),
+            None => self.preview().is_none() && self.row().is_some(),
         }
     }
 

@@ -261,6 +261,10 @@ impl Render for Navigator {
             .text_size(rems(1.))
             .line_height(relative(1.35))
             .track_focus(&self.root_focus)
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|this, _, window, cx| this.keep_focus(window, cx)),
+            )
             .map(|page| match self.settings_view.clone() {
                 Some(settings) => page.child(settings),
                 None => page
@@ -371,6 +375,7 @@ impl Navigator {
 
     fn body(&self, palette: &Palette, cx: &mut Context<Self>) -> impl IntoElement {
         let details = self.detail_tabs();
+        let has_details = !details.is_empty() || self.details_pending();
         div()
             .id("body")
             .relative()
@@ -424,7 +429,7 @@ impl Navigator {
                             .min_h_0()
                             .min_w_0()
                             .map(|files| {
-                                if details.is_empty() {
+                                if !has_details {
                                     files.flex_1()
                                 } else if self.wide {
                                     files
@@ -437,7 +442,7 @@ impl Navigator {
                             })
                             .child(self.preview_panel(palette, cx)),
                     )
-                    .when(!details.is_empty(), |side| {
+                    .when(has_details, |side| {
                         side.child(self.split_line(Split::Rows, palette, cx)).child(
                             div()
                                 .flex_1()
@@ -970,7 +975,7 @@ impl Navigator {
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         let active = self.detail_index();
-        let content = match tabs[active] {
+        let content = tabs.get(active).and_then(|tab| match tab {
             DetailTab::Github => self.page().and_then(|page| {
                 page.as_ref()
                     .as_ref()
@@ -979,7 +984,7 @@ impl Navigator {
             DetailTab::Git => self
                 .git()
                 .and_then(|git| git.as_ref().as_ref().map(|git| git_body(git, palette))),
-        };
+        });
         div()
             .id("detail")
             .size_full()
@@ -1400,15 +1405,20 @@ impl Navigator {
 
     /// The keys that work in the open dialog.
     fn dialog_keys(&self, keys: &[(CoreAction, &'static str)], palette: &Palette) -> Div {
-        let context = self.context();
-        div()
+        self.key_row(keys, palette)
             .flex_none()
-            .flex()
-            .gap(rems(0.9))
             .px(rems(0.9))
             .py(rems(0.4))
             .border_t_1()
             .border_color(palette.hairline)
+    }
+
+    fn key_row(&self, keys: &[(CoreAction, &'static str)], palette: &Palette) -> Div {
+        let context = self.context();
+        div()
+            .flex()
+            .flex_wrap()
+            .gap(rems(0.9))
             .text_size(rems(0.74))
             .text_color(palette.muted)
             .children(keys.iter().filter_map(|&(action, text)| {
@@ -1579,12 +1589,36 @@ impl Navigator {
                 div()
                     .flex_none()
                     .flex()
-                    .justify_end()
+                    .items_center()
                     .gap(rems(0.6))
                     .px(rems(0.9))
                     .py(rems(0.5))
                     .border_t_1()
                     .border_color(palette.hairline)
+                    .child(
+                        self.key_row(
+                            match (form.completions, form.suggestions.is_empty()) {
+                                (true, _) => &[
+                                    (CoreAction::Accept, "take it"),
+                                    (CoreAction::MoveDown, "next"),
+                                    (CoreAction::MoveLeft, "back to the text"),
+                                ],
+                                (false, false) => &[
+                                    (CoreAction::MoveRight, "suggestions"),
+                                    (CoreAction::Accept, "take the first"),
+                                    (CoreAction::Back, "back"),
+                                ],
+                                (false, true) => &[
+                                    (CoreAction::Confirm, "create"),
+                                    (CoreAction::MoveDown, "next field"),
+                                    (CoreAction::Back, "back"),
+                                ],
+                            },
+                            palette,
+                        )
+                        .flex_1()
+                        .min_w_0(),
+                    )
                     .child(button("close-form", palette).child("Close").on_click(
                         cx.listener(|this, _, window, cx| this.close_overlay(window, cx)),
                     ))
@@ -1619,6 +1653,7 @@ impl Navigator {
                 div()
                     .id("progress")
                     .overflow_y_scroll()
+                    .track_scroll(&self.overlay_scroll)
                     .p(rems(0.9))
                     .flex()
                     .flex_col()
@@ -1692,6 +1727,7 @@ impl Navigator {
                 div()
                     .id("keys-list")
                     .overflow_y_scroll()
+                    .track_scroll(&self.overlay_scroll)
                     .p(rems(0.9))
                     .flex()
                     .flex_wrap()

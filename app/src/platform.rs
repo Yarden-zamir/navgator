@@ -24,7 +24,7 @@ use std::{
     },
     path::{Path, PathBuf},
     process,
-    sync::atomic::{AtomicU64, Ordering},
+    sync::atomic::{AtomicBool, AtomicU64, Ordering},
     time::Duration,
 };
 use tokio::sync::mpsc::UnboundedSender;
@@ -44,8 +44,25 @@ fn native_window(window: &Window) -> Option<Retained<NSWindow>> {
     view.window()
 }
 
+static OFFSCREEN: AtomicBool = AtomicBool::new(false);
+
+/// Tests call this first: from then on nothing here moves, shows or hides a
+/// window, so a test can never appear on the screen of the person working.
+pub fn stay_offscreen() {
+    OFFSCREEN.store(true, Ordering::SeqCst);
+}
+
+/// Put the panel on the screen and give it the keyboard.
+pub fn bring_up(window: &mut Window, cx: &mut App) {
+    if OFFSCREEN.load(Ordering::SeqCst) {
+        return;
+    }
+    place(window, cx);
+    window.activate_window();
+}
+
 /// Fill the screen that has the pointer.
-pub fn place(window: &mut Window, cx: &mut App) {
+fn place(window: &mut Window, cx: &mut App) {
     let Some(marker) = MainThreadMarker::new() else {
         return;
     };
@@ -95,6 +112,9 @@ pub fn reduce_motion() -> bool {
 /// Take the panel off the screen. It is a non-activating panel, so the app
 /// that had the keyboard before gets it back.
 pub fn hide(window: &Window) {
+    if OFFSCREEN.load(Ordering::SeqCst) {
+        return;
+    }
     if let Some(native) = native_window(window) {
         native.orderOut(None);
     }
