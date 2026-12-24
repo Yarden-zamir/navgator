@@ -23,6 +23,7 @@ fn strip(source: &str) -> String {
     // The open link: its range, and whether it has text or an image.
     let mut link: Option<(Range<usize>, bool, bool)> = None;
     let mut image_depth = 0;
+    let mut anchor = None;
     for (event, range) in Parser::new_ext(source, Options::ENABLE_TABLES).into_offset_iter() {
         match event {
             Event::Start(Tag::Image { .. }) => {
@@ -39,7 +40,7 @@ fn strip(source: &str) -> String {
             Event::Start(Tag::Link { .. }) => link = Some((range, false, false)),
             Event::End(TagEnd::Link) => {
                 // A badge that links somewhere leaves no text to click.
-                if let Some((range, false, true)) = link.take() {
+                if let Some((range, false, _)) = link.take() {
                     edits.retain(|(edit, _)| edit.start < range.start);
                     edits.push((range, String::new()));
                 }
@@ -48,7 +49,7 @@ fn strip(source: &str) -> String {
                 let text = strip_tags(&source[range.clone()]);
                 edits.push((range, text));
             }
-            Event::InlineHtml(_) => edits.push((range, String::new())),
+            Event::InlineHtml(tag) => edits.push((range, link_mark(&tag, &mut anchor))),
             Event::Text(_) | Event::Code(_) => {
                 if let Some((_, text, _)) = &mut link {
                     *text = true;
@@ -71,9 +72,36 @@ fn strip(source: &str) -> String {
     out
 }
 
+/// The Markdown for an `<a href>` tag or its end, else nothing. `anchor` holds
+/// the address of the open link.
+fn link_mark(tag: &str, anchor: &mut Option<String>) -> String {
+    let lower = tag.to_ascii_lowercase();
+    if lower.starts_with("</a>") {
+        return anchor
+            .take()
+            .map_or_else(String::new, |href| format!("](<{href}>)"));
+    }
+    if !lower.starts_with("<a ") && !lower.starts_with("<a\n") || anchor.is_some() {
+        return String::new();
+    }
+    let href = lower.find("href=").and_then(|at| {
+        let value = &tag[at + "href=".len()..];
+        let quote = value.chars().next().filter(|ch| "\"'".contains(*ch))?;
+        value[1..].split(quote).next()
+    });
+    match href {
+        Some(href) if !href.is_empty() && !href.contains(['<', '>', '\n']) => {
+            *anchor = Some(href.to_string());
+            "[".to_string()
+        }
+        _ => String::new(),
+    }
+}
+
 /// Remove the tags of an HTML block. A heading stays a heading.
 fn strip_tags(html: &str) -> String {
     let mut out = String::with_capacity(html.len());
+    let mut anchor = None;
     let mut rest = html;
     while let Some(start) = rest.find('<') {
         out.push_str(&rest[..start]);
@@ -104,6 +132,7 @@ fn strip_tags(html: &str) -> String {
             out.push_str(&"#".repeat(level));
             out.push(' ');
         }
+        out.push_str(&link_mark(&rest[..end + close.len()], &mut anchor));
         rest = &rest[end + close.len()..];
     }
     out.push_str(rest);
@@ -161,6 +190,16 @@ mod tests {
             text.contains("Hello") && text.contains("[docs ](d.md)"),
             "{text}"
         );
+    }
+
+    #[test]
+    fn html_links_keep_their_address() {
+        let text = plain_markdown(
+            "<p>\n  <a href=\"https://x.dev/a_(b)\">Site</a> |\n  <a href=\"https://y.dev\"><img src=\"y.svg\"></a>\n</p>\n\nSee <a href='FAQ.md'>the FAQ</a>.",
+        );
+        assert!(text.contains("[Site](<https://x.dev/a_(b)>)"), "{text}");
+        assert!(text.contains("See [the FAQ](<FAQ.md>)."), "{text}");
+        assert!(!text.contains("y.dev"), "{text}");
     }
 
     #[test]

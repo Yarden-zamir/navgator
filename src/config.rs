@@ -976,6 +976,8 @@ impl ConfigLoadState {
                 } else {
                     Some(
                         gator::keymap::KeyChord::parse(&hotkey)
+                            .map_err(|error| error.to_string())
+                            .and_then(checked_hotkey)
                             .map_err(|error| format!("app.hotkey {hotkey:?}: {error}"))?,
                     )
                 };
@@ -995,6 +997,39 @@ impl ConfigLoadState {
         }
         Ok(())
     }
+}
+
+/// A system-wide key works in every app, so it must not be one that people
+/// type, and macOS must know it.
+fn checked_hotkey(chord: gator::keymap::KeyChord) -> Result<gator::keymap::KeyChord, String> {
+    use crossterm::event::{KeyCode, KeyModifiers};
+    let known = match chord.code {
+        KeyCode::F(number) => {
+            return (1..=20)
+                .contains(&number)
+                .then_some(chord)
+                .ok_or_else(|| "macOS cannot register this key".to_string())
+        }
+        KeyCode::Char(key) => key.is_ascii_alphanumeric() || " `-=[]\\;',./".contains(key),
+        KeyCode::Enter
+        | KeyCode::Tab
+        | KeyCode::Esc
+        | KeyCode::Up
+        | KeyCode::Down
+        | KeyCode::Left
+        | KeyCode::Right => true,
+        _ => false,
+    };
+    if !known {
+        return Err("macOS cannot register this key".to_string());
+    }
+    if !chord
+        .modifiers
+        .intersects(KeyModifiers::CONTROL | KeyModifiers::ALT | KeyModifiers::SUPER)
+    {
+        return Err("it needs ctrl, alt or super, or no other app gets the key".to_string());
+    }
+    Ok(chord)
 }
 
 fn checked_font_size(key: &str, size: f64) -> AppResult<f64> {
@@ -1578,6 +1613,9 @@ mod tests {
             None
         );
         assert!(apply("[app]\nhotkey = \"alt+nope\"\n").is_err());
+        assert!(apply("[app]\nhotkey = \"j\"\n").is_err());
+        assert!(apply("[app]\nhotkey = \"alt+delete\"\n").is_err());
+        assert!(apply("[app]\nhotkey = \"f13\"\n").is_ok());
         assert!(apply("[app]\nfont_size = 200\n").is_err());
         assert!(apply("[app]\nterminal = [\"open\"]\n").is_err());
     }

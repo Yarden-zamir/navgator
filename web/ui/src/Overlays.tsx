@@ -117,6 +117,8 @@ export type CreateFormState = {
   index: number;
   path: string | null;
   values: string[];
+  /** The values after the last refill, to tell defaults from typed text. */
+  settled: string[];
   active: number;
   error: string | null;
   suggestions: PathSuggestion[];

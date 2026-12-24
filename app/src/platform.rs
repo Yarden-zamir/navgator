@@ -353,19 +353,26 @@ fn absolute(path: &str) -> String {
 /// The answer to a request that the app took. Any other answer is an error.
 const RECEIVED: &str = "ok";
 
-/// Hand the request to the running app: `Ok(true)` when it took the request,
-/// `Ok(false)` when no app runs.
-pub fn send_to_running(args: &[String]) -> Result<bool, String> {
-    // Resolve paths here: the running app has another working directory.
-    let args = match args {
+/// Resolve paths in the shell's folder: the app has another one.
+pub fn with_absolute_paths(args: Vec<String>) -> Vec<String> {
+    match args.as_slice() {
         [command, path] if command == "actions" => vec![command.clone(), absolute(path)],
         [command, recipe, path] if command == "create" => {
             vec![command.clone(), recipe.clone(), absolute(path)]
         }
-        [] => vec!["show".to_string()],
-        _ => args.to_vec(),
+        _ => args,
+    }
+}
+
+/// Hand the request to the running app: `Ok(true)` when it took the request,
+/// `Ok(false)` when no app runs.
+pub fn send_to_running(args: &[String]) -> Result<bool, String> {
+    let text = if args.is_empty() {
+        "show".to_string()
+    } else {
+        args.join("\n")
     };
-    match send(&socket_path(), &args.join("\n")) {
+    match send(&socket_path(), &text) {
         Ok(answer) if answer == RECEIVED => Ok(true),
         Ok(answer) if answer.is_empty() => Err("the app closed the connection".to_string()),
         Ok(answer) => Err(answer),

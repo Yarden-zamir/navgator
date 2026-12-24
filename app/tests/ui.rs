@@ -454,6 +454,10 @@ fn main() {
             "settings completions take the keyboard",
             setting_completions,
         ),
+        (
+            "typing during a save keeps outside edits",
+            overlapping_saves,
+        ),
         ("a wide screen puts the details beside the files", wide),
     ];
     for (name, step) in steps {
@@ -1019,6 +1023,45 @@ fn setting_completions(_: &Demo, ui: &mut Ui) {
             navigator.close_settings(window, cx);
         }
     });
+}
+
+fn overlapping_saves(demo: &Demo, ui: &mut Ui) {
+    let config = fs::read_to_string(demo.path("config.toml")).expect("the config");
+    assert!(config.contains("[app]"), "{config}");
+    ui.keys("cmd-,");
+    ui.with(|navigator, window, cx| {
+        let settings = navigator.settings_view.clone().expect("the settings open");
+        settings.update(cx, |settings, cx| {
+            let set = |settings: &mut navgator_app::settings_view::SettingsView,
+                       path: &str,
+                       value: serde_json::Value,
+                       cx: &mut gpui::Context<_>| {
+                let path = path.split('/').map(Seg::key).collect::<Vec<_>>();
+                settings.restructure(&path, Some(value), cx);
+            };
+            set(settings, "app/font_size", 18.into(), cx);
+            // Another program adds a setting before the save.
+            let outside = config.replacen("[app]", "[app]\nhide_on_blur = false", 1);
+            demo.write("config.toml", &outside);
+            settings.save(window, cx);
+            // The user goes on before the save ends.
+            set(settings, "sort/default", "alpha-desc".into(), cx);
+        });
+    });
+    ui.wait_for("the first save", |navigator| {
+        navigator.settings.app.font_size == Some(18.)
+    });
+    ui.keys("cmd-s");
+    ui.wait_for("the second save", |navigator| {
+        navigator.settings.default_sort == SortMode::AlphaDesc
+    });
+    let text = fs::read_to_string(demo.path("config.toml")).expect("the config");
+    assert!(text.contains("hide_on_blur = false"), "{text}");
+    ui.keys("escape");
+    demo.write("config.toml", &config);
+    ui.with(|navigator, _, _| navigator.engine.reload())
+        .expect("it loads");
+    ui.settle();
 }
 
 fn wide(_: &Demo, ui: &mut Ui) {

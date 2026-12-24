@@ -55,6 +55,7 @@ pub fn run() -> ExitCode {
     if quiet {
         args.clear();
     }
+    let mut args = platform::with_absolute_paths(args);
     let request = match Request::parse(&args) {
         Ok(request) => request,
         Err(error) => {
@@ -76,6 +77,10 @@ pub fn run() -> ExitCode {
         }
     }
     if quiet {
+        // `open` shows the panel of an app that runs already.
+        if matches!(platform::become_the_app(), Ok(None)) {
+            return ExitCode::SUCCESS;
+        }
         args.push("start".to_string());
     }
     if platform::relaunch_from_bundle(&args) {
@@ -101,6 +106,10 @@ pub fn run() -> ExitCode {
     // Listen first: the first read of the folders can wait for a macOS
     // permission prompt, and a later process must find this one meanwhile.
     let (requests, mut incoming) = tokio::sync::mpsc::unbounded_channel();
+    if !quiet {
+        // Ahead of the requests that arrive while the app starts.
+        requests.send(request).expect("the receiver exists");
+    }
     if let Err(error) = platform::listen(requests.clone()) {
         eprintln!("navgator-app: {error}");
         return ExitCode::FAILURE;
@@ -113,9 +122,6 @@ pub fn run() -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
-    if !quiet {
-        requests.send(request).expect("the receiver exists");
-    }
 
     let application = gpui_platform::application();
     // A click on the app in Finder or Spotlight while it runs.

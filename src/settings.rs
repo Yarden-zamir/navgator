@@ -207,7 +207,7 @@ fn toml_to_json(text: &str) -> Result<Value, String> {
 
 /// Move the edit from `base` to `edited` onto `current`. Tables merge key by
 /// key; any other value that changed on both sides is a conflict.
-fn rebase(base: &Value, current: &Value, edited: &Value, at: &str) -> Result<Value, String> {
+pub fn rebase(base: &Value, current: &Value, edited: &Value, at: &str) -> Result<Value, String> {
     if base == current || current == edited {
         return Ok(edited.clone());
     }

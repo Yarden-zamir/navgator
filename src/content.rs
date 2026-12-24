@@ -18,11 +18,12 @@ use std::{
     collections::HashSet,
     fs,
     io::Read,
+    os::unix::process::CommandExt,
     path::Path,
     process::{Command, Stdio},
     sync::mpsc,
     thread,
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 pub fn display_path_for_user(path: &str) -> String {
@@ -599,17 +600,20 @@ const TREE_LIMIT: Duration = Duration::from_secs(3);
 
 struct TimedOut;
 
-/// Run a command and stop it after `limit`. `None` when it fails.
+/// Run a command and stop it, with everything it started, after `limit`.
+/// `None` when it fails.
 fn run_with_limit(
     command: &str,
     args: &[String],
     limit: Duration,
 ) -> Result<Option<String>, TimedOut> {
+    let deadline = Instant::now() + limit;
     let Ok(mut child) = Command::new(command)
         .args(args)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
+        .process_group(0)
         .spawn()
     else {
         return Ok(None);
@@ -623,20 +627,31 @@ fn run_with_limit(
         let _ = tx.send(read.map(|_| output));
     });
     let output = rx.recv_timeout(limit);
-    if output.is_err() {
-        // An error only means that it ended just now.
-        let _ = child.kill();
-    }
-    let status = child.wait();
-    match output {
-        Err(_) => Err(TimedOut),
-        Ok(output) => Ok(status
-            .ok()
-            .filter(|status| status.success())
-            .and_then(|_| output.ok())
-            .map(|output| String::from_utf8_lossy(&output).trim_end().to_string())
-            .filter(|output| !output.is_empty())),
-    }
+    // The output can end before the process does.
+    let status = loop {
+        match child.try_wait() {
+            Ok(None) if output.is_ok() && Instant::now() < deadline => {
+                thread::sleep(Duration::from_millis(2));
+            }
+            Ok(status) => break status,
+            Err(_) => break None,
+        }
+    };
+    let (Ok(output), Some(status)) = (output, status) else {
+        if let Ok(group) = libc::pid_t::try_from(child.id()) {
+            // SAFETY: a plain system call. The child leads its own group and
+            // is not waited for yet, or something in the group still runs.
+            unsafe { libc::killpg(group, libc::SIGKILL) };
+        }
+        // The kill just ended it; this only collects the process.
+        let _ = child.wait();
+        return Err(TimedOut);
+    };
+    Ok(output
+        .ok()
+        .filter(|_| status.success())
+        .map(|output| String::from_utf8_lossy(&output).trim_end().to_string())
+        .filter(|output| !output.is_empty()))
 }
 
 /// The names in the folder itself, for a tree that takes too long.
@@ -721,6 +736,13 @@ mod tests {
             std::time::Duration::from_millis(100),
         );
         assert!(slow.is_err());
+        assert!(start.elapsed().as_secs() < 10);
+        // A closed output or a child in the background cannot get around it.
+        for script in ["exec >&-; sleep 20", "sleep 20 & exit 0"] {
+            let args = ["-c".to_string(), script.to_string()];
+            let result = super::run_with_limit("sh", &args, std::time::Duration::from_millis(100));
+            assert!(result.is_err(), "{script}");
+        }
         assert!(start.elapsed().as_secs() < 10);
         let limit = std::time::Duration::from_secs(20);
         let quick = super::run_with_limit("echo", &["hi".to_string()], limit);

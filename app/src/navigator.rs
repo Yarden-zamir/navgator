@@ -1344,7 +1344,12 @@ impl Navigator {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let terminal = self.settings.app.terminal.clone();
+        // An open picker keeps its own settings.
+        let settings = match &self.overlay {
+            Some(Overlay::Actions { settings, .. }) => settings,
+            _ => &self.settings,
+        };
+        let terminal = settings.app.terminal.clone();
         let engine = Arc::clone(&self.engine);
         self.run_task(
             format!("Running {}", action.label),
