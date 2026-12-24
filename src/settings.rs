@@ -329,23 +329,32 @@ fn merge_array_of_tables(
 ) -> Result<(), String> {
     let mut unused: Vec<Option<Table>> = tables.iter().cloned().map(Some).collect();
     let mut merged = ArrayOfTables::new();
+    // Sure matches first: a new table must not take the place, and with it the
+    // comments, of a table that comes later.
+    let mut picks: Vec<Option<usize>> = vec![None; new.len()];
+    let same_id = |old: &Value, new: &Value| {
+        let id = new.get("id").filter(|id| !id.is_null());
+        id.is_some() && old.get("id") == id
+    };
+    let mut claim = |fits: &dyn Fn(usize, usize) -> bool| {
+        for index in 0..new.len() {
+            if picks[index].is_none() {
+                picks[index] = (0..old.len()).find(|candidate| {
+                    !picks.contains(&Some(*candidate)) && fits(*candidate, index)
+                });
+            }
+        }
+    };
+    claim(&|candidate, index| old[candidate] == new[index]);
+    claim(&|candidate, index| same_id(&old[candidate], &new[index]));
+    claim(&|candidate, index| candidate == index);
+
     let mut last_pick = None;
     let mut reordered = false;
-    for (index, value) in new.iter().enumerate() {
+    for (value, pick) in new.iter().zip(picks) {
         let Value::Object(new_map) = value else {
             return Err("a list of tables can hold only tables".to_string());
         };
-        let free = |candidate: &usize| unused[*candidate].is_some();
-        let id = new_map.get("id").filter(|id| !id.is_null());
-        let pick = (0..old.len())
-            .filter(free)
-            .find(|&candidate| old[candidate] == *value)
-            .or_else(|| {
-                (0..old.len())
-                    .filter(free)
-                    .find(|&candidate| id.is_some() && old[candidate].get("id") == id)
-            })
-            .or_else(|| (index < old.len() && unused[index].is_some()).then_some(index));
         let table = match pick.and_then(|candidate| Some((candidate, unused[candidate].take()?))) {
             Some((candidate, mut table)) => {
                 reordered |= last_pick.is_some_and(|last| candidate < last);
@@ -587,6 +596,26 @@ theme = "dark"
         current["ui"]["theme"] = json!("auto");
         let error = rebase(&base, &current, &edited, "").expect_err("a conflict");
         assert!(error.starts_with("ui.theme changed on disk"), "{error}");
+    }
+
+    #[test]
+    fn a_duplicate_leaves_the_comments_of_the_others_alone() {
+        let config = "# First\n[[actions.items]]\nid = \"a\"\nlabel = \"A\"\n\n# Second\n[[actions.items]]\nid = \"b\"\nlabel = \"B\"\n";
+        let mut values = toml_to_json(config).expect("valid config");
+        let items = values["actions"]["items"].as_array_mut().expect("items");
+        let mut copy = items[0].clone();
+        copy["id"] = json!("copy");
+        items.insert(1, copy);
+        let text = apply_values(config, &values).expect("the edit applies");
+        assert_eq!(toml_to_json(&text).expect("valid result"), values, "{text}");
+        assert!(
+            text.contains("# Second\n[[actions.items]]\nid = \"b\""),
+            "{text}"
+        );
+        assert!(
+            text.contains("# First\n[[actions.items]]\nid = \"a\""),
+            "{text}"
+        );
     }
 
     #[test]

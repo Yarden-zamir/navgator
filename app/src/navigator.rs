@@ -309,7 +309,6 @@ impl Navigator {
                     }
                     // A click into the input moves the navigator focus there.
                     InputEvent::Focus if this.overlay.is_none() && this.focus != Focus::Search => {
-                        this.cancel_tags(cx);
                         this.set_focus(Focus::Search, window, cx);
                     }
                     _ => {}
@@ -563,6 +562,7 @@ impl Navigator {
         let moved = self.current != id;
         if moved {
             self.current.clone_from(&id);
+            self.resolving += 1;
             self.opened = None;
             self.looked = None;
             self.rested = None;
@@ -660,6 +660,7 @@ impl Navigator {
                 }
             }
         }
+        self.tab = self.tab.min(self.visible_tabs().len().saturating_sub(1));
         self.tab_path = self.active_tab().map(|tab| tab.path);
         self.primary = self.primary_label();
         if self.looked.is_none() || self.looked != id {
@@ -847,6 +848,7 @@ impl Navigator {
         if matches!(self.focus, Focus::Preview | Focus::Detail) {
             self.pin_selection();
         }
+        self.resolving += 1;
         self.primary = self.primary_label();
         self.apply_focus(window, cx);
         cx.notify();
@@ -1032,7 +1034,10 @@ impl Navigator {
         }
         match request {
             Request::Actions(Some(path)) => self.open_actions(path, window, cx),
-            Request::Actions(None) => self.start_target(TargetAction::Picker, None, window, cx),
+            Request::Actions(None) => {
+                self.overlay = None;
+                self.start_target(TargetAction::Picker, None, window, cx);
+            }
             Request::Create { recipe: None, path } => {
                 self.open_create_picker(path, window, cx);
             }
@@ -1057,7 +1062,11 @@ impl Navigator {
     }
 
     pub fn open_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.settings_view.is_some() {
+        let working = matches!(
+            &self.overlay,
+            Some(Overlay::Progress(progress)) if progress.error.is_none() && !progress.detachable
+        );
+        if self.settings_view.is_some() || working {
             return;
         }
         let engine = Arc::clone(&self.engine);
@@ -1151,6 +1160,11 @@ impl Navigator {
                 }
             })
             .ok();
+            // A quitting app starts nothing new.
+            let quits = this.read_with(cx, |this, _| this.quitting && this.busy_tasks == 0);
+            if quits.unwrap_or(true) {
+                return;
+            }
             this.update_in(cx, |this, window, cx| match result {
                 Ok(value) => {
                     if this.progress(task).is_some() {
@@ -1253,7 +1267,7 @@ impl Navigator {
                 cx,
                 move |progress| engine.select_branch(&entry, behavior, progress),
                 move |this, path, window, cx| {
-                    this.forget_previews();
+                    this.forget_previews(cx);
                     this.dispatch(action, path, window, cx);
                 },
             );
@@ -1295,7 +1309,8 @@ impl Navigator {
                 .await;
             this.update_in(cx, |this, window, cx| {
                 // The user went on to something else meanwhile.
-                if this.resolving == resolving && this.visible && this.is_free() {
+                let busy = this.overlay.is_some() || this.settings_view.is_some();
+                if this.resolving == resolving && this.visible && !busy {
                     then(this, path, window, cx);
                 }
             })
@@ -1419,17 +1434,18 @@ impl Navigator {
             cx,
             move |progress| engine.delete_worktree(&entry, progress),
             |this, path, window, cx| {
-                this.forget_previews();
+                this.forget_previews(cx);
                 this.show_toast(format!("Deleted {path}"), false, window, cx);
             },
         );
     }
 
     /// The checkouts on disk changed; load every preview again.
-    fn forget_previews(&mut self) {
+    fn forget_previews(&mut self, cx: &mut Context<Self>) {
         self.epoch += 1;
         self.previews.clear();
         self.opened = None;
+        self.selection_changed(cx);
     }
 
     pub fn toggle_remotes(&mut self, cx: &mut Context<Self>) {
@@ -1564,13 +1580,8 @@ impl Navigator {
         }
     }
 
-    fn cancel_tags(&mut self, cx: &mut Context<Self>) {
-        self.tag_edit = None;
-        cx.notify();
-    }
-
     pub fn close_tags(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.cancel_tags(cx);
+        // This drops the editor and shows an error that waited for it.
         self.set_focus(Focus::Preview, window, cx);
     }
 
@@ -1816,7 +1827,7 @@ impl Navigator {
             cx,
             move |progress| engine.create(&item, path.as_deref(), &values, progress),
             |this, path, window, cx| {
-                this.forget_previews();
+                this.forget_previews(cx);
                 this.show_toast(format!("Created {path}"), false, window, cx);
                 this.open_actions(path, window, cx);
             },
@@ -2028,8 +2039,9 @@ impl Navigator {
                 let count = form.inputs.len();
                 match action {
                     Some(CoreAction::Back) => {
-                        let (path, selected) = (form.path.clone(), form.index);
                         let settings = Arc::clone(&self.settings);
+                        let last = settings.create.items.len().saturating_sub(1);
+                        let (path, selected) = (form.path.clone(), form.index.min(last));
                         self.set_overlay(
                             Some(Overlay::CreatePicker {
                                 settings,

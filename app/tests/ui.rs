@@ -8,7 +8,7 @@ use gpui::{prelude::*, px, size, AnyWindowHandle, Entity, VisualTestAppContext};
 use gpui_component::Root;
 use navgator::{engine::Engine, model::SortMode};
 use navgator_app::{
-    navigator::{Focus, Navigator, Overlay, Request},
+    navigator::{Focus, Navigator, Overlay, Request, TargetAction},
     schema::Seg,
     view,
 };
@@ -451,6 +451,8 @@ fn main() {
         ("the tag editor keeps its project", tag_owner),
         ("a reload reads tags and dates again", fresh_tags),
         ("quit waits for a create task", quit_waits),
+        ("closing the tag editor shows a waiting error", tag_error),
+        ("moving on drops a pending Enter", dropped_enter),
         ("known tags follow the typed text", known_tags),
         (
             "settings completions take the keyboard",
@@ -979,11 +981,59 @@ fn quit_waits(demo: &Demo, ui: &mut Ui) {
         // The app would quit here; the task has to finish first.
         navigator.request(Request::Quit, window, cx);
         assert!(std::mem::take(&mut navigator.quitting), "it waits");
+        // A click in the first moment of the task must not replace it.
+        navigator.open_settings(window, cx);
+        assert!(navigator.settings_view.is_none());
     });
     ui.wait_for("the end of the task", |navigator| {
         overlay_name(navigator) == "actions"
     });
     assert!(marker.exists());
+    ui.keys("escape");
+}
+
+fn tag_error(_: &Demo, ui: &mut Ui) {
+    ui.with(|navigator, window, cx| {
+        let action = navigator.settings.actions.items[2].clone();
+        assert_eq!(action.label, "Fail slowly");
+        navigator.run_action(action, "/tmp".to_string(), window, cx);
+        navigator.close_overlay(window, cx);
+        navigator.edit_tags(window, cx);
+    });
+    ui.wait_for("the late error as a message", |navigator| {
+        navigator
+            .toast
+            .as_ref()
+            .is_some_and(|toast| toast.text.contains("too late"))
+    });
+    ui.with(|navigator, _, _| assert!(navigator.overlay.is_none()));
+    ui.keys("escape");
+    ui.with(|navigator, _, _| {
+        assert_eq!(overlay_name(navigator), "error");
+        assert!(navigator.tag_edit.is_none());
+    });
+    ui.keys("escape");
+    ui.with(|navigator, window, cx| navigator.set_focus(Focus::Search, window, cx));
+}
+
+fn dropped_enter(_: &Demo, ui: &mut Ui) {
+    ui.with(|navigator, window, cx| {
+        navigator.set_query(String::new(), window, cx);
+        // A new epoch: the worktree of the project is not known.
+        navigator.show(window, cx);
+        navigator.start_target(TargetAction::Picker, Some(1), window, cx);
+        navigator.select(3, cx);
+    });
+    ui.settle();
+    ui.with(|navigator, _, _| assert!(navigator.overlay.is_none()));
+    // Without the move, the picker opens.
+    ui.with(|navigator, window, cx| {
+        navigator.show(window, cx);
+        navigator.start_target(TargetAction::Picker, Some(3), window, cx);
+    });
+    ui.wait_for("the picker", |navigator| {
+        overlay_name(navigator) == "actions"
+    });
     ui.keys("escape");
 }
 

@@ -101,6 +101,7 @@ pub struct Engine {
     /// result of a newer one.
     worktree_scan: AtomicU64,
     remote_scan: AtomicU64,
+    reloading: Mutex<()>,
     meta_tx: mpsc::Sender<MetaResult>,
     tag_tx: mpsc::Sender<TagResult>,
 }
@@ -129,6 +130,7 @@ impl Engine {
             changes,
             worktree_scan: AtomicU64::new(0),
             remote_scan: AtomicU64::new(0),
+            reloading: Mutex::new(()),
             meta_tx,
             tag_tx,
         });
@@ -202,6 +204,8 @@ impl Engine {
                 fetching: self.settings().remote.refresh_on_toggle,
                 error: false,
             };
+            // From here on, results of the previous scan no longer count.
+            self.remote_scan.fetch_add(1, Ordering::SeqCst);
         }
         self.notify();
         let updates = self.start_scan(|engine| &engine.remote_scan);
@@ -243,6 +247,11 @@ impl Engine {
     /// for example after a config edit or a new worktree. Remote branch rows
     /// stay.
     pub fn reload(self: &Arc<Self>) -> Result<(), String> {
+        // One at a time: an older read must not replace a newer config.
+        let _one = self
+            .reloading
+            .lock()
+            .expect("navgator engine reload lock is poisoned");
         let config_entries = self.settings().config_entries.clone();
         let built = build_items_with_config_entries(&config_entries)
             .map_err(|error| format!("failed to load navgator config: {error}"))?;
@@ -254,7 +263,12 @@ impl Engine {
         {
             let mut store = self.store();
             store.sort_settings = built.sort_settings;
-            store.stale = store.dates.keys().cloned().collect();
+            store.stale = store
+                .dates
+                .keys()
+                .chain(store.tags.keys())
+                .cloned()
+                .collect();
             let remote_entries = store
                 .entries
                 .drain(..)
@@ -262,6 +276,7 @@ impl Engine {
                 .collect::<Vec<_>>();
             store.entries = built.entries;
             store.entries.extend(remote_entries);
+            self.worktree_scan.fetch_add(1, Ordering::SeqCst);
         }
         self.refresh_derived();
         self.scan_worktrees();
@@ -308,15 +323,16 @@ impl Engine {
             (store.entries.clone(), store.sort_settings.clone())
         };
         let mut accessed = HashMap::new();
-        let derived = AccessHistory::load()
+        // The list works without these; a broken history must not stop it.
+        if let Err(error) = AccessHistory::load()
             .and_then(|history| history.apply_to_sort_meta(&entries, &mut accessed))
-            .and_then(|()| {
-                sort_settings
-                    .resolve_ignored_paths(entries.iter().map(|entry| entry.metadata_path.as_str()))
-            });
-        if let Err(error) = &derived {
-            // The list works without them; a broken history must not stop it.
-            eprintln!("navgator: cannot read the usage history or an ignored path: {error}");
+        {
+            eprintln!("navgator: cannot read the usage history: {error}");
+        }
+        let resolved = sort_settings
+            .resolve_ignored_paths(entries.iter().map(|entry| entry.metadata_path.as_str()));
+        if let Err(error) = &resolved {
+            eprintln!("navgator: cannot resolve an ignored path: {error}");
         }
 
         let mut seen = HashSet::new();
@@ -344,7 +360,7 @@ impl Engine {
         spawn_bulk_tag_fetch(&again, &HashMap::new(), tags_in_flight, &self.tag_tx);
         spawn_bulk_metadata_fetch(&paths, dates, dates_in_flight, &self.meta_tx);
         spawn_bulk_tag_fetch(&paths, tags, tags_in_flight, &self.tag_tx);
-        if derived.is_ok() {
+        if resolved.is_ok() {
             store.sort_settings.adopt_resolved(&sort_settings);
         }
     }

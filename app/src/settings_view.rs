@@ -94,6 +94,8 @@ pub struct SettingsView {
     choice_scroll: ScrollHandle,
     /// Counts the path lookups; only the last one may answer.
     lookup: u64,
+    /// Counts how often a completion list opened.
+    shown: u64,
     status: Option<Status>,
     saving: bool,
     /// Esc was pressed once while changes were not saved.
@@ -182,6 +184,7 @@ impl SettingsView {
             choice: None,
             choice_scroll: ScrollHandle::new(),
             lookup: 0,
+            shown: 0,
             status: None,
             saving: false,
             warned: false,
@@ -279,7 +282,7 @@ impl SettingsView {
                         let text = if edited {
                             // Typing went on during the save. Those edits
                             // stay and wait for the next save.
-                            this.keep_edits(view, &saved_draft, cx)
+                            this.keep_edits(view, &saved_draft, window, cx)
                         } else {
                             this.show(view, window, cx);
                             "Saved. navgator loaded the new config."
@@ -307,6 +310,7 @@ impl SettingsView {
         &mut self,
         view: View,
         saved_draft: &Value,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> &'static str {
         // The saved file can hold edits of other programs, so move the newer
@@ -319,6 +323,18 @@ impl SettingsView {
                 schema::get(&old, &bound.path) == schema::get(draft, &bound.path)
             });
         }
+        // The other view shows the saved file.
+        match self.tab {
+            Tab::Form => {
+                let text = view.text.clone();
+                self.toml
+                    .update(cx, |toml, cx| toml.set_value(text, window, cx));
+            }
+            Tab::Toml => {
+                self.draft = view.values.clone();
+                self.inputs.clear();
+            }
+        }
         self.view = view;
         self.warned = false;
         cx.notify();
@@ -326,6 +342,9 @@ impl SettingsView {
     }
 
     fn discard(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.saving {
+            return;
+        }
         self.draft = self.view.values.clone();
         let text = self.view.text.clone();
         self.toml
@@ -361,7 +380,7 @@ impl SettingsView {
     }
 
     fn switch_tab(&mut self, tab: Tab, window: &mut Window, cx: &mut Context<Self>) {
-        if self.tab == tab {
+        if self.tab == tab || self.saving {
             return;
         }
         if self.is_dirty(cx) {
@@ -502,6 +521,7 @@ impl SettingsView {
     /// Close the completions of an input that lost the keyboard. A click on
     /// one of them takes the keyboard first, so wait for the click.
     fn left_input(&mut self, id: String, cx: &mut Context<Self>) {
+        let shown = self.shown;
         cx.spawn(async move |this, cx| {
             cx.background_executor()
                 .timer(std::time::Duration::from_millis(200))
@@ -510,7 +530,7 @@ impl SettingsView {
                 if this
                     .completing
                     .as_ref()
-                    .is_some_and(|(open, _)| *open == id)
+                    .is_some_and(|(open, _)| *open == id && this.shown == shown)
                 {
                     this.completing = None;
                     cx.notify();
@@ -524,6 +544,7 @@ impl SettingsView {
     /// The text of an input changed or it got the keyboard: complete it.
     fn complete(&mut self, path: Vec<Seg>, kind: Kind, text: String, cx: &mut Context<Self>) {
         let id = schema::id(&path);
+        self.shown += 1;
         if kind == Kind::Path {
             self.choice = None;
             self.completing = Some((id.clone(), Vec::new()));

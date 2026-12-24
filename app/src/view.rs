@@ -1235,7 +1235,10 @@ impl Navigator {
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
         let card = match self.overlay.as_ref()? {
-            Overlay::Progress(progress) if !progress.visible => return None,
+            // Nothing shows yet, but a click must not start something else.
+            Overlay::Progress(progress) if !progress.visible => {
+                return Some(div().absolute().inset_0().occlude().into_any_element());
+            }
             Overlay::Progress(progress) => self.progress_card(progress, palette, cx),
             Overlay::Actions {
                 settings,
