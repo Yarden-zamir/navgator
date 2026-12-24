@@ -611,6 +611,14 @@ impl SortSettings {
         self.ignored_paths.insert(mode, paths);
     }
 
+    /// Take the resolved paths of `other`, unless the configured ones changed
+    /// since `other` was copied.
+    pub fn adopt_resolved(&mut self, other: &Self) {
+        if self.configured_ignored_paths == other.configured_ignored_paths {
+            self.ignored_paths = other.ignored_paths.clone();
+        }
+    }
+
     pub fn resolve_ignored_paths<'a>(
         &mut self,
         paths: impl Iterator<Item = &'a str>,

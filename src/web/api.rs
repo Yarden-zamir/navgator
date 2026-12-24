@@ -465,8 +465,9 @@ pub async fn select_branch(
     if !matches!(entry.kind, NavigateEntryKind::RemoteBranch { .. }) {
         return Err(ApiError::bad_request("Not a remote branch"));
     }
+    let behavior = app.settings().branch.on_select;
     Ok(stream_progress(move |progress| {
-        app.select_branch(&entry, progress)
+        app.select_branch(&entry, behavior, progress)
     }))
 }
 
@@ -495,6 +496,9 @@ pub struct CreateValuesRequest {
     pub path: Option<String>,
     /// Current values; omit them to get the initial defaults.
     pub values: Option<Vec<String>>,
+    /// The values before the last edit, to tell defaults from typed text.
+    #[serde(default)]
+    pub previous: Option<Vec<String>>,
     #[serde(default)]
     pub active_prompt: usize,
 }
@@ -512,7 +516,13 @@ pub async fn create_values(
     let path = request.path.as_deref();
     Ok(Json(match request.values {
         None => initial_prompt_values(item, path),
-        Some(values) => refill_dependent_defaults(item, path, &values, request.active_prompt),
+        Some(values) => refill_dependent_defaults(
+            item,
+            path,
+            request.previous.as_deref().unwrap_or(&values),
+            &values,
+            request.active_prompt,
+        ),
     }))
 }
 

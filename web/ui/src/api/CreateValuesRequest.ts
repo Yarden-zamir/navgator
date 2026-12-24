@@ -4,4 +4,8 @@ export type CreateValuesRequest = { index: number, path: string | null,
 /**
  * Current values; omit them to get the initial defaults.
  */
-values: Array<string> | null, activePrompt: number, };
+values: Array<string> | null, 
+/**
+ * The values before the last edit, to tell defaults from typed text.
+ */
+previous: Array<string> | null, activePrompt: number, };

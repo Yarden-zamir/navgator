@@ -445,6 +445,8 @@ struct CreateForm {
     focus: CreateFormFocus,
     fixed_path: Option<String>,
     inputs: Vec<Input>,
+    /// The values after the last refill, to tell defaults from typed text.
+    settled: Vec<String>,
     path_suggestions: Vec<PathSuggestion>,
     selected_suggestion: usize,
     error: Option<String>,
@@ -687,8 +689,10 @@ fn create_form_for_item(
     selected_path: Option<&str>,
     fixed_path: Option<String>,
 ) -> CreateForm {
-    let inputs = initial_prompt_values(item, selected_path)
-        .into_iter()
+    let settled = initial_prompt_values(item, selected_path);
+    let inputs = settled
+        .iter()
+        .cloned()
         .map(Input::new)
         .collect::<Vec<Input>>();
     let path_suggestions = item
@@ -704,6 +708,7 @@ fn create_form_for_item(
         focus: CreateFormFocus::Fields,
         fixed_path,
         inputs,
+        settled,
         path_suggestions,
         selected_suggestion: 0,
         error: None,
@@ -768,7 +773,14 @@ fn update_dependent_create_defaults(
     selected_path: Option<&str>,
 ) {
     let current = form_input_values(form);
-    let refilled = refill_dependent_defaults(item, selected_path, &current, form.active_prompt);
+    let refilled = refill_dependent_defaults(
+        item,
+        selected_path,
+        &form.settled,
+        &current,
+        form.active_prompt,
+    );
+    form.settled.clone_from(&refilled);
     for ((input, before), after) in form.inputs.iter_mut().zip(&current).zip(refilled) {
         if *before != after {
             *input = Input::new(after);

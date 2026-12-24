@@ -23,7 +23,10 @@ use crate::tags::spawn_bulk_tag_fetch;
 use crate::usage::AccessHistory;
 use std::{
     collections::{HashMap, HashSet},
-    sync::{mpsc, Arc, Mutex, MutexGuard, RwLock},
+    sync::{
+        atomic::{AtomicU64, Ordering},
+        mpsc, Arc, Mutex, MutexGuard, RwLock,
+    },
     thread,
 };
 use tokio::sync::broadcast;
@@ -61,6 +64,14 @@ pub struct Store {
     tags_in_flight: HashSet<String>,
 }
 
+impl Store {
+    fn set_accessed(&mut self, accessed: HashMap<String, SortMeta>) {
+        for (path, access) in accessed {
+            self.meta.entry(path).or_default().accessed_epoch = access.accessed_epoch;
+        }
+    }
+}
+
 impl Settings {
     fn new(config_entries: Vec<String>, built: &BuildItemsResult) -> Self {
         Self {
@@ -83,7 +94,10 @@ pub struct Engine {
     settings: RwLock<Arc<Settings>>,
     store: Mutex<Store>,
     changes: broadcast::Sender<()>,
-    results_tx: mpsc::Sender<ResultUpdate>,
+    /// Counts the scans of each provider, so an old scan cannot replace the
+    /// result of a newer one.
+    worktree_scan: AtomicU64,
+    remote_scan: AtomicU64,
     meta_tx: mpsc::Sender<MetaResult>,
     tag_tx: mpsc::Sender<TagResult>,
 }
@@ -93,7 +107,6 @@ impl Engine {
     pub fn start(config_entries: Vec<String>) -> Result<Arc<Self>, String> {
         let built = build_items_with_config_entries(&config_entries)
             .map_err(|error| format!("failed to load navgator config: {error}"))?;
-        let (results_tx, results_rx) = mpsc::channel();
         let (meta_tx, meta_rx) = mpsc::channel();
         let (tag_tx, tag_rx) = mpsc::channel();
         let (changes, _) = broadcast::channel(64);
@@ -110,14 +123,12 @@ impl Engine {
                 tags_in_flight: HashSet::new(),
             }),
             changes,
-            results_tx,
+            worktree_scan: AtomicU64::new(0),
+            remote_scan: AtomicU64::new(0),
             meta_tx,
             tag_tx,
         });
 
-        pump(&app, results_rx, |app, store, update| {
-            app.apply_result_update(store, update)
-        });
         pump(&app, meta_rx, |_, store, result| {
             store.dates.insert(
                 result.path.clone(),
@@ -135,12 +146,9 @@ impl Engine {
             store.tags.insert(result.path, result.tags);
         });
 
-        {
-            let mut store = app.store();
-            store.entries = built.entries;
-            app.refresh_derived(&mut store);
-            spawn_worktree_result_provider(&store.entries, app.results_tx.clone());
-        }
+        app.store().entries = built.entries;
+        app.refresh_derived();
+        app.scan_worktrees();
         Ok(app)
     }
 
@@ -177,7 +185,7 @@ impl Engine {
     }
 
     /// Start the remote branch provider for `entry` and drop older remote rows.
-    pub fn load_remote_branches(&self, entry: NavigateEntry) {
+    pub fn load_remote_branches(self: &Arc<Self>, entry: NavigateEntry) {
         {
             let mut store = self.store();
             store
@@ -190,13 +198,45 @@ impl Engine {
             };
         }
         self.notify();
-        spawn_remote_branch_result_provider(entry, self.results_tx.clone(), self.settings().remote);
+        let updates = self.start_scan(|engine| &engine.remote_scan);
+        spawn_remote_branch_result_provider(entry, updates, self.settings().remote);
+    }
+
+    fn scan_worktrees(self: &Arc<Self>) {
+        let entries = self.store().entries.clone();
+        let updates = self.start_scan(|engine| &engine.worktree_scan);
+        spawn_worktree_result_provider(&entries, updates);
+    }
+
+    /// A channel for one scan. Its updates count until the next scan of the
+    /// same provider starts.
+    fn start_scan(
+        self: &Arc<Self>,
+        counter: fn(&Self) -> &AtomicU64,
+    ) -> mpsc::Sender<ResultUpdate> {
+        let scan = counter(self).fetch_add(1, Ordering::SeqCst) + 1;
+        let (tx, rx) = mpsc::channel();
+        let engine = Arc::clone(self);
+        thread::spawn(move || {
+            for update in rx {
+                {
+                    let mut store = engine.store();
+                    if counter(&engine).load(Ordering::SeqCst) != scan {
+                        return;
+                    }
+                    apply_result_update(&mut store, update);
+                }
+                engine.refresh_derived();
+                engine.notify();
+            }
+        });
+        tx
     }
 
     /// Reload the config, re-read the project folders and rescan worktrees,
     /// for example after a config edit or a new worktree. Remote branch rows
     /// stay.
-    pub fn reload(&self) -> Result<(), String> {
+    pub fn reload(self: &Arc<Self>) -> Result<(), String> {
         let config_entries = self.settings().config_entries.clone();
         let built = build_items_with_config_entries(&config_entries)
             .map_err(|error| format!("failed to load navgator config: {error}"))?;
@@ -215,9 +255,9 @@ impl Engine {
                 .collect::<Vec<_>>();
             store.entries = built.entries;
             store.entries.extend(remote_entries);
-            self.refresh_derived(&mut store);
-            spawn_worktree_result_provider(&store.entries, self.results_tx.clone());
         }
+        self.refresh_derived();
+        self.scan_worktrees();
         self.notify();
         Ok(())
     }
@@ -238,85 +278,56 @@ impl Engine {
     pub fn reload_access_history(&self) -> Result<(), String> {
         let history = AccessHistory::load()
             .map_err(|error| format!("failed to read navgator usage history: {error}"))?;
-        {
-            let mut store = self.store();
-            let Store { entries, meta, .. } = &mut *store;
-            history
-                .apply_to_sort_meta(entries, meta)
-                .map_err(|error| format!("failed to apply usage history: {error}"))?;
-        }
+        let entries = self.store().entries.clone();
+        let mut accessed = HashMap::new();
+        history
+            .apply_to_sort_meta(&entries, &mut accessed)
+            .map_err(|error| format!("failed to apply usage history: {error}"))?;
+        self.store().set_accessed(accessed);
         self.notify();
         Ok(())
     }
 
-    fn apply_result_update(&self, store: &mut Store, update: ResultUpdate) {
-        match update {
-            ResultUpdate::Entries { entries } => {
-                for entry in entries {
-                    if !store
-                        .entries
-                        .iter()
-                        .any(|candidate| candidate.id == entry.id)
-                    {
-                        store.entries.push(entry);
-                    }
-                }
-                self.refresh_derived(store);
-            }
-            ResultUpdate::ReplaceProviderEntries {
-                provider_prefix,
-                entries,
-            } => {
-                store
-                    .entries
-                    .retain(|entry| !entry.id.starts_with(&provider_prefix));
-                store.entries.extend(entries);
-                self.refresh_derived(store);
-            }
-            ResultUpdate::Status {
-                provider_id,
-                message,
-            } => {
-                if provider_id == REMOTE_BRANCH_PROVIDER_PREFIX {
-                    let fetching = message.starts_with("refreshing ");
-                    store.remote = RemoteStatus {
-                        error: !fetching && message != "remote branches loaded",
-                        fetching,
-                        message: Some(message),
-                    };
-                }
-            }
-        }
-    }
-
     /// Recompute what depends on the entry list: usage times, ignored paths,
-    /// and metadata and tags for paths that have none yet.
-    fn refresh_derived(&self, store: &mut Store) {
-        let history = AccessHistory::load().expect("failed to read navgator usage history");
-        let Store {
-            entries,
-            sort_settings,
-            meta,
-            dates,
-            tags,
-            dates_in_flight,
-            tags_in_flight,
-            ..
-        } = store;
-        history
-            .apply_to_sort_meta(entries, meta)
-            .expect("failed to apply navgator usage history");
-        sort_settings
-            .resolve_ignored_paths(entries.iter().map(|entry| entry.metadata_path.as_str()))
-            .expect("failed to resolve ignored sort paths");
+    /// and metadata and tags for paths that have none yet. The disk reads run
+    /// without the store lock, because every key press needs it.
+    fn refresh_derived(&self) {
+        let (entries, mut sort_settings) = {
+            let store = self.store();
+            (store.entries.clone(), store.sort_settings.clone())
+        };
+        let mut accessed = HashMap::new();
+        let derived = AccessHistory::load()
+            .and_then(|history| history.apply_to_sort_meta(&entries, &mut accessed))
+            .and_then(|()| {
+                sort_settings
+                    .resolve_ignored_paths(entries.iter().map(|entry| entry.metadata_path.as_str()))
+            });
+        if let Err(error) = &derived {
+            // The list works without them; a broken history must not stop it.
+            eprintln!("navgator: cannot read the usage history or an ignored path: {error}");
+        }
+
         let mut seen = HashSet::new();
         let paths = entries
             .iter()
             .filter(|entry| seen.insert(entry.metadata_path.as_str()))
             .map(|entry| entry.metadata_path.clone())
             .collect::<Vec<_>>();
+        let mut store = self.store();
+        store.set_accessed(accessed);
+        let Store {
+            dates,
+            tags,
+            dates_in_flight,
+            tags_in_flight,
+            ..
+        } = &mut *store;
         spawn_bulk_metadata_fetch(&paths, dates, dates_in_flight, &self.meta_tx);
         spawn_bulk_tag_fetch(&paths, tags, tags_in_flight, &self.tag_tx);
+        if derived.is_ok() {
+            store.sort_settings.adopt_resolved(&sort_settings);
+        }
     }
 }
 
@@ -333,4 +344,42 @@ fn pump<T: Send + 'static>(
             app.notify();
         }
     });
+}
+
+fn apply_result_update(store: &mut Store, update: ResultUpdate) {
+    match update {
+        ResultUpdate::Entries { entries } => {
+            for entry in entries {
+                if !store
+                    .entries
+                    .iter()
+                    .any(|candidate| candidate.id == entry.id)
+                {
+                    store.entries.push(entry);
+                }
+            }
+        }
+        ResultUpdate::ReplaceProviderEntries {
+            provider_prefix,
+            entries,
+        } => {
+            store
+                .entries
+                .retain(|entry| !entry.id.starts_with(&provider_prefix));
+            store.entries.extend(entries);
+        }
+        ResultUpdate::Status {
+            provider_id,
+            message,
+        } => {
+            if provider_id == REMOTE_BRANCH_PROVIDER_PREFIX {
+                let fetching = message.starts_with("refreshing ");
+                store.remote = RemoteStatus {
+                    error: !fetching && message != "remote branches loaded",
+                    fetching,
+                    message: Some(message),
+                };
+            }
+        }
+    }
 }

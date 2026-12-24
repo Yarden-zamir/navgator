@@ -199,11 +199,12 @@ impl Engine {
         self.reload_access_history()
     }
 
-    /// Create a worktree for (or check out) a remote branch. Returns the
-    /// checkout path.
+    /// Create a worktree for (or check out) a remote branch, as `behavior`
+    /// said when the user chose it. Returns the checkout path.
     pub fn select_branch(
-        &self,
+        self: &Arc<Self>,
         entry: &NavigateEntry,
+        behavior: BranchSelectBehavior,
         progress: &mut dyn FnMut(String),
     ) -> Result<String, String> {
         let NavigateEntryKind::RemoteBranch {
@@ -216,7 +217,7 @@ impl Engine {
             return Err("Not a remote branch".to_string());
         };
         let bare = Path::new(bare_path);
-        let path = match self.settings().branch.on_select {
+        let path = match behavior {
             BranchSelectBehavior::Worktree => add_worktree_for_remote_with_progress(
                 bare,
                 Path::new(container_path),
@@ -247,7 +248,7 @@ impl Engine {
 
     /// Run a create recipe with values that `validate_create_values` returned.
     pub fn create(
-        &self,
+        self: &Arc<Self>,
         item: &CreateDefinition,
         path: Option<&str>,
         values: &CreateValues,

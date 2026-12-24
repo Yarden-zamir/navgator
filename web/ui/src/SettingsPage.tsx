@@ -50,10 +50,14 @@ export function SettingsPage({ onClose }: { onClose: () => void }) {
   const dirty = view !== null && (tab === "form" ? !same(draft, view.values) : text !== view.text);
 
   const save = useCallback(async () => {
-    if (!dirty || saving) return;
+    if (!view || !dirty || saving) return;
     setSaving(true);
     try {
-      const saved = await api.saveSettings(tab === "form" ? { kind: "values", values: draft } : { kind: "text", text });
+      const saved = await api.saveSettings(
+        tab === "form"
+          ? { kind: "values", values: draft, base: view.values }
+          : { kind: "text", text, base: view.text },
+      );
       show(saved);
       reloadThemeStylesheet();
       setStatus({ text: "Saved. navgator loaded the new config.", error: false });
@@ -62,7 +66,7 @@ export function SettingsPage({ onClose }: { onClose: () => void }) {
     } finally {
       setSaving(false);
     }
-  }, [dirty, saving, tab, draft, text, show]);
+  }, [view, dirty, saving, tab, draft, text, show]);
 
   const discard = () => {
     if (view) show(view);

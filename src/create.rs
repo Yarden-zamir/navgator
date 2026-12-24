@@ -91,25 +91,39 @@ pub fn initial_prompt_values(item: &CreateDefinition, selected_path: Option<&str
         .collect()
 }
 
-/// Fill empty prompts after `active_prompt` from their defaults, so a default
-/// such as `../{branch}` follows the value typed above it.
+/// Expand the defaults after `active_prompt` again, so a default such as
+/// `../{branch}` follows the value typed above it. `previous` holds the values
+/// before this edit: a prompt that is empty or still shows its old default
+/// follows, a value that the user typed stays.
 pub fn refill_dependent_defaults(
     item: &CreateDefinition,
     selected_path: Option<&str>,
+    previous: &[String],
     current: &[String],
     active_prompt: usize,
 ) -> Vec<String> {
     let mut values = Vec::new();
+    let mut previous_values = Vec::new();
     item.prompts
         .iter()
         .enumerate()
         .map(|(index, prompt)| {
             let current = current.get(index).cloned().unwrap_or_default();
+            let before = previous.get(index).cloned().unwrap_or_default();
             let refilled = prompt
                 .default
                 .as_deref()
-                .filter(|_| index > active_prompt && current.trim().is_empty())
+                .filter(|default| {
+                    index > active_prompt
+                        && (current.trim().is_empty()
+                            || current
+                                == expand_create_value(default, selected_path, &previous_values))
+                })
                 .map(|default| expand_create_value(default, selected_path, &values));
+            previous_values.push((
+                prompt.name.clone(),
+                normalized_prompt_value(prompt.kind, &before),
+            ));
             let value = refilled.unwrap_or(current);
             values.push((
                 prompt.name.clone(),
@@ -202,7 +216,12 @@ pub fn run_create_recipe(
     if !result.stdout.is_empty() {
         progress(result.stdout);
     }
-    let success = PathBuf::from(&success_path);
+    // The recipe reads a relative path from its own folder, so look there too.
+    let mut success = PathBuf::from(&success_path);
+    if let Some(dir) = current_dir.filter(|_| success.is_relative()) {
+        success = dir.join(success);
+        success = success.canonicalize().unwrap_or(success);
+    }
     if !success.exists() {
         return Err(format!(
             "success_path does not exist: {}",
@@ -325,9 +344,50 @@ mod tests {
         let worktree = &default_create_definitions()[1];
         let current = vec!["feat-x".to_string(), "main".to_string(), String::new()];
 
-        let refilled = refill_dependent_defaults(worktree, Some("/repos/app"), &current, 0);
+        let refilled =
+            refill_dependent_defaults(worktree, Some("/repos/app"), &current, &current, 0);
 
         assert_eq!(refilled[2], "../feat-x");
+    }
+
+    #[test]
+    fn dependent_default_follows_every_key_press() {
+        let items = default_create_definitions();
+        let worktree = items
+            .iter()
+            .find(|item| item.label == "New branch + worktree")
+            .expect("worktree recipe");
+        let mut values = initial_prompt_values(worktree, Some("/repos/app"));
+        for typed in ["f", "fe", "feat"] {
+            let previous = values.clone();
+            values[0] = typed.to_string();
+            values = refill_dependent_defaults(worktree, Some("/repos/app"), &previous, &values, 0);
+            assert_eq!(values[2], format!("../{typed}"));
+        }
+        // A typed target stops following.
+        values[2] = "/tmp/mine".to_string();
+        let previous = values.clone();
+        values[0] = "feat-x".to_string();
+        values = refill_dependent_defaults(worktree, Some("/repos/app"), &previous, &values, 0);
+        assert_eq!(values[2], "/tmp/mine");
+    }
+
+    #[test]
+    fn a_relative_success_path_starts_at_the_recipe_folder() {
+        let folder = std::env::temp_dir().join(format!("navgator-create-{}", std::process::id()));
+        std::fs::create_dir_all(folder.join("repo")).expect("a folder");
+        let item = CreateDefinition {
+            label: "Sibling".to_string(),
+            icon: None,
+            prompts: Vec::new(),
+            shell: "mkdir ../sibling".to_string(),
+            current_dir: Some("{path}".to_string()),
+            success_path: "../sibling".to_string(),
+        };
+        let repo = folder.join("repo");
+        let path = run_create_recipe(&item, repo.to_str(), &[], |_| {}).expect("it succeeds");
+        assert!(path.ends_with("/sibling") && !path.contains(".."), "{path}");
+        std::fs::remove_dir_all(&folder).expect("clean up");
     }
 
     #[test]
@@ -339,7 +399,8 @@ mod tests {
             "/tmp/x".to_string(),
         ];
 
-        let refilled = refill_dependent_defaults(worktree, Some("/repos/app"), &current, 0);
+        let refilled =
+            refill_dependent_defaults(worktree, Some("/repos/app"), &current, &current, 0);
 
         assert_eq!(refilled[2], "/tmp/x");
     }

@@ -69,8 +69,13 @@ export const api = {
     request<number[]>("GET", `/api/actions?${query({ path, q })}`),
   runAction: (action: ActionRef, path: string) =>
     request<RunResult>("POST", "/api/actions/run", { action, path }),
-  createValues: (index: number, path: string | null, values: string[] | null, activePrompt = 0) =>
-    request<string[]>("POST", "/api/create/values", { index, path, values, activePrompt }),
+  createValues: (
+    index: number,
+    path: string | null,
+    values: string[] | null,
+    activePrompt = 0,
+    previous: string[] | null = null,
+  ) => request<string[]>("POST", "/api/create/values", { index, path, values, previous, activePrompt }),
   pathCompletions: (input: string) =>
     request<PathSuggestion[]>("GET", `/api/paths?${query({ input })}`),
   saveTags: (path: string, tags: string[]) => request<void>("PUT", "/api/tags", { path, tags }),
