@@ -1,5 +1,6 @@
 //! Draw the navigator: a full-screen page of list, files and details.
 
+use crate::readme::link_target;
 use crate::{
     navigator::{CreateForm, DetailTab, Focus, Navigator, Overlay, Progress, TargetAction, FADE},
     theme::{eyes, jaw, tag_hue, Jaw, Palette, Quiet, MONO, SANS, TOOTH},
@@ -234,78 +235,21 @@ fn segment_color(value: &str, palette: &Palette) -> Hsla {
     }
 }
 
-/// README Markdown without raw HTML and images, which the panel cannot show
-/// and must not fetch.
-fn plain_markdown(source: &str) -> String {
-    let mut out = String::with_capacity(source.len());
-    let mut fenced = false;
-    for line in source.lines() {
-        if line.trim_start().starts_with("```") || line.trim_start().starts_with("~~~") {
-            fenced = !fenced;
-        }
-        if fenced {
-            out.push_str(line);
-        } else {
-            out.push_str(&strip_html(&strip_images(line)));
-        }
-        out.push('\n');
-    }
-    out
-}
-
-fn strip_images(line: &str) -> String {
-    let mut out = String::new();
-    let mut rest = line;
-    while let Some(start) = rest.find("![") {
-        let Some(middle) = rest[start..].find("](").map(|at| start + at) else {
-            break;
-        };
-        let Some(end) = rest[middle..].find(')').map(|at| middle + at) else {
-            break;
-        };
-        out.push_str(&rest[..start]);
-        rest = &rest[end + 1..];
-    }
-    out + rest
-}
-
-fn strip_html(line: &str) -> String {
-    let mut out = String::new();
-    let mut rest = line;
-    while let Some(start) = rest.find('<') {
-        let tag =
-            rest[start + 1..].starts_with(|ch: char| ch.is_ascii_alphabetic() || "/!".contains(ch));
-        let end = rest[start..].find('>').map(|at| start + at);
-        let link = rest[start + 1..].starts_with("http");
-        match end {
-            Some(end) if tag && !link && rest[..start].matches('`').count().is_multiple_of(2) => {
-                out.push_str(&rest[..start]);
-                // An HTML heading stays a heading.
-                let name = rest[start + 1..end].split_whitespace().next();
-                if let Some(level @ 1..=6) =
-                    name.and_then(|name| name.strip_prefix('h')?.parse::<usize>().ok())
-                {
-                    if out.trim().is_empty() {
-                        out = format!("{} ", "#".repeat(level));
-                    }
-                }
-                rest = &rest[end + 1..];
-            }
-            _ => {
-                out.push_str(&rest[..=start]);
-                rest = &rest[start + 1..];
-            }
-        }
-    }
-    out + rest
-}
-
 impl Render for Navigator {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let palette = Palette::get(cx);
         let rem = px(crate::theme::font_size(&self.settings));
         window.set_rem_size(rem);
-        self.wide = window.viewport_size().width / rem >= WIDE;
+        let width = window.viewport_size().width;
+        self.wide = width / rem >= WIDE;
+        // Names stay readable with a large font on a small screen.
+        let share = if self.wide {
+            self.splits.wide_columns
+        } else {
+            self.splits.columns
+        };
+        self.list_width = (width * share).max(rem * 22.).min(width * 0.7);
+        self.list_rems = self.list_width / rem;
         let page = div()
             .size_full()
             .relative()
@@ -439,12 +383,16 @@ impl Navigator {
                     match split {
                         Split::Columns => {
                             let share = (at.x - bounds.left()) / bounds.size.width;
-                            this.splits.columns = share.clamp(0.2, 0.7);
+                            if this.wide {
+                                this.splits.wide_columns = share.clamp(0.1, 0.7);
+                            } else {
+                                this.splits.columns = share.clamp(0.2, 0.7);
+                            }
                         }
                         Split::Rows if this.wide => {
-                            let left = bounds.left() + bounds.size.width * this.splits.columns;
+                            let left = bounds.left() + this.list_width;
                             let share = (at.x - left) / (bounds.right() - left);
-                            this.splits.rows = share.clamp(0.15, 0.85);
+                            this.splits.wide_rows = share.clamp(0.15, 0.85);
                         }
                         Split::Rows => {
                             let share = (at.y - bounds.top()) / bounds.size.height;
@@ -458,7 +406,7 @@ impl Navigator {
             .child(
                 div()
                     .h_full()
-                    .w(relative(self.splits.columns))
+                    .w(self.list_width)
                     .flex_none()
                     .min_w_0()
                     .child(self.rows(palette, cx)),
@@ -479,7 +427,10 @@ impl Navigator {
                                 if details.is_empty() {
                                     files.flex_1()
                                 } else if self.wide {
-                                    files.flex_none().h_full().w(relative(self.splits.rows))
+                                    files
+                                        .flex_none()
+                                        .h_full()
+                                        .w(relative(self.splits.wide_rows))
                                 } else {
                                     files.flex_none().w_full().h(relative(self.splits.rows))
                                 }
@@ -532,7 +483,11 @@ impl Navigator {
                 if event.click_count() == 2 {
                     let initial = crate::platform::Splits::default();
                     match split {
+                        Split::Columns if this.wide => {
+                            this.splits.wide_columns = initial.wide_columns;
+                        }
                         Split::Columns => this.splits.columns = initial.columns,
+                        Split::Rows if this.wide => this.splits.wide_rows = initial.wide_rows,
                         Split::Rows => this.splits.rows = initial.rows,
                     }
                     this.splits.save();
@@ -607,6 +562,13 @@ impl Navigator {
         };
         let mut tags = row.tags.iter().collect::<Vec<_>>();
         tags.sort_by_key(|tag| !tag.matched);
+        // A narrow list needs its room for the names.
+        let room = match self.list_rems {
+            width if width < 25. => 0,
+            width if width < 31. => 1,
+            _ => 2,
+        };
+        tags.truncate(room.max(usize::from(tags.first().is_some_and(|tag| tag.matched))));
 
         div()
             .id(("row", index))
@@ -652,7 +614,7 @@ impl Navigator {
             }))
             .when(row.context.is_none(), |item| {
                 // A dot keeps the tag color without a loud chip per row.
-                item.children(tags.into_iter().take(2).map(|tag| {
+                item.children(tags.into_iter().map(|tag| {
                     let name = tag.name.clone();
                     div()
                         .id(SharedString::from(format!("row-{index}-{name}")))
@@ -1114,6 +1076,8 @@ impl Navigator {
             CoreAction::MoveRight => self.set_focus(Focus::Preview, window, cx),
             CoreAction::MoveLeft => self.set_focus(Focus::Search, window, cx),
             CoreAction::Confirm => self.save_tags(window, cx),
+            CoreAction::Accept => self.commit_tag_input(window, cx),
+            CoreAction::RemoveLastTag => self.remove_last_tag(cx),
             CoreAction::Cancel => self.close_tags(window, cx),
             _ => {}
         }
@@ -1158,6 +1122,8 @@ impl Navigator {
                 .or_else(|| self.results.remote.message.clone())?;
             Some(
                 div()
+                    .id("remote-note")
+                    .tooltip(tip(text.clone()))
                     .max_w(rems(18.))
                     .truncate()
                     .px(rems(0.4))
@@ -1265,7 +1231,7 @@ impl Navigator {
     ) -> Option<AnyElement> {
         let card = match self.overlay.as_ref()? {
             Overlay::Progress(progress) if !progress.visible => return None,
-            Overlay::Progress(progress) => self.progress_card(progress, palette),
+            Overlay::Progress(progress) => self.progress_card(progress, palette, cx),
             Overlay::Actions {
                 settings,
                 path,
@@ -1282,19 +1248,23 @@ impl Navigator {
                     .iter()
                     .map(|&index| items[index].clone())
                     .collect::<Vec<_>>();
+                let from = navgator::content::display_path_for_user(path);
                 let path = path.clone();
+                let pick = cx.listener(move |this, index: &usize, window, cx| {
+                    let action = definitions[*index].clone();
+                    this.run_action(action, path.clone(), window, cx);
+                });
                 self.picker_card(
                     "Actions",
-                    navgator::content::display_path_for_user(&path),
+                    from,
                     query,
                     rows,
                     *selected,
                     "No actions for this path",
+                    (CoreAction::Run, "run"),
                     palette,
-                    cx.listener(move |this, index: &usize, window, cx| {
-                        let action = definitions[*index].clone();
-                        this.run_action(action, path.clone(), window, cx);
-                    }),
+                    cx,
+                    pick,
                 )
             }
             Overlay::CreatePicker {
@@ -1318,6 +1288,10 @@ impl Navigator {
                     .as_deref()
                     .map(navgator::content::display_path_for_user)
                     .unwrap_or_default();
+                let pick = cx.listener(move |this, index: &usize, window, cx| {
+                    let (index, item) = recipes[*index].clone();
+                    this.open_create_form(index, item, path.clone(), window, cx);
+                });
                 self.picker_card(
                     "Create",
                     from,
@@ -1325,15 +1299,14 @@ impl Navigator {
                     rows,
                     *selected,
                     "No create recipes match",
+                    (CoreAction::Confirm, "choose"),
                     palette,
-                    cx.listener(move |this, index: &usize, window, cx| {
-                        let (index, item) = recipes[*index].clone();
-                        this.open_create_form(index, item, path.clone(), window, cx);
-                    }),
+                    cx,
+                    pick,
                 )
             }
             Overlay::CreateForm(form) => self.create_card(form, palette, cx),
-            Overlay::Keys => self.keys_card(palette),
+            Overlay::Keys => self.keys_card(palette, cx),
         };
         Some(
             div()
@@ -1352,7 +1325,15 @@ impl Navigator {
     }
 
     /// A card on the scrim. Clicks inside it do not close it.
-    fn dialog(&self, palette: &Palette, width: f32, title: &str, note: String) -> Stateful<Div> {
+    fn dialog(
+        &self,
+        palette: &Palette,
+        width: f32,
+        title: &str,
+        note: String,
+        cx: &mut Context<Self>,
+    ) -> Stateful<Div> {
+        let closable = !matches!(&self.overlay, Some(Overlay::Progress(progress)) if progress.error.is_none() && !progress.detachable);
         let failed =
             matches!(&self.overlay, Some(Overlay::Progress(progress)) if progress.error.is_some());
         let (fill, ink) = if failed {
@@ -1378,6 +1359,8 @@ impl Navigator {
                     .gap(rems(0.6))
                     .px(rems(0.9))
                     .py(rems(0.4))
+                    // Inside the border of the card.
+                    .rounded_t(px(9.))
                     .bg(fill)
                     .text_color(ink)
                     .border_b_1()
@@ -1396,8 +1379,52 @@ impl Navigator {
                             .font_family(MONO)
                             .text_size(rems(0.72))
                             .child(note),
-                    ),
+                    )
+                    .when(closable, |bar| {
+                        bar.child(
+                            div()
+                                .id("close-dialog")
+                                .flex_none()
+                                .px(rems(0.3))
+                                .cursor(CursorStyle::PointingHand)
+                                .opacity(0.7)
+                                .hover(|style| style.opacity(1.))
+                                .child("×")
+                                .on_click(cx.listener(|this, _, window, cx| {
+                                    this.close_overlay(window, cx)
+                                })),
+                        )
+                    }),
             )
+    }
+
+    /// The keys that work in the open dialog.
+    fn dialog_keys(&self, keys: &[(CoreAction, &'static str)], palette: &Palette) -> Div {
+        let context = self.context();
+        div()
+            .flex_none()
+            .flex()
+            .gap(rems(0.9))
+            .px(rems(0.9))
+            .py(rems(0.4))
+            .border_t_1()
+            .border_color(palette.hairline)
+            .text_size(rems(0.74))
+            .text_color(palette.muted)
+            .children(keys.iter().filter_map(|&(action, text)| {
+                let chord = self
+                    .settings
+                    .keymap
+                    .first_chord_for_target(context, &BindingTarget::Core(action))?;
+                Some(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(rems(0.3))
+                        .child(kbd(chord_label(chord), palette))
+                        .child(text),
+                )
+            }))
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -1409,11 +1436,13 @@ impl Navigator {
         rows: Vec<(Option<String>, String)>,
         selected: usize,
         empty: &'static str,
+        confirm: (CoreAction, &'static str),
         palette: &Palette,
+        cx: &mut Context<Self>,
         pick: impl Fn(&usize, &mut Window, &mut App) + 'static,
     ) -> AnyElement {
         let pick = std::rc::Rc::new(pick);
-        self.dialog(palette, 30., title, note)
+        self.dialog(palette, 30., title, note, cx)
             .child(
                 div()
                     .flex_none()
@@ -1455,6 +1484,15 @@ impl Navigator {
                             .on_click(move |_, window, cx| pick(&index, window, cx))
                     })),
             )
+            .child(self.dialog_keys(
+                &[
+                    confirm,
+                    (CoreAction::MoveUp, "up"),
+                    (CoreAction::MoveDown, "down"),
+                    (CoreAction::Cancel, "close"),
+                ],
+                palette,
+            ))
             .into_any_element()
     }
 
@@ -1470,9 +1508,13 @@ impl Navigator {
             .as_deref()
             .map(navgator::content::display_path_for_user)
             .unwrap_or_default();
-        self.dialog(palette, 38., &item.label, from)
+        self.dialog(palette, 38., &item.label, from, cx)
             .child(
                 div()
+                    .id("prompts")
+                    .flex_shrink(1.)
+                    .min_h(rems(4.))
+                    .overflow_y_scroll()
                     .p(rems(0.9))
                     .flex()
                     .flex_col()
@@ -1512,8 +1554,11 @@ impl Navigator {
                 card.child(
                     div()
                         .id("completions")
+                        .flex_shrink(1.)
+                        .min_h(rems(4.))
                         .max_h(rems(11.))
                         .overflow_y_scroll()
+                        .track_scroll(&self.completion_scroll)
                         .border_t_1()
                         .border_color(palette.hairline)
                         .py(rems(0.3))
@@ -1556,7 +1601,12 @@ impl Navigator {
             .into_any_element()
     }
 
-    fn progress_card(&self, progress: &Progress, palette: &Palette) -> AnyElement {
+    fn progress_card(
+        &self,
+        progress: &Progress,
+        palette: &Palette,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let failed = progress.error.is_some();
         let note = match (failed, progress.detachable) {
             (true, _) => "failed, Esc closes",
@@ -1564,7 +1614,7 @@ impl Navigator {
             (false, false) => "running",
         };
         let last = progress.messages.len().saturating_sub(12);
-        self.dialog(palette, 36., &progress.title, note.to_string())
+        self.dialog(palette, 36., &progress.title, note.to_string(), cx)
             .child(
                 div()
                     .id("progress")
@@ -1588,10 +1638,22 @@ impl Navigator {
                             .child(error)
                     })),
             )
+            .when(failed, |card| {
+                card.child(
+                    div().flex_none().flex().justify_end().p(rems(0.5)).child(
+                        button("copy-error", palette)
+                            .child("Copy error")
+                            .tooltip(tip("⌘C"))
+                            .on_click(
+                                cx.listener(|this, _, window, cx| this.copy_error(window, cx)),
+                            ),
+                    ),
+                )
+            })
             .into_any_element()
     }
 
-    fn keys_card(&self, palette: &Palette) -> AnyElement {
+    fn keys_card(&self, palette: &Palette, cx: &mut Context<Self>) -> AnyElement {
         let items = &self.settings.actions.items;
         let target = |target: &BindingTarget| match target {
             BindingTarget::Disabled => "(off)".to_string(),
@@ -1625,7 +1687,7 @@ impl Navigator {
                     }))
             })
         });
-        self.dialog(palette, 52., "Keys", "from your config".to_string())
+        self.dialog(palette, 52., "Keys", "from your config".to_string(), cx)
             .child(
                 div()
                     .id("keys-list")
@@ -1876,10 +1938,16 @@ fn github_body(page: &GithubPage, palette: &Palette) -> AnyElement {
                 .children(facts)
         }))
         .children(page.readme.as_ref().map(|readme| {
-            div()
-                .max_w(rems(52.))
-                .text_size(rems(0.88))
-                .child(TextView::markdown("readme", plain_markdown(readme)).selectable(true))
+            div().max_w(rems(52.)).text_size(rems(0.88)).child({
+                let repo = page.url.clone();
+                TextView::markdown("readme", readme.clone())
+                    .selectable(true)
+                    .on_link_click(move |link, _, _, cx| {
+                        if let Some(url) = link_target(link, repo.as_deref()) {
+                            cx.open_url(&url);
+                        }
+                    })
+            })
         }))
         .into_any_element()
 }
@@ -1970,17 +2038,6 @@ mod tests {
             .map(|(range, _)| range)
             .collect::<Vec<_>>();
         assert_eq!(ranges, vec![0..2, 2..9, 9..12]);
-    }
-
-    #[test]
-    fn readme_html_and_images_go_but_code_stays() {
-        let text = plain_markdown(
-            "<h1 align=\"center\">Title</h1>\n![Shot](a.png) and `<b>`\n```\n<keep>\n```\n1 < 2 <https://x.dev>",
-        );
-        assert_eq!(
-            text,
-            "# Title\n and `<b>`\n```\n<keep>\n```\n1 < 2 <https://x.dev>\n"
-        );
     }
 
     #[test]

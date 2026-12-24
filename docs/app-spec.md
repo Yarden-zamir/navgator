@@ -7,13 +7,13 @@
 1. The app shows one panel. It has no Dock icon and no menu bar.
 2. The panel floats over other windows, on every Space and over full-screen apps.
 3. The panel does not activate the app. When it hides, the window that had the keyboard before gets it back.
-4. The panel fills the screen that has the pointer, below a camera notch.
+4. The panel fills the screen that has the pointer, below the menu bar and a camera notch.
 5. On a page of at least 105 rem width, the details sit beside the files. On a smaller page, they sit below.
-6. The `app.hotkey` key shows and hides the panel from every app. The default is `alt+space`. `none` turns it off.
+6. The `app.hotkey` key shows and hides the panel from every app. The default is `alt+space`. `none` turns it off. A key without ctrl, alt or super is refused, except the function keys. When macOS refuses a key, the old one keeps working and the app says so.
 7. When another window takes the keyboard, the panel hides, unless `app.hide_on_blur` is false or a task, a create form or the settings are open.
 8. After Esc or an action, the next show starts with an empty search. After the hotkey or a blur, the search stays.
 9. Only one app process runs. A later `navgator-app` hands its command to it and exits.
-10. `navgator-app show`, `toggle`, `actions [PATH]`, `create [RECIPE] [PATH]`, `settings` and `quit` control the running app. `start` starts the app without showing the panel. Each command returns at once; the app confirms that it has the request.
+10. `navgator-app show`, `toggle`, `actions [PATH]`, `create [RECIPE] [PATH]`, `settings` and `quit` control the running app. `start` starts the app without showing the panel. Each command returns at once; the app confirms that it has the request. While a create form, the tag editor, unsaved work or a failed task is open, a command that opens something else is refused. `quit` waits for a running git or create task.
 
 ## Navigator
 
@@ -25,7 +25,7 @@
 16. An action with `terminal = true` runs in a new terminal window. `app.terminal` sets the program; the default is Ghostty when it is installed, else Terminal.
 17. Other actions run without a terminal. Stdin is closed and the app captures the output.
 18. After an action succeeds, the panel hides. When an action fails, the panel shows the error, also when it was hidden.
-19. Esc on a running action closes its overlay and lets the action go on. A git or create task cannot close.
+19. Esc on a running action closes its overlay and lets the action go on. Its success then changes nothing on screen; its error waits until the open form, settings or tag editor closes. A git or create task cannot close.
 20. A task that ends within 180 ms shows no overlay.
 21. In the navigator, Esc moves the focus to the search, then clears the query, then hides the panel.
 22. Cmd+K opens the action picker, Cmd+comma opens the settings, Cmd+W hides the panel and F1 lists every key binding. These work next to the configured keys.
@@ -35,9 +35,9 @@
 ## Freshness and speed
 
 25. The search runs on every key press, without a delay.
-26. git, GitHub and the neighbor rows load after the selection rests for 120 ms.
+26. The files of a row load after the selection stays on it for 50 ms; git, GitHub and the neighbor rows after 120 ms. A held arrow key loads nothing.
 27. When the panel shows, cached previews stay on screen while the app loads them again.
-28. When the panel shows and the last read is older than 10 seconds, the app reads the config and the folders again.
+28. When the panel shows and the last read is older than 10 seconds, the app reads the config, the folders, the dates and the tags again.
 
 ## Look
 
@@ -49,10 +49,13 @@
 34. Body text has the size of `app.font_size`, else `web.font_size`, else the Ghostty `font-size`, else 14 points. Everything else scales with it.
 35. A tag has the same hue as in the terminal UI and the web app.
 36. The app bundles its fonts, so icons show on machines without a Nerd Font.
-37. README text shows without raw HTML and without images. The app never loads an image from the network.
+37. README text shows without raw HTML and without images. The app never loads an image from the network. A link opens only web and mail addresses; a relative link opens the file on GitHub.
 
 ## Settings
 
 38. The form comes from the config JSON schema, as in the web app (requirements 21 to 31 of [web-app-spec.md](web-app-spec.md)). A test fails when the schema has a type that the form cannot edit.
 39. Cmd+S saves. Esc closes; with unsaved changes, it asks for a second Esc.
 40. After a save, the hotkey, colors and font size change without a restart.
+41. A save keeps what another program wrote to the config meanwhile. When both changed the same setting, the save stops and names it.
+42. An open picker, create form or tag editor keeps the config and the project it opened with.
+43. A file tree that takes more than 3 seconds shows the top level only.

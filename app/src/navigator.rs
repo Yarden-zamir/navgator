@@ -4,7 +4,7 @@
 //! `docs/app-spec.md`). Blocking work runs on the background executor; the
 //! caches keep the last value on screen while a fresh one loads.
 
-use crate::{keys, platform, settings_view::SettingsView, theme::Palette};
+use crate::{keys, platform, readme::plain_markdown, settings_view::SettingsView, theme::Palette};
 use crossterm::event::KeyEvent;
 use gpui::{
     prelude::*, px, AsyncWindowContext, ClipboardItem, Context, Entity, FocusHandle, Keystroke,
@@ -40,6 +40,9 @@ use std::{
 /// Wait this long after the last selection move before git, GitHub and the
 /// neighbor rows load, so holding an arrow key starts no process per row.
 const SETTLE: Duration = Duration::from_millis(120);
+/// Shorter: the selection stays long enough on a row to read its files. A held
+/// arrow key moves on faster than this.
+const LOOK: Duration = Duration::from_millis(50);
 /// A task that finishes sooner shows no progress overlay.
 const PROGRESS_DELAY: Duration = Duration::from_millis(180);
 /// Read the folders and the config again when the panel shows and the last
@@ -80,6 +83,7 @@ pub struct TagEdit {
     pub tags: Vec<String>,
     pub input: Entity<InputState>,
     pub suggestions: Vec<String>,
+    _subscription: Subscription,
 }
 
 pub struct CreateForm {
@@ -188,11 +192,15 @@ pub struct Navigator {
     pub detail_scroll: ScrollHandle,
     pub picker_scroll: ScrollHandle,
     previews: Slots<Preview>,
+    /// The worktree that each project entry opens.
+    targets: Slots<String>,
     trees: Slots<TreeView>,
     gits: Slots<Option<GitSummary>>,
     pages: Slots<Option<GithubPage>>,
     epoch: u64,
-    /// The entry that the selection rested on long enough for its details.
+    /// The entry that the selection stayed on for `LOOK`: its files load.
+    looked: Option<String>,
+    /// The entry that it stayed on for `SETTLE`: its details load.
     rested: Option<String>,
     /// The path of the active tab, which finds the tab again after a reload.
     tab_path: Option<String>,
@@ -200,6 +208,12 @@ pub struct Navigator {
     pub primary: Option<String>,
     /// Errors of tasks that ended while the user did something else.
     waiting_errors: Vec<Progress>,
+    /// Tasks that must not stop halfway, and whether the app quits after them.
+    busy_tasks: usize,
+    /// Counts the lookups of `with_target`; only the last one goes on.
+    resolving: u64,
+    pub quitting: bool,
+    pub completion_scroll: ScrollHandle,
     /// The entry whose preferred tab is already selected.
     opened: Option<String>,
     pub tab: usize,
@@ -213,6 +227,9 @@ pub struct Navigator {
     pub visible: bool,
     /// The page has room for the details beside the files.
     pub wide: bool,
+    /// The width of the results, in pixels and in rems.
+    pub list_width: Pixels,
+    pub list_rems: f32,
     pub splits: platform::Splits,
     /// The current day, to shorten the dates of the rows.
     pub today: String,
@@ -344,14 +361,20 @@ impl Navigator {
             detail_scroll: ScrollHandle::new(),
             picker_scroll: ScrollHandle::new(),
             previews: HashMap::new(),
+            targets: HashMap::new(),
             trees: HashMap::new(),
             gits: HashMap::new(),
             pages: HashMap::new(),
             epoch: 0,
+            looked: None,
             rested: None,
             tab_path: None,
             primary: None,
             waiting_errors: Vec::new(),
+            busy_tasks: 0,
+            resolving: 0,
+            quitting: false,
+            completion_scroll: ScrollHandle::new(),
             opened: None,
             tab: 0,
             worktree_filter: String::new(),
@@ -363,6 +386,8 @@ impl Navigator {
             closing: false,
             visible: false,
             wide: false,
+            list_width: px(0.),
+            list_rems: 0.,
             splits: platform::Splits::load(),
             today: String::new(),
             last_reload: Instant::now(),
@@ -527,6 +552,7 @@ impl Navigator {
         let id = self.row().map(|row| row.id.clone());
         if self.opened != id {
             self.opened = None;
+            self.looked = None;
             self.rested = None;
             self.tab_path = None;
             self.worktree_filter.clear();
@@ -546,15 +572,24 @@ impl Navigator {
                 self.focus = Focus::Preview;
             }
         }
-        if let Some(id) = id {
-            self.load_preview(id, cx);
+        if self.looked == id {
+            self.look(cx);
         }
         self.preview_arrived(cx);
 
+        // Each preview starts several processes, so a held arrow key must not
+        // load every row that it passes.
         self.settle += 1;
         let settle = self.settle;
         cx.spawn(async move |this, cx| {
-            cx.background_executor().timer(SETTLE).await;
+            cx.background_executor().timer(LOOK).await;
+            this.update(cx, |this, cx| {
+                if this.settle == settle {
+                    this.look(cx);
+                }
+            })
+            .ok();
+            cx.background_executor().timer(SETTLE - LOOK).await;
             this.update(cx, |this, cx| {
                 if this.settle == settle {
                     this.rested = this.row().map(|row| row.id.clone());
@@ -564,6 +599,26 @@ impl Navigator {
             .ok();
         })
         .detach();
+    }
+
+    /// Load the files of the selected row, and the worktree that Enter opens.
+    fn look(&mut self, cx: &mut Context<Self>) {
+        let Some((id, kind)) = self.row().map(|row| (row.id.clone(), row.kind)) else {
+            return;
+        };
+        self.looked = Some(id.clone());
+        self.load_preview(id.clone(), cx);
+        if matches!(kind, EntryKind::Project) {
+            let engine = Arc::clone(&self.engine);
+            let entry = id.clone();
+            self.load(
+                |this| &mut this.targets,
+                id,
+                cx,
+                move || Some(target_path(&engine.entry(&entry)?, None)),
+            );
+        }
+        self.preview_arrived(cx);
     }
 
     /// Bring the tab and its panels in line with the preview that is there.
@@ -585,6 +640,9 @@ impl Navigator {
         }
         self.tab_path = self.active_tab().map(|tab| tab.path);
         self.primary = self.primary_label();
+        if self.looked.is_none() || self.looked != id {
+            return;
+        }
         if let Some(path) = self.tab_path.clone() {
             self.load_tree(path, cx);
             // A slow preview arrives after the selection came to rest.
@@ -643,7 +701,12 @@ impl Navigator {
             |this| &mut this.pages,
             path,
             cx,
-            move || Some(github_page(&target)),
+            move || {
+                Some(github_page(&target).map(|mut page| {
+                    page.readme = page.readme.map(|text| plain_markdown(&text));
+                    page
+                }))
+            },
         );
     }
 
@@ -756,6 +819,13 @@ impl Navigator {
         } else {
             focus
         };
+        if self.focus != Focus::TagEdit && self.tag_edit.take().is_some() && self.is_free() {
+            self.overlay = self.waiting_errors.pop().map(Overlay::Progress);
+        }
+        if matches!(self.focus, Focus::Preview | Focus::Detail) {
+            self.pin_selection();
+        }
+        self.primary = self.primary_label();
         self.apply_focus(window, cx);
         cx.notify();
     }
@@ -801,6 +871,7 @@ impl Navigator {
     pub fn show(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.closing = false;
         self.visible = true;
+        cx.set_reduce_motion(platform::reduce_motion());
         platform::place(window, cx);
         window.activate_window();
         self.apply_focus(window, cx);
@@ -911,6 +982,11 @@ impl Navigator {
 
     pub fn request(&mut self, request: Request, window: &mut Window, cx: &mut Context<Self>) {
         match request {
+            // A create or git task must not stop halfway.
+            Request::Quit if self.busy_tasks > 0 => {
+                self.quitting = true;
+                return;
+            }
             Request::Quit => return cx.quit(),
             Request::Toggle if self.visible && window.is_window_active() => {
                 return self.dismiss(false, window, cx);
@@ -937,17 +1013,7 @@ impl Navigator {
             Request::Actions(Some(path)) => self.open_actions(path, window, cx),
             Request::Actions(None) => self.start_target(TargetAction::Picker, None, window, cx),
             Request::Create { recipe: None, path } => {
-                let settings = Arc::clone(&self.settings);
-                self.set_overlay(
-                    Some(Overlay::CreatePicker {
-                        settings,
-                        path,
-                        query: String::new(),
-                        selected: 0,
-                    }),
-                    window,
-                    cx,
-                );
+                self.open_create_picker(path, window, cx);
             }
             Request::Create {
                 recipe: Some(recipe),
@@ -1009,6 +1075,9 @@ impl Navigator {
         done: impl FnOnce(&mut Self, String, &mut Window, &mut Context<Self>) + 'static,
     ) {
         let task = self.next_id();
+        if !detachable {
+            self.busy_tasks += 1;
+        }
         self.set_overlay(
             Some(Overlay::Progress(Progress {
                 task,
@@ -1051,6 +1120,15 @@ impl Navigator {
                 .ok();
             }
             let result = work.await;
+            this.update(cx, |this, cx| {
+                if !detachable {
+                    this.busy_tasks -= 1;
+                }
+                if this.quitting && this.busy_tasks == 0 {
+                    cx.quit();
+                }
+            })
+            .ok();
             this.update_in(cx, |this, window, cx| match result {
                 Ok(value) => {
                     if this.progress(task).is_some() {
@@ -1091,6 +1169,16 @@ impl Navigator {
             .ok();
         })
         .detach();
+    }
+
+    pub fn copy_error(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(Overlay::Progress(Progress {
+            error: Some(error), ..
+        })) = &self.overlay
+        {
+            cx.write_to_clipboard(ClipboardItem::new_string(error.clone()));
+            self.show_toast("Copied the error", false, window, cx);
+        }
     }
 
     fn progress(&mut self, task: u64) -> Option<&mut Progress> {
@@ -1144,25 +1232,48 @@ impl Navigator {
             return;
         }
         let tab = uses_tab.then(|| self.active_tab()).flatten();
-        let path = self.target_of(&entry, tab.map(|tab| tab.path));
-        self.dispatch(action, path, window, cx);
+        let tab = tab.map(|tab| tab.path);
+        self.with_target(entry, tab, window, cx, move |this, path, window, cx| {
+            this.dispatch(action, path, window, cx);
+        });
     }
 
-    /// The path that actions run on. The preview already knows the default
-    /// worktree of a project; only without it, git has to look.
-    fn target_of(&self, entry: &NavigateEntry, tab: Option<String>) -> String {
-        if tab.is_none() && matches!(entry.kind, NavigateEntryKind::Project) {
-            let preview = self
-                .previews
-                .get(&entry.id)
-                .and_then(|slot| slot.value.as_deref());
-            if let Some(Preview::Local(local)) = preview {
-                if let Some(first) = local.tabs.first() {
-                    return first.path.clone();
-                }
-            }
+    /// Find the path that actions run on, then go on with it. Only a project
+    /// whose worktree is not known yet has to wait for git.
+    fn with_target(
+        &mut self,
+        entry: NavigateEntry,
+        tab: Option<String>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+        then: impl FnOnce(&mut Self, String, &mut Window, &mut Context<Self>) + 'static,
+    ) {
+        if tab.is_some() || !matches!(entry.kind, NavigateEntryKind::Project) {
+            return then(self, target_path(&entry, tab), window, cx);
         }
-        target_path(entry, tab)
+        let known = self
+            .targets
+            .get(&entry.id)
+            .filter(|slot| slot.epoch == Some(self.epoch))
+            .and_then(|slot| slot.value.clone());
+        if let Some(path) = known {
+            return then(self, path.to_string(), window, cx);
+        }
+        self.resolving += 1;
+        let resolving = self.resolving;
+        cx.spawn_in(window, async move |this, cx| {
+            let path = cx
+                .background_spawn(async move { target_path(&entry, None) })
+                .await;
+            this.update_in(cx, |this, window, cx| {
+                // The user went on to something else meanwhile.
+                if this.resolving == resolving && this.visible && this.is_free() {
+                    then(this, path, window, cx);
+                }
+            })
+            .ok();
+        })
+        .detach();
     }
 
     fn dispatch(
@@ -1191,10 +1302,19 @@ impl Navigator {
 
     /// The label of the action that Enter runs, for the footer.
     fn primary_label(&self) -> Option<String> {
-        let path = self
-            .active_tab()
-            .map(|tab| tab.path)
-            .or_else(|| self.row().map(|row| row.metadata_path.clone()))?;
+        // From the search, Enter opens the default worktree, not the tab.
+        let row = self.row()?;
+        let tab = || self.active_tab().map(|tab| tab.path);
+        let path = match (self.focus, row.kind) {
+            (Focus::Search, EntryKind::Project) => self
+                .targets
+                .get(&row.id)
+                .and_then(|slot| slot.value.as_deref().cloned())
+                .or_else(tab),
+            (Focus::Search, _) => None,
+            _ => tab(),
+        }
+        .unwrap_or_else(|| row.metadata_path.clone());
         let actions = &self.settings.actions;
         let index = *visible_actions(actions, &path, "").first()?;
         Some(actions.items[index].label.clone())
@@ -1306,9 +1426,10 @@ impl Navigator {
         let Some(entry) = self.row().and_then(|row| self.engine.entry(&row.id)) else {
             return;
         };
-        let path = self.target_of(&entry, tab);
-        cx.write_to_clipboard(ClipboardItem::new_string(path.clone()));
-        self.show_toast(format!("Copied {path}"), false, window, cx);
+        self.with_target(entry, tab, window, cx, |this, path, window, cx| {
+            cx.write_to_clipboard(ClipboardItem::new_string(path.clone()));
+            this.show_toast(format!("Copied {path}"), false, window, cx);
+        });
     }
 
     // --------------------------------------------------------------- tags
@@ -1326,11 +1447,18 @@ impl Navigator {
         let tags = row.tags.iter().map(|tag| tag.name.clone()).collect();
         let suggestions = collect_tag_suggestions(&self.engine.store().tags);
         let input = cx.new(|cx| InputState::new(window, cx).placeholder("new tag"));
+        // The known tags below follow the typed text.
+        let subscription = cx.subscribe(&input, |_, _, event, cx| {
+            if matches!(event, InputEvent::Change) {
+                cx.notify();
+            }
+        });
         self.tag_edit = Some(TagEdit {
             path,
             tags,
             input,
             suggestions,
+            _subscription: subscription,
         });
         self.set_focus(Focus::TagEdit, window, cx);
     }
@@ -1362,6 +1490,13 @@ impl Navigator {
         }
     }
 
+    pub fn remove_last_tag(&mut self, cx: &mut Context<Self>) {
+        if let Some(edit) = &mut self.tag_edit {
+            edit.tags.pop();
+            cx.notify();
+        }
+    }
+
     pub fn remove_tag(&mut self, tag: &str, cx: &mut Context<Self>) {
         if let Some(edit) = &mut self.tag_edit {
             edit.tags.retain(|kept| kept != tag);
@@ -1370,7 +1505,7 @@ impl Navigator {
     }
 
     /// Turn the typed text into a tag; a known tag that starts with it wins.
-    fn commit_tag_input(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub fn commit_tag_input(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(edit) = &self.tag_edit else { return };
         let raw = edit.input.read(cx).value().trim().to_string();
         if raw.is_empty() {
@@ -1417,10 +1552,21 @@ impl Navigator {
             .then(|| self.active_tab())
             .flatten()
             .map(|tab| tab.path);
-        let path = self
-            .row()
-            .and_then(|row| self.engine.entry(&row.id))
-            .map(|entry| self.target_of(&entry, tab));
+        match self.row().and_then(|row| self.engine.entry(&row.id)) {
+            None => self.open_create_picker(None, window, cx),
+            Some(entry) => self.with_target(entry, tab, window, cx, |this, path, window, cx| {
+                this.open_create_picker(Some(path), window, cx);
+            }),
+        }
+    }
+
+    fn open_create_picker(
+        &mut self,
+        path: Option<String>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.picker_scroll.scroll_to_item(0);
         self.set_overlay(
             Some(Overlay::CreatePicker {
                 settings: Arc::clone(&self.settings),
@@ -1682,6 +1828,10 @@ impl Navigator {
             return true;
         }
         // The usual macOS keys work next to the configured ones.
+        if keystroke.modifiers.platform && keystroke.key == "w" {
+            self.dismiss(false, window, cx);
+            return true;
+        }
         if keystroke.modifiers.platform && self.overlay.is_none() {
             match keystroke.key.as_str() {
                 "," => {
@@ -1692,10 +1842,7 @@ impl Navigator {
                     self.start_target(TargetAction::Picker, None, window, cx);
                     return true;
                 }
-                "w" => {
-                    self.dismiss(false, window, cx);
-                    return true;
-                }
+
                 _ => {}
             }
         }
@@ -1738,6 +1885,14 @@ impl Navigator {
         };
         match &mut self.overlay {
             None => return false,
+            // Copy the error, as every other text on the Mac.
+            Some(Overlay::Progress(progress))
+                if progress.error.is_some()
+                    && keystroke.modifiers.platform
+                    && keystroke.key == "c" =>
+            {
+                self.copy_error(window, cx);
+            }
             Some(Overlay::Keys) => {
                 if matches!(
                     action,
@@ -1799,8 +1954,15 @@ impl Navigator {
                 let visible = filtered_create_indexes(items, query);
                 match action {
                     Some(CoreAction::Cancel) => self.set_overlay(None, window, cx),
-                    Some(CoreAction::MoveUp) => *selected = wrap(*selected, -1, visible.len()),
-                    Some(CoreAction::MoveDown) => *selected = wrap(*selected, 1, visible.len()),
+                    Some(CoreAction::MoveUp | CoreAction::MoveDown) => {
+                        let delta = if action == Some(CoreAction::MoveUp) {
+                            -1
+                        } else {
+                            1
+                        };
+                        *selected = wrap(*selected, delta, visible.len());
+                        self.picker_scroll.scroll_to_item(*selected);
+                    }
                     Some(CoreAction::Confirm) => {
                         if let Some(&index) = visible.get(*selected) {
                             let (item, path) = (items[index].clone(), path.clone());
@@ -1861,6 +2023,7 @@ impl Navigator {
                         };
                         if form.completions {
                             form.suggestion = wrap(form.suggestion, delta, form.suggestions.len());
+                            self.completion_scroll.scroll_to_item(form.suggestion);
                         } else {
                             let next = wrap(form.active, delta, count);
                             form.error = None;
@@ -2091,8 +2254,7 @@ impl Navigator {
                 if !edit.input.read(cx).value().is_empty() {
                     return false;
                 }
-                edit.tags.pop();
-                cx.notify();
+                self.remove_last_tag(cx);
             }
             Some(CoreAction::ClearInput) => {
                 let input = edit.input.clone();

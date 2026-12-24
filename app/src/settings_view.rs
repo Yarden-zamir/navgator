@@ -63,6 +63,7 @@ enum Field {
 }
 
 struct Bound {
+    path: Vec<Seg>,
     field: Field,
     _subscription: Subscription,
 }
@@ -88,6 +89,9 @@ pub struct SettingsView {
     recording: Option<String>,
     /// The input that has the keyboard, and its completions.
     completing: Option<(String, Vec<String>)>,
+    /// The completion that Enter takes, once an arrow key chose one.
+    choice: Option<usize>,
+    choice_scroll: ScrollHandle,
     /// Counts the path lookups; only the last one may answer.
     lookup: u64,
     status: Option<Status>,
@@ -170,6 +174,8 @@ impl SettingsView {
             new_keys: HashMap::new(),
             recording: None,
             completing: None,
+            choice: None,
+            choice_scroll: ScrollHandle::new(),
             lookup: 0,
             status: None,
             saving: false,
@@ -203,6 +209,8 @@ impl SettingsView {
 
     fn set(&mut self, path: &[Seg], value: Option<Value>, cx: &mut Context<Self>) {
         schema::set(&mut self.draft, path, value);
+        // "Saved" is no longer true.
+        self.status = None;
         self.warned = false;
         cx.notify();
     }
@@ -330,7 +338,7 @@ impl SettingsView {
         });
     }
 
-    fn switch_tab(&mut self, tab: Tab, cx: &mut Context<Self>) {
+    fn switch_tab(&mut self, tab: Tab, window: &mut Window, cx: &mut Context<Self>) {
         if self.tab == tab {
             return;
         }
@@ -341,6 +349,13 @@ impl SettingsView {
             });
         } else {
             self.tab = tab;
+            self.completing = None;
+            match tab {
+                Tab::Form => self
+                    .filter
+                    .update(cx, |filter, cx| filter.focus(window, cx)),
+                Tab::Toml => self.toml.update(cx, |toml, cx| toml.focus(window, cx)),
+            }
         }
         cx.notify();
     }
@@ -359,11 +374,28 @@ impl SettingsView {
         }
         match (keystroke.key.as_str(), keystroke.modifiers.platform) {
             ("s", true) => self.save(window, cx),
-            ("f", true) => self
+            ("f", true) if self.tab == Tab::Form => self
                 .filter
                 .update(cx, |filter, cx| filter.focus(window, cx)),
             ("w", true) => self.close(window, cx),
             ("escape", _) if self.completing.take().is_some() => cx.notify(),
+            ("up" | "down", false) if self.choices() > 0 => {
+                let count = self.choices();
+                let next = match (self.choice, keystroke.key == "up") {
+                    (None, false) => 0,
+                    (None, true) => count - 1,
+                    (Some(at), false) => (at + 1) % count,
+                    (Some(at), true) => (at + count - 1) % count,
+                };
+                self.choice = Some(next);
+                self.choice_scroll.scroll_to_item(next);
+                cx.notify();
+            }
+            ("enter", false) if self.choice.is_some() && self.choices() > 0 => {
+                if let (Some((id, values)), Some(at)) = (self.completing.take(), self.choice) {
+                    self.choose(&id, values[at.min(values.len() - 1)].clone(), window, cx);
+                }
+            }
             ("escape", _) => self.close(window, cx),
             ("tab", _) if self.tab == Tab::Form => {
                 if keystroke.modifiers.shift {
@@ -375,6 +407,33 @@ impl SettingsView {
             _ => return false,
         }
         true
+    }
+
+    /// How many completions show now.
+    pub fn choices(&self) -> usize {
+        self.completing
+            .as_ref()
+            .map_or(0, |(_, values)| values.len())
+    }
+
+    /// Put a completion into its input, which keeps the keyboard.
+    fn choose(&mut self, id: &str, value: String, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(Bound {
+            field: Field::Line(state),
+            path,
+            ..
+        }) = self.inputs.get(id)
+        {
+            let (state, path) = (state.clone(), path.clone());
+            state.update(cx, |state, cx| {
+                state.set_value(value.clone(), window, cx);
+                state.focus(window, cx);
+            });
+            self.set(&path, Some(Value::from(value)), cx);
+        }
+        self.lookup += 1;
+        self.completing = None;
+        cx.notify();
     }
 
     fn set_new_key(&mut self, table: &str, key: String, cx: &mut Context<Self>) {
@@ -415,10 +474,33 @@ impl SettingsView {
         }
     }
 
+    /// Close the completions of an input that lost the keyboard. A click on
+    /// one of them takes the keyboard first, so wait for the click.
+    fn left_input(&mut self, id: String, cx: &mut Context<Self>) {
+        cx.spawn(async move |this, cx| {
+            cx.background_executor()
+                .timer(std::time::Duration::from_millis(200))
+                .await;
+            this.update(cx, |this, cx| {
+                if this
+                    .completing
+                    .as_ref()
+                    .is_some_and(|(open, _)| *open == id)
+                {
+                    this.completing = None;
+                    cx.notify();
+                }
+            })
+            .ok();
+        })
+        .detach();
+    }
+
     /// The text of an input changed or it got the keyboard: complete it.
     fn complete(&mut self, path: Vec<Seg>, kind: Kind, text: String, cx: &mut Context<Self>) {
         let id = schema::id(&path);
         if kind == Kind::Path {
+            self.choice = None;
             self.completing = Some((id.clone(), Vec::new()));
             self.lookup += 1;
             let lookup = self.lookup;
@@ -446,6 +528,7 @@ impl SettingsView {
             .into_iter()
             .filter(|value| value != &text && value.contains(&needle))
             .collect();
+        self.choice = None;
         self.completing = Some((id, values));
         cx.notify();
     }
@@ -537,6 +620,7 @@ impl SettingsView {
                     }
                 });
                 Bound {
+                    path: path.to_vec(),
                     field: Field::Lines(state),
                     _subscription: subscription,
                 }
@@ -551,10 +635,12 @@ impl SettingsView {
                     match event {
                         InputEvent::Change => this.input_changed(&owned, kind, text, cx),
                         InputEvent::Focus => this.complete(owned.clone(), kind, text, cx),
+                        InputEvent::Blur => this.left_input(schema::id(&owned), cx),
                         _ => {}
                     }
                 });
                 Bound {
+                    path: path.to_vec(),
                     field: Field::Line(state),
                     _subscription: subscription,
                 }
@@ -594,26 +680,24 @@ impl SettingsView {
             )
             .when(!choices.is_empty(), |field| {
                 field.child(
-                    div().mt(rems(0.2)).card(palette).py(rems(0.2)).children(
-                        choices
-                            .into_iter()
-                            .take(8)
-                            .enumerate()
-                            .map(|(index, choice)| {
-                                let path = path.clone();
-                                picker_row(index, false, palette)
-                                    .font_family(MONO)
-                                    .text_size(rems(0.76))
-                                    .child(choice.clone())
-                                    .on_click(cx.listener(move |this, _, _, cx| {
-                                        this.restructure(
-                                            &path,
-                                            Some(Value::from(choice.clone())),
-                                            cx,
-                                        );
-                                    }))
-                            }),
-                    ),
+                    div()
+                        .id("choices")
+                        .mt(rems(0.2))
+                        .card(palette)
+                        .max_h(rems(13.))
+                        .overflow_y_scroll()
+                        .track_scroll(&self.choice_scroll)
+                        .py(rems(0.2))
+                        .children(choices.into_iter().enumerate().map(|(index, choice)| {
+                            let id = id.clone();
+                            picker_row(index, Some(index) == self.choice, palette)
+                                .font_family(MONO)
+                                .text_size(rems(0.76))
+                                .child(choice.clone())
+                                .on_click(cx.listener(move |this, _, window, cx| {
+                                    this.choose(&id, choice.clone(), window, cx);
+                                }))
+                        })),
                 )
             })
             .into_any_element()
@@ -1022,6 +1106,31 @@ impl SettingsView {
             .into_any_element()
     }
 
+    /// Let the open cards of the list at `path` follow their items.
+    fn move_open(&mut self, path: &[Seg], place: impl Fn(usize) -> Option<usize>) {
+        let prefix = {
+            let mut first = path.to_vec();
+            first.push(Seg::Index(0));
+            schema::id(&first).trim_end_matches('0').to_string()
+        };
+        self.open = std::mem::take(&mut self.open)
+            .into_iter()
+            .filter_map(|(id, open)| {
+                let Some(rest) = id.strip_prefix(&prefix) else {
+                    return Some((id, open));
+                };
+                let (item, below) = rest
+                    .split_once('/')
+                    .map_or((rest, None), |(item, below)| (item, Some(below)));
+                let item = place(item.parse().ok()?)?;
+                Some(match below {
+                    Some(below) => (format!("{prefix}{item}/{below}"), open),
+                    None => (format!("{prefix}{item}"), open),
+                })
+            })
+            .collect();
+    }
+
     /// Move, copy and remove buttons of a list item.
     fn item_tools(
         &self,
@@ -1033,37 +1142,69 @@ impl SettingsView {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let id = format!("{}-{index}", schema::id(path));
-        let tool = |name: &str, glyph: &'static str, hint: &'static str, next: Vec<Value>| {
+        // `place` gives the new place of an item, so open cards stay open.
+        let mut tools = Vec::new();
+        let mut tool = |name: &str,
+                        glyph: &'static str,
+                        hint: &'static str,
+                        next: Vec<Value>,
+                        place: fn(usize, usize) -> Option<usize>| {
             let path = path.to_vec();
-            button(SharedString::from(format!("{name}-{id}")), palette)
-                .child(glyph)
-                .tooltip(tip(hint))
-                .on_click(cx.listener(move |this, _, _, cx| {
-                    cx.stop_propagation();
-                    let next = (!next.is_empty()).then(|| Value::Array(next.clone()));
-                    this.restructure(&path, next, cx);
-                }))
+            tools.push(
+                button(SharedString::from(format!("{name}-{id}")), palette)
+                    .child(glyph)
+                    .tooltip(tip(hint))
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        cx.stop_propagation();
+                        this.move_open(&path, |item| place(item, index));
+                        let next = (!next.is_empty()).then(|| Value::Array(next.clone()));
+                        this.restructure(&path, next, cx);
+                    })),
+            );
         };
         let swapped = |other: usize| {
             let mut next = items.to_vec();
             next.swap(index, other);
             next
         };
-        let mut tools = Vec::new();
         if index > 0 {
-            tools.push(tool("up", "↑", "Move up", swapped(index - 1)));
+            tool("up", "↑", "Move up", swapped(index - 1), |item, index| {
+                Some(match item {
+                    item if item == index => index - 1,
+                    item if item + 1 == index => index,
+                    item => item,
+                })
+            });
         }
         if index + 1 < items.len() {
-            tools.push(tool("down", "↓", "Move down", swapped(index + 1)));
+            tool(
+                "down",
+                "↓",
+                "Move down",
+                swapped(index + 1),
+                |item, index| {
+                    Some(match item {
+                        item if item == index => index + 1,
+                        item if item == index + 1 => index,
+                        item => item,
+                    })
+                },
+            );
         }
         if objects {
             let mut next = items.to_vec();
             next.insert(index + 1, items[index].clone());
-            tools.push(tool("copy", "+", "Duplicate", next));
+            tool("copy", "+", "Duplicate", next, |item, index| {
+                Some(if item > index { item + 1 } else { item })
+            });
         }
         let mut next = items.to_vec();
         next.remove(index);
-        tools.push(tool("remove", "×", "Remove", next));
+        tool("remove", "×", "Remove", next, |item, index| match item {
+            item if item == index => None,
+            item if item > index => Some(item - 1),
+            item => Some(item),
+        });
         div()
             .flex_none()
             .flex()
@@ -1268,9 +1409,9 @@ impl SettingsView {
                 .child(label)
         };
         let form = tab("tab-form", "Form", Tab::Form)
-            .on_click(cx.listener(|this, _, _, cx| this.switch_tab(Tab::Form, cx)));
+            .on_click(cx.listener(|this, _, window, cx| this.switch_tab(Tab::Form, window, cx)));
         let toml = tab("tab-toml", "TOML", Tab::Toml)
-            .on_click(cx.listener(|this, _, _, cx| this.switch_tab(Tab::Toml, cx)));
+            .on_click(cx.listener(|this, _, window, cx| this.switch_tab(Tab::Toml, window, cx)));
         div()
             .relative()
             .flex_none()
@@ -1383,6 +1524,8 @@ impl SettingsView {
         let filter = self.filter.read(cx).value().trim().to_lowercase();
         let sections = self.sections(&filter);
         let nav = div()
+            .id("nav")
+            .overflow_y_scroll()
             .flex_none()
             .w(rems(13.))
             .h_full()

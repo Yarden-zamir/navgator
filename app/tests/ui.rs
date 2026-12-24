@@ -8,7 +8,7 @@ use gpui::{prelude::*, px, size, AnyWindowHandle, Entity, VisualTestAppContext};
 use gpui_component::Root;
 use navgator::{engine::Engine, model::SortMode};
 use navgator_app::{
-    navigator::{Focus, Navigator, Overlay},
+    navigator::{Focus, Navigator, Overlay, Request},
     schema::Seg,
     view,
 };
@@ -447,6 +447,13 @@ fn main() {
         ),
         ("the branch name fills the worktree path", worktree_recipe),
         ("the tag editor keeps its project", tag_owner),
+        ("a reload reads tags and dates again", fresh_tags),
+        ("quit waits for a create task", quit_waits),
+        ("known tags follow the typed text", known_tags),
+        (
+            "settings completions take the keyboard",
+            setting_completions,
+        ),
         ("a wide screen puts the details beside the files", wide),
     ];
     for (name, step) in steps {
@@ -914,6 +921,104 @@ fn tag_owner(demo: &Demo, ui: &mut Ui) {
     });
     ui.keys("escape");
     let _ = demo;
+}
+
+fn fresh_tags(demo: &Demo, ui: &mut Ui) {
+    ui.with(|navigator, window, cx| navigator.set_query("tidepool".to_string(), window, cx));
+    ui.settle();
+    let path = ui.with(|navigator, _, _| navigator.row().expect("a row").metadata_path.clone());
+    let file = PathBuf::from(&path).join(".navgator.toml");
+    let before = fs::read(&file).ok();
+    fs::write(&file, "tags = [\"from-elsewhere\"]\n").expect("write tags");
+    ui.with(|navigator, _, _| navigator.engine.reload())
+        .expect("it loads");
+    ui.wait_for("the new tag", |navigator| {
+        navigator
+            .row()
+            .is_some_and(|row| row.tags.iter().any(|tag| tag.name == "from-elsewhere"))
+    });
+    match before {
+        Some(before) => fs::write(&file, before).expect("restore"),
+        None => fs::remove_file(&file).expect("restore"),
+    }
+    ui.with(|navigator, _, _| navigator.engine.reload())
+        .expect("it loads");
+    ui.settle();
+    let _ = demo;
+}
+
+fn quit_waits(demo: &Demo, ui: &mut Ui) {
+    let marker = demo.path("slow-create");
+    ui.with(|navigator, window, cx| {
+        let mut item = navigator.settings.create.items[0].clone();
+        item.prompts.clear();
+        item.current_dir = None;
+        item.shell = format!("sleep 1; echo step; mkdir '{}'", marker.display());
+        item.success_path = marker.to_string_lossy().into_owned();
+        navigator.open_create_form(0, item, None, window, cx);
+        // The app would quit here; the task has to finish first.
+        navigator.request(Request::Quit, window, cx);
+        assert!(std::mem::take(&mut navigator.quitting), "it waits");
+    });
+    ui.wait_for("the end of the task", |navigator| {
+        overlay_name(navigator) == "actions"
+    });
+    assert!(marker.exists());
+    ui.keys("escape");
+}
+
+fn known_tags(_: &Demo, ui: &mut Ui) {
+    ui.with(|navigator, window, cx| navigator.set_query(String::new(), window, cx));
+    ui.settle();
+    ui.keys("ctrl-t");
+    let all = ui.with(|navigator, _, cx| navigator.tag_suggestions(cx).len());
+    ui.text("typescr");
+    ui.shot("tag-filter");
+    let some = ui.with(|navigator, _, cx| navigator.tag_suggestions(cx));
+    assert!(
+        some.len() < all && some.iter().all(|tag| tag.contains("typescr")),
+        "{some:?}"
+    );
+    // A click elsewhere ends the edit.
+    ui.with(|navigator, window, cx| {
+        navigator.set_focus(Focus::Search, window, cx);
+        assert!(navigator.tag_edit.is_none());
+    });
+}
+
+fn setting_completions(_: &Demo, ui: &mut Ui) {
+    ui.keys("cmd-,");
+    let settings = ui.with(|navigator, window, cx| {
+        let settings = navigator
+            .settings_view
+            .clone()
+            .expect("the settings are open");
+        settings.update(cx, |settings, cx| settings.set_filter("paths", window, cx));
+        settings
+    });
+    ui.settle();
+    // Tab until a field with completions has the keyboard. An offscreen window
+    // is not active and gets no focus events, so type to ask for them.
+    let mut open = false;
+    for _ in 0..40 {
+        ui.keys("tab");
+        ui.text("/");
+        open = ui.with(|_, _, cx| settings.read(cx).choices() > 0);
+        if open {
+            break;
+        }
+    }
+    assert!(open, "a field with completions");
+    ui.keys("down");
+    ui.shot("setting-completions");
+    ui.keys("enter");
+    ui.with(|_, _, cx| assert_eq!(settings.read(cx).choices(), 0, "Enter takes one"));
+    ui.keys("escape escape escape");
+    ui.with(|navigator, window, cx| {
+        if navigator.settings_view.is_some() {
+            navigator.close_settings(window, cx);
+        }
+    });
 }
 
 fn wide(_: &Demo, ui: &mut Ui) {

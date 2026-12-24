@@ -66,7 +66,16 @@ PLIST
 target="$app_dir/Navgator.app"
 if [ -x "$target/Contents/MacOS/navgator-app" ]; then
     "$target/Contents/MacOS/navgator-app" quit
-    sleep 1
+    # Quit waits for a running create or git task.
+    for ((i = 0; i < 120; i++)); do
+        pgrep -xq -U "$UID" navgator-app || break
+        [ "$i" != 10 ] || echo "Waiting for Navgator to finish its work..."
+        sleep 0.5
+    done
+    if pgrep -xq -U "$UID" navgator-app; then
+        echo "Navgator still runs. Quit it, then run this again." >&2
+        exit 1
+    fi
 fi
 mkdir -p "$app_dir"
 rm -rf "$target"

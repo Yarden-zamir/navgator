@@ -9,7 +9,7 @@ use global_hotkey::{hotkey::HotKey, GlobalHotKeyEvent, GlobalHotKeyManager, HotK
 use gpui::{App, Window};
 use navgator::actions::RunnableAction;
 use objc2::{rc::Retained, MainThreadMarker};
-use objc2_app_kit::{NSEvent, NSScreen, NSView, NSWindow};
+use objc2_app_kit::{NSApplication, NSEvent, NSScreen, NSView, NSWindow, NSWorkspace};
 use objc2_foundation::{NSPoint, NSRect, NSSize};
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 use serde::{Deserialize, Serialize};
@@ -45,7 +45,7 @@ fn native_window(window: &Window) -> Option<Retained<NSWindow>> {
 }
 
 /// Fill the screen that has the pointer.
-pub fn place(window: &mut Window, _cx: &mut App) {
+pub fn place(window: &mut Window, cx: &mut App) {
     let Some(marker) = MainThreadMarker::new() else {
         return;
     };
@@ -59,8 +59,16 @@ pub fn place(window: &mut Window, _cx: &mut App) {
         return;
     };
     if let Some(native) = native_window(window) {
-        let notch = screen.safeAreaInsets().top;
-        native.setFrame_display(below_notch(screen.frame(), notch), true);
+        // `hide` may have hidden the whole app.
+        NSApplication::sharedApplication(marker).unhideWithoutActivation();
+        let frame = usable(
+            screen.frame(),
+            screen.visibleFrame(),
+            screen.safeAreaInsets().top,
+        );
+        native.setFrame_display(frame, true);
+        // gpui is busy with this update and misses the resize.
+        window.defer(cx, |window, cx| window.bounds_changed(cx));
     }
 }
 
@@ -69,12 +77,19 @@ fn contains(frame: NSRect, point: NSPoint) -> bool {
         && (frame.origin.y..frame.origin.y + frame.size.height).contains(&point.y)
 }
 
-/// The screen without the strip beside a camera notch, which cuts content.
-fn below_notch(screen: NSRect, notch: f64) -> NSRect {
+/// The screen below the menu bar and the camera notch. macOS moves a taller
+/// panel down, so its footer would leave the screen.
+fn usable(screen: NSRect, visible: NSRect, notch: f64) -> NSRect {
+    let top =
+        (visible.origin.y + visible.size.height).min(screen.origin.y + screen.size.height - notch);
     NSRect::new(
         screen.origin,
-        NSSize::new(screen.size.width, screen.size.height - notch),
+        NSSize::new(screen.size.width, top - screen.origin.y),
     )
+}
+
+pub fn reduce_motion() -> bool {
+    NSWorkspace::sharedWorkspace().accessibilityDisplayShouldReduceMotion()
 }
 
 /// Take the panel off the screen. It is a non-activating panel, so the app
@@ -82,6 +97,14 @@ fn below_notch(screen: NSRect, notch: f64) -> NSRect {
 pub fn hide(window: &Window) {
     if let Some(native) = native_window(window) {
         native.orderOut(None);
+    }
+    // Finder and Spotlight activate the app, unlike the hotkey. Without a
+    // window it would keep the keyboard, so hide it to pass that on.
+    if let Some(marker) = MainThreadMarker::new() {
+        let app = NSApplication::sharedApplication(marker);
+        if app.isActive() {
+            app.hide(None);
+        }
     }
 }
 
@@ -180,6 +203,12 @@ fn system_hotkey(chord: KeyChord) -> Result<HotKey, String> {
         KeyCode::F(number) => format!("F{number}"),
         _ => return Err("macOS cannot register this key".to_string()),
     };
+    let plain = !chord
+        .modifiers
+        .intersects(KeyModifiers::CONTROL | KeyModifiers::ALT | KeyModifiers::SUPER);
+    if plain && !matches!(chord.code, KeyCode::F(_)) {
+        return Err("it needs ctrl, alt or super, or no other app gets the key".to_string());
+    }
     let mut parts = Vec::new();
     for (modifier, name) in [
         (KeyModifiers::CONTROL, "control"),
@@ -267,9 +296,15 @@ fn script(command: &str, args: &[String], dir: Option<&Path>) -> String {
         .collect::<Vec<_>>()
         .join(" ");
     let cd = dir.map_or_else(String::new, |dir| {
-        format!("cd -- {} || exit\n", shell_quote(&dir.to_string_lossy()))
+        format!(
+            "cd -- {} || {{ read -r; exit 1; }}\n",
+            shell_quote(&dir.to_string_lossy())
+        )
     });
-    format!("#!/bin/zsh -li\nrm -f -- \"$0\"\n{cd}exec {line}\n")
+    // Keep the window open after an error, so its text can be read.
+    format!(
+        "#!/bin/zsh -li\nrm -f -- \"$0\"\n{cd}{line}\ncode=$?\nif (( code )); then\n  print \"\\nExited with $code. Press Return to close.\"\n  read -r\nfi\nexit $code\n"
+    )
 }
 
 fn shell_quote(value: &str) -> String {
@@ -278,8 +313,11 @@ fn shell_quote(value: &str) -> String {
 
 // ------------------------------------------------------ one running process
 
+/// A shell can change TMPDIR and the XDG folders, and macOS cleans the
+/// temporary folder, so the socket sits at a place that only HOME decides.
 fn socket_path() -> PathBuf {
-    std::env::temp_dir().join("navgator-app.sock")
+    PathBuf::from(std::env::var_os("HOME").unwrap_or_default())
+        .join("Library/Application Support/navgator/app.sock")
 }
 
 impl Request {
@@ -353,6 +391,10 @@ pub fn become_the_app() -> Result<Option<Ownership>, String> {
 }
 
 fn own(path: &Path) -> Result<Option<Ownership>, String> {
+    if let Some(folder) = path.parent() {
+        fs::create_dir_all(folder)
+            .map_err(|error| format!("cannot create {}: {error}", folder.display()))?;
+    }
     let file = fs::OpenOptions::new()
         .create(true)
         .truncate(false)
@@ -486,9 +528,13 @@ fn receive(stream: &mut UnixStream) -> Result<Request, String> {
 
 /// Where the lines between the panels sit, as fractions.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
 pub struct Splits {
     pub columns: f32,
     pub rows: f32,
+    /// The same for a wide page, which has the details beside the files.
+    pub wide_columns: f32,
+    pub wide_rows: f32,
 }
 
 impl Default for Splits {
@@ -496,6 +542,8 @@ impl Default for Splits {
         Self {
             columns: 0.34,
             rows: 0.5,
+            wide_columns: 0.26,
+            wide_rows: 0.4,
         }
     }
 }
@@ -508,6 +556,8 @@ impl Splits {
             .map(|splits| Self {
                 columns: splits.columns.clamp(0.2, 0.7),
                 rows: splits.rows.clamp(0.15, 0.85),
+                wide_columns: splits.wide_columns.clamp(0.1, 0.7),
+                wide_rows: splits.wide_rows.clamp(0.15, 0.85),
             })
             .unwrap_or_default()
     }
@@ -605,16 +655,32 @@ mod tests {
             &args(&["it's", "$(rm -rf x)"]),
             Some(Path::new("/tmp/a b")),
         );
-        assert!(text.contains("cd -- '/tmp/a b' || exit\n"));
-        assert!(text.ends_with("exec 'claude' 'it'\\''s' '$(rm -rf x)'\n"));
+        assert!(text.contains("cd -- '/tmp/a b' || "));
+        assert!(
+            text.contains("\n'claude' 'it'\\''s' '$(rm -rf x)'\ncode=$?\n"),
+            "{text}"
+        );
+    }
+
+    #[test]
+    fn a_hotkey_needs_a_modifier() {
+        let parse = |text: &str| system_hotkey(KeyChord::parse(text).expect("valid chord"));
+        assert!(parse("j").is_err());
+        assert!(parse("shift+j").is_err());
+        assert!(parse("f13").is_ok());
+        assert!(parse("alt+j").is_ok());
     }
 
     #[test]
     fn the_panel_fills_its_screen_below_a_notch() {
         let screen = NSRect::new(NSPoint::new(100., 50.), NSSize::new(1000., 600.));
-        assert_eq!(below_notch(screen, 0.), screen);
-        let frame = below_notch(screen, 32.);
-        // The origin is the lower left corner, so only the top edge moves.
+        assert_eq!(usable(screen, screen, 0.), screen);
+        // The origin is the lower left corner, so only the top edge moves. The
+        // Dock at the bottom does not count: the panel covers it.
+        let below_menu = NSRect::new(NSPoint::new(100., 120.), NSSize::new(1000., 505.));
+        let frame = usable(screen, below_menu, 0.);
+        assert_eq!((frame.origin.y, frame.size.height), (50., 575.));
+        let frame = usable(screen, screen, 32.);
         assert_eq!((frame.origin.y, frame.size.height), (50., 568.));
     }
 }

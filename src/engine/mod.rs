@@ -62,6 +62,9 @@ pub struct Store {
     pub remote: RemoteStatus,
     dates_in_flight: HashSet<String>,
     tags_in_flight: HashSet<String>,
+    /// Paths whose date and tags a reload wants to read again. The old values
+    /// stay until the new ones arrive.
+    stale: HashSet<String>,
 }
 
 impl Store {
@@ -121,6 +124,7 @@ impl Engine {
                 remote: RemoteStatus::default(),
                 dates_in_flight: HashSet::new(),
                 tags_in_flight: HashSet::new(),
+                stale: HashSet::new(),
             }),
             changes,
             worktree_scan: AtomicU64::new(0),
@@ -142,8 +146,10 @@ impl Engine {
             store.dates_in_flight.remove(&result.path);
         });
         pump(&app, tag_rx, |_, store, result| {
-            store.tags_in_flight.remove(&result.path);
-            store.tags.insert(result.path, result.tags);
+            // `set_tags` ends the wait: its tags are newer than this read.
+            if store.tags_in_flight.remove(&result.path) {
+                store.tags.insert(result.path, result.tags);
+            }
         });
 
         app.store().entries = built.entries;
@@ -248,6 +254,7 @@ impl Engine {
         {
             let mut store = self.store();
             store.sort_settings = built.sort_settings;
+            store.stale = store.dates.keys().cloned().collect();
             let remote_entries = store
                 .entries
                 .drain(..)
@@ -270,7 +277,11 @@ impl Engine {
     }
 
     pub fn set_tags(&self, path: String, tags: Vec<String>) {
-        self.store().tags.insert(path, tags);
+        {
+            let mut store = self.store();
+            store.tags_in_flight.remove(&path);
+            store.tags.insert(path, tags);
+        }
         self.notify();
     }
 
@@ -321,8 +332,16 @@ impl Engine {
             tags,
             dates_in_flight,
             tags_in_flight,
+            stale,
             ..
         } = &mut *store;
+        let again = paths
+            .iter()
+            .filter(|path| stale.remove(path.as_str()))
+            .cloned()
+            .collect::<Vec<_>>();
+        spawn_bulk_metadata_fetch(&again, &HashMap::new(), dates_in_flight, &self.meta_tx);
+        spawn_bulk_tag_fetch(&again, &HashMap::new(), tags_in_flight, &self.tag_tx);
         spawn_bulk_metadata_fetch(&paths, dates, dates_in_flight, &self.meta_tx);
         spawn_bulk_tag_fetch(&paths, tags, tags_in_flight, &self.tag_tx);
         if derived.is_ok() {

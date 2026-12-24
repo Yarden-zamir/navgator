@@ -1,4 +1,4 @@
-use crate::commands::{run_command_output, run_git_command_allow_empty};
+use crate::commands::run_git_command_allow_empty;
 use crate::git::{
     git_command_dir_for_path, git_default_branch_in, git_is_bare_repository, git_repository_kind,
     git_worktree_label, git_worktrees_in,
@@ -14,7 +14,16 @@ use ratatui::{
     style::{Color, Modifier, Style},
     text::{Line, Span, Text},
 };
-use std::{collections::HashSet, fs, path::Path, process::Command, sync::mpsc, thread};
+use std::{
+    collections::HashSet,
+    fs,
+    io::Read,
+    path::Path,
+    process::{Command, Stdio},
+    sync::mpsc,
+    thread,
+    time::Duration,
+};
 
 pub fn display_path_for_user(path: &str) -> String {
     gator::text::collapse_home_env(path)
@@ -568,16 +577,86 @@ pub fn erd_output(path: &Path) -> Option<String> {
     let path_str = path.to_string_lossy().to_string();
     let (mut args, used_default) = erd_args();
     args.push(path_str.clone());
-    if let Some(output) = run_command_output("erd", &args, None) {
-        return Some(output);
+    match run_with_limit("erd", &args, TREE_LIMIT) {
+        Ok(Some(output)) => return Some(output),
+        Ok(None) => {}
+        Err(TimedOut) => return Some(folder_listing(path)),
     }
 
     if !used_default {
         let mut fallback = erd_default_args();
         fallback.push(path_str);
-        return run_command_output("erd", &fallback, None);
+        return match run_with_limit("erd", &fallback, TREE_LIMIT) {
+            Ok(output) => output,
+            Err(TimedOut) => Some(folder_listing(path)),
+        };
     }
     None
+}
+
+/// `erd` can need many seconds for a big repo.
+const TREE_LIMIT: Duration = Duration::from_secs(3);
+
+struct TimedOut;
+
+/// Run a command and stop it after `limit`. `None` when it fails.
+fn run_with_limit(
+    command: &str,
+    args: &[String],
+    limit: Duration,
+) -> Result<Option<String>, TimedOut> {
+    let Ok(mut child) = Command::new(command)
+        .args(args)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+    else {
+        return Ok(None);
+    };
+    let mut stdout = child.stdout.take().expect("stdout is piped");
+    let (tx, rx) = mpsc::channel();
+    thread::spawn(move || {
+        let mut output = Vec::new();
+        let read = stdout.read_to_end(&mut output);
+        // The receiver is gone after the limit.
+        let _ = tx.send(read.map(|_| output));
+    });
+    let output = rx.recv_timeout(limit);
+    if output.is_err() {
+        // An error only means that it ended just now.
+        let _ = child.kill();
+    }
+    let status = child.wait();
+    match output {
+        Err(_) => Err(TimedOut),
+        Ok(output) => Ok(status
+            .ok()
+            .filter(|status| status.success())
+            .and_then(|_| output.ok())
+            .map(|output| String::from_utf8_lossy(&output).trim_end().to_string())
+            .filter(|output| !output.is_empty())),
+    }
+}
+
+/// The names in the folder itself, for a tree that takes too long.
+fn folder_listing(path: &Path) -> String {
+    let mut names = fs::read_dir(path)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .map(|entry| {
+            let name = entry.file_name().to_string_lossy().into_owned();
+            if entry.file_type().is_ok_and(|kind| kind.is_dir()) {
+                format!("{name}/")
+            } else {
+                name
+            }
+        })
+        .collect::<Vec<_>>();
+    names.sort();
+    names.insert(0, "Top level only: the full tree took too long".to_string());
+    names.join("\n")
 }
 
 fn erd_args() -> (Vec<String>, bool) {
@@ -629,4 +708,26 @@ fn erd_default_args() -> Vec<String> {
         "--human".to_string(),
         "--suppress-size".to_string(),
     ]
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn a_slow_tree_command_stops_at_the_limit() {
+        let start = std::time::Instant::now();
+        let slow = super::run_with_limit(
+            "sleep",
+            &["20".to_string()],
+            std::time::Duration::from_millis(100),
+        );
+        assert!(slow.is_err());
+        assert!(start.elapsed().as_secs() < 10);
+        let limit = std::time::Duration::from_secs(20);
+        let quick = super::run_with_limit("echo", &["hi".to_string()], limit);
+        assert_eq!(quick.ok().flatten().as_deref(), Some("hi"));
+        assert!(matches!(
+            super::run_with_limit("false", &[], limit),
+            Ok(None)
+        ));
+    }
 }

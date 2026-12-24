@@ -4,6 +4,7 @@
 pub mod keys;
 pub mod navigator;
 pub mod platform;
+pub mod readme;
 pub mod schema;
 pub mod settings_view;
 pub mod theme;
@@ -210,6 +211,8 @@ fn extend_path() {
         "/opt/homebrew/bin".to_string(),
         "/usr/local/bin".to_string(),
         format!("{home}/.local/bin"),
+        format!("{home}/.cargo/bin"),
+        format!("{home}/.bun/bin"),
     ] {
         if !parts.contains(&extra) {
             parts.push(extra);
