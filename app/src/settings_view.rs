@@ -242,9 +242,9 @@ impl SettingsView {
         if self.draft != view.values {
             self.draft = view.values.clone();
             self.inputs.clear();
+            self.new_keys.clear();
         }
         self.view = view;
-        self.new_keys.clear();
         self.completing = None;
         self.recording = None;
         self.warned = false;

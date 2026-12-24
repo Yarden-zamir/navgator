@@ -844,6 +844,7 @@ impl Navigator {
         };
         if self.focus != Focus::TagEdit && self.tag_edit.take().is_some() && self.is_free() {
             self.overlay = self.waiting_errors.pop().map(Overlay::Progress);
+            self.overlay_scroll.set_offset(gpui::point(px(0.), px(0.)));
         }
         if matches!(self.focus, Focus::Preview | Focus::Detail) {
             self.pin_selection();
@@ -881,6 +882,8 @@ impl Navigator {
         if self.is_free() {
             self.overlay = self.waiting_errors.pop().map(Overlay::Progress);
         }
+        // Each dialog opens at its start.
+        self.overlay_scroll.set_offset(gpui::point(px(0.), px(0.)));
         self.apply_focus(window, cx);
         cx.notify();
     }
@@ -1047,6 +1050,7 @@ impl Navigator {
             }
             Request::Actions(None) => {
                 self.overlay = None;
+                self.apply_focus(window, cx);
                 self.start_target(TargetAction::Picker, None, window, cx);
             }
             Request::Create { recipe: None, path } => {

@@ -462,10 +462,7 @@ fn main() {
             "typing during a save keeps outside edits",
             overlapping_saves,
         ),
-        (
-            "a click on a button leaves the keyboard in the search",
-            click_focus,
-        ),
+        ("clicks leave the keyboard in the search", click_focus),
         ("a failed create gives the form back", failed_create),
         ("new TOML edits need a new warning", toml_warning),
         ("a held arrow key waits before it loads", held_arrow),
@@ -1148,14 +1145,23 @@ fn click_focus(_: &Demo, ui: &mut Ui) {
         navigator.set_query(String::new(), window, cx);
     });
     ui.settle();
-    // The empty middle of the footer belongs to the page.
-    let place = ui.with(|_, window, _| {
-        let size = window.viewport_size();
-        gpui::point(size.width * 0.8, size.height - px(8.))
-    });
+    // The sort button at the top right, and the empty part of the footer with
+    // both mouse buttons.
+    let size = page_size();
+    let sort = ui.with(|navigator, _, _| navigator.sort);
+    let rem = ui.with(|_, window, _| window.rem_size());
+    let button = gpui::point(size.width - rem * 10., rem * 1.7);
     ui.cx
-        .simulate_click(ui.window, place, gpui::Modifiers::default());
+        .simulate_click(ui.window, button, gpui::Modifiers::default());
     ui.settle();
+    ui.with(|navigator, _, _| assert_ne!(navigator.sort, sort, "the click hit the button"));
+    let empty = gpui::point(size.width * 0.8, size.height - px(8.));
+    for mouse in [gpui::MouseButton::Left, gpui::MouseButton::Right] {
+        let none = gpui::Modifiers::default();
+        ui.cx.simulate_mouse_down(ui.window, empty, mouse, none);
+        ui.cx.simulate_mouse_up(ui.window, empty, mouse, none);
+        ui.settle();
+    }
     ui.text("kelp");
     ui.with(|navigator, window, cx| {
         assert_eq!(navigator.query, "kelp");

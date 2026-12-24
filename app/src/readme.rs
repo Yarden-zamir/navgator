@@ -23,7 +23,9 @@ fn strip(source: &str) -> String {
     // The open link: its range, and whether it has text or an image.
     let mut link: Option<(Range<usize>, bool, bool)> = None;
     let mut image_depth = 0;
-    let mut anchor = None;
+    // The open `<a>` in a paragraph: its edit, its address, and whether text
+    // follows it.
+    let mut anchor: Option<(usize, String, bool)> = None;
     for (event, range) in Parser::new_ext(source, Options::ENABLE_TABLES).into_offset_iter() {
         match event {
             Event::Start(Tag::Image { .. }) => {
@@ -49,8 +51,28 @@ fn strip(source: &str) -> String {
                 let text = strip_tags(&source[range.clone()]);
                 edits.push((range, text));
             }
-            Event::InlineHtml(tag) => edits.push((range, link_mark(&tag, &mut anchor))),
-            Event::Text(_) | Event::Code(_) => {
+            Event::InlineHtml(tag) if ends_anchor(&tag) => {
+                let end = match anchor.take() {
+                    Some((start, href, true)) => {
+                        edits[start].1 = "[".to_string();
+                        format!("](<{href}>)")
+                    }
+                    _ => String::new(),
+                };
+                edits.push((range, end));
+            }
+            Event::InlineHtml(tag) => match anchor_href(&tag).filter(|_| anchor.is_none()) {
+                Some(href) => {
+                    anchor = Some((edits.len(), href, false));
+                    edits.push((range, String::new()));
+                }
+                None => edits.push((whole_line(source, range), String::new())),
+            },
+            Event::End(TagEnd::Paragraph | TagEnd::Heading(_) | TagEnd::Item) => anchor = None,
+            Event::Text(ref text) | Event::Code(ref text) => {
+                if let Some((_, _, has_text)) = &mut anchor {
+                    *has_text |= !text.trim().is_empty();
+                }
                 if let Some((_, text, _)) = &mut link {
                     *text = true;
                 }
@@ -72,36 +94,41 @@ fn strip(source: &str) -> String {
     out
 }
 
-/// The Markdown for an `<a href>` tag or its end, else nothing. `anchor` holds
-/// the address of the open link.
-fn link_mark(tag: &str, anchor: &mut Option<String>) -> String {
+/// The address of an `<a href>` tag.
+fn anchor_href(tag: &str) -> Option<String> {
     let lower = tag.to_ascii_lowercase();
-    if lower.starts_with("</a>") {
-        return anchor
-            .take()
-            .map_or_else(String::new, |href| format!("](<{href}>)"));
+    let rest = lower.strip_prefix("<a")?;
+    if !rest.starts_with(char::is_whitespace) {
+        return None;
     }
-    if !lower.starts_with("<a ") && !lower.starts_with("<a\n") || anchor.is_some() {
-        return String::new();
-    }
-    let href = lower.find("href=").and_then(|at| {
-        let value = &tag[at + "href=".len()..];
-        let quote = value.chars().next().filter(|ch| "\"'".contains(*ch))?;
-        value[1..].split(quote).next()
-    });
-    match href {
-        Some(href) if !href.is_empty() && !href.contains(['<', '>', '\n']) => {
-            *anchor = Some(href.to_string());
-            "[".to_string()
+    let value = &tag[lower.find("href=")? + "href=".len()..];
+    let quote = value.chars().next().filter(|ch| "\"'".contains(*ch))?;
+    let href = value[1..].split(quote).next()?;
+    (!href.is_empty() && !href.contains(['<', '>', '\n'])).then(|| href.to_string())
+}
+
+fn ends_anchor(tag: &str) -> bool {
+    tag.eq_ignore_ascii_case("</a>")
+}
+
+/// A tag alone on its line takes the line with it: a blank line would end the
+/// paragraph around it.
+fn whole_line(source: &str, range: Range<usize>) -> Range<usize> {
+    let line = source[..range.start].rfind('\n').map_or(0, |at| at + 1);
+    let alone = source[line..range.start].trim().is_empty();
+    match source[range.end..].find('\n') {
+        Some(end) if alone && source[range.end..range.end + end].trim().is_empty() => {
+            line..range.end + end + 1
         }
-        _ => String::new(),
+        _ => range,
     }
 }
 
 /// Remove the tags of an HTML block. A heading stays a heading.
 fn strip_tags(html: &str) -> String {
     let mut out = String::with_capacity(html.len());
-    let mut anchor = None;
+    // Where the text of the open link starts in `out`, and its address.
+    let mut anchor: Option<(usize, String)> = None;
     let mut rest = html;
     while let Some(start) = rest.find('<') {
         out.push_str(&rest[..start]);
@@ -132,7 +159,22 @@ fn strip_tags(html: &str) -> String {
             out.push_str(&"#".repeat(level));
             out.push(' ');
         }
-        out.push_str(&link_mark(&rest[..end + close.len()], &mut anchor));
+        let tag = &rest[..end + close.len()];
+        if ends_anchor(tag) {
+            // Only a link with both ends in this block and with text counts.
+            if let Some((start, href)) = anchor.take() {
+                let text = out[start..]
+                    .split_whitespace()
+                    .collect::<Vec<_>>()
+                    .join(" ");
+                out.truncate(start);
+                if !text.is_empty() {
+                    out.push_str(&format!("[{text}](<{href}>)"));
+                }
+            }
+        } else if anchor.is_none() {
+            anchor = anchor_href(tag).map(|href| (out.len(), href));
+        }
         rest = &rest[end + close.len()..];
     }
     out.push_str(rest);
@@ -200,6 +242,28 @@ mod tests {
         assert!(text.contains("[Site](<https://x.dev/a_(b)>)"), "{text}");
         assert!(text.contains("See [the FAQ](<FAQ.md>)."), "{text}");
         assert!(!text.contains("y.dev"), "{text}");
+    }
+
+    #[test]
+    fn links_over_several_lines_leave_no_brackets() {
+        let badge = "<a href=\"https://ci.dev\">\n  <img src=\"a.svg\">\n</a>";
+        for source in [
+            format!("<p>\n{badge}\n</p>"),
+            format!("{badge}\n"),
+            format!("Text {badge} more"),
+            "<div>\n<a href=\"https://ci.dev\">\n\nlost\n\n</a>\n</div>".to_string(),
+        ] {
+            let text = plain_markdown(&source);
+            assert!(!text.contains(['[', ']', '<']), "{source:?} gives {text:?}");
+        }
+        let text = plain_markdown(
+            "<p>\n<a href=\"https://x.dev\">\n  <img src=\"a.svg\">\n  The\n  site\n</a>\n</p>\n\nSee <a href=\"b.md\">\n<img src=\"b.svg\">\nthis</a>.",
+        );
+        assert!(text.contains("[The site](<https://x.dev>)"), "{text}");
+        assert!(
+            text.contains("](<b.md>)") && !text.contains("\n\nthis"),
+            "{text}"
+        );
     }
 
     #[test]

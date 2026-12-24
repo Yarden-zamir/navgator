@@ -261,10 +261,7 @@ impl Render for Navigator {
             .text_size(rems(1.))
             .line_height(relative(1.35))
             .track_focus(&self.root_focus)
-            .on_mouse_down(
-                MouseButton::Left,
-                cx.listener(|this, _, window, cx| this.keep_focus(window, cx)),
-            )
+            .on_any_mouse_down(cx.listener(|this, _, window, cx| this.keep_focus(window, cx)))
             .map(|page| match self.settings_view.clone() {
                 Some(settings) => page.child(settings),
                 None => page
