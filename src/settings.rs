@@ -101,7 +101,7 @@ pub fn update(engine: &Arc<Engine>, update: SettingsUpdate) -> Result<SettingsVi
             base: Some(base),
         } => {
             let current = toml_to_json(&previous)?;
-            apply_values(&previous, &rebase(&base, &current, &values, "")?)?
+            apply_values(&previous, &rebase(&base, &current, &values)?)?
         }
         SettingsUpdate::Text { base, .. }
             if base.as_ref().is_some_and(|base| *base != previous) =>
@@ -207,7 +207,27 @@ fn toml_to_json(text: &str) -> Result<Value, String> {
 
 /// Move the edit from `base` to `edited` onto `current`. Tables merge key by
 /// key; any other value that changed on both sides is a conflict.
-pub fn rebase(base: &Value, current: &Value, edited: &Value, at: &str) -> Result<Value, String> {
+fn rebase(base: &Value, current: &Value, edited: &Value) -> Result<Value, String> {
+    merge(base, current, edited, "", &|at| {
+        Err(format!(
+            "{at} changed on disk after you opened the settings, and you changed it too. Open the settings again to see the new value."
+        ))
+    })
+}
+
+/// As `rebase`, but on a conflict the edit wins. For an open form, which shows
+/// the result to the user before it is saved.
+pub fn rebase_draft(base: &Value, current: &Value, draft: &Value) -> Value {
+    merge(base, current, draft, "", &|_| Ok(())).expect("no conflict is an error")
+}
+
+fn merge(
+    base: &Value,
+    current: &Value,
+    edited: &Value,
+    at: &str,
+    clash: &dyn Fn(&str) -> Result<(), String>,
+) -> Result<Value, String> {
     if base == current || current == edited {
         return Ok(edited.clone());
     }
@@ -217,9 +237,8 @@ pub fn rebase(base: &Value, current: &Value, edited: &Value, at: &str) -> Result
     let (Value::Object(base), Value::Object(current), Value::Object(edited)) =
         (base, current, edited)
     else {
-        return Err(format!(
-            "{at} changed on disk after you opened the settings, and you changed it too. Open the settings again to see the new value."
-        ));
+        clash(at)?;
+        return Ok(edited.clone());
     };
     let mut merged = Map::new();
     let keys = current
@@ -232,7 +251,7 @@ pub fn rebase(base: &Value, current: &Value, edited: &Value, at: &str) -> Result
         } else {
             format!("{at}.{key}")
         };
-        let value = rebase(&side(base), &side(current), &side(edited), &at)?;
+        let value = merge(&side(base), &side(current), &side(edited), &at, clash)?;
         if !value.is_null() {
             merged.insert(key.clone(), value);
         }
@@ -462,7 +481,7 @@ fn toml_value(value: &Value) -> Result<toml_edit::Value, String> {
 
 #[cfg(test)]
 mod tests {
-    use super::{apply_values, rebase, toml_to_json};
+    use super::{apply_values, rebase, rebase_draft, toml_to_json};
     use serde_json::json;
 
     const CONFIG: &str = r#"# My navgator config
@@ -579,7 +598,7 @@ theme = "dark"
         current["sort"]["pin_current_project"] = json!(false);
         current["app"] = json!({ "hotkey": "none" });
         assert_eq!(
-            rebase(&base, &current, &edited, "").expect("no conflict"),
+            rebase(&base, &current, &edited).expect("no conflict"),
             json!({
                 "sort": { "default": "match", "pin_current_project": false },
                 "ui": { "theme": "light" },
@@ -591,11 +610,15 @@ theme = "dark"
             .as_object_mut()
             .expect("a table")
             .remove("default");
-        let merged = rebase(&base, &current, &edited, "").expect("no conflict");
+        let merged = rebase(&base, &current, &edited).expect("no conflict");
         assert_eq!(merged["sort"], json!({ "pin_current_project": false }));
         current["ui"]["theme"] = json!("auto");
-        let error = rebase(&base, &current, &edited, "").expect_err("a conflict");
+        let error = rebase(&base, &current, &edited).expect_err("a conflict");
         assert!(error.starts_with("ui.theme changed on disk"), "{error}");
+        // In a form, the clash keeps the edit and the rest still merges.
+        let draft = rebase_draft(&base, &current, &edited);
+        assert_eq!(draft["ui"]["theme"], json!("light"));
+        assert_eq!(draft["app"], json!({ "hotkey": "none" }));
     }
 
     #[test]

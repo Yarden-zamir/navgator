@@ -17,7 +17,7 @@ use gpui_component::input::{Editor, EditorState, InputEvent, InputState, Textare
 use navgator::{
     create::path_suggestions_for_input,
     engine::Engine,
-    settings::{rebase, update, SettingsUpdate, SettingsView as View},
+    settings::{rebase_draft, update, SettingsUpdate, SettingsView as View},
 };
 use serde_json::Value;
 use std::{collections::HashMap, sync::Arc};
@@ -315,14 +315,12 @@ impl SettingsView {
     ) -> &'static str {
         // The saved file can hold edits of other programs, so move the newer
         // edits onto it. On a clash the user's own edit stays in the form.
-        if let Ok(draft) = rebase(saved_draft, &view.values, &self.draft, "") {
-            let old = std::mem::replace(&mut self.draft, draft);
-            let draft = &self.draft;
-            // Inputs hold their own text; drop those whose value changed.
-            self.inputs.retain(|_, bound| {
-                schema::get(&old, &bound.path) == schema::get(draft, &bound.path)
-            });
-        }
+        let draft = rebase_draft(saved_draft, &view.values, &self.draft);
+        let old = std::mem::replace(&mut self.draft, draft);
+        let draft = &self.draft;
+        // Inputs hold their own text; drop those whose value changed.
+        self.inputs
+            .retain(|_, bound| schema::get(&old, &bound.path) == schema::get(draft, &bound.path));
         // The other view shows the saved file.
         match self.tab {
             Tab::Form => {
