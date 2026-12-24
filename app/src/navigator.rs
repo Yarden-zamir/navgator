@@ -929,6 +929,8 @@ impl Navigator {
             return;
         }
         self.visible = false;
+        // An Enter that waits for git does not outlive this session.
+        self.resolving += 1;
         let wait = if cx.reduce_motion() {
             Duration::ZERO
         } else {
@@ -1004,13 +1006,19 @@ impl Navigator {
     }
 
     pub fn request(&mut self, request: Request, window: &mut Window, cx: &mut Context<Self>) {
+        // macOS ends the app a moment after the quit; start nothing until then.
+        if self.quitting {
+            return;
+        }
         match request {
             // A create or git task must not stop halfway.
-            Request::Quit if self.busy_tasks > 0 => {
+            Request::Quit => {
                 self.quitting = true;
+                if self.busy_tasks == 0 {
+                    cx.quit();
+                }
                 return;
             }
-            Request::Quit => return cx.quit(),
             Request::Toggle if self.visible && window.is_window_active() => {
                 return self.dismiss(false, window, cx);
             }
@@ -1034,6 +1042,9 @@ impl Navigator {
         }
         match request {
             Request::Actions(Some(path)) => self.open_actions(path, window, cx),
+            Request::Actions(None) if self.row().is_none() => {
+                self.show_toast("No project is selected.", true, window, cx);
+            }
             Request::Actions(None) => {
                 self.overlay = None;
                 self.start_target(TargetAction::Picker, None, window, cx);
@@ -1241,6 +1252,11 @@ impl Navigator {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        // An action ends with an empty navigator, which would drop the tags.
+        if self.tag_edit.is_some() {
+            self.show_toast("Save or cancel the tags first.", true, window, cx);
+            return;
+        }
         let uses_tab = row.is_none_or(|row| row == self.selected)
             && matches!(self.focus, Focus::Preview | Focus::Detail);
         if let Some(row) = row {
@@ -2350,7 +2366,14 @@ impl Navigator {
                 Some(Overlay::Progress(progress)) => progress.form.take(),
                 _ => None,
             };
-            self.set_overlay(form.map(Overlay::CreateForm), window, cx);
+            let form = form.map(|mut form| {
+                // They may belong to an older text.
+                form.suggestions.clear();
+                form.completions = false;
+                Overlay::CreateForm(form)
+            });
+            self.set_overlay(form, window, cx);
+            self.load_suggestions(cx);
         }
     }
 

@@ -364,7 +364,9 @@ impl Request {
 }
 
 fn absolute(path: &str) -> String {
-    fs::canonicalize(path).map_or_else(
+    // A path that a recipe will create does not exist yet.
+    let resolved = fs::canonicalize(path).or_else(|_| std::path::absolute(path));
+    resolved.map_or_else(
         |_| path.to_string(),
         |path| path.to_string_lossy().into_owned(),
     )
@@ -687,6 +689,14 @@ mod tests {
             text.contains("\n'claude' 'it'\\''s' '$(rm -rf x)'\ncode=$?\n"),
             "{text}"
         );
+    }
+
+    #[test]
+    fn paths_leave_the_shell_as_absolute_paths() {
+        let sent = with_absolute_paths(args(&["create", "New", "not/there/yet"]));
+        assert!(Path::new(&sent[2]).is_absolute(), "{sent:?}");
+        assert!(sent[2].ends_with("/not/there/yet"), "{sent:?}");
+        assert_eq!(sent[1], "New");
     }
 
     #[test]

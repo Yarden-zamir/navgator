@@ -935,6 +935,14 @@ fn tag_owner(demo: &Demo, ui: &mut Ui) {
         fs::write(&file, before).expect("restore");
     }
     ui.keys("escape");
+    // An action would drop the tags, so it has to wait.
+    ui.keys("ctrl-t");
+    ui.text("draft");
+    ui.keys("cmd-k");
+    ui.with(|navigator, _, _| {
+        assert!(navigator.overlay.is_none() && navigator.tag_edit.is_some());
+    });
+    ui.keys("escape");
     // Leaving the project closes the editor.
     ui.with(|navigator, window, cx| {
         navigator.edit_tags(window, cx);
@@ -1023,6 +1031,15 @@ fn dropped_enter(_: &Demo, ui: &mut Ui) {
         navigator.show(window, cx);
         navigator.start_target(TargetAction::Picker, Some(1), window, cx);
         navigator.select(3, cx);
+    });
+    ui.settle();
+    ui.with(|navigator, _, _| assert!(navigator.overlay.is_none()));
+    // A hide drops it as well.
+    ui.with(|navigator, window, cx| {
+        navigator.show(window, cx);
+        navigator.start_target(TargetAction::Picker, Some(2), window, cx);
+        navigator.dismiss(false, window, cx);
+        navigator.show(window, cx);
     });
     ui.settle();
     ui.with(|navigator, _, _| assert!(navigator.overlay.is_none()));
