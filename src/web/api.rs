@@ -1,39 +1,24 @@
 //! JSON API for the web UI. Every request and response type derives its
 //! TypeScript twin into `web/ui/src/api/` (`cargo test` writes them).
 
-use crate::actions::{
-    action_file_condition_matches, filtered_action_indexes, resolve_action, ResolvedAction,
-    RunnableAction,
-};
-use crate::commands::open_url;
-use crate::content::{
-    display_path_for_user, erd_output, git_summary_for_path, preview_targets_for_path,
-    remote_branch_recent_commits, GitSummary,
-};
+use crate::content::{git_summary_for_path, GitSummary};
 use crate::create::{
     initial_prompt_values, path_suggestions_for_input, refill_dependent_defaults,
-    run_create_recipe, validate_create_values, PathSuggestion,
+    validate_create_values, PathSuggestion,
 };
-use crate::git::{
-    add_worktree_for_remote_with_progress, checkout_remote_branch_with_progress,
-    remove_worktree_safely_with_progress, selectable_worktree_path_for_project,
+use crate::engine::{
+    github_page, run_captured, target_path, tree_view, ActionRef, Engine, Preview, Results,
+    RunResult, TreeView,
 };
-use crate::github::{github_content_for_path, github_url_for_path, GithubRepoSummary};
-use crate::metadata::{format_date_display, format_epoch_minutes};
+use crate::github::GithubRepoSummary;
 use crate::model::keybindings::{BindingContext, BindingTarget, CoreAction};
 use crate::model::{
     ActionKind, BranchSelectBehavior, CreatePromptKind, NavigateEntry, NavigateEntryKind, SortMode,
-    DATE_PLACEHOLDER,
 };
-use crate::search::{
-    entry_match_context, filter_and_sort_visible, highlight_mask, parse_query_tokens,
-    visible_entry_count, ResultSortContext,
-};
-use crate::tags::{collect_tag_suggestions, save_tags_for_path};
-use crate::usage::record_access;
-use crate::web::app::App;
+use crate::settings::{SettingsUpdate, SettingsView};
+use crate::tags::collect_tag_suggestions;
 use crate::web::progress::stream_progress;
-use crate::web::render::{markdown_to_html, tree_lines, StyledSegment};
+use crate::web::render::markdown_to_html;
 use axum::{
     extract::{Query, State},
     http::StatusCode,
@@ -44,10 +29,10 @@ use axum::{
     Json,
 };
 use serde::{Deserialize, Serialize};
-use std::{convert::Infallible, path::Path, process::Stdio, sync::Arc, time::Duration};
+use std::{convert::Infallible, sync::Arc, time::Duration};
 use tokio_stream::{wrappers::BroadcastStream, Stream, StreamExt};
 
-type AppState = State<Arc<App>>;
+type AppState = State<Arc<Engine>>;
 
 /// An error the UI shows as it is.
 pub struct ApiError {
@@ -62,7 +47,7 @@ pub struct ErrorBody {
 }
 
 impl ApiError {
-    pub(super) fn bad_request(message: impl Into<String>) -> Self {
+    fn bad_request(message: impl Into<String>) -> Self {
         Self {
             status: StatusCode::BAD_REQUEST,
             message: message.into(),
@@ -76,7 +61,7 @@ impl ApiError {
         }
     }
 
-    pub(super) fn internal(message: impl Into<String>) -> Self {
+    fn internal(message: impl Into<String>) -> Self {
         Self {
             status: StatusCode::INTERNAL_SERVER_ERROR,
             message: message.into(),
@@ -96,16 +81,16 @@ impl IntoResponse for ApiError {
     }
 }
 
-pub(super) type ApiResult<T> = Result<Json<T>, ApiError>;
+type ApiResult<T> = Result<Json<T>, ApiError>;
 
 /// Run blocking work (git, gh, the file system) off the async runtime.
-pub(super) async fn blocking<T: Send + 'static>(work: impl FnOnce() -> T + Send + 'static) -> T {
+async fn blocking<T: Send + 'static>(work: impl FnOnce() -> T + Send + 'static) -> T {
     tokio::task::spawn_blocking(work)
         .await
         .expect("navgator web blocking task panicked")
 }
 
-fn entry_or_404(app: &App, id: &str) -> Result<NavigateEntry, ApiError> {
+fn entry_or_404(app: &Engine, id: &str) -> Result<NavigateEntry, ApiError> {
     app.entry(id)
         .ok_or_else(|| ApiError::not_found(format!("No result with id {id:?}; it may be gone")))
 }
@@ -293,164 +278,8 @@ pub struct ResultsQuery {
     pub remotes: bool,
 }
 
-#[derive(Serialize)]
-#[cfg_attr(test, derive(ts_rs::TS))]
-#[serde(rename_all = "camelCase")]
-pub struct Results {
-    pub rows: Vec<ResultRow>,
-    /// Entries that could show with the current remote toggle, before the query.
-    pub total: usize,
-    pub remote: RemoteView,
-}
-
-#[derive(Serialize)]
-#[cfg_attr(test, derive(ts_rs::TS))]
-#[serde(rename_all = "camelCase")]
-pub struct RemoteView {
-    pub message: Option<String>,
-    pub fetching: bool,
-    pub error: bool,
-}
-
-#[derive(Serialize)]
-#[cfg_attr(test, derive(ts_rs::TS))]
-#[serde(rename_all = "camelCase")]
-pub struct ResultRow {
-    pub id: String,
-    pub kind: EntryKind,
-    /// The display text split into runs that match the query or not.
-    pub display: Vec<TextRun>,
-    pub context: Option<String>,
-    pub tags: Vec<TagView>,
-    pub date: Option<String>,
-    pub metadata_path: String,
-}
-
-#[derive(Clone, Copy, Serialize)]
-#[cfg_attr(test, derive(ts_rs::TS))]
-#[serde(rename_all = "kebab-case")]
-pub enum EntryKind {
-    Project,
-    Worktree,
-    RemoteBranch,
-}
-
-#[derive(Serialize)]
-#[cfg_attr(test, derive(ts_rs::TS))]
-pub struct TextRun {
-    pub text: String,
-    pub hit: bool,
-}
-
-#[derive(Serialize)]
-#[cfg_attr(test, derive(ts_rs::TS))]
-pub struct TagView {
-    pub name: String,
-    pub matched: bool,
-}
-
-fn entry_kind(entry: &NavigateEntry) -> EntryKind {
-    match entry.kind {
-        NavigateEntryKind::Project => EntryKind::Project,
-        NavigateEntryKind::Worktree { .. } => EntryKind::Worktree,
-        NavigateEntryKind::RemoteBranch { .. } => EntryKind::RemoteBranch,
-    }
-}
-
-fn text_runs(value: &str, mask: &[bool]) -> Vec<TextRun> {
-    let mut runs: Vec<TextRun> = Vec::new();
-    for (index, ch) in value.chars().enumerate() {
-        let hit = mask.get(index).copied().unwrap_or(false);
-        match runs.last_mut() {
-            Some(run) if run.hit == hit => run.text.push(ch),
-            _ => runs.push(TextRun {
-                text: ch.to_string(),
-                hit,
-            }),
-        }
-    }
-    runs
-}
-
 pub async fn results(State(app): AppState, Query(query): Query<ResultsQuery>) -> Json<Results> {
-    let store = app.store();
-    let filtered = filter_and_sort_visible(
-        &store.entries,
-        &query.q,
-        query.sort,
-        &store.meta,
-        &store.tags,
-        ResultSortContext {
-            show_remote_branches: query.remotes,
-            sort_settings: &store.sort_settings,
-            // The browser has no working directory to pin.
-            current_project_path: None,
-        },
-    );
-    let tokens = parse_query_tokens(&query.q);
-    let text_tokens = tokens
-        .folder
-        .iter()
-        .chain(tokens.any.iter())
-        .map(String::as_str)
-        .collect::<Vec<_>>();
-    let rows = filtered
-        .iter()
-        .map(|&index| {
-            let entry = &store.entries[index];
-            let tags = store
-                .tags
-                .get(&entry.metadata_path)
-                .map(Vec::as_slice)
-                .unwrap_or_default();
-            let date = match query.sort {
-                SortMode::AccessedDesc | SortMode::Recents => store
-                    .meta
-                    .get(&entry.metadata_path)
-                    .and_then(|meta| match query.sort {
-                        SortMode::AccessedDesc => meta.accessed_epoch,
-                        _ => meta.recent_epoch(),
-                    })
-                    .map(format_epoch_minutes),
-                _ => store.dates.get(&entry.metadata_path).cloned(),
-            }
-            .filter(|date| date != DATE_PLACEHOLDER)
-            .map(|date| format_date_display(&date).trim().to_string());
-            ResultRow {
-                id: entry.id.clone(),
-                kind: entry_kind(entry),
-                display: text_runs(
-                    &entry.display,
-                    &highlight_mask(&entry.display, &text_tokens),
-                ),
-                context: entry
-                    .context
-                    .clone()
-                    .or_else(|| entry_match_context(entry, tags, &tokens)),
-                tags: tags
-                    .iter()
-                    .map(|tag| TagView {
-                        name: tag.clone(),
-                        matched: tokens
-                            .tags
-                            .iter()
-                            .any(|token| gator::fuzzy_match(token, tag)),
-                    })
-                    .collect(),
-                date,
-                metadata_path: entry.metadata_path.clone(),
-            }
-        })
-        .collect();
-    Json(Results {
-        rows,
-        total: visible_entry_count(&store.entries, query.remotes),
-        remote: RemoteView {
-            message: store.remote.message.clone(),
-            fetching: store.remote.fetching,
-            error: store.remote.error,
-        },
-    })
+    Json(app.results(&query.q, query.sort, query.remotes))
 }
 
 /// Server-sent events: one `change` event per store update.
@@ -487,79 +316,9 @@ pub struct EntryQuery {
     pub entry: String,
 }
 
-#[derive(Serialize)]
-#[cfg_attr(test, derive(ts_rs::TS))]
-#[serde(tag = "kind", rename_all = "kebab-case")]
-pub enum Preview {
-    Local(LocalPreview),
-    Remote(RemotePreview),
-}
-
-#[derive(Serialize)]
-#[cfg_attr(test, derive(ts_rs::TS))]
-#[serde(rename_all = "camelCase")]
-pub struct LocalPreview {
-    pub root_path: String,
-    pub selected_repo_is_bare: bool,
-    pub tabs: Vec<PreviewTabView>,
-    /// The tab to select first: the worktree of a worktree result.
-    pub preferred_path: Option<String>,
-}
-
-#[derive(Serialize)]
-#[cfg_attr(test, derive(ts_rs::TS))]
-#[serde(rename_all = "camelCase")]
-pub struct PreviewTabView {
-    pub path: String,
-    pub label: String,
-}
-
-#[derive(Serialize)]
-#[cfg_attr(test, derive(ts_rs::TS))]
-#[serde(rename_all = "camelCase")]
-pub struct RemotePreview {
-    pub remote_branch: String,
-    pub target_path: String,
-    pub target_display: String,
-    pub recent_commits: Option<Vec<String>>,
-}
-
 pub async fn preview(State(app): AppState, Query(query): Query<EntryQuery>) -> ApiResult<Preview> {
     let entry = entry_or_404(&app, &query.entry)?;
-    let shorten = app.settings().preview.shorten_worktree_tab_labels;
-    Ok(Json(
-        blocking(move || match &entry.kind {
-            NavigateEntryKind::RemoteBranch {
-                remote_branch,
-                bare_path,
-                ..
-            } => Preview::Remote(RemotePreview {
-                remote_branch: remote_branch.clone(),
-                target_display: display_path_for_user(&entry.selection_path),
-                target_path: entry.selection_path.clone(),
-                recent_commits: remote_branch_recent_commits(bare_path, remote_branch)
-                    .map(|output| output.lines().map(str::to_string).collect()),
-            }),
-            NavigateEntryKind::Project | NavigateEntryKind::Worktree { .. } => {
-                let path = entry.preview_root_path.clone();
-                let targets = preview_targets_for_path(&path, shorten);
-                Preview::Local(LocalPreview {
-                    selected_repo_is_bare: targets.selected_repo_is_bare,
-                    tabs: targets
-                        .tabs
-                        .into_iter()
-                        .map(|target| PreviewTabView {
-                            path: target.path,
-                            label: target.label,
-                        })
-                        .collect(),
-                    preferred_path: entry.preferred_preview_path.clone(),
-                    root_path: path,
-                })
-            }
-        })
-        .await,
-    ))
+    Ok(Json(blocking(move || app.preview(&entry)).await))
 }
 
 #[derive(Deserialize)]
@@ -569,34 +328,8 @@ pub struct PathQuery {
     pub path: String,
 }
 
-#[derive(Serialize)]
-#[cfg_attr(test, derive(ts_rs::TS))]
-#[serde(rename_all = "camelCase")]
-pub struct TreeView {
-    pub display_path: String,
-    pub is_dir: bool,
-    /// `None` when `erd` is not installed or fails.
-    pub lines: Option<Vec<Vec<StyledSegment>>>,
-}
-
-const TREE_MAX_LINES: usize = 200;
-
 pub async fn tree(Query(query): Query<PathQuery>) -> Json<TreeView> {
-    Json(
-        blocking(move || {
-            let path = Path::new(&query.path);
-            let is_dir = path.is_dir();
-            TreeView {
-                display_path: display_path_for_user(&query.path),
-                is_dir,
-                lines: is_dir
-                    .then(|| erd_output(path))
-                    .flatten()
-                    .map(|output| tree_lines(&output, TREE_MAX_LINES)),
-            }
-        })
-        .await,
-    )
+    Json(blocking(move || tree_view(&query.path)).await)
 }
 
 #[derive(Deserialize)]
@@ -625,12 +358,10 @@ pub struct GithubView {
 pub async fn github(Query(query): Query<PathQuery>) -> Json<Option<GithubView>> {
     Json(
         blocking(move || {
-            github_content_for_path(&query.path).and_then(|content| {
-                (content.summary.is_some() || content.readme.is_some()).then(|| GithubView {
-                    summary: content.summary,
-                    readme_html: content.readme.as_deref().map(markdown_to_html),
-                    url: github_url_for_path(Path::new(&query.path)),
-                })
+            github_page(&query.path).map(|page| GithubView {
+                summary: page.summary,
+                readme_html: page.readme.as_deref().map(markdown_to_html),
+                url: page.url,
             })
         })
         .await,
@@ -654,24 +385,9 @@ pub struct Target {
     pub path: String,
 }
 
-/// The path that actions and create recipes run on, as in the terminal UI:
-/// the focused preview tab, else the default worktree of a project, else the
-/// result path.
 pub async fn target(State(app): AppState, Query(query): Query<TargetQuery>) -> ApiResult<Target> {
     let entry = entry_or_404(&app, &query.entry)?;
-    if let Some(tab) = query.tab {
-        return Ok(Json(Target { path: tab }));
-    }
-    let path = blocking(move || match entry.kind {
-        NavigateEntryKind::Project => {
-            selectable_worktree_path_for_project(Path::new(&entry.selection_path))
-                .unwrap_or(entry.selection_path)
-        }
-        NavigateEntryKind::Worktree { .. } | NavigateEntryKind::RemoteBranch { .. } => {
-            entry.selection_path
-        }
-    })
-    .await;
+    let path = blocking(move || target_path(&entry, query.tab)).await;
     Ok(Json(Target { path }))
 }
 
@@ -686,19 +402,7 @@ pub struct ActionsQuery {
 
 /// Indexes into `Bootstrap.actions` that the picker shows for `path`.
 pub async fn actions(State(app): AppState, Query(query): Query<ActionsQuery>) -> Json<Vec<usize>> {
-    let settings = app.settings();
-    let actions = &settings.actions;
-    Json(
-        filtered_action_indexes(
-            &actions.items,
-            actions.picker.as_deref(),
-            &query.q,
-            Some(&query.path),
-        )
-        .into_iter()
-        .filter(|&index| !matches!(actions.items[index].kind, ActionKind::Navigate))
-        .collect(),
-    )
+    Json(app.visible_actions(&query.path, &query.q))
 }
 
 #[derive(Deserialize)]
@@ -709,24 +413,6 @@ pub struct RunRequest {
     pub path: String,
 }
 
-/// Picker rows name an action by index; configured keybindings name it by id.
-#[derive(Deserialize)]
-#[cfg_attr(test, derive(ts_rs::TS))]
-#[serde(tag = "by", rename_all = "kebab-case")]
-pub enum ActionRef {
-    Index { index: usize },
-    Id { id: String },
-}
-
-#[derive(Serialize)]
-#[cfg_attr(test, derive(ts_rs::TS))]
-#[serde(rename_all = "camelCase")]
-pub struct RunResult {
-    /// Set when the command still runs after the wait limit.
-    pub still_running: bool,
-    pub output: Option<String>,
-}
-
 /// How long a run request waits for its command. `t3-open-path` can take
 /// up to 30 s when it starts T3, so the limit sits above that.
 const RUN_WAIT: Duration = Duration::from_secs(45);
@@ -735,39 +421,10 @@ pub async fn run_action(
     State(app): AppState,
     Json(request): Json<RunRequest>,
 ) -> ApiResult<RunResult> {
-    let settings = app.settings();
-    let items = &settings.actions.items;
-    let action = match &request.action {
-        ActionRef::Index { index } => items.get(*index),
-        ActionRef::Id { id } => items
-            .iter()
-            .find(|action| action.id.as_deref() == Some(id.as_str())),
-    }
-    .ok_or_else(|| ApiError::bad_request("Unknown action"))?
-    .clone();
-    if !action_file_condition_matches(&action, Some(&request.path)) {
-        return Err(ApiError::bad_request(format!(
-            "Action {:?} is unavailable because its file condition is not met",
-            action.label
-        )));
-    }
-    let resolved = resolve_action(&action, Some(&request.path)).ok_or_else(|| {
-        ApiError::bad_request(format!(
-            "Action {:?} requires target metadata that is unavailable",
-            action.label
-        ))
-    })?;
-    let runnable = match resolved {
-        ResolvedAction::Navigate(_) => {
-            return Err(ApiError::bad_request(format!(
-                "Action {:?} changes the shell directory; the web app has no shell",
-                action.label
-            )))
-        }
-        ResolvedAction::Run(runnable) => runnable,
-    };
-
-    let handle = tokio::task::spawn_blocking(move || run_runnable(runnable));
+    let action = app
+        .runnable_action(&request.action, &request.path)
+        .map_err(ApiError::bad_request)?;
+    let handle = tokio::task::spawn_blocking(move || run_captured(action));
     let result = match tokio::time::timeout(RUN_WAIT, handle).await {
         Err(_elapsed) => RunResult {
             still_running: true,
@@ -783,49 +440,10 @@ pub async fn run_action(
             }
         }
     };
-
-    let path = request.path.clone();
-    blocking(move || record_access(&path))
+    blocking(move || app.record_run(&request.path))
         .await
-        .map_err(|error| ApiError::internal(format!("Failed to record access: {error}")))?;
-    app.reload_access_history().map_err(ApiError::internal)?;
+        .map_err(ApiError::internal)?;
     Ok(Json(result))
-}
-
-/// Run without a terminal: stdin is closed, output is captured.
-fn run_runnable(runnable: RunnableAction) -> Result<String, String> {
-    match runnable {
-        RunnableAction::OpenUrl(url) => open_url(&url).map(|()| String::new()),
-        RunnableAction::Command {
-            command,
-            args,
-            current_dir,
-        } => {
-            let mut cmd = std::process::Command::new(&command);
-            cmd.args(&args).stdin(Stdio::null());
-            if let Some(dir) = current_dir {
-                cmd.current_dir(dir);
-            }
-            let output = cmd
-                .output()
-                .map_err(|error| format!("Failed to run {command}: {error}"))?;
-            let stdout = String::from_utf8_lossy(&output.stdout).trim().to_string();
-            let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
-            if output.status.success() {
-                Ok(stdout)
-            } else {
-                Err(format!(
-                    "{command} exited with {}{}",
-                    output.status,
-                    if stderr.is_empty() {
-                        String::new()
-                    } else {
-                        format!(": {stderr}")
-                    }
-                ))
-            }
-        }
-    }
 }
 
 // --------------------------------------------------- branches and worktrees
@@ -844,33 +462,11 @@ pub async fn select_branch(
     Json(request): Json<EntryRequest>,
 ) -> Result<Response, ApiError> {
     let entry = entry_or_404(&app, &request.entry_id)?;
-    let NavigateEntryKind::RemoteBranch {
-        remote_branch,
-        bare_path,
-        container_path,
-        ..
-    } = entry.kind
-    else {
+    if !matches!(entry.kind, NavigateEntryKind::RemoteBranch { .. }) {
         return Err(ApiError::bad_request("Not a remote branch"));
-    };
-    let behavior = app.settings().branch.on_select;
+    }
     Ok(stream_progress(move |progress| {
-        let bare = Path::new(&bare_path);
-        let result = match behavior {
-            BranchSelectBehavior::Worktree => add_worktree_for_remote_with_progress(
-                bare,
-                Path::new(&container_path),
-                &remote_branch,
-                progress,
-            ),
-            BranchSelectBehavior::Checkout => {
-                checkout_remote_branch_with_progress(bare, &remote_branch, progress)
-            }
-        };
-        if result.is_ok() {
-            app.reload()?;
-        }
-        result
+        app.select_branch(&entry, progress)
     }))
 }
 
@@ -885,10 +481,7 @@ pub async fn delete_worktree(
         ));
     }
     Ok(stream_progress(move |progress| {
-        let path =
-            remove_worktree_safely_with_progress(Path::new(&entry.selection_path), progress)?;
-        app.remove_entries_at(&path);
-        Ok(path)
+        app.delete_worktree(&entry, progress)
     }))
 }
 
@@ -963,9 +556,7 @@ pub async fn run_create(
         }
     };
     Ok(stream_progress(move |progress| {
-        let path = run_create_recipe(&item, request.path.as_deref(), &values, progress)?;
-        app.reload()?;
-        Ok(path)
+        app.create(&item, request.path.as_deref(), &values, progress)
     }))
 }
 
@@ -983,15 +574,9 @@ pub async fn save_tags(
     State(app): AppState,
     Json(request): Json<TagsRequest>,
 ) -> Result<StatusCode, ApiError> {
-    let TagsRequest { path, tags } = request;
-    let (path, tags) = blocking(move || {
-        save_tags_for_path(&path, &tags)
-            .map(|()| (path, tags))
-            .map_err(|error| format!("Failed to save tags: {error}"))
-    })
-    .await
-    .map_err(ApiError::internal)?;
-    app.set_tags(path, tags);
+    blocking(move || app.save_tags(request.path, request.tags))
+        .await
+        .map_err(ApiError::internal)?;
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -999,9 +584,29 @@ pub async fn tag_suggestions(State(app): AppState) -> Json<Vec<String>> {
     Json(collect_tag_suggestions(&app.store().tags))
 }
 
+// ----------------------------------------------------------------- settings
+
+pub async fn read_settings(State(app): AppState) -> ApiResult<SettingsView> {
+    blocking(move || crate::settings::view(&app))
+        .await
+        .map(Json)
+        .map_err(ApiError::internal)
+}
+
+pub async fn update_settings(
+    State(app): AppState,
+    Json(update): Json<SettingsUpdate>,
+) -> ApiResult<SettingsView> {
+    blocking(move || crate::settings::update(&app, update))
+        .await
+        .map(Json)
+        .map_err(ApiError::bad_request)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::engine::EntryKind;
     use crate::web::progress::Progress;
     use ts_rs::TS;
 
@@ -1044,9 +649,9 @@ mod tests {
             BindingContext::export_all,
             KeyTarget::export_all,
             EntryKind::export_all,
-            crate::web::settings::SettingsView::export_all,
-            crate::web::settings::SettingsUpdate::export_all,
-            crate::web::settings::DefaultBinding::export_all,
+            crate::settings::SettingsView::export_all,
+            crate::settings::SettingsUpdate::export_all,
+            crate::settings::DefaultBinding::export_all,
         ];
         for export in exports {
             export(&config).expect("TypeScript bindings export");

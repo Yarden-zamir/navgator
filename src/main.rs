@@ -3648,6 +3648,7 @@ mod tests {
             label: "Open editor".to_string(),
             icon: None,
             file_condition: None,
+            terminal: false,
             kind: ActionKind::Command {
                 command: "editor".to_string(),
                 args: vec!["{path}".to_string()],
@@ -3679,6 +3680,7 @@ mod tests {
             label: "Open docs".to_string(),
             icon: None,
             file_condition: None,
+            terminal: false,
             kind: ActionKind::OpenUrl {
                 url: "https://example.com".to_string(),
             },
@@ -3701,6 +3703,7 @@ mod tests {
             label: "Unavailable".to_string(),
             icon: None,
             file_condition: Some("missing-file".to_string()),
+            terminal: false,
             kind: ActionKind::Navigate,
         };
         assert!(dispatch_target_action(
@@ -4102,6 +4105,7 @@ mod tests {
             label: "Navigate".to_string(),
             icon: None,
             file_condition: None,
+            terminal: false,
             kind: ActionKind::Navigate,
         };
 

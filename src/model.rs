@@ -213,6 +213,35 @@ pub struct WebSettings {
     pub font_size: Option<f64>,
 }
 
+/// Settings of the native app (`navgator-app`).
+#[derive(Clone, Debug, PartialEq)]
+pub struct AppSettings {
+    /// The system-wide key that shows and hides the panel; `None` turns it off.
+    pub hotkey: Option<gator::keymap::KeyChord>,
+    /// Body text size in points, inside `WEB_FONT_SIZE_RANGE`.
+    pub font_size: Option<f64>,
+    /// Hide the panel when another window takes the keyboard.
+    pub hide_on_blur: bool,
+    /// The program and arguments that open a terminal for `terminal` actions.
+    pub terminal: Option<Vec<String>>,
+}
+
+impl Default for AppSettings {
+    fn default() -> Self {
+        Self {
+            hotkey: Some(
+                gator::keymap::KeyChord::parse(DEFAULT_APP_HOTKEY)
+                    .expect("the default hotkey is a valid chord"),
+            ),
+            font_size: None,
+            hide_on_blur: true,
+            terminal: None,
+        }
+    }
+}
+
+pub const DEFAULT_APP_HOTKEY: &str = "alt+space";
+
 pub const WEB_FONT_SIZE_RANGE: std::ops::RangeInclusive<f64> = 6.0..=72.0;
 
 pub struct BuildItemsResult {
@@ -225,6 +254,7 @@ pub struct BuildItemsResult {
     pub create_settings: CreateSettings,
     pub theme_colors: ThemeColors,
     pub web_settings: WebSettings,
+    pub app_settings: AppSettings,
     pub keymap: Keymap,
 }
 
@@ -253,6 +283,7 @@ pub struct LoadedConfig {
     pub create_settings: CreateSettings,
     pub theme_colors: ThemeColors,
     pub web_settings: WebSettings,
+    pub app_settings: AppSettings,
     pub keymap: Keymap,
 }
 
@@ -313,6 +344,8 @@ pub struct ActionDefinition {
     pub label: String,
     pub icon: Option<String>,
     pub file_condition: Option<String>,
+    /// The command needs a terminal, for example an interactive CLI.
+    pub terminal: bool,
     pub kind: ActionKind,
 }
 
@@ -375,6 +408,7 @@ pub fn default_action_definitions() -> Vec<ActionDefinition> {
             label: "Navigate to".to_string(),
             icon: Some("󰁔".to_string()),
             file_condition: None,
+            terminal: false,
             kind: ActionKind::Navigate,
         },
         ActionDefinition {
@@ -382,6 +416,7 @@ pub fn default_action_definitions() -> Vec<ActionDefinition> {
             label: "Open GitHub Desktop".to_string(),
             icon: Some("󰊢".to_string()),
             file_condition: Some(".git".to_string()),
+            terminal: false,
             kind: ActionKind::Command {
                 command: "open".to_string(),
                 args: vec![
@@ -397,6 +432,7 @@ pub fn default_action_definitions() -> Vec<ActionDefinition> {
             label: "Open VS Code".to_string(),
             icon: Some("󰨞".to_string()),
             file_condition: None,
+            terminal: false,
             kind: ActionKind::Command {
                 command: "open".to_string(),
                 args: vec![
@@ -412,6 +448,7 @@ pub fn default_action_definitions() -> Vec<ActionDefinition> {
             label: "Open IntelliJ".to_string(),
             icon: Some("".to_string()),
             file_condition: None,
+            terminal: false,
             kind: ActionKind::Command {
                 command: "idea".to_string(),
                 args: vec![".".to_string()],
@@ -423,6 +460,7 @@ pub fn default_action_definitions() -> Vec<ActionDefinition> {
             label: "Open repo online".to_string(),
             icon: Some("󰖟".to_string()),
             file_condition: Some(".git".to_string()),
+            terminal: false,
             kind: ActionKind::OpenUrl {
                 url: "{github_url}".to_string(),
             },
@@ -432,6 +470,7 @@ pub fn default_action_definitions() -> Vec<ActionDefinition> {
             label: "Open Claude session".to_string(),
             icon: Some("󰚩".to_string()),
             file_condition: None,
+            terminal: true,
             kind: ActionKind::Command {
                 command: "claude".to_string(),
                 args: Vec::new(),
@@ -443,6 +482,7 @@ pub fn default_action_definitions() -> Vec<ActionDefinition> {
             label: "Open OpenCode session".to_string(),
             icon: Some("󰘦".to_string()),
             file_condition: None,
+            terminal: true,
             kind: ActionKind::Command {
                 command: "opencode".to_string(),
                 args: Vec::new(),

@@ -2,13 +2,11 @@
 //! rewrites only the values that change, so the comments and the layout of
 //! every other value stay.
 
-use super::api::{blocking, ApiError, ApiResult};
-use super::app::App;
 use crate::config::{config_file_paths, config_schema_json, default_user_config_path};
+use crate::engine::Engine;
 use crate::model::keybindings::{
     default_keymap, target_is_compatible, BindingContext, BindingTarget, CoreAction,
 };
-use axum::{extract::State, Json};
 use figment::{
     providers::{Format, Toml},
     Figment,
@@ -18,11 +16,9 @@ use serde_json::{Map, Value};
 use std::{
     fs,
     path::{Path, PathBuf},
-    sync::{Arc, Mutex},
+    sync::Mutex,
 };
 use toml_edit::{Array, ArrayOfTables, DocumentMut, InlineTable, Item, Table, TableLike};
-
-type AppState = State<Arc<App>>;
 
 /// Only one edit at a time reads, writes and reloads the config file.
 static WRITE_LOCK: Mutex<()> = Mutex::new(());
@@ -79,42 +75,27 @@ pub enum SettingsUpdate {
     Text { text: String },
 }
 
-pub async fn read(State(app): AppState) -> ApiResult<SettingsView> {
-    blocking(move || view(&app))
-        .await
-        .map(Json)
-        .map_err(ApiError::internal)
-}
-
 /// Write the file, then reload the config. When the new config does not
-/// load, put the old file back and answer with the load error.
-pub async fn update(
-    State(app): AppState,
-    Json(update): Json<SettingsUpdate>,
-) -> ApiResult<SettingsView> {
-    blocking(move || {
-        let _guard = WRITE_LOCK
-            .lock()
-            .expect("navgator settings write lock is poisoned");
-        let path = edited_file()?;
-        let previous = read_file(&path)?;
-        let next = match update {
-            SettingsUpdate::Values { values } => apply_values(&previous, &values)?,
-            SettingsUpdate::Text { text } => text,
-        };
-        write_file(&path, &next)?;
-        if let Err(error) = app.reload() {
-            write_file(&path, &previous)?;
-            return Err(error);
-        }
-        view(&app)
-    })
-    .await
-    .map(Json)
-    .map_err(ApiError::bad_request)
+/// load, put the old file back and return the load error.
+pub fn update(engine: &Engine, update: SettingsUpdate) -> Result<SettingsView, String> {
+    let _guard = WRITE_LOCK
+        .lock()
+        .expect("navgator settings write lock is poisoned");
+    let path = edited_file()?;
+    let previous = read_file(&path)?;
+    let next = match update {
+        SettingsUpdate::Values { values } => apply_values(&previous, &values)?,
+        SettingsUpdate::Text { text } => text,
+    };
+    write_file(&path, &next)?;
+    if let Err(error) = engine.reload() {
+        write_file(&path, &previous)?;
+        return Err(error);
+    }
+    view(engine)
 }
 
-fn view(app: &App) -> Result<SettingsView, String> {
+pub fn view(engine: &Engine) -> Result<SettingsView, String> {
     let home = home_dir()?;
     let path = default_user_config_path(&home);
     let text = read_file(&path)?;
@@ -144,7 +125,7 @@ fn view(app: &App) -> Result<SettingsView, String> {
             ),
         })
         .collect();
-    let action_ids = app
+    let action_ids = engine
         .settings()
         .actions
         .items

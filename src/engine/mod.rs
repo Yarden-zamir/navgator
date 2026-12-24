@@ -1,12 +1,19 @@
-//! Server state. The same background providers as the terminal UI feed one
-//! store; every change bumps a broadcast so browsers refetch.
+//! The state behind the graphical front ends (`navgator web` and
+//! `navgator-app`). The same background providers as the terminal UI feed one
+//! store; every change bumps a broadcast so the front end reads it again.
+
+mod ops;
+mod views;
+
+pub use ops::*;
+pub use views::*;
 
 use crate::metadata::spawn_bulk_metadata_fetch;
 use crate::model::keybindings::Keymap;
 use crate::model::{
-    ActionSettings, BranchSettings, BuildItemsResult, CreateSettings, MetaResult, NavigateEntry,
-    NavigateEntryKind, PreviewSettings, RemoteSettings, ResultUpdate, SortMeta, SortMode,
-    SortSettings, TagResult, WebSettings, DATE_PLACEHOLDER,
+    ActionSettings, AppSettings, BranchSettings, BuildItemsResult, CreateSettings, MetaResult,
+    NavigateEntry, NavigateEntryKind, PreviewSettings, RemoteSettings, ResultUpdate, SortMeta,
+    SortMode, SortSettings, TagResult, WebSettings, DATE_PLACEHOLDER,
 };
 use crate::results::{
     build_items_with_config_entries, spawn_remote_branch_result_provider,
@@ -32,6 +39,7 @@ pub struct Settings {
     pub keymap: Keymap,
     pub default_sort: SortMode,
     pub web: WebSettings,
+    pub app: AppSettings,
 }
 
 #[derive(Default)]
@@ -64,11 +72,12 @@ impl Settings {
             keymap: built.keymap.clone(),
             default_sort: built.sort_settings.default_mode,
             web: built.web_settings.clone(),
+            app: built.app_settings.clone(),
         }
     }
 }
 
-pub struct App {
+pub struct Engine {
     settings: RwLock<Arc<Settings>>,
     store: Mutex<Store>,
     changes: broadcast::Sender<()>,
@@ -77,7 +86,7 @@ pub struct App {
     tag_tx: mpsc::Sender<TagResult>,
 }
 
-impl App {
+impl Engine {
     /// Load the config, build the first entries and start the providers.
     pub fn start(config_entries: Vec<String>) -> Result<Arc<Self>, String> {
         let built = build_items_with_config_entries(&config_entries)
@@ -136,7 +145,7 @@ impl App {
     pub fn store(&self) -> MutexGuard<'_, Store> {
         self.store
             .lock()
-            .expect("navgator web store mutex is poisoned")
+            .expect("navgator engine store mutex is poisoned")
     }
 
     pub fn settings(&self) -> Arc<Settings> {
@@ -144,7 +153,7 @@ impl App {
             &self
                 .settings
                 .read()
-                .expect("navgator web settings lock is poisoned"),
+                .expect("navgator engine settings lock is poisoned"),
         )
     }
 
@@ -153,7 +162,7 @@ impl App {
     }
 
     pub fn notify(&self) {
-        // An error only means that no browser listens right now.
+        // An error only means that no front end listens right now.
         let _ = self.changes.send(());
     }
 
@@ -192,7 +201,7 @@ impl App {
         *self
             .settings
             .write()
-            .expect("navgator web settings lock is poisoned") =
+            .expect("navgator engine settings lock is poisoned") =
             Arc::new(Settings::new(config_entries, &built));
         {
             let mut store = self.store();
@@ -311,9 +320,9 @@ impl App {
 
 /// Apply every message from `rx` to the store on a dedicated thread.
 fn pump<T: Send + 'static>(
-    app: &Arc<App>,
+    app: &Arc<Engine>,
     rx: mpsc::Receiver<T>,
-    apply: impl Fn(&App, &mut Store, T) + Send + 'static,
+    apply: impl Fn(&Engine, &mut Store, T) + Send + 'static,
 ) {
     let app = Arc::clone(app);
     thread::spawn(move || {
