@@ -88,6 +88,8 @@ pub struct SettingsView {
     recording: Option<String>,
     /// The input that has the keyboard, and its completions.
     completing: Option<(String, Vec<String>)>,
+    /// Counts the path lookups; only the last one may answer.
+    lookup: u64,
     status: Option<Status>,
     saving: bool,
     /// Esc was pressed once while changes were not saved.
@@ -168,6 +170,7 @@ impl SettingsView {
             new_keys: HashMap::new(),
             recording: None,
             completing: None,
+            lookup: 0,
             status: None,
             saving: false,
             warned: false,
@@ -234,11 +237,15 @@ impl SettingsView {
         let change = match self.tab {
             Tab::Form => SettingsUpdate::Values {
                 values: self.draft.clone(),
+                base: Some(self.view.values.clone()),
             },
             Tab::Toml => SettingsUpdate::Text {
                 text: self.toml.read(cx).value().to_string(),
+                base: Some(self.view.text.clone()),
             },
         };
+        let (saved_draft, saved_text) =
+            (self.draft.clone(), self.toml.read(cx).value().to_string());
         let engine = Arc::clone(&self.engine);
         cx.spawn_in(window, async move |this, cx| {
             let result = cx
@@ -248,9 +255,18 @@ impl SettingsView {
                 this.saving = false;
                 this.status = Some(match result {
                     Ok(view) => {
-                        this.show(view, window, cx);
+                        let edited = this.draft != saved_draft
+                            || this.toml.read(cx).value() != saved_text.as_str();
+                        let text = if edited {
+                            // Typing went on during the save. Those edits
+                            // stay and wait for the next save.
+                            this.keep_edits(view, &saved_draft, cx)
+                        } else {
+                            this.show(view, window, cx);
+                            "Saved. navgator loaded the new config."
+                        };
                         Status {
-                            text: "Saved. navgator loaded the new config.".to_string(),
+                            text: text.to_string(),
                             error: false,
                         }
                     }
@@ -265,6 +281,22 @@ impl SettingsView {
         })
         .detach();
         cx.notify();
+    }
+
+    /// Take the saved file as the new baseline under edits that are newer.
+    fn keep_edits(
+        &mut self,
+        view: View,
+        saved_draft: &Value,
+        cx: &mut Context<Self>,
+    ) -> &'static str {
+        if self.tab == Tab::Form && self.draft == *saved_draft {
+            self.draft = view.values.clone();
+        }
+        self.view = view;
+        self.warned = false;
+        cx.notify();
+        "Saved. The changes you made since then are not saved yet."
     }
 
     fn discard(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -388,13 +420,16 @@ impl SettingsView {
         let id = schema::id(&path);
         if kind == Kind::Path {
             self.completing = Some((id.clone(), Vec::new()));
+            self.lookup += 1;
+            let lookup = self.lookup;
             cx.spawn(async move |this, cx| {
                 let found = cx
                     .background_spawn(async move { path_suggestions_for_input(&text) })
                     .await;
                 this.update(cx, |this, cx| {
+                    let is_latest = this.lookup == lookup;
                     if let Some((current, values)) = &mut this.completing {
-                        if *current == id {
+                        if is_latest && *current == id {
                             *values = found.into_iter().map(|path| path.value).collect();
                             cx.notify();
                         }
@@ -719,6 +754,11 @@ impl SettingsView {
                         })
                         .child(name.clone())
                         .on_click(cx.listener(move |this, _, _, cx| {
+                            // Starting over would drop the command and its
+                            // arguments.
+                            if on {
+                                return;
+                            }
                             let old = schema::get(&this.draft, &path).cloned().unwrap_or_default();
                             let next =
                                 schema::switch_variant(&old, &name, &schema, &this.view.schema);

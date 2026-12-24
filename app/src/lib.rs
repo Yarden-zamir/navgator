@@ -61,14 +61,18 @@ pub fn run() -> ExitCode {
             return ExitCode::from(2);
         }
     };
-    if quiet && platform::is_running() {
-        return ExitCode::SUCCESS;
-    }
-    if !quiet && platform::send_to_running(&args) {
-        return ExitCode::SUCCESS;
-    }
-    if request == Request::Quit {
-        return ExitCode::SUCCESS;
+    if !quiet {
+        match platform::send_to_running(&args) {
+            Ok(true) => return ExitCode::SUCCESS,
+            Ok(false) => {}
+            Err(error) => {
+                eprintln!("navgator-app: {error}");
+                return ExitCode::FAILURE;
+            }
+        }
+        if request == Request::Quit {
+            return ExitCode::SUCCESS;
+        }
     }
     if quiet {
         args.push("start".to_string());
@@ -76,6 +80,21 @@ pub fn run() -> ExitCode {
     if platform::relaunch_from_bundle(&args) {
         return ExitCode::SUCCESS;
     }
+    let _ownership = match platform::become_the_app() {
+        Ok(Some(ownership)) => ownership,
+        // Another process started a moment ago. Give it time to listen.
+        Ok(None) => {
+            return if quiet {
+                ExitCode::SUCCESS
+            } else {
+                hand_over(&args)
+            }
+        }
+        Err(error) => {
+            eprintln!("navgator-app: {error}");
+            return ExitCode::FAILURE;
+        }
+    };
     extend_path();
 
     // Listen first: the first read of the folders can wait for a macOS
@@ -111,7 +130,9 @@ pub fn run() -> ExitCode {
         let settings = engine.settings();
         init(&settings, cx);
         platform::listen_for_hotkey(requests);
-        platform::set_hotkey(settings.app.hotkey);
+        if let Err(error) = platform::set_hotkey(settings.app.hotkey) {
+            platform::alert(&error);
+        }
 
         let opening = cx.open_window(window_options(cx), move |window, cx| {
             let view = cx.new(|cx| Navigator::new(engine, window, cx));
@@ -137,6 +158,18 @@ pub fn run() -> ExitCode {
         .detach();
     });
     ExitCode::SUCCESS
+}
+
+/// Send the request to an app that is still starting.
+fn hand_over(args: &[String]) -> ExitCode {
+    for _ in 0..50 {
+        if platform::send_to_running(args) == Ok(true) {
+            return ExitCode::SUCCESS;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    }
+    eprintln!("navgator-app: the running app does not answer");
+    ExitCode::FAILURE
 }
 
 /// Set up the component library, the fonts and the colors.

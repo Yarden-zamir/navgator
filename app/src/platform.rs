@@ -113,31 +113,43 @@ pub fn listen_for_hotkey(requests: UnboundedSender<Request>) {
     }));
 }
 
-/// Register `chord` in place of the current hotkey.
-pub fn set_hotkey(chord: Option<KeyChord>) {
+/// Register `chord` in place of the current hotkey. When macOS refuses it, the
+/// current one stays.
+pub fn set_hotkey(chord: Option<KeyChord>) -> Result<(), String> {
     HOTKEYS.with_borrow_mut(|hotkeys| {
-        let Some(hotkeys) = hotkeys else { return };
+        let Some(hotkeys) = hotkeys else {
+            return Ok(());
+        };
         if hotkeys.current.map(|(current, _)| current) == chord {
-            return;
+            return Ok(());
         }
-        if let Some((_, old)) = hotkeys.current.take() {
-            if let Err(error) = hotkeys.manager.unregister(old) {
-                eprintln!("navgator-app: cannot release the old hotkey: {error}");
+        let next = match chord {
+            None => None,
+            Some(chord) => {
+                let hotkey = system_hotkey(chord).and_then(|hotkey| {
+                    hotkeys
+                        .manager
+                        .register(hotkey)
+                        .map(|()| hotkey)
+                        .map_err(|error| error.to_string())
+                });
+                let hotkey = hotkey.map_err(|error| {
+                    let kept = hotkeys
+                        .current
+                        .map_or_else(String::new, |(old, _)| format!(" {old} still works."));
+                    format!("The hotkey {chord} is not available: {error}.{kept}")
+                })?;
+                Some((chord, hotkey))
             }
-        }
-        let Some(chord) = chord else { return };
-        let registered = system_hotkey(chord).and_then(|hotkey| {
+        };
+        if let Some((_, old)) = std::mem::replace(&mut hotkeys.current, next) {
             hotkeys
                 .manager
-                .register(hotkey)
-                .map(|()| hotkey)
-                .map_err(|error| error.to_string())
-        });
-        match registered {
-            Ok(hotkey) => hotkeys.current = Some((chord, hotkey)),
-            Err(error) => eprintln!("navgator-app: cannot use the hotkey {chord}: {error}"),
+                .unregister(old)
+                .map_err(|error| format!("Cannot release the old hotkey: {error}"))?;
         }
-    });
+        Ok(())
+    })
 }
 
 fn system_hotkey(chord: KeyChord) -> Result<HotKey, String> {
@@ -300,11 +312,12 @@ fn absolute(path: &str) -> String {
     )
 }
 
-/// The answer to every request, so a sender knows that the app has it.
+/// The answer to a request that the app took. Any other answer is an error.
 const RECEIVED: &str = "ok";
 
-/// Hand the request to the running app. Returns false when none answers.
-pub fn send_to_running(args: &[String]) -> bool {
+/// Hand the request to the running app: `Ok(true)` when it took the request,
+/// `Ok(false)` when no app runs.
+pub fn send_to_running(args: &[String]) -> Result<bool, String> {
     // Resolve paths here: the running app has another working directory.
     let args = match args {
         [command, path] if command == "actions" => vec![command.clone(), absolute(path)],
@@ -314,7 +327,45 @@ pub fn send_to_running(args: &[String]) -> bool {
         [] => vec!["show".to_string()],
         _ => args.to_vec(),
     };
-    send(&socket_path(), &args.join("\n")).is_ok_and(|answer| answer == RECEIVED)
+    match send(&socket_path(), &args.join("\n")) {
+        Ok(answer) if answer == RECEIVED => Ok(true),
+        Ok(answer) if answer.is_empty() => Err("the app closed the connection".to_string()),
+        Ok(answer) => Err(answer),
+        Err(error)
+            if matches!(
+                error.kind(),
+                std::io::ErrorKind::NotFound | std::io::ErrorKind::ConnectionRefused
+            ) =>
+        {
+            Ok(false)
+        }
+        Err(error) => Err(format!("the running app does not answer: {error}")),
+    }
+}
+
+/// The right to be the one running app. The system releases it when the
+/// process ends, also after a crash.
+pub struct Ownership(#[allow(dead_code)] fs::File);
+
+/// `None` when another process is the app.
+pub fn become_the_app() -> Result<Option<Ownership>, String> {
+    own(&socket_path().with_extension("lock"))
+}
+
+fn own(path: &Path) -> Result<Option<Ownership>, String> {
+    let file = fs::OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .open(path)
+        .map_err(|error| format!("cannot open {}: {error}", path.display()))?;
+    match file.try_lock() {
+        Ok(()) => Ok(Some(Ownership(file))),
+        Err(fs::TryLockError::WouldBlock) => Ok(None),
+        Err(fs::TryLockError::Error(error)) => {
+            Err(format!("cannot lock {}: {error}", path.display()))
+        }
+    }
 }
 
 fn send(socket: &Path, text: &str) -> std::io::Result<String> {
@@ -325,10 +376,6 @@ fn send(socket: &Path, text: &str) -> std::io::Result<String> {
     let mut answer = String::new();
     stream.read_to_string(&mut answer)?;
     Ok(answer)
-}
-
-pub fn is_running() -> bool {
-    send(&socket_path(), "").is_ok_and(|answer| answer == RECEIVED)
 }
 
 /// Started from a shell or a script: let macOS start the installed app, so the
@@ -388,7 +435,7 @@ pub fn listen(requests: UnboundedSender<Request>) -> Result<(), String> {
 }
 
 fn listen_on(path: &Path, requests: UnboundedSender<Request>) -> Result<(), String> {
-    // Nobody answered on it, so an old socket file is a leftover.
+    // This process owns the app, so an old socket file is a leftover.
     if let Err(error) = fs::remove_file(path) {
         if error.kind() != std::io::ErrorKind::NotFound {
             return Err(format!("cannot remove {}: {error}", path.display()));
@@ -399,41 +446,40 @@ fn listen_on(path: &Path, requests: UnboundedSender<Request>) -> Result<(), Stri
     fs::set_permissions(path, fs::Permissions::from_mode(0o600))
         .map_err(|error| format!("cannot protect {}: {error}", path.display()))?;
     std::thread::spawn(move || {
-        for stream in listener.incoming().flatten() {
-            let text = match receive(stream) {
-                Ok(text) => text,
-                Err(error) => {
-                    eprintln!("navgator-app: cannot read a request: {error}");
-                    continue;
-                }
-            };
-            // `is_running` sends nothing.
-            if text.is_empty() {
-                continue;
-            }
-            let args = text.lines().map(str::to_string).collect::<Vec<_>>();
-            match Request::parse(&args) {
+        for mut stream in listener.incoming().flatten() {
+            let answer = match receive(&mut stream) {
                 Ok(request) => {
                     if requests.send(request).is_err() {
                         return;
                     }
+                    RECEIVED.to_string()
                 }
-                Err(error) => eprintln!("navgator-app: {error}"),
-            }
+                Err(error) => error,
+            };
+            // A sender that is gone needs no answer.
+            let _ = stream.write_all(answer.as_bytes());
         }
     });
     Ok(())
 }
 
-fn receive(mut stream: UnixStream) -> std::io::Result<String> {
+fn receive(stream: &mut UnixStream) -> Result<Request, String> {
+    const LIMIT: u64 = 16 * 1024;
     // macOS refuses a timeout on a stream that the sender already closed; its
     // text is complete then, so the read cannot wait.
     let _ = stream.set_read_timeout(Some(Duration::from_secs(1)));
     let mut text = String::new();
-    (&mut stream).take(16 * 1024).read_to_string(&mut text)?;
-    // A sender that is gone needs no answer.
-    let _ = stream.write_all(RECEIVED.as_bytes());
-    Ok(text)
+    stream
+        .take(LIMIT + 1)
+        .read_to_string(&mut text)
+        .map_err(|error| format!("cannot read the request: {error}"))?;
+    if text.len() as u64 > LIMIT {
+        return Err("the request is too long".to_string());
+    }
+    if text.is_empty() {
+        return Err("the request is empty".to_string());
+    }
+    Request::parse(&text.lines().map(str::to_string).collect::<Vec<_>>())
 }
 
 // ------------------------------------------------------------- saved sizes
@@ -510,12 +556,26 @@ mod tests {
             rude.write_all(b"show").expect("the text goes out");
             drop(rude);
         }
-        assert_eq!(send(&path, "").expect("an answer"), RECEIVED);
+        // A request that the app cannot take says so.
+        assert!(send(&path, "nope")
+            .expect("an answer")
+            .contains("unknown command"));
+        assert!(send(&path, &"x".repeat(20_000)).is_ok_and(|answer| answer != RECEIVED));
         for _ in 0..50 {
             assert_eq!(incoming.blocking_recv(), Some(Request::Toggle));
             assert_eq!(incoming.blocking_recv(), Some(Request::Show));
         }
-        assert!(incoming.try_recv().is_err(), "a probe is no request");
+        assert!(incoming.try_recv().is_err(), "only valid requests arrive");
+        fs::remove_file(&path).expect("clean up");
+    }
+
+    #[test]
+    fn only_one_process_owns_the_app() {
+        let path = std::env::temp_dir().join(format!("navgator-test-{}.lock", process::id()));
+        let owner = own(&path).expect("the lock opens").expect("it is free");
+        assert!(own(&path).expect("the lock opens").is_none());
+        drop(owner);
+        assert!(own(&path).expect("the lock opens").is_some());
         fs::remove_file(&path).expect("clean up");
     }
 

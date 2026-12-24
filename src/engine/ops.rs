@@ -17,7 +17,7 @@ use crate::git::{
 };
 use crate::github::{github_content_for_path, github_url_for_path};
 use crate::metadata::{format_date_display, format_epoch_minutes};
-use crate::model::{ActionKind, BranchSelectBehavior, CreateDefinition};
+use crate::model::{ActionDefinition, ActionKind, BranchSelectBehavior, CreateDefinition};
 use crate::search::{
     entry_match_context, filter_and_sort_visible, highlight_mask, parse_query_tokens,
     visible_entry_count, ResultSortContext,
@@ -149,14 +149,8 @@ impl Engine {
     }
 
     /// Indexes into the configured actions that the picker shows for `path`.
-    /// `navigate` actions need a shell, so they do not show.
     pub fn visible_actions(&self, path: &str, query: &str) -> Vec<usize> {
-        let settings = self.settings();
-        let actions = &settings.actions;
-        filtered_action_indexes(&actions.items, actions.picker.as_deref(), query, Some(path))
-            .into_iter()
-            .filter(|&index| !matches!(actions.items[index].kind, ActionKind::Navigate))
-            .collect()
+        visible_actions(&self.settings().actions, path, query)
     }
 
     /// Resolve a configured action for `path`, or say why it cannot run.
@@ -174,23 +168,7 @@ impl Engine {
                 .find(|action| action.id.as_deref() == Some(id.as_str())),
         }
         .ok_or("Unknown action")?;
-        if !action_file_condition_matches(action, Some(path)) {
-            return Err(format!(
-                "Action {:?} is unavailable because its file condition is not met",
-                action.label
-            ));
-        }
-        match resolve_action(action, Some(path)) {
-            None => Err(format!(
-                "Action {:?} requires target metadata that is unavailable",
-                action.label
-            )),
-            Some(ResolvedAction::Navigate(_)) => Err(format!(
-                "Action {:?} changes the shell directory; this app has no shell",
-                action.label
-            )),
-            Some(ResolvedAction::Run(runnable)) => Ok(runnable),
-        }
+        resolve_runnable(action, path)
     }
 
     /// Record that an action ran on `path`, for the usage-based sort modes.
@@ -264,6 +242,36 @@ impl Engine {
             .map_err(|error| format!("Failed to save tags: {error}"))?;
         self.set_tags(path, tags);
         Ok(())
+    }
+}
+
+/// Indexes into `actions` that the picker shows for `path`. `navigate`
+/// actions need a shell, so they do not show.
+pub fn visible_actions(actions: &ActionSettings, path: &str, query: &str) -> Vec<usize> {
+    filtered_action_indexes(&actions.items, actions.picker.as_deref(), query, Some(path))
+        .into_iter()
+        .filter(|&index| !matches!(actions.items[index].kind, ActionKind::Navigate))
+        .collect()
+}
+
+/// Resolve `action` for `path`, or say why it cannot run.
+pub fn resolve_runnable(action: &ActionDefinition, path: &str) -> Result<RunnableAction, String> {
+    if !action_file_condition_matches(action, Some(path)) {
+        return Err(format!(
+            "Action {:?} is unavailable because its file condition is not met",
+            action.label
+        ));
+    }
+    match resolve_action(action, Some(path)) {
+        None => Err(format!(
+            "Action {:?} requires target metadata that is unavailable",
+            action.label
+        )),
+        Some(ResolvedAction::Navigate(_)) => Err(format!(
+            "Action {:?} changes the shell directory; this app has no shell",
+            action.label
+        )),
+        Some(ResolvedAction::Run(runnable)) => Ok(runnable),
     }
 }
 

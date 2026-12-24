@@ -231,6 +231,13 @@ command = "/bin/sh"
 args = ["-c", "echo the tool is not installed >&2; exit 3"]
 
 [[actions.items]]
+id = "slow-failure"
+label = "Fail slowly"
+type = "command"
+command = "/bin/sh"
+args = ["-c", "sleep 1; echo too late >&2; exit 4"]
+
+[[actions.items]]
 id = "open-repo-online"
 label = "Open repo online"
 icon = "󰖟"
@@ -430,6 +437,16 @@ fn main() {
         ("remote branches join the list", remotes),
         ("the settings form saves and keeps comments", settings_form),
         ("a config that does not load is put back", settings_toml),
+        (
+            "a config reload cannot change an open picker",
+            picker_reload,
+        ),
+        (
+            "a detached failure waits for the open form",
+            detached_failure,
+        ),
+        ("the branch name fills the worktree path", worktree_recipe),
+        ("the tag editor keeps its project", tag_owner),
         ("a wide screen puts the details beside the files", wide),
     ];
     for (name, step) in steps {
@@ -758,6 +775,145 @@ fn settings_toml(demo: &Demo, ui: &mut Ui) {
     ui.wait_for("the settings close", |navigator| {
         navigator.settings_view.is_none()
     });
+}
+
+fn picker_reload(demo: &Demo, ui: &mut Ui) {
+    let config = fs::read_to_string(demo.path("config.toml")).expect("the config");
+    ui.with(|navigator, window, cx| navigator.set_query("tidepool".to_string(), window, cx));
+    ui.settle();
+    ui.keys("ctrl-enter");
+    // Another program empties the action list while the picker is open.
+    let start = config.find("[[actions.items]]").expect("actions");
+    let end = config.find("[remote]").expect("the next section");
+    let only = "[[actions.items]]\nid = \"other\"\nlabel = \"Other\"\ntype = \"command\"\ncommand = \"/usr/bin/false\"\n\n";
+    demo.write(
+        "config.toml",
+        &format!("{}{only}{}", &config[..start], &config[end..]),
+    );
+    ui.with(|navigator, _, _| navigator.engine.reload())
+        .expect("it loads");
+    ui.wait_for("the new config", |navigator| {
+        navigator.settings.actions.items.len() == 1
+    });
+    fs::remove_file(demo.path("opened.txt")).expect("remove the old marker");
+    ui.keys("enter");
+    ui.wait_for("the chosen action", |navigator| !navigator.visible);
+    assert!(fs::read_to_string(demo.path("opened.txt"))
+        .expect("the action of the open picker ran")
+        .ends_with("/tidepool"));
+    ui.with(|navigator, _, _| navigator.visible = true);
+    demo.write("config.toml", &config);
+    ui.with(|navigator, _, _| navigator.engine.reload())
+        .expect("it loads");
+    ui.wait_for("the old config", |navigator| {
+        navigator.settings.actions.items.len() > 1
+    });
+}
+
+fn detached_failure(_: &Demo, ui: &mut Ui) {
+    // Start the slow action, leave it alone and open a form.
+    ui.keys("ctrl-enter");
+    ui.with(|navigator, window, cx| {
+        let action = navigator.settings.actions.items[2].clone();
+        assert_eq!(action.label, "Fail slowly");
+        navigator.run_action(action, "/tmp".to_string(), window, cx);
+        assert_eq!(overlay_name(navigator), "progress");
+        navigator.close_overlay(window, cx);
+        navigator.open_create(window, cx);
+    });
+    ui.text("new pro");
+    ui.keys("enter");
+    ui.text("anem");
+    ui.wait_for("the late error as a message", |navigator| {
+        navigator
+            .toast
+            .as_ref()
+            .is_some_and(|toast| toast.text.contains("too late"))
+    });
+    ui.with(|navigator, _, cx| {
+        let Some(Overlay::CreateForm(form)) = &navigator.overlay else {
+            panic!("the form stays open");
+        };
+        assert_eq!(form.inputs[0].read(cx).value().as_str(), "anem");
+    });
+    ui.keys("ctrl-c");
+    ui.with(|navigator, _, _| {
+        assert_eq!(
+            overlay_name(navigator),
+            "error",
+            "the error comes after the form"
+        );
+    });
+    ui.keys("escape");
+}
+
+fn worktree_recipe(demo: &Demo, ui: &mut Ui) {
+    ui.with(|navigator, window, cx| navigator.set_query("mangrove main".to_string(), window, cx));
+    ui.settle();
+    ui.keys("ctrl-n");
+    ui.text("new bra");
+    ui.keys("enter");
+    ui.text("spring");
+    ui.with(|navigator, _, cx| {
+        let Some(Overlay::CreateForm(form)) = &navigator.overlay else {
+            panic!("the form is open");
+        };
+        assert_eq!(form.inputs[2].read(cx).value().as_str(), "../spring");
+    });
+    ui.keys("enter");
+    ui.wait_for("the actions of the new worktree", |navigator| {
+        overlay_name(navigator) == "actions"
+    });
+    assert!(demo.path("Projects/mangrove/spring/README.md").exists());
+    ui.with(|navigator, _, _| {
+        let Some(Overlay::Actions { path, .. }) = &navigator.overlay else {
+            panic!("the picker is open");
+        };
+        assert!(path.ends_with("/mangrove/spring"), "{path}");
+    });
+    ui.keys("escape");
+}
+
+fn tag_owner(demo: &Demo, ui: &mut Ui) {
+    ui.with(|navigator, window, cx| navigator.set_query(String::new(), window, cx));
+    ui.settle();
+    ui.keys("down down down ctrl-t");
+    let path = ui.with(|navigator, _, _| {
+        navigator
+            .tag_edit
+            .as_ref()
+            .expect("the editor")
+            .path
+            .clone()
+    });
+    ui.keys("ctrl-s");
+    ui.with(|navigator, _, _| {
+        assert_eq!(navigator.row().expect("a row").metadata_path, path);
+    });
+    // A write that fails keeps the editor and its tags.
+    let file = PathBuf::from(&path).join(".navgator.toml");
+    let before = fs::read(&file).ok();
+    let _ = fs::remove_file(&file);
+    fs::create_dir(&file).expect("block the file");
+    ui.text("keepme");
+    ui.keys("enter");
+    ui.with(|navigator, _, _| {
+        let edit = navigator.tag_edit.as_ref().expect("the editor stays");
+        assert!(edit.tags.contains(&"keepme".to_string()));
+    });
+    fs::remove_dir(&file).expect("unblock");
+    if let Some(before) = before {
+        fs::write(&file, before).expect("restore");
+    }
+    ui.keys("escape");
+    // Leaving the project closes the editor.
+    ui.with(|navigator, window, cx| {
+        navigator.edit_tags(window, cx);
+        navigator.select(0, cx);
+        assert!(navigator.tag_edit.is_none());
+    });
+    ui.keys("escape");
+    let _ = demo;
 }
 
 fn wide(_: &Demo, ui: &mut Ui) {

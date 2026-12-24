@@ -20,12 +20,14 @@ use navgator::{
         PathSuggestion,
     },
     engine::{
-        github_page, run_captured, target_path, tree_view, ActionRef, Engine, EntryKind,
-        GithubPage, Preview, PreviewTabView, ResultRow, Results, Settings, TreeView,
+        github_page, resolve_runnable, run_captured, target_path, tree_view, visible_actions,
+        Engine, EntryKind, GithubPage, Preview, PreviewTabView, ResultRow, Results, Settings,
+        TreeView,
     },
     model::{
         keybindings::{BindingContext, BindingTarget, CoreAction},
-        BranchSelectBehavior, CreatePromptKind, SortMode,
+        ActionDefinition, BranchSelectBehavior, CreateDefinition, CreatePromptKind, NavigateEntry,
+        NavigateEntryKind, SortMode,
     },
     tags::collect_tag_suggestions,
 };
@@ -81,7 +83,12 @@ pub struct TagEdit {
 }
 
 pub struct CreateForm {
+    /// The recipe as it was when the form opened; a config reload must not
+    /// change what the user fills in.
+    pub item: CreateDefinition,
     pub index: usize,
+    /// The values after the last refill, to tell defaults from typed text.
+    settled: Vec<String>,
     pub path: Option<String>,
     pub inputs: Vec<Entity<InputState>>,
     pub active: usize,
@@ -93,18 +100,22 @@ pub struct CreateForm {
 }
 
 pub enum Overlay {
+    /// Pickers keep the settings they opened with, so a config reload cannot
+    /// change which action or recipe a row means.
     Actions {
+        settings: Arc<Settings>,
         path: String,
         query: String,
         selected: usize,
         visible: Vec<usize>,
     },
     CreatePicker {
+        settings: Arc<Settings>,
         path: Option<String>,
         query: String,
         selected: usize,
     },
-    CreateForm(CreateForm),
+    CreateForm(Box<CreateForm>),
     Progress(Progress),
     Keys,
 }
@@ -135,8 +146,10 @@ pub enum DetailTab {
 /// A cached value that stays visible while a newer one loads.
 struct Slot<T> {
     value: Option<Arc<T>>,
-    epoch: u64,
-    loading: bool,
+    /// The epoch of `value`.
+    epoch: Option<u64>,
+    /// The epoch of the request in flight. Only its answer counts.
+    loading: Option<u64>,
 }
 
 type Slots<T> = HashMap<String, Slot<T>>;
@@ -179,6 +192,14 @@ pub struct Navigator {
     gits: Slots<Option<GitSummary>>,
     pages: Slots<Option<GithubPage>>,
     epoch: u64,
+    /// The entry that the selection rested on long enough for its details.
+    rested: Option<String>,
+    /// The path of the active tab, which finds the tab again after a reload.
+    tab_path: Option<String>,
+    /// The label of the action that Enter runs.
+    pub primary: Option<String>,
+    /// Errors of tasks that ended while the user did something else.
+    waiting_errors: Vec<Progress>,
     /// The entry whose preferred tab is already selected.
     opened: Option<String>,
     pub tab: usize,
@@ -294,7 +315,7 @@ impl Navigator {
                     .await;
                 while changes.try_recv().is_ok() {}
                 if this
-                    .update_in(cx, |this, _, cx| this.engine_changed(cx))
+                    .update_in(cx, |this, window, cx| this.engine_changed(window, cx))
                     .is_err()
                 {
                     return;
@@ -327,6 +348,10 @@ impl Navigator {
             gits: HashMap::new(),
             pages: HashMap::new(),
             epoch: 0,
+            rested: None,
+            tab_path: None,
+            primary: None,
+            waiting_errors: Vec::new(),
             opened: None,
             tab: 0,
             worktree_filter: String::new(),
@@ -361,7 +386,7 @@ impl Navigator {
 
     // ------------------------------------------------------------ results
 
-    fn engine_changed(&mut self, cx: &mut Context<Self>) {
+    fn engine_changed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let settings = self.engine.settings();
         if !Arc::ptr_eq(&settings, &self.settings) {
             self.settings = settings;
@@ -369,7 +394,9 @@ impl Navigator {
             if palette != Palette::get(cx) {
                 palette.install(cx);
             }
-            platform::set_hotkey(self.settings.app.hotkey);
+            if let Err(error) = platform::set_hotkey(self.settings.app.hotkey) {
+                self.show_toast(error, true, window, cx);
+            }
         }
         self.refresh(cx);
     }
@@ -438,24 +465,28 @@ impl Navigator {
         let epoch = self.epoch;
         let slot = slots(self).entry(key.clone()).or_insert(Slot {
             value: None,
-            epoch: u64::MAX,
-            loading: false,
+            epoch: None,
+            loading: None,
         });
-        if slot.loading || slot.epoch == epoch {
+        if slot.loading == Some(epoch) || slot.epoch == Some(epoch) {
             return;
         }
-        slot.loading = true;
+        slot.loading = Some(epoch);
         cx.spawn(async move |this, cx| {
             let value = cx.background_spawn(async move { work() }).await;
             this.update(cx, |this, cx| {
+                // A newer request replaced this one, or the cache was dropped.
+                if slots(this).get(&key).and_then(|slot| slot.loading) != Some(epoch) {
+                    return;
+                }
                 match value {
                     Some(value) => {
                         slots(this).insert(
                             key,
                             Slot {
                                 value: Some(Arc::new(value)),
-                                epoch,
-                                loading: false,
+                                epoch: Some(epoch),
+                                loading: None,
                             },
                         );
                     }
@@ -496,10 +527,24 @@ impl Navigator {
         let id = self.row().map(|row| row.id.clone());
         if self.opened != id {
             self.opened = None;
+            self.rested = None;
+            self.tab_path = None;
             self.worktree_filter.clear();
             self.tab = 0;
             self.detail = 0;
             self.scroll_panels_to_top();
+        }
+        // The tag editor belongs to one project.
+        let path = self.row().map(|row| row.metadata_path.as_str());
+        if self
+            .tag_edit
+            .as_ref()
+            .is_some_and(|edit| Some(edit.path.as_str()) != path)
+        {
+            self.tag_edit = None;
+            if self.focus == Focus::TagEdit {
+                self.focus = Focus::Preview;
+            }
         }
         if let Some(id) = id {
             self.load_preview(id, cx);
@@ -512,6 +557,7 @@ impl Navigator {
             cx.background_executor().timer(SETTLE).await;
             this.update(cx, |this, cx| {
                 if this.settle == settle {
+                    this.rested = this.row().map(|row| row.id.clone());
                     this.settled(cx);
                 }
             })
@@ -520,18 +566,31 @@ impl Navigator {
         .detach();
     }
 
-    /// Select the preferred tab once the preview of the selection is there.
+    /// Bring the tab and its panels in line with the preview that is there.
     fn preview_arrived(&mut self, cx: &mut Context<Self>) {
         let id = self.row().map(|row| row.id.clone());
-        if self.opened != id && self.preview().is_some() {
-            self.tab = match self.preview().as_deref() {
-                Some(Preview::Local(local)) => preferred_tab(local),
-                _ => 0,
-            };
-            self.opened = id;
+        if self.preview().is_some() {
+            if self.opened != id {
+                self.tab = match self.preview().as_deref() {
+                    Some(Preview::Local(local)) => preferred_tab(local),
+                    _ => 0,
+                };
+                self.opened.clone_from(&id);
+            } else if let Some(path) = &self.tab_path {
+                // A reload can add or remove worktrees before this one.
+                if let Some(index) = self.visible_tabs().iter().position(|tab| &tab.path == path) {
+                    self.tab = index;
+                }
+            }
         }
-        if let Some(path) = self.active_tab().map(|tab| tab.path) {
+        self.tab_path = self.active_tab().map(|tab| tab.path);
+        self.primary = self.primary_label();
+        if let Some(path) = self.tab_path.clone() {
             self.load_tree(path, cx);
+            // A slow preview arrives after the selection came to rest.
+            if self.rested.is_some() && self.rested == id {
+                self.load_details(cx);
+            }
         }
     }
 
@@ -572,9 +631,10 @@ impl Navigator {
         };
         let bare = matches!(self.preview().as_deref(), Some(Preview::Local(local)) if local.selected_repo_is_bare);
         let target = path.clone();
+        let Some(key) = self.git_key() else { return };
         self.load(
             |this| &mut this.gits,
-            path.clone(),
+            key,
             cx,
             move || Some(git_summary_for_path(&target, bare)),
         );
@@ -620,7 +680,13 @@ impl Navigator {
     }
 
     pub fn git(&self) -> Option<Arc<Option<GitSummary>>> {
-        self.gits.get(&self.active_tab()?.path)?.value.clone()
+        self.gits.get(&self.git_key()?)?.value.clone()
+    }
+
+    /// The summary depends on whether the selected repo is bare.
+    fn git_key(&self) -> Option<String> {
+        let bare = matches!(self.preview().as_deref(), Some(Preview::Local(local)) if local.selected_repo_is_bare);
+        Some(format!("{}:{}", u8::from(bare), self.active_tab()?.path))
     }
 
     pub fn page(&self) -> Option<Arc<Option<GithubPage>>> {
@@ -658,6 +724,7 @@ impl Navigator {
 
     pub fn select_tab(&mut self, index: usize, cx: &mut Context<Self>) {
         self.tab = index;
+        self.tab_path = self.active_tab().map(|tab| tab.path);
         self.detail = 0;
         self.tab_scroll.scroll_to_item(index);
         self.scroll_panels_to_top();
@@ -717,8 +784,16 @@ impl Navigator {
         cx: &mut Context<Self>,
     ) {
         self.overlay = overlay;
+        if self.is_free() {
+            self.overlay = self.waiting_errors.pop().map(Overlay::Progress);
+        }
         self.apply_focus(window, cx);
         cx.notify();
+    }
+
+    /// Nothing is open that a new overlay would replace.
+    fn is_free(&self) -> bool {
+        self.overlay.is_none() && self.settings_view.is_none() && self.tag_edit.is_none()
     }
 
     // --------------------------------------------------- show, hide, toast
@@ -836,60 +911,73 @@ impl Navigator {
 
     pub fn request(&mut self, request: Request, window: &mut Window, cx: &mut Context<Self>) {
         match request {
-            Request::Toggle => {
-                if self.visible && window.is_window_active() {
-                    self.dismiss(false, window, cx);
-                } else {
-                    self.show(window, cx);
-                }
+            Request::Quit => return cx.quit(),
+            Request::Toggle if self.visible && window.is_window_active() => {
+                return self.dismiss(false, window, cx);
             }
-            Request::Show => self.show(window, cx),
-            Request::Actions(path) => {
-                self.show(window, cx);
-                match path {
-                    Some(path) => self.open_actions(path, window, cx),
-                    None => self.start_target(TargetAction::Picker, None, window, cx),
-                }
+            _ => self.show(window, cx),
+        }
+        if matches!(request, Request::Toggle | Request::Show) {
+            return;
+        }
+        // The panel still holds work: show it instead of replacing it.
+        let replaceable = match &self.overlay {
+            None => self.settings_view.is_none() && self.tag_edit.is_none(),
+            Some(Overlay::CreateForm(_)) => false,
+            Some(Overlay::Progress(progress)) => progress.error.is_none() && progress.detachable,
+            Some(_) => true,
+        };
+        if !replaceable {
+            if request != Request::Settings || self.settings_view.is_none() {
+                self.show_toast("Finish this first, then try again.", true, window, cx);
             }
-            Request::Create { recipe, path } => {
-                self.show(window, cx);
-                match recipe {
-                    None => self.set_overlay(
-                        Some(Overlay::CreatePicker {
-                            path,
-                            query: String::new(),
-                            selected: 0,
-                        }),
-                        window,
-                        cx,
-                    ),
-                    Some(recipe) => {
-                        match create_recipe_index(&self.settings.create.items, &recipe) {
-                            Some(index) => self.open_create_form(index, path, window, cx),
-                            None => self.show_toast(
-                                format!("No create recipe {recipe:?}"),
-                                true,
-                                window,
-                                cx,
-                            ),
-                        }
+            return;
+        }
+        match request {
+            Request::Actions(Some(path)) => self.open_actions(path, window, cx),
+            Request::Actions(None) => self.start_target(TargetAction::Picker, None, window, cx),
+            Request::Create { recipe: None, path } => {
+                let settings = Arc::clone(&self.settings);
+                self.set_overlay(
+                    Some(Overlay::CreatePicker {
+                        settings,
+                        path,
+                        query: String::new(),
+                        selected: 0,
+                    }),
+                    window,
+                    cx,
+                );
+            }
+            Request::Create {
+                recipe: Some(recipe),
+                path,
+            } => {
+                let items = &self.settings.create.items;
+                match create_recipe_index(items, &recipe) {
+                    Some(index) => {
+                        let item = items[index].clone();
+                        self.open_create_form(index, item, path, window, cx);
+                    }
+                    None => {
+                        self.show_toast(format!("No create recipe {recipe:?}"), true, window, cx);
                     }
                 }
             }
-            Request::Settings => {
-                self.show(window, cx);
-                self.open_settings(window, cx);
-            }
-            Request::Quit => cx.quit(),
+            Request::Settings => self.open_settings(window, cx),
+            Request::Toggle | Request::Show | Request::Quit => {}
         }
     }
 
     pub fn open_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.set_overlay(None, window, cx);
+        if self.settings_view.is_some() {
+            return;
+        }
         let engine = Arc::clone(&self.engine);
         match navgator::settings::view(&engine) {
             Ok(view) => {
                 let navigator = cx.weak_entity();
+                self.overlay = None;
                 self.settings_view =
                     Some(cx.new(|cx| SettingsView::new(engine, navigator, view, window, cx)));
                 cx.notify();
@@ -900,7 +988,7 @@ impl Navigator {
 
     pub fn close_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.settings_view = None;
-        self.apply_focus(window, cx);
+        self.set_overlay(None, window, cx);
         self.reload(window, cx);
         cx.notify();
     }
@@ -967,26 +1055,32 @@ impl Navigator {
                 Ok(value) => {
                     if this.progress(task).is_some() {
                         this.set_overlay(None, window, cx);
+                        done(this, value, window, cx);
                     }
-                    done(this, value, window, cx);
+                    // Otherwise the user let the task go on and does something
+                    // else now; its success needs no attention.
                 }
                 Err(error) => {
-                    // The overlay may be gone or the panel hidden; an error
-                    // must not get lost.
-                    if this.progress(task).is_none() {
-                        let progress = Progress {
-                            task,
-                            title,
-                            messages: Vec::new(),
-                            error: None,
-                            detachable,
-                            visible: true,
-                        };
-                        this.set_overlay(Some(Overlay::Progress(progress)), window, cx);
-                    }
                     if let Some(progress) = this.progress(task) {
                         progress.error = Some(error);
                         progress.visible = true;
+                    } else {
+                        // The user does something else now. Show the error
+                        // when that is done, so it replaces nothing.
+                        let text = format!("{title}: {error}");
+                        this.waiting_errors.push(Progress {
+                            task,
+                            title,
+                            messages: Vec::new(),
+                            error: Some(error),
+                            detachable,
+                            visible: true,
+                        });
+                        if this.is_free() {
+                            this.set_overlay(None, window, cx);
+                        } else {
+                            this.show_toast(text, true, window, cx);
+                        }
                     }
                     if !this.visible {
                         this.show(window, cx);
@@ -1029,7 +1123,8 @@ impl Navigator {
             return;
         };
         if matches!(kind, EntryKind::RemoteBranch) {
-            let verb = match self.settings.branch.on_select {
+            let behavior = self.settings.branch.on_select;
+            let verb = match behavior {
                 BranchSelectBehavior::Worktree => "Creating",
                 BranchSelectBehavior::Checkout => "Checking out",
             };
@@ -1040,7 +1135,7 @@ impl Navigator {
                 false,
                 window,
                 cx,
-                move |progress| engine.select_branch(&entry, progress),
+                move |progress| engine.select_branch(&entry, behavior, progress),
                 move |this, path, window, cx| {
                     this.forget_previews();
                     this.dispatch(action, path, window, cx);
@@ -1049,8 +1144,25 @@ impl Navigator {
             return;
         }
         let tab = uses_tab.then(|| self.active_tab()).flatten();
-        let path = target_path(&entry, tab.map(|tab| tab.path));
+        let path = self.target_of(&entry, tab.map(|tab| tab.path));
         self.dispatch(action, path, window, cx);
+    }
+
+    /// The path that actions run on. The preview already knows the default
+    /// worktree of a project; only without it, git has to look.
+    fn target_of(&self, entry: &NavigateEntry, tab: Option<String>) -> String {
+        if tab.is_none() && matches!(entry.kind, NavigateEntryKind::Project) {
+            let preview = self
+                .previews
+                .get(&entry.id)
+                .and_then(|slot| slot.value.as_deref());
+            if let Some(Preview::Local(local)) = preview {
+                if let Some(first) = local.tabs.first() {
+                    return first.path.clone();
+                }
+            }
+        }
+        target_path(entry, tab)
     }
 
     fn dispatch(
@@ -1060,33 +1172,41 @@ impl Navigator {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        match action {
-            TargetAction::Picker => self.open_actions(path, window, cx),
-            TargetAction::Primary => match self.engine.visible_actions(&path, "").first() {
-                Some(&index) => self.run_action(ActionRef::Index { index }, path, window, cx),
-                None => self.open_actions(path, window, cx),
-            },
-            TargetAction::Configured(id) => {
-                self.run_action(ActionRef::Id { id }, path, window, cx);
-            }
+        let items = &self.settings.actions.items;
+        let definition = match &action {
+            TargetAction::Picker => None,
+            TargetAction::Primary => visible_actions(&self.settings.actions, &path, "")
+                .first()
+                .map(|&index| items[index].clone()),
+            TargetAction::Configured(id) => items
+                .iter()
+                .find(|item| item.id.as_ref() == Some(id))
+                .cloned(),
+        };
+        match definition {
+            Some(definition) => self.run_action(definition, path, window, cx),
+            None => self.open_actions(path, window, cx),
         }
     }
 
     /// The label of the action that Enter runs, for the footer.
-    pub fn primary_label(&self) -> Option<String> {
+    fn primary_label(&self) -> Option<String> {
         let path = self
             .active_tab()
             .map(|tab| tab.path)
             .or_else(|| self.row().map(|row| row.metadata_path.clone()))?;
-        let index = *self.engine.visible_actions(&path, "").first()?;
-        Some(self.settings.actions.items[index].label.clone())
+        let actions = &self.settings.actions;
+        let index = *visible_actions(actions, &path, "").first()?;
+        Some(actions.items[index].label.clone())
     }
 
     pub fn open_actions(&mut self, path: String, window: &mut Window, cx: &mut Context<Self>) {
-        let visible = self.engine.visible_actions(&path, "");
+        let settings = Arc::clone(&self.settings);
+        let visible = visible_actions(&settings.actions, &path, "");
         self.picker_scroll.scroll_to_item(0);
         self.set_overlay(
             Some(Overlay::Actions {
+                settings,
                 path,
                 query: String::new(),
                 selected: 0,
@@ -1099,44 +1219,31 @@ impl Navigator {
 
     pub fn run_action(
         &mut self,
-        action: ActionRef,
+        action: ActionDefinition,
         path: String,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let items = &self.settings.actions.items;
-        let definition = match &action {
-            ActionRef::Index { index } => items.get(*index),
-            ActionRef::Id { id } => items
-                .iter()
-                .find(|item| item.id.as_deref() == Some(id.as_str())),
-        };
-        let label = definition.map_or_else(|| "action".to_string(), |item| item.label.clone());
-        let in_terminal = definition.is_some_and(|item| item.terminal);
         let terminal = self.settings.app.terminal.clone();
         let engine = Arc::clone(&self.engine);
         self.run_task(
-            format!("Running {label}"),
+            format!("Running {}", action.label),
             path.clone(),
             true,
             window,
             cx,
             move |_| {
-                let mut runnable = engine.runnable_action(&action, &path)?;
-                if in_terminal {
+                let mut runnable = resolve_runnable(&action, &path)?;
+                if action.terminal {
                     runnable = platform::in_terminal(runnable, terminal.as_deref())?;
                 }
                 let output = run_captured(runnable)?;
                 engine.record_run(&path)?;
                 Ok(output)
             },
-            |this, _output, window, cx| {
-                // Running an action is a deliberate choice: the user is done
-                // with the navigator.
-                if this.overlay.is_none() {
-                    this.dismiss(true, window, cx);
-                }
-            },
+            // Running an action is a deliberate choice: the user is done with
+            // the navigator.
+            |this, _output, window, cx| this.dismiss(true, window, cx),
         );
     }
 
@@ -1199,7 +1306,7 @@ impl Navigator {
         let Some(entry) = self.row().and_then(|row| self.engine.entry(&row.id)) else {
             return;
         };
-        let path = target_path(&entry, tab);
+        let path = self.target_of(&entry, tab);
         cx.write_to_clipboard(ClipboardItem::new_string(path.clone()));
         self.show_toast(format!("Copied {path}"), false, window, cx);
     }
@@ -1281,13 +1388,12 @@ impl Navigator {
 
     pub fn save_tags(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.commit_tag_input(window, cx);
-        let Some(edit) = self.tag_edit.take() else {
-            return;
-        };
-        if let Err(error) = self.engine.save_tags(edit.path, edit.tags) {
-            self.show_toast(error, true, window, cx);
+        let Some(edit) = &self.tag_edit else { return };
+        // Keep the editor open when the write fails, so no tag gets lost.
+        match self.engine.save_tags(edit.path.clone(), edit.tags.clone()) {
+            Ok(()) => self.close_tags(window, cx),
+            Err(error) => self.show_toast(error, true, window, cx),
         }
-        self.set_focus(Focus::Preview, window, cx);
     }
 
     fn cancel_tags(&mut self, cx: &mut Context<Self>) {
@@ -1314,9 +1420,10 @@ impl Navigator {
         let path = self
             .row()
             .and_then(|row| self.engine.entry(&row.id))
-            .map(|entry| target_path(&entry, tab));
+            .map(|entry| self.target_of(&entry, tab));
         self.set_overlay(
             Some(Overlay::CreatePicker {
+                settings: Arc::clone(&self.settings),
                 path,
                 query: String::new(),
                 selected: 0,
@@ -1329,36 +1436,19 @@ impl Navigator {
     pub fn open_create_form(
         &mut self,
         index: usize,
+        item: CreateDefinition,
         path: Option<String>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let settings = Arc::clone(&self.settings);
-        let Some(item) = settings.create.items.get(index) else {
-            return;
-        };
         if item.prompts.is_empty() {
-            self.start_create(index, path, Vec::new(), window, cx);
+            self.start_create(item, path, Vec::new(), window, cx);
             return;
         }
-        let values = initial_prompt_values(item, path.as_deref());
-        self.show_create_form(index, path, values, 0, None, window, cx);
-    }
-
-    #[allow(clippy::too_many_arguments)]
-    fn show_create_form(
-        &mut self,
-        index: usize,
-        path: Option<String>,
-        values: Vec<String>,
-        active: usize,
-        error: Option<String>,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let inputs = values
-            .into_iter()
-            .map(|value| cx.new(|cx| InputState::new(window, cx).default_value(value)))
+        let settled = initial_prompt_values(&item, path.as_deref());
+        let inputs = settled
+            .iter()
+            .map(|value| cx.new(|cx| InputState::new(window, cx).default_value(value.clone())))
             .collect::<Vec<Entity<InputState>>>();
         let subscriptions = inputs
             .iter()
@@ -1376,17 +1466,19 @@ impl Navigator {
             })
             .collect();
         self.set_overlay(
-            Some(Overlay::CreateForm(CreateForm {
+            Some(Overlay::CreateForm(Box::new(CreateForm {
+                item,
                 index,
                 path,
+                settled,
                 inputs,
-                active,
-                error,
+                active: 0,
+                error: None,
                 suggestions: Vec::new(),
                 suggestion: 0,
                 completions: false,
                 _subscriptions: subscriptions,
-            })),
+            }))),
             window,
             cx,
         );
@@ -1411,12 +1503,14 @@ impl Navigator {
         }
     }
 
+    /// Move to another prompt. The completions of the old one go.
     fn activate_prompt(&mut self, prompt: usize, cx: &mut Context<Self>) {
         let Some(form) = self.form() else { return };
         if form.active != prompt {
             form.active = prompt;
             form.completions = false;
             form.suggestion = 0;
+            form.suggestions.clear();
             self.load_suggestions(cx);
             cx.notify();
         }
@@ -1425,15 +1519,16 @@ impl Navigator {
     /// Later prompts can take their default from earlier values.
     fn create_input_changed(&mut self, prompt: usize, window: &mut Window, cx: &mut Context<Self>) {
         let values = self.form_values(cx);
-        let settings = Arc::clone(&self.settings);
         let Some(form) = self.form() else { return };
         form.error = None;
         let filled = refill_dependent_defaults(
-            &settings.create.items[form.index],
+            &form.item,
             form.path.as_deref(),
+            &form.settled,
             &values,
             prompt,
         );
+        form.settled.clone_from(&filled);
         let changed = form
             .inputs
             .iter()
@@ -1449,12 +1544,14 @@ impl Navigator {
         cx.notify();
     }
 
+    /// Look up completions for the active path prompt. The old ones stay on
+    /// screen meanwhile, but only an answer for the current text counts.
     fn load_suggestions(&mut self, cx: &mut Context<Self>) {
-        let settings = Arc::clone(&self.settings);
         let values = self.form_values(cx);
         let Some(form) = self.form() else { return };
         let active = form.active;
-        let is_path = settings.create.items[form.index]
+        let is_path = form
+            .item
             .prompts
             .get(active)
             .is_some_and(|prompt| prompt.kind == CreatePromptKind::Path);
@@ -1464,14 +1561,13 @@ impl Navigator {
             return;
         }
         let value = values.get(active).cloned().unwrap_or_default();
-        let request = self.next_id();
         cx.spawn(async move |this, cx| {
+            let input = value.clone();
             let suggestions = cx
-                .background_spawn(async move { path_suggestions_for_input(&value) })
+                .background_spawn(async move { path_suggestions_for_input(&input) })
                 .await;
             this.update(cx, |this, cx| {
-                // A newer request, or any newer task, replaces this one.
-                if this.counter != request {
+                if this.form_values(cx).get(active) != Some(&value) {
                     return;
                 }
                 if let Some(form) = this.form().filter(|form| form.active == active) {
@@ -1503,27 +1599,24 @@ impl Navigator {
     pub fn submit_create(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let values = self.form_values(cx);
         if let Some(form) = self.form() {
-            let (index, path) = (form.index, form.path.clone());
-            self.start_create(index, path, values, window, cx);
+            let (item, path) = (form.item.clone(), form.path.clone());
+            self.start_create(item, path, values, window, cx);
         }
     }
 
     fn start_create(
         &mut self,
-        index: usize,
+        item: CreateDefinition,
         path: Option<String>,
         raw: Vec<String>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let Some(item) = self.settings.create.items.get(index).cloned() else {
-            return;
-        };
         let values = match validate_create_values(&item, &raw) {
             Ok(values) => values,
             Err(missing) => {
+                self.activate_prompt(missing.prompt_index, cx);
                 if let Some(form) = self.form() {
-                    form.active = missing.prompt_index;
                     form.error = Some(missing.message);
                     self.apply_focus(window, cx);
                     cx.notify();
@@ -1545,10 +1638,6 @@ impl Navigator {
                 this.open_actions(path, window, cx);
             },
         );
-    }
-
-    pub fn create_indexes(&self, query: &str) -> Vec<usize> {
-        filtered_create_indexes(&self.settings.create.items, query)
     }
 
     // --------------------------------------------------------------- keys
@@ -1669,6 +1758,7 @@ impl Navigator {
                 }
             }
             Some(Overlay::Actions {
+                settings,
                 path,
                 query,
                 selected,
@@ -1686,24 +1776,26 @@ impl Navigator {
                 }
                 Some(CoreAction::Run | CoreAction::RunAndClose) => {
                     if let Some(&index) = visible.get(*selected) {
+                        let action = settings.actions.items[index].clone();
                         let path = path.clone();
-                        self.run_action(ActionRef::Index { index }, path, window, cx);
+                        self.run_action(action, path, window, cx);
                     }
                 }
                 _ => {
                     if let Some(edit) = edit() {
                         apply(query, edit);
-                        *visible = self.engine.visible_actions(path, query);
+                        *visible = visible_actions(&settings.actions, path, query);
                         *selected = (*selected).min(visible.len().saturating_sub(1));
                     }
                 }
             },
             Some(Overlay::CreatePicker {
+                settings,
                 path,
                 query,
                 selected,
             }) => {
-                let items = &self.settings.create.items;
+                let items = &settings.create.items;
                 let visible = filtered_create_indexes(items, query);
                 match action {
                     Some(CoreAction::Cancel) => self.set_overlay(None, window, cx),
@@ -1711,8 +1803,8 @@ impl Navigator {
                     Some(CoreAction::MoveDown) => *selected = wrap(*selected, 1, visible.len()),
                     Some(CoreAction::Confirm) => {
                         if let Some(&index) = visible.get(*selected) {
-                            let path = path.clone();
-                            self.open_create_form(index, path, window, cx);
+                            let (item, path) = (items[index].clone(), path.clone());
+                            self.open_create_form(index, item, path, window, cx);
                         }
                     }
                     _ => {
@@ -1729,8 +1821,10 @@ impl Navigator {
                 match action {
                     Some(CoreAction::Back) => {
                         let (path, selected) = (form.path.clone(), form.index);
+                        let settings = Arc::clone(&self.settings);
                         self.set_overlay(
                             Some(Overlay::CreatePicker {
+                                settings,
                                 path,
                                 query: String::new(),
                                 selected,
@@ -1768,11 +1862,10 @@ impl Navigator {
                         if form.completions {
                             form.suggestion = wrap(form.suggestion, delta, form.suggestions.len());
                         } else {
-                            form.active = wrap(form.active, delta, count);
-                            form.suggestion = 0;
+                            let next = wrap(form.active, delta, count);
                             form.error = None;
+                            self.activate_prompt(next, cx);
                             self.apply_focus(window, cx);
-                            self.load_suggestions(cx);
                         }
                     }
                     Some(CoreAction::ClearInput) => {
@@ -2007,7 +2100,8 @@ impl Navigator {
             }
             Some(CoreAction::Cancel) => self.close_tags(window, cx),
             Some(CoreAction::CopyPath) => self.copy_path(window, cx),
-            Some(CoreAction::CycleSort) => self.set_sort(self.sort.next(), cx),
+            // Sorting would move the selection off the edited project.
+            Some(CoreAction::CycleSort) => {}
             _ => return false,
         }
         true

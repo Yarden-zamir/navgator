@@ -12,6 +12,7 @@ use gpui::{
 use gpui_component::{input::Input, text::TextView, tooltip::Tooltip};
 use navgator::{
     content::GitSummary,
+    create::filtered_create_indexes,
     engine::{EntryKind, GithubPage, Preview, ResultRow, StyledSegment, TextRun},
     model::keybindings::{BindingContext, BindingTarget, CoreAction},
 };
@@ -1122,7 +1123,7 @@ impl Navigator {
         let worktree = self
             .row()
             .is_some_and(|row| matches!(row.kind, EntryKind::Worktree));
-        let primary = self.primary_label().unwrap_or_else(|| "open".to_string());
+        let primary = self.primary.clone().unwrap_or_else(|| "open".to_string());
         let hints = if self.overlay.is_some() {
             Vec::new()
         } else if self.focus == Focus::TagEdit {
@@ -1266,17 +1267,22 @@ impl Navigator {
             Overlay::Progress(progress) if !progress.visible => return None,
             Overlay::Progress(progress) => self.progress_card(progress, palette),
             Overlay::Actions {
+                settings,
                 path,
                 query,
                 selected,
                 visible,
             } => {
-                let items = &self.settings.actions.items;
+                let items = &settings.actions.items;
                 let rows = visible
                     .iter()
                     .map(|&index| (items[index].icon.clone(), items[index].label.clone()))
                     .collect();
-                let (visible, path) = (visible.clone(), path.clone());
+                let definitions = visible
+                    .iter()
+                    .map(|&index| items[index].clone())
+                    .collect::<Vec<_>>();
+                let path = path.clone();
                 self.picker_card(
                     "Actions",
                     navgator::content::display_path_for_user(&path),
@@ -1286,24 +1292,27 @@ impl Navigator {
                     "No actions for this path",
                     palette,
                     cx.listener(move |this, index: &usize, window, cx| {
-                        let action = navgator::engine::ActionRef::Index {
-                            index: visible[*index],
-                        };
+                        let action = definitions[*index].clone();
                         this.run_action(action, path.clone(), window, cx);
                     }),
                 )
             }
             Overlay::CreatePicker {
+                settings,
                 path,
                 query,
                 selected,
             } => {
-                let visible = self.create_indexes(query);
-                let items = &self.settings.create.items;
+                let items = &settings.create.items;
+                let visible = filtered_create_indexes(items, query);
                 let rows = visible
                     .iter()
                     .map(|&index| (items[index].icon.clone(), items[index].label.clone()))
                     .collect();
+                let recipes = visible
+                    .iter()
+                    .map(|&index| (index, items[index].clone()))
+                    .collect::<Vec<_>>();
                 let path = path.clone();
                 let from = path
                     .as_deref()
@@ -1318,7 +1327,8 @@ impl Navigator {
                     "No create recipes match",
                     palette,
                     cx.listener(move |this, index: &usize, window, cx| {
-                        this.open_create_form(visible[*index], path.clone(), window, cx);
+                        let (index, item) = recipes[*index].clone();
+                        this.open_create_form(index, item, path.clone(), window, cx);
                     }),
                 )
             }
@@ -1454,7 +1464,7 @@ impl Navigator {
         palette: &Palette,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let item = &self.settings.create.items[form.index];
+        let item = &form.item;
         let from = form
             .path
             .as_deref()
