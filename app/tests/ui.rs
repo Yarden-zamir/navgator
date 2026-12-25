@@ -6,10 +6,14 @@
 
 use gpui::{prelude::*, px, size, AnyWindowHandle, Entity, VisualTestAppContext};
 use gpui_component::Root;
-use navgator::{engine::Engine, model::SortMode};
+use navgator::{
+    engine::Engine,
+    model::{AppTheme, SortMode},
+};
 use navgator_app::{
     navigator::{Focus, Navigator, Overlay, Request, TargetAction},
     schema::Seg,
+    theme::Palette,
     view,
 };
 use std::{
@@ -252,10 +256,12 @@ theme = "{theme}"
 
 [app]
 hotkey = "none"
+theme = "{look}"
 font_size = 15
 "#,
             projects = self.path("Projects").display(),
             marker = marker.display(),
+            look = std::env::var("NAVGATOR_LOOK").unwrap_or_else(|_| "quiet".to_string()),
             theme = std::env::var("NAVGATOR_THEME").unwrap_or_else(|_| "light".to_string()),
         )
     }
@@ -412,6 +418,7 @@ fn overlay_name(navigator: &Navigator) -> &'static str {
         Some(Overlay::Progress(progress)) if progress.error.is_some() => "error",
         Some(Overlay::Progress(_)) => "progress",
         Some(Overlay::Keys) => "keys",
+        Some(Overlay::Themes(_)) => "themes",
     }
 }
 
@@ -466,6 +473,7 @@ fn main() {
         ("a failed create gives the form back", failed_create),
         ("new TOML edits need a new warning", toml_warning),
         ("a held arrow key waits before it loads", held_arrow),
+        ("themes preview, cancel and save", themes),
         ("a wide screen puts the details beside the files", wide),
     ];
     for (name, step) in steps {
@@ -1225,6 +1233,36 @@ fn held_arrow(_: &Demo, ui: &mut Ui) {
     });
     ui.settle();
     assert!(ui.with(|navigator, _, _| navigator.has_looked()));
+}
+
+fn themes(demo: &Demo, ui: &mut Ui) {
+    let shown = |ui: &mut Ui| ui.with(|_, _, cx| Palette::get(cx).theme);
+    let first = shown(ui);
+    ui.keys("cmd-t");
+    ui.shot("themes");
+    ui.keys("right");
+    let other = shown(ui);
+    assert_ne!(other, first, "the page shows the theme before it is chosen");
+    ui.keys("escape");
+    assert_eq!(shown(ui), first, "Esc keeps the old one");
+
+    ui.keys("cmd-t right enter");
+    ui.wait_for("the saved theme", |navigator| {
+        navigator.settings.app.theme == other
+    });
+    assert_eq!(shown(ui), other);
+    let config = || fs::read_to_string(demo.path("config.toml")).expect("the config");
+    assert!(config().contains(&format!("theme = \"{}\"", other.as_str())));
+    assert!(config().contains("# keep this note"), "{}", config());
+    // Around to the first one again.
+    ui.with(|navigator, window, cx| {
+        let index = AppTheme::ALL.iter().position(|theme| *theme == first);
+        navigator.use_theme(index.expect("a theme"), window, cx);
+    });
+    ui.wait_for("the first theme", |navigator| {
+        navigator.settings.app.theme == first
+    });
+    assert_eq!(shown(ui), first);
 }
 
 fn wide(_: &Demo, ui: &mut Ui) {

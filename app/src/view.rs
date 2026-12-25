@@ -3,7 +3,7 @@
 use crate::readme::link_target;
 use crate::{
     navigator::{CreateForm, DetailTab, Focus, Navigator, Overlay, Progress, TargetAction, FADE},
-    theme::{eyes, jaw, tag_hue, Jaw, Palette, Quiet, MONO, SANS, TOOTH},
+    theme::{dots, eyes, jaw, panel, tag_hue, Jaw, Palette, Shapes, MONO, TOOTH},
 };
 use gpui::{
     div, hsla, prelude::*, px, relative, rems, uniform_list, Animation, AnimationExt, AnyElement,
@@ -15,7 +15,10 @@ use navgator::{
     content::GitSummary,
     create::filtered_create_indexes,
     engine::{EntryKind, GithubPage, Preview, ResultRow, StyledSegment, TextRun},
-    model::keybindings::{BindingContext, BindingTarget, CoreAction},
+    model::{
+        keybindings::{BindingContext, BindingTarget, CoreAction},
+        AppTheme,
+    },
 };
 use std::sync::Arc;
 
@@ -65,15 +68,28 @@ fn kbd(label: impl Into<SharedString>, palette: &Palette) -> Div {
         .text_size(rems(0.68))
         .px(rems(0.35))
         .py(rems(0.05))
-        .border_1()
+        .border(palette.edge())
         .border_color(palette.line)
         .bg(palette.surface)
-        .rounded(px(4.))
+        .text_color(palette.ink)
+        .rounded(palette.corner(4.))
         .child(label.into())
 }
 
 pub fn button(id: impl Into<gpui::ElementId>, palette: &Palette) -> Stateful<Div> {
-    let (raised, muted) = (palette.raised, palette.muted);
+    let palette = *palette;
+    let hover = move |style: gpui::StyleRefinement| match palette.theme {
+        AppTheme::Quiet => style.bg(palette.raised).border_color(palette.muted),
+        AppTheme::NeoBrutalism => style.shadow(palette.hard_shadow(3.)),
+        AppTheme::Console => style
+            .bg(palette.select)
+            .text_color(palette.select_ink)
+            .border_color(if palette.is_neo() {
+                palette.line
+            } else {
+                palette.select
+            }),
+    };
     div()
         .id(id)
         .flex()
@@ -84,15 +100,62 @@ pub fn button(id: impl Into<gpui::ElementId>, palette: &Palette) -> Stateful<Div
         .text_size(rems(0.78))
         .text_color(palette.ink)
         .bg(palette.surface)
-        .outlined(palette)
+        .outlined(&palette)
+        .when(palette.is_neo(), |button| {
+            button.font_weight(FontWeight::BOLD)
+        })
         .cursor(CursorStyle::PointingHand)
-        .hover(move |style| style.bg(raised).border_color(muted))
-        .active(|style| style.opacity(0.75))
+        .hover(hover)
+        .active(move |style| {
+            if palette.is_neo() {
+                style.shadow(Vec::new())
+            } else {
+                style.opacity(0.75)
+            }
+        })
 }
 
-/// A tag as a soft chip, in the hue it has in every front end.
+/// A tag in the hue it has in every front end: a soft chip, a sticker or a
+/// bracketed word.
 pub fn sticker(tag: &str, matched: bool, palette: &Palette) -> Div {
     let hue = tag_hue(tag);
+    let chip = div()
+        .flex()
+        .items_center()
+        .gap(rems(0.3))
+        .text_size(rems(0.74));
+    match palette.theme {
+        AppTheme::Quiet => {}
+        AppTheme::NeoBrutalism => {
+            return chip
+                .px(rems(0.4))
+                .mr(px(2.))
+                .mb(px(2.))
+                .font_weight(palette.strong())
+                .text_color(gpui::black())
+                .bg(if matched {
+                    hsla(52. / 360., 1., 0.65, 1.)
+                } else {
+                    hsla(hue, 0.95, 0.82, 1.)
+                })
+                .border(palette.edge())
+                .border_color(palette.shadow)
+                .rounded(palette.corner(4.))
+                .shadow(palette.hard_shadow(2.))
+                .child(tag.to_string());
+        }
+        AppTheme::Console => {
+            let text = if palette.dark {
+                hsla(hue, 0.6, 0.76, 1.)
+            } else {
+                hsla(hue, 0.7, 0.28, 1.)
+            };
+            return chip
+                .text_color(text)
+                .when(matched, |chip| chip.bg(palette.hit))
+                .child(format!("[{tag}]"));
+        }
+    }
     let (fill, line, text) = if palette.dark {
         (
             hsla(hue, 0.3, 0.2, 1.),
@@ -106,12 +169,7 @@ pub fn sticker(tag: &str, matched: bool, palette: &Palette) -> Div {
             hsla(hue, 0.55, 0.24, 1.),
         )
     };
-    div()
-        .flex()
-        .items_center()
-        .gap(rems(0.3))
-        .px(rems(0.45))
-        .text_size(rems(0.74))
+    chip.px(rems(0.45))
         .text_color(text)
         .bg(fill)
         .border_1()
@@ -255,8 +313,8 @@ impl Render for Navigator {
             .relative()
             .flex()
             .flex_col()
-            .bg(palette.surface)
-            .font_family(SANS)
+            .bg(palette.canvas)
+            .font_family(palette.sans())
             .text_color(palette.ink)
             .text_size(rems(1.))
             .line_height(relative(1.35))
@@ -322,6 +380,13 @@ impl Navigator {
                             .flex_1()
                             .min_w_0()
                             .text_size(rems(1.25))
+                            .when(palette.is_neo(), |field| {
+                                field
+                                    .px(rems(0.6))
+                                    .bg(palette.surface)
+                                    .outlined(palette)
+                                    .shadow(palette.hard_shadow(3.))
+                            })
                             .child(plain_input(&self.search)),
                     )
                     .child(
@@ -411,7 +476,7 @@ impl Navigator {
                     .w(self.list_width)
                     .flex_none()
                     .min_w_0()
-                    .child(self.rows(palette, cx)),
+                    .child(panel(palette, self.rows(palette, cx))),
             )
             .child(self.split_line(Split::Columns, palette, cx))
             .child(
@@ -437,7 +502,7 @@ impl Navigator {
                                     files.flex_none().w_full().h(relative(self.splits.rows))
                                 }
                             })
-                            .child(self.preview_panel(palette, cx)),
+                            .child(panel(palette, self.preview_panel(palette, cx))),
                     )
                     .when(has_details, |side| {
                         side.child(self.split_line(Split::Rows, palette, cx)).child(
@@ -445,7 +510,7 @@ impl Navigator {
                                 .flex_1()
                                 .min_h_0()
                                 .min_w_0()
-                                .child(self.detail_panel(&details, palette, cx)),
+                                .child(panel(palette, self.detail_panel(&details, palette, cx))),
                         )
                     }),
             )
@@ -499,12 +564,14 @@ impl Navigator {
         div()
             .relative()
             .flex_none()
-            .bg(palette.hairline)
+            // The gap between two cards needs no line.
+            .when(!palette.is_neo(), |line| line.bg(palette.hairline))
             .map(|line| {
+                let width = px(if palette.is_neo() { 0. } else { 1. });
                 if vertical {
-                    line.h_full().w(px(1.))
+                    line.h_full().w(width)
                 } else {
-                    line.w_full().h(px(1.))
+                    line.w_full().h(width)
                 }
             })
             .child(grab)
@@ -582,9 +649,13 @@ impl Navigator {
             .gap(rems(0.5))
             .pl(rems(0.55))
             .pr(rems(0.8))
-            .border_l(px(3.))
+            .border_l(palette.row_edge())
             .border_color(gpui::transparent_black())
             .text_color(ink)
+            .when(palette.is_neo(), |item| item.pl(rems(0.35)))
+            .when(palette.is_neo() && selected, |item| {
+                item.font_weight(FontWeight::BOLD)
+            })
             .cursor(CursorStyle::PointingHand)
             .map(|item| {
                 if selected {
@@ -595,7 +666,8 @@ impl Navigator {
                             palette.line
                         })
                 } else {
-                    item.hover(|style| style.bg(palette.raised))
+                    item.when(index % 2 == 1, |item| item.bg(palette.stripe))
+                        .hover(|style| style.bg(palette.raised))
                 }
             })
             .child(icon(glyph).text_color(quiet))
@@ -679,11 +751,11 @@ impl Navigator {
     // ------------------------------------------------------------ preview
 
     fn panel_marker(&self, on: bool, palette: &Palette) -> impl IntoElement {
-        div().size(rems(0.4)).flex_none().rounded_full().bg(if on {
-            palette.accent
-        } else {
-            palette.hairline
-        })
+        div()
+            .size(rems(0.4))
+            .flex_none()
+            .rounded(palette.corner(99.))
+            .bg(if on { palette.accent } else { palette.hairline })
     }
 
     fn preview_panel(&self, palette: &Palette, cx: &mut Context<Self>) -> impl IntoElement {
@@ -739,7 +811,7 @@ impl Navigator {
                             .min_w_0()
                             .truncate()
                             .text_size(rems(1.05))
-                            .font_weight(FontWeight::BOLD)
+                            .font_weight(palette.strong())
                             .child(title),
                     )
                     .when(self.row().is_some(), |header| {
@@ -1166,6 +1238,14 @@ impl Navigator {
                     )
                     .children(remote.flatten())
                     .child(
+                        button("themes", palette)
+                            .child(icon("\u{f1fc}"))
+                            .tooltip(tip("Themes (⌘T)"))
+                            .on_click(
+                                cx.listener(|this, _, window, cx| this.show_themes(window, cx)),
+                            ),
+                    )
+                    .child(
                         button("keys", palette)
                             .child(icon("\u{f11c}"))
                             .tooltip(tip("All key bindings (F1)"))
@@ -1312,6 +1392,7 @@ impl Navigator {
             }
             Overlay::CreateForm(form) => self.create_card(form, palette, cx),
             Overlay::Keys => self.keys_card(palette, cx),
+            Overlay::Themes(selected) => self.themes_card(*selected, palette, cx),
         };
         Some(
             div()
@@ -1365,7 +1446,7 @@ impl Navigator {
                     .px(rems(0.9))
                     .py(rems(0.4))
                     // Inside the border of the card.
-                    .rounded_t(px(9.))
+                    .rounded_t(palette.corner(9.) * if palette.is_neo() { 0.5 } else { 1. })
                     .bg(fill)
                     .text_color(ink)
                     .border_b_1()
@@ -1373,7 +1454,7 @@ impl Navigator {
                     .child(
                         div()
                             .flex_none()
-                            .font_weight(FontWeight::BOLD)
+                            .font_weight(palette.strong())
                             .child(title.to_string()),
                     )
                     .child(
@@ -1688,6 +1769,85 @@ impl Navigator {
             .into_any_element()
     }
 
+    /// Every theme, drawn in its own colors and shapes. The page behind
+    /// shows the selected one.
+    fn themes_card(
+        &self,
+        selected: usize,
+        palette: &Palette,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let tiles = AppTheme::ALL
+            .into_iter()
+            .enumerate()
+            .map(|(index, theme)| {
+                let on = index == selected;
+                let (name, about) = match theme {
+                    AppTheme::Quiet => ("Quiet", "Thin lines and one green"),
+                    AppTheme::NeoBrutalism => ("Neo-brutalism", "Thick ink and hard shadows"),
+                    AppTheme::Console => ("Console", "Printer paper, or an amber screen"),
+                };
+                let raised = palette.raised;
+                div()
+                    .id(("theme", index))
+                    .flex_1()
+                    .min_w_0()
+                    .p(rems(0.5))
+                    .flex()
+                    .flex_col()
+                    .gap(rems(0.4))
+                    .border_2()
+                    .border_color(if on {
+                        palette.accent
+                    } else {
+                        gpui::transparent_black()
+                    })
+                    .rounded(palette.corner(8.))
+                    .cursor(CursorStyle::PointingHand)
+                    .when(!on, |tile| tile.hover(move |style| style.bg(raised)))
+                    .child(theme_sample(&Palette::new(theme, palette.dark)))
+                    .child(
+                        div()
+                            .child(div().font_weight(palette.strong()).child(name))
+                            .child(
+                                div()
+                                    .text_size(rems(0.78))
+                                    .text_color(palette.muted)
+                                    .child(about),
+                            ),
+                    )
+                    .on_click(
+                        cx.listener(move |this, _, window, cx| this.use_theme(index, window, cx)),
+                    )
+            })
+            .collect::<Vec<_>>();
+        self.dialog(
+            palette,
+            54.,
+            "Themes",
+            "ui.theme sets light or dark".to_string(),
+            cx,
+        )
+        .child(
+            div()
+                .id("themes")
+                .overflow_y_scroll()
+                .p(rems(0.7))
+                .flex()
+                .gap(rems(0.5))
+                .children(tiles),
+        )
+        .child(self.dialog_keys(
+            &[
+                (CoreAction::MoveDown, "next"),
+                (CoreAction::Confirm, "use"),
+                (CoreAction::Cancel, "keep the old one"),
+            ],
+            palette,
+        ))
+        .into_any_element()
+    }
+
     fn keys_card(&self, palette: &Palette, cx: &mut Context<Self>) -> AnyElement {
         let items = &self.settings.actions.items;
         let target = |target: &BindingTarget| match target {
@@ -1739,6 +1899,62 @@ impl Navigator {
 }
 
 // ------------------------------------------------------------------ pieces
+
+/// A small page in the theme of `palette`.
+fn theme_sample(palette: &Palette) -> impl IntoElement {
+    let row = |index: usize, name: &'static str| {
+        let on = index == 1;
+        div()
+            .px(rems(0.4))
+            .py(rems(0.12))
+            .truncate()
+            .border_l(palette.row_edge())
+            .border_color(gpui::transparent_black())
+            .when(index.is_multiple_of(2), |row| row.bg(palette.stripe))
+            .when(on, |row| {
+                row.bg(palette.select)
+                    .text_color(palette.select_ink)
+                    .border_color(palette.accent)
+            })
+            .child(name)
+    };
+    div()
+        .relative()
+        .overflow_hidden()
+        .p(rems(0.55))
+        .bg(palette.canvas)
+        .border_1()
+        .border_color(palette.line)
+        .rounded(palette.corner(6.))
+        .font_family(palette.sans())
+        .text_color(palette.ink)
+        .text_size(rems(0.8))
+        .when(palette.is_neo(), |page| {
+            page.child(dots(*palette, None).absolute().inset_0())
+        })
+        .child(
+            div()
+                .relative()
+                .outlined(palette)
+                .when(palette.is_neo(), |card| {
+                    card.shadow(palette.hard_shadow(3.))
+                })
+                .bg(palette.surface)
+                .overflow_hidden()
+                .children(
+                    ["coral-cli", "mangrove", "tidepool"]
+                        .into_iter()
+                        .enumerate()
+                        .map(|(index, name)| row(index, name)),
+                )
+                .child(
+                    div()
+                        .p(rems(0.4))
+                        .flex()
+                        .child(sticker("lang/rust", false, palette)),
+                ),
+        )
+}
 
 /// `Ctrl+Enter` as the glyphs macOS menus use.
 fn chord_label(chord: gator::keymap::KeyChord) -> String {
@@ -1809,7 +2025,7 @@ pub fn picker_row(index: usize, selected: bool, palette: &Palette) -> Stateful<D
         .pl(rems(0.7))
         .pr(rems(0.9))
         .py(rems(0.28))
-        .border_l(px(3.))
+        .border_l(palette.row_edge())
         .border_color(gpui::transparent_black())
         .cursor(CursorStyle::PointingHand)
         .map(|row| {
@@ -1854,14 +2070,19 @@ fn tab_strip(
                         .truncate()
                         .px(rems(0.5))
                         .text_size(rems(0.8))
-                        .border_1()
-                        .rounded(px(6.))
+                        .border(palette.edge())
+                        .rounded(palette.corner(6.))
+                        .when(palette.is_neo(), |tab| tab.font_weight(FontWeight::BOLD))
                         .cursor(CursorStyle::PointingHand)
                         .map(|tab| {
                             if index == active {
                                 tab.bg(palette.select)
                                     .text_color(palette.select_ink)
-                                    .border_color(palette.select)
+                                    .border_color(if palette.is_neo() {
+                                        palette.line
+                                    } else {
+                                        palette.select
+                                    })
                             } else {
                                 tab.text_color(palette.muted)
                                     .border_color(gpui::transparent_black())
@@ -1976,8 +2197,14 @@ fn github_body(page: &GithubPage, palette: &Palette) -> AnyElement {
         .children(page.readme.as_ref().map(|readme| {
             div().max_w(rems(52.)).text_size(rems(0.88)).child({
                 let repo = page.url.clone();
+                let (band, ink) = if palette.is_neo() {
+                    (palette.select, palette.select_ink)
+                } else {
+                    (palette.raised, palette.ink)
+                };
                 TextView::markdown("readme", readme.clone())
                     .selectable(true)
+                    .inline_code_style(gpui::StyleRefinement::default().bg(band).text_color(ink))
                     .on_link_click(move |link, _, _, cx| {
                         if let Some(url) = link_target(link, repo.as_deref()) {
                             cx.open_url(&url);

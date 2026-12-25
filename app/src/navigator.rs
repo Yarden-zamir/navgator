@@ -4,7 +4,13 @@
 //! `docs/app-spec.md`). Blocking work runs on the background executor; the
 //! caches keep the last value on screen while a fresh one loads.
 
-use crate::{keys, platform, readme::plain_markdown, settings_view::SettingsView, theme::Palette};
+use crate::{
+    keys, platform,
+    readme::plain_markdown,
+    schema::{self, Seg},
+    settings_view::SettingsView,
+    theme::Palette,
+};
 use crossterm::event::KeyEvent;
 use gpui::{
     prelude::*, px, AsyncWindowContext, ClipboardItem, Context, Entity, FocusHandle, Keystroke,
@@ -26,9 +32,10 @@ use navgator::{
     },
     model::{
         keybindings::{BindingContext, BindingTarget, CoreAction},
-        ActionDefinition, BranchSelectBehavior, CreateDefinition, CreatePromptKind, NavigateEntry,
-        NavigateEntryKind, SortMode,
+        ActionDefinition, AppTheme, BranchSelectBehavior, CreateDefinition, CreatePromptKind,
+        NavigateEntry, NavigateEntryKind, SortMode,
     },
+    settings::SettingsUpdate,
     tags::collect_tag_suggestions,
 };
 use std::{
@@ -122,6 +129,8 @@ pub enum Overlay {
     CreateForm(Box<CreateForm>),
     Progress(Progress),
     Keys,
+    /// The index of the theme that the page shows as a preview.
+    Themes(usize),
 }
 
 pub struct Progress {
@@ -178,6 +187,8 @@ pub enum Request {
 pub struct Navigator {
     pub engine: Arc<Engine>,
     pub settings: Arc<Settings>,
+    /// The chosen theme. It is ahead of `settings` while a choice is saved.
+    theme: AppTheme,
     pub root_focus: FocusHandle,
     pub search: Entity<InputState>,
     pub query: String,
@@ -350,6 +361,7 @@ impl Navigator {
         let mut this = Self {
             sort: settings.default_sort,
             remotes: settings.remote.enabled_by_default,
+            theme: settings.app.theme,
             settings,
             root_focus: cx.focus_handle(),
             search,
@@ -424,15 +436,65 @@ impl Navigator {
         let settings = self.engine.settings();
         if !Arc::ptr_eq(&settings, &self.settings) {
             self.settings = settings;
-            let palette = Palette::for_theme(&self.settings.theme);
-            if palette != Palette::get(cx) {
-                palette.install(cx);
-            }
+            self.theme = self.settings.app.theme;
+            self.apply_theme(cx);
             if let Err(error) = platform::set_hotkey(self.settings.app.hotkey) {
                 self.show_toast(error, true, window, cx);
             }
         }
         self.refresh(cx);
+    }
+
+    // ------------------------------------------------------------- themes
+
+    /// Install the previewed theme, else the chosen one.
+    fn apply_theme(&self, cx: &mut Context<Self>) {
+        let theme = match self.overlay {
+            Some(Overlay::Themes(selected)) => AppTheme::ALL[selected],
+            _ => self.theme,
+        };
+        let palette = Palette::for_settings(theme, &self.settings);
+        if palette != Palette::get(cx) {
+            palette.install(cx);
+        }
+    }
+
+    pub fn show_themes(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let selected = AppTheme::ALL.iter().position(|theme| *theme == self.theme);
+        self.set_overlay(Some(Overlay::Themes(selected.unwrap_or(0))), window, cx);
+    }
+
+    /// Use a theme and write it to the config, as the settings do.
+    pub fn use_theme(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
+        let theme = AppTheme::ALL[index];
+        let changed = theme != self.theme;
+        self.theme = theme;
+        self.set_overlay(None, window, cx);
+        if !changed {
+            return;
+        }
+        let engine = Arc::clone(&self.engine);
+        cx.spawn_in(window, async move |this, cx| {
+            let saved = cx
+                .background_spawn(async move {
+                    let base = navgator::settings::view(&engine)?.values;
+                    let mut values = base.clone();
+                    let path = [Seg::key("app"), Seg::key("theme")];
+                    schema::set(&mut values, &path, Some(theme.as_str().into()));
+                    let base = Some(base);
+                    navgator::settings::update(&engine, SettingsUpdate::Values { values, base })
+                })
+                .await;
+            if let Err(error) = saved {
+                this.update_in(cx, |this, window, cx| {
+                    this.theme = this.settings.app.theme;
+                    this.apply_theme(cx);
+                    this.show_toast(error, true, window, cx);
+                })
+                .ok();
+            }
+        })
+        .detach();
     }
 
     /// Read the rows again and keep the selection on its entry.
@@ -882,6 +944,7 @@ impl Navigator {
         if self.is_free() {
             self.overlay = self.waiting_errors.pop().map(Overlay::Progress);
         }
+        self.apply_theme(cx);
         // Each dialog opens at its start.
         self.overlay_scroll.set_offset(gpui::point(px(0.), px(0.)));
         self.apply_focus(window, cx);
@@ -1050,6 +1113,7 @@ impl Navigator {
             }
             Request::Actions(None) => {
                 self.overlay = None;
+                self.apply_theme(cx);
                 self.apply_focus(window, cx);
                 self.start_target(TargetAction::Picker, None, window, cx);
             }
@@ -1089,6 +1153,7 @@ impl Navigator {
             Ok(view) => {
                 let navigator = cx.weak_entity();
                 self.overlay = None;
+                self.apply_theme(cx);
                 self.settings_view =
                     Some(cx.new(|cx| SettingsView::new(engine, navigator, view, window, cx)));
                 cx.notify();
@@ -1863,7 +1928,7 @@ impl Navigator {
         match &self.overlay {
             None => self.focus.context(),
             Some(Overlay::Actions { .. }) => BindingContext::ActionPicker,
-            Some(Overlay::CreatePicker { .. }) => BindingContext::CreatePicker,
+            Some(Overlay::CreatePicker { .. } | Overlay::Themes(_)) => BindingContext::CreatePicker,
             Some(Overlay::CreateForm(form)) if form.completions => {
                 BindingContext::CreateCompletions
             }
@@ -1909,6 +1974,10 @@ impl Navigator {
             match keystroke.key.as_str() {
                 "," => {
                     self.open_settings(window, cx);
+                    return true;
+                }
+                "t" => {
+                    self.show_themes(window, cx);
                     return true;
                 }
                 "k" => {
@@ -1965,6 +2034,25 @@ impl Navigator {
                     && keystroke.key == "c" =>
             {
                 self.copy_error(window, cx);
+            }
+            Some(Overlay::Themes(selected)) => {
+                let count = AppTheme::ALL.len();
+                match (action, keystroke.key.as_str()) {
+                    (Some(CoreAction::Cancel), _) => self.set_overlay(None, window, cx),
+                    (Some(CoreAction::Confirm), _) => {
+                        let index = *selected;
+                        self.use_theme(index, window, cx);
+                    }
+                    (Some(CoreAction::MoveUp), _) | (_, "left") => {
+                        *selected = wrap(*selected, -1, count);
+                        self.apply_theme(cx);
+                    }
+                    (Some(CoreAction::MoveDown), _) | (_, "right" | "tab" | "t") => {
+                        *selected = wrap(*selected, 1, count);
+                        self.apply_theme(cx);
+                    }
+                    _ => {}
+                }
             }
             Some(Overlay::Keys) => {
                 if matches!(

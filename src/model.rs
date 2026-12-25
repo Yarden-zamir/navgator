@@ -213,11 +213,35 @@ pub struct WebSettings {
     pub font_size: Option<f64>,
 }
 
+/// The look of the native app. `ui.theme` picks its light or dark version.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize, schemars::JsonSchema)]
+#[serde(rename_all = "kebab-case")]
+pub enum AppTheme {
+    #[default]
+    Quiet,
+    NeoBrutalism,
+    Console,
+}
+
+impl AppTheme {
+    pub const ALL: [Self; 3] = [Self::Quiet, Self::NeoBrutalism, Self::Console];
+
+    /// The value in the config file.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Quiet => "quiet",
+            Self::NeoBrutalism => "neo-brutalism",
+            Self::Console => "console",
+        }
+    }
+}
+
 /// Settings of the native app (`navgator-app`).
 #[derive(Clone, Debug, PartialEq)]
 pub struct AppSettings {
     /// The system-wide key that shows and hides the panel; `None` turns it off.
     pub hotkey: Option<gator::keymap::KeyChord>,
+    pub theme: AppTheme,
     /// Body text size in points, inside `WEB_FONT_SIZE_RANGE`.
     pub font_size: Option<f64>,
     /// Hide the panel when another window takes the keyboard.
@@ -233,6 +257,7 @@ impl Default for AppSettings {
                 gator::keymap::KeyChord::parse(DEFAULT_APP_HOTKEY)
                     .expect("the default hotkey is a valid chord"),
             ),
+            theme: AppTheme::default(),
             font_size: None,
             hide_on_blur: true,
             terminal: None,

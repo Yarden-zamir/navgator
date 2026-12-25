@@ -183,7 +183,7 @@ fn hand_over(args: &[String]) -> ExitCode {
 pub fn init(settings: &navgator::engine::Settings, cx: &mut App) {
     gpui_component::init(cx);
     theme::load_fonts(cx);
-    theme::Palette::for_theme(&settings.theme).install(cx);
+    theme::Palette::for_settings(settings.app.theme, settings).install(cx);
 }
 
 fn window_options(cx: &App) -> WindowOptions {

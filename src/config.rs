@@ -5,10 +5,10 @@ use crate::model::keybindings::{
 use crate::model::{
     default_action_definitions, default_action_picker_bindings, default_create_definitions,
     default_create_picker_bindings, default_preview_settings, ActionBinding, ActionBindingKey,
-    ActionDefinition, ActionKind, ActionSettings, AppResult, AppSettings, BranchSelectBehavior,
-    BranchSettings, CreateDefinition, CreatePrompt, CreatePromptKind, CreateSettings, LoadedConfig,
-    PreviewSettings, RemoteSettings, SortMode, SortSettings, ThemeColors, WebSettings,
-    CONFIG_SCHEMA_URL, WEB_FONT_SIZE_RANGE,
+    ActionDefinition, ActionKind, ActionSettings, AppResult, AppSettings, AppTheme,
+    BranchSelectBehavior, BranchSettings, CreateDefinition, CreatePrompt, CreatePromptKind,
+    CreateSettings, LoadedConfig, PreviewSettings, RemoteSettings, SortMode, SortSettings,
+    ThemeColors, WebSettings, CONFIG_SCHEMA_URL, WEB_FONT_SIZE_RANGE,
 };
 use schemars::JsonSchema;
 use serde::Deserialize;
@@ -774,6 +774,12 @@ struct ConfigApp {
     hotkey: Option<String>,
     #[serde(default)]
     #[schemars(
+        title = "Theme",
+        description = "Look of the app: quiet, neo-brutalism or console. ui.theme picks its light or dark version. Defaults to quiet."
+    )]
+    theme: Option<AppTheme>,
+    #[serde(default)]
+    #[schemars(
         title = "Font Size",
         description = "Body text size in points. The whole app scales with it. Defaults to web.font_size, else the Ghostty font-size, else 14.",
         range(min = 6, max = 72)
@@ -981,6 +987,9 @@ impl ConfigLoadState {
                             .map_err(|error| format!("app.hotkey {hotkey:?}: {error}"))?,
                     )
                 };
+            }
+            if let Some(theme) = app.theme {
+                self.app_settings.theme = theme;
             }
             if let Some(size) = app.font_size {
                 self.app_settings.font_size = Some(checked_font_size("app.font_size", size)?);
@@ -1612,6 +1621,10 @@ mod tests {
             hotkey(apply("[app]\nhotkey = \"none\"\n").expect("hotkey off")),
             None
         );
+        for theme in crate::model::AppTheme::ALL {
+            let text = format!("[app]\ntheme = \"{}\"\n", theme.as_str());
+            assert_eq!(apply(&text).expect("a known theme").theme, theme);
+        }
         assert!(apply("[app]\nhotkey = \"alt+nope\"\n").is_err());
         assert!(apply("[app]\nhotkey = \"j\"\n").is_err());
         assert!(apply("[app]\nhotkey = \"alt+delete\"\n").is_err());

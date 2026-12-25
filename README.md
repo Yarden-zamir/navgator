@@ -236,11 +236,13 @@ The build needs Rust and the Xcode command line tools, not the full Xcode.
 - Enter runs the first action of your picker on the selected checkout. `Ctrl+Enter` or `Cmd+K` lists all actions.
 - Right moves to the worktree tabs, then to GitHub and Git. Typing there filters the worktrees.
 - `Cmd+,` opens the settings: a form from the config schema, or the TOML text.
+- `Cmd+T` switches the theme: Quiet, Neo-brutalism or Console, each light and dark. The page previews it before you choose.
 - F1 lists every key. The bindings come from `[keybindings]`.
 
 ```toml
 [app]
 hotkey = "alt+space"  # "none" turns it off
+theme = "quiet"       # or "neo-brutalism", "console"; ui.theme sets light or dark
 font_size = 18        # default: web.font_size, then the Ghostty font-size, then 14
 hide_on_blur = true
 terminal = ["open", "-na", "Ghostty", "--args", "-e", "{script}"]

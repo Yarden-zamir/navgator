@@ -147,6 +147,15 @@
     }
   },
   "definitions": {
+    "AppTheme": {
+      "description": "The look of the native app. `ui.theme` picks its light or dark version.",
+      "type": "string",
+      "enum": [
+        "quiet",
+        "neo-brutalism",
+        "console"
+      ]
+    },
     "ConfigAction": {
       "title": "Action",
       "description": "One action picker item.",
@@ -367,6 +376,18 @@
           "items": {
             "type": "string"
           }
+        },
+        "theme": {
+          "title": "Theme",
+          "description": "Look of the app: quiet, neo-brutalism or console. ui.theme picks its light or dark version. Defaults to quiet.",
+          "anyOf": [
+            {
+              "$ref": "#/definitions/AppTheme"
+            },
+            {
+              "type": "null"
+            }
+          ]
         }
       }
     },

@@ -41,11 +41,11 @@
 
 ## Look
 
-29. The look is quiet: neutral surfaces, thin lines, one green and no heavy type in the list. The gator shows only in the frame, as two small eyes and a faint edge of teeth.
+29. `app.theme` selects the look: `quiet` (default), `neo-brutalism` or `console`. Each has a light and a dark version, its own shapes and its own font weight or family. No theme changes what is on the page or what a key does. `quiet` has neutral surfaces, thin lines and one green; the gator shows only in the frame, as two small eyes and a faint edge of teeth. `neo-brutalism` puts the panels as cards with thick ink borders and hard shadows on a dotted canvas. `console` uses one monospaced font, square corners and an inverted selection.
 30. The pupils follow the position of the selection in the list. The lids close while the app loads or runs a task.
 31. The panel fades out in 90 ms. With "Reduce motion" on, it hides at once.
-32. Text has a contrast of at least 4.5:1 on every fill, in the light and the dark palette.
-33. `ui.theme` selects the palette. `auto` follows the system appearance.
+32. Text has a contrast of at least 4.5:1 on every fill, in the light and the dark version of every theme.
+33. `ui.theme` selects the light or the dark version. `auto` follows the system appearance.
 34. Body text has the size of `app.font_size`, else `web.font_size`, else the Ghostty `font-size`, else 14 points. Everything else scales with it.
 35. A tag has the same hue as in the terminal UI and the web app.
 36. The app bundles its fonts, so icons show on machines without a Nerd Font.
@@ -59,3 +59,4 @@
 41. A save keeps what another program wrote to the config meanwhile. When both changed the same setting, the save stops and names it.
 42. An open picker, create form or tag editor keeps the config and the project it opened with.
 43. A file tree that takes more than 3 seconds shows the top level only.
+44. Cmd+T, or the brush in the footer, opens the themes. The page shows the selected one at once. Enter keeps it and writes `app.theme` to the config; Esc goes back to the old one.

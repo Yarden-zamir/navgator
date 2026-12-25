@@ -6,12 +6,12 @@ use crate::{
     keys,
     navigator::Navigator,
     schema::{self, Seg},
-    theme::{jaw, Jaw, Palette, Quiet, MONO},
+    theme::{jaw, Jaw, Palette, Shapes, MONO},
     view::{button, icon, picker_row, plain_input, tip, HEADER, TEETH},
 };
 use gpui::{
-    div, prelude::*, px, relative, rems, AnyElement, Context, CursorStyle, Entity, FontWeight,
-    Keystroke, ScrollHandle, SharedString, Subscription, WeakEntity, Window,
+    div, prelude::*, relative, rems, AnyElement, Context, CursorStyle, Entity, Keystroke,
+    ScrollHandle, SharedString, Subscription, WeakEntity, Window,
 };
 use gpui_component::input::{Editor, EditorState, InputEvent, InputState, Textarea, TextareaState};
 use navgator::{
@@ -976,7 +976,7 @@ impl SettingsView {
                         cx.notify();
                     }))
             })
-            .child(div().font_weight(FontWeight::BOLD).child(title))
+            .child(div().font_weight(palette.strong()).child(title))
             .child(
                 div()
                     .font_family(MONO)
@@ -1110,7 +1110,7 @@ impl SettingsView {
                             .child(
                                 div()
                                     .flex_1()
-                                    .font_weight(FontWeight::BOLD)
+                                    .font_weight(palette.strong())
                                     .child(item_title(item, index)),
                             )
                             .child(tools)
@@ -1309,7 +1309,7 @@ impl SettingsView {
                             .px(rems(0.35))
                             .border_1()
                             .border_color(palette.hairline)
-                            .rounded(px(3.))
+                            .rounded(palette.corner(3.))
                             .font_family(MONO)
                             .text_size(rems(0.68))
                             .text_color(palette.muted)
@@ -1476,7 +1476,7 @@ impl SettingsView {
                     .child(
                         div()
                             .text_size(rems(1.2))
-                            .font_weight(FontWeight::BOLD)
+                            .font_weight(palette.strong())
                             .child("Settings"),
                     )
                     .child(
@@ -1640,7 +1640,7 @@ impl SettingsView {
                             .child(
                                 div()
                                     .text_size(rems(1.25))
-                                    .font_weight(FontWeight::BOLD)
+                                    .font_weight(palette.strong())
                                     .child(title),
                             )
                             .child(
