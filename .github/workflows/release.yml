@@ -1,7 +1,11 @@
 name: release
 
-# Every push to main releases. The bump script skips the release when no
-# commits follow the newest tag, so the bot's own release commit stops there.
+# Every push to main releases. The version commit and the release use the token
+# that GitHub gives each run; its pushes start no other workflow.
+#
+# The Homebrew formula has no job here. kitshn hears the new tag and starts
+# sync-formula.yml in the tap, so this repo holds no token of the tap:
+# https://github.com/Yarden-zamir/homebrew-tap/blob/main/docs/formula-sync.md
 on:
   push:
     branches: [main]
@@ -41,7 +45,6 @@ jobs:
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0
-          token: ${{ secrets.TOKEN }}
       - id: bump
         run: bash .github/scripts/bump-version.sh navgator
 
@@ -85,8 +88,6 @@ jobs:
     runs-on: ubuntu-24.04
     permissions:
       contents: write
-    outputs:
-      released: ${{ steps.release.outputs.released }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -96,31 +97,14 @@ jobs:
         with:
           path: dist
           merge-multiple: true
-      - id: release
-        env:
-          GH_TOKEN: ${{ secrets.TOKEN }}
+      - env:
+          GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
           tag="${{ needs.version.outputs.tag }}"
           if gh release view "$tag" >/dev/null 2>&1; then
             echo "Release $tag already exists"
-            echo "released=false" >> "$GITHUB_OUTPUT"
             exit 0
           fi
           bash .github/scripts/release-notes.sh "$tag" > release-notes.md
           gh release create "$tag" dist/*.tar.gz --title "$tag" --notes-file release-notes.md
-          echo "released=true" >> "$GITHUB_OUTPUT"
-
-  homebrew:
-    needs: [version, release]
-    if: needs.release.outputs.released == 'true'
-    permissions:
-      contents: write
-      pull-requests: write
-    uses: Yarden-zamir/homebrew-tap/.github/workflows/sync-formula.yml@main
-    with:
-      formula: navgator
-      tag: ${{ needs.version.outputs.tag }}
-      repository: Yarden-zamir/navgator
-    secrets:
-      token: ${{ secrets.TOKEN }}
