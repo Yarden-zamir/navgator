@@ -3982,7 +3982,7 @@ dependencies = [
 
 [[package]]
 name = "navgator"
-version = "0.13.0"
+version = "0.13.1"
 dependencies = [
  "ansi-to-tui",
  "axum",
