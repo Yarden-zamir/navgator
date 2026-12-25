@@ -17,7 +17,7 @@ use navgator::{
     engine::{EntryKind, GithubPage, Preview, ResultRow, StyledSegment, TextRun},
     model::{
         keybindings::{BindingContext, BindingTarget, CoreAction},
-        AppTheme,
+        AppTheme, SortMode,
     },
 };
 use std::sync::Arc;
@@ -387,7 +387,27 @@ impl Navigator {
                                     .outlined(palette)
                                     .shadow(palette.hard_shadow(3.))
                             })
-                            .child(plain_input(&self.search)),
+                            .flex()
+                            .items_center()
+                            .child(div().flex_1().min_w_0().child(plain_input(&self.search)))
+                            .when(!self.query.is_empty(), |field| {
+                                field.child(
+                                    div()
+                                        .id("clear-search")
+                                        .flex_none()
+                                        .px(rems(0.3))
+                                        .text_color(palette.muted)
+                                        .cursor(CursorStyle::PointingHand)
+                                        .hover(|style| style.text_color(palette.ink))
+                                        .child("×")
+                                        .tooltip(tip(self
+                                            .key_tip("Clear the search", CoreAction::ClearInput)))
+                                        .on_click(cx.listener(|this, _, window, cx| {
+                                            this.set_query(String::new(), window, cx);
+                                            this.set_focus(Focus::Search, window, cx);
+                                        })),
+                                )
+                            }),
                     )
                     .child(
                         div()
@@ -404,17 +424,28 @@ impl Navigator {
                             false,
                             palette,
                         )
-                        .tooltip(tip("Change the sort order"))
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            this.set_sort(this.sort.next(), cx);
-                        })),
+                        .tooltip(tip(self.key_tip("Sort order", CoreAction::CycleSort)))
+                        .on_click(cx.listener(|this, _, window, cx| this.show_sort(window, cx))),
                     )
                     .child(
                         self.chip("remotes", "\u{f0c2} remotes", self.remotes, palette)
-                            .tooltip(tip("Show the remote branches of the selected repo"))
+                            .tooltip(tip(self.key_tip(
+                                "Remote branches of the selected repo",
+                                CoreAction::ToggleRemotes,
+                            )))
                             .on_click(cx.listener(|this, _, _, cx| this.toggle_remotes(cx))),
                     ),
             )
+    }
+
+    /// `text` with the key that does the same.
+    fn key_tip(&self, text: &str, action: CoreAction) -> String {
+        let target = BindingTarget::Core(action);
+        let keymap = &self.settings.keymap;
+        match keymap.first_chord_for_target(BindingContext::Navigator, &target) {
+            Some(chord) => format!("{text} ({})", chord_label(chord)),
+            None => text.to_string(),
+        }
     }
 
     fn chip(
@@ -676,6 +707,8 @@ impl Navigator {
                     .flex_1()
                     .min_w_0()
                     .truncate()
+                    .id(("name", index))
+                    .tooltip(tip(row.metadata_path.clone()))
                     .child(StyledText::new(text).with_highlights(highlights)),
             )
             .children(row.context.clone().map(|context| {
@@ -727,6 +760,21 @@ impl Navigator {
                             .map(|date| short_date(date, &today))
                             .unwrap_or_default(),
                     ),
+            )
+            .child(
+                div()
+                    .id(("more", index))
+                    .flex_none()
+                    .font_family(MONO)
+                    .invisible()
+                    .group_hover("row", |style| style.visible())
+                    .child("\u{f141}")
+                    .tooltip(tip("Actions (or right-click the row)"))
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        cx.stop_propagation();
+                        this.set_focus(Focus::Search, window, cx);
+                        this.start_target(TargetAction::Picker, Some(index), window, cx);
+                    })),
             )
             .on_click(
                 cx.listener(move |this, event: &gpui::ClickEvent, window, cx| {
@@ -1342,7 +1390,7 @@ impl Navigator {
                 self.picker_card(
                     "Actions",
                     from,
-                    query,
+                    Some(query),
                     rows,
                     *selected,
                     "No actions for this path",
@@ -1380,7 +1428,7 @@ impl Navigator {
                 self.picker_card(
                     "Create",
                     from,
-                    query,
+                    Some(query),
                     rows,
                     *selected,
                     "No create recipes match",
@@ -1393,6 +1441,30 @@ impl Navigator {
             Overlay::CreateForm(form) => self.create_card(form, palette, cx),
             Overlay::Keys => self.keys_card(palette, cx),
             Overlay::Themes(selected) => self.themes_card(*selected, palette, cx),
+            Overlay::Sort(selected) => {
+                let rows = SortMode::ALL
+                    .iter()
+                    .map(|mode| {
+                        let mark = (*mode == self.sort).then(|| "\u{f00c}".to_string());
+                        (mark, sort_name(*mode).to_string())
+                    })
+                    .collect();
+                let pick = cx.listener(|this, index: &usize, window, cx| {
+                    this.choose_sort(SortMode::ALL[*index], window, cx);
+                });
+                self.picker_card(
+                    "Sort",
+                    String::new(),
+                    None,
+                    rows,
+                    *selected,
+                    "",
+                    (CoreAction::Confirm, "sort"),
+                    palette,
+                    cx,
+                    pick,
+                )
+            }
         };
         Some(
             div()
@@ -1523,7 +1595,8 @@ impl Navigator {
         &self,
         title: &str,
         note: String,
-        query: &str,
+        // `None` for a short list that needs no filter.
+        query: Option<&str>,
         rows: Vec<(Option<String>, String)>,
         selected: usize,
         empty: &'static str,
@@ -1534,7 +1607,7 @@ impl Navigator {
     ) -> AnyElement {
         let pick = std::rc::Rc::new(pick);
         self.dialog(palette, 30., title, note, cx)
-            .child(
+            .children(query.map(|query| {
                 div()
                     .flex_none()
                     .px(rems(0.9))
@@ -1548,8 +1621,8 @@ impl Navigator {
                             line.font_weight(FontWeight::BOLD)
                                 .child(format!("{query}▏"))
                         }
-                    }),
-            )
+                    })
+            }))
             .child(
                 div()
                     .id("picker")
@@ -1978,6 +2051,21 @@ fn chord_label(chord: gator::keymap::KeyChord) -> String {
             key => key.to_string(),
         })
         .collect()
+}
+
+/// The full name of a sort mode, for the menu.
+fn sort_name(mode: SortMode) -> &'static str {
+    match mode {
+        SortMode::Match => "Best match",
+        SortMode::AlphaAsc => "Name, A to Z",
+        SortMode::AlphaDesc => "Name, Z to A",
+        SortMode::CreatedAsc => "Created, oldest first",
+        SortMode::CreatedDesc => "Created, newest first",
+        SortMode::ModifiedAsc => "Modified, oldest first",
+        SortMode::ModifiedDesc => "Modified, newest first",
+        SortMode::AccessedDesc => "Last opened here",
+        SortMode::Recents => "Recent: opened or modified",
+    }
 }
 
 /// `org/qlik-trial` as `qlik-trial`: the dot already carries the group.

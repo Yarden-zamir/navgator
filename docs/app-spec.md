@@ -21,15 +21,15 @@
 12. The app has the same results, preview, detail tabs, action picker, create flow, remote branches and sort modes as the terminal UI.
 13. The app resolves key presses with the configured keymap before any widget sees them.
 14. A `navigate` binding runs the first action of the picker for the target. When no action is visible, it opens the picker.
-15. Actions of type `navigate` do not show, because the app has no shell.
+15. An action of type `navigate` opens a new terminal window with the user's shell in the folder. `app.terminal` sets the program.
 16. An action with `terminal = true` runs in a new terminal window. `app.terminal` sets the program; the default is Ghostty when it is installed, else Terminal.
 17. Other actions run without a terminal. Stdin is closed and the app captures the output.
 18. After an action succeeds, the panel hides. When an action fails, the panel shows the error, also when it was hidden.
 19. Esc on a running action closes its overlay and lets the action go on. Its success then changes nothing on screen; its error waits until the open form, settings or tag editor closes. A git or create task cannot close. After a failed create task, the form returns with its values.
 20. A task that ends within 180 ms shows no overlay.
 21. In the navigator, Esc moves the focus to the search, then clears the query, then hides the panel.
-22. Cmd+K opens the action picker, Cmd+comma opens the settings, Cmd+W hides the panel and F1 lists every key binding. These work next to the configured keys.
-23. A double click on a row runs the first action. A right-click opens the action picker.
+22. Cmd+K opens the action picker, Cmd+comma opens the settings, Cmd+W hides the panel and F1 lists every key binding. Cmd+R reads the projects again. In the search, Page Up and Page Down move by one page, Cmd+Up and Cmd+Down go to the first and the last result. These work next to the configured keys.
+23. A double click on a row runs the first action. A right-click, or the "…" that shows under the pointer, opens the action picker. The name shows its full path. The sort button opens a menu of every mode; the `cycle-sort` key goes through them.
 24. A drag on the line between two panels resizes them. The app keeps the sizes. A double click on the line restores the default size.
 
 ## Freshness and speed

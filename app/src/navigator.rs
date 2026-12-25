@@ -32,8 +32,8 @@ use navgator::{
     },
     model::{
         keybindings::{BindingContext, BindingTarget, CoreAction},
-        ActionDefinition, AppTheme, BranchSelectBehavior, CreateDefinition, CreatePromptKind,
-        NavigateEntry, NavigateEntryKind, SortMode,
+        ActionDefinition, ActionKind, AppTheme, BranchSelectBehavior, CreateDefinition,
+        CreatePromptKind, NavigateEntry, NavigateEntryKind, SortMode,
     },
     settings::SettingsUpdate,
     tags::collect_tag_suggestions,
@@ -131,6 +131,8 @@ pub enum Overlay {
     Keys,
     /// The index of the theme that the page shows as a preview.
     Themes(usize),
+    /// The index of the selected sort mode.
+    Sort(usize),
 }
 
 pub struct Progress {
@@ -1414,7 +1416,7 @@ impl Navigator {
         let items = &self.settings.actions.items;
         let definition = match &action {
             TargetAction::Picker => None,
-            TargetAction::Primary => visible_actions(&self.settings.actions, &path, "")
+            TargetAction::Primary => visible_actions(&self.settings.actions, &path, "", true)
                 .first()
                 .map(|&index| items[index].clone()),
             TargetAction::Configured(id) => items
@@ -1444,13 +1446,13 @@ impl Navigator {
         }
         .unwrap_or_else(|| row.metadata_path.clone());
         let actions = &self.settings.actions;
-        let index = *visible_actions(actions, &path, "").first()?;
+        let index = *visible_actions(actions, &path, "", true).first()?;
         Some(actions.items[index].label.clone())
     }
 
     pub fn open_actions(&mut self, path: String, window: &mut Window, cx: &mut Context<Self>) {
         let settings = Arc::clone(&self.settings);
-        let visible = visible_actions(&settings.actions, &path, "");
+        let visible = visible_actions(&settings.actions, &path, "", true);
         self.picker_scroll.scroll_to_item(0);
         self.set_overlay(
             Some(Overlay::Actions {
@@ -1486,10 +1488,14 @@ impl Navigator {
             window,
             cx,
             move |_| {
-                let mut runnable = resolve_runnable(&action, &path)?;
-                if action.terminal {
-                    runnable = platform::in_terminal(runnable, terminal.as_deref())?;
-                }
+                let runnable = if matches!(action.kind, ActionKind::Navigate) {
+                    platform::shell_in(&path, terminal.as_deref())?
+                } else if action.terminal {
+                    let runnable = resolve_runnable(&action, &path)?;
+                    platform::in_terminal(runnable, terminal.as_deref())?
+                } else {
+                    resolve_runnable(&action, &path)?
+                };
                 let output = run_captured(runnable)?;
                 engine.record_run(&path)?;
                 Ok(output)
@@ -1544,6 +1550,30 @@ impl Navigator {
             }
         }
         self.refresh(cx);
+    }
+
+    /// Every sort mode at once. The key goes through them one by one.
+    pub fn show_sort(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        // Another order moves the selection off the project of the editor.
+        if self.tag_edit.is_some() {
+            self.show_toast("Save or cancel the tags first.", true, window, cx);
+            return;
+        }
+        let selected = SortMode::ALL.iter().position(|mode| *mode == self.sort);
+        self.set_overlay(Some(Overlay::Sort(selected.unwrap_or(0))), window, cx);
+    }
+
+    pub fn choose_sort(&mut self, sort: SortMode, window: &mut Window, cx: &mut Context<Self>) {
+        self.set_overlay(None, window, cx);
+        self.set_sort(sort, cx);
+    }
+
+    /// Read everything again now, not only when the panel shows.
+    pub fn read_again(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.epoch += 1;
+        self.selection_changed(cx);
+        self.reload(window, cx);
+        self.show_toast("Reading the projects again", false, window, cx);
     }
 
     pub fn set_sort(&mut self, sort: SortMode, cx: &mut Context<Self>) {
@@ -1928,7 +1958,9 @@ impl Navigator {
         match &self.overlay {
             None => self.focus.context(),
             Some(Overlay::Actions { .. }) => BindingContext::ActionPicker,
-            Some(Overlay::CreatePicker { .. } | Overlay::Themes(_)) => BindingContext::CreatePicker,
+            Some(Overlay::CreatePicker { .. } | Overlay::Themes(_) | Overlay::Sort(_)) => {
+                BindingContext::CreatePicker
+            }
             Some(Overlay::CreateForm(form)) if form.completions => {
                 BindingContext::CreateCompletions
             }
@@ -1974,6 +2006,10 @@ impl Navigator {
             match keystroke.key.as_str() {
                 "," => {
                     self.open_settings(window, cx);
+                    return true;
+                }
+                "r" => {
+                    self.read_again(window, cx);
                     return true;
                 }
                 "t" => {
@@ -2034,6 +2070,22 @@ impl Navigator {
                     && keystroke.key == "c" =>
             {
                 self.copy_error(window, cx);
+            }
+            Some(Overlay::Sort(selected)) => {
+                let count = SortMode::ALL.len();
+                match action {
+                    Some(CoreAction::Cancel) => self.set_overlay(None, window, cx),
+                    Some(CoreAction::Confirm) => {
+                        let mode = SortMode::ALL[*selected];
+                        self.choose_sort(mode, window, cx);
+                    }
+                    Some(CoreAction::MoveUp | CoreAction::MoveDown) => {
+                        let up = action == Some(CoreAction::MoveUp);
+                        *selected = wrap(*selected, if up { -1 } else { 1 }, count);
+                        self.picker_scroll.scroll_to_item(*selected);
+                    }
+                    _ => {}
+                }
             }
             Some(Overlay::Themes(selected)) => {
                 let count = AppTheme::ALL.len();
@@ -2104,7 +2156,7 @@ impl Navigator {
                 _ => {
                     if let Some(edit) = edit() {
                         apply(query, edit);
-                        *visible = visible_actions(&settings.actions, path, query);
+                        *visible = visible_actions(&settings.actions, path, query, true);
                         *selected = (*selected).min(visible.len().saturating_sub(1));
                     }
                 }
@@ -2255,7 +2307,7 @@ impl Navigator {
             }
             _ => {
                 return match self.focus {
-                    Focus::Search => self.on_search_key(action, window, cx),
+                    Focus::Search => self.on_search_key(keystroke, action, window, cx),
                     Focus::Preview => self.on_preview_key(keystroke, event, action, window, cx),
                     _ => self.on_detail_key(action, window, cx),
                 }
@@ -2266,6 +2318,7 @@ impl Navigator {
 
     fn on_search_key(
         &mut self,
+        keystroke: &Keystroke,
         action: Option<CoreAction>,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -2273,11 +2326,7 @@ impl Navigator {
         match action {
             Some(CoreAction::MoveUp) => self.select(self.selected.saturating_sub(1), cx),
             Some(CoreAction::MoveDown) => self.select(self.selected + 1, cx),
-            Some(CoreAction::PageUp) => self.select(self.selected.saturating_sub(10), cx),
-            Some(CoreAction::PageDown) => {
-                let last = self.results.rows.len().saturating_sub(1);
-                self.select((self.selected + 10).min(last), cx);
-            }
+
             Some(CoreAction::MoveRight) => {
                 let input = self.search.read(cx);
                 if input.cursor() < input.value().len() {
@@ -2287,9 +2336,41 @@ impl Navigator {
                 self.set_focus(Focus::Preview, window, cx);
             }
             Some(CoreAction::ClearInput) => self.set_query(String::new(), window, cx),
+            Some(action @ (CoreAction::MoveHome | CoreAction::MoveEnd)) => {
+                self.search.update(cx, |input, cx| {
+                    let at = match action {
+                        CoreAction::MoveHome => 0,
+                        _ => input.value().len(),
+                    };
+                    input.set_selected_range(at..at, cx);
+                });
+            }
+            // Keys that the config leaves free move through a long list.
+            None => {
+                let last = self.results.rows.len().saturating_sub(1);
+                let page = self.page_rows();
+                let next = match (keystroke.key.as_str(), keystroke.modifiers.platform) {
+                    ("pageup", false) => self.selected.saturating_sub(page),
+                    ("pagedown", false) => (self.selected + page).min(last),
+                    ("up", true) => 0,
+                    ("down", true) => last,
+                    _ => return false,
+                };
+                self.select(next, cx);
+            }
             _ => return false,
         }
         true
+    }
+
+    /// The rows that fit in the list, less one, so the eye keeps a landmark.
+    fn page_rows(&self) -> usize {
+        let list = self.list_scroll.0.borrow();
+        let rows = list.last_item_size.map_or(10., |size| {
+            let count = self.results.rows.len().max(1) as f32;
+            size.item.height / (size.contents.height / count)
+        });
+        (rows as usize).saturating_sub(1).max(1)
     }
 
     /// Scroll a panel. Returns false when it is already at that end.
@@ -2322,8 +2403,10 @@ impl Navigator {
         let line = window.rem_size() * 1.3;
         match action {
             Some(CoreAction::ClearInput) => {
-                self.worktree_filter.clear();
-                self.select_tab(0, cx);
+                if !self.worktree_filter.is_empty() {
+                    self.worktree_filter.clear();
+                    self.select_tab(0, cx);
+                }
             }
             Some(CoreAction::MoveLeft) => {
                 if !self.move_tab(-1, cx) {
@@ -2356,7 +2439,10 @@ impl Navigator {
             // Typing filters the worktree tabs by label or path.
             None => {
                 if event.code == crossterm::event::KeyCode::Backspace {
-                    self.worktree_filter.pop();
+                    // Without a filter, the worktree stays.
+                    if self.worktree_filter.pop().is_none() {
+                        return true;
+                    }
                 } else if let Some(text) = keys::typed(keystroke) {
                     self.worktree_filter.push_str(text);
                 } else {

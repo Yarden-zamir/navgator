@@ -248,6 +248,11 @@ icon = "󰖟"
 type = "open-url"
 url = "{{github_url}}"
 
+[[actions.items]]
+id = "navigate-to"
+label = "Navigate to"
+type = "navigate"
+
 [remote]
 refresh_on_toggle = false
 
@@ -256,11 +261,14 @@ theme = "{theme}"
 
 [app]
 hotkey = "none"
+# Only a copy of the script: no test opens a terminal.
+terminal = ["/bin/cp", "{{script}}", "{terminal}"]
 theme = "{look}"
 font_size = 15
 "#,
             projects = self.path("Projects").display(),
             marker = marker.display(),
+            terminal = self.path("terminal.command").display(),
             look = std::env::var("NAVGATOR_LOOK").unwrap_or_else(|_| "quiet".to_string()),
             theme = std::env::var("NAVGATOR_THEME").unwrap_or_else(|_| "light".to_string()),
         )
@@ -419,6 +427,7 @@ fn overlay_name(navigator: &Navigator) -> &'static str {
         Some(Overlay::Progress(_)) => "progress",
         Some(Overlay::Keys) => "keys",
         Some(Overlay::Themes(_)) => "themes",
+        Some(Overlay::Sort(_)) => "sort",
     }
 }
 
@@ -473,6 +482,10 @@ fn main() {
         ("a failed create gives the form back", failed_create),
         ("new TOML edits need a new warning", toml_warning),
         ("a held arrow key waits before it loads", held_arrow),
+        ("navigate opens a terminal in the folder", navigate_to),
+        ("the list pages, jumps and clears", list_keys),
+        ("the sort menu picks a mode", sort_menu),
+        ("backspace keeps the worktree tab", tab_stays),
         ("themes preview, cancel and save", themes),
         ("a wide screen puts the details beside the files", wide),
     ];
@@ -1156,13 +1169,13 @@ fn click_focus(_: &Demo, ui: &mut Ui) {
     // The sort button at the top right, and the empty part of the footer with
     // both mouse buttons.
     let size = page_size();
-    let sort = ui.with(|navigator, _, _| navigator.sort);
     let rem = ui.with(|_, window, _| window.rem_size());
     let button = gpui::point(size.width - rem * 10., rem * 1.7);
     ui.cx
         .simulate_click(ui.window, button, gpui::Modifiers::default());
     ui.settle();
-    ui.with(|navigator, _, _| assert_ne!(navigator.sort, sort, "the click hit the button"));
+    ui.with(|navigator, _, _| assert_eq!(overlay_name(navigator), "sort"));
+    ui.keys("escape");
     let empty = gpui::point(size.width * 0.8, size.height - px(8.));
     for mouse in [gpui::MouseButton::Left, gpui::MouseButton::Right] {
         let none = gpui::Modifiers::default();
@@ -1233,6 +1246,71 @@ fn held_arrow(_: &Demo, ui: &mut Ui) {
     });
     ui.settle();
     assert!(ui.with(|navigator, _, _| navigator.has_looked()));
+}
+
+fn navigate_to(demo: &Demo, ui: &mut Ui) {
+    ui.with(|navigator, window, cx| navigator.set_query("tidepool".to_string(), window, cx));
+    ui.settle();
+    ui.keys("ctrl-enter");
+    ui.text("navigate");
+    ui.keys("enter");
+    ui.wait_for("the action hides the panel", |navigator| !navigator.visible);
+    let script = fs::read_to_string(demo.path("terminal.command")).expect("the terminal ran");
+    assert!(script.contains("/tidepool' ||"), "{script}");
+    assert!(script.contains("exec \"${SHELL"), "{script}");
+    ui.with(|navigator, _, _| navigator.visible = true);
+}
+
+fn list_keys(_: &Demo, ui: &mut Ui) {
+    let at = |ui: &mut Ui| ui.with(|navigator, _, _| navigator.selected);
+    let last = ui.with(|navigator, _, _| navigator.results.rows.len() - 1);
+    ui.keys("cmd-down");
+    assert_eq!(at(ui), last);
+    ui.keys("cmd-up");
+    assert_eq!(at(ui), 0);
+    ui.keys("pagedown");
+    assert!(at(ui) > 5, "{}", at(ui));
+    ui.keys("pageup");
+    assert_eq!(at(ui), 0);
+    // The cursor keys of the search still work.
+    ui.text("eef");
+    ui.keys("cmd-left");
+    ui.text("r");
+    ui.keys("cmd-right");
+    ui.text("s");
+    assert_eq!(ui.with(|navigator, _, _| navigator.query.clone()), "reefs");
+    ui.shot("clear");
+    ui.keys("ctrl-u");
+    assert!(ui.with(|navigator, _, _| navigator.query.is_empty()));
+}
+
+fn sort_menu(_: &Demo, ui: &mut Ui) {
+    let before = ui.with(|navigator, _, _| navigator.sort);
+    ui.with(|navigator, window, cx| navigator.show_sort(window, cx));
+    ui.shot("sort");
+    ui.keys("down enter");
+    let after = ui.with(|navigator, _, _| navigator.sort);
+    assert_eq!(after, before.next());
+    ui.with(|navigator, window, cx| {
+        assert_eq!(overlay_name(navigator), "none");
+        navigator.choose_sort(before, window, cx);
+    });
+    ui.keys("cmd-r");
+    ui.with(|navigator, _, _| assert!(navigator.toast.is_some()));
+}
+
+fn tab_stays(_: &Demo, ui: &mut Ui) {
+    ui.with(|navigator, window, cx| navigator.set_query("mangrove".to_string(), window, cx));
+    ui.wait_for("the worktrees", |navigator| {
+        navigator.visible_tabs().len() > 2
+    });
+    ui.keys("right right right");
+    let tab = ui.with(|navigator, _, _| (navigator.focus == Focus::Preview, navigator.tab));
+    assert!(tab.0 && tab.1 > 0, "{tab:?}");
+    ui.keys("backspace ctrl-u");
+    assert_eq!(ui.with(|navigator, _, _| navigator.tab), tab.1);
+    ui.keys("escape");
+    ui.with(|navigator, window, cx| navigator.set_query(String::new(), window, cx));
 }
 
 fn themes(demo: &Demo, ui: &mut Ui) {

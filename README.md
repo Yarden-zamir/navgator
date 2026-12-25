@@ -235,6 +235,8 @@ The build needs Rust and the Xcode command line tools, not the full Xcode.
 - `Option+Space` shows and hides the panel from every app, also over full-screen windows. The window that had the keyboard gets it back.
 - Enter runs the first action of your picker on the selected checkout. `Ctrl+Enter` or `Cmd+K` lists all actions.
 - Right moves to the worktree tabs, then to GitHub and Git. Typing there filters the worktrees.
+- `Cmd+Up`, `Cmd+Down`, Page Up and Page Down move through a long list. `Cmd+R` reads the projects again.
+- "Navigate to" opens a terminal window in the folder.
 - `Cmd+,` opens the settings: a form from the config schema, or the TOML text.
 - `Cmd+T` switches the theme: Quiet, Neo-brutalism or Console, each light and dark. The page previews it before you choose.
 - F1 lists every key. The bindings come from `[keybindings]`.

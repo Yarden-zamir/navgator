@@ -262,7 +262,17 @@ pub fn in_terminal(
     else {
         return Ok(runnable);
     };
-    let script = write_script(&command, &args, current_dir.as_deref())?;
+    terminal_window(&script(&command, &args, current_dir.as_deref()), template)
+}
+
+/// A new terminal window with the user's shell in `folder`: what `navigate`
+/// does for a terminal that is already open.
+pub fn shell_in(folder: &str, template: Option<&[String]>) -> Result<RunnableAction, String> {
+    terminal_window(&shell_script(folder), template)
+}
+
+fn terminal_window(contents: &str, template: Option<&[String]>) -> Result<RunnableAction, String> {
+    let script = write_script(contents)?;
     let default;
     let template = match template {
         Some(template) => template,
@@ -293,7 +303,7 @@ fn default_terminal() -> Vec<String> {
 
 /// A script that removes itself, then runs the command in a login shell, so
 /// tools from the user's PATH work.
-fn write_script(command: &str, args: &[String], dir: Option<&Path>) -> Result<PathBuf, String> {
+fn write_script(contents: &str) -> Result<PathBuf, String> {
     static NEXT: AtomicU64 = AtomicU64::new(0);
     let folder = gator::xdg::cache_dir(APP).join("terminal");
     let path = folder.join(format!(
@@ -301,12 +311,19 @@ fn write_script(command: &str, args: &[String], dir: Option<&Path>) -> Result<Pa
         process::id(),
         NEXT.fetch_add(1, Ordering::Relaxed)
     ));
-    let contents = script(command, args, dir);
+
     fs::create_dir_all(&folder)
         .and_then(|()| fs::write(&path, contents))
         .and_then(|()| fs::set_permissions(&path, fs::Permissions::from_mode(0o700)))
         .map_err(|error| format!("cannot write {}: {error}", path.display()))?;
     Ok(path)
+}
+
+fn shell_script(folder: &str) -> String {
+    format!(
+        "#!/bin/zsh -l\nrm -f -- \"$0\"\ncd -- {} || {{ read -r; exit 1; }}\nexec \"${{SHELL:-/bin/zsh}}\" -l\n",
+        shell_quote(folder)
+    )
 }
 
 fn script(command: &str, args: &[String], dir: Option<&Path>) -> String {
@@ -697,6 +714,31 @@ mod tests {
         assert!(Path::new(&sent[2]).is_absolute(), "{sent:?}");
         assert!(sent[2].ends_with("/not/there/yet"), "{sent:?}");
         assert_eq!(sent[1], "New");
+    }
+
+    #[test]
+    fn navigate_leaves_a_shell_in_the_folder() {
+        let folder = std::env::temp_dir().join(format!("navgator it's {}", process::id()));
+        fs::create_dir_all(&folder).expect("a folder");
+        let script = folder.join("go.command");
+        fs::write(&script, shell_script(&folder.to_string_lossy())).expect("the script");
+        // A shell that only says where it is.
+        let shell = folder.join("shell");
+        fs::write(&shell, "#!/bin/sh\npwd -P\n").expect("the shell");
+        fs::set_permissions(&shell, fs::Permissions::from_mode(0o700)).expect("runnable");
+        let output = process::Command::new("/bin/zsh")
+            .arg("-f")
+            .arg(&script)
+            .env("SHELL", &shell)
+            .output()
+            .expect("zsh runs");
+        let real = fs::canonicalize(&folder).expect("the folder");
+        assert_eq!(
+            String::from_utf8_lossy(&output.stdout).trim(),
+            real.to_string_lossy()
+        );
+        assert!(!script.exists(), "the script removes itself");
+        fs::remove_dir_all(&folder).expect("clean up");
     }
 
     #[test]

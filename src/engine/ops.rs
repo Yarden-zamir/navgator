@@ -150,7 +150,7 @@ impl Engine {
 
     /// Indexes into the configured actions that the picker shows for `path`.
     pub fn visible_actions(&self, path: &str, query: &str) -> Vec<usize> {
-        visible_actions(&self.settings().actions, path, query)
+        visible_actions(&self.settings().actions, path, query, false)
     }
 
     /// Resolve a configured action for `path`, or say why it cannot run.
@@ -245,12 +245,17 @@ impl Engine {
     }
 }
 
-/// Indexes into `actions` that the picker shows for `path`. `navigate`
-/// actions need a shell, so they do not show.
-pub fn visible_actions(actions: &ActionSettings, path: &str, query: &str) -> Vec<usize> {
+/// Indexes into `actions` that the picker shows for `path`. A front end that
+/// cannot take the user to a folder leaves out the `navigate` actions.
+pub fn visible_actions(
+    actions: &ActionSettings,
+    path: &str,
+    query: &str,
+    can_navigate: bool,
+) -> Vec<usize> {
     filtered_action_indexes(&actions.items, actions.picker.as_deref(), query, Some(path))
         .into_iter()
-        .filter(|&index| !matches!(actions.items[index].kind, ActionKind::Navigate))
+        .filter(|&index| can_navigate || !matches!(actions.items[index].kind, ActionKind::Navigate))
         .collect()
 }
 
