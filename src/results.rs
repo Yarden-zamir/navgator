@@ -82,6 +82,7 @@ pub fn build_items_with_config_entries(config_entries: &[String]) -> AppResult<B
         create_settings: config.create_settings,
         theme_colors: config.theme_colors,
         web_settings: config.web_settings,
+        app_settings: config.app_settings,
         keymap: config.keymap,
     })
 }

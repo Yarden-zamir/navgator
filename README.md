@@ -1,6 +1,6 @@
 # navgator
 
-🐊 Rust TUI project navigator with Git worktree and preview support. The same navigator also runs as a local web app (`navgator web`).
+🐊 Rust TUI project navigator with Git worktree and preview support. The same navigator also runs as a [native macOS app](#macos-app) and as a local web app (`navgator web`).
 
 Nerd Font is required for gator-family CLIs so built-in icons render correctly; the Homebrew formula's caveats suggest one.
 
@@ -219,6 +219,38 @@ required = true
 Prompt types are `text` and `path`. Path prompts represent filesystem paths; for new projects, use a parent-folder prompt plus the project name for clearer shell and success paths. `Up`/`Down` move between fields. Press `Right` to focus completions, `Left` to return to fields, `j`/`k` or arrows to move focused completions, and `Tab` to accept. Prompt values expand in `current_dir` and `success_path` as `{prompt_name}`; `{path}` expands to the currently selected navgator target. Shell recipes receive prompt values as environment variables like `NAVGATOR_CREATE_PARENT` and the selected target as `NAVGATOR_SELECTED_PATH`.
 
 Terminal launch selectors match recipe labels directly or by slug, so `New project` can be launched with `navgator create new-project`. When no path is provided, create launches use the current directory as the selected path for `{path}` and `NAVGATOR_SELECTED_PATH`.
+
+## macOS App
+
+`navgator-app` is the navigator as a full-screen macOS panel that comes and goes with a hotkey. It reads the same config, caches, tags and usage history as the terminal UI, and draws with [gpui](https://gpui.rs) on the GPU.
+
+```sh
+git clone https://github.com/Yarden-zamir/navgator && cd navgator
+scripts/install-app.sh          # build, install to /Applications, start
+scripts/install-app.sh --login  # also start at login
+```
+
+The build needs Rust and the Xcode command line tools, not the full Xcode.
+
+- `Option+Space` shows and hides the panel from every app, also over full-screen windows. The window that had the keyboard gets it back.
+- Enter runs the first action of your picker on the selected checkout. `Ctrl+Enter` or `Cmd+K` lists all actions.
+- Right moves to the worktree tabs, then to GitHub and Git. Typing there filters the worktrees.
+- `Cmd+,` opens the settings: a form from the config schema, or the TOML text.
+- F1 lists every key. The bindings come from `[keybindings]`.
+
+```toml
+[app]
+hotkey = "alt+space"  # "none" turns it off
+font_size = 18        # default: web.font_size, then the Ghostty font-size, then 14
+hide_on_blur = true
+terminal = ["open", "-na", "Ghostty", "--args", "-e", "{script}"]
+```
+
+Set `terminal = true` on an action that needs a terminal, such as an interactive CLI. The app then runs it in a new terminal window.
+
+Other launchers and scripts can drive the running app: `navgator-app toggle`, `navgator-app actions [PATH]`, `navgator-app create [RECIPE] [PATH]`, `navgator-app settings`. The binary is in `/Applications/Navgator.app/Contents/MacOS`.
+
+The full behavior is in [docs/app-spec.md](docs/app-spec.md). `cargo test -p navgator-app` drives the real panel offscreen against a demo workspace; set `NAVGATOR_SHOTS=<folder>` to keep screenshots.
 
 ## Web App
 

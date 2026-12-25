@@ -5,8 +5,8 @@ use crate::model::keybindings::{
 use crate::model::{
     default_action_definitions, default_action_picker_bindings, default_create_definitions,
     default_create_picker_bindings, default_preview_settings, ActionBinding, ActionBindingKey,
-    ActionDefinition, ActionKind, ActionSettings, AppResult, BranchSelectBehavior, BranchSettings,
-    CreateDefinition, CreatePrompt, CreatePromptKind, CreateSettings, LoadedConfig,
+    ActionDefinition, ActionKind, ActionSettings, AppResult, AppSettings, BranchSelectBehavior,
+    BranchSettings, CreateDefinition, CreatePrompt, CreatePromptKind, CreateSettings, LoadedConfig,
     PreviewSettings, RemoteSettings, SortMode, SortSettings, ThemeColors, WebSettings,
     CONFIG_SCHEMA_URL, WEB_FONT_SIZE_RANGE,
 };
@@ -77,6 +77,12 @@ struct ConfigFile {
         description = "Settings of the web app (`navgator web`)."
     )]
     web: Option<ConfigWeb>,
+    #[serde(default)]
+    #[schemars(
+        title = "App",
+        description = "Settings of the native macOS app (`navgator-app`)."
+    )]
+    app: Option<ConfigApp>,
 }
 
 #[derive(Clone)]
@@ -100,6 +106,7 @@ struct ConfigLoadState {
     create_settings: CreateSettings,
     theme_colors: ThemeColors,
     web_settings: WebSettings,
+    app_settings: AppSettings,
     legacy_action_bindings: Option<Vec<ActionBinding>>,
     legacy_create_bindings: Option<Vec<ActionBinding>>,
     keybinding_layer: Keymap,
@@ -124,6 +131,7 @@ impl ConfigLoadState {
             create_settings: CreateSettings::default(),
             theme_colors: defaults.theme_colors,
             web_settings: WebSettings::default(),
+            app_settings: AppSettings::default(),
             legacy_action_bindings: None,
             legacy_create_bindings: None,
             keybinding_layer: Keymap::default(),
@@ -146,6 +154,7 @@ impl ConfigLoadState {
             create_settings: self.create_settings,
             theme_colors: self.theme_colors,
             web_settings: self.web_settings,
+            app_settings: self.app_settings,
             keymap,
         })
     }
@@ -575,6 +584,12 @@ struct ConfigAction {
         description = "Optional file or directory path that must exist under the selected target path for the action to be shown."
     )]
     file_condition: Option<String>,
+    #[serde(default)]
+    #[schemars(
+        title = "Terminal",
+        description = "Set to true for a command that needs a terminal, such as an interactive CLI. The native app then runs it in a terminal window."
+    )]
+    terminal: Option<bool>,
     #[serde(flatten)]
     kind: ConfigActionKind,
 }
@@ -643,6 +658,7 @@ impl ConfigAction {
             label: label.to_string(),
             icon: non_empty_trimmed(self.icon),
             file_condition: non_empty_trimmed(self.file_condition),
+            terminal: self.terminal.unwrap_or(false),
             kind,
         })
     }
@@ -742,6 +758,39 @@ struct ConfigWeb {
         range(min = 6, max = 72)
     )]
     font_size: Option<f64>,
+}
+
+#[derive(Default, Deserialize, JsonSchema)]
+#[schemars(
+    title = "App Settings",
+    description = "Settings of the native macOS app."
+)]
+struct ConfigApp {
+    #[serde(default)]
+    #[schemars(
+        title = "Hotkey",
+        description = "System-wide key that shows and hides the app, for example \"alt+space\". Use \"none\" to turn it off. Defaults to alt+space."
+    )]
+    hotkey: Option<String>,
+    #[serde(default)]
+    #[schemars(
+        title = "Font Size",
+        description = "Body text size in points. The whole app scales with it. Defaults to web.font_size, else the Ghostty font-size, else 14.",
+        range(min = 6, max = 72)
+    )]
+    font_size: Option<f64>,
+    #[serde(default)]
+    #[schemars(
+        title = "Hide On Blur",
+        description = "Hide the app when another window takes the keyboard. Defaults to true."
+    )]
+    hide_on_blur: Option<bool>,
+    #[serde(default)]
+    #[schemars(
+        title = "Terminal",
+        description = "Program and arguments that open a terminal for actions with terminal = true. {script} is a shell script that runs the action. Defaults to Ghostty when it is installed, else Terminal."
+    )]
+    terminal: Option<Vec<String>>,
 }
 
 #[derive(Clone, Copy, Deserialize, JsonSchema)]
@@ -917,19 +966,82 @@ impl ConfigLoadState {
                 self.web_settings.font_family = Some(family);
             }
             if let Some(size) = web.font_size {
-                if !WEB_FONT_SIZE_RANGE.contains(&size) {
-                    return Err(format!(
-                        "web.font_size must be between {} and {}, got {size}",
-                        WEB_FONT_SIZE_RANGE.start(),
-                        WEB_FONT_SIZE_RANGE.end()
+                self.web_settings.font_size = Some(checked_font_size("web.font_size", size)?);
+            }
+        }
+        if let Some(app) = config.app {
+            if let Some(hotkey) = non_empty_trimmed(app.hotkey) {
+                self.app_settings.hotkey = if hotkey == "none" {
+                    None
+                } else {
+                    Some(
+                        gator::keymap::KeyChord::parse(&hotkey)
+                            .map_err(|error| error.to_string())
+                            .and_then(checked_hotkey)
+                            .map_err(|error| format!("app.hotkey {hotkey:?}: {error}"))?,
                     )
-                    .into());
+                };
+            }
+            if let Some(size) = app.font_size {
+                self.app_settings.font_size = Some(checked_font_size("app.font_size", size)?);
+            }
+            if let Some(hide) = app.hide_on_blur {
+                self.app_settings.hide_on_blur = hide;
+            }
+            if let Some(terminal) = app.terminal {
+                if !terminal.iter().any(|part| part.contains("{script}")) {
+                    return Err("app.terminal must contain {script}".into());
                 }
-                self.web_settings.font_size = Some(size);
+                self.app_settings.terminal = Some(terminal);
             }
         }
         Ok(())
     }
+}
+
+/// A system-wide key works in every app, so it must not be one that people
+/// type, and macOS must know it.
+fn checked_hotkey(chord: gator::keymap::KeyChord) -> Result<gator::keymap::KeyChord, String> {
+    use crossterm::event::{KeyCode, KeyModifiers};
+    let known = match chord.code {
+        KeyCode::F(number) => {
+            return (1..=20)
+                .contains(&number)
+                .then_some(chord)
+                .ok_or_else(|| "macOS cannot register this key".to_string())
+        }
+        KeyCode::Char(key) => key.is_ascii_alphanumeric() || " `-=[]\\;',./".contains(key),
+        KeyCode::Enter
+        | KeyCode::Tab
+        | KeyCode::Esc
+        | KeyCode::Up
+        | KeyCode::Down
+        | KeyCode::Left
+        | KeyCode::Right => true,
+        _ => false,
+    };
+    if !known {
+        return Err("macOS cannot register this key".to_string());
+    }
+    if !chord
+        .modifiers
+        .intersects(KeyModifiers::CONTROL | KeyModifiers::ALT | KeyModifiers::SUPER)
+    {
+        return Err("it needs ctrl, alt or super, or no other app gets the key".to_string());
+    }
+    Ok(chord)
+}
+
+fn checked_font_size(key: &str, size: f64) -> AppResult<f64> {
+    if WEB_FONT_SIZE_RANGE.contains(&size) {
+        return Ok(size);
+    }
+    Err(format!(
+        "{key} must be between {} and {}, got {size}",
+        WEB_FONT_SIZE_RANGE.start(),
+        WEB_FONT_SIZE_RANGE.end()
+    )
+    .into())
 }
 
 impl ConfigKeybindings {
@@ -1230,6 +1342,9 @@ fn default_actions_config_contents() -> String {
                 toml_string(file_condition)
             ));
         }
+        if action.terminal {
+            output.push_str("terminal = true\n");
+        }
         match action.kind {
             ActionKind::Navigate => {
                 output.push_str("type = \"navigate\"\n");
@@ -1470,6 +1585,42 @@ mod tests {
     }
 
     #[test]
+    fn app_config_sets_hotkey_and_rejects_bad_values() {
+        let apply = |text: &str| {
+            let mut state = ConfigLoadState::new();
+            state
+                .apply_config_file(
+                    toml_config(text),
+                    &PathBuf::from("/tmp"),
+                    &PathBuf::from("/home/example"),
+                    ConfigLayerSource::File,
+                )
+                .map(|()| state.app_settings)
+        };
+        let hotkey =
+            |settings: crate::model::AppSettings| settings.hotkey.map(|chord| chord.as_str());
+
+        assert_eq!(
+            hotkey(apply("").expect("empty config")).as_deref(),
+            Some("alt+space")
+        );
+        assert_eq!(
+            hotkey(apply("[app]\nhotkey = \"cmd+shift+k\"\n").expect("valid hotkey")).as_deref(),
+            Some("shift+super+k")
+        );
+        assert_eq!(
+            hotkey(apply("[app]\nhotkey = \"none\"\n").expect("hotkey off")),
+            None
+        );
+        assert!(apply("[app]\nhotkey = \"alt+nope\"\n").is_err());
+        assert!(apply("[app]\nhotkey = \"j\"\n").is_err());
+        assert!(apply("[app]\nhotkey = \"alt+delete\"\n").is_err());
+        assert!(apply("[app]\nhotkey = \"f13\"\n").is_ok());
+        assert!(apply("[app]\nfont_size = 200\n").is_err());
+        assert!(apply("[app]\nterminal = [\"open\"]\n").is_err());
+    }
+
+    #[test]
     fn branch_config_parses_checkout_behavior() {
         let mut state = ConfigLoadState::new();
         state
@@ -1581,6 +1732,7 @@ on_select = "checkout"
                 label: "".to_string(),
                 icon: None,
                 file_condition: None,
+                terminal: None,
                 kind: ConfigActionKind::Command {
                     command: "".to_string(),
                     args: Vec::new(),
@@ -1606,6 +1758,7 @@ on_select = "checkout"
                 label: "Only custom".to_string(),
                 icon: None,
                 file_condition: None,
+                terminal: None,
                 kind: ConfigActionKind::Navigate,
             }],
         });

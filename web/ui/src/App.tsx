@@ -428,30 +428,45 @@ export function App({ bootstrap }: { bootstrap: Bootstrap }) {
   };
 
   const formRequest = useRef(0);
-  const updateForm = async (next: CreateFormState, refill: boolean) => {
+  /** Expand the defaults again that follow the first edited prompt. */
+  const settle = async (form: CreateFormState): Promise<CreateFormState> => {
+    const edited = form.values.findIndex((value, index) => value !== form.settled[index]);
+    if (edited < 0) return form;
+    const values = await api.createValues(form.index, form.path, form.values, edited, form.settled);
+    return { ...form, values, settled: values };
+  };
+
+  const updateForm = async (next: CreateFormState) => {
     const request = ++formRequest.current;
     setOverlay({ kind: "create-form", form: next });
-    const values = refill ? await api.createValues(next.index, next.path, next.values, next.active) : next.values;
-    const form = await withSuggestions({ ...next, values });
-    if (request === formRequest.current) setOverlay({ kind: "create-form", form });
+    const form = await withSuggestions(await settle(next));
+    // The user may have typed on, closed the form or submitted it meanwhile.
+    setOverlay((current) =>
+      request === formRequest.current && current?.kind === "create-form" ? { kind: "create-form", form } : current,
+    );
   };
 
   const openCreateForm = async (index: number, path: string | null) => {
     const item = bootstrap.creates[index];
     if (!item) return;
     if (item.prompts.length === 0) return startCreate(index, path, []);
+    // A late answer for the form before this one no longer counts.
+    const request = ++formRequest.current;
     const values = await api.createValues(index, path, null);
     const form = await withSuggestions({
       index,
       path,
       values,
+      settled: values,
       active: 0,
       error: null,
       suggestions: [],
       suggestion: 0,
       completions: false,
     });
-    setOverlay({ kind: "create-form", form });
+    setOverlay((current) =>
+      request === formRequest.current && current?.kind === "create-picker" ? { kind: "create-form", form } : current,
+    );
   };
 
   const startCreate = async (index: number, path: string | null, values: string[], form?: CreateFormState) => {
@@ -459,10 +474,12 @@ export function App({ bootstrap }: { bootstrap: Bootstrap }) {
     if (!item) return;
     const status = progress(`Creating ${item.label}`, "Starting create recipe");
     try {
-      const outcome = await runCreate({ index, path, values }, status.message);
+      // Enter can come before the defaults followed the last key.
+      const settled = form ? await settle(form) : undefined;
+      const outcome = await runCreate({ index, path, values: settled?.values ?? values }, status.message);
       if ("missing" in outcome) {
         if (!form) throw new Error(outcome.missing.message);
-        await updateForm({ ...form, active: outcome.missing.promptIndex, error: outcome.missing.message }, false);
+        await updateForm({ ...(settled ?? form), active: outcome.missing.promptIndex, error: outcome.missing.message });
         return;
       }
       caches.preview.clear();
@@ -653,7 +670,7 @@ export function App({ bootstrap }: { bootstrap: Bootstrap }) {
         const suggestion = form.suggestions[form.suggestion];
         if (!suggestion) return;
         const values = form.values.map((value, index) => (index === form.active ? suggestion.value : value));
-        updateForm({ ...form, values, completions: false }, false).catch(showError);
+        updateForm({ ...form, values, completions: false }).catch(showError);
         return;
       }
       case "move-right":
@@ -672,15 +689,13 @@ export function App({ bootstrap }: { bootstrap: Bootstrap }) {
           });
         } else {
           updateForm(
-            { ...form, active: wrap(form.active + delta, item.prompts.length), error: null, completions: false },
-            false,
-          ).catch(showError);
+            { ...form, active: wrap(form.active + delta, item.prompts.length), error: null, completions: false }).catch(showError);
         }
         return;
       }
       case "clear-input": {
         const values = form.values.map((value, index) => (index === form.active ? "" : value));
-        updateForm({ ...form, values, error: null }, true).catch(showError);
+        updateForm({ ...form, values, error: null }).catch(showError);
         return;
       }
     }
@@ -1140,15 +1155,15 @@ export function App({ bootstrap }: { bootstrap: Bootstrap }) {
           onInput={(value) => {
             const form = overlay.form;
             const values = form.values.map((current, index) => (index === form.active ? value : current));
-            updateForm({ ...form, values, error: null }, true).catch(showError);
+            updateForm({ ...form, values, error: null }).catch(showError);
           }}
-          onActivate={(active) => updateForm({ ...overlay.form, active, completions: false }, false).catch(showError)}
+          onActivate={(active) => updateForm({ ...overlay.form, active, completions: false }).catch(showError)}
           onPickSuggestion={(index) => {
             const form = overlay.form;
             const suggestion = form.suggestions[index];
             if (!suggestion) return;
             const values = form.values.map((value, valueIndex) => (valueIndex === form.active ? suggestion.value : value));
-            updateForm({ ...form, values, completions: false }, false).catch(showError);
+            updateForm({ ...form, values, completions: false }).catch(showError);
           }}
         />
       )}

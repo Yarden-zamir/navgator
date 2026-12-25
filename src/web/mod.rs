@@ -2,14 +2,13 @@
 //! config, caches, tags and usage history as the terminal UI.
 
 mod api;
-mod app;
 mod assets;
 mod guard;
 mod progress;
 mod render;
-mod settings;
 mod theme;
 
+use crate::engine::Engine;
 use axum::{
     extract::State,
     http::{header, StatusCode},
@@ -93,7 +92,7 @@ fn probe(port: u16) -> PortState {
 }
 
 async fn serve(options: WebOptions, url: String) -> Result<(), String> {
-    let app = app::App::start(options.config_entries)?;
+    let app = Engine::start(options.config_entries)?;
     let listener = tokio::net::TcpListener::bind((Ipv4Addr::LOCALHOST, options.port))
         .await
         .map_err(|error| format!("cannot listen on 127.0.0.1:{}: {error}", options.port))?;
@@ -145,7 +144,7 @@ fn binary_stamp() -> Option<SystemTime> {
         .ok()
 }
 
-fn router(app: Arc<app::App>, port: u16) -> Router {
+fn router(app: Arc<Engine>, port: u16) -> Router {
     Router::new()
         .route("/api/health", get(health))
         .route("/api/bootstrap", get(api::bootstrap))
@@ -166,7 +165,10 @@ fn router(app: Arc<app::App>, port: u16) -> Router {
         .route("/api/paths", get(api::path_completions))
         .route("/api/tags", put(api::save_tags))
         .route("/api/tags/suggestions", get(api::tag_suggestions))
-        .route("/api/settings", get(settings::read).put(settings::update))
+        .route(
+            "/api/settings",
+            get(api::read_settings).put(api::update_settings),
+        )
         .route("/theme.css", get(theme_css))
         .fallback(assets::serve)
         .with_state(app)
@@ -180,7 +182,7 @@ async fn health() -> String {
     format!("{HEALTH_MARKER} {}", env!("CARGO_PKG_VERSION"))
 }
 
-async fn theme_css(State(app): State<Arc<app::App>>) -> impl IntoResponse {
+async fn theme_css(State(app): State<Arc<Engine>>) -> impl IntoResponse {
     let css = gator::config::home_dir()
         .map_err(|error| format!("cannot find the home folder: {error}"))
         .and_then(|home| {

@@ -2,13 +2,11 @@
 //! rewrites only the values that change, so the comments and the layout of
 //! every other value stay.
 
-use super::api::{blocking, ApiError, ApiResult};
-use super::app::App;
 use crate::config::{config_file_paths, config_schema_json, default_user_config_path};
+use crate::engine::Engine;
 use crate::model::keybindings::{
     default_keymap, target_is_compatible, BindingContext, BindingTarget, CoreAction,
 };
-use axum::{extract::State, Json};
 use figment::{
     providers::{Format, Toml},
     Figment,
@@ -21,8 +19,6 @@ use std::{
     sync::{Arc, Mutex},
 };
 use toml_edit::{Array, ArrayOfTables, DocumentMut, InlineTable, Item, Table, TableLike};
-
-type AppState = State<Arc<App>>;
 
 /// Only one edit at a time reads, writes and reloads the config file.
 static WRITE_LOCK: Mutex<()> = Mutex::new(());
@@ -74,47 +70,58 @@ pub enum SettingsUpdate {
     Values {
         #[cfg_attr(test, ts(type = "Record<string, unknown>"))]
         values: Value,
+        /// The values that the edit started from. With it, changes that
+        /// another program made to the file meanwhile stay.
+        #[serde(default)]
+        #[cfg_attr(test, ts(optional, type = "Record<string, unknown>"))]
+        base: Option<Value>,
     },
     /// The whole file as TOML text.
-    Text { text: String },
-}
-
-pub async fn read(State(app): AppState) -> ApiResult<SettingsView> {
-    blocking(move || view(&app))
-        .await
-        .map(Json)
-        .map_err(ApiError::internal)
+    Text {
+        text: String,
+        /// The text that the edit started from.
+        #[serde(default)]
+        #[cfg_attr(test, ts(optional))]
+        base: Option<String>,
+    },
 }
 
 /// Write the file, then reload the config. When the new config does not
-/// load, put the old file back and answer with the load error.
-pub async fn update(
-    State(app): AppState,
-    Json(update): Json<SettingsUpdate>,
-) -> ApiResult<SettingsView> {
-    blocking(move || {
-        let _guard = WRITE_LOCK
-            .lock()
-            .expect("navgator settings write lock is poisoned");
-        let path = edited_file()?;
-        let previous = read_file(&path)?;
-        let next = match update {
-            SettingsUpdate::Values { values } => apply_values(&previous, &values)?,
-            SettingsUpdate::Text { text } => text,
-        };
-        write_file(&path, &next)?;
-        if let Err(error) = app.reload() {
-            write_file(&path, &previous)?;
-            return Err(error);
+/// load, put the old file back and return the load error.
+pub fn update(engine: &Arc<Engine>, update: SettingsUpdate) -> Result<SettingsView, String> {
+    let _guard = WRITE_LOCK
+        .lock()
+        .expect("navgator settings write lock is poisoned");
+    let path = edited_file()?;
+    let previous = read_file(&path)?;
+    let next = match update {
+        SettingsUpdate::Values { values, base: None } => apply_values(&previous, &values)?,
+        SettingsUpdate::Values {
+            values,
+            base: Some(base),
+        } => {
+            let current = toml_to_json(&previous)?;
+            apply_values(&previous, &rebase(&base, &current, &values)?)?
         }
-        view(&app)
-    })
-    .await
-    .map(Json)
-    .map_err(ApiError::bad_request)
+        SettingsUpdate::Text { base, .. }
+            if base.as_ref().is_some_and(|base| *base != previous) =>
+        {
+            return Err(format!(
+                "{} changed on disk after you opened it. Copy your text, then open the settings again.",
+                path.display()
+            ));
+        }
+        SettingsUpdate::Text { text, .. } => text,
+    };
+    write_file(&path, &next)?;
+    if let Err(error) = engine.reload() {
+        write_file(&path, &previous)?;
+        return Err(error);
+    }
+    view(engine)
 }
 
-fn view(app: &App) -> Result<SettingsView, String> {
+pub fn view(engine: &Engine) -> Result<SettingsView, String> {
     let home = home_dir()?;
     let path = default_user_config_path(&home);
     let text = read_file(&path)?;
@@ -144,7 +151,7 @@ fn view(app: &App) -> Result<SettingsView, String> {
             ),
         })
         .collect();
-    let action_ids = app
+    let action_ids = engine
         .settings()
         .actions
         .items
@@ -196,6 +203,60 @@ fn toml_to_json(text: &str) -> Result<Value, String> {
     Figment::from(Toml::string(text))
         .extract()
         .map_err(|error| format!("the config file is not valid TOML: {error}"))
+}
+
+/// Move the edit from `base` to `edited` onto `current`. Tables merge key by
+/// key; any other value that changed on both sides is a conflict.
+fn rebase(base: &Value, current: &Value, edited: &Value) -> Result<Value, String> {
+    merge(base, current, edited, "", &|at| {
+        Err(format!(
+            "{at} changed on disk after you opened the settings, and you changed it too. Open the settings again to see the new value."
+        ))
+    })
+}
+
+/// As `rebase`, but on a conflict the edit wins. For an open form, which shows
+/// the result to the user before it is saved.
+pub fn rebase_draft(base: &Value, current: &Value, draft: &Value) -> Value {
+    merge(base, current, draft, "", &|_| Ok(())).expect("no conflict is an error")
+}
+
+fn merge(
+    base: &Value,
+    current: &Value,
+    edited: &Value,
+    at: &str,
+    clash: &dyn Fn(&str) -> Result<(), String>,
+) -> Result<Value, String> {
+    if base == current || current == edited {
+        return Ok(edited.clone());
+    }
+    if base == edited {
+        return Ok(current.clone());
+    }
+    let (Value::Object(base), Value::Object(current), Value::Object(edited)) =
+        (base, current, edited)
+    else {
+        clash(at)?;
+        return Ok(edited.clone());
+    };
+    let mut merged = Map::new();
+    let keys = current
+        .keys()
+        .chain(edited.keys().filter(|key| !current.contains_key(*key)));
+    for key in keys {
+        let side = |map: &Map<String, Value>| map.get(key).cloned().unwrap_or(Value::Null);
+        let at = if at.is_empty() {
+            key.clone()
+        } else {
+            format!("{at}.{key}")
+        };
+        let value = merge(&side(base), &side(current), &side(edited), &at, clash)?;
+        if !value.is_null() {
+            merged.insert(key.clone(), value);
+        }
+    }
+    Ok(Value::Object(merged))
 }
 
 /// Rewrite `text` so that it holds `values`. Values that do not change keep
@@ -287,23 +348,36 @@ fn merge_array_of_tables(
 ) -> Result<(), String> {
     let mut unused: Vec<Option<Table>> = tables.iter().cloned().map(Some).collect();
     let mut merged = ArrayOfTables::new();
-    for (index, value) in new.iter().enumerate() {
+    // Sure matches first: a new table must not take the place, and with it the
+    // comments, of a table that comes later.
+    let mut picks: Vec<Option<usize>> = vec![None; new.len()];
+    let same_id = |old: &Value, new: &Value| {
+        let id = new.get("id").filter(|id| !id.is_null());
+        id.is_some() && old.get("id") == id
+    };
+    let mut claim = |fits: &dyn Fn(usize, usize) -> bool| {
+        for index in 0..new.len() {
+            if picks[index].is_none() {
+                picks[index] = (0..old.len()).find(|candidate| {
+                    !picks.contains(&Some(*candidate)) && fits(*candidate, index)
+                });
+            }
+        }
+    };
+    claim(&|candidate, index| old[candidate] == new[index]);
+    claim(&|candidate, index| same_id(&old[candidate], &new[index]));
+    claim(&|candidate, index| candidate == index);
+
+    let mut last_pick = None;
+    let mut reordered = false;
+    for (value, pick) in new.iter().zip(picks) {
         let Value::Object(new_map) = value else {
             return Err("a list of tables can hold only tables".to_string());
         };
-        let free = |candidate: &usize| unused[*candidate].is_some();
-        let id = new_map.get("id").filter(|id| !id.is_null());
-        let pick = (0..old.len())
-            .filter(free)
-            .find(|&candidate| old[candidate] == *value)
-            .or_else(|| {
-                (0..old.len())
-                    .filter(free)
-                    .find(|&candidate| id.is_some() && old[candidate].get("id") == id)
-            })
-            .or_else(|| (index < old.len() && unused[index].is_some()).then_some(index));
         let table = match pick.and_then(|candidate| Some((candidate, unused[candidate].take()?))) {
             Some((candidate, mut table)) => {
+                reordered |= last_pick.is_some_and(|last| candidate < last);
+                last_pick = Some(candidate);
                 let empty = Map::new();
                 let old_map = old[candidate].as_object().unwrap_or(&empty);
                 merge_table(&mut table, old_map, new_map, false)?;
@@ -317,8 +391,30 @@ fn merge_array_of_tables(
         };
         merged.push(table);
     }
+    if reordered {
+        // The writer sorts tables by their old place in the file. Put the
+        // first one at the start of the list and let the others follow it.
+        let start = tables.iter().filter_map(Table::position).min();
+        for (index, table) in merged.iter_mut().enumerate() {
+            forget_positions(table);
+            if index == 0 {
+                table.set_position(start);
+            }
+        }
+    }
     *tables = merged;
     Ok(())
+}
+
+fn forget_positions(table: &mut Table) {
+    table.set_position(None);
+    for (_, item) in table.iter_mut() {
+        match item {
+            Item::Table(child) => forget_positions(child),
+            Item::ArrayOfTables(children) => children.iter_mut().for_each(forget_positions),
+            _ => {}
+        }
+    }
 }
 
 /// A new TOML item for `value`. Outside inline context, tables become
@@ -385,7 +481,7 @@ fn toml_value(value: &Value) -> Result<toml_edit::Value, String> {
 
 #[cfg(test)]
 mod tests {
-    use super::{apply_values, toml_to_json};
+    use super::{apply_values, rebase, rebase_draft, toml_to_json};
     use serde_json::json;
 
     const CONFIG: &str = r#"# My navgator config
@@ -450,6 +546,99 @@ type = "navigate"
         });
         assert!(text.contains("[keybindings.navigator]"));
         assert!(!text.contains("[keybindings]\n"));
+    }
+
+    #[test]
+    fn moved_list_tables_keep_their_new_order_and_nested_tables() {
+        let config = r#"[sort]
+default = "recents"
+
+# First recipe
+[[create.items]]
+label = "One"
+shell = "true"
+success_path = "/"
+
+[[create.items.prompts]]
+name = "a"
+label = "A"
+
+# Second recipe
+[[create.items]]
+label = "Two"
+shell = "true"
+success_path = "/"
+
+[[create.items.prompts]]
+name = "b"
+label = "B"
+
+[ui]
+theme = "dark"
+"#;
+        let mut values = toml_to_json(config).expect("valid config");
+        values["create"]["items"]
+            .as_array_mut()
+            .expect("items")
+            .swap(0, 1);
+        let text = apply_values(config, &values).expect("the edit applies");
+        assert_eq!(toml_to_json(&text).expect("valid result"), values, "{text}");
+        let place = |needle: &str| text.find(needle).expect(needle);
+        assert!(place("# Second recipe") < place("# First recipe"));
+        assert!(place("[sort]") < place("[[create.items]]"));
+        assert!(place("# First recipe") < place("[ui]"));
+    }
+
+    #[test]
+    fn an_edit_keeps_what_another_program_wrote_meanwhile() {
+        let base = json!({ "sort": { "default": "match" }, "ui": { "theme": "dark" } });
+        let mut edited = base.clone();
+        edited["ui"]["theme"] = json!("light");
+        let mut current = base.clone();
+        current["sort"]["pin_current_project"] = json!(false);
+        current["app"] = json!({ "hotkey": "none" });
+        assert_eq!(
+            rebase(&base, &current, &edited).expect("no conflict"),
+            json!({
+                "sort": { "default": "match", "pin_current_project": false },
+                "ui": { "theme": "light" },
+                "app": { "hotkey": "none" },
+            })
+        );
+        // A key that the edit removed goes, and a clash names the setting.
+        edited["sort"]
+            .as_object_mut()
+            .expect("a table")
+            .remove("default");
+        let merged = rebase(&base, &current, &edited).expect("no conflict");
+        assert_eq!(merged["sort"], json!({ "pin_current_project": false }));
+        current["ui"]["theme"] = json!("auto");
+        let error = rebase(&base, &current, &edited).expect_err("a conflict");
+        assert!(error.starts_with("ui.theme changed on disk"), "{error}");
+        // In a form, the clash keeps the edit and the rest still merges.
+        let draft = rebase_draft(&base, &current, &edited);
+        assert_eq!(draft["ui"]["theme"], json!("light"));
+        assert_eq!(draft["app"], json!({ "hotkey": "none" }));
+    }
+
+    #[test]
+    fn a_duplicate_leaves_the_comments_of_the_others_alone() {
+        let config = "# First\n[[actions.items]]\nid = \"a\"\nlabel = \"A\"\n\n# Second\n[[actions.items]]\nid = \"b\"\nlabel = \"B\"\n";
+        let mut values = toml_to_json(config).expect("valid config");
+        let items = values["actions"]["items"].as_array_mut().expect("items");
+        let mut copy = items[0].clone();
+        copy["id"] = json!("copy");
+        items.insert(1, copy);
+        let text = apply_values(config, &values).expect("the edit applies");
+        assert_eq!(toml_to_json(&text).expect("valid result"), values, "{text}");
+        assert!(
+            text.contains("# Second\n[[actions.items]]\nid = \"b\""),
+            "{text}"
+        );
+        assert!(
+            text.contains("# First\n[[actions.items]]\nid = \"a\""),
+            "{text}"
+        );
     }
 
     #[test]

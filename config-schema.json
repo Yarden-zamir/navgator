@@ -25,6 +25,18 @@
         }
       ]
     },
+    "app": {
+      "title": "App",
+      "description": "Settings of the native macOS app (`navgator-app`).",
+      "anyOf": [
+        {
+          "$ref": "#/definitions/ConfigApp"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
     "branches": {
       "title": "Branches",
       "description": "Behavior when selecting remote branch results.",
@@ -252,6 +264,15 @@
           "title": "Label",
           "description": "Text shown in the action picker.",
           "type": "string"
+        },
+        "terminal": {
+          "title": "Terminal",
+          "description": "Set to true for a command that needs a terminal, such as an interactive CLI. The native app then runs it in a terminal window.",
+          "default": null,
+          "type": [
+            "boolean",
+            "null"
+          ]
         }
       }
     },
@@ -289,6 +310,55 @@
         "picker": {
           "title": "Picker Actions",
           "description": "Optional ordered allowlist of action IDs shown in the action picker. Omit to show every effective action. Hidden actions remain available as direct keybinding targets.",
+          "default": null,
+          "type": [
+            "array",
+            "null"
+          ],
+          "items": {
+            "type": "string"
+          }
+        }
+      }
+    },
+    "ConfigApp": {
+      "title": "App Settings",
+      "description": "Settings of the native macOS app.",
+      "type": "object",
+      "properties": {
+        "font_size": {
+          "title": "Font Size",
+          "description": "Body text size in points. The whole app scales with it. Defaults to web.font_size, else the Ghostty font-size, else 14.",
+          "default": null,
+          "type": [
+            "number",
+            "null"
+          ],
+          "format": "double",
+          "maximum": 72.0,
+          "minimum": 6.0
+        },
+        "hide_on_blur": {
+          "title": "Hide On Blur",
+          "description": "Hide the app when another window takes the keyboard. Defaults to true.",
+          "default": null,
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "hotkey": {
+          "title": "Hotkey",
+          "description": "System-wide key that shows and hides the app, for example \"alt+space\". Use \"none\" to turn it off. Defaults to alt+space.",
+          "default": null,
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "terminal": {
+          "title": "Terminal",
+          "description": "Program and arguments that open a terminal for actions with terminal = true. {script} is a shell script that runs the action. Defaults to Ghostty when it is installed, else Terminal.",
           "default": null,
           "type": [
             "array",

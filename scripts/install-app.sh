@@ -1,0 +1,111 @@
+#!/usr/bin/env bash
+# Build navgator-app and install it as Navgator.app.
+#
+#   scripts/install-app.sh            install to /Applications and start it
+#   scripts/install-app.sh --login    also start it at every login
+#   scripts/install-app.sh --no-start only install
+#
+# The app is built and signed on this Mac, so macOS shows no download warning.
+# macOS ties folder permissions to the signature. The default ad-hoc signature
+# changes with every build, so macOS asks again after an update. Set
+# NAVGATOR_SIGN_IDENTITY to a certificate name to keep the answers.
+# Set NAVGATOR_APP_DIR to install to another folder.
+set -euo pipefail
+
+root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)"
+app_dir="${NAVGATOR_APP_DIR:-/Applications}"
+login=false
+start=true
+for arg in "$@"; do
+    case "$arg" in
+    --login) login=true ;;
+    --no-start) start=false ;;
+    *)
+        echo "unknown option: $arg" >&2
+        exit 2
+        ;;
+    esac
+done
+
+[ "$(uname -s)" = Darwin ] || {
+    echo "navgator-app needs macOS" >&2
+    exit 1
+}
+
+cd "$root"
+cargo build --release --package navgator-app
+binary="$(cargo metadata --format-version 1 --no-deps | /usr/bin/plutil -extract target_directory raw -o - -)/release/navgator-app"
+version="$("$binary" --version | awk '{ print $2 }')"
+
+stage="$(mktemp -d)"
+trap 'rm -rf "$stage"' EXIT
+bundle="$stage/Navgator.app"
+mkdir -p "$bundle/Contents/MacOS" "$bundle/Contents/Resources"
+cp "$binary" "$bundle/Contents/MacOS/navgator-app"
+cp app/assets/Navgator.icns "$bundle/Contents/Resources/Navgator.icns"
+cat >"$bundle/Contents/Info.plist" <<PLIST
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>CFBundleIdentifier</key><string>com.yarden-zamir.navgator</string>
+  <key>CFBundleName</key><string>Navgator</string>
+  <key>CFBundleExecutable</key><string>navgator-app</string>
+  <key>CFBundleIconFile</key><string>Navgator</string>
+  <key>CFBundlePackageType</key><string>APPL</string>
+  <key>CFBundleShortVersionString</key><string>$version</string>
+  <key>CFBundleVersion</key><string>$version</string>
+  <key>LSMinimumSystemVersion</key><string>13.0</string>
+  <key>LSUIElement</key><true/>
+  <key>NSHighResolutionCapable</key><true/>
+</dict>
+</plist>
+PLIST
+/usr/bin/codesign --force --sign "${NAVGATOR_SIGN_IDENTITY:--}" "$bundle"
+
+target="$app_dir/Navgator.app"
+if [ -x "$target/Contents/MacOS/navgator-app" ]; then
+    "$target/Contents/MacOS/navgator-app" quit
+    # Quit waits for a running create or git task.
+    for ((i = 0; i < 120; i++)); do
+        pgrep -xq -U "$UID" navgator-app || break
+        [ "$i" != 10 ] || echo "Waiting for Navgator to finish its work..."
+        sleep 0.5
+    done
+    if pgrep -xq -U "$UID" navgator-app; then
+        echo "Navgator still runs. Quit it, then run this again." >&2
+        exit 1
+    fi
+fi
+mkdir -p "$app_dir"
+rm -rf "$target"
+mv "$bundle" "$target"
+echo "Installed $target ($version)"
+
+agent="$HOME/Library/LaunchAgents/com.yarden-zamir.navgator.plist"
+if $login; then
+    mkdir -p "$(dirname "$agent")"
+    cat >"$agent" <<PLIST
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>Label</key><string>com.yarden-zamir.navgator</string>
+  <key>ProgramArguments</key>
+  <array>
+    <string>/usr/bin/open</string>
+    <string>-g</string>
+    <string>$target</string>
+    <string>--args</string>
+    <string>start</string>
+  </array>
+  <key>RunAtLoad</key><true/>
+  <key>LimitLoadToSessionType</key><string>Aqua</string>
+</dict>
+</plist>
+PLIST
+    echo "Starts at login: $agent"
+fi
+if $start; then
+    /usr/bin/open "$target"
+fi

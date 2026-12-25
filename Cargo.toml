@@ -29,3 +29,12 @@ tui-input = { version = "0.15", features = ["crossterm"] }
 [dev-dependencies]
 # `cargo test` writes the web API types to web/ui/src/api/.
 ts-rs = "12.0.1"
+
+# The native app builds only on macOS and pulls in gpui, so the default members
+# keep `cargo build`, `cargo test` and the Homebrew formula free of it.
+[workspace]
+members = ["app"]
+default-members = ["."]
+
+[profile.release.package.navgator-app]
+strip = true
