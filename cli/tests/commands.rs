@@ -209,11 +209,79 @@ fn fleet_never_uses_real_ssh() {
     h.fails(&["run", id, "tunnel", "remote=65536"]);
     h.ok(&["run", id, "copy"]);
     assert_eq!(fs::read_to_string(h.path().join("input")).unwrap(), "acorn");
-    h.ok(&["run", id, "add", "host=lantern", "environment=dev"]);
+    h.ok(&[
+        "run",
+        "-",
+        "ssh-fleet:add",
+        "host=lantern",
+        "environment=dev",
+    ]);
     h.fails(&["run", id, "add", "host=lantern", "environment=dev"]);
     h.fails(&["run", id, "add", "host=-bad", "environment=dev"]);
     assert_eq!(
         h.json(&["show", "ssh:lantern"])["facts"]["environment"],
         "dev"
     );
+}
+
+#[test]
+fn source_options_reach_a_real_repo_and_a_crash_retains_it() {
+    let h = Home::new();
+    let repo = h.path().join("acorn repo");
+    assert!(Command::new("git")
+        .env("GIT_CONFIG_GLOBAL", "/dev/null")
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .args(["init", "-q"])
+        .arg(&repo)
+        .status()
+        .unwrap()
+        .success());
+    let dir = h.ok(&["plugin", "new", "fixture"]);
+    let script = Path::new(&dir).join("main.rb");
+    fs::write(
+        &script,
+        r#"require "json"
+request = JSON.parse(STDIN.readline)
+if request["ask"] == "info"
+  puts JSON.generate(info: {id: "fixture", name: "Fixture"})
+else
+  path = request.fetch("scan").fetch("options").fetch("path")
+  raise "No repository" unless File.exist?(File.join(path, ".git", "HEAD"))
+  puts JSON.generate(put: [{id: "fixture:acorn", name: "Acorn", kind: "repo", path: path}])
+  puts JSON.generate("complete")
+end
+"#,
+    )
+    .unwrap();
+    h.ok(&[
+        "source",
+        "add",
+        "fixture",
+        &format!("path={}", repo.display()),
+    ]);
+    assert_eq!(
+        h.json(&["list", "--json"])[0]["path"],
+        repo.to_str().unwrap()
+    );
+    let text = fs::read_to_string(&script).unwrap();
+    fs::write(
+        &script,
+        text.replace(
+            "  path = request",
+            "  warn 'scan failed'\n  exit 4\n  path = request",
+        ),
+    )
+    .unwrap();
+    let failed = h.exec(&["list", "--json"]);
+    assert!(!failed.status.success());
+    assert!(String::from_utf8_lossy(&failed.stderr).contains("scan failed"));
+    assert_eq!(
+        serde_json::from_slice::<Value>(&failed.stdout).unwrap()[0]["id"],
+        "fixture:acorn"
+    );
+    fs::create_dir_all(h.path().join("user")).unwrap();
+    let marks = h.path().join("user/marks.json");
+    fs::write(&marks, "broken").unwrap();
+    h.fails(&["tag", "fixture:acorn", "new"]);
+    assert_eq!(fs::read_to_string(marks).unwrap(), "broken");
 }

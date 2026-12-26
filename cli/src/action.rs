@@ -63,10 +63,10 @@ fn perform(effect: Effect) -> Result<()> {
     Ok(())
 }
 
-pub fn run(session: &Session, item: &Item, id: &str, args: &[String]) -> Result<()> {
+pub fn run(session: &Session, item: Option<&Item>, id: &str, args: &[String]) -> Result<()> {
     let host = &session.host;
-    let mut actions = host.actions(item);
-    actions.extend(host.creators(Some(item)));
+    let mut actions = item.map(|i| host.actions(i)).unwrap_or_default();
+    actions.extend(host.creators(item));
     let matches = actions
         .iter()
         .filter(|a| a.id == id || format!("{}:{}", a.plugin, a.id) == id)
@@ -107,14 +107,17 @@ pub fn run(session: &Session, item: &Item, id: &str, args: &[String]) -> Result<
         }
     }
     let (tx, rx) = mpsc::channel();
-    host.run(Some(item), action, &values, move |e| {
+    host.run(item, action, &values, move |e| {
+        if let Event::Item(Step::Say(text)) = &e {
+            eprintln!("{text}");
+        }
         let _ = tx.send(e);
     });
     session.drain();
     let mut result = None;
     loop {
         match rx.recv()? {
-            Event::Item(Step::Say(text)) => eprintln!("{text}"),
+            Event::Item(Step::Say(_)) => (),
             Event::Item(Step::Finished(outcome)) => result = Some(outcome),
             Event::Done(done) => {
                 done?;

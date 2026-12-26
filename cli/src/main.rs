@@ -19,6 +19,7 @@ type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 
 const HELP: &str = "navgator list [QUERY] [--json|--tsv]
          show ID | actions ID | run ID [PLUGIN:]ACTION [key=value ...] [--yes]
+         actions - | run - CREATOR [key=value ...]
          open ID | pick [QUERY]
          tag ID [+TAG|-TAG ...] | note ID [TEXT] | hide ID [true|false]
          source add PLUGIN [key=value ...] | rule add QUERY EFFECT=VALUE ...
@@ -96,6 +97,16 @@ fn command(args: &[String]) -> Result<()> {
         }
         return Ok(());
     }
+    if args[0] == "-" {
+        match (cmd.as_str(), &args[1..]) {
+            ("actions", []) => {
+                println!("{}", serde_json::to_string(&host.creators(None))?);
+                return Ok(());
+            }
+            ("run", [name, rest @ ..]) => return action::run(&session, None, name, rest),
+            _ => (),
+        }
+    }
     let entry = catalog
         .get(&ItemId::new(&args[0]))
         .ok_or_else(|| format!("no item with id {}", args[0]))?;
@@ -114,7 +125,7 @@ fn command(args: &[String]) -> Result<()> {
             actions.extend(host.creators(Some(item)));
             println!("{}", serde_json::to_string(&actions)?)
         }
-        ("run", [name, rest @ ..]) => action::run(&session, item, name, rest)?,
+        ("run", [name, rest @ ..]) => action::run(&session, Some(item), name, rest)?,
         ("tag", []) => println!("{}", json!(item.tags)),
         ("tag", changes) => {
             let mut tags = item.tags.clone();
