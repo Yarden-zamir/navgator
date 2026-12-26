@@ -28,6 +28,9 @@ pub type Values = BTreeMap<String, String>;
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct Info {
+    /// Discovery failed. Keep the plugin visible even without a source.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub problem: Option<Problem>,
     pub id: String,
     pub name: String,
     #[serde(default)]
@@ -366,22 +369,12 @@ pub struct Request {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "ask", rename_all = "kebab-case")]
 pub enum Ask {
-    Info,
     Scan {
         scan: Scan,
-    },
-    Tabs {
-        item: Item,
     },
     Preview {
         item: Item,
         tab: String,
-    },
-    Actions {
-        item: Item,
-    },
-    Creators {
-        near: Option<Item>,
     },
     Run {
         item: Option<Item>,
@@ -396,12 +389,6 @@ pub enum Ask {
         #[serde(default)]
         values: Values,
     },
-    Outlook {
-        item: Option<Item>,
-        action: String,
-        #[serde(default)]
-        values: Values,
-    },
 }
 
 /// One line that an external plugin writes back. The last one is `done` or
@@ -409,17 +396,13 @@ pub enum Ask {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum Answer {
-    Info(Info),
     Put(Vec<Item>),
     Gone(Vec<ItemId>),
     Complete,
-    Tabs(Vec<Tab>),
     Doc(Doc),
-    Actions(Vec<Action>),
     Say(String),
     Finished(Outcome),
     Suggestions(Vec<Suggestion>),
-    Outlook(Outlook),
     Done,
     Failed(Problem),
 }
