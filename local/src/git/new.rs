@@ -17,6 +17,7 @@ use std::{
     fs,
     io::ErrorKind,
     path::{Path, PathBuf},
+    sync::atomic::{AtomicU64, Ordering},
 };
 
 /// The address that git gets, and the owner and name in it.
@@ -135,39 +136,96 @@ fn layout(settings: &Settings, values: &Values) -> NewLayout {
     }
 }
 
-/// Make the folder of a new repo and fill it. When that fails, the folder
-/// goes again: it was not there before, so nothing else is in it.
+/// In the name of a folder that is not finished. The list leaves them out.
+pub const UNFINISHED: &str = ".navgator-new-";
+
+/// Fill a hidden folder beside `path`, and give it its name at the end. So
+/// there is a whole repo or none, also when the Mac loses its power.
 fn fill(
     path: &Path,
     title: &str,
-    work: impl FnOnce() -> Result<(), Failed>,
+    work: impl FnOnce(&Path) -> Result<(), Failed>,
 ) -> Result<PathBuf, Problem> {
     let no = |cause: String| Problem::new(title).because(cause);
-    if let Some(parent) = path.parent() {
-        fs::create_dir_all(parent).map_err(|error| no(error.to_string()))?;
+    let taken = || no(format!("{} is already there", paths::show(path)));
+    let (Some(parent), Some(name)) = (path.parent(), path.file_name()) else {
+        return Err(no(format!("{} is no name for it", paths::show(path))));
+    };
+    fs::create_dir_all(parent).map_err(|error| no(error.to_string()))?;
+    let parent = paths::real(parent);
+    clean_up(&parent);
+    let path = parent.join(name);
+    let new = Unfinished::beside(&path).map_err(|error| no(error.to_string()))?;
+    work(&new.0).map_err(|failed| failed.so(title))?;
+    if path.symlink_metadata().is_ok() {
+        return Err(taken());
     }
-    fs::create_dir(path).map_err(|error| {
-        no(if error.kind() == ErrorKind::AlreadyExists {
-            format!("{} is already there", paths::show(path))
-        } else {
-            error.to_string()
-        })
+    fs::rename(&new.0, &path).map_err(|error| match error.kind() {
+        ErrorKind::DirectoryNotEmpty | ErrorKind::NotADirectory => taken(),
+        _ => no(error.to_string()),
     })?;
-    let path = paths::real(path);
-    match work() {
-        Ok(()) => Ok(path),
-        Err(failed) => {
-            let problem = failed.so(title);
-            Err(match fs::remove_dir_all(&path) {
-                Ok(()) => problem,
-                Err(error) => {
-                    let cause = problem.cause.clone().unwrap_or_default();
-                    let left = paths::show(&path);
-                    problem.because(format!("{cause}\nWhat is left is in {left}: {error}"))
-                }
-            })
+    Ok(path)
+}
+
+/// A folder that goes with this value, unless it got another name.
+struct Unfinished(PathBuf);
+
+impl Unfinished {
+    fn beside(path: &Path) -> std::io::Result<Self> {
+        static NEXT: AtomicU64 = AtomicU64::new(0);
+        let (number, maker) = (NEXT.fetch_add(1, Ordering::Relaxed), std::process::id());
+        let name = super::read::name(path);
+        let new = path.with_file_name(format!(".{name}{UNFINISHED}{maker}-{number}"));
+        fs::create_dir(&new)?;
+        Ok(Self(new))
+    }
+}
+
+impl Drop for Unfinished {
+    fn drop(&mut self) {
+        // What stays is hidden, and `clean_up` tries again.
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
+/// Throw away what an earlier run could not finish. Only a folder with our
+/// name counts, and only when the program that made it is gone.
+fn clean_up(parent: &Path) {
+    for entry in fs::read_dir(parent).into_iter().flatten().flatten() {
+        let name = entry.file_name().to_string_lossy().into_owned();
+        let maker = name.split_once(UNFINISHED);
+        let maker = maker.and_then(|(_, rest)| rest.split_once('-')?.0.parse::<i32>().ok());
+        let Some(maker) = maker.filter(|maker| *maker > 0 && name.starts_with('.')) else {
+            continue;
+        };
+        // SAFETY: signal 0 only asks whether the process is there.
+        let gone = unsafe { libc::kill(maker, 0) } != 0
+            && std::io::Error::last_os_error().raw_os_error() == Some(libc::ESRCH);
+        if gone {
+            // What stays is hidden, and the next run tries again.
+            let _ = fs::remove_dir_all(entry.path());
         }
     }
+}
+
+/// Git writes full paths between a repo and its worktrees. Correct them after
+/// the folder got its name.
+fn reconnect(path: &Path) -> Result<(), Problem> {
+    let bare = path.join(".bare");
+    let entries = fs::read_dir(path).into_iter().flatten().flatten();
+    let trees = entries
+        .map(|entry| entry.path())
+        .filter(|path| path.join(".git").is_file())
+        .map(|path| path.to_string_lossy().into_owned())
+        .collect::<Vec<_>>();
+    if !bare.is_dir() || trees.is_empty() {
+        return Ok(());
+    }
+    let mut args = vec!["worktree", "repair"];
+    args.extend(trees.iter().map(String::as_str));
+    let title = format!("The worktrees in {} need a repair", paths::show(path));
+    let fixed = Git::at(&bare).read(&args);
+    fixed.map(|_| ()).map_err(|failed| failed.so(title))
 }
 
 pub fn clone(
@@ -184,8 +242,8 @@ pub fn clone(
     let title = format!("Cannot clone {}", address.name);
     say(&format!("Cloning into {}", paths::show(&path)));
     let url = address.url.as_str();
-    let made = fill(&path, &title, || {
-        let git = Git::at(&path).until(cancel);
+    let made = fill(&path, &title, |path| {
+        let git = Git::at(path).until(cancel);
         if layout(settings, values) == NewLayout::Clone {
             return git
                 .work(&["clone", "--progress", "--", url, "."], say)
@@ -216,6 +274,7 @@ pub fn clone(
         ];
         git.work(&args, say).map(|_| ())
     })?;
+    reconnect(&made)?;
     finish(&made, format!("Cloned into {}", paths::show(&made)))
 }
 
@@ -228,8 +287,8 @@ pub fn create(
     let no = |(_, wrong): (&str, String)| Problem::new("No new repo").because(wrong);
     let path = target(settings, near, "new", values).map_err(no)?;
     say(&format!("Making {}", paths::show(&path)));
-    let made = fill(&path, "Cannot make the repo", || {
-        let git = Git::at(&path);
+    let made = fill(&path, "Cannot make the repo", |path| {
+        let git = Git::at(path);
         let branch = first_branch(&git);
         if layout(settings, values) == NewLayout::Clone {
             return git.read(&["init", "-b", &branch]).map(|_| ());
@@ -238,6 +297,7 @@ pub fn create(
         let bare = path.join(".bare");
         first_worktree(&Git::at(&bare), &branch, say)
     })?;
+    reconnect(&made)?;
     finish(&made, format!("Made {}", paths::show(&made)))
 }
 
@@ -335,6 +395,7 @@ mod tests {
             assert_eq!(outcome.changed, [path.to_string_lossy()]);
             let files = path.join(checkout);
             assert!(files.join("README.md").is_file(), "{layout}");
+            assert_eq!(desk.git_in(&files, &["status", "--porcelain"]), "");
             let repo = Repo::around(&path).expect("readable").expect("a repo");
             assert_eq!(repo.default_branch().as_deref(), Some("main"));
             assert_eq!(repo.upstream("main"), Some(("origin", "main")));
@@ -368,8 +429,39 @@ mod tests {
                 &|_| {},
             );
             assert!(result.expect_err("no repo").cause.is_some());
-            assert!(!inside.join("missing").exists(), "{layout}");
+            let left = fs::read_dir(&inside).expect("a folder").count();
+            assert_eq!(left, 0, "{layout}");
         }
+    }
+
+    #[test]
+    fn what_an_earlier_run_left_goes_and_a_running_one_stays() {
+        let desk = Desk::new();
+        let origin = desk.origin("acorn/tidepool");
+        let inside = desk.path("code");
+        // A process that ended.
+        let mut child = std::process::Command::new("true").spawn().expect("it runs");
+        child.wait().expect("it ended");
+        let left = |pid: u32| inside.join(format!(".tidepool{UNFINISHED}{pid}-x"));
+        let (old, busy) = (left(child.id()), left(std::process::id()));
+        let other = inside.join(".tidepool-1-x");
+        for folder in [&old, &busy, &other] {
+            fs::create_dir_all(folder.join(".git")).expect("a folder");
+        }
+        let values = values(&[
+            ("url", origin.to_str().expect("text")),
+            ("inside", inside.to_str().expect("text")),
+        ]);
+        let heard = std::cell::RefCell::new(Vec::new());
+        let say = |_: &str| {
+            // While it works, nothing has the name yet.
+            heard.borrow_mut().push(inside.join("tidepool").exists());
+        };
+        let usual = Settings::default();
+        clone(&usual, None, &values, &Cancel::default(), &say).expect("a clone");
+        assert!(heard.borrow().iter().all(|there| !there));
+        assert!(inside.join("tidepool/README.md").exists());
+        assert!(!old.exists() && busy.exists() && other.exists());
     }
 
     #[test]

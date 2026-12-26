@@ -30,7 +30,7 @@ pub fn is_private(url: &Url) -> bool {
     }
 }
 
-fn private_ip(ip: IpAddr) -> bool {
+pub fn private_ip(ip: IpAddr) -> bool {
     match ip {
         IpAddr::V4(ip) => {
             let [a, b, ..] = ip.octets();

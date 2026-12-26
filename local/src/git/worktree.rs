@@ -21,6 +21,9 @@ use std::{
 
 /// Pull requests stay apart from branches, so that no fetch cleans them up.
 const PULLS: &str = "refs/navgator/pull";
+/// The version that the branch here had last. A fetch does not move it, only a
+/// branch that follows does.
+const FOLLOWED: &str = "refs/navgator/followed";
 
 /// What a form means before anything happens.
 pub struct Plan {
@@ -108,6 +111,9 @@ pub fn add(
         // It can have new commits since it was opened.
         let state = fetch_pull(repo, remote, *number, &git, say)
             .and_then(|pull| bring_forward(repo, &plan.want.branch(), &pull, Some(open), cancel));
+        if matches!(state, Ok(Forward::Same | Forward::Behind)) {
+            followed(repo, *number);
+        }
         let what = match state {
             Ok(state) => state.say(),
             Err(problem) => problem.to_string(),
@@ -138,12 +144,13 @@ pub fn add(
         start = fetch(repo, &plan, &git, cancel, say);
     }
     let start = start?;
-    if cancel.is_cancelled() {
-        return Err(no("Stopped".to_string()));
-    }
     let branch = plan.want.branch();
     let folder = paths::show(&plan.path);
     say(&format!("Making {folder}"));
+    // From here on it runs to its end: half a worktree helps nobody.
+    if cancel.is_cancelled() {
+        return Err(no("Stopped".to_string()));
+    }
     let made = make(repo, settings, &plan, start.as_deref(), say);
     // A hook can fail after git made the worktree, and a program can choose
     // another place. What is there now is what counts.
@@ -169,11 +176,12 @@ pub fn add(
     };
     follow(repo, &plan.want, &branch, say);
     let mut text = format!("{branch} is in {}", paths::show(&path));
-    if let (Want::Pull { number, .. }, None) = (&plan.want, &start) {
-        // The branch is from before.
+    if let Want::Pull { number, .. } = &plan.want {
         let new = format!("{PULLS}/{number}");
-        if forward(repo, &branch, &Pull { new, old: None })? == Forward::Differs {
-            text = format!("{text}. {}", Forward::Differs.say());
+        // A branch from before can have commits of the user.
+        match forward(repo, &branch, &Pull { new, old: None })? {
+            Forward::Differs => text = format!("{text}. {}", Forward::Differs.say()),
+            Forward::Same | Forward::Behind => followed(repo, *number),
         }
     }
     Ok(done(repo, &path, text))
@@ -252,7 +260,8 @@ fn fetch_pull(
 ) -> Result<Pull, Problem> {
     say(&format!("Fetching pull request {number}"));
     let to = format!("{PULLS}/{number}");
-    let old = git.read(&["rev-parse", "--verify", "--quiet", &to]);
+    let known = |name: &str| git.read(&["rev-parse", "--verify", "--quiet", name]);
+    let old = known(&format!("{FOLLOWED}/{number}")).or_else(|_| known(&to));
     let from = match repo.remote() {
         Some(remote) => remote.pull_ref(number),
         None => format!("refs/pull/{number}/head"),
@@ -288,6 +297,14 @@ impl Forward {
         }
         .to_string()
     }
+}
+
+/// The branch has nothing of an older version any more, or has this one.
+fn followed(repo: &Repo, number: u64) {
+    let (name, new) = (format!("{FOLLOWED}/{number}"), format!("{PULLS}/{number}"));
+    // Without it, a later version that starts over counts as different, and
+    // nothing is lost.
+    let _ = Git::at(&repo.common).read(&["update-ref", &name, &new]);
 }
 
 fn forward(repo: &Repo, branch: &str, pull: &Pull) -> Result<Forward, Problem> {
@@ -345,6 +362,9 @@ fn bring_forward(
         return Err(Problem::new(title).because("Its files have changes"));
     }
     keep_files(checkout, &pull.new, cancel, &title)?;
+    if cancel.is_cancelled() {
+        return Err(Problem::new(title).because("Stopped"));
+    }
     let args = [
         "checkout",
         "--quiet",
@@ -488,14 +508,14 @@ pub fn switch(
         open: None,
     };
     let start = fetch(repo, &plan, &git, cancel, say)?;
-    if cancel.is_cancelled() {
-        return Err(no("Stopped".to_string()));
-    }
     say(&format!("Switching to {branch}"));
     let title = format!("Cannot switch to {branch}");
     let to = start.clone();
     let to = to.unwrap_or_else(|| format!("refs/heads/{branch}"));
     keep_files(checkout, &to, cancel, &title)?;
+    if cancel.is_cancelled() {
+        return Err(no("Stopped".to_string()));
+    }
     let mut args = vec!["switch", "--no-overwrite-ignore"];
     match start.as_deref() {
         Some(start) => args.extend(["--no-track", "-c", &branch, start]),
@@ -596,9 +616,18 @@ pub fn remove(
         ));
     };
     let pulls = format!("--glob={PULLS}/*");
+    let old_pulls = format!("--glob={FOLLOWED}/*");
     let count = Git::at(&real)
         .until(cancel)
-        .read(&["rev-list", "--count", "HEAD", "--not", "--remotes", &pulls])
+        .read(&[
+            "rev-list",
+            "--count",
+            "HEAD",
+            "--not",
+            "--remotes",
+            &pulls,
+            &old_pulls,
+        ])
         .map_err(|failed| failed.so(unsure))?;
     match count.trim().parse::<usize>() {
         Ok(0) => {}
@@ -629,6 +658,10 @@ pub fn remove(
     }
 
     say(&format!("Removing {name}"));
+    // The next step cannot be undone, and it runs to its end.
+    if cancel.is_cancelled() {
+        return Err(keep("Stopped".to_string()));
+    }
     // Git looks for changes once more by itself.
     Git::at(&repo.common)
         .work(&["worktree", "remove", "--", &real.to_string_lossy()], say)

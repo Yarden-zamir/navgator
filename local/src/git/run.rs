@@ -103,6 +103,7 @@ impl<'a> Git<'a> {
             say: &|_| {},
             enough: &|out| !out.is_empty(),
             behind: true,
+            input: Vec::new(),
         };
         drive(task).map(|out| !out.is_empty())
     }
@@ -141,6 +142,7 @@ fn run(
         say,
         enough: &|_| false,
         behind: false,
+        input: Vec::new(),
     })?;
     Ok(String::from_utf8_lossy(&out).into_owned())
 }

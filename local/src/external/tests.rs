@@ -122,6 +122,48 @@ fn timeout_and_cancel_stop_descendants() {
     }
 }
 #[test]
+fn a_helper_that_stays_holds_up_nobody() {
+    // It keeps the output of the program open.
+    let body = r#"sleep 300 & echo $! > helper; echo '{"put":[]}'; echo '"done"'"#;
+    let dir = fixture(1, body);
+    let plugin = External::load(dir.path()).unwrap();
+    let start = Instant::now();
+    let ask = Ask::Scan {
+        scan: Scan::default(),
+    };
+    let answers = plugin.exchange(ask, &Cancel::default(), Some).unwrap();
+    assert_eq!(answers, [Answer::Put(vec![])]);
+    // The limit of the plugin is a minute.
+    assert!(start.elapsed() < Duration::from_secs(50));
+    let helper = fs::read_to_string(dir.path().join("helper")).unwrap();
+    // SAFETY: a plain system call about a process of this test.
+    unsafe { libc::kill(helper.trim().parse().unwrap(), libc::SIGKILL) };
+}
+
+#[test]
+fn a_program_can_say_where_it_could_not_look() {
+    let dir = fixture(
+        1,
+        r#"echo '{"unsure":["acorn:ferry"]}'; printf '"complete"'"#,
+    );
+    let plugin = External::load(dir.path()).unwrap();
+    let (tx, rx) = std::sync::mpsc::channel();
+    plugin.scan(
+        &Scan::default(),
+        Sink::new(Cancel::default(), move |e| tx.send(e).unwrap()),
+    );
+    let batches = rx.iter().map_while(|event| match event {
+        Event::Item(batch) => Some(batch),
+        Event::Done(result) => {
+            result.unwrap();
+            None
+        }
+    });
+    let unsure = Batch::Unsure(vec![ItemId::new("acorn:ferry")]);
+    assert_eq!(batches.collect::<Vec<_>>(), [unsure, Batch::Complete]);
+}
+
+#[test]
 fn partial_preview_arrives_before_the_process_finishes() {
     let dir = fixture(
         1,

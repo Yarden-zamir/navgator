@@ -1,5 +1,5 @@
 use super::*;
-use crate::{doc::Block, plugin::Outcome, world::Job};
+use crate::{doc::Block, world::Job};
 use std::collections::HashMap;
 
 /// Runs every job at once or when told, and keeps files in memory.
@@ -769,49 +769,6 @@ fn only_those_who_live_from_files_hear_of_the_disk() {
     assert_eq!(looks(), [0, 0, 0]);
 }
 
-/// Does its work whatever it hears, and says so.
-struct Deaf;
-
-impl Plugin for Deaf {
-    fn info(&self) -> Info {
-        Info {
-            id: "deaf".to_string(),
-            ..Info::default()
-        }
-    }
-    fn run(&self, _: Option<&Item>, _: &str, _: &Values, sink: Sink<Step>) {
-        assert!(sink.cancel.is_cancelled());
-        sink.put(Step::Say("half way".to_string()));
-        sink.put(Step::Finished(Outcome {
-            say: "done".to_string(),
-            ..Outcome::default()
-        }));
-        sink.done(Ok(()));
-    }
-}
-
-#[test]
-fn a_result_arrives_also_after_a_stop() {
-    let desk = Arc::new(Desk::default());
-    let host = Host::start(Arc::clone(&desk) as _, vec![Arc::new(Deaf) as _]);
-    let action = Action {
-        plugin: "deaf".to_string(),
-        ..Action::new("work", "Work", "")
-    };
-    let heard = Arc::new(Mutex::new(Vec::new()));
-    let put = Arc::clone(&heard);
-    let cancel = host.run(None, &action, &Values::new(), move |event| {
-        lock(&put).push(match event {
-            Event::Item(Step::Say(text)) => text,
-            Event::Item(Step::Finished(outcome)) => outcome.say,
-            Event::Done(result) => format!("end {}", result.is_ok()),
-        });
-    });
-    cancel.cancel();
-    desk.work();
-    assert_eq!(*lock(&heard), ["done", "end true"]);
-}
-
 #[test]
 fn an_old_config_has_a_way_out() {
     let (desk, fake) = (Arc::new(Desk::default()), Arc::new(Fake::default()));
@@ -849,4 +806,27 @@ fn a_failed_look_is_due_again_soon() {
     let first = starts(700);
     assert_eq!(starts(710), first, "not at once");
     assert!(starts(740) > first);
+}
+
+#[test]
+fn a_stopped_run_that_finished_says_so() {
+    let fleet = Arc::new(Counting {
+        id: "fleet",
+        paths: false,
+        looks: Mutex::default(),
+    });
+    let desk = Arc::new(Desk::default());
+    let host = Host::start(Arc::clone(&desk) as _, vec![fleet]);
+    let action = Action {
+        plugin: "fleet".to_string(),
+        ..Action::default()
+    };
+    let heard = Arc::new(Mutex::new(Vec::new()));
+    let put = Arc::clone(&heard);
+    let cancel = host.run(None, &action, &Values::new(), move |event| {
+        lock(&put).push(matches!(event, Event::Item(Step::Finished(_))));
+    });
+    cancel.cancel();
+    desk.work();
+    assert_eq!(lock(&heard)[..], [true, false]);
 }
