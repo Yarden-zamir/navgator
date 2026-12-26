@@ -6,10 +6,10 @@ const picked = (name) => document.querySelector(`input[name=${name}]:checked`).v
 const small = matchMedia("(max-width: 699px)");
 let frame, app, waiting;
 
-const address = () => `demo/?theme=${picked("theme")}&mode=${picked("mode")}`;
+const address = (wish = {}) =>
+  `demo/?${new URLSearchParams({ theme: picked("theme"), mode: picked("mode"), ...wish })}`;
 
 function begin(then) {
-  if (small.matches) return location.assign(address());
   if (then) waiting = then;
   if (frame) return app && then && run();
   frame = document.createElement("iframe");
@@ -41,7 +41,7 @@ function show(what) {
 }
 
 start.addEventListener("click", (event) => {
-  if (event.metaKey || event.ctrlKey) return;
+  if (small.matches || event.metaKey || event.ctrlKey) return;
   event.preventDefault();
   inDemo(() => {});
 });
@@ -95,6 +95,7 @@ document.addEventListener("click", ({ target }) => {
   const button = target.closest?.("[data-search], [data-show]");
   if (!button) return;
   const { search, show: what } = button.dataset;
+  if (small.matches) return location.assign(address(what ? { show: what } : { search }));
   inDemo((app) => {
     if (what) return show(what);
     if ($("sets").firstElementChild.getAttribute("aria-pressed") !== "true") show("projects");

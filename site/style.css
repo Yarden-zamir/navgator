@@ -101,6 +101,7 @@ pre b{display:block;margin:-4px 0 8px;font-weight:700;color:var(--muted)}
 .shot{margin:0;overflow:hidden}
 .shot div{background:center/cover no-repeat}
 .held{aspect-ratio:760/330;background-image:var(--shot-held)!important}
+.previews{aspect-ratio:900/560;background-image:var(--shot-previews)!important}
 .servers{aspect-ratio:900/560;background-image:var(--shot-servers)!important}
 .tree,.tree ul{list-style:none;margin:0;padding:0}
 .tree{padding:10px;font-size:1.02rem}

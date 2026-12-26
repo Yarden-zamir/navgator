@@ -1,0 +1,41 @@
+name: site
+
+# Builds the website with the demo. ci.yml calls it for each pull request.
+# Only a run that you start by hand on main also deploys it, with kitshn.
+on:
+  workflow_call:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          toolchain: "1.100.1"
+          targets: wasm32-unknown-unknown
+      - run: |
+          scripts/site-tools.sh "$RUNNER_TEMP/tools"
+          echo "$RUNNER_TEMP/tools" >> "$GITHUB_PATH"
+      - run: scripts/build-site.sh
+      - uses: actions/upload-artifact@v7
+        with:
+          name: site
+          path: site/dist
+
+  deploy:
+    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main'
+    needs: build
+    permissions:
+      contents: read
+      id-token: write
+    uses: Yarden-zamir/kitshn/.github/workflows/kitshn-deploy.yml@main
+    with:
+      artifact: site
+      artifact-path: site/dist

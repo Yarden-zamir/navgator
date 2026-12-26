@@ -110,7 +110,7 @@ const checks = [
     await shot("mistake");
   }],
   ["examples", { colorScheme: "dark" }, async (page, shot) => {
-    await page.click("section.flip .needs");
+    await page.click("#servers .needs");
     await started(page);
     await page.waitForTimeout(1500);
     assert.match(await config(page), /plugin = "fleet"/);
@@ -127,6 +127,9 @@ const checks = [
     await page.waitForFunction(() => performance.getEntriesByName("shown").length, null, { timeout: 40_000 });
     await page.waitForTimeout(1500);
     await shot("demo");
+    await page.goBack();
+    await page.click("#servers .needs");
+    await page.waitForFunction(() => window.navgator?.config().includes('plugin = "fleet"'), null, { timeout: 40_000 });
   }],
   ["phone-dark", { viewport: { width: 390, height: 844 }, colorScheme: "dark" }, (_, shot) => shot("whole", true)],
   ["no-script", { javaScriptEnabled: false }, async (page, shot) => {

@@ -79,6 +79,8 @@ try {
     performance.mark("shown");
     tell("ready");
     changed();
+    if (ask.has("show")) app.show(ask.get("show"));
+    if (ask.has("search")) app.search(ask.get("search"));
   }));
 } catch (error) {
   console.error(error);

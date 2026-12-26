@@ -63,6 +63,8 @@ for (const mode of ["light", "dark"]) {
       await page.waitForTimeout(700);
     }, { x: 0, y: 150, width: 760, height: 330 }));
   jobs.push(() =>
+    shoot(`previews-${mode}`, { width: 900, height: 560 }, `${look}&search=lantern`));
+  jobs.push(() =>
     shoot(`servers-${mode}`, { width: 900, height: 560 }, look, async (page) => {
       await page.evaluate(() => window.navgator.show("servers"));
       await page.waitForTimeout(500);
