@@ -5,7 +5,7 @@
 //! the remaining fields of the active kind appear below; and the resulting
 //! path updates live. Switching kinds with Tab changes nothing the user typed.
 
-pub mod action_menu;
+pub mod actions;
 mod draw;
 pub mod input;
 

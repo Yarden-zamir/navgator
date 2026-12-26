@@ -25,7 +25,7 @@ impl Shell {
             .unwrap_or_default();
         let active_creator = sheet.active_creator();
         let verb = active_creator
-            .map(|creator| creator.label.clone())
+            .map(|creator| confirm_verb(&creator.label))
             .unwrap_or_else(|| "Create".to_string());
         let smart_active = sheet.focus == CreateFocus::Smart;
         let smart_wrong = sheet.primary_wrong(cx);
@@ -190,15 +190,34 @@ impl Shell {
                             .child(last)
                     })),
             )
-            .footer(
-                div()
-                    .flex_1()
-                    .text_size(rems(ui.size.small))
-                    .text_color(palette.muted)
-                    .when(sheet.creators.len() > 1, |hint| {
-                        hint.child("⇥ switch kind · ↓ options")
-                    }),
-            )
+            .footer(div().flex_1().flex().items_center().gap(rems(0.75)).when(
+                sheet.creators.len() > 1,
+                |hints| {
+                    hints
+                        .child(
+                            Button::of(Command::Accept, Kind::Hint)
+                                .label("Switch kind")
+                                .on_click(cx.listener(|this, _, window, cx| {
+                                    let next = match &this.overlay {
+                                        Some(crate::shell::Overlay::Create(sheet))
+                                            if !sheet.creators.is_empty() =>
+                                        {
+                                            Some((sheet.active + 1) % sheet.creators.len())
+                                        }
+                                        _ => None,
+                                    };
+                                    if let Some(next) = next {
+                                        this.select_create_kind(next, true, window, cx);
+                                    }
+                                })),
+                        )
+                        .child(
+                            Button::of(Command::Down, Kind::Hint)
+                                .label("Options")
+                                .on_click(cx.listener(|_, _, _, _| {})),
+                        )
+                },
+            ))
             .footer(
                 Button::of(Command::Back, Kind::Plain)
                     .label("Cancel")
@@ -319,5 +338,52 @@ impl Shell {
             .border_color(ui.palette.hairline)
             .children(rows)
             .into_any_element()
+    }
+}
+
+/// Turn a creator's label into a button verb, respecting the creator's own
+/// label first (e.g. `"Clone"` -> `"Clone"`, `"Worktree"` -> `"Create worktree"`,
+/// `"New repo"` -> `"Create repo"`).
+pub(crate) fn confirm_verb(label: &str) -> String {
+    let trimmed = label.trim();
+    if trimmed.is_empty() {
+        return "Create".to_string();
+    }
+    let first = trimmed.split_whitespace().next().unwrap_or("");
+    let verbs = [
+        "create", "clone", "add", "make", "open", "start", "init", "generate", "import", "run",
+        "connect", "install",
+    ];
+    if verbs.iter().any(|verb| first.eq_ignore_ascii_case(verb)) {
+        return trimmed.to_string();
+    }
+    if let Some(rest) = trimmed
+        .strip_prefix("New ")
+        .or_else(|| trimmed.strip_prefix("new "))
+    {
+        return format!("Create {rest}");
+    }
+    let mut chars = trimmed.chars();
+    let lower_first = chars
+        .next()
+        .map(|ch| ch.to_lowercase().to_string())
+        .unwrap_or_default();
+    format!("Create {lower_first}{}", chars.as_str())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::confirm_verb;
+
+    #[test]
+    fn confirm_verb_respects_creator_labels() {
+        assert_eq!(confirm_verb("Worktree"), "Create worktree");
+        assert_eq!(confirm_verb("Scratch folder"), "Create scratch folder");
+        assert_eq!(confirm_verb("New repo"), "Create repo");
+        assert_eq!(confirm_verb("New repo on GitHub"), "Create repo on GitHub");
+        assert_eq!(confirm_verb("Clone"), "Clone");
+        assert_eq!(confirm_verb("Clone a repo"), "Clone a repo");
+        assert_eq!(confirm_verb("Add host"), "Add host");
+        assert_eq!(confirm_verb(""), "Create");
     }
 }

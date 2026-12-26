@@ -274,6 +274,66 @@ pub fn inline_edit_failed_save(_ui: &mut Ui) {
     assert_eq!(err.as_deref(), Some("Disk is read-only"));
 }
 
+pub fn inline_under_row_positions(ui: &mut Ui) {
+    use gpui::{px, size};
+    use navgator_app::shell::PaneId;
+
+    // 1. First row: tags & note directly under row 0.
+    ui.keys("ctrl-t");
+    assert!(ui.with(|shell, _, cx| shell.list.read(cx).editing().is_some()));
+    ui.shot("inline-first-tags");
+    ui.keys("escape cmd-shift-n");
+    ui.shot("inline-first-note");
+    ui.keys("escape");
+
+    // 2. Middle row: tags directly under a middle row, pushing rows below down.
+    ui.keys("down down down down down ctrl-t");
+    ui.shot("inline-middle-tags");
+    ui.keys("escape");
+
+    // 3. Last row: jump to last item, open tags & note, fully scrolled into view.
+    ui.keys("cmd-down ctrl-t");
+    ui.shot("inline-last-tags");
+    ui.keys("escape cmd-shift-n");
+    ui.shot("inline-last-note");
+    ui.keys("escape");
+
+    // 4. Nested worktree: expand first repo, move to child worktree, open tags.
+    ui.keys("cmd-up right down ctrl-t");
+    assert!(ui.selected().starts_with("  "), "on nested worktree");
+    ui.shot("inline-nested-tags");
+    ui.keys("escape");
+
+    // 5. Triggering tag/note edit while preview is focused opens at the row in the list.
+    ui.keys("tab");
+    assert_eq!(ui.with(|shell, _, _| shell.pane), PaneId::Preview);
+    command(ui, Command::EditTags);
+    assert_eq!(ui.with(|shell, _, _| shell.pane), PaneId::List);
+    assert!(ui.with(|shell, _, cx| shell.list.read(cx).editing().is_some()));
+    ui.keys("escape");
+
+    // 6. Compact dark (tokyo-night) and roomy light (quiet) on a shorter window
+    //    so last-row scrolling is exercised, plus create sheet button & keycaps.
+    for (label, theme, mode, density) in [
+        ("compact-dark", "tokyo-night", "dark", "compact"),
+        ("roomy-light", "quiet", "light", "roomy"),
+    ] {
+        let cfg = format!(
+            "[look]\ntheme = \"{theme}\"\nmode = \"{mode}\"\ndensity = \"{density}\"\n{}",
+            crate::demo::CONFIG
+        );
+        let mut alt = Ui::open(&cfg, size(px(1280.), px(560.)));
+        alt.keys("cmd-n");
+        alt.picture(&format!("round2-{label}-create"));
+        alt.keys("escape right down ctrl-t");
+        alt.picture(&format!("round2-{label}-nested-tags"));
+        alt.keys("escape cmd-down ctrl-t");
+        alt.picture(&format!("round2-{label}-last-tags"));
+        alt.keys("escape cmd-shift-n");
+        alt.picture(&format!("round2-{label}-last-note"));
+    }
+}
+
 pub fn hide(ui: &mut Ui) {
     ui.text("gravel");
     command(ui, Command::Hide);

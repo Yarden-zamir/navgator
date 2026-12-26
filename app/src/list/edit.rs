@@ -1,11 +1,12 @@
 //! Inline editing in the list pane: rename in the row (F2), tags with
-//! completion and removal (Ctrl+T), and notes where they show (Cmd+Shift+N).
+//! completion and removal (Ctrl+T), and notes (Cmd+Shift+N) directly under
+//! the selected row.
 //!
 //! Esc puts back, Enter saves, and a failed save keeps the text and shows why.
 
 use super::{ListEvent, ListPane};
 use crate::{
-    components::{glyph, input, row, tag},
+    components::{glyph, input, row, tag, Button, Kind},
     theme::Shapes,
     ui::Ui,
 };
@@ -15,10 +16,14 @@ use gpui::{
 };
 use gpui_component::input::{InputEvent, InputState};
 use navgator_core::{
-    command::{Chord, Mods},
+    command::{Chord, Command, Mods},
     item::{Item, ItemId},
 };
 use std::collections::BTreeMap;
+
+/// Rows rendered above and below the edited row when the inline editor pushes
+/// rows down inside the list.
+const EDIT_WINDOW: usize = 40;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum EditKind {
@@ -44,6 +49,12 @@ pub struct InlineEdit {
 impl InlineEdit {
     pub fn text(&self, cx: &gpui::App) -> String {
         self.input.read(cx).value().to_string()
+    }
+
+    /// Whether this edit opens a panel directly under the selected row.
+    pub fn opens_under_row(&self) -> bool {
+        matches!(self.kind, EditKind::Tags | EditKind::Note)
+            || (self.kind == EditKind::Name && self.problem.is_some())
     }
 }
 
@@ -97,8 +108,19 @@ impl ListPane {
             _sub: sub,
         });
         self.update_tag_suggestions(cx);
+        self.scroll_to_inline_editor();
         focus_input.update(cx, |input, cx| input.focus(window, cx));
         cx.notify();
+    }
+
+    /// Scroll the inline-edit list so the editor panel directly below `self.at`
+    /// (including suggestions and when `self.at` is the last row) is fully in view.
+    fn scroll_to_inline_editor(&self) {
+        if self.edit.as_ref().is_some_and(InlineEdit::opens_under_row) {
+            let start = self.at.saturating_sub(EDIT_WINDOW);
+            let editor_child_index = (self.at - start) + 1;
+            self.edit_scroll.scroll_to_item(editor_child_index);
+        }
     }
 
     pub fn cancel_edit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -123,6 +145,7 @@ impl ListPane {
                     .update(cx, |input, cx| input.set_value(rest, window, cx));
             }
             self.update_tag_suggestions(cx);
+            self.scroll_to_inline_editor();
         }
         cx.notify();
     }
@@ -172,6 +195,7 @@ impl ListPane {
             }
         }
         self.update_tag_suggestions(cx);
+        self.scroll_to_inline_editor();
         cx.notify();
     }
 
@@ -194,6 +218,7 @@ impl ListPane {
         edit.input
             .update(cx, |input, cx| input.set_value(String::new(), window, cx));
         self.update_tag_suggestions(cx);
+        self.scroll_to_inline_editor();
         cx.notify();
     }
 
@@ -237,6 +262,7 @@ impl ListPane {
                 if let Some(edit) = &mut self.edit {
                     edit.problem = Some(problem.title);
                 }
+                self.scroll_to_inline_editor();
                 cx.notify();
             }
         }
@@ -295,6 +321,7 @@ impl ListPane {
                 edit.tags.pop();
                 edit.problem = None;
                 self.update_tag_suggestions(cx);
+                self.scroll_to_inline_editor();
                 cx.notify();
                 true
             }
@@ -332,61 +359,107 @@ impl ListPane {
         )
     }
 
-    /// Inline bar for editing tags or a note, or showing the selected item's
-    /// note (click to edit in place) or a failed rename error.
-    pub(super) fn inline_bar(&self, ui: &Ui, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let palette = ui.palette;
-        if let Some(edit) = &self.edit {
-            return match edit.kind {
-                EditKind::Name => edit.problem.as_ref().map(|problem| {
-                    div()
-                        .flex_none()
-                        .px(rems(ui.size.pane))
-                        .py(rems(0.3))
-                        .bg(palette.error)
-                        .text_color(palette.error_ink)
-                        .text_size(rems(ui.size.small))
-                        .border_t_1()
-                        .border_color(palette.hairline)
-                        .child(problem.clone())
-                        .into_any_element()
-                }),
-                EditKind::Tags => Some(self.inline_tags_bar(edit, ui, cx)),
-                EditKind::Note => Some(self.inline_note_bar(edit, ui, cx)),
-            };
-        }
-        // When not editing, show the selected item's note in place so clicking
-        // it edits it right where it shows.
-        let entry = self.entry()?;
-        let note = entry.note.as_ref()?;
-        let item = entry.item.clone();
-        Some(
-            div()
-                .id("inline-note-view")
-                .flex_none()
-                .px(rems(ui.size.pane))
-                .py(rems(0.35))
-                .flex()
-                .items_center()
-                .gap(rems(0.4))
-                .bg(palette.raised)
-                .border_t_1()
-                .border_color(palette.hairline)
-                .text_size(rems(ui.size.small))
-                .text_color(palette.muted)
-                .cursor(CursorStyle::PointingHand)
-                .hover(move |style| style.text_color(palette.ink))
-                .child(glyph("\u{f249}", ui))
-                .child(div().flex_1().min_w_0().truncate().child(note.clone()))
-                .on_click(cx.listener(move |this, _, window, cx| {
-                    cx.stop_propagation();
-                    this.start_edit(EditKind::Note, &item, window, cx);
-                }))
-                .into_any_element(),
-        )
+    /// Render the list with the inline editor inserted directly beneath the
+    /// selected row, pushing rows below it down, and scrollable so even the
+    /// last row's editor is completely visible.
+    pub(super) fn body_with_inline_editor(
+        &self,
+        edit: &InlineEdit,
+        ui: &Ui,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let count = self.lines.len();
+        let at = self.at.min(count.saturating_sub(1));
+        let start = at.saturating_sub(EDIT_WINDOW);
+        let end = (at + EDIT_WINDOW + 1).min(count);
+        let depth = self.row_at(at).map_or(0, |row| row.depth);
+
+        let before = (start..=at)
+            .map(|i| self.line(i, ui, cx))
+            .collect::<Vec<_>>();
+        let editor = self.inline_under_row(edit, depth, ui, cx);
+        let after = ((at + 1)..end)
+            .map(|i| self.line(i, ui, cx))
+            .collect::<Vec<_>>();
+
+        div()
+            .id("rows-edit")
+            .size_full()
+            .overflow_y_scroll()
+            .track_scroll(&self.edit_scroll)
+            .pt(rems(0.3))
+            .pb(rems(0.5))
+            .flex()
+            .flex_col()
+            .children(before)
+            .child(editor)
+            .children(after)
+            .into_any_element()
     }
 
-    fn inline_tags_bar(&self, edit: &InlineEdit, ui: &Ui, cx: &mut Context<Self>) -> AnyElement {
+    fn inline_under_row(
+        &self,
+        edit: &InlineEdit,
+        depth: usize,
+        ui: &Ui,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let palette = ui.palette;
+        let indent = ui.size.side + ui.size.indent * depth as f32;
+        let card = match edit.kind {
+            EditKind::Name => div()
+                .px(rems(0.5))
+                .py(rems(0.3))
+                .rounded(palette.corner())
+                .bg(palette.error)
+                .text_color(palette.error_ink)
+                .text_size(rems(ui.size.small))
+                .child(edit.problem.clone().unwrap_or_default())
+                .into_any_element(),
+            EditKind::Tags => self.inline_tags_panel(edit, ui, cx),
+            EditKind::Note => self.inline_note_panel(edit, ui, cx),
+        };
+        div()
+            .id("inline-editor-slot")
+            .flex_none()
+            .pl(rems(indent))
+            .pr(rems(ui.size.side))
+            .py(rems(0.3))
+            .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .child(card)
+            .into_any_element()
+    }
+
+    fn edit_header(
+        &self,
+        sign: &'static str,
+        title: &'static str,
+        ui: &Ui,
+        cx: &Context<Self>,
+    ) -> AnyElement {
+        let palette = ui.palette;
+        div()
+            .flex()
+            .items_center()
+            .gap(rems(0.4))
+            .text_size(rems(ui.size.small))
+            .child(glyph(sign, ui).text_color(palette.accent))
+            .child(div().font_weight(FontWeight::BOLD).child(title))
+            .child(div().flex_1())
+            .child(
+                Button::of(Command::Confirm, Kind::Hint)
+                    .label("Save")
+                    .on_click(cx.listener(|this, _, window, cx| this.commit_edit(window, cx))),
+            )
+            .child(
+                Button::of(Command::Back, Kind::Hint)
+                    .label("Cancel")
+                    .on_click(cx.listener(|this, _, window, cx| this.cancel_edit(window, cx))),
+            )
+            .into_any_element()
+    }
+
+    fn inline_tags_panel(&self, edit: &InlineEdit, ui: &Ui, cx: &mut Context<Self>) -> AnyElement {
         let palette = ui.palette;
         let chips = edit.tags.iter().enumerate().map(|(index, name)| {
             tag(name, true, ui)
@@ -426,32 +499,14 @@ impl ListPane {
                 }))
             });
         div()
-            .flex_none()
-            .px(rems(ui.size.pane))
-            .py(rems(0.45))
+            .p(rems(0.45))
             .flex()
             .flex_col()
             .gap(rems(0.35))
             .bg(palette.raised)
-            .border_t_1()
+            .outlined(&palette)
             .border_color(palette.accent)
-            .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation())
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap(rems(0.4))
-                    .text_size(rems(ui.size.small))
-                    .child(glyph("\u{f02b}", ui).text_color(palette.accent))
-                    .child(div().font_weight(FontWeight::BOLD).child("Tags"))
-                    .child(
-                        div()
-                            .flex_1()
-                            .text_right()
-                            .text_color(palette.muted)
-                            .child("↵ save · esc cancel"),
-                    ),
-            )
+            .child(self.edit_header("\u{f02b}", "Tags", ui, cx))
             .child(
                 div()
                     .px(rems(0.4))
@@ -492,35 +547,17 @@ impl ListPane {
             .into_any_element()
     }
 
-    fn inline_note_bar(&self, edit: &InlineEdit, ui: &Ui, _cx: &mut Context<Self>) -> AnyElement {
+    fn inline_note_panel(&self, edit: &InlineEdit, ui: &Ui, cx: &mut Context<Self>) -> AnyElement {
         let palette = ui.palette;
         div()
-            .flex_none()
-            .px(rems(ui.size.pane))
-            .py(rems(0.45))
+            .p(rems(0.45))
             .flex()
             .flex_col()
             .gap(rems(0.35))
             .bg(palette.raised)
-            .border_t_1()
+            .outlined(&palette)
             .border_color(palette.accent)
-            .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation())
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap(rems(0.4))
-                    .text_size(rems(ui.size.small))
-                    .child(glyph("\u{f249}", ui).text_color(palette.accent))
-                    .child(div().font_weight(FontWeight::BOLD).child("Note"))
-                    .child(
-                        div()
-                            .flex_1()
-                            .text_right()
-                            .text_color(palette.muted)
-                            .child("↵ save · esc cancel"),
-                    ),
-            )
+            .child(self.edit_header("\u{f249}", "Note", ui, cx))
             .child(
                 div()
                     .px(rems(0.45))

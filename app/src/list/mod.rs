@@ -11,7 +11,7 @@ use crate::{
     ui::Ui,
 };
 use gpui::{
-    prelude::*, Context, Entity, EventEmitter, ScrollStrategy, Subscription,
+    prelude::*, Context, Entity, EventEmitter, ScrollHandle, ScrollStrategy, Subscription,
     UniformListScrollHandle, Window,
 };
 use navgator_core::{
@@ -79,6 +79,7 @@ pub struct ListPane {
     /// The width of the pane in rems.
     pub width: f32,
     pub edit: Option<InlineEdit>,
+    pub edit_scroll: ScrollHandle,
     _changes: Subscription,
 }
 
@@ -111,6 +112,7 @@ impl ListPane {
             narrow: false,
             width: 40.,
             edit: None,
+            edit_scroll: ScrollHandle::new(),
             _changes: changes,
         }
     }
