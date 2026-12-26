@@ -1,5 +1,8 @@
 use crate::Ui;
-use gpui::{Modifiers, MouseButton};
+use gpui::{point, px, size, Modifiers, MouseButton, ScrollDelta, ScrollEvent};
+
+/// Where the rows end in a window of 1280 points.
+const EDGE: f32 = 478.;
 
 pub fn first_look(ui: &mut Ui) {
     let rows = ui.rows();
@@ -203,6 +206,72 @@ pub fn add_row(ui: &mut Ui) {
     ui.keys("escape");
     ui.text("tide");
     assert!(!ui.rows().iter().any(|row| row == "+ Add a source"));
+}
+
+/// Only the row under the pointer has buttons, whatever moves: the pointer,
+/// the list or the selection.
+pub fn hover_buttons(_: &mut Ui) {
+    // So low that the list has to scroll.
+    let ui = &mut Ui::open(crate::demo::CONFIG, size(px(1280.), px(420.)));
+    let hovered = |ui: &mut Ui| ui.with(|shell, _, cx| shell.list.read(cx).hovered);
+    let to = |ui: &mut Ui, x: f32, row: f32| {
+        let at = point(px(x), px(36. + 4. + 24.5 * (row + 0.5)));
+        ui.cx
+            .simulate_mouse_move(ui.window, at, None, Modifiers::default());
+        ui.settle();
+    };
+    // The end of a row, where the time or the buttons are.
+    let ends = |ui: &mut Ui| {
+        let image = ui.image();
+        let scale = image.width() / 1280;
+        let end = |row: u32| {
+            let top = (40. + 24.5 * row as f32) as u32 + 4;
+            let area = [EDGE as u32 - 48, top, 48, 16].map(|side| side * scale);
+            let area = image::imageops::crop_imm(&image, area[0], area[1], area[2], area[3]);
+            area.to_image().into_raw()
+        };
+        [end(2), end(3), end(4)]
+    };
+    ui.keys("cmd-shift-right");
+    let rest = ends(ui);
+    to(ui, 200., 3.);
+    assert_eq!(hovered(ui), Some(3));
+    let on = ends(ui);
+    assert_eq!((&on[0], &on[2]), (&rest[0], &rest[2]));
+    assert_ne!(on[1], rest[1], "the buttons show");
+    to(ui, 200., 4.);
+    assert_eq!(hovered(ui), Some(4));
+    let next = ends(ui);
+    assert_eq!((&next[0], &next[1]), (&rest[0], &rest[1]));
+    assert_ne!(next[2], rest[2]);
+    // The list moves below the pointer, there and back.
+    let wheel = |ui: &mut Ui, by: f32| {
+        let event = ScrollEvent {
+            position: point(px(200.), px(40. + 24.5 * 4.5)),
+            delta: ScrollDelta::Pixels(point(px(0.), px(by))),
+            ..ScrollEvent::default()
+        };
+        ui.cx.simulate_event(ui.window, event);
+        ui.settle();
+    };
+    wheel(ui, -24.5 * 2.);
+    assert_eq!(hovered(ui), Some(6));
+    wheel(ui, 24.5 * 9.);
+    assert_eq!(hovered(ui), Some(4));
+    assert_eq!(ends(ui), next);
+    // A key hides them, and the selection has none of its own.
+    ui.keys("down down");
+    assert_eq!(hovered(ui), None);
+    assert_eq!(ends(ui)[2], rest[2]);
+    // They work for their row, not for the selected one.
+    to(ui, 200., 4.);
+    let name = ui.rows()[4].clone();
+    assert_ne!(ui.selected(), name);
+    ui.click(EDGE - 14., 40. + 24.5 * 4.5);
+    assert_eq!((ui.above(), ui.selected()), ("actions", name));
+    ui.keys("escape");
+    to(ui, 900., 4.);
+    assert_eq!(hovered(ui), None);
 }
 
 pub fn clicks(ui: &mut Ui) {

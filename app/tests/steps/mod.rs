@@ -37,6 +37,10 @@ pub const STEPS: &[Step] = &[
         "a click selects, two open, the right one lists",
         walk::clicks,
     ),
+    (
+        "only the row under the pointer has buttons",
+        walk::hover_buttons,
+    ),
     ("enter runs the first action and hides", actions::enter),
     ("the action menu filters and runs", actions::menu),
     (
@@ -75,6 +79,7 @@ pub const STEPS: &[Step] = &[
     ("a failure in the back waits for the panel", late::hidden),
     ("live results stay while the user types", late::live_search),
     ("asking for changes looks at old checkouts", late::changes),
+    ("a hidden panel searches nothing", late::hidden_search),
     ("showing the panel starts no scan", late::show),
     ("a hidden panel loads nothing", late::hidden_preview),
     ("a badge and its time belong together", late::badge),
