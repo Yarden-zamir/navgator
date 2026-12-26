@@ -54,6 +54,7 @@ impl Failed {
 pub struct Git<'a> {
     folder: &'a Path,
     cancel: Option<&'a Cancel>,
+    index: Option<&'a Path>,
 }
 
 impl<'a> Git<'a> {
@@ -62,6 +63,7 @@ impl<'a> Git<'a> {
         Self {
             folder,
             cancel: None,
+            index: None,
         }
     }
 
@@ -71,8 +73,18 @@ impl<'a> Git<'a> {
         self
     }
 
+    /// Use this index in place of the one of the checkout.
+    pub fn with_index(mut self, index: &'a Path) -> Self {
+        self.index = Some(index);
+        self
+    }
+
     fn command(&self, args: &[&str]) -> Command {
         let mut command = Command::new("git");
+        command.env_remove("GIT_INDEX_FILE");
+        if let Some(index) = self.index {
+            command.env("GIT_INDEX_FILE", index);
+        }
         command.arg("-C").arg(self.folder).args(args);
         command
     }
@@ -96,7 +108,10 @@ pub fn program(
     say: &dyn Fn(&str),
 ) -> Result<String, Failed> {
     let mut command = Command::new(program);
-    command.args(args).current_dir(folder);
+    command
+        .args(args)
+        .current_dir(folder)
+        .env_remove("GIT_INDEX_FILE");
     run(command, LONG, None, say)
 }
 
@@ -194,7 +209,6 @@ fn prepare(command: &mut Command) {
         .env("GIT_PAGER", "cat")
         .env_remove("GIT_DIR")
         .env_remove("GIT_WORK_TREE")
-        .env_remove("GIT_INDEX_FILE")
         .env_remove("GIT_COMMON_DIR");
     if cfg!(test) {
         command

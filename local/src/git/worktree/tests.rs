@@ -86,7 +86,7 @@ fn a_clone_and_a_bare_repo_can_do_the_same() {
         let old = plain(path, "old").expect("a local branch");
         assert_eq!(repo(&old).root, repo(path).root);
         for one in [&new, &reef, &fresh, &pull, &old] {
-            remove(one, "", &|_| {}).expect("nothing is lost");
+            remove(one, &Values::new(), &|_| {}).expect("nothing is lost");
             assert!(!one.exists());
         }
         assert!(
@@ -201,7 +201,7 @@ fn nothing_goes_that_is_only_here() {
     let clone = desk.clone_of("acorn/tidepool");
     let tree = plain(&clone, "feat/reef").expect("a worktree");
     let stays = |path: &Path, part: &str| {
-        let problem = remove(path, "", &|_| {}).expect_err(part);
+        let problem = remove(path, &Values::new(), &|_| {}).expect_err(part);
         assert!(problem.to_string().contains(part), "{part}: {problem}");
         assert!(path.exists());
         problem
@@ -241,9 +241,9 @@ fn nothing_goes_that_is_only_here() {
         .is_some_and(|text| text.contains(".env")));
     fs::create_dir_all(tree.join("target")).expect("a folder");
     fs::write(tree.join("target/a"), "").expect("written");
-    let agreed = fix.values["ignored"].clone();
+    let agreed = fix.values.clone();
     let late = remove(&tree, &agreed, &|_| {}).expect_err("target came later");
-    let agreed = late.fixes[0].values["ignored"].clone();
+    let agreed = late.fixes[0].values.clone();
     remove(&tree, &agreed, &|_| {}).expect("agreed");
     assert!(!tree.exists() && shared.exists());
 }
@@ -259,4 +259,56 @@ fn a_lost_folder_can_be_forgotten() {
     let outcome = prune(&repo(&clone)).expect("pruned");
     assert_eq!(outcome.say, "Forgot 1 worktree");
     plain(&clone, "fix").expect("now it works");
+}
+
+#[test]
+fn a_yes_for_one_worktree_counts_for_no_other() {
+    let desk = Desk::new();
+    let clone = desk.clone_of("acorn/tidepool");
+    let one = plain(&clone, "feat/reef").expect("a worktree");
+    let other = plain(&clone, "other").expect("a worktree");
+    for tree in [&one, &other] {
+        fs::write(tree.join(".env"), "secret").expect("written");
+    }
+    let ask = remove(&one, &Values::new(), &|_| {}).expect_err("it asks");
+    let mut yes = ask.fixes[0].values.clone();
+    let problem = remove(&other, &yes, &|_| {}).expect_err("not this one");
+    assert!(
+        problem.to_string().contains("another worktree"),
+        "{problem}"
+    );
+    yes.remove(WORKTREE);
+    remove(&other, &yes, &|_| {}).expect_err("a yes for nothing in particular");
+    assert!(other.join(".env").exists());
+    remove(&one, &ask.fixes[0].values, &|_| {}).expect("this one");
+    assert!(!one.exists());
+}
+
+#[test]
+fn a_change_that_git_was_told_to_ignore_stays() {
+    let desk = Desk::new();
+    let clone = desk.clone_of("acorn/tidepool");
+    let tree = plain(&clone, "feat/reef").expect("a worktree");
+    for (on, off) in [
+        ("--skip-worktree", "--no-skip-worktree"),
+        ("--assume-unchanged", "--no-assume-unchanged"),
+    ] {
+        desk.git_in(&tree, &["update-index", on, "file.txt"]);
+        fs::write(tree.join("file.txt"), "my settings").expect("written");
+        let problem = remove(&tree, &Values::new(), &|_| {}).expect_err(on);
+        assert!(problem.to_string().contains("file.txt"), "{on}: {problem}");
+        let text = fs::read_to_string(tree.join("file.txt")).expect("a file");
+        assert_eq!(text, "my settings");
+        let marks = desk.git_in(&tree, &["ls-files", "-v", "file.txt"]);
+        assert!(!marks.starts_with("H "), "the mark stays: {marks}");
+        desk.git_in(&tree, &["update-index", off, "file.txt"]);
+        desk.git_in(&tree, &["checkout", "-q", "file.txt"]);
+    }
+    // Marked and the same is fine, and so is a file that is not on the disk.
+    desk.git_in(
+        &tree,
+        &["update-index", "--skip-worktree", "file.txt", "README.md"],
+    );
+    fs::remove_file(tree.join("README.md")).expect("removed");
+    remove(&tree, &Values::new(), &|_| {}).expect("nothing is lost");
 }
