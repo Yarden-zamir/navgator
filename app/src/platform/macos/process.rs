@@ -36,23 +36,14 @@ Commands:
   --version, --help
 ";
 
-struct Folders {
-    config: PathBuf,
-    cache: PathBuf,
-}
-
-static FOLDERS: OnceLock<Folders> = OnceLock::new();
+static CACHE: OnceLock<PathBuf> = OnceLock::new();
 
 /// Set at the start of `run`. A test has no app, so it gets the temp folder.
 pub(super) fn cache_folder() -> PathBuf {
-    FOLDERS.get().map_or_else(
-        || std::env::temp_dir().join("navgator"),
-        |all| all.cache.clone(),
-    )
-}
-
-pub(super) fn config_folder() -> Option<PathBuf> {
-    FOLDERS.get().map(|all| all.config.clone())
+    CACHE
+        .get()
+        .cloned()
+        .unwrap_or_else(|| std::env::temp_dir().join("navgator"))
 }
 
 fn parse(args: &[String]) -> Result<remote::Request, String> {
@@ -126,11 +117,8 @@ fn answered(reply: Reply) -> Result<(), Problem> {
 
 fn start(args: &[String], request: remote::Request) -> Result<(), Problem> {
     let mac = Arc::new(Mac::new());
-    let folders = FOLDERS.get_or_init(|| Folders {
-        config: mac.folder(Place::Config).to_path_buf(),
-        cache: mac.folder(Place::Cache).to_path_buf(),
-    });
-    let socket = folders.cache.join(SOCKET);
+    let cache = CACHE.get_or_init(|| mac.folder(Place::Cache).to_path_buf());
+    let socket = cache.join(SOCKET);
     // At login, `start` waits in the background for the key.
     let quiet = args.first().is_some_and(|arg| arg == "start");
     if !quiet {
@@ -251,7 +239,7 @@ fn relaunch_from_bundle(args: &[String]) -> bool {
 }
 
 /// `/x/Navgator.app` for `/x/Navgator.app/Contents/MacOS/navgator-app`.
-fn bundle_of(program: &Path) -> Option<&Path> {
+pub(super) fn bundle_of(program: &Path) -> Option<&Path> {
     program.ancestors().nth(3).filter(|bundle| {
         bundle
             .extension()

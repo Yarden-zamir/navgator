@@ -1,6 +1,6 @@
 //! Pictures of a theme in every size and density, to look at.
 
-use crate::{demo, Ui};
+use crate::{demo, steps::settings, Ui};
 use gpui::{px, size, Modifiers};
 
 pub fn draw(theme: &str) {
@@ -11,6 +11,13 @@ pub fn draw(theme: &str) {
                     "[look]\ntheme = \"{theme}\"\nmode = \"{mode}\"\ndensity = \"{density}\"\n{}",
                     demo::CONFIG
                 );
+                if width == 1280. {
+                    settings::pictures(&look, &format!("{theme}-{mode}-{density}"));
+                }
+                // Only the settings, to look at them again and again.
+                if std::env::var_os("NAVGATOR_SETTINGS").is_some() {
+                    continue;
+                }
                 let mut ui = Ui::open(&look, size(px(width), px(height)));
                 let name = |what: &str| format!("{theme}-{mode}-{width}-{density}-{what}");
                 ui.keys("right down");
@@ -37,9 +44,6 @@ pub fn draw(theme: &str) {
                 ui.hold(Modifiers::default());
                 ui.keys("cmd-t");
                 ui.picture(&name("themes"));
-                ui.fresh();
-                ui.keys("cmd-,");
-                ui.picture(&name("settings"));
                 ui.fresh();
                 ui.with(|shell, window, cx| shell.start_named("fail", window, cx));
                 ui.settle();

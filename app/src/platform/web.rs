@@ -18,8 +18,13 @@ pub fn set_hotkey(_: &str) -> Result<(), Problem> {
     Ok(())
 }
 
-pub fn config_file() -> Option<String> {
+/// A page has no login.
+pub fn starts_at_login() -> Option<bool> {
     None
+}
+
+pub fn set_start_at_login(_: bool) -> Result<(), Problem> {
+    Ok(())
 }
 
 pub fn reduce_motion() -> bool {

@@ -2,6 +2,7 @@
 
 use super::{Done, Form, Menu, Shell};
 use crate::{
+    choice,
     components::{
         field, glyph, icon, keycap, menu, problem_card, row, spinner, Button, Dialog, Field, Kind,
         MenuRow,
@@ -196,7 +197,7 @@ impl Shell {
             label: own.field.label.clone().into(),
             hint: hint.into(),
             wrong: form.wrong(at, cx),
-            required: own.field.required && matches!(form.done, Done::Action(_) | Done::Source(_)),
+            required: own.field.required && matches!(form.done, Done::Action(_)),
             active,
         };
         field(frame, control, framed, ui)
@@ -269,7 +270,7 @@ impl Shell {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let palette = ui.palette;
-        let tiles = self.themes.iter().enumerate().map(|(index, theme)| {
+        let tiles = self.themes.all.iter().enumerate().map(|(index, theme)| {
             let on = index == selected;
             div()
                 .id(("theme", index))
@@ -303,6 +304,7 @@ impl Shell {
         Dialog::new("Themes", 62.)
             .note(
                 self.themes
+                    .all
                     .get(selected)
                     .map(|theme| theme.about.clone())
                     .unwrap_or_default(),
@@ -335,6 +337,21 @@ impl Shell {
             .into_any_element()
     }
 
+    /// Light or dark, for the dialog of the themes.
+    fn modes(&self, ui: &Ui, cx: &mut Context<Self>) -> AnyElement {
+        let all = choice::modes(self.config.look.mode);
+        let on = all.iter().position(|choice| choice.row.on).unwrap_or(0);
+        let values = all.iter().enumerate();
+        let values = values
+            .map(|(index, choice)| (index.to_string(), choice.row.label.to_string()))
+            .collect::<Vec<_>>();
+        let this = cx.weak_entity();
+        segments(100, &values, &on.to_string(), ui, move |by, window, cx| {
+            let pick = all[(on as isize + by) as usize].pick.clone();
+            let _ = this.update(cx, |this, cx| this.pick(pick, window, cx));
+        })
+    }
+
     pub(super) fn keys_card(&self, ui: &Ui) -> AnyElement {
         let places = [
             (Where::Always, "Everywhere"),
@@ -342,6 +359,7 @@ impl Shell {
             (Where::Preview, "In the preview"),
             (Where::Menu, "In a menu"),
             (Where::Form, "In a form"),
+            (Where::Settings, "In the settings"),
         ];
         let groups = places.into_iter().map(|(place, name)| {
             // One line per command, with all of its keys.
@@ -455,7 +473,7 @@ pub(super) fn segments(
 }
 
 /// A small page in the colors and shapes of a theme.
-fn sample(palette: &Palette, ui: &Ui) -> Div {
+pub(super) fn sample(palette: &Palette, ui: &Ui) -> Div {
     let line = |index: usize, name: &'static str| {
         let on = index == 1;
         div()

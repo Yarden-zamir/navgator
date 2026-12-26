@@ -1,6 +1,9 @@
 use super::*;
 use crate::world::Mac;
-use navgator_core::world::Place;
+use navgator_core::{
+    starter::{valid_id, FOLDER},
+    world::Place,
+};
 use std::{collections::HashSet, sync::Arc};
 
 struct Unavailable(Info);
@@ -39,9 +42,6 @@ fn broken(path: &Path, problem: Problem) -> Arc<dyn Plugin> {
         ..Info::default()
     }))
 }
-
-/// The folder of the plugins inside that of the config.
-pub const FOLDER: &str = "plugins";
 
 pub fn find(world: &Mac) -> Vec<Arc<dyn Plugin>> {
     discover(&world.folder(Place::Config).join(FOLDER))

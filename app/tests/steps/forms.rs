@@ -1,6 +1,6 @@
 use crate::Ui;
 use navgator_app::shell::Overlay;
-use navgator_core::{command::Command, config::FILE, world::Place};
+use navgator_core::command::Command;
 
 fn command(ui: &mut Ui, command: Command) {
     ui.with(|shell, window, cx| shell.command(command, window, cx));
@@ -119,27 +119,4 @@ pub fn hide(ui: &mut Ui) {
     command(ui, Command::Hide);
     ui.fresh();
     assert!(ui.rows().iter().any(|row| row == "gravel"));
-}
-
-pub fn source(ui: &mut Ui) {
-    command(ui, Command::Sources);
-    ui.text("hands");
-    ui.keys("enter");
-    ui.shot("source-form");
-    ui.text("~/reef");
-    ui.keys("tab");
-    ui.text("3");
-    ui.keys("enter");
-    assert_eq!(ui.above(), "nothing");
-    let text = ui
-        .host
-        .world()
-        .read(Place::Config, FILE)
-        .expect("readable")
-        .expect("a config");
-    assert!(text.starts_with("# The config of the UI checks"), "{text}");
-    let config = ui.host.config();
-    let source = config.sources.last().expect("a source");
-    assert_eq!(source.options["path"], "~/reef");
-    assert_eq!(source.options["depth"], 3, "a number stays a number");
 }

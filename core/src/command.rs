@@ -197,6 +197,9 @@ commands! {
     MenuPick "menu-pick" "Choose" "\u{f00c}" Menu ["enter"];
     Undo "undo" "Undo the last change" "\u{f0e2}" Settings ["cmd+z"];
     Redo "redo" "Do it again" "\u{f01e}" Settings ["cmd+shift+z"];
+    Remove "remove" "Remove this" "\u{f1f8}" Settings ["cmd+backspace"];
+    MoveUp "move-up" "Move up" "\u{f062}" Settings ["alt+up"];
+    MoveDown "move-down" "Move down" "\u{f063}" Settings ["alt+down"];
     EditEntry "edit-entry" "Edit this entry" "\u{f044}" Menu ["cmd+e"];
 }
 

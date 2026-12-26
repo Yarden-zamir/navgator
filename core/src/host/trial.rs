@@ -15,9 +15,11 @@ use std::collections::{BTreeMap, BTreeSet};
 /// What a plugin adds, by the names that the user sees.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Brings {
-    pub previews: BTreeSet<String>,
-    pub actions: BTreeSet<String>,
-    pub creators: BTreeSet<String>,
+    /// By their key in `preview.off`.
+    pub previews: BTreeMap<String, String>,
+    /// The names by the ids.
+    pub actions: BTreeMap<String, String>,
+    pub creators: BTreeMap<String, String>,
 }
 
 impl Host {
@@ -91,16 +93,21 @@ impl Host {
         let mut all = BTreeMap::<String, Brings>::new();
         for item in samples {
             for tab in self.all_tabs(item) {
+                let key = tab.key();
                 let brings = all.entry(tab.plugin).or_default();
-                brings.previews.insert(tab.tab.title);
+                let title = brings.previews.entry(key).or_insert(tab.tab.title.clone());
+                // A title such as the address of a website is of one item.
+                if *title != tab.tab.title {
+                    title.clear();
+                }
             }
             for action in self.actions(item) {
                 let brings = all.entry(action.plugin).or_default();
-                brings.actions.insert(action.label);
+                brings.actions.insert(action.id, action.label);
             }
             for action in self.creators(Some(item)) {
                 let brings = all.entry(action.plugin).or_default();
-                brings.creators.insert(action.label);
+                brings.creators.insert(action.id, action.label);
             }
         }
         all

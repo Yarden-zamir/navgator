@@ -1,8 +1,8 @@
 //! What can lie above the panes, and how it opens, closes and takes keys.
 
-use super::{Form, Shell};
-use crate::choice::{self, Choice, Pick};
-use gpui::{px, Context, Keystroke, SharedString, Window};
+use super::{Form, Page, Shell};
+use crate::choice::{self, Choice};
+use gpui::{px, Context, Entity, Keystroke, SharedString, Window};
 use navgator_core::{
     command::{Chord, Command},
     item::Item,
@@ -40,7 +40,8 @@ pub enum Overlay {
     Progress(u64),
     Problem(Problem, Again),
     Keys,
-    Settings,
+    /// Beside the list and not above it, so that each change shows.
+    Settings(Entity<Page>),
 }
 
 impl Menu {
@@ -57,7 +58,14 @@ impl Shell {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if let Some(Overlay::Settings(page)) = &self.overlay {
+            self.behind = Some(page.clone());
+        }
+        if matches!(overlay, Overlay::Settings(_)) {
+            self.behind = None;
+        }
         self.overlay = Some(overlay);
+        self.mark_panes(cx);
         self.overlay_scroll.set_offset(gpui::point(px(0.), px(0.)));
         self.apply_look(cx);
         self.apply_focus(window, cx);
@@ -65,7 +73,9 @@ impl Shell {
     }
 
     pub(super) fn close(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.overlay = None;
+        // Back to the settings, when they opened this.
+        self.overlay = self.behind.take().map(Overlay::Settings);
+        self.mark_panes(cx);
         // The themes menu may have shown another one.
         self.apply_look(cx);
         self.apply_focus(window, cx);
@@ -108,33 +118,16 @@ impl Shell {
         self.show_overlay(Overlay::Menu(menu), window, cx);
     }
 
-    pub(super) fn show_sources(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let choices = self
-            .host
-            .plugins()
-            .filter(|info| info.source.is_some())
-            .map(|info| Choice {
-                row: crate::components::MenuRow {
-                    icon: info.icon.clone().or_else(|| choice::sign("\u{f1c0}")),
-                    label: info.name.clone().into(),
-                    about: info.about.clone().into(),
-                    ..Default::default()
-                },
-                pick: Pick::Source(info.id.clone()),
-            })
-            .collect();
-        self.show_menu("Add a source", choices, window, cx);
-    }
-
     pub(super) fn show_themes(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let now = &self.config.look.theme;
-        let at = self.themes.iter().position(|theme| theme.id == *now);
+        let at = self.themes.all.iter().position(|theme| theme.id == *now);
         self.show_overlay(Overlay::Themes(at.unwrap_or(0)), window, cx);
     }
 
     pub(super) fn use_theme(&mut self, at: usize, window: &mut Window, cx: &mut Context<Self>) {
-        let id = self.themes[at].id.clone();
-        self.set("look.theme", &id.into(), window, cx);
+        let theme = &self.themes.all[at];
+        let (what, id) = (format!("Theme: {}", theme.name), theme.id.clone());
+        self.set(&what, "look.theme", &id.into(), window, cx);
         self.config = self.host.config();
         self.close(window, cx);
     }
@@ -167,7 +160,7 @@ impl Shell {
             _ => 0,
         };
         let pick = command == Some(Command::MenuPick);
-        let themes = self.themes.len();
+        let themes = self.themes.all.len();
         match &mut self.overlay {
             Some(Overlay::Menu(menu)) => {
                 let count = menu.shown.len();

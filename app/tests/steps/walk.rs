@@ -198,7 +198,7 @@ pub fn add_row(ui: &mut Ui) {
     ui.keys("down");
     assert_eq!(ui.selected(), "+ Add a source");
     ui.keys("enter");
-    assert_eq!(ui.above(), "menu");
+    assert_eq!(ui.above(), "settings");
     ui.shot("add-source");
     ui.keys("escape");
     ui.text("tide");

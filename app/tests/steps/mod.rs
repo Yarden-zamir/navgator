@@ -4,6 +4,7 @@ mod actions;
 mod forms;
 mod keys;
 mod look;
+pub mod settings;
 mod walk;
 
 use crate::Ui;
@@ -57,7 +58,6 @@ pub const STEPS: &[Step] = &[
     ("fields come and go with a choice", forms::dependent_field),
     ("tags, notes and names save", forms::marks),
     ("a hidden item leaves the list", forms::hide),
-    ("a source from a form lands in the config", forms::source),
     ("tab and command digits move the keyboard", keys::panes),
     ("escape steps back, then hides", keys::escape),
     ("holding a modifier shows its keys", keys::held),
@@ -72,10 +72,23 @@ pub const STEPS: &[Step] = &[
     ("the command search does what it names", keys::commands),
     ("zoom goes in steps and stays", look::zoom),
     ("themes show at once, cancel and save", look::themes),
-    (
-        "settings change the config and keep comments",
-        look::settings,
-    ),
     ("the width of the list can be dragged", look::drag),
     ("the wide preview and the narrow window", look::one_pane),
+    ("settings lie beside the list", settings::beside),
+    ("a change shows at once and can be undone", settings::undo),
+    ("the search finds settings of every section", settings::search),
+    ("sources turn off, change and go", settings::sources),
+    ("a new source shows what it finds first", settings::new_source),
+    ("rules count what they change", settings::rules),
+    ("a suggested rule is one click", settings::suggested_rule),
+    ("a hidden item says why and can stay", settings::hidden),
+    ("own actions and previews are forms", settings::own),
+    ("a key moves after a look at both sides", settings::keys),
+    ("a key finds what it does", settings::find_key),
+    ("the key from everywhere is recorded", settings::hotkey),
+    ("a theme of the user is a file", settings::theme_files),
+    ("plugins say what they bring and what is wrong", settings::plugins),
+    ("cache and login", settings::app),
+    ("the mouse does what the keys do", settings::mouse),
+    ("a narrow window shows the settings alone", settings::narrow),
 ];

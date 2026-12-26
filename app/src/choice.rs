@@ -2,6 +2,7 @@
 
 use crate::{
     components::MenuRow,
+    shell::Section,
     ui::{Does, Ui},
 };
 use navgator_core::{
@@ -21,8 +22,8 @@ pub enum Pick {
     Run(Arc<Action>, Option<Arc<Item>>),
     /// Set one value of the config, such as `look.theme`.
     Set(&'static str, Value),
-    /// Add a source with this plugin.
-    Source(String),
+    /// Open the settings at this section.
+    Settings(Section),
 }
 
 #[derive(Clone, Debug)]
@@ -181,6 +182,15 @@ pub fn commands(
     choices.extend(named(modes(config.look.mode), "Light or dark"));
     choices.extend(named(densities(config.look.density), "Row height"));
     choices.extend(named(sorts(config.list.sort), "Sort by"));
+    choices.extend(Section::ALL.map(|section| Choice {
+        row: MenuRow {
+            icon: sign(section.icon()),
+            label: section.title().into(),
+            about: "Settings".into(),
+            ..MenuRow::default()
+        },
+        pick: Pick::Settings(section),
+    }));
     let blur = config.app.hide_on_blur;
     choices.push(
         Choice::set(

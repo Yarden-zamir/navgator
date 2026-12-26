@@ -1,4 +1,4 @@
-//! A form: what an action needs to know, tags, a note, a name or a source.
+//! A form: what an action needs to know, tags, a note or a name.
 
 use super::{News, Overlay, Shell};
 use crate::components::input;
@@ -10,7 +10,6 @@ use navgator_core::{
     plugin::{Action, Cancel, Event, Field, FieldKind, Outlook, Suggestion, Values},
     problem::Problem,
 };
-use serde_json::Value;
 use std::sync::Arc;
 
 /// What the form is for.
@@ -20,8 +19,6 @@ pub enum Done {
     Tags(ItemId),
     Note(ItemId),
     Name(ItemId),
-    /// A new source with this plugin.
-    Source(String),
 }
 
 pub struct FormField {
@@ -313,24 +310,6 @@ impl Shell {
         self.show_form(title, "Save", done, item, vec![field], window, cx);
     }
 
-    /// A form from the schema that the plugin gives for its sources.
-    pub(super) fn add_source(&mut self, plugin: &str, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(info) = self.host.plugins().find(|info| info.id == plugin).cloned() else {
-            return;
-        };
-        let schema = info.source.unwrap_or_default();
-        let mut fields = schema_fields(&schema);
-        fields.push(Field {
-            id: "name".to_string(),
-            label: "Name".to_string(),
-            hint: format!("For searches, as in in:{plugin}"),
-            ..Field::default()
-        });
-        let title = format!("Add a source: {}", info.name);
-        let done = Done::Source(plugin.to_string());
-        self.show_form(title, "Add", done, None, fields, window, cx);
-    }
-
     fn form_focus(&mut self, input: &Entity<InputState>, cx: &mut Context<Self>) {
         if let Some(Overlay::Form(form)) = &mut self.overlay {
             let at = form
@@ -488,87 +467,5 @@ impl Shell {
         }
         cx.notify();
         true
-    }
-}
-
-/// Fields from a JSON schema: texts, numbers, switches, choices and lists.
-fn schema_fields(schema: &Value) -> Vec<Field> {
-    let required = |key: &str| {
-        schema["required"]
-            .as_array()
-            .is_some_and(|all| all.iter().any(|one| one == key))
-    };
-    let properties = schema["properties"].as_object();
-    let mut fields = properties
-        .into_iter()
-        .flatten()
-        // The app asks for these itself.
-        .filter(|(key, _)| !matches!(key.as_str(), "plugin" | "name" | "off"))
-        .map(|(key, schema)| {
-            let text = |name: &str| schema[name].as_str().map(str::to_string);
-            let default = match &schema["default"] {
-                Value::Null => String::new(),
-                Value::String(text) => text.clone(),
-                Value::Array(all) => all
-                    .iter()
-                    .filter_map(Value::as_str)
-                    .collect::<Vec<_>>()
-                    .join(", "),
-                other => other.to_string(),
-            };
-            let choices = schema["enum"].as_array().map(|all| {
-                all.iter()
-                    .filter_map(Value::as_str)
-                    .map(|value| Suggestion {
-                        value: value.to_string(),
-                        ..Suggestion::default()
-                    })
-                    .collect::<Vec<_>>()
-            });
-            Field {
-                id: key.clone(),
-                label: text("title").unwrap_or_else(|| key.replace('_', " ")),
-                hint: text("description").unwrap_or_default(),
-                value: default,
-                required: required(key),
-                kind: match (choices, schema["type"].as_str()) {
-                    (Some(choices), _) => FieldKind::Choice(choices),
-                    (None, Some("boolean")) => FieldKind::Switch,
-                    _ => FieldKind::Text,
-                },
-                only: None,
-            }
-        })
-        .collect::<Vec<_>>();
-    fields.sort_by_key(|field| !field.required);
-    fields
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn a_schema_becomes_fields() {
-        let schema = serde_json::json!({
-            "required": ["path"],
-            "properties": {
-                "depth": { "type": "integer", "default": 4 },
-                "hide": { "type": "array", "default": ["a", "b"] },
-                "name": { "type": "string" },
-                "path": { "type": "string", "title": "Folder", "description": "Such as ~/code" },
-                "show": { "enum": ["mine", "all"] },
-                "deep": { "type": "boolean" }
-            }
-        });
-        let fields = schema_fields(&schema);
-        assert_eq!(fields[0].label, "Folder");
-        assert!(fields[0].required && fields[0].hint.contains("~/code"));
-        let field = |id: &str| fields.iter().find(|field| field.id == id).expect(id);
-        assert_eq!(field("depth").value, "4");
-        assert_eq!(field("hide").value, "a, b");
-        assert_eq!(field("deep").kind, FieldKind::Switch);
-        assert!(matches!(&field("show").kind, FieldKind::Choice(all) if all.len() == 2));
-        assert!(!fields.iter().any(|field| field.id == "name"));
     }
 }

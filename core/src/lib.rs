@@ -22,6 +22,7 @@ pub mod query;
 pub mod rank;
 pub mod rebind;
 pub mod remote;
+pub mod starter;
 pub mod theme;
 pub mod user;
 mod user_preview;

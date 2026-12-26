@@ -1,0 +1,293 @@
+//! Section: every command and action with its keys.
+
+use super::{
+    parts::{act, sign, Control, Key, Part, Row},
+    Page,
+};
+use crate::platform;
+use gpui::{Context, SharedString, Window};
+use navgator_core::{
+    command::{Bound, Chord, Command, Keymap, Where},
+    problem::Problem,
+    rebind,
+};
+use std::collections::BTreeMap;
+
+/// What the next key is for.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Recording {
+    /// A new key for this one.
+    For(Bound),
+    /// The key from everywhere.
+    Hotkey,
+    /// Show what a key does.
+    Find,
+    /// It belongs to something else: take it, or leave it there?
+    Taken {
+        chord: Chord,
+        wanted: Bound,
+        by: Vec<(Where, Bound)>,
+    },
+}
+
+pub(super) fn place(place: Where) -> &'static str {
+    match place {
+        Where::Always => "Everywhere",
+        Where::List => "In the list",
+        Where::Preview => "In the preview",
+        Where::Menu => "In a menu",
+        Where::Form => "In a form",
+        Where::Settings => "In the settings",
+    }
+}
+
+impl Page {
+    /// The name of a command or an action, as the user knows it.
+    pub(super) fn name_of(&self, bound: &Bound) -> SharedString {
+        match bound {
+            Bound::Command(command) => command.title().into(),
+            Bound::Action(id) => self
+                .known_actions()
+                .remove(id)
+                .unwrap_or_else(|| id.clone())
+                .into(),
+            Bound::Off => "Nothing".into(),
+        }
+    }
+
+    /// The names of all actions by their ids: those of the user, those that
+    /// have a key, and those of the items that there are.
+    fn known_actions(&self) -> BTreeMap<String, String> {
+        let config = self.host.config();
+        let mut all = BTreeMap::new();
+        for name in config.keys.values() {
+            let is_command = Command::ALL.iter().any(|one| one.id() == name);
+            if !is_command && name != "off" {
+                all.insert(name.clone(), name.clone());
+            }
+        }
+        for brings in self.brings.values() {
+            all.extend(brings.actions.clone());
+        }
+        let yours = config.actions.iter();
+        all.extend(yours.map(|one| (one.id.clone(), one.label.clone())));
+        all
+    }
+
+    pub(super) fn keys(&mut self) -> Vec<Part> {
+        self.look_what_plugins_bring();
+        let keymap = self.host.config().keymap().unwrap_or_default();
+        let mut find = Row::new("keys.find", "What does a key do?")
+            .icon(sign("\u{f11c}"))
+            .words("find search press shortcut")
+            .control(Control::Button("Press it".into()))
+            .enter(|page, window, cx| page.record(Recording::Find, window, cx));
+        if let Some(chord) = &self.pressed {
+            find = find
+                .value(chord.signs())
+                .more("Show all keys", |page, _, cx| {
+                    page.pressed = None;
+                    page.refresh(cx);
+                });
+        }
+        let mut parts = vec![Part::from(find)];
+        for at in [
+            Where::Always,
+            Where::List,
+            Where::Preview,
+            Where::Menu,
+            Where::Form,
+            Where::Settings,
+        ] {
+            let commands = Command::ALL.iter().filter(|command| command.place() == at);
+            let rows = commands.filter_map(|command| {
+                let row = self.key_row(&keymap, Bound::Command(*command))?;
+                Some(row.icon(sign(command.icon())).into())
+            });
+            let rows = rows.collect::<Vec<Part>>();
+            if !rows.is_empty() {
+                parts.push(Part::Title(place(at).into(), SharedString::default()));
+                parts.extend(rows);
+            }
+        }
+        let actions = self.known_actions().into_iter().filter_map(|(id, label)| {
+            let mut row = self.key_row(&keymap, Bound::Action(id))?;
+            row.label = label.into();
+            Some(row.icon(sign("\u{f0e7}")).into())
+        });
+        let actions = actions.collect::<Vec<Part>>();
+        if !actions.is_empty() {
+            parts.push(Part::Title(
+                "Actions".into(),
+                "for the selected item".into(),
+            ));
+            parts.extend(actions);
+        }
+        if self.pressed.is_some() && parts.len() == 1 {
+            parts.push(Part::Note(
+                "This key does nothing. Give it to a command or an action.".into(),
+            ));
+        }
+        parts
+    }
+
+    /// `None` while the user asks for a key that this one does not have.
+    fn key_row(&self, keymap: &Keymap, bound: Bound) -> Option<Row> {
+        let chords = keymap.chords(&bound);
+        if let Some(pressed) = &self.pressed {
+            if !chords.contains(&pressed) {
+                return None;
+            }
+        }
+        let id = match &bound {
+            Bound::Command(command) => command.id().to_string(),
+            Bound::Action(id) => format!("action/{id}"),
+            Bound::Off => return None,
+        };
+        let signs = chords.iter().map(|chord| format!("{} {chord}", chord.signs()));
+        let words = format!("key shortcut {id} {}", signs.collect::<Vec<_>>().join(" "));
+        let keys = chords.into_iter().cloned().map(|chord| {
+            let (from, taken) = (bound.clone(), chord.clone());
+            let remove = rebind::can_unbind(&chord, &bound)
+                .then(|| act(move |page, _, cx| page.unbind(&taken, &from, cx)));
+            Key { chord, remove }
+        });
+        let keys = keys.collect::<Vec<_>>();
+        let last = keys.iter().rev().find_map(|key| key.remove.clone());
+        let title: SharedString = match &bound {
+            Bound::Command(command) => command.title().into(),
+            Bound::Action(id) => id.clone().into(),
+            Bound::Off => return None,
+        };
+        let wanted = bound.clone();
+        let mut row = Row::new(format!("key:{id}"), title)
+            .words(words)
+            .control(Control::Keys(keys))
+            .enter(move |page, window, cx| {
+                page.record(Recording::For(wanted.clone()), window, cx);
+            });
+        row.remove = last;
+        if rebind::is_changed(keymap, &bound) && matches!(bound, Bound::Command(_)) {
+            row = row.more("Built-in keys", move |page, _, cx| {
+                let what = format!("Built-in keys: {}", page.name_of(&bound));
+                page.edit_keys(&what, |keys| rebind::reset(keys, &bound), cx);
+            });
+        }
+        Some(row)
+    }
+
+    // ----------------------------------------------------------- recording
+
+    pub(super) fn record(
+        &mut self,
+        recording: Recording,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.leave_editor(cx);
+        self.problem = None;
+        self.recording = Some(recording);
+        // The key must not land in a text.
+        self.focus(window, cx);
+        cx.notify();
+    }
+
+    pub(super) fn record_hotkey(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.leave_editor(cx);
+        self.problem = None;
+        self.recording = Some(Recording::Hotkey);
+        // The key of now would hide the panel in place of being recorded.
+        if let Err(problem) = platform::set_hotkey("off") {
+            self.finish(Err(problem));
+        }
+        self.focus(window, cx);
+        cx.notify();
+    }
+
+    /// Give up, and let the key from everywhere work again.
+    pub fn stop_recording(&mut self) {
+        if self.recording.take() == Some(Recording::Hotkey) {
+            if let Err(problem) = platform::set_hotkey(&self.host.config().app.hotkey) {
+                self.finish(Err(problem));
+            }
+        }
+    }
+
+    pub(super) fn recorded(&mut self, chord: Chord, window: &mut Window, cx: &mut Context<Self>) {
+        match self.recording.take() {
+            Some(Recording::For(wanted)) => {
+                let keymap = self.host.config().keymap().unwrap_or_default();
+                let by = rebind::taken(&keymap, &chord, &wanted);
+                if by.is_empty() {
+                    self.bind(&chord, &wanted, cx);
+                } else {
+                    self.recording = Some(Recording::Taken { chord, wanted, by });
+                }
+            }
+            Some(Recording::Hotkey) => self.use_hotkey(&chord, cx),
+            Some(Recording::Find) => {
+                self.pressed = Some(chord);
+                self.refresh(cx);
+            }
+            other => self.recording = other,
+        }
+        self.focus(window, cx);
+        cx.notify();
+    }
+
+    /// Yes, take the key from what had it.
+    pub(super) fn take_key(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(Recording::Taken { chord, wanted, .. }) = self.recording.take() {
+            self.bind(&chord, &wanted, cx);
+        }
+        self.focus(window, cx);
+    }
+
+    fn use_hotkey(&mut self, chord: &Chord, cx: &mut Context<Self>) {
+        let old = self.host.config().app.hotkey.clone();
+        // Ask macOS first: a key that it refuses must not get into the config.
+        match platform::set_hotkey(&chord.to_string()) {
+            Ok(()) => {
+                let what = format!("Key from everywhere: {}", chord.signs());
+                self.set(&what, "app.hotkey", chord.to_string().into(), cx);
+            }
+            Err(problem) => {
+                // The old one worked a moment ago.
+                let back = platform::set_hotkey(&old).err();
+                self.finish(Err(back.unwrap_or(problem)));
+                self.refresh(cx);
+            }
+        }
+    }
+
+    // ------------------------------------------------------------- changes
+
+    fn edit_keys(
+        &mut self,
+        what: &str,
+        edit: impl FnOnce(&mut rebind::Keys),
+        cx: &mut Context<Self>,
+    ) {
+        let mut keys = self.host.config().keys.clone();
+        edit(&mut keys);
+        let result = serde_json::to_value(&keys)
+            .map_err(|error| Problem::new("Cannot save the keys").because(error))
+            .and_then(|keys| {
+                self.edits.change(what, |all| {
+                    all.insert("keys".to_string(), keys);
+                })
+            });
+        self.finish(result);
+        self.refresh(cx);
+    }
+
+    fn bind(&mut self, chord: &Chord, wanted: &Bound, cx: &mut Context<Self>) {
+        let what = format!("{} for {}", chord.signs(), self.name_of(wanted));
+        self.edit_keys(&what, |keys| rebind::bind(keys, chord, wanted), cx);
+    }
+
+    fn unbind(&mut self, chord: &Chord, from: &Bound, cx: &mut Context<Self>) {
+        let what = format!("No {} for {}", chord.signs(), self.name_of(from));
+        self.edit_keys(&what, |keys| rebind::unbind(keys, chord), cx);
+    }
+}

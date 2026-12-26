@@ -1,11 +1,9 @@
 //! Installed programs are trusted like the user's own scripts.
 mod discovery;
 mod manifest;
-mod new;
 mod process;
 pub(crate) use discovery::discover;
-pub use discovery::{find, FOLDER};
-pub use manifest::valid_id;
+pub use discovery::find;
 use manifest::Manifest;
 use navgator_core::{
     doc::{Block, Doc, Link},
@@ -13,7 +11,6 @@ use navgator_core::{
     plugin::*,
     problem::Problem,
 };
-pub use new::create;
 use serde_json::Value;
 use std::{
     fs,

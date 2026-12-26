@@ -162,7 +162,7 @@ impl Ui {
             Some(Overlay::Progress(_)) => "progress",
             Some(Overlay::Problem(..)) => "problem",
             Some(Overlay::Keys) => "keys",
-            Some(Overlay::Settings) => "settings",
+            Some(Overlay::Settings(_)) => "settings",
         })
     }
 

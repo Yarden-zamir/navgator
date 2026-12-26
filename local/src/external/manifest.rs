@@ -3,6 +3,7 @@ use navgator_core::{
     item::{Icon, Item},
     plugin::{Action, Info, Outlook, Tab, Values, PROTOCOL},
     query::{Around, Query},
+    starter::valid_id,
     user::fill,
 };
 use serde::{Deserialize, Deserializer};
@@ -99,13 +100,6 @@ impl<T> Entry<T> {
                 )
             })
     }
-}
-
-pub fn valid_id(id: &str) -> bool {
-    !id.is_empty()
-        && id
-            .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
 }
 
 impl Manifest {

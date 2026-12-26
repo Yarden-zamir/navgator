@@ -305,7 +305,6 @@ impl Shell {
                 let text = values.values().next().cloned().unwrap_or_default();
                 self.mark(id, &done, &text)
             }
-            Done::Source(plugin) => self.save_source(plugin, &values),
         };
         match result {
             Ok(()) => self.close(window, cx),

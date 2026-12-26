@@ -6,6 +6,7 @@ use crate::{external, files::paths};
 use navgator_core::{
     config::FILE,
     host::{Change, Host},
+    starter::FOLDER,
 };
 use std::{
     collections::{hash_map::DefaultHasher, BTreeMap, BTreeSet},
@@ -49,7 +50,7 @@ impl Seen {
     fn now(config: &Path) -> Self {
         let themes = inside(&config.join("themes"));
         let themes = themes.filter(|path| path.extension().is_some_and(|end| end == "toml"));
-        let plugins = inside(&config.join(external::FOLDER)).filter(|path| path.is_dir());
+        let plugins = inside(&config.join(FOLDER)).filter(|path| path.is_dir());
         Self {
             config: print(&config.join(FILE)),
             themes: themes.map(|path| (path.clone(), print(&path))).collect(),
@@ -77,7 +78,7 @@ fn folders(config: &Path) -> Vec<PathBuf> {
         let real = paths::real(&path);
         there(real.parent()?)
     }));
-    all.extend(inside(&config.join(external::FOLDER)).filter_map(|path| there(&path)));
+    all.extend(inside(&config.join(FOLDER)).filter_map(|path| there(&path)));
     // A folder covers what is below it.
     let covered = |path: &PathBuf| {
         path.ancestors()
@@ -136,7 +137,7 @@ fn work(
             continue;
         }
         if now.plugins != seen.plugins {
-            host.use_folder_plugins(external::discover(&config.join(external::FOLDER)));
+            host.use_folder_plugins(external::discover(&config.join(FOLDER)));
         }
         if now.themes != seen.themes {
             host.tell(&Change::Themes);
@@ -160,6 +161,7 @@ fn work(
 mod tests {
     use super::*;
     use crate::world::Mac;
+    use navgator_core::starter;
     use std::{sync::Mutex, time::Instant};
 
     fn until(what: &str, done: impl Fn() -> bool) {
@@ -200,7 +202,8 @@ mod tests {
         fs::write(config.join("themes/reef.toml"), "id = 1").expect("written");
         until("theme", || count(&Change::Themes) == 1);
 
-        let plugin = external::create(&config.join("plugins"), "reef").expect("it is made");
+        let made = starter::create(host.world().as_ref(), "reef").expect("it is made");
+        let plugin = config.join(made);
         let info = || host.plugins().find(|info| info.id == "reef");
         until("plugin", || {
             info().is_some_and(|info| info.problem.is_none())
@@ -215,7 +218,8 @@ mod tests {
         fs::write(plugin.join("state.json"), "{}").expect("written");
         thread::sleep(Duration::from_millis(900));
         assert_eq!(count(&Change::Plugins), before);
-        assert!(external::create(&config.join("plugins"), "reef").is_err());
-        assert!(external::create(&config.join("plugins"), "../reef").is_err());
+        for bad in ["reef", "../reef"] {
+            assert!(starter::create(host.world().as_ref(), bad).is_err(), "{bad}");
+        }
     }
 }

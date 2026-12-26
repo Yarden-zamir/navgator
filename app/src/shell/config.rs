@@ -1,92 +1,202 @@
-//! Changes to the config file. The rest of it stays as the user wrote it.
+//! Changes to the config file and what they were before. The rest of the file
+//! stays as the user wrote it.
 
 use super::Shell;
 use gpui::{Context, Window};
 use navgator_core::{
-    config::FILE, edit, host::Host, plugin::Values, problem::Problem, world::Place,
+    config::FILE,
+    edit::{self, apply_values, toml_to_json},
+    host::Host,
+    item::ItemId,
+    problem::Problem,
+    world::Place,
 };
-use serde_json::{json, Map, Value};
-use std::sync::Arc;
+use serde_json::{Map, Value};
+use std::{cell::RefCell, rc::Rc, sync::Arc};
 
-fn read(host: &Host) -> Result<String, Problem> {
-    let text = host.world().read(Place::Config, FILE)?;
-    Ok(text.unwrap_or_default())
+/// Enough for a long evening of trying themes.
+const MOST: usize = 100;
+
+enum Change {
+    Config {
+        before: String,
+        after: String,
+    },
+    /// The user hides an item or shows it again.
+    Hidden {
+        id: ItemId,
+        before: Option<bool>,
+        after: Option<bool>,
+    },
 }
 
-/// `path` is a part and a name, such as `look.theme`.
-pub fn set(host: &Arc<Host>, path: &str, value: &Value) -> Result<(), Problem> {
-    let text = edit::set_path(&read(host)?, path, value)?;
-    host.write_config(&text)
+struct Step {
+    /// Such as "Row height: Compact".
+    what: String,
+    change: Change,
 }
 
-/// Add an entry to `[[sources]]`. A file without that part used the default
-/// sources, so they come along.
-fn add_source(host: &Arc<Host>, source: Map<String, Value>) -> Result<(), Problem> {
-    let mut sources = serde_json::to_value(&host.config().sources)
-        .map_err(|error| Problem::new("Cannot add the source").because(error))?;
-    if let Some(all) = sources.as_array_mut() {
-        all.push(Value::Object(source));
+#[derive(Default)]
+struct Past {
+    done: Vec<Step>,
+    undone: Vec<Step>,
+}
+
+/// Every change of a setting goes through here, so that it can be taken back.
+/// The clones share one past.
+#[derive(Clone)]
+pub struct Edits {
+    host: Arc<Host>,
+    past: Rc<RefCell<Past>>,
+}
+
+impl Edits {
+    pub fn new(host: Arc<Host>) -> Self {
+        Self {
+            host,
+            past: Rc::default(),
+        }
     }
-    set(host, "sources", &sources)
-}
 
-/// The value of a form field in the type that the schema asks for.
-fn typed(schema: &Value, text: &str) -> Value {
-    let kind = schema.get("type").and_then(Value::as_str);
-    match kind {
-        Some("boolean") => json!(text == "true"),
-        Some("integer" | "number") => serde_json::from_str(text).unwrap_or(json!(text)),
-        Some("array") => json!(text
-            .split(',')
-            .map(str::trim)
-            .filter(|part| !part.is_empty())
-            .collect::<Vec<_>>()),
-        _ => json!(text),
+    fn text(&self) -> Result<String, Problem> {
+        let text = self.host.world().read(Place::Config, FILE)?;
+        Ok(text.unwrap_or_default())
+    }
+
+    fn done(&self, what: &str, change: Change) {
+        let mut past = self.past.borrow_mut();
+        past.undone.clear();
+        past.done.push(Step {
+            what: what.to_string(),
+            change,
+        });
+        if past.done.len() > MOST {
+            past.done.remove(0);
+        }
+    }
+
+    /// Change the values of the config.
+    pub fn change(
+        &self,
+        what: &str,
+        edit: impl FnOnce(&mut Map<String, Value>),
+    ) -> Result<(), Problem> {
+        let before = self.text()?;
+        let mut values = toml_to_json(&before)?;
+        if let Some(values) = values.as_object_mut() {
+            edit(values);
+        }
+        let after = apply_values(&before, &values)?;
+        if after != before {
+            self.host.write_config(&after)?;
+            self.done(what, Change::Config { before, after });
+        }
+        Ok(())
+    }
+
+    /// Set one value. `path` is a part and a name, such as `look.theme`. Null
+    /// brings the default back.
+    pub fn set(&self, what: &str, path: &str, value: &Value) -> Result<(), Problem> {
+        let before = self.text()?;
+        let after = edit::set_path(&before, path, value)?;
+        if after != before {
+            self.host.write_config(&after)?;
+            self.done(what, Change::Config { before, after });
+        }
+        Ok(())
+    }
+
+    /// Change a list such as `rules`. A file without it uses the default one,
+    /// so that comes along.
+    pub fn list(
+        &self,
+        what: &str,
+        key: &str,
+        edit: impl FnOnce(&mut Vec<Value>),
+    ) -> Result<(), Problem> {
+        let config = serde_json::to_value(&*self.host.config())
+            .map_err(|error| Problem::new("Cannot change the config").because(error))?;
+        self.change(what, |values| {
+            let list = values
+                .entry(key)
+                .or_insert_with(|| config.get(key).cloned().unwrap_or(Value::Array(Vec::new())));
+            if let Some(list) = list.as_array_mut() {
+                edit(list);
+            }
+        })
+    }
+
+    /// `Some(false)` shows an item whatever the rules say, `None` leaves it to
+    /// them.
+    pub fn hide(&self, what: &str, id: &ItemId, after: Option<bool>) -> Result<(), Problem> {
+        let before = self.host.marked(id).hidden;
+        self.host.mark(id, |mark| mark.hidden = after)?;
+        let id = id.clone();
+        self.done(what, Change::Hidden { id, before, after });
+        Ok(())
+    }
+
+    /// What the last change was.
+    pub fn last(&self) -> Option<String> {
+        self.past.borrow().done.last().map(|step| step.what.clone())
+    }
+
+    /// Take the last change back, or with `again` do it once more. Gives what
+    /// it was, `None` when there is nothing left.
+    pub fn step(&self, again: bool) -> Result<Option<String>, Problem> {
+        let step = {
+            let mut past = self.past.borrow_mut();
+            let from = if again {
+                &mut past.undone
+            } else {
+                &mut past.done
+            };
+            from.pop()
+        };
+        let Some(step) = step else { return Ok(None) };
+        let result = self.apply(&step.change, again);
+        let what = step.what.clone();
+        let mut past = self.past.borrow_mut();
+        // After a failure it stays where it was, to try it again.
+        let to = if again == result.is_ok() {
+            &mut past.done
+        } else {
+            &mut past.undone
+        };
+        to.push(step);
+        result.map(|()| Some(what))
+    }
+
+    fn apply(&self, change: &Change, again: bool) -> Result<(), Problem> {
+        match change {
+            Change::Config { before, after } => {
+                let (from, to) = if again {
+                    (before, after)
+                } else {
+                    (after, before)
+                };
+                let text = edit::undo(to, from, &self.text()?)?;
+                self.host.write_config(&text)
+            }
+            Change::Hidden { id, before, after } => {
+                let hidden = if again { *after } else { *before };
+                self.host.mark(id, |mark| mark.hidden = hidden)
+            }
+        }
     }
 }
 
 impl Shell {
     pub(super) fn set(
         &mut self,
+        what: &str,
         path: &str,
         value: &Value,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if let Err(problem) = set(&self.host, path, value) {
+        if let Err(problem) = self.edits.set(what, path, value) {
             self.trouble(problem, window, cx);
         }
-    }
-
-    /// Save what the form of a source says. Empty fields keep their default.
-    pub(super) fn save_source(&self, plugin: &str, values: &Values) -> Result<(), Problem> {
-        let schema = self
-            .host
-            .plugins()
-            .find(|info| info.id == plugin)
-            .and_then(|info| info.source.clone())
-            .unwrap_or_default();
-        let mut source = Map::from_iter([("plugin".to_string(), json!(plugin))]);
-        for (key, text) in values {
-            if !text.trim().is_empty() {
-                let schema = &schema["properties"][key];
-                source.insert(key.clone(), typed(schema, text.trim()));
-            }
-        }
-        add_source(&self.host, source)
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn form_texts_get_the_type_of_the_schema() {
-        let typed = |kind: &str, text: &str| typed(&json!({ "type": kind }), text);
-        assert_eq!(typed("string", "~/x"), json!("~/x"));
-        assert_eq!(typed("array", "mine, starred,"), json!(["mine", "starred"]));
-        assert_eq!(typed("integer", "3"), json!(3));
-        assert_eq!(typed("boolean", "true"), json!(true));
     }
 }
