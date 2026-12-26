@@ -316,6 +316,45 @@ fn actions(a: Answer) -> Option<Vec<Action>> {
     }
 }
 
+// Keep a configured source's real failure visible in the catalog, even
+// when the program could not answer the discovery request.
+struct Unavailable {
+    info: Info,
+    problem: Problem,
+}
+
+impl Plugin for Unavailable {
+    fn info(&self) -> Info {
+        self.info.clone()
+    }
+    fn scan(&self, _: &Scan, sink: Sink<Batch>) {
+        sink.done(Err(self.problem.clone()))
+    }
+}
+
+fn discover(dir: &Path) -> Result<Arc<dyn Plugin>, Problem> {
+    match External::load(dir) {
+        Ok(plugin) => Ok(Arc::new(plugin)),
+        Err(problem) => {
+            let Some(manifest) = fs::read_to_string(dir.join("plugin.toml"))
+                .ok()
+                .and_then(|s| toml::from_str::<Manifest>(&s).ok())
+                .filter(|m| valid_id(&m.id))
+            else {
+                return Err(problem);
+            };
+            eprintln!("{problem}");
+            let info = Info {
+                id: manifest.id,
+                name: manifest.name,
+                about: problem.to_string(),
+                ..Info::default()
+            };
+            Ok(Arc::new(Unavailable { info, problem }))
+        }
+    }
+}
+
 pub fn find(world: &Mac) -> Vec<Arc<dyn Plugin>> {
     let root = world.folder(Place::Config).join("plugins");
     let entries = match fs::read_dir(&root) {
@@ -338,11 +377,9 @@ pub fn find(world: &Mac) -> Vec<Arc<dyn Plugin>> {
     let mut ids = HashSet::new();
     let mut plugins = Vec::new();
     for dir in dirs {
-        match External::load(&dir) {
-            Ok(plugin) if ids.insert(plugin.info.id.clone()) => {
-                plugins.push(Arc::new(plugin) as Arc<dyn Plugin>)
-            }
-            Ok(plugin) => eprintln!("Duplicate plugin id {}", plugin.info.id),
+        match discover(&dir) {
+            Ok(plugin) if ids.insert(plugin.info().id) => plugins.push(plugin),
+            Ok(plugin) => eprintln!("Duplicate plugin id {}", plugin.info().id),
             Err(e) => eprintln!("{e}"),
         }
     }

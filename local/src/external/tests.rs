@@ -156,3 +156,19 @@ esac"#,
     );
     rx.recv().unwrap().unwrap();
 }
+
+#[test]
+fn discovery_keeps_the_handshake_error_for_the_source() {
+    let dir = fixture(1, "echo 'missing inventory' >&2; exit 4");
+    let plugin = discover(dir.path()).unwrap();
+    assert_eq!(plugin.info().id, "acorn");
+    let (tx, rx) = std::sync::mpsc::channel();
+    plugin.scan(
+        &Scan::default(),
+        Sink::new(Cancel::default(), move |e| tx.send(e).unwrap()),
+    );
+    let Event::Done(Err(problem)) = rx.recv().unwrap() else {
+        panic!("expected failure")
+    };
+    assert!(problem.to_string().contains("missing inventory"));
+}
