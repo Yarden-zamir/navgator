@@ -4059,6 +4059,7 @@ version = "0.0.0"
 dependencies = [
  "libc",
  "navgator-core",
+ "pulldown-cmark",
  "serde",
  "serde_json",
  "tempfile",
