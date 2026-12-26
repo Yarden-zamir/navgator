@@ -1,0 +1,35 @@
+# The config of this demo. Change it: the app follows at once.
+[look]
+theme = "neo-brutalism"
+mode = "auto"
+
+[app]
+hide_on_blur = false
+
+[[sources]]
+plugin = "folders"
+path = "~/code"
+
+[[sources]]
+plugin = "github"
+show = ["mine", "organizations", "starred"]
+
+# A rule is a search with an effect.
+[[rules]]
+when = "in:github is:archived"
+hide = true
+
+[[rules]]
+when = "is:dirty"
+boost = 5
+
+[[actions]]
+id = "tests"
+label = "Run the tests"
+icon = "󰙨"
+when = "lang:rust|go is:local"
+run = ["just", "test"]
+terminal = true
+
+[keys]
+"cmd+j" = "tests"

@@ -1,6 +1,8 @@
 //! Made-up projects, for the tests and for the page that shows navgator. It
 //! uses the same plugin contract as everything else and touches no disk.
 
+pub mod page;
+
 use navgator_core::{
     doc::{Block, Doc, Fact},
     host::Host,
@@ -22,6 +24,7 @@ pub const NOW: i64 = 1_798_300_000;
 pub struct Memory {
     files: Mutex<HashMap<(Place, String), String>>,
     run: Box<dyn Fn(Job) + Send + Sync>,
+    clock: Box<dyn Fn() -> i64 + Send + Sync>,
 }
 
 impl Memory {
@@ -29,7 +32,14 @@ impl Memory {
         Self {
             files: Mutex::default(),
             run: Box::new(run),
+            clock: Box::new(|| NOW),
         }
+    }
+
+    /// Let the time go on, so that what was opened last comes first.
+    pub fn clock(mut self, clock: impl Fn() -> i64 + Send + Sync + 'static) -> Self {
+        self.clock = Box::new(clock);
+        self
     }
 
     pub fn with(self, place: Place, name: &str, text: &str) -> Self {
@@ -43,7 +53,7 @@ impl Memory {
 
 impl World for Memory {
     fn now(&self) -> i64 {
-        NOW
+        (self.clock)()
     }
 
     fn spawn(&self, _urgent: bool, job: Job) {
@@ -61,6 +71,14 @@ impl World for Memory {
             .expect("the lock is fine")
             .insert((place, name.to_string()), text.to_string());
         Ok(())
+    }
+
+    /// The made-up home folder is `/`.
+    fn show_path(&self, path: &str) -> String {
+        match path.starts_with("/code") {
+            true => format!("~{path}"),
+            false => path.to_string(),
+        }
     }
 }
 

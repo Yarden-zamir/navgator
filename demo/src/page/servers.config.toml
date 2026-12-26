@@ -1,0 +1,29 @@
+# The same app with another source: no repos, only servers.
+[look]
+theme = "neo-brutalism"
+mode = "auto"
+
+[app]
+hide_on_blur = false
+
+[list]
+group = true
+
+[[sources]]
+plugin = "fleet"
+inventory = "~/fleet.txt"
+
+# What is down comes first.
+[[rules]]
+when = "is:down"
+boost = 50
+
+[[actions]]
+id = "graphs"
+label = "Open the graphs"
+icon = "󰄨"
+when = "kind:host"
+open = "https://graphs.example/d/{name}"
+
+[keys]
+"cmd+j" = "graphs"
