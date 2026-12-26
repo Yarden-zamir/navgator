@@ -145,6 +145,7 @@ impl Action {
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct Field {
     pub id: String,
     pub label: String,
@@ -175,6 +176,7 @@ pub enum FieldKind {
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct Suggestion {
     pub value: String,
     #[serde(default)]
