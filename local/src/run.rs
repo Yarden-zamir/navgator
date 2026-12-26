@@ -3,8 +3,9 @@
 use navgator_core::{plugin::Cancel, problem::Problem};
 use std::{
     env,
+    ffi::{OsStr, OsString},
     io::{self, ErrorKind, Read},
-    os::unix::process::CommandExt,
+    os::unix::{fs::PermissionsExt, process::CommandExt},
     path::{Path, PathBuf},
     process::{Child, Command, ExitStatus, Stdio},
     sync::mpsc::{self, RecvTimeoutError},
@@ -16,6 +17,9 @@ use std::{
 const PATIENCE: Duration = Duration::from_secs(20);
 /// More than anyone reads.
 const LARGEST: usize = 1 << 20;
+/// Only nice. The background class of macOS slows the disk down so much that a
+/// `git status` of half a second needs more than 40 on a busy Mac.
+const NICE: i32 = 10;
 
 pub fn output(
     program: &str,
@@ -60,6 +64,7 @@ fn output_for(
         cancel: Some(cancel),
         say: &|_| {},
         enough: &|out| out.len() >= LARGEST,
+        behind: false,
     };
     let text = |mut out: Vec<u8>| {
         out.truncate(LARGEST);
@@ -95,6 +100,8 @@ pub struct Task<'a> {
     pub say: &'a dyn Fn(&str),
     /// The program may stop when it printed this.
     pub enough: &'a dyn Fn(&[u8]) -> bool,
+    /// Others go first.
+    pub behind: bool,
 }
 
 /// Why there is no result.
@@ -119,27 +126,35 @@ enum News {
 }
 
 impl Task<'_> {
-    pub fn run(mut self) -> Result<Vec<u8>, End> {
-        self.command
+    /// macOS starts a program directly when we ask for nothing that needs code
+    /// of ours in the new process. With such code, each start copies the whole
+    /// app first and makes its window wait.
+    pub fn run(self) -> Result<Vec<u8>, End> {
+        let path = path();
+        let mut command = found(&self.command, &path).ok_or(End::Missing)?;
+        command
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
-            .env("PATH", path());
-        // SAFETY: `setsid` is a plain system call that is safe after a fork. The
-        // program gets its own group, so `stop` reaches all of it, and no
-        // terminal, so ssh cannot wait for a password there.
-        unsafe {
-            self.command.pre_exec(|| {
-                libc::setsid();
-                Ok(())
-            });
+            // So `stop` reaches everything that the program starts.
+            .process_group(0)
+            .env("PATH", path)
+            // Without a window for it, ssh fails and does not wait for a
+            // password in a terminal.
+            .env("SSH_ASKPASS_REQUIRE", "force");
+        if env::var_os("SSH_ASKPASS").is_none() {
+            command.env("SSH_ASKPASS", "/usr/bin/false");
         }
 
-        let child = self.command.spawn();
+        let child = command.spawn();
         let mut child = child.map_err(|error| match error.kind() {
             ErrorKind::NotFound => End::Missing,
             _ => End::NotStarted(error),
         })?;
+        if self.behind {
+            // SAFETY: a plain system call about our own child.
+            unsafe { libc::setpriority(libc::PRIO_PROCESS, child.id(), NICE) };
+        }
         let (send, news) = mpsc::channel();
         let out = child.stdout.take().expect("stdout is piped");
         let err = child.stderr.take().expect("stderr is piped");
@@ -201,8 +216,34 @@ impl Task<'_> {
     }
 }
 
+/// The same command with the full path of its program.
+fn found(command: &Command, path: &OsStr) -> Option<Command> {
+    let program = Path::new(command.get_program());
+    let full = if program.components().count() > 1 {
+        program.to_path_buf()
+    } else {
+        let mut all = env::split_paths(path).map(|folder| folder.join(program));
+        all.find(|file| {
+            let info = file.metadata();
+            info.is_ok_and(|info| info.is_file() && info.permissions().mode() & 0o111 != 0)
+        })?
+    };
+    let mut same = Command::new(full);
+    same.args(command.get_args());
+    for (key, value) in command.get_envs() {
+        match value {
+            Some(value) => same.env(key, value),
+            None => same.env_remove(key),
+        };
+    }
+    if let Some(folder) = command.get_current_dir() {
+        same.current_dir(folder);
+    }
+    Some(same)
+}
+
 /// An app from the Dock has a short `PATH` without the tools of the user.
-fn path() -> std::ffi::OsString {
+fn path() -> OsString {
     let mut folders =
         env::split_paths(&env::var_os("PATH").unwrap_or_default()).collect::<Vec<_>>();
     let home = PathBuf::from(env::var_os("HOME").unwrap_or_default());
@@ -288,6 +329,33 @@ mod tests {
     fn sh(script: &str, folder: Option<&str>, patience: Duration) -> Result<String, Problem> {
         let args = ["-c".to_string(), script.to_string()];
         output_for("/bin/sh", &args, folder, &Cancel::default(), patience)
+    }
+
+    /// Code of ours in the new process would copy the whole app at each start.
+    #[test]
+    fn a_program_starts_without_a_copy_of_the_app() {
+        let mine = include_str!("run.rs").split("mod tests").next();
+        let git = include_str!("git/run.rs");
+        let copies = concat!("pre", "_exec");
+        assert!(!mine.expect("the code").contains(copies) && !git.contains(copies));
+
+        let mut bare = Command::new("sh");
+        bare.arg("-c")
+            .env("A", "1")
+            .env_remove("B")
+            .current_dir("/");
+        let same = found(&bare, OsStr::new("/nowhere:/bin")).expect("it is there");
+        assert_eq!(same.get_program(), "/bin/sh");
+        assert_eq!(same.get_envs().count(), 2);
+        assert_eq!(same.get_current_dir(), Some(Path::new("/")));
+        assert!(found(&Command::new("sh"), OsStr::new("/nowhere")).is_none());
+    }
+
+    /// In a terminal of the command line, ssh must not wait for a password.
+    #[test]
+    fn nothing_asks_for_a_password() {
+        let said = sh("echo $SSH_ASKPASS_REQUIRE $SSH_ASKPASS", None, PATIENCE);
+        assert!(said.expect("it works").starts_with("force /"));
     }
 
     #[test]

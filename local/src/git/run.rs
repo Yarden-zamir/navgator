@@ -4,7 +4,6 @@ use crate::run::{self, End};
 use navgator_core::{plugin::Cancel, problem::Problem};
 use std::{
     fmt,
-    os::unix::process::CommandExt,
     path::Path,
     process::{Command, ExitStatus},
     time::Duration,
@@ -12,9 +11,6 @@ use std::{
 
 /// A look at a repo on this disk. A huge one can need some seconds.
 const QUICK: Duration = Duration::from_secs(20);
-/// Only nice. The background class of macOS slows the disk down so much that a
-/// status of half a second needs more than 40 on a busy Mac.
-const NICE: i32 = 10;
 /// The same with a low priority. A slower one is not worth its work.
 const BEHIND: Duration = Duration::from_secs(30);
 /// Anything that talks to a server or writes many files.
@@ -100,17 +96,15 @@ impl<'a> Git<'a> {
     /// Whether git prints anything. It ends at the first output, and it lets
     /// others go first.
     pub fn says_anything(&self, args: &[&str]) -> Result<bool, Failed> {
-        let mut command = self.command(args);
-        // SAFETY: `setpriority` is a plain system call that is safe after a
-        // fork. It only changes the new process.
-        unsafe {
-            command.pre_exec(|| {
-                libc::setpriority(libc::PRIO_PROCESS, 0, NICE);
-                Ok(())
-            });
-        }
-        let first = |out: &[u8]| !out.is_empty();
-        drive(command, BEHIND, self.cancel, &|_| {}, &first).map(|out| !out.is_empty())
+        let task = run::Task {
+            command: self.command(args),
+            limit: BEHIND,
+            cancel: self.cancel,
+            say: &|_| {},
+            enough: &|out| !out.is_empty(),
+            behind: true,
+        };
+        drive(task).map(|out| !out.is_empty())
     }
 
     /// Do something that can take long, and tell each line of news.
@@ -140,27 +134,21 @@ fn run(
     cancel: Option<&Cancel>,
     say: &dyn Fn(&str),
 ) -> Result<String, Failed> {
-    let out = drive(command, limit, cancel, say, &|_| false)?;
-    Ok(String::from_utf8_lossy(&out).into_owned())
-}
-
-/// Until the program ends, or until it printed `enough`.
-fn drive(
-    mut command: Command,
-    limit: Duration,
-    cancel: Option<&Cancel>,
-    say: &dyn Fn(&str),
-    enough: &dyn Fn(&[u8]) -> bool,
-) -> Result<Vec<u8>, Failed> {
-    let program = command.get_program().to_string_lossy().into_owned();
-    prepare(&mut command);
-    let task = run::Task {
+    let out = drive(run::Task {
         command,
         limit,
         cancel,
         say,
-        enough,
-    };
+        enough: &|_| false,
+        behind: false,
+    })?;
+    Ok(String::from_utf8_lossy(&out).into_owned())
+}
+
+fn drive(mut task: run::Task) -> Result<Vec<u8>, Failed> {
+    let program = task.command.get_program().to_string_lossy().into_owned();
+    let limit = task.limit;
+    prepare(&mut task.command);
     task.run().map_err(|end| Failed {
         cancelled: matches!(end, End::Cancelled),
         cause: match end {
