@@ -8,8 +8,24 @@ pub const SOCKET: &str = "app.sock";
 #[derive(Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum Request {
-    Pick { query: String },
-    Open { id: ItemId },
+    Pick {
+        query: String,
+    },
+    Open {
+        id: ItemId,
+    },
+    /// These move the panel and are answered with `Opened` at once.
+    Show,
+    Toggle,
+    Settings,
+    Actions {
+        path: Option<String>,
+    },
+    Create {
+        recipe: Option<String>,
+        path: Option<String>,
+    },
+    Quit,
 }
 
 #[derive(Debug, PartialEq, Serialize, Deserialize)]
