@@ -235,7 +235,11 @@ impl Shell {
                 footer
                     .bg(palette.bar)
                     .border_t_1()
-                    .border_color(palette.hairline)
+                    // A border paints over what is inside: here, over the keys.
+                    .border_color(match held {
+                        Some(_) => gpui::transparent_black(),
+                        None => palette.hairline,
+                    })
             })
             .text_color(palette.bar_ink)
             .child(

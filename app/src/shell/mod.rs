@@ -375,6 +375,11 @@ impl Shell {
                 self.go(id, window, cx);
             }
             PreviewEvent::Url(url) => self.perform(Effect::OpenUrl(url.clone()), window, cx),
+            PreviewEvent::Run(action, item) => {
+                self.start((**action).clone(), Some(Arc::clone(item)), window, cx);
+            }
+            PreviewEvent::Say(text) => self.say(text.clone(), window, cx),
+            PreviewEvent::Trouble(problem) => self.trouble(problem.clone(), window, cx),
         }
     }
 

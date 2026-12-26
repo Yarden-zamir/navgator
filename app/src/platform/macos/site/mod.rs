@@ -81,6 +81,8 @@ struct Warm {
     page: Page,
     native: Option<NativeView>,
     state: State,
+    /// Something of the page is on it, maybe still that of the last load.
+    painted: bool,
     status: Option<u16>,
     used: u64,
     _settle: Option<Task<()>>,
@@ -109,6 +111,12 @@ enum Shield {
 }
 
 impl EventEmitter<SiteEvent> for Sites {}
+
+/// The websites of the app. A test keeps nothing on this Mac.
+pub fn open(cx: &mut Context<Sites>) -> Sites {
+    let remember = !super::panel::is_offscreen();
+    Sites::new(&super::process::cache_folder(), remember, cx)
+}
 
 impl Sites {
     /// `cache` is the cache folder of navgator. With `remember`, a sign-in
@@ -193,6 +201,7 @@ impl Sites {
             page,
             native: None,
             state: State::Loading,
+            painted: false,
             status: None,
             used,
             _settle: None,
@@ -259,6 +268,7 @@ impl Sites {
         match news {
             News::Status(code) => warm.status = Some(code),
             News::Committed if loading => {
+                warm.painted = true;
                 warm._settle = Some(cx.spawn(async move |this, cx| {
                     cx.background_executor().timer(SETTLED).await;
                     let _ = this.update(cx, |this, cx| this.hear(number, News::Settled, cx));
@@ -302,6 +312,38 @@ impl Sites {
     /// `None` when the site is not loaded, or not any more.
     pub fn state(&self, url: &str) -> Option<&State> {
         self.at(url).map(|at| &self.pages[at].state)
+    }
+
+    /// There is something to see, also while the rest loads.
+    pub fn is_painted(&self, url: &str) -> bool {
+        self.at(url).is_some_and(|at| {
+            let page = &self.pages[at];
+            page.painted && !matches!(page.state, State::Failed(_))
+        })
+    }
+
+    /// One page back or forward.
+    pub fn step(&self, url: &str, back: bool) {
+        if let Some(at) = self.at(url) {
+            let edit = if back { Edit::Back } else { Edit::Forward };
+            self.pages[at].page.edit(edit);
+        }
+    }
+
+    /// Whether [`Self::step`] leads somewhere: back, and forward.
+    pub fn steps(&self, url: &str) -> (bool, bool) {
+        self.at(url)
+            .map_or((false, false), |at| self.pages[at].page.steps())
+    }
+
+    /// Forget every sign-in and everything else that sites stored. Open pages
+    /// go too, because they would write it again.
+    pub fn forget(&mut self, done: impl FnOnce() + 'static, cx: &mut Context<Self>) {
+        self.pages.clear();
+        self.spare = None;
+        self.shown = None;
+        page::forget(&self.store, done);
+        cx.notify();
     }
 
     /// Where the page is now: the user may have followed a link.
@@ -385,7 +427,8 @@ impl Sites {
         }
     }
 
-    fn focus_handle(&self, cx: &App) -> Option<FocusHandle> {
+    /// Of the page on the screen.
+    pub fn focus_handle(&self, cx: &App) -> Option<FocusHandle> {
         let shown = self
             .pages
             .iter()

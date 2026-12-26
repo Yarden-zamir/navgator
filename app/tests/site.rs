@@ -6,7 +6,7 @@ use gpui::{
     Entity, VisualTestAppContext, Window, WindowBackgroundAppearance, WindowBounds, WindowKind,
     WindowOptions,
 };
-use navgator_app::site::{reserve_keys, shield, SiteEvent, Sites, State};
+use navgator_app::platform::site::{reserve_keys, shield, SiteEvent, Sites, State};
 use navgator_core::command::Keymap;
 use objc2::{msg_send, rc::Retained, runtime::AnyObject, MainThreadMarker, MainThreadOnly};
 use objc2_app_kit::{

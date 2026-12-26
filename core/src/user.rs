@@ -3,27 +3,43 @@
 
 use crate::{
     config::{self, Config, Recipe, UserAction, UserPreview},
-    doc::{Block, Doc},
-    item::{Item, ItemId, Site},
-    plugin::{Action, Effect, Info, Outcome, Outlook, Plugin, Sink, Step, Tab, Values},
+    doc::Doc,
+    host::Host,
+    item::{Item, ItemId},
+    plugin::{Action, Effect, Info, Outcome, Outlook, Plugin, Sink, Step, Suggestion, Tab, Values},
     problem::Problem,
     query::{Around, Query},
+    user_preview,
 };
-use std::sync::{Arc, RwLock};
+use std::sync::{Arc, OnceLock, RwLock, Weak};
+
+pub use crate::user_preview::{new_preview, NEW_PREVIEW};
 
 pub const ID: &str = "yours";
 
 #[derive(Default)]
 pub struct Yours {
     config: RwLock<Arc<Config>>,
+    /// Runs programs and writes the config for it.
+    host: OnceLock<Weak<Host>>,
 }
 
 impl Yours {
+    pub(crate) fn serve(&self, host: &Arc<Host>) {
+        // A second host would be a mistake in the code; the first one stays.
+        let _ = self.host.set(Arc::downgrade(host));
+    }
+
+    pub(crate) fn host(&self) -> Result<Arc<Host>, Problem> {
+        let host = self.host.get().and_then(Weak::upgrade);
+        host.ok_or_else(|| Problem::new("The app is about to end"))
+    }
+
     pub fn set(&self, config: Arc<Config>) {
         *self.config.write().expect("the lock is fine") = config;
     }
 
-    fn config(&self) -> Arc<Config> {
+    pub(crate) fn config(&self) -> Arc<Config> {
         Arc::clone(&self.config.read().expect("the lock is fine"))
     }
 }
@@ -147,26 +163,21 @@ impl Plugin for Yours {
         self.config()
             .previews
             .iter()
-            .filter(|preview| applies(&preview.when, item))
+            .filter(|preview| applies(&preview.when, item) && preview.fits(item))
             .map(UserPreview::tab)
             .collect()
     }
 
     fn preview(&self, item: &Item, tab: &str, sink: Sink<Doc>) {
         let config = self.config();
-        let site = config
-            .previews
-            .iter()
-            .find(|preview| preview.id == tab)
-            .and_then(|preview| fill(preview.site.as_ref()?, Some(item), &Values::new()));
-        match site {
-            Some(url) => {
-                sink.put(Doc::of([Block::Site(Site { url, trusted: true })]));
-                sink.done(Ok(()));
-            }
-            // Only the host of a Mac can run a program; it takes these over.
-            None => sink.done(Err(Problem::new("This preview needs a program to run"))),
-        }
+        let preview = config.previews.iter().find(|preview| preview.id == tab);
+        let doc = match preview {
+            Some(preview) => self
+                .host()
+                .and_then(|host| preview.look(item, host.world().as_ref(), &sink.cancel)),
+            None => Err(Problem::new("This preview is not in the config any more")),
+        };
+        sink.done(doc.map(|doc| sink.put(doc)));
     }
 
     fn actions(&self, item: &Item) -> Vec<Action> {
@@ -201,6 +212,15 @@ impl Plugin for Yours {
     }
 
     fn run(&self, item: Option<&Item>, id: &str, values: &Values, sink: Sink<Step>) {
+        if id == NEW_PREVIEW {
+            let added = self.add_preview(values);
+            return sink.done(added.map(|say| {
+                sink.put(Step::Finished(Outcome {
+                    say,
+                    ..Outcome::default()
+                }));
+            }));
+        }
         let config = self.config();
         let action = config.actions.iter().find(|action| action.id == id);
         if let (Some(action), Some(item)) = (action, item) {
@@ -246,7 +266,24 @@ impl Plugin for Yours {
         sink.done(Ok(()));
     }
 
+    fn suggest(
+        &self,
+        item: Option<&Item>,
+        id: &str,
+        field: &str,
+        _: &Values,
+        sink: Sink<Vec<Suggestion>>,
+    ) {
+        if let (NEW_PREVIEW, "when", Some(item)) = (id, field, item) {
+            sink.put(user_preview::places(item));
+        }
+        sink.done(Ok(()));
+    }
+
     fn outlook(&self, item: Option<&Item>, id: &str, values: &Values) -> Outlook {
+        if id == NEW_PREVIEW {
+            return user_preview::outlook(item, values);
+        }
         let config = self.config();
         let result = config
             .create

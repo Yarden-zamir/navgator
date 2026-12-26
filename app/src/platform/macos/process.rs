@@ -180,6 +180,7 @@ fn start(args: &[String], request: remote::Request) -> Result<(), Problem> {
         // No Dock icon and no menu bar: the panel floats over the other apps.
         cx.set_activation_policy(gpui::ActivationPolicy::Accessory);
         crate::init(&host.config(), cx);
+        super::pictures::install(Arc::clone(host.world()), &cache_folder(), cx);
         if let Err(problem) = hotkey::listen(requests) {
             alert(&problem);
         }
