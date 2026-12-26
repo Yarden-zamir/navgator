@@ -1,6 +1,12 @@
 //! The config file. Each part has a default that works without a file.
 
-use crate::{command::Keymap, item::Icon, plugin::Field, problem::Problem, query::Query};
+use crate::{
+    command::{Command, Keymap},
+    item::Icon,
+    plugin::{Action, Field},
+    problem::Problem,
+    query::Query,
+};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
@@ -281,8 +287,13 @@ impl Config {
     pub fn parse(text: &str) -> Result<Self, Problem> {
         let bad = |cause: String| Problem::new("The config has a mistake").because(cause);
         // From the text, so that a mistake names its line.
-        let mut config = toml::from_str::<Self>(text).map_err(|error| bad(error.to_string()))?;
         let given = toml::from_str::<toml::Table>(text).map_err(|error| bad(error.to_string()))?;
+        if is_old(&given) {
+            return Err(Problem::new("This config is from an older navgator")
+                .because("Its format is new. Start with a new one (in a terminal: navgator config fresh). The old file stays beside it.")
+                .fix(Action::command(Command::FreshConfig)));
+        }
+        let mut config = toml::from_str::<Self>(text).map_err(|error| bad(error.to_string()))?;
         let default = toml::from_str::<Self>(include_str!("default.toml"))
             .expect("the default config is valid");
         if !given.contains_key("sources") {
@@ -309,6 +320,15 @@ impl Config {
     pub fn json_schema() -> Value {
         serde_json::to_value(schemars::schema_for!(Config)).expect("the schema is JSON")
     }
+}
+
+/// Up to version 0.13: folders were in `[paths]`, and actions in a table.
+fn is_old(given: &toml::Table) -> bool {
+    let old = |key: &str| given.contains_key(key);
+    old("paths")
+        || old("ui")
+        || old("web")
+        || given.get("actions").is_some_and(toml::Value::is_table)
 }
 
 /// `when` of a rule, action or preview. Empty applies to everything.

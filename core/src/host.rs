@@ -39,6 +39,8 @@ pub const MARKS: &str = "marks.json";
 pub const KEPT: &str = "kept.json";
 /// Seconds until a source that nobody watches is worth another look.
 const PATIENCE: i64 = 600;
+/// The same after a look that failed.
+const RETRY: i64 = 30;
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum Change {
@@ -322,6 +324,15 @@ impl Host {
         self.write_config(&crate::edit::set_path(&text, path, value)?)
     }
 
+    /// Put the config aside and start with a new one. Gives the name of the old
+    /// file.
+    pub fn fresh_config(self: &Arc<Self>) -> Result<Option<String>, Problem> {
+        let new = self.world.first_config()?;
+        let aside = put_aside(&*self.world)?;
+        self.write_config(&new)?;
+        Ok(aside)
+    }
+
     /// Read the file again after another program changed it.
     pub fn reload_config(self: &Arc<Self>) -> Result<(), Problem> {
         let text = self.world.read(Place::Config, FILE)?;
@@ -573,6 +584,10 @@ impl Host {
                 if !partial {
                     found.status.loading = false;
                     found.status.problem = result.err();
+                    if found.status.problem.is_some() {
+                        // After waking, the network needs a moment.
+                        found.looked = self.world.now() - PATIENCE + RETRY;
+                    }
                 } else if let Err(problem) = result {
                     // A good look at one path does not undo what went wrong
                     // with the whole list, but a bad one counts.
@@ -1114,6 +1129,21 @@ fn file_name(text: &str) -> String {
     let start = name.len().saturating_sub(40);
     name.drain(..start);
     format!("{name}-{hash:016x}")
+}
+
+/// Copy the config to a file of its own. Gives its name, `None` without one.
+pub fn put_aside(world: &dyn World) -> Result<Option<String>, Problem> {
+    let Some(old) = world.read(Place::Config, FILE)? else {
+        return Ok(None);
+    };
+    let mut name = "config.old.toml".to_string();
+    let mut at = 1;
+    while world.read(Place::Config, &name)?.is_some() {
+        at += 1;
+        name = format!("config.old-{at}.toml");
+    }
+    world.write(Place::Config, &name, &old)?;
+    Ok(Some(name))
 }
 
 #[cfg(test)]

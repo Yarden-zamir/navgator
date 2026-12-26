@@ -187,6 +187,7 @@ commands! {
     Smaller "smaller" "Smaller" "\u{f010}" Always ["cmd+-"];
     NormalSize "normal-size" "Normal size" "\u{f002}" Always ["cmd+0"];
     Density "density" "Row height" "\u{f0c9}" Always [];
+    FreshConfig "fresh-config" "Start with a new config" "\u{f15b}" Always [];
     Refresh "refresh" "Look again" "\u{f021}" Always ["cmd+r"];
     Back "back" "Back" "\u{f060}" Always ["escape"];
     Leave "leave" "Hide navgator" "\u{f00d}" Always ["cmd+w"];

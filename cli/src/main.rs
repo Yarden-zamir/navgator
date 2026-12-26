@@ -25,7 +25,7 @@ const HELP: &str = "navgator list [QUERY] [--json|--tsv]
          source add PLUGIN [key=value ...] | rule add QUERY EFFECT=VALUE ...
          action add ID label=LABEL run='[\"program\",\"{path}\"]'
          source|rule|action list | remove POSITION
-         config get [KEY] | set KEY VALUE | path | check | schema
+         config get [KEY] | set KEY VALUE | path | check | schema | fresh
          plugin list | new ID | check DIR
          --fresh asks slow sources such as GitHub again. Without it you see
          what they brought last.";
@@ -133,19 +133,22 @@ fn command(args: &[String], fresh: bool) -> Result<()> {
         ("run", [name, rest @ ..]) => action::run(&session, Some(item), name, rest)?,
         ("tag", []) => println!("{}", json!(item.tags)),
         ("tag", changes) => {
-            let mut tags = item.tags.clone();
-            for change in changes {
-                let tag = change.trim_start_matches(['+', '-', '#']);
-                if tag.is_empty() {
-                    return Err("empty tag".into());
-                }
-                if change.starts_with('-') {
-                    tags.retain(|t| t != tag)
-                } else if !tags.iter().any(|t| t == tag) {
-                    tags.push(tag.into())
-                }
+            let name = |change: &str| change.trim_start_matches(['+', '-', '#']).to_string();
+            if changes.iter().any(|change| name(change).is_empty()) {
+                return Err("empty tag".into());
             }
-            host.mark(id, |m| m.tags = Some(tags))?;
+            host.mark(id, |mark| {
+                // From what is saved now: another program can add tags too.
+                let tags = mark.tags.get_or_insert_with(|| item.tags.clone());
+                for change in changes {
+                    let tag = name(change);
+                    if change.starts_with('-') {
+                        tags.retain(|have| *have != tag)
+                    } else if !tags.contains(&tag) {
+                        tags.push(tag)
+                    }
+                }
+            })?;
         }
         ("note", []) => println!("{}", entry.note.as_deref().unwrap_or_default()),
         ("note", text) => {

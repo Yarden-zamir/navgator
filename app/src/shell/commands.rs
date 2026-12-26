@@ -106,6 +106,11 @@ impl Shell {
             Command::Smaller => self.zoom(super::Saved::smaller, window, cx),
             Command::NormalSize => self.zoom(|saved| saved.zoom = 1., window, cx),
             Command::Refresh => self.host.renew(),
+            Command::FreshConfig => match self.host.fresh_config() {
+                Ok(Some(name)) => self.say(format!("Your old config is in {name}"), window, cx),
+                Ok(None) => {}
+                Err(problem) => self.trouble(problem, window, cx),
+            },
             Command::Back => self.back(window, cx),
             Command::Leave => self.dismiss(false, window, cx),
             // The button of the footer; the editor takes the key itself.

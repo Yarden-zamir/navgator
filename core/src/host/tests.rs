@@ -811,3 +811,42 @@ fn a_result_arrives_also_after_a_stop() {
     desk.work();
     assert_eq!(*lock(&heard), ["done", "end true"]);
 }
+
+#[test]
+fn an_old_config_has_a_way_out() {
+    let (desk, fake) = (Arc::new(Desk::default()), Arc::new(Fake::default()));
+    let old = "[paths]\nindex_folders = [\"/code\"]\n[actions]\ninclude_defaults = true\n";
+    let file = |name: &str| (Place::Config, name.to_string());
+    lock(&desk.files).insert(file(FILE), old.to_string());
+    lock(&desk.files).insert(file("config.old.toml"), "older".to_string());
+    let host = Host::start(Arc::clone(&desk) as _, vec![Arc::clone(&fake) as _]);
+    let heard = Arc::new(Mutex::new(Vec::new()));
+    let put = Arc::clone(&heard);
+    host.on_change(move |change| lock(&put).push(change.clone()));
+    let Some(Change::Trouble(problem)) = lock(&heard).first().cloned() else {
+        panic!("it says so");
+    };
+    assert_eq!(problem.fixes[0].id, "fresh-config");
+    let name = host.fresh_config().expect("it works");
+    assert_eq!(name.as_deref(), Some("config.old-2.toml"));
+    assert_eq!(lock(&desk.files)[&file("config.old-2.toml")], old);
+    host.set_config("look.size", &serde_json::json!(20))
+        .expect("settings work again");
+}
+
+#[test]
+fn a_failed_look_is_due_again_soon() {
+    let (desk, fake) = (Arc::new(Desk::default()), Arc::new(Fake::default()));
+    let host = host(&desk, &fake);
+    lock(&host.state).found[0].source.plugin = "gone".to_string();
+    let starts = |after: usize| {
+        desk.later.store(after, Ordering::SeqCst);
+        host.due();
+        let loads = lock(&host.state).found[0].looked;
+        desk.work();
+        loads
+    };
+    let first = starts(700);
+    assert_eq!(starts(710), first, "not at once");
+    assert!(starts(740) > first);
+}

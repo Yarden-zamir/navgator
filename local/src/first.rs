@@ -25,6 +25,14 @@ pub fn config(mac: &Mac) -> Result<(), Problem> {
     if mac.read(Place::Config, FILE)?.is_some() {
         return Ok(());
     }
+    let text = text(mac)?;
+    mac.change(Place::Config, FILE, &mut |have| {
+        // Another program can have been faster.
+        Ok(have.unwrap_or_else(|| text.clone()))
+    })
+}
+
+pub fn text(mac: &Mac) -> Result<String, Problem> {
     let found = folders::with_repos(mac.home(), &Cancel::default());
     let mut sources = found
         .into_iter()
@@ -39,10 +47,7 @@ pub fn config(mac: &Mac) -> Result<(), Problem> {
     sources.extend(usual.filter(|source| source.plugin != folders::ID));
     let text = toml::to_string(&Sources { sources })
         .map_err(|error| Problem::new("Cannot write the first config").because(error))?;
-    mac.change(Place::Config, FILE, &mut |have| {
-        // Another program can have been faster.
-        Ok(have.unwrap_or_else(|| format!("{HEAD}{text}")))
-    })
+    Ok(format!("{HEAD}{text}"))
 }
 
 #[cfg(test)]
