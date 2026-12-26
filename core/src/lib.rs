@@ -20,6 +20,7 @@ pub mod plugin;
 pub mod problem;
 pub mod query;
 pub mod rank;
+pub mod rebind;
 pub mod remote;
 pub mod theme;
 pub mod user;

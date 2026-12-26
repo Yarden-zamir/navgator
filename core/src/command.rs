@@ -112,6 +112,16 @@ pub enum Where {
     Preview,
     Menu,
     Form,
+    /// The settings page, which also takes the keys of a menu.
+    Settings,
+}
+
+impl Where {
+    /// A place above the panes. Its keys mean something only while it is open,
+    /// so they take nothing away from the keys of the panes.
+    pub fn is_above(self) -> bool {
+        matches!(self, Self::Menu | Self::Form | Self::Settings)
+    }
 }
 
 macro_rules! commands {
@@ -170,6 +180,7 @@ commands! {
     Commands "commands" "Search commands and settings" "\u{f120}" Always ["cmd+shift+p"];
     Themes "themes" "Themes" "\u{f1fc}" Always ["cmd+t"];
     Settings "settings" "Settings" "\u{f013}" Always ["cmd+,"];
+    OpenConfig "open-config" "Open the config file" "\u{f0f6}" Always [];
     Sources "sources" "Add a source" "\u{f1c0}" Always [];
     Keys "keys" "Keys" "\u{f11c}" Always ["f1", "cmd+/"];
     Bigger "bigger" "Bigger" "\u{f00e}" Always ["cmd+=", "cmd++"];
@@ -184,6 +195,8 @@ commands! {
     MenuUp "menu-up" "Up" "\u{f062}" Menu ["up"];
     MenuDown "menu-down" "Down" "\u{f063}" Menu ["down"];
     MenuPick "menu-pick" "Choose" "\u{f00c}" Menu ["enter"];
+    Undo "undo" "Undo the last change" "\u{f0e2}" Settings ["cmd+z"];
+    Redo "redo" "Do it again" "\u{f01e}" Settings ["cmd+shift+z"];
     EditEntry "edit-entry" "Edit this entry" "\u{f044}" Menu ["cmd+e"];
 }
 
@@ -224,10 +237,14 @@ impl Keymap {
                 .parse::<Chord>()
                 .map_err(|error| format!("keys.{key:?}: {error}"))?;
             let command = Command::ALL.iter().find(|command| command.id() == name);
-            // A key has one meaning, wherever it had others before.
+            // A key of the panes has one meaning, wherever it had others before.
+            // Menus and forms keep theirs, or Enter for an action would leave
+            // no way to choose in a menu.
             let place = command.map_or(Where::Always, |command| command.place());
             if place == Where::Always {
-                keymap.bound.retain(|(_, have), _| *have != chord);
+                keymap
+                    .bound
+                    .retain(|(at, have), _| at.is_above() || *have != chord);
             }
             let bound = match (command, name.as_str()) {
                 (Some(command), _) => Bound::Command(*command),
@@ -267,6 +284,13 @@ impl Keymap {
 
     pub fn chord(&self, command: Command) -> Option<&Chord> {
         self.chords(&Bound::Command(command)).into_iter().next()
+    }
+
+    /// The built-in keys of a command.
+    pub fn built_in(command: Command) -> Vec<Chord> {
+        let keys = command.keys().iter();
+        keys.map(|key| key.parse().expect("a built-in key is valid"))
+            .collect()
     }
 
     pub fn all(&self) -> impl Iterator<Item = (Where, &Chord, &Bound)> {
@@ -322,6 +346,12 @@ mod tests {
         assert_eq!(find("cmd+k"), Some(Bound::Command(Command::Actions)));
         assert_eq!(find("cmd+t"), Some(Bound::Off));
         assert_eq!(find("enter"), Some(Bound::Action("open-t3".to_string())));
+        let enter = "enter".parse().expect("a key");
+        assert_eq!(
+            keymap.find(Where::Menu, &enter),
+            Some(&Bound::Command(Command::MenuPick)),
+            "a menu still works"
+        );
         assert_eq!(keymap.chord(Command::Themes), None);
         let shown = keymap.chord(Command::Actions).map(Chord::to_string);
         assert!(shown.is_some_and(|key| key.starts_with("cmd+")));
