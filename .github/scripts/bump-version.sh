@@ -150,7 +150,10 @@ fi
 echo "Releasing ${package} ${current} -> ${next} (${level} bump over ${tag_before:-nothing})"
 
 set_manifest_version Cargo.toml "$next"
-set_lock_version Cargo.lock "$package" "$next"
+# These share the version of the workspace.
+for name in navgator-cli navgator-app; do
+    set_lock_version Cargo.lock "$name" "$next"
+done
 
 git config user.name "github-actions[bot]"
 git config user.email "github-actions[bot]@users.noreply.github.com"

@@ -1,0 +1,614 @@
+//! The whole app: two panes, the footer, and what lies above them.
+
+mod cards;
+mod commands;
+mod config;
+mod draw;
+mod form;
+mod hold;
+mod keys;
+mod overlay;
+mod settings;
+mod state;
+mod tasks;
+
+pub use form::{Done, Form, FormField};
+pub use overlay::{Again, Menu, Overlay};
+pub use state::Saved;
+pub use tasks::Run;
+
+use crate::{
+    list::{ListEvent, ListPane},
+    platform,
+    preview::{PreviewEvent, PreviewPane},
+    theme::{self, Palette},
+    ui::{Metrics, Ui},
+};
+use gpui::{
+    prelude::*, Context, Entity, FocusHandle, Focusable, Pixels, ScrollHandle, Subscription, Task,
+    WeakEntity, Window,
+};
+use hold::Hold;
+use navgator_core::{
+    config::Config,
+    host::{Change, Host},
+    item::{Item, ItemId},
+    plugin::{Action, Effect, Event, Step, Suggestion},
+    problem::Problem,
+    remote::{self, Reply},
+    theme as core_theme,
+    world::Place,
+};
+use std::{collections::BTreeMap, sync::Arc, time::Duration};
+use tokio::sync::mpsc::{unbounded_channel, UnboundedReceiver, UnboundedSender};
+
+const FADE: Duration = Duration::from_millis(90);
+/// Scans bring many small changes. Draw at most this often for them.
+const BREATH: Duration = Duration::from_millis(60);
+/// Look for changes when the panel shows and the last look is older, in
+/// seconds.
+const STALE: i64 = 10;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PaneId {
+    List,
+    Preview,
+}
+
+/// Who asked waits for this. Dropping it means that the user did not choose.
+pub type Answer = Box<dyn FnOnce(Reply) + Send>;
+
+/// What the rest of the system asks of the app.
+pub enum Request {
+    Show,
+    Toggle,
+    /// The actions of this path, or of the selected item.
+    Actions(Option<String>),
+    /// The ways to create something, or one of them by its id.
+    Create {
+        recipe: Option<String>,
+        near: Option<String>,
+    },
+    Settings,
+    /// Let the user choose, starting with this search.
+    Pick {
+        text: String,
+        answer: Answer,
+    },
+    /// Open an item as Enter does.
+    Open {
+        id: ItemId,
+        answer: Answer,
+    },
+    Quit,
+}
+
+impl Request {
+    /// `answer` goes with the requests that wait for the user or for a result.
+    /// The others are answered at once.
+    pub fn from_remote(request: remote::Request, answer: Answer) -> Self {
+        use remote::Request as Remote;
+        let request = match request {
+            Remote::Pick { query } => {
+                return Self::Pick {
+                    text: query,
+                    answer,
+                }
+            }
+            Remote::Open { id } => return Self::Open { id, answer },
+            Remote::Show => Self::Show,
+            Remote::Toggle => Self::Toggle,
+            Remote::Settings => Self::Settings,
+            Remote::Actions { path } => Self::Actions(path),
+            Remote::Create { recipe, path } => Self::Create { recipe, near: path },
+            Remote::Quit => Self::Quit,
+        };
+        answer(Reply::Opened);
+        request
+    }
+}
+
+/// What happened outside the main thread.
+enum News {
+    Changed(Change),
+    Step(u64, Event<Step>),
+    Performed(u64, Result<String, Problem>),
+    Suggested(u64, Vec<Suggestion>),
+}
+
+pub struct Toast {
+    pub text: String,
+    /// Click it to read the rest.
+    pub problem: Option<Problem>,
+    id: u64,
+}
+
+pub struct Shell {
+    host: Arc<Host>,
+    config: Arc<Config>,
+    pub list: Entity<ListPane>,
+    pub preview: Entity<PreviewPane>,
+    pub pane: PaneId,
+    pub overlay: Option<Overlay>,
+    pub toast: Option<Toast>,
+    pub visible: bool,
+    pub closing: bool,
+    /// The preview takes the whole width.
+    pub wide: bool,
+    /// The actions of what Enter opens, best first.
+    pub actions: Vec<Action>,
+    /// What Enter opens.
+    pub target: Option<Arc<Item>>,
+    pub saved: Saved,
+    pub themes: Vec<core_theme::Theme>,
+    root: FocusHandle,
+    news: UnboundedSender<News>,
+    hold: Hold,
+    runs: BTreeMap<u64, Run>,
+    picking: Option<Answer>,
+    counter: u64,
+    looked: i64,
+    /// The last width of the window, for the drag of the line.
+    page: Pixels,
+    overlay_scroll: ScrollHandle,
+    _live: Option<Task<()>>,
+    _subscriptions: Vec<Subscription>,
+}
+
+impl Shell {
+    pub fn new(host: Arc<Host>, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let (news, incoming) = unbounded_channel();
+        let send = news.clone();
+        // A closed channel means that the window is gone.
+        host.on_change(move |change| {
+            let _ = send.send(News::Changed(change.clone()));
+        });
+        let list = cx.new(|cx| ListPane::new(Arc::clone(&host), window, cx));
+        let preview = cx.new(|cx| PreviewPane::new(Arc::clone(&host), window, cx));
+        let this = cx.weak_entity();
+        Ui::on_run(cx, move |does, window, cx| {
+            // Without the shell, nobody can do anything.
+            let _ = this.update(cx, |shell, cx| shell.run(does, window, cx));
+        });
+        let subscriptions = vec![
+            cx.subscribe_in(&list, window, Self::on_list),
+            cx.subscribe_in(&preview, window, Self::on_preview),
+            cx.observe_window_activation(window, |this, window, cx| {
+                if !window.is_window_active() && this.visible {
+                    this.blurred(window, cx);
+                }
+            }),
+            cx.observe_window_appearance(window, |this, _, cx| this.apply_look(cx)),
+            Self::intercept_keys(&cx.weak_entity(), window, cx),
+        ];
+        Self::listen(incoming, window, cx);
+        let (saved, trouble) = Saved::load(&host);
+        let mut this = Self {
+            config: host.config(),
+            list,
+            preview,
+            pane: PaneId::List,
+            overlay: None,
+            toast: None,
+            visible: false,
+            closing: false,
+            wide: false,
+            actions: Vec::new(),
+            target: None,
+            saved,
+            themes: core_theme::builtin(),
+            root: cx.focus_handle(),
+            news,
+            hold: Hold::default(),
+            runs: BTreeMap::new(),
+            picking: None,
+            counter: 0,
+            looked: host.world().now(),
+            page: gpui::px(0.),
+            overlay_scroll: ScrollHandle::new(),
+            _live: None,
+            _subscriptions: subscriptions,
+            host,
+        };
+        if let Some(problem) = trouble {
+            this.trouble(problem, window, cx);
+        }
+        this.use_config(window, cx);
+        this.list.update(cx, |list, cx| list.refresh(cx));
+        this
+    }
+
+    fn next_id(&mut self) -> u64 {
+        self.counter += 1;
+        self.counter
+    }
+
+    /// Bring what happened elsewhere to the main thread.
+    fn listen(mut incoming: UnboundedReceiver<News>, window: &Window, cx: &mut Context<Self>) {
+        cx.spawn_in(window, async move |this, cx| {
+            while let Some(first) = incoming.recv().await {
+                let mut all = vec![first];
+                while let Ok(more) = incoming.try_recv() {
+                    all.push(more);
+                }
+                let quiet = all
+                    .iter()
+                    .all(|news| matches!(news, News::Changed(Change::Catalog)));
+                let updated = this.update_in(cx, |this, window, cx| {
+                    let changed = |change: &Change| {
+                        all.iter()
+                            .any(|news| matches!(news, News::Changed(have) if have == change))
+                    };
+                    if changed(&Change::Config) {
+                        this.use_config(window, cx);
+                    }
+                    if changed(&Change::Catalog) || changed(&Change::Config) {
+                        this.list.update(cx, |list, cx| list.refresh(cx));
+                    }
+                    for news in all {
+                        this.on_news(news, window, cx);
+                    }
+                    cx.notify();
+                });
+                if updated.is_err() {
+                    return;
+                }
+                if quiet {
+                    cx.background_executor().timer(BREATH).await;
+                }
+            }
+        })
+        .detach();
+    }
+
+    fn on_news(&mut self, news: News, window: &mut Window, cx: &mut Context<Self>) {
+        match news {
+            News::Changed(Change::Trouble(problem)) => self.trouble(problem, window, cx),
+            News::Changed(_) => {}
+            News::Step(run, event) => self.on_step(run, event, window, cx),
+            News::Performed(run, result) => self.on_performed(run, result, window, cx),
+            News::Suggested(turn, suggestions) => {
+                if let Some(Overlay::Form(form)) = &mut self.overlay {
+                    form.suggested(turn, suggestions);
+                }
+            }
+        }
+    }
+
+    // ---------------------------------------------------------------- look
+
+    fn use_config(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.config = self.host.config();
+        self.read_theme(window, cx);
+        let list = self.config.list;
+        self.list.update(cx, |view, _| {
+            view.ask.sort = list.sort;
+            view.ask.group = list.group;
+        });
+        if let Err(problem) = platform::set_hotkey(&self.config.app.hotkey) {
+            self.trouble(problem, window, cx);
+        }
+        self.apply_look(cx);
+    }
+
+    /// A theme that is not built in is a file in the config folder.
+    fn read_theme(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.themes = core_theme::builtin();
+        let id = &self.config.look.theme;
+        if core_theme::find(id).is_none() {
+            let name = format!("themes/{id}.toml");
+            let read = self.host.world().read(Place::Config, &name);
+            let theme =
+                read.and_then(|text| match text {
+                    Some(text) => core_theme::parse(&text),
+                    None => Err(Problem::new(format!("There is no theme {id:?}")).because(
+                        format!("It is not built in, and {name} is not in the config folder."),
+                    )),
+                });
+            match theme {
+                Ok(mut theme) => {
+                    theme.id.clone_from(id);
+                    self.themes.push(theme);
+                }
+                Err(problem) => self.trouble(problem, window, cx),
+            }
+        }
+        let themes = self.themes.clone();
+        self.list.update(cx, |list, _| list.themes = themes);
+    }
+
+    /// Install the theme that the user looks at in the menu, else the chosen
+    /// one.
+    pub fn apply_look(&mut self, cx: &mut Context<Self>) {
+        let look = &self.config.look;
+        let name = match &self.overlay {
+            Some(Overlay::Themes(at)) => &self.themes[*at].id,
+            _ => &look.theme,
+        };
+        let dark = theme::is_dark(look.mode, cx);
+        let palette = Palette::new(&core_theme::resolve(name, &self.themes), dark);
+        let size = Metrics::new(look.density);
+        let rem = look.size * self.saved.zoom;
+        let ui = Ui::get(cx);
+        let keymap = self.config.keymap().unwrap_or_default();
+        let new_palette = palette != ui.palette;
+        if new_palette {
+            palette.install(cx);
+        }
+        Ui::change(cx, |ui| {
+            ui.palette = palette;
+            ui.size = size;
+            ui.rem = rem;
+            ui.keymap = Arc::new(keymap);
+        });
+    }
+
+    // --------------------------------------------------------------- panes
+
+    fn on_list(
+        &mut self,
+        _: &Entity<ListPane>,
+        event: &ListEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match event {
+            ListEvent::Selected => self.selected(window, cx),
+            ListEvent::Searched => self.search_beyond(window, cx),
+            ListEvent::Open => self.open(window, cx),
+            ListEvent::Actions => self.show_actions(window, cx),
+            ListEvent::Focus => self.focus(PaneId::List, window, cx),
+        }
+    }
+
+    fn on_preview(
+        &mut self,
+        _: &Entity<PreviewPane>,
+        event: &PreviewEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match event {
+            PreviewEvent::Focus => self.focus(PaneId::Preview, window, cx),
+            PreviewEvent::Go(id) => {
+                let id = id.clone();
+                self.go(id, window, cx);
+            }
+            PreviewEvent::Url(url) => self.perform(Effect::OpenUrl(url.clone()), window, cx),
+        }
+    }
+
+    /// Select an item, also when the search hides it.
+    fn go(&mut self, id: ItemId, window: &mut Window, cx: &mut Context<Self>) {
+        self.set_search("", window, cx);
+        self.list.update(cx, |list, cx| list.want(id, cx));
+    }
+
+    /// Another item is selected.
+    fn selected(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let list = self.list.read(cx);
+        let item = list.item().map(|item| Arc::new(item.clone()));
+        let target = list.target().map(|item| Arc::new(item.clone()));
+        if target != self.target {
+            self.actions = target
+                .as_ref()
+                .map(|item| self.host.actions(item))
+                .unwrap_or_default();
+            self.target = target;
+            let actions = self.actions.clone();
+            let target = self.target.clone();
+            self.list.update(cx, |list, _| {
+                list.actions = actions;
+                list.acting = target;
+            });
+        }
+        self.preview
+            .update(cx, |preview, cx| preview.show(item, window, cx));
+        cx.notify();
+    }
+
+    pub fn focus(&mut self, pane: PaneId, window: &mut Window, cx: &mut Context<Self>) {
+        if pane == PaneId::List {
+            self.wide = false;
+        }
+        self.pane = pane;
+        let list = pane == PaneId::List;
+        self.list.update(cx, |view, cx| {
+            if view.focused != list {
+                view.focused = list;
+                cx.notify();
+            }
+        });
+        self.preview.update(cx, |view, cx| {
+            if view.focused == list {
+                view.focused = !list;
+                cx.notify();
+            }
+        });
+        self.apply_focus(window, cx);
+        cx.notify();
+    }
+
+    /// Give the keyboard to the widget that the current state needs.
+    fn apply_focus(&self, window: &mut Window, cx: &mut Context<Self>) {
+        let input = match &self.overlay {
+            Some(Overlay::Form(form)) => form.input(),
+            Some(_) => None,
+            None if self.pane == PaneId::List => {
+                Some(self.list.read(cx).search.read(cx).input.clone())
+            }
+            None => {
+                let handle = self.preview.focus_handle(cx);
+                // It may be on something inside, such as a website.
+                if !handle.contains_focused(window, cx) {
+                    window.focus(&handle, cx);
+                }
+                return;
+            }
+        };
+        match input {
+            Some(input) => input.update(cx, |input, cx| input.focus(window, cx)),
+            None => window.focus(&self.root, cx),
+        }
+    }
+
+    /// A click on a button or on the page takes the keyboard from the field
+    /// that should have it. Give it back once the click is done.
+    fn keep_focus(&self, window: &mut Window, cx: &mut Context<Self>) {
+        let this: WeakEntity<Self> = cx.weak_entity();
+        window.defer(cx, move |window, cx| {
+            let _ = this.update(cx, |this, cx| {
+                if this.root.is_focused(window) {
+                    this.apply_focus(window, cx);
+                }
+            });
+        });
+    }
+
+    pub fn set_search(&mut self, text: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let search = self.list.read(cx).search.clone();
+        search.update(cx, |search, cx| search.set_text(text, window, cx));
+    }
+
+    /// Ask the sources for more when the lists hold little that fits.
+    fn search_beyond(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        const ENOUGH: usize = 8;
+        const SHORTEST: usize = 3;
+        let ask = self.list.read(cx).ask.text.clone();
+        let words = navgator_core::query::Query::parse(&ask)
+            .words()
+            .collect::<Vec<_>>()
+            .join(" ");
+        self._live = Some(cx.spawn_in(window, async move |this, cx| {
+            cx.background_executor()
+                .timer(Duration::from_millis(300))
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                let few = this.list.read(cx).view.found < ENOUGH;
+                let text = if few && words.chars().count() >= SHORTEST {
+                    words
+                } else {
+                    String::new()
+                };
+                this.host.search(&text);
+                this.list.update(cx, |list, cx| list.refresh(cx));
+            });
+        }));
+    }
+
+    // --------------------------------------------------- show, hide, toast
+
+    pub fn show(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.closing = false;
+        self.visible = true;
+        cx.set_reduce_motion(platform::reduce_motion());
+        platform::bring_up(window, cx);
+        self.list.update(cx, |list, cx| list.resume(cx));
+        // The hotkey itself holds a modifier; that one shows no keys.
+        self.hold.start(window.modifiers());
+        self.apply_focus(window, cx);
+        self.preview
+            .update(cx, |preview, cx| preview.visible(true, cx));
+        let now = self.host.world().now();
+        if now - self.looked > STALE {
+            self.looked = now;
+            self.host.refresh(&[]);
+        }
+        cx.notify();
+    }
+
+    /// Fade out, then hide the panel. `reset` starts the next time with an
+    /// empty search.
+    pub fn dismiss(&mut self, reset: bool, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.visible {
+            return;
+        }
+        self.visible = false;
+        // Without a choice, the shell that waits gets no path.
+        self.picking = None;
+        self.unhold(cx);
+        let wait = if cx.reduce_motion() {
+            Duration::ZERO
+        } else {
+            self.closing = true;
+            FADE
+        };
+        self.preview
+            .update(cx, |preview, cx| preview.visible(false, cx));
+        cx.notify();
+        cx.spawn_in(window, async move |this, cx| {
+            cx.background_executor().timer(wait).await;
+            let _ = this.update_in(cx, |this, window, cx| {
+                // The hotkey during the fade shows the panel again.
+                if this.visible {
+                    return;
+                }
+                platform::hide(window);
+                this.closing = false;
+                if reset {
+                    this.reset(window, cx);
+                }
+                cx.notify();
+                if platform::ALWAYS_THERE {
+                    this.show(window, cx);
+                }
+            });
+        })
+        .detach();
+    }
+
+    fn reset(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.toast = None;
+        self.wide = false;
+        self.set_search("", window, cx);
+        self.list.update(cx, |list, cx| list.to_top(cx));
+        self.focus(PaneId::List, window, cx);
+    }
+
+    /// Another window took the keyboard. The panel stays while it holds work
+    /// that would be lost from sight.
+    fn blurred(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.unhold(cx);
+        let work = matches!(
+            self.overlay,
+            Some(Overlay::Form(_) | Overlay::Progress(_) | Overlay::Settings)
+        );
+        if self.config.app.hide_on_blur && !work {
+            self.dismiss(false, window, cx);
+        }
+    }
+
+    pub fn say(&mut self, text: impl Into<String>, window: &mut Window, cx: &mut Context<Self>) {
+        self.set_toast(text.into(), None, window, cx);
+    }
+
+    /// Something in the background failed.
+    pub fn trouble(&mut self, problem: Problem, window: &mut Window, cx: &mut Context<Self>) {
+        self.set_toast(problem.title.clone(), Some(problem), window, cx);
+    }
+
+    fn set_toast(
+        &mut self,
+        text: String,
+        problem: Option<Problem>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let id = self.next_id();
+        let seconds = if problem.is_some() { 10 } else { 3 };
+        self.toast = Some(Toast { text, problem, id });
+        cx.notify();
+        cx.spawn_in(window, async move |this, cx| {
+            cx.background_executor()
+                .timer(Duration::from_secs(seconds))
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                if this.toast.as_ref().is_some_and(|toast| toast.id == id) {
+                    this.toast = None;
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+    }
+}

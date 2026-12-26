@@ -1,111 +1,89 @@
-//! Translate gpui keystrokes to the crossterm events that gator's keymap
-//! resolves, so one `[keybindings]` config drives every front end.
+//! From the keystrokes of gpui to the chords of the keymap.
 
-use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
-use gator::keymap::KeyChord;
-use gpui::Keystroke;
+use gpui::{Keystroke, Modifiers};
+use navgator_core::command::{Chord, Mods};
 
-/// `None` for keys that gator has no name for.
-pub fn key_event(keystroke: &Keystroke) -> Option<KeyEvent> {
-    let mut modifiers = KeyModifiers::NONE;
-    let held = keystroke.modifiers;
-    for (on, modifier) in [
-        (held.control, KeyModifiers::CONTROL),
-        (held.alt, KeyModifiers::ALT),
-        (held.shift, KeyModifiers::SHIFT),
-        (held.platform, KeyModifiers::SUPER),
-    ] {
-        if on {
-            modifiers.insert(modifier);
-        }
+pub fn mods(held: Modifiers) -> Mods {
+    Mods {
+        cmd: held.platform,
+        ctrl: held.control,
+        alt: held.alt,
+        shift: held.shift,
     }
-    let code = match keystroke.key.as_str() {
-        "enter" => KeyCode::Enter,
-        "escape" => KeyCode::Esc,
-        "tab" => KeyCode::Tab,
-        "space" => KeyCode::Char(' '),
-        "backspace" => KeyCode::Backspace,
-        "delete" => KeyCode::Delete,
-        "insert" => KeyCode::Insert,
-        "left" => KeyCode::Left,
-        "right" => KeyCode::Right,
-        "up" => KeyCode::Up,
-        "down" => KeyCode::Down,
-        "home" => KeyCode::Home,
-        "end" => KeyCode::End,
-        "pageup" => KeyCode::PageUp,
-        "pagedown" => KeyCode::PageDown,
-        "menu" => KeyCode::Menu,
-        key => {
-            let mut chars = key.chars();
-            match (chars.next(), chars.next()) {
-                (Some(only), None) if only.is_alphanumeric() => KeyCode::Char(only),
-                (Some(only), None) => {
-                    // Terminals report symbols such as "?" without Shift.
-                    modifiers.remove(KeyModifiers::SHIFT);
-                    let typed = keystroke
-                        .key_char
-                        .as_deref()
-                        .and_then(|text| text.chars().next())
-                        .filter(|_| !held.control && !held.alt && !held.platform);
-                    KeyCode::Char(typed.unwrap_or(only))
-                }
-                _ => KeyCode::F(key.strip_prefix('f')?.parse().ok()?),
-            }
-        }
+}
+
+/// The ways to name a keystroke, best first. `cmd-shift-=` is also `cmd++`.
+pub fn chords(keystroke: &Keystroke) -> Vec<Chord> {
+    let mods = mods(keystroke.modifiers);
+    let plain = Chord {
+        mods,
+        key: keystroke.key.to_lowercase(),
     };
-    Some(KeyEvent::new(code, modifiers))
-}
-
-pub fn chord(keystroke: &Keystroke) -> Option<KeyChord> {
-    key_event(keystroke).map(|event| KeyChord::new(event.code, event.modifiers))
-}
-
-/// The text that a keystroke types, or `None` for commands.
-pub fn typed(keystroke: &Keystroke) -> Option<&str> {
-    let held = keystroke.modifiers;
-    if held.control || held.platform {
-        return None;
-    }
-    keystroke
+    let mut chords = vec![plain];
+    let typed = keystroke
         .key_char
         .as_deref()
-        .filter(|text| !text.is_empty() && !text.chars().any(char::is_control))
+        .or(match keystroke.key.as_str() {
+            "=" if mods.shift => Some("+"),
+            _ => None,
+        });
+    if let Some(sign) = typed.filter(|text| is_sign(text) && *text != keystroke.key) {
+        chords.push(Chord {
+            mods: Mods {
+                shift: false,
+                ..mods
+            },
+            key: sign.to_string(),
+        });
+    }
+    chords
+}
+
+fn is_sign(text: &str) -> bool {
+    let mut chars = text.chars();
+    matches!((chars.next(), chars.next()), (Some(only), None) if !only.is_alphanumeric() && !only.is_whitespace() && !only.is_control())
+}
+
+/// The keystroke types text and does not command anything.
+pub fn types(keystroke: &Keystroke) -> bool {
+    let held = keystroke.modifiers;
+    !held.control
+        && !held.platform
+        && keystroke
+            .key_char
+            .as_deref()
+            .is_some_and(|text| !text.is_empty() && !text.chars().any(char::is_control))
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{chord, typed};
-    use gpui::Keystroke;
+    use super::*;
 
-    fn chord_of(source: &'static str) -> String {
-        chord(&Keystroke::parse(source).expect("valid keystroke"))
-            .expect("a known key")
-            .as_str()
+    fn names(source: &'static str, typed: Option<&str>) -> Vec<String> {
+        let mut keystroke = Keystroke::parse(source).expect("a keystroke");
+        keystroke.key_char = typed.map(str::to_string);
+        chords(&keystroke).iter().map(Chord::to_string).collect()
     }
 
     #[test]
-    fn keystrokes_become_gator_chords() {
-        assert_eq!(chord_of("enter"), "enter");
-        assert_eq!(chord_of("ctrl-enter"), "ctrl+enter");
-        assert_eq!(chord_of("ctrl-space"), "ctrl+space");
-        assert_eq!(chord_of("cmd-shift-k"), "shift+super+k");
-        assert_eq!(chord_of("escape"), "esc");
-        assert_eq!(chord_of("f1"), "f1");
-        assert_eq!(chord_of("f"), "f");
-    }
-
-    #[test]
-    fn a_shifted_symbol_drops_shift() {
-        let mut keystroke = Keystroke::parse("shift-/").expect("valid keystroke");
-        keystroke.key_char = Some("?".to_string());
-        assert_eq!(chord(&keystroke).expect("a known key").as_str(), "?");
-        assert_eq!(typed(&keystroke), Some("?"));
+    fn keystrokes_have_the_names_of_the_config() {
+        assert_eq!(names("cmd-shift-k", None), ["cmd+shift+k"]);
+        assert_eq!(names("alt-up", None), ["alt+up"]);
+        assert_eq!(names("escape", None), ["escape"]);
+        assert_eq!(names("cmd-shift-=", None), ["cmd+shift+=", "cmd++"]);
+        assert_eq!(names("shift-/", Some("?")), ["shift+/", "?"]);
     }
 
     #[test]
     fn commands_type_nothing() {
-        assert_eq!(typed(&Keystroke::parse("ctrl-n").expect("valid")), None);
-        assert_eq!(typed(&Keystroke::parse("cmd-c").expect("valid")), None);
+        let types = |source: &'static str, typed: Option<&str>| {
+            let mut keystroke = Keystroke::parse(source).expect("a keystroke");
+            keystroke.key_char = typed.map(str::to_string);
+            types(&keystroke)
+        };
+        assert!(types("a", Some("a")));
+        assert!(types("alt-a", Some("å")));
+        assert!(!types("cmd-a", Some("a")));
+        assert!(!types("enter", None));
     }
 }
