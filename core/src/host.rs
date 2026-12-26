@@ -336,8 +336,8 @@ impl Host {
             if changed.is_empty() {
                 found.cancel.cancel();
                 found.cancel = Cancel::default();
+                found.status.loading = true;
             }
-            found.status.loading = true;
             let scan = Scan {
                 source: found.source.name().to_string(),
                 options: Value::Object(found.source.options.clone()),
@@ -355,7 +355,7 @@ impl Host {
             if partial && matches!(event, Event::Item(Batch::Complete)) {
                 return;
             }
-            host.scanned(&key, &cancel, &seen, event);
+            host.scanned(&key, partial, &cancel, &seen, event);
         });
         match self.plugin(&plugin) {
             Some(plugin) => {
@@ -371,6 +371,7 @@ impl Host {
     fn scanned(
         self: &Arc<Self>,
         key: &str,
+        partial: bool,
         cancel: &Cancel,
         seen: &Mutex<Seen>,
         event: Event<Batch>,
@@ -384,6 +385,10 @@ impl Host {
         }
         let found = &mut state.found[at];
         let mut finished = false;
+        // Now it says what this event alone changes.
+        let before = std::mem::take(&mut found.unsaved);
+        // Something to show, or to take away.
+        let mut news = !partial;
         match event {
             Event::Item(Batch::Put(items)) => {
                 let mut seen = lock(seen);
@@ -407,15 +412,26 @@ impl Host {
                 }
             }
             Event::Done(result) => {
-                found.status.loading = false;
-                found.status.problem = result.err();
+                if !partial {
+                    found.status.loading = false;
+                    found.status.problem = result.err();
+                } else if let Err(problem) = result {
+                    // A good look at one path does not undo what went wrong
+                    // with the whole list, but a bad one counts.
+                    news |= found.status.problem.as_ref() != Some(&problem);
+                    found.status.problem = Some(problem);
+                }
                 // What a failed scan did find is true all the same.
-                finished = std::mem::take(&mut found.unsaved);
+                finished = before;
             }
         }
+        news |= found.unsaved;
+        found.unsaved |= before && !finished;
         found.status.items = found.items.len();
         drop(state);
-        self.later();
+        if news {
+            self.later();
+        }
         if finished {
             self.write_snapshot(at);
         }
@@ -894,6 +910,25 @@ mod tests {
             "a small look removes nothing"
         );
         assert!(second.catalog().sources[0].problem.is_none());
+    }
+
+    #[test]
+    fn a_small_look_without_news_is_quiet() {
+        let (desk, fake) = (Arc::new(Desk::default()), Arc::new(Fake::default()));
+        *lock(&fake.names) = vec!["reef"];
+        let host = host(&desk, &fake);
+        let version = host.catalog().version;
+        let look = || {
+            host.refresh(&["/one/path".to_string()]);
+            desk.work();
+            host.catalog().version
+        };
+        assert_eq!(look(), version);
+        lock(&fake.names).push("tide");
+        assert!(look() > version);
+        assert_eq!(names(&host), ["reef", "tide"]);
+        let again = Host::start(Arc::clone(&desk) as _, vec![Arc::clone(&fake) as _]);
+        assert_eq!(names(&again), ["reef", "tide"], "it was saved");
     }
 
     #[test]
