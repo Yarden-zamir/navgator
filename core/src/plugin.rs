@@ -44,6 +44,10 @@ pub struct Info {
     /// The JSON schema of `[plugins.<id>]`.
     #[serde(default)]
     pub settings: Option<Value>,
+    /// Listing takes seconds, for example over a network. The command line then
+    /// shows the last known list.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub slow: bool,
 }
 
 /// One `[[sources]]` entry of the config, or a live search in it.
@@ -59,6 +63,9 @@ pub struct Scan {
     /// Search for this text instead of listing.
     #[serde(default)]
     pub search: Option<String>,
+    /// The user asked to look again: what the plugin remembers is too old.
+    #[serde(default)]
+    pub fresh: bool,
 }
 
 /// What a scan found. A failed scan sends a [`Problem`] and changes nothing, so
@@ -70,6 +77,9 @@ pub enum Batch {
     Put(Vec<Item>),
     /// These are gone for sure.
     Gone(Vec<ItemId>),
+    /// The scan could not look below these, for example a folder that it may
+    /// not read. `Complete` keeps what was there.
+    Unsure(Vec<ItemId>),
     /// The list is complete: what this scan did not put is gone.
     Complete,
 }
@@ -262,14 +272,11 @@ pub mod git {
     pub const PLUGIN: &str = "git";
     /// Needs [`ADDRESS`].
     pub const CLONE: &str = "clone";
-    /// Near a repo. Takes [`FROM`] and [`BRANCH`].
+    /// Near a repo. Needs [`BRANCH`].
     pub const WORKTREE: &str = "worktree";
     /// The address of a repo, such as `https://github.com/owner/name`.
-    pub const ADDRESS: &str = "address";
-    /// What it starts from: a branch here or on the remote, or a ref of the
-    /// remote such as `pull/12/head`. Empty: the default branch.
-    pub const FROM: &str = "from";
-    /// The name of the branch that the worktree gets.
+    pub const ADDRESS: &str = "url";
+    /// A branch here or on the remote, a new name, or `#12` for a pull request.
     pub const BRANCH: &str = "branch";
 }
 
@@ -425,6 +432,7 @@ pub enum Ask {
 pub enum Answer {
     Put(Vec<Item>),
     Gone(Vec<ItemId>),
+    Unsure(Vec<ItemId>),
     Complete,
     Doc(Doc),
     Say(String),

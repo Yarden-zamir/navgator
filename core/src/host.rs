@@ -16,7 +16,7 @@ use crate::{
     user::{self, Yours},
     world::{Place, World},
 };
-use serde::{Deserialize, Serialize};
+use serde::{de::DeserializeOwned, Deserialize, Serialize};
 use serde_json::Value;
 use std::{
     collections::{BTreeMap, HashMap, HashSet},
@@ -27,6 +27,7 @@ use std::{
 };
 
 const MARKS: &str = "marks.json";
+const KEPT: &str = "kept.json";
 /// Previews in memory. The rest stays in the cache folder.
 const WARM: usize = 300;
 
@@ -65,6 +66,15 @@ struct Found {
     status: Status,
     /// Stops the scan that runs now.
     cancel: Cancel,
+    /// The snapshot does not have the last changes.
+    unsaved: bool,
+}
+
+/// What one scan told so far.
+#[derive(Default)]
+struct Seen {
+    put: HashSet<ItemId>,
+    unsure: HashSet<ItemId>,
 }
 
 #[derive(Default)]
@@ -73,6 +83,8 @@ struct State {
     marks: Marks,
     /// Items of the live search. They go with the next search.
     live: BTreeMap<ItemId, (String, Item)>,
+    /// Those of a live search that the user opened or marked.
+    kept: BTreeMap<ItemId, (String, Item)>,
     version: u64,
 }
 
@@ -101,6 +113,27 @@ struct Snapshot {
     items: Vec<Item>,
 }
 
+impl Found {
+    /// The items that a complete scan did not find. What sits below something
+    /// that the scan could not look into is not among them.
+    fn gone(&self, seen: &Seen) -> Vec<ItemId> {
+        let unsure = |id: &ItemId| {
+            let mut at = Some(id);
+            // A circle of parents ends too.
+            for _ in 0..32 {
+                let Some(id) = at else { return false };
+                if seen.unsure.contains(id) {
+                    return true;
+                }
+                at = self.items.get(id).and_then(|item| item.parent.as_ref());
+            }
+            false
+        };
+        let missing = self.items.keys().filter(|id| !seen.put.contains(*id));
+        missing.filter(|id| !unsure(id)).cloned().collect()
+    }
+}
+
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().expect("no thread panics with the lock")
 }
@@ -108,6 +141,30 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 impl Host {
     /// Show the last known state, then look again behind it.
     pub fn start(world: Arc<dyn World>, plugins: Vec<Arc<dyn Plugin>>) -> Arc<Self> {
+        let host = Self::open(world, plugins);
+        // In this order, the first list already says that more is on its way.
+        host.refresh(&[]);
+        host.rebuild();
+        host
+    }
+
+    /// For one short question: look only at what answers fast. A slow source
+    /// shows what it brought last, or gets its first look.
+    pub fn glance(world: Arc<dyn World>, plugins: Vec<Arc<dyn Plugin>>) -> Arc<Self> {
+        let host = Self::open(world, plugins);
+        let due = |found: &Found| {
+            let slow = |(info, _): &(Info, _)| info.slow && info.id == found.source.plugin;
+            found.items.is_empty() || !host.plugins.iter().any(slow)
+        };
+        let due = lock(&host.state).found.iter().map(due).collect::<Vec<_>>();
+        for (at, _) in due.into_iter().enumerate().filter(|(_, due)| *due) {
+            host.scan(at, &[], false);
+        }
+        host.rebuild();
+        host
+    }
+
+    fn open(world: Arc<dyn World>, plugins: Vec<Arc<dyn Plugin>>) -> Arc<Self> {
         let yours = Arc::new(Yours::default());
         let mut all: Vec<Arc<dyn Plugin>> = vec![Arc::clone(&yours) as _];
         all.extend(plugins);
@@ -126,8 +183,12 @@ impl Host {
             building: AtomicBool::new(false),
             search: Mutex::default(),
         });
-        match host.read_marks() {
+        match host.read_user(MARKS) {
             Ok(marks) => lock(&host.state).marks = marks,
+            Err(problem) => host.tell(&Change::Trouble(problem)),
+        }
+        match host.read_user(KEPT) {
+            Ok(kept) => lock(&host.state).kept = kept,
             Err(problem) => host.tell(&Change::Trouble(problem)),
         }
         let config = host
@@ -140,8 +201,6 @@ impl Host {
             Config::default()
         });
         host.use_config(config);
-        host.rebuild();
-        host.refresh(&[]);
         host
     }
 
@@ -227,17 +286,22 @@ impl Host {
                     key,
                     ..old.swap_remove(at)
                 },
-                None => Found {
-                    items: self.read_snapshot(&key, source),
-                    status: Status {
-                        source: source.name().to_string(),
-                        plugin: source.plugin.clone(),
-                        ..Status::default()
-                    },
-                    key,
-                    source: source.clone(),
-                    cancel: Cancel::default(),
-                },
+                None => {
+                    let items = self.read_snapshot(&key, source);
+                    Found {
+                        status: Status {
+                            source: source.name().to_string(),
+                            plugin: source.plugin.clone(),
+                            items: items.len(),
+                            ..Status::default()
+                        },
+                        items,
+                        key,
+                        source: source.clone(),
+                        cancel: Cancel::default(),
+                        unsaved: false,
+                    }
+                }
             };
             state.found.push(found);
         }
@@ -291,13 +355,26 @@ impl Host {
 
     /// Look at the sources again. With `changed`, only at these paths.
     pub fn refresh(self: &Arc<Self>, changed: &[String]) {
+        self.look(changed, false);
+    }
+
+    /// Look at everything, also where a plugin thinks that it knows enough.
+    pub fn renew(self: &Arc<Self>) {
+        self.look(&[], true);
+    }
+
+    fn look(self: &Arc<Self>, changed: &[String], fresh: bool) {
         let count = lock(&self.state).found.len();
         for at in 0..count {
-            self.scan(at, changed);
+            self.scan(at, changed, fresh);
+        }
+        if changed.is_empty() {
+            // The list says that it loads.
+            self.later();
         }
     }
 
-    fn scan(self: &Arc<Self>, at: usize, changed: &[String]) {
+    fn scan(self: &Arc<Self>, at: usize, changed: &[String], fresh: bool) {
         let (key, plugin, scan, cancel) = {
             let mut state = lock(&self.state);
             let found = &mut state.found[at];
@@ -305,26 +382,27 @@ impl Host {
             if changed.is_empty() {
                 found.cancel.cancel();
                 found.cancel = Cancel::default();
+                found.status.loading = true;
             }
-            found.status.loading |= changed.is_empty();
             let scan = Scan {
                 source: found.source.name().to_string(),
                 options: Value::Object(found.source.options.clone()),
                 changed: changed.to_vec(),
                 search: None,
+                fresh,
             };
             let key = found.key.clone();
             (key, found.source.plugin.clone(), scan, found.cancel.clone())
         };
         let host = Arc::clone(self);
-        let seen = Mutex::new(HashSet::new());
+        let seen = Mutex::new(Seen::default());
         let partial = !changed.is_empty();
         let sink = Sink::new(cancel.clone(), move |event| {
             // A look at a few paths cannot know that the rest is gone.
             if partial && matches!(event, Event::Item(Batch::Complete)) {
                 return;
             }
-            host.scanned(&key, &cancel, &seen, partial, event);
+            host.scanned(&key, partial, &cancel, &seen, event);
         });
         match self.plugin(&plugin) {
             Some(plugin) => {
@@ -340,9 +418,9 @@ impl Host {
     fn scanned(
         self: &Arc<Self>,
         key: &str,
-        cancel: &Cancel,
-        seen: &Mutex<HashSet<ItemId>>,
         partial: bool,
+        cancel: &Cancel,
+        seen: &Mutex<Seen>,
         event: Event<Batch>,
     ) {
         let mut state = lock(&self.state);
@@ -354,39 +432,53 @@ impl Host {
         }
         let found = &mut state.found[at];
         let mut finished = false;
+        // Now it says what this event alone changes.
+        let before = std::mem::take(&mut found.unsaved);
+        // Something to show, or to take away.
+        let mut news = !partial;
         match event {
             Event::Item(Batch::Put(items)) => {
                 let mut seen = lock(seen);
                 for item in items {
-                    seen.insert(item.id.clone());
+                    seen.put.insert(item.id.clone());
+                    found.unsaved |= found.items.get(&item.id) != Some(&item);
                     found.items.insert(item.id.clone(), item);
                 }
             }
             Event::Item(Batch::Gone(ids)) => {
                 for id in ids {
+                    found.unsaved |= found.items.remove(&id).is_some();
+                }
+            }
+            Event::Item(Batch::Unsure(ids)) => lock(seen).unsure.extend(ids),
+            Event::Item(Batch::Complete) => {
+                let gone = found.gone(&lock(seen));
+                found.unsaved |= !gone.is_empty();
+                for id in gone {
                     found.items.remove(&id);
                 }
             }
-            Event::Item(Batch::Complete) => {
-                let seen = lock(seen);
-                found.items.retain(|id, _| seen.contains(id));
-            }
             Event::Done(result) => {
-                // A look at a few paths says nothing about the full one, which
-                // may still run or may have failed.
                 if !partial {
                     found.status.loading = false;
                     found.status.problem = result.err();
                 } else if let Err(problem) = result {
+                    // A good look at one path does not undo what went wrong
+                    // with the whole list, but a bad one counts.
+                    news |= found.status.problem.as_ref() != Some(&problem);
                     found.status.problem = Some(problem);
                 }
-                // Also after a failure: what came before it is good.
-                finished = !lock(seen).is_empty() || found.status.problem.is_none();
+                // What a failed scan did find is true all the same.
+                finished = before;
             }
         }
+        news |= found.unsaved;
+        found.unsaved |= before && !finished;
         found.status.items = found.items.len();
         drop(state);
-        self.later();
+        if news {
+            self.later();
+        }
         if finished {
             self.write_snapshot(at);
         }
@@ -421,6 +513,7 @@ impl Host {
                 options: Value::Object(source.options),
                 changed: Vec::new(),
                 search: Some(text.to_string()),
+                fresh: false,
             };
             let host = Arc::clone(self);
             let sink = Sink::new(cancel.clone(), move |event| match event {
@@ -460,6 +553,7 @@ impl Host {
         let live = state
             .live
             .values()
+            .chain(state.kept.values())
             .map(|(name, item)| (name.as_str(), item));
         let mut catalog = catalog::build(
             listed.chain(live),
@@ -481,9 +575,9 @@ impl Host {
 
     // -------------------------------------------------------------- marks
 
-    fn read_marks(&self) -> Result<Marks, Problem> {
-        let Some(text) = self.world.read(Place::User, MARKS)? else {
-            return Ok(Marks::new());
+    fn read_user<T: Default + DeserializeOwned>(&self, name: &str) -> Result<T, Problem> {
+        let Some(text) = self.world.read(Place::User, name)? else {
+            return Ok(T::default());
         };
         serde_json::from_str(&text)
             .map_err(|error| Problem::new("Cannot read your tags and notes").because(error))
@@ -502,6 +596,7 @@ impl Host {
             .get(id)
             .map_or_else(|| id.clone(), |entry| entry.item.id.clone());
         let mut state = lock(&self.state);
+        self.keep(&mut state, &id)?;
         let mut marks = state.marks.clone();
         let mark = marks.entry(id.clone()).or_default();
         change(mark);
@@ -514,6 +609,20 @@ impl Host {
         state.marks = marks;
         drop(state);
         self.later();
+        Ok(())
+    }
+
+    /// An item of the live search that the user cared for stays in the list.
+    fn keep(&self, state: &mut State, id: &ItemId) -> Result<(), Problem> {
+        let Some(item) = state.live.get(id).cloned() else {
+            return Ok(());
+        };
+        let mut kept = state.kept.clone();
+        kept.insert(id.clone(), item);
+        let text = serde_json::to_string_pretty(&kept)
+            .map_err(|error| Problem::new("Cannot save your change").because(error))?;
+        self.world.write(Place::User, KEPT, &text)?;
+        state.kept = kept;
         Ok(())
     }
 
@@ -912,12 +1021,60 @@ mod tests {
     }
 
     #[test]
+    fn a_small_look_without_news_is_quiet() {
+        let (desk, fake) = (Arc::new(Desk::default()), Arc::new(Fake::default()));
+        *lock(&fake.names) = vec!["reef"];
+        let host = host(&desk, &fake);
+        let version = host.catalog().version;
+        let look = || {
+            host.refresh(&["/one/path".to_string()]);
+            desk.work();
+            host.catalog().version
+        };
+        assert_eq!(look(), version);
+        lock(&fake.names).push("tide");
+        assert!(look() > version);
+        assert_eq!(names(&host), ["reef", "tide"]);
+        let again = Host::start(Arc::clone(&desk) as _, vec![Arc::clone(&fake) as _]);
+        assert_eq!(names(&again), ["reef", "tide"], "it was saved");
+    }
+
+    #[test]
+    fn what_a_scan_could_not_see_stays() {
+        let item = |id: &str, parent: Option<&str>| {
+            let mut item = Item::new(ItemId::new(id), "folder", id);
+            item.parent = parent.map(ItemId::new);
+            (item.id.clone(), item)
+        };
+        let found = Found {
+            key: String::new(),
+            source: Config::default().sources[0].clone(),
+            items: BTreeMap::from([
+                item("a", None),
+                item("a/b", Some("a")),
+                item("a/b/c", Some("a/b")),
+                item("d", None),
+            ]),
+            status: Status::default(),
+            cancel: Cancel::default(),
+            unsaved: false,
+        };
+        let mut seen = Seen::default();
+        seen.put.insert(ItemId::new("a"));
+        seen.unsure.insert(ItemId::new("a"));
+        assert_eq!(found.gone(&seen), [ItemId::new("d")]);
+        seen.unsure.clear();
+        assert_eq!(found.gone(&seen).len(), 3);
+    }
+
+    #[test]
     fn the_last_list_shows_before_any_plugin_ran() {
         let (desk, fake) = (Arc::new(Desk::default()), Arc::new(Fake::default()));
         *lock(&fake.names) = vec!["reef"];
         host(&desk, &fake);
         let again = Host::start(Arc::clone(&desk) as _, vec![Arc::clone(&fake) as _]);
         assert_eq!(names(&again), ["reef"]);
+        assert_eq!(again.catalog().sources[0].items, 1);
     }
 
     #[test]
@@ -959,6 +1116,16 @@ mod tests {
         host.search("");
         desk.work();
         assert_eq!(names(&host), ["reef"]);
+
+        // What the user opened stays, also after a restart.
+        host.search("whale");
+        desk.work();
+        host.opened(&ItemId::new("fake:whale")).expect("it saves");
+        host.search("");
+        desk.work();
+        assert_eq!(names(&host), ["reef", "whale"]);
+        let again = Host::start(Arc::clone(&desk) as _, vec![Arc::clone(&fake) as _]);
+        assert_eq!(names(&again), ["reef", "whale"]);
     }
 
     #[test]
@@ -1021,6 +1188,7 @@ mod tests {
         assert!(first.catalog().sources[0].problem.is_some());
         let again = Host::start(Arc::clone(&desk) as _, vec![Arc::clone(&fake) as _]);
         assert_eq!(names(&again), ["half"], "it shows before any plugin ran");
+        assert!(again.catalog().sources[0].loading);
         desk.work();
         *lock(&fake.names) = vec!["reef"];
         again.refresh(&["/one/path".to_string()]);

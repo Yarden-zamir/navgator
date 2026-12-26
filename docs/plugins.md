@@ -31,7 +31,7 @@ Use `navgator actions ID` to check the menu for a local checkout. Run `navgator 
 
 A plugin lives in a folder inside `plugins` beside the file printed by `navgator config path`. Programs run with your permissions. Review code before installation. `navgator plugin check DIR` reads and validates the manifest without starting the program. `navgator plugin list` includes broken plugins with a `problem` explaining why loading failed.
 
-Use a unique id with ASCII letters, digits, underscores and hyphens. The example above shows the required keys. Optional keys include `about`, `icon` and `timeout_ms` (default 10000). The following declarations determine what navgator offers.
+Use a unique id with ASCII letters, digits, underscores and hyphens. The example above shows the required keys. Optional keys include `about`, `icon`, `timeout_ms` (default 10000) and `slow = true` for a source that needs seconds, such as one over a network. The command line then shows its last known list unless you pass `--fresh`. A scan with `"fresh": true` means the user asked to look again, so skip your own cache. The following declarations determine what navgator offers.
 
 - `[source]` contains the JSON schema for a source, expressed as TOML. For a source without options, use `type = "object"`. Add an instance with `navgator source add ID`.
 - `[settings]` describes `[plugins.ID]` in the user's config using the same schema format.
