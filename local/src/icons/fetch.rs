@@ -2,8 +2,12 @@
 
 use crate::address;
 use objc2_foundation::{NSData, NSString, NSURL};
-use std::process::{Command, Stdio};
-use url::Url;
+use std::{
+    io,
+    net::{IpAddr, ToSocketAddrs},
+    process::{Command, Stdio},
+};
+use url::{Host, Url};
 
 const LARGEST: &str = "3000000";
 
@@ -27,14 +31,14 @@ const REDIRECTS: usize = 5;
 /// Follow the redirects here and not in `curl`, so that each address is
 /// checked before anyone asks there.
 fn get(url: &Url) -> Result<Got, Miss> {
-    follow(url, ask)
+    follow(url, |url, private| ask(url, private, &resolve))
 }
 
-fn follow(url: &Url, ask: impl Fn(&Url) -> Result<Answer, Miss>) -> Result<Got, Miss> {
+fn follow(url: &Url, ask: impl Fn(&Url, bool) -> Result<Answer, Miss>) -> Result<Got, Miss> {
     let private = address::is_private(url);
     let mut from = url.clone();
     for _ in 0..=REDIRECTS {
-        let to = match ask(&from)? {
+        let to = match ask(&from, private)? {
             Answer::Bytes(bytes) => return Ok(Got { bytes, from }),
             Answer::Redirect(to) => address::web(&to).ok_or(Miss::Gone)?,
         };
@@ -46,13 +50,46 @@ fn follow(url: &Url, ask: impl Fn(&Url) -> Result<Answer, Miss>) -> Result<Got, 
     Err(Miss::Gone)
 }
 
+#[derive(Debug)]
 enum Answer {
     Bytes(Vec<u8>),
     Redirect(String),
 }
 
-/// `curl` comes with macOS and knows its proxies and certificates.
-fn ask(url: &Url) -> Result<Answer, Miss> {
+type Resolve<'a> = &'a dyn Fn(&str, u16) -> io::Result<Vec<IpAddr>>;
+
+fn resolve(host: &str, port: u16) -> io::Result<Vec<IpAddr>> {
+    let all = (host, port).to_socket_addrs()?;
+    Ok(all.map(|address| address.ip()).collect())
+}
+
+/// The computers behind the name, for `curl --resolve`. A public name can lead
+/// into the own network, so look at them first, and let `curl` ask exactly
+/// these: a second question could get another answer.
+fn pin(url: &Url, private: bool, resolve: Resolve) -> Result<Option<String>, Miss> {
+    let Some(Host::Domain(host)) = url.host() else {
+        return Ok(None);
+    };
+    let port = url.port_or_known_default().ok_or(Miss::Gone)?;
+    let all = resolve(host, port).map_err(|_| Miss::Later)?;
+    if all.is_empty() {
+        return Err(Miss::Later);
+    }
+    if !private && all.iter().copied().any(address::private_ip) {
+        return Err(Miss::Gone);
+    }
+    let all = all.iter().map(|ip| match ip {
+        IpAddr::V4(ip) => ip.to_string(),
+        IpAddr::V6(ip) => format!("[{ip}]"),
+    });
+    let all = all.collect::<Vec<_>>().join(",");
+    Ok(Some(format!("{host}:{port}:{all}")))
+}
+
+/// `curl` comes with macOS and knows its certificates.
+fn ask(url: &Url, private: bool, resolve: Resolve) -> Result<Answer, Miss> {
+    let pin = pin(url, private, resolve)?;
+    let pin = pin.iter().flat_map(|pin| ["--resolve", pin.as_str()]);
     let output = Command::new("/usr/bin/curl")
         // Not the settings of the user, which can print more than the file.
         .arg("-q")
@@ -60,6 +97,9 @@ fn ask(url: &Url) -> Result<Answer, Miss> {
         .args(["--connect-timeout", "5", "--max-time", "15"])
         .args(["--max-filesize", LARGEST, "--compressed"])
         .args(["--write-out", "%{stderr}%{http_code} %{redirect_url}"])
+        // A proxy would look the name up once more.
+        .args(["--noproxy", "*"])
+        .args(pin)
         .args(["--url", url.as_str()])
         .stdin(Stdio::null())
         .output()
@@ -324,14 +364,39 @@ mod tests {
         let public = Url::parse("https://tides.example.com/icon.png").expect("an address");
         let to = inside.clone();
         // The first answer comes from outside, the next ones from the network.
-        let got = follow(&public, |url| match url == &public {
+        let got = follow(&public, |url, private| match url == &public {
             true => Ok(Answer::Redirect(to.clone())),
-            false => ask(url),
+            false => ask(url, private, &resolve),
         });
         assert_eq!(got.err(), Some(Miss::Gone));
         assert_eq!(asked.load(Ordering::SeqCst), 0, "nobody asked there");
-        let direct = follow(&Url::parse(&inside).expect("an address"), ask);
+        let direct = get(&Url::parse(&inside).expect("an address"));
         assert_eq!(direct.map(|got| got.bytes).ok(), Some(b"hi".to_vec()));
+    }
+
+    #[test]
+    fn a_public_name_never_leads_into_the_own_network() {
+        let (inside, asked) = server(|_| "HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nhi".into());
+        let port = Url::parse(&inside).expect("an address").port();
+        let mut url = Url::parse("http://tides.example.com/icon.png").expect("an address");
+        url.set_port(port).expect("a port");
+        let here = IpAddr::from([127, 0, 0, 1]);
+        let away = IpAddr::from([93, 184, 216, 34]);
+        for all in [vec![here], vec![away, here]] {
+            let answer = ask(&url, false, &|_, _| Ok(all.clone()));
+            assert_eq!(answer.err(), Some(Miss::Gone));
+        }
+        assert_eq!(asked.load(Ordering::SeqCst), 0, "nobody asked there");
+        let lost = ask(&url, false, &|_, _| Err(io::ErrorKind::NotFound.into()));
+        assert_eq!(lost.err(), Some(Miss::Later));
+        // `curl` asks the address that was looked at, and no other one.
+        let answer = ask(&url, true, &|_, _| Ok(vec![here]));
+        assert!(matches!(answer, Ok(Answer::Bytes(bytes)) if bytes == b"hi"));
+        let six = "2606:4700::1111".parse().expect("an address");
+        let pinned = pin(&url, false, &|_, _| Ok(vec![away, six])).expect("public");
+        let port = port.expect("a port");
+        let wanted = format!("tides.example.com:{port}:93.184.216.34,[2606:4700::1111]");
+        assert_eq!(pinned, Some(wanted));
     }
 
     #[test]
