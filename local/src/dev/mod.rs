@@ -48,7 +48,7 @@ impl Plugin for Dev {
                 rank: 90,
                 load: Load::Auto,
                 promote: true,
-                if_found: true,
+                maybe: true,
             })
             .into_iter()
             .collect()
@@ -259,7 +259,7 @@ mod tests {
         let _api = serve_in(&api, json);
         let dev = Dev::default();
         let acorn = item(&root.path().join("acorn"), kind::REPO);
-        assert!(dev.tabs(&acorn)[0].if_found);
+        assert!(dev.tabs(&acorn)[0].maybe);
         let site = Block::Site(Site {
             url: format!("http://localhost:{port}/"),
             trusted: true,
