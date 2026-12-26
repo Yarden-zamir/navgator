@@ -23,6 +23,10 @@ fn plain(path: &Path, branch: &str) -> Result<PathBuf, Problem> {
     make(path, &Settings::default(), &[("branch", branch)])
 }
 
+fn gone(path: &Path, values: &Values) -> Result<Outcome, Problem> {
+    remove(path, values, &Cancel::default(), &|_| {})
+}
+
 #[test]
 fn a_clone_and_a_bare_repo_can_do_the_same() {
     let desk = Desk::new();
@@ -86,7 +90,7 @@ fn a_clone_and_a_bare_repo_can_do_the_same() {
         let old = plain(path, "old").expect("a local branch");
         assert_eq!(repo(&old).root, repo(path).root);
         for one in [&new, &reef, &fresh, &pull, &old] {
-            remove(one, &Values::new(), &|_| {}).expect("nothing is lost");
+            gone(one, &Values::new()).expect("nothing is lost");
             assert!(!one.exists());
         }
         assert!(
@@ -201,7 +205,7 @@ fn nothing_goes_that_is_only_here() {
     let clone = desk.clone_of("acorn/tidepool");
     let tree = plain(&clone, "feat/reef").expect("a worktree");
     let stays = |path: &Path, part: &str| {
-        let problem = remove(path, &Values::new(), &|_| {}).expect_err(part);
+        let problem = gone(path, &Values::new()).expect_err(part);
         assert!(problem.to_string().contains(part), "{part}: {problem}");
         assert!(path.exists());
         problem
@@ -242,9 +246,9 @@ fn nothing_goes_that_is_only_here() {
     fs::create_dir_all(tree.join("target")).expect("a folder");
     fs::write(tree.join("target/a"), "").expect("written");
     let agreed = fix.values.clone();
-    let late = remove(&tree, &agreed, &|_| {}).expect_err("target came later");
+    let late = gone(&tree, &agreed).expect_err("target came later");
     let agreed = late.fixes[0].values.clone();
-    remove(&tree, &agreed, &|_| {}).expect("agreed");
+    gone(&tree, &agreed).expect("agreed");
     assert!(!tree.exists() && shared.exists());
 }
 
@@ -270,17 +274,17 @@ fn a_yes_for_one_worktree_counts_for_no_other() {
     for tree in [&one, &other] {
         fs::write(tree.join(".env"), "secret").expect("written");
     }
-    let ask = remove(&one, &Values::new(), &|_| {}).expect_err("it asks");
+    let ask = gone(&one, &Values::new()).expect_err("it asks");
     let mut yes = ask.fixes[0].values.clone();
-    let problem = remove(&other, &yes, &|_| {}).expect_err("not this one");
+    let problem = gone(&other, &yes).expect_err("not this one");
     assert!(
         problem.to_string().contains("another worktree"),
         "{problem}"
     );
     yes.remove(WORKTREE);
-    remove(&other, &yes, &|_| {}).expect_err("a yes for nothing in particular");
+    gone(&other, &yes).expect_err("a yes for nothing in particular");
     assert!(other.join(".env").exists());
-    remove(&one, &ask.fixes[0].values, &|_| {}).expect("this one");
+    gone(&one, &ask.fixes[0].values).expect("this one");
     assert!(!one.exists());
 }
 
@@ -295,7 +299,7 @@ fn a_change_that_git_was_told_to_ignore_stays() {
     ] {
         desk.git_in(&tree, &["update-index", on, "file.txt"]);
         fs::write(tree.join("file.txt"), "my settings").expect("written");
-        let problem = remove(&tree, &Values::new(), &|_| {}).expect_err(on);
+        let problem = gone(&tree, &Values::new()).expect_err(on);
         assert!(problem.to_string().contains("file.txt"), "{on}: {problem}");
         let text = fs::read_to_string(tree.join("file.txt")).expect("a file");
         assert_eq!(text, "my settings");
@@ -310,7 +314,7 @@ fn a_change_that_git_was_told_to_ignore_stays() {
         &["update-index", "--skip-worktree", "file.txt", "README.md"],
     );
     fs::remove_file(tree.join("README.md")).expect("removed");
-    remove(&tree, &Values::new(), &|_| {}).expect("nothing is lost");
+    gone(&tree, &Values::new()).expect("nothing is lost");
 }
 
 #[test]
@@ -337,7 +341,7 @@ fn a_pull_request_opens_in_its_last_version() {
     push("second");
     open();
     assert_eq!(text(), "second", "while it is open");
-    remove(&tree, &Values::new(), &|_| {}).expect("removed");
+    gone(&tree, &Values::new()).expect("removed");
     push("third");
     open();
     assert_eq!(text(), "third", "a branch from before");
@@ -364,5 +368,132 @@ fn a_pull_request_opens_in_its_last_version() {
         assert!(say.contains("differs"), "{say}");
         assert_eq!(text(), "mine");
         desk.git_in(&clone, &["worktree", "remove", path]);
+    }
+}
+
+#[test]
+fn a_worktree_with_another_one_inside_stays() {
+    let desk = Desk::new();
+    let clone = desk.clone_of("acorn/tidepool");
+    let tree = plain(&clone, "feat/reef").expect("a worktree");
+    // Agents make theirs in a folder that git ignores.
+    let inner = tree.join("target/agent");
+    let path = inner.to_str().expect("text");
+    desk.git_in(&clone, &["worktree", "add", "-q", "-b", "agent", path]);
+    fs::write(inner.join("work.txt"), "unsaved").expect("written");
+    let yes = |names: &str| {
+        let tree = tree.to_str().expect("text");
+        values(&[(WORKTREE, tree), (IGNORED, names)])
+    };
+    let problem = gone(&tree, &yes("target/")).expect_err("work is inside");
+    assert!(problem.to_string().contains("target/agent"), "{problem}");
+    assert!(problem.fixes.is_empty(), "nobody can agree to that");
+    assert!(inner.join("work.txt").exists());
+    desk.git_in(&clone, &["worktree", "remove", "--force", path]);
+
+    // The same for a repo of its own, also a bare one.
+    for (name, args) in [
+        ("target/deep/own", &["init", "-q"][..]),
+        ("target/deep/bare.git", &["init", "-q", "--bare"][..]),
+    ] {
+        let own = tree.join(name);
+        fs::create_dir_all(&own).expect("a folder");
+        desk.git_in(&own, args);
+        let problem = gone(&tree, &yes("target/")).expect_err(name);
+        assert!(problem.to_string().contains(name), "{problem}");
+        fs::remove_dir_all(own).expect("removed");
+    }
+    // A link to a repo elsewhere is no reason.
+    std::os::unix::fs::symlink(&clone, tree.join("target/link")).expect("a link");
+    gone(&tree, &yes("target/")).expect("agreed");
+    assert!(clone.join("README.md").exists());
+}
+
+#[test]
+fn a_new_version_never_overwrites_an_ignored_file() {
+    let desk = Desk::new();
+    let clone = desk.clone_of("acorn/tidepool");
+    let origin = desk.origin("acorn/tidepool");
+    let work = desk.path("work");
+    let (from, to) = (origin.to_str().expect("text"), work.to_str().expect("text"));
+    desk.git(".", &["clone", "-q", from, to]);
+    desk.git_in(&work, &["fetch", "-q", "origin", "refs/pull/7/head"]);
+    desk.git_in(&work, &["checkout", "-q", "-b", "p", "FETCH_HEAD"]);
+    let tree = plain(&clone, "#7").expect("a pull request");
+    // The new version has a file where one that git ignores is here, and one
+    // in a folder where an ignored file has the name of the folder.
+    fs::write(work.join(".env"), "theirs").expect("written");
+    fs::create_dir_all(work.join("target")).expect("a folder");
+    fs::write(work.join("target/x"), "theirs").expect("written");
+    desk.git_in(&work, &["add", "-f", ".env", "target/x"]);
+    desk.commit(&work, "adds files");
+    desk.git_in(
+        &work,
+        &["push", "-q", "origin", "p:refs/pull/7/head", "p:has-env"],
+    );
+    let ask = values(&[("branch", "#7")]);
+    let own = |path: &Path| {
+        let checkouts = repo(path).checkouts().expect("readable");
+        let mut all = checkouts.into_iter();
+        all.find(|one| one.path == path).expect("a checkout")
+    };
+    let again = || {
+        let usual = Settings::default();
+        let outcome = add(&repo(&clone), &usual, &ask, &Cancel::default(), &|_| {});
+        outcome.expect("it is open").say
+    };
+    let go = || {
+        switch(
+            &repo(&clone),
+            &own(&clone),
+            "has-env",
+            &Cancel::default(),
+            &|_| {},
+        )
+    };
+    for name in [".env", "target"] {
+        for folder in [&tree, &clone] {
+            fs::write(folder.join(name), "mine").expect("written");
+        }
+        let say = again();
+        assert!(say.contains(name) && say.contains("only here"), "{say}");
+        let problem = go().expect_err("it would overwrite").to_string();
+        assert!(problem.contains(name), "{problem}");
+        for folder in [&tree, &clone] {
+            let text = fs::read_to_string(folder.join(name)).expect("a file");
+            assert_eq!(text, "mine");
+            fs::remove_file(folder.join(name)).expect("removed");
+        }
+    }
+    // Now nothing is in the way.
+    assert!(again().contains("follows"));
+    go().expect("switched");
+    for folder in [&tree, &clone] {
+        let text = fs::read_to_string(folder.join(".env")).expect("a file");
+        assert_eq!(text, "theirs");
+    }
+}
+
+#[test]
+fn a_switch_never_overwrites_a_hidden_change() {
+    let desk = Desk::new();
+    let clone = desk.clone_of("acorn/tidepool");
+    let own = repo(&clone).own().expect("a checkout");
+    let go = || {
+        switch(
+            &repo(&clone),
+            &own,
+            "feat/reef",
+            &Cancel::default(),
+            &|_| {},
+        )
+    };
+    for mark in ["--skip-worktree", "--assume-unchanged"] {
+        desk.git_in(&clone, &["update-index", mark, "file.txt"]);
+        fs::write(clone.join("file.txt"), "mine").expect("written");
+        let problem = go().expect_err(mark).to_string();
+        assert!(problem.contains("file.txt"), "{problem}");
+        let text = fs::read_to_string(clone.join("file.txt")).expect("a file");
+        assert_eq!(text, "mine");
     }
 }

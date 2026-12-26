@@ -5,6 +5,7 @@ pub mod dirty;
 #[cfg(test)]
 pub(crate) mod fixture;
 mod new;
+mod only_here;
 mod place;
 pub mod read;
 pub mod remote;
@@ -222,7 +223,7 @@ impl Git {
                 let path = item
                     .and_then(|item| item.path.as_deref())
                     .unwrap_or_default();
-                worktree::remove(Path::new(path), values, &say)
+                worktree::remove(Path::new(path), values, &sink.cancel, &say)
             }
             "prune" => worktree::prune(&repo),
             other => Err(Problem::new(format!("Git has no action {other:?}"))),
@@ -429,7 +430,7 @@ impl Plugin for Git {
                     return Outlook::default();
                 };
                 worktree::Plan::new(&at.repo, &settings, values)
-                    .map(|plan| plan.open.unwrap_or(plan.path))
+                    .map(|plan| plan.open.map_or(plan.path, |open| open.path))
             }
             "switch" => {
                 let text = values.get("branch").map_or("", String::as_str);
