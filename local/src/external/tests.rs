@@ -12,9 +12,14 @@ fn fixture(protocol: u32, body: &str) -> TempDir {
 id="acorn"
 name="Acorn"
 run=["sh","test.sh"]
-powers=["source","action","preview","create"]
 protocol={protocol}
 timeout_ms=400
+[source]
+type="object"
+[[previews]]
+id="a"
+title="Status"
+load="on-open"
 "#
         ),
     )
@@ -37,10 +42,7 @@ fn no_partial_scan_and_last_diagnostic() {
             1,
             &format!(
                 r#"
-case "$request" in
-*'"ask":"info"'*) echo '{{"info":{{"id":"acorn","name":"Acorn"}}}}';;
-*) echo '"complete"'; echo first >&2; echo last >&2; {end};;
-esac"#
+echo '"complete"'; echo first >&2; echo last >&2; {end}"#
             ),
         );
         let plugin = External::load(dir.path()).unwrap();
@@ -72,20 +74,18 @@ fn timeout_and_cancel_stop_descendants() {
         let dir = fixture(
             1,
             r#"
-case "$request" in
-*'"ask":"info"'*) echo '{"info":{"id":"acorn","name":"Acorn"}}';;
-*) (sleep 0.7; touch leaked) & touch ready; wait;;
-esac"#,
+(sleep 0.7; touch leaked) & touch ready; wait"#,
         );
         let plugin = External::load(dir.path()).unwrap();
         let token = Cancel::default();
         let other = token.clone();
         let job = thread::spawn(move || {
-            plugin.call(
+            plugin.exchange(
                 Ask::Scan {
                     scan: Scan::default(),
                 },
                 &other,
+                Some,
             )
         });
         for _ in 0..100 {
@@ -108,40 +108,11 @@ esac"#,
     }
 }
 #[test]
-fn menus_only_run_once_per_kind_and_settings() {
-    let dir = fixture(
-        1,
-        r#"
-echo "$request" >> calls
-case "$request" in
-*'"ask":"info"'*) echo '{"info":{"id":"acorn","name":"Acorn"}}';;
-*'"ask":"tabs"'*) echo '{"tabs":[{"id":"a","title":"A"}]}';;
-*) echo '{"actions":[{"id":"a","label":"A"}]}';;
-esac"#,
-    );
-    let plugin = External::load(dir.path()).unwrap();
-    for kind in ["repo", "repo", "folder"] {
-        let item = Item::new(ItemId::new(kind), kind, "x");
-        assert_eq!(plugin.info().id, "acorn");
-        assert_eq!(plugin.tabs(&item).len(), 1);
-        assert_eq!(plugin.actions(&item).len(), 1);
-    }
-    plugin.configure(&serde_json::json!({"key":"new"})).unwrap();
-    plugin.actions(&Item::new(ItemId::new("x"), "repo", "x"));
-    let calls = fs::read_to_string(dir.path().join("calls")).unwrap();
-    assert_eq!(calls.lines().count(), 6);
-    assert!(calls.contains("new"));
-}
-
-#[test]
 fn partial_preview_arrives_before_the_process_finishes() {
     let dir = fixture(
         1,
         r#"
-case "$request" in
-*'"ask":"info"'*) echo '{"info":{"id":"acorn","name":"Acorn"}}';;
-*) echo '{"doc":{"blocks":[]}}'; while ! test -f acknowledged; do sleep 0.02; done;;
-esac"#,
+echo '{"doc":{"blocks":[]}}'; while ! test -f acknowledged; do sleep 0.02; done"#,
     );
     let plugin = External::load(dir.path()).unwrap();
     let path = dir.path().join("acknowledged");
@@ -158,17 +129,134 @@ esac"#,
 }
 
 #[test]
-fn discovery_keeps_the_handshake_error_for_the_source() {
-    let dir = fixture(1, "echo 'missing inventory' >&2; exit 4");
-    let plugin = discover(dir.path()).unwrap();
-    assert_eq!(plugin.info().id, "acorn");
-    let (tx, rx) = std::sync::mpsc::channel();
-    plugin.scan(
-        &Scan::default(),
-        Sink::new(Cancel::default(), move |e| tx.send(e).unwrap()),
+fn declarations_are_per_item_and_never_execute_the_program() {
+    let dir = fixture(1, "touch ran");
+    let path = dir.path().join("plugin.toml");
+    let text = fs::read_to_string(&path).unwrap();
+    fs::write(
+        &path,
+        format!(
+            r##"{text}
+when="#green"
+[[actions]]
+when="lang:rust"
+id="test"
+label="Test"
+[[create]]
+when="kind:repo"
+id="new"
+label="Create"
+result="{{path}}/{{branch}}"
+fields=[{{id="branch",label="Branch",required=true}}]
+"##
+        ),
+    )
+    .unwrap();
+    let p = External::load(dir.path()).unwrap();
+    let mut repo = Item::new(ItemId::new("acorn"), "repo", "Acorn");
+    repo.path = Some("/acorn".into());
+    let mut other = repo.clone();
+    other.id = ItemId::new("ferry");
+    repo.tags.push("green".into());
+    repo.facts.insert("lang".into(), "Rust".into());
+    assert_eq!(p.info().name, "Acorn");
+    assert_eq!(p.tabs(&repo)[0].load, Load::OnOpen);
+    assert!(p.tabs(&other).is_empty());
+    assert_eq!(p.actions(&repo)[0].id, "test");
+    assert!(p.actions(&other).is_empty());
+    assert!(p.creators(None).is_empty());
+    assert_eq!(p.creators(Some(&repo))[0].id, "new");
+    let missing = p.outlook(Some(&repo), "new", &Values::new());
+    assert_eq!(missing.wrong[0].0, "branch");
+    let values = Values::from([("branch".into(), "main".into())]);
+    let ready = p.outlook(Some(&repo), "new", &values);
+    assert!(ready.wrong.is_empty());
+    assert_eq!(ready.result, "/acorn/main");
+    assert!(!dir.path().join("ran").exists());
+}
+
+#[test]
+fn discovery_keeps_errors_even_without_a_source() {
+    for extra in [
+        "typo=true",
+        "[[actions]]\nid='a'\nlabel='A'\nfields=[{id='x',label='X',typo=true}]",
+        "[[previews]]\nid='a'\ntitle='A'\ntypo=true",
+        "[[actions]]\nid='a'\nlabel='A'\ntypo=true",
+        "[[create]]\nid='a'\nlabel='A'\ntypo=true",
+    ] {
+        let root = tempdir().unwrap();
+        let dir = root.path().join("acorn");
+        fs::create_dir(&dir).unwrap();
+        fs::write(
+            dir.join("plugin.toml"),
+            format!("id='acorn'\nname='Acorn'\nprotocol=1\nrun=['false']\n{extra}"),
+        )
+        .unwrap();
+        let plugins = discovery::discover(root.path());
+        let info = plugins[0].info();
+        assert_eq!(info.id, "acorn");
+        let problem = info.problem.unwrap();
+        assert!(problem.to_string().contains("typo"), "{problem}");
+    }
+}
+
+#[test]
+fn live_actions_belong_to_the_preview_plugin() {
+    let dir = fixture(
+        1,
+        r#"echo '{"doc":{"blocks":[{"block":"rows","rows":[{"text":"Connect","to":{"action":{"id":"connect","label":"Connect"}}}]}]}}'"#,
     );
-    let Event::Done(Err(problem)) = rx.recv().unwrap() else {
-        panic!("expected failure")
+    let p = External::load(dir.path()).unwrap();
+    let (tx, rx) = std::sync::mpsc::channel();
+    p.preview(
+        &Item::new(ItemId::new("x"), "host", "x"),
+        "a",
+        Sink::new(Cancel::default(), move |event| tx.send(event).unwrap()),
+    );
+    let Event::Item(doc) = rx.recv().unwrap() else {
+        panic!("missing document")
     };
-    assert!(problem.to_string().contains("missing inventory"));
+    let Block::Rows { rows, .. } = &doc.blocks[0] else {
+        panic!("missing rows")
+    };
+    let Some(Link::Action(action)) = &rows[0].to else {
+        panic!("missing action")
+    };
+    assert_eq!(action.plugin, "acorn");
+}
+
+#[test]
+fn suggestions_use_the_program_and_current_settings() {
+    let dir = fixture(
+        1,
+        r#"
+case "$request" in
+  *'"settings":{"color":"green"}'*'"ask":"suggest"'*) echo '{"suggestions":[{"value":"ferry"}]}';;
+  *) exit 1;;
+esac"#,
+    );
+    let p = External::load(dir.path()).unwrap();
+    p.configure(&serde_json::json!({"color":"green"})).unwrap();
+    let (tx, rx) = std::sync::mpsc::channel();
+    p.suggest(
+        None,
+        "new",
+        "host",
+        &Values::new(),
+        Sink::new(Cancel::default(), move |event| tx.send(event).unwrap()),
+    );
+    let Event::Item(suggestions) = rx.recv().unwrap() else {
+        panic!("missing suggestions")
+    };
+    assert_eq!(suggestions[0].value, "ferry");
+}
+
+#[test]
+fn ssh_status_waits_until_tab_open() {
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../plugins/ssh-fleet");
+    let p = External::load(&dir).unwrap();
+    for kind in ["host", "service"] {
+        let item = Item::new(ItemId::new("ssh:acorn"), kind, "Acorn");
+        assert_eq!(p.tabs(&item)[0].load, Load::OnOpen);
+    }
 }
