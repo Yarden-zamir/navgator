@@ -192,7 +192,12 @@ mod tests {
         let owner = own(&path).expect("the lock opens").expect("it is free");
         assert!(own(&path).expect("the lock opens").is_none());
         drop(owner);
-        assert!(own(&path).expect("the lock opens").is_some());
+        // A program that another test starts now holds a copy for a moment.
+        let end = std::time::Instant::now() + Duration::from_secs(5);
+        while own(&path).expect("the lock opens").is_none() {
+            assert!(std::time::Instant::now() < end, "the lock is still held");
+            std::thread::sleep(Duration::from_millis(20));
+        }
         fs::remove_file(&path).expect("clean up");
     }
 }
