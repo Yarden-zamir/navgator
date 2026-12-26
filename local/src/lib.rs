@@ -12,6 +12,7 @@ pub mod folders;
 pub mod git;
 pub mod github;
 pub mod icons;
+pub mod run;
 pub mod watch;
 pub mod web;
 pub mod world;

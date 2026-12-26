@@ -1,6 +1,8 @@
 //! Threads, clock and files of this Mac.
 
+use crate::run;
 use navgator_core::{
+    plugin::Cancel,
     problem::Problem,
     world::{Job, Place, World},
 };
@@ -164,6 +166,16 @@ impl World for Mac {
         write(&path, text).map_err(|error| {
             Problem::new(format!("Cannot write {}", path.display())).because(error)
         })
+    }
+
+    fn output(
+        &self,
+        program: &str,
+        args: &[String],
+        folder: Option<&str>,
+        cancel: &Cancel,
+    ) -> Result<String, Problem> {
+        run::output(program, args, folder, cancel)
     }
 
     fn show_path(&self, path: &str) -> String {
