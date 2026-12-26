@@ -4,7 +4,7 @@ use navgator_core::{plugin::Cancel, problem::Problem};
 use std::{
     env,
     ffi::{OsStr, OsString},
-    io::{self, ErrorKind, Read},
+    io::{self, ErrorKind, Read, Write},
     os::unix::{fs::PermissionsExt, process::CommandExt},
     path::{Path, PathBuf},
     process::{Child, Command, ExitStatus, Stdio},
@@ -65,6 +65,7 @@ fn output_for(
         say: &|_| {},
         enough: &|out| out.len() >= LARGEST,
         behind: false,
+        input: Vec::new(),
     };
     let text = |mut out: Vec<u8>| {
         out.truncate(LARGEST);
@@ -102,6 +103,8 @@ pub struct Task<'a> {
     pub enough: &'a dyn Fn(&[u8]) -> bool,
     /// Others go first.
     pub behind: bool,
+    /// What the program can read. It may leave it.
+    pub input: Vec<u8>,
 }
 
 /// Why there is no result.
@@ -133,7 +136,11 @@ impl Task<'_> {
         let path = path();
         let mut command = found(&self.command, &path).ok_or(End::Missing)?;
         command
-            .stdin(Stdio::null())
+            .stdin(if self.input.is_empty() {
+                Stdio::null()
+            } else {
+                Stdio::piped()
+            })
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
             // So `stop` reaches everything that the program starts.
@@ -154,6 +161,11 @@ impl Task<'_> {
         if self.behind {
             // SAFETY: a plain system call about our own child.
             unsafe { libc::setpriority(libc::PRIO_PROCESS, child.id(), NICE) };
+        }
+        if let Some(mut pipe) = child.stdin.take() {
+            // On a thread of its own, because a program that never reads would
+            // hold it up. It ends with the program.
+            thread::spawn(move || pipe.write_all(&self.input));
         }
         let (send, news) = mpsc::channel();
         let out = child.stdout.take().expect("stdout is piped");

@@ -47,7 +47,7 @@ The host starts one process per request in the plugin directory, passing the arg
 
 | Request and inputs | Answer keys |
 | --- | --- |
-| scan with scan | put, gone, complete |
+| scan with scan | put, gone, unsure, complete |
 | preview with item and tab | doc with blocks |
 | run with item (nullable), action, values | say, finished |
 | suggest with item, action, field, values | suggestions |
@@ -66,7 +66,7 @@ A successful response ends at exit code zero. The final `"done"` line is optiona
 "done"
 ```
 
-Use `{"failed":{"title":"Could not read inventory","cause":"Choose an existing file"}}` to report failure. Keep item ids stable and use `parent` for a hierarchy. Send `"complete"` only after a full listing. A partial update can send `{"gone":["acorn:ferry"]}` for known removals. The host commits scan batches after a successful exit. Preview documents and progress stream immediately.
+Use `{"failed":{"title":"Could not read inventory","cause":"Choose an existing file"}}` to report failure. Keep item ids stable and use `parent` for a hierarchy. Send `"complete"` only after a full listing. A partial update can send `{"gone":["acorn:ferry"]}` for known removals. When a listing could not look below an item, send `{"unsure":["acorn"]}` before `"complete"`: what was there stays. The host commits scan batches after a successful exit. Preview documents and progress stream immediately.
 
 On timeout or cancellation the host kills the process group. Keep stdout within 64 MiB and stderr within 1 MiB. The last stderr line can appear in an error, so keep credentials out of diagnostics. See [the protocol](../core/src/plugin.rs), [items](../core/src/item.rs) and [preview blocks](../core/src/doc.rs) for full JSON shapes.
 
