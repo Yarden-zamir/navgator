@@ -63,6 +63,7 @@ impl Shell {
                 true
             }
             Some(Bound::Off) => false,
+            None if !list && self.preview.read(cx).takes_keys(window, cx) => false,
             None if !list => self.preview_key(&chords[0], window, cx),
             None => false,
         }

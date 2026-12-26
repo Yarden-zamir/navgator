@@ -1,7 +1,7 @@
 //! One web view and what WebKit tells about it.
 
 use super::guard::{judge, Ask, Frame, Verdict};
-use block2::DynBlock;
+use block2::{DynBlock, RcBlock};
 use gpui::{App, NativeView, Pixels, Size, Window};
 use navgator_local::address;
 use objc2::{
@@ -13,8 +13,8 @@ use objc2_app_kit::{
     NSResponder,
 };
 use objc2_foundation::{
-    NSError, NSHTTPURLResponse, NSObject, NSObjectProtocol, NSPoint, NSRect, NSSize, NSString,
-    NSURLRequest, NSURL, NSUUID,
+    NSDate, NSError, NSHTTPURLResponse, NSObject, NSObjectProtocol, NSPoint, NSRect, NSSize,
+    NSString, NSURLRequest, NSURL, NSUUID,
 };
 use objc2_web_kit::{
     WKAudiovisualMediaTypes, WKContentRuleList, WKFrameInfo, WKMediaCaptureType, WKNavigation,
@@ -308,6 +308,23 @@ pub(super) fn store(remember: bool, main: MainThreadMarker) -> Retained<WKWebsit
     }
 }
 
+/// Remove the cookies and all other data of the store.
+pub(super) fn forget(store: &WKWebsiteDataStore, done: impl FnOnce() + 'static) {
+    let main = MainThreadMarker::new().expect("gpui runs on the main thread");
+    let done = Cell::new(Some(done));
+    let done = RcBlock::new(move || {
+        if let Some(done) = done.take() {
+            done();
+        }
+    });
+    // SAFETY: the types come from WebKit itself, on the main thread.
+    unsafe {
+        let all = WKWebsiteDataStore::allWebsiteDataTypes(main);
+        let start = NSDate::distantPast();
+        store.removeDataOfTypes_modifiedSince_completionHandler(&all, &start, &done);
+    }
+}
+
 pub(super) struct Page {
     web: Retained<WKWebView>,
     /// The web view does not keep its delegate.
@@ -420,6 +437,11 @@ impl Page {
 
     pub fn is_blank(&self) -> bool {
         self.address().is_none_or(|url| url == "about:blank")
+    }
+
+    pub fn steps(&self) -> (bool, bool) {
+        // SAFETY: getters without conditions.
+        unsafe { (self.web.canGoBack(), self.web.canGoForward()) }
     }
 
     pub fn title(&self) -> Option<String> {

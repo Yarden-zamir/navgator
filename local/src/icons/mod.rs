@@ -53,6 +53,9 @@ pub enum Want {
     App(String),
     /// The logo in the folder of a project.
     Project(PathBuf),
+    /// A picture in a text, by its address or path. It keeps its shape, and
+    /// `px` is the most that it may be wide.
+    Photo(String),
 }
 
 impl Want {
@@ -139,15 +142,20 @@ impl Icons {
     /// The best picture that is in memory. It never waits; what is missing
     /// comes with the news. `px` is the size on the screen: twice the points.
     pub fn get(self: &Arc<Self>, wants: &[Want], px: u32) -> Option<Arc<Picture>> {
+        self.find(wants, px).map(|(_, picture)| picture)
+    }
+
+    /// As [`Self::get`], with the place in `wants` of the one that it shows.
+    pub fn find(self: &Arc<Self>, wants: &[Want], px: u32) -> Option<(usize, Arc<Picture>)> {
         let now = self.world.now();
         let mut start = Vec::new();
         let mut found = None;
         let mut known = self.known();
-        for want in wants {
+        for (at, want) in wants.iter().enumerate() {
             let sizes = known.entry(want.clone()).or_default();
             let ask = match sizes.get(&px) {
                 Some(Known::Here(picture)) => {
-                    found = Some(Arc::clone(picture));
+                    found = Some((at, Arc::clone(picture)));
                     break;
                 }
                 Some(Known::Missing(at)) if now - at < RETRY => continue,
@@ -165,7 +173,7 @@ impl Icons {
             });
             // Do not show the second best for the blink until this one is here.
             if other.is_some() || want.is_near() {
-                found = other;
+                found = other.map(|picture| (at, picture));
                 break;
             }
         }
@@ -176,6 +184,14 @@ impl Icons {
                 .spawn(false, Box::new(move || icons.load(want, px)));
         }
         found
+    }
+
+    /// The caller keeps the picture itself from now on. The next question reads
+    /// it from the disk.
+    pub fn release(&self, want: &Want, px: u32) {
+        if let Some(sizes) = self.known().get_mut(want) {
+            sizes.remove(&px);
+        }
     }
 
     /// Look again for everything that had no picture.
@@ -216,6 +232,10 @@ impl Icons {
             }
             Want::App(app) => self.system_icon(&apps::find(app)?, px),
             Want::Url(_) | Want::Favicon(_) => self.web(want, px),
+            Want::Photo(address) => match photo_file(address) {
+                Some(path) => self.kept(&path, px, || picture::photo(&fs::read(&path).ok()?, px)),
+                None => self.web(want, px),
+            },
         }
     }
 
@@ -239,7 +259,7 @@ impl Icons {
     fn kept(&self, path: &Path, px: u32, make: impl Fn() -> Option<Drawn>) -> Option<Picture> {
         let about = fs::metadata(path).ok()?;
         let place = self.place(&(path, about.modified().ok(), about.len()), px);
-        if let Some(picture) = read(&place, px) {
+        if let Some(picture) = read(&place) {
             return Some(picture);
         }
         let drawn = make()?;
@@ -253,7 +273,7 @@ impl Icons {
             .and_then(|about| about.modified())
             .ok()
             .map(|at| SystemTime::now().duration_since(at).unwrap_or_default());
-        let had = read(&place, px);
+        let had = read(&place);
         match (&had, age) {
             (Some(_), Some(age)) if age < FRESH => return had,
             // An empty file says that there is none.
@@ -268,6 +288,10 @@ impl Icons {
             Want::Url(url) => {
                 fetch::picture(url, px).and_then(|bytes| draw(&bytes).ok_or(Miss::Gone))
             }
+            Want::Photo(address) => address::web(address)
+                .ok_or(Miss::Gone)
+                .and_then(|url| fetch::photo(&url))
+                .and_then(|bytes| picture::photo(&bytes, px).ok_or(Miss::Gone)),
             _ => Err(Miss::Gone),
         };
         match drawn {
@@ -292,9 +316,19 @@ impl Icons {
     }
 }
 
-fn read(place: &Path, px: u32) -> Option<Picture> {
+/// The file has the size already, so nothing is too wide.
+fn read(place: &Path) -> Option<Picture> {
     let bytes = fs::read(place).ok().filter(|bytes| !bytes.is_empty())?;
-    picture::from_bytes(&bytes, px).map(|drawn| drawn.picture)
+    picture::photo(&bytes, u32::MAX).map(|drawn| drawn.picture)
+}
+
+/// The file behind an address such as `file:///x/a%20b.png` or `/x/a b.png`.
+fn photo_file(address: &str) -> Option<PathBuf> {
+    match url::Url::parse(address) {
+        Ok(url) if url.scheme() == "file" => url.to_file_path().ok(),
+        Ok(_) => None,
+        Err(_) => Some(apps::full_path(address)).filter(|path| path.is_absolute()),
+    }
 }
 
 /// A picture that cannot be kept is made again next time.
@@ -417,7 +451,7 @@ mod tests {
         desk.work();
         assert_eq!(news.load(Ordering::SeqCst), 1);
         let picture = icons.get(&want, 32).expect("the logo");
-        assert_eq!((picture.px, picture.rgba.len()), (32, 32 * 32 * 4));
+        assert_eq!((picture.width, picture.rgba.len()), (32, 32 * 32 * 4));
         let at = |x: usize, y: usize| &picture.rgba[(y * 32 + x) * 4..][..4];
         assert_eq!(at(16, 2)[3], 0, "a wide logo has air above it");
         let [red, green, _, alpha] = at(16, 16) else {
@@ -425,9 +459,9 @@ mod tests {
         };
         assert!(*red > 200 && *green < 60 && *alpha == 255);
         // A zoom keeps the old size until the new one is there.
-        assert_eq!(icons.get(&want, 48).map(|picture| picture.px), Some(32));
+        assert_eq!(icons.get(&want, 48).map(|picture| picture.width), Some(32));
         desk.work();
-        assert_eq!(icons.get(&want, 48).map(|picture| picture.px), Some(48));
+        assert_eq!(icons.get(&want, 48).map(|picture| picture.width), Some(48));
     }
 
     #[test]
@@ -527,6 +561,24 @@ mod tests {
         assert_eq!(Want::item(&item), [Want::App("Safari".to_string())]);
         item.icon = Some(Icon::Glyph("x".to_string()));
         assert_eq!(Want::item(&item), []);
+    }
+
+    #[test]
+    fn a_photo_keeps_its_shape() {
+        let folder = tempfile::tempdir().expect("a folder");
+        let file = folder.path().join("a shot.svg");
+        fs::write(&file, RED).expect("writable");
+        let address = url::Url::from_file_path(&file).expect("a path").to_string();
+        for run in 0..2 {
+            let (desk, icons, _) = icons(folder.path());
+            let want = [Want::Photo(address.clone())];
+            icons.get(&want, 60);
+            desk.work();
+            let photo = icons.get(&want, 60).expect("the photo");
+            assert_eq!((photo.width, photo.height), (60, 30), "run {run}");
+            icons.release(&want[0], 60);
+            assert_eq!(icons.get(&want, 60), None);
+        }
     }
 
     #[test]

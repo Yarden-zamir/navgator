@@ -76,6 +76,17 @@ pub(super) fn picture(url: &str, px: u32) -> Result<Vec<u8>, Miss> {
     get(&url).map(|got| got.bytes)
 }
 
+/// A picture in a text. Loading it tells its server who reads the text, so only
+/// GitHub counts, which has the text itself.
+pub(super) fn photo(url: &Url) -> Result<Vec<u8>, Miss> {
+    let host = url.host_str().unwrap_or_default();
+    let known = host == "github.com" || host.ends_with(".githubusercontent.com");
+    if url.scheme() != "https" || !known {
+        return Err(Miss::Gone);
+    }
+    get(url).map(|got| got.bytes)
+}
+
 pub(super) fn is_avatar(url: &Url) -> bool {
     url.host_str() == Some("avatars.githubusercontent.com")
 }
@@ -242,6 +253,18 @@ mod tests {
     fn an_icon_may_be_in_the_address() {
         let url = Url::parse("data:image/svg+xml,%3Csvg/%3E").expect("an address");
         assert_eq!(data(&url).as_deref(), Ok(&b"<svg/>"[..]));
+    }
+
+    #[test]
+    fn a_text_loads_pictures_only_from_github() {
+        for url in [
+            "https://tracker.example/pixel.png",
+            "http://github.com/a/b/raw/main/x.png",
+            "https://github.com.evil.example/x.png",
+        ] {
+            let url = Url::parse(url).expect("an address");
+            assert_eq!(photo(&url), Err(Miss::Gone), "{url}");
+        }
     }
 
     #[test]

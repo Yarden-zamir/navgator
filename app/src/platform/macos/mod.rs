@@ -3,7 +3,9 @@
 mod effects;
 mod hotkey;
 mod panel;
+pub mod pictures;
 mod process;
+pub mod site;
 mod socket;
 
 pub use effects::{perform, performed};

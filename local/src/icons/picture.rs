@@ -11,11 +11,12 @@ use objc2_foundation::{NSData, NSDictionary, NSPoint, NSRect, NSSize};
 /// Larger sources are no icon and take too much memory to draw.
 const LARGEST: isize = 8192;
 
-/// Square and ready to show: a small picture that is scaled while it is drawn
-/// looks rough.
+/// Ready to show: a small picture that is scaled while it is drawn looks
+/// rough. An icon is square; a photo keeps its shape.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Picture {
-    pub px: u32,
+    pub width: u32,
+    pub height: u32,
     /// Four bytes for a pixel; the colors are not multiplied with alpha.
     pub rgba: Vec<u8>,
     pub shade: Shade,
@@ -39,52 +40,86 @@ pub(super) struct Drawn {
 }
 
 pub(super) fn from_bytes(bytes: &[u8], px: u32) -> Option<Drawn> {
+    draw(&*image(bytes)?, px)
+}
+
+fn image(bytes: &[u8]) -> Option<Retained<NSImage>> {
     let data = NSData::with_bytes(bytes);
-    draw(&*NSImage::initWithData(NSImage::alloc(), &data)?, px)
+    let image = NSImage::initWithData(NSImage::alloc(), &data)?;
+    // Before anything draws it: a small file can unpack to a huge picture.
+    let mut parts = image.representations().into_iter();
+    let fits = parts.all(|part| part.pixelsWide() <= LARGEST && part.pixelsHigh() <= LARGEST);
+    fits.then_some(image)
+}
+
+/// The whole picture, at most `px` wide.
+pub(super) fn photo(bytes: &[u8], px: u32) -> Option<Drawn> {
+    let image = image(bytes)?;
+    let size = image.size();
+    if size.width <= 0. || size.height <= 0. {
+        return None;
+    }
+    // Without pixels it is a drawing, which is sharp at any size.
+    let parts = image.representations();
+    let wide = parts.iter().map(|part| part.pixelsWide()).max()?;
+    let wide = if wide > 0 {
+        wide as f64
+    } else {
+        size.width * 2.
+    };
+    let width = wide.min(f64::from(px)).max(1.);
+    let height = (width * size.height / size.width).max(1.);
+    if height > LARGEST as f64 {
+        return None;
+    }
+    let (width, height) = (width.round(), height.round());
+    let all = NSRect::new(NSPoint::new(0., 0.), NSSize::new(width, height));
+    paint(&image, width as u32, height as u32, all)
 }
 
 /// Fit the image into a square, in the middle.
 pub(super) fn draw(image: &NSImage, px: u32) -> Option<Drawn> {
-    let too_large = image
-        .representations()
-        .iter()
-        .any(|rep| rep.pixelsWide() > LARGEST || rep.pixelsHigh() > LARGEST);
     let from = image.size();
-    if too_large || from.width <= 0. || from.height <= 0. || px == 0 {
+    if from.width <= 0. || from.height <= 0. || px == 0 {
         return None;
     }
-    let side = px as isize;
+    let full = f64::from(px);
+    let scale = full / from.width.max(from.height);
+    let size = NSSize::new(from.width * scale, from.height * scale);
+    let at = NSPoint::new((full - size.width) / 2., (full - size.height) / 2.);
+    let mut drawn = paint(image, px, px, NSRect::new(at, size))?;
+    drawn.is_banner = size.width.min(size.height) * 1.7 < full;
+    Some(drawn)
+}
+
+fn paint(image: &NSImage, width: u32, height: u32, place: NSRect) -> Option<Drawn> {
     // SAFETY: a null pointer makes the bitmap own its memory, and the numbers
     // describe one 32 bit RGBA pixel.
     let bitmap = unsafe {
         NSBitmapImageRep::initWithBitmapDataPlanes_pixelsWide_pixelsHigh_bitsPerSample_samplesPerPixel_hasAlpha_isPlanar_colorSpaceName_bytesPerRow_bitsPerPixel(
             NSBitmapImageRep::alloc(),
             std::ptr::null_mut(),
-            side,
-            side,
+            width as isize,
+            height as isize,
             8,
             4,
             true,
             false,
             NSDeviceRGBColorSpace,
-            side * 4,
+            width as isize * 4,
             32,
         )
     }?;
-    let full = f64::from(px);
-    let scale = full / from.width.max(from.height);
-    let size = NSSize::new(from.width * scale, from.height * scale);
-    let at = NSPoint::new((full - size.width) / 2., (full - size.height) / 2.);
     // The current context belongs to this thread only.
     let before = NSGraphicsContext::currentContext();
     let context = NSGraphicsContext::graphicsContextWithBitmapImageRep(&bitmap)?;
     context.setImageInterpolation(NSImageInterpolation::High);
     NSGraphicsContext::setCurrentContext(Some(&context));
-    image.drawInRect(NSRect::new(at, size));
+    image.drawInRect(place);
     context.flushGraphics();
     NSGraphicsContext::setCurrentContext(before.as_deref());
 
-    let rgba = pixels(&bitmap, px)?;
+    let rgba = pixels(&bitmap, width as usize * height as usize * 4)?;
     // A file that macOS takes for a picture but that paints nothing.
     if rgba.as_chunks::<4>().0.iter().all(|pixel| pixel[3] == 0) {
         return None;
@@ -94,9 +129,10 @@ pub(super) fn draw(image: &NSImage, px: u32) -> Option<Drawn> {
         bitmap.representationUsingType_properties(NSBitmapImageFileType::PNG, &NSDictionary::new())
     }?;
     Some(Drawn {
-        is_banner: size.width.min(size.height) * 1.7 < full,
+        is_banner: false,
         picture: Picture {
-            px,
+            width,
+            height,
             shade: shade(&rgba),
             rgba,
         },
@@ -104,12 +140,11 @@ pub(super) fn draw(image: &NSImage, px: u32) -> Option<Drawn> {
     })
 }
 
-fn pixels(bitmap: &Retained<NSBitmapImageRep>, px: u32) -> Option<Vec<u8>> {
+fn pixels(bitmap: &NSBitmapImageRep, length: usize) -> Option<Vec<u8>> {
     let data = bitmap.bitmapData();
     if data.is_null() {
         return None;
     }
-    let length = px as usize * px as usize * 4;
     // SAFETY: the bitmap was made with this many bytes and lives until the copy
     // is done; nothing draws into it any more.
     let mut rgba = unsafe { std::slice::from_raw_parts(data, length) }.to_vec();
