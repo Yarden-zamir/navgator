@@ -98,7 +98,7 @@ fn state(heard: &Heard<Batch>) -> BTreeMap<String, Item> {
             Batch::Gone(ids) => ids.iter().for_each(|id| {
                 state.remove(id.as_str());
             }),
-            Batch::Complete => {}
+            _ => {}
         }
     }
     state
