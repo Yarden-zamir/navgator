@@ -31,8 +31,10 @@ use std::{
     },
 };
 
-const MARKS: &str = "marks.json";
-const KEPT: &str = "kept.json";
+/// Files of the user in [`Place::User`]. After another program changed one,
+/// call [`Host::reload_user`].
+pub const MARKS: &str = "marks.json";
+pub const KEPT: &str = "kept.json";
 /// Previews in memory. The rest stays in the cache folder.
 const WARM: usize = 300;
 
@@ -75,8 +77,8 @@ pub enum Preview {
 
 /// The items of one `[[sources]]` entry.
 struct Found {
-    /// Unique, also when two entries have the same name.
-    key: String,
+    /// Never changes and never comes back, also when the config moves the entry.
+    number: u64,
     source: Source,
     items: BTreeMap<ItemId, Item>,
     status: Status,
@@ -100,10 +102,13 @@ struct State {
     /// Items of the live search. They go with the next search.
     live: BTreeMap<ItemId, (String, Item)>,
     /// Those of a live search that the user opened or marked.
-    kept: BTreeMap<ItemId, (String, Item)>,
+    kept: Kept,
     version: u64,
+    /// The number of the next source.
+    next: u64,
 }
 
+type Kept = BTreeMap<ItemId, (String, Item)>;
 type Listener = Box<dyn Fn(&Change) + Send + Sync>;
 type DocKey = (ItemId, String, String);
 type PluginOf = (Info, Arc<dyn Plugin>);
@@ -122,6 +127,8 @@ pub struct Host {
     building: AtomicBool,
     /// The last live search: its cancel, and how many sources still look.
     search: Mutex<(Cancel, Arc<AtomicUsize>)>,
+    /// What went wrong before anyone listened.
+    early: Mutex<Vec<Change>>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -175,9 +182,12 @@ impl Host {
             let slow = |(info, _): &(Info, _)| info.slow && info.id == found.source.plugin;
             found.items.is_empty() || !plugins.iter().any(slow)
         };
-        let due = lock(&host.state).found.iter().map(due).collect::<Vec<_>>();
-        for (at, _) in due.into_iter().enumerate().filter(|(_, due)| *due) {
-            host.scan(at, &[], false);
+        let state = lock(&host.state);
+        let due = state.found.iter().filter(|found| due(found));
+        let due = due.map(|found| found.number).collect::<Vec<_>>();
+        drop(state);
+        for number in due {
+            host.scan(number, &[], false);
         }
         host.rebuild();
         host
@@ -202,6 +212,7 @@ impl Host {
             listeners: RwLock::default(),
             building: AtomicBool::new(false),
             search: Mutex::default(),
+            early: Mutex::default(),
         });
         host.yours.serve(&host);
         match host.read_user(MARKS) {
@@ -226,15 +237,20 @@ impl Host {
     }
 
     pub fn on_change(&self, listener: impl Fn(&Change) + Send + Sync + 'static) {
-        self.listeners
-            .write()
-            .expect("the lock is fine")
-            .push(Box::new(listener));
+        let mut listeners = self.listeners.write().expect("the lock is fine");
+        for change in lock(&self.early).drain(..) {
+            listener(&change);
+        }
+        listeners.push(Box::new(listener));
     }
 
     /// Pass on what the place where the host runs noticed.
     pub fn tell(&self, change: &Change) {
-        for listener in self.listeners.read().expect("the lock is fine").iter() {
+        let listeners = self.listeners.read().expect("the lock is fine");
+        if listeners.is_empty() && matches!(change, Change::Trouble(_)) {
+            lock(&self.early).push(change.clone());
+        }
+        for listener in listeners.iter() {
             listener(change);
         }
     }
@@ -279,8 +295,8 @@ impl Host {
 
     /// Look again only where the change counts: another theme brings no items.
     fn change_config(self: &Arc<Self>, config: Config) {
-        for at in self.use_config(config) {
-            self.scan(at, &[], false);
+        for number in self.use_config(config) {
+            self.scan(number, &[], false);
         }
         self.later();
     }
@@ -312,8 +328,8 @@ impl Host {
         }
     }
 
-    /// Gives the places in `State::found` that need a look.
-    fn use_config(self: &Arc<Self>, config: Config) -> Vec<usize> {
+    /// Gives the numbers of the sources that need a look.
+    fn use_config(self: &Arc<Self>, config: Config) -> Vec<u64> {
         let config = Arc::new(config);
         let before = self.config();
         let mut due = Vec::new();
@@ -321,27 +337,17 @@ impl Host {
         self.configure(&config, &*self.all_plugins());
         let mut state = lock(&self.state);
         let mut old = std::mem::take(&mut state.found);
-        let mut names = HashMap::<&str, usize>::new();
         for source in config.sources.iter().filter(|source| !source.off) {
-            let count = names.entry(source.name()).or_default();
-            *count += 1;
-            let key = match count {
-                1 => source.name().to_string(),
-                count => format!("{}-{count}", source.name()),
-            };
             let known = old.iter().position(|found| found.source == *source);
             let settings = |config: &Config| config.plugins.get(&source.plugin).cloned();
-            if known.is_none() || settings(&before) != settings(&config) {
-                due.push(state.found.len());
-            }
+            let look = known.is_none() || settings(&before) != settings(&config);
             let found = match known {
-                Some(at) => Found {
-                    key,
-                    ..old.swap_remove(at)
-                },
+                Some(at) => old.swap_remove(at),
                 None => {
-                    let items = self.read_snapshot(&key, source);
+                    let items = self.read_snapshot(source);
+                    state.next += 1;
                     Found {
+                        number: state.next,
                         status: Status {
                             source: source.name().to_string(),
                             plugin: source.plugin.clone(),
@@ -349,13 +355,15 @@ impl Host {
                             ..Status::default()
                         },
                         items,
-                        key,
                         source: source.clone(),
                         cancel: Cancel::default(),
                         unsaved: false,
                     }
                 }
             };
+            if look {
+                due.push(found.number);
+            }
             state.found.push(found);
         }
         for gone in old {
@@ -369,14 +377,17 @@ impl Host {
 
     // -------------------------------------------------------------- items
 
-    fn snapshot_name(key: &str) -> String {
-        format!("items/{}.json", file_name(key))
+    /// By what the entry says, so that it stays when others come and go.
+    fn snapshot_name(source: &Source) -> String {
+        let options = Value::Object(source.options.clone());
+        let text = format!("{} {options} {}", source.plugin, source.name());
+        format!("items/{}.json", file_name(&text))
     }
 
-    fn read_snapshot(&self, key: &str, source: &Source) -> BTreeMap<ItemId, Item> {
+    fn read_snapshot(&self, source: &Source) -> BTreeMap<ItemId, Item> {
         // A cache that cannot be read is no cache.
         self.world
-            .read(Place::Cache, &Self::snapshot_name(key))
+            .read(Place::Cache, &Self::snapshot_name(source))
             .ok()
             .flatten()
             .and_then(|text| serde_json::from_str::<Snapshot>(&text).ok())
@@ -388,16 +399,16 @@ impl Host {
             .unwrap_or_default()
     }
 
-    fn write_snapshot(&self, at: usize) {
+    fn write_snapshot(&self, number: u64) {
         let state = lock(&self.state);
-        let Some(found) = state.found.get(at) else {
+        let Some(found) = state.found.iter().find(|found| found.number == number) else {
             return;
         };
         let snapshot = Snapshot {
             source: found.source.clone(),
             items: found.items.values().cloned().collect(),
         };
-        let name = Self::snapshot_name(&found.key);
+        let name = Self::snapshot_name(&found.source);
         drop(state);
         let saved = serde_json::to_string(&snapshot)
             .map_err(|error| Problem::new("Cannot save the list").because(error))
@@ -418,9 +429,12 @@ impl Host {
     }
 
     fn look(self: &Arc<Self>, changed: &[String], fresh: bool) {
-        let count = lock(&self.state).found.len();
-        for at in 0..count {
-            self.scan(at, changed, fresh);
+        let state = lock(&self.state);
+        let all = state.found.iter().map(|found| found.number);
+        let all = all.collect::<Vec<_>>();
+        drop(state);
+        for number in all {
+            self.scan(number, changed, fresh);
         }
         if changed.is_empty() {
             // The list says that it loads.
@@ -428,11 +442,12 @@ impl Host {
         }
     }
 
-    fn scan(self: &Arc<Self>, at: usize, changed: &[String], fresh: bool) {
-        let (key, plugin, scan, cancel) = {
+    fn scan(self: &Arc<Self>, number: u64, changed: &[String], fresh: bool) {
+        let (plugin, scan, cancel) = {
             let mut state = lock(&self.state);
-            // Another thread may have used a shorter config meanwhile.
-            let Some(found) = state.found.get_mut(at) else {
+            // Another thread may have used a config without it meanwhile.
+            let found = &mut state.found;
+            let Some(found) = found.iter_mut().find(|found| found.number == number) else {
                 return;
             };
             // A full look replaces the one before; a small one runs beside it.
@@ -449,8 +464,7 @@ impl Host {
                 fresh,
                 trial: false,
             };
-            let key = found.key.clone();
-            (key, found.source.plugin.clone(), scan, found.cancel.clone())
+            (found.source.plugin.clone(), scan, found.cancel.clone())
         };
         let host = Arc::clone(self);
         let seen = Mutex::new(Seen::default());
@@ -460,7 +474,7 @@ impl Host {
             if partial && matches!(event, Event::Item(Batch::Complete)) {
                 return;
             }
-            host.scanned(&key, partial, &cancel, &seen, event);
+            host.scanned(number, partial, &cancel, &seen, event);
         });
         match self.plugin(&plugin) {
             Some(plugin) => {
@@ -475,14 +489,14 @@ impl Host {
 
     fn scanned(
         self: &Arc<Self>,
-        key: &str,
+        number: u64,
         partial: bool,
         cancel: &Cancel,
         seen: &Mutex<Seen>,
         event: Event<Batch>,
     ) {
         let mut state = lock(&self.state);
-        let Some(at) = state.found.iter().position(|found| found.key == key) else {
+        let Some(at) = state.found.iter().position(|found| found.number == number) else {
             return;
         };
         if cancel.is_cancelled() {
@@ -538,7 +552,7 @@ impl Host {
             self.later();
         }
         if finished {
-            self.write_snapshot(at);
+            self.write_snapshot(number);
         }
     }
 
@@ -658,11 +672,58 @@ impl Host {
     // -------------------------------------------------------------- marks
 
     fn read_user<T: Default + DeserializeOwned>(&self, name: &str) -> Result<T, Problem> {
-        let Some(text) = self.world.read(Place::User, name)? else {
+        self.parse_user(name, self.world.read(Place::User, name)?)
+    }
+
+    fn parse_user<T: Default + DeserializeOwned>(
+        &self,
+        name: &str,
+        text: Option<String>,
+    ) -> Result<T, Problem> {
+        let Some(text) = text else {
             return Ok(T::default());
         };
-        serde_json::from_str(&text)
-            .map_err(|error| Problem::new("Cannot read your tags and notes").because(error))
+        serde_json::from_str(&text).map_err(|error| {
+            let path = self.world.path(Place::User, name);
+            let path = path.map_or_else(|| name.to_string(), |path| self.world.show_path(&path));
+            Problem::new("Cannot read your tags and notes").because(format!(
+                "{path}: {error}. Nothing changes until it is right."
+            ))
+        })
+    }
+
+    /// Change a file of the user. Another program, such as the command line,
+    /// may have changed it since we read it, so this starts from what is there.
+    fn change_user<T: Default + DeserializeOwned + Serialize>(
+        &self,
+        name: &str,
+        change: impl FnOnce(&mut T),
+    ) -> Result<T, Problem> {
+        let mut result = None;
+        let mut change = Some(change);
+        self.world.change(Place::User, name, &mut |text| {
+            let mut all = self.parse_user::<T>(name, text)?;
+            if let Some(change) = change.take() {
+                change(&mut all);
+            }
+            let text = serde_json::to_string_pretty(&all)
+                .map_err(|error| Problem::new("Cannot save your change").because(error))?;
+            result = Some(all);
+            Ok(text)
+        })?;
+        result.ok_or_else(|| Problem::new("Cannot save your change"))
+    }
+
+    /// Another program changed the tags and notes.
+    pub fn reload_user(self: &Arc<Self>) -> Result<(), Problem> {
+        let (marks, kept) = (self.read_user(MARKS)?, self.read_user(KEPT)?);
+        let mut state = lock(&self.state);
+        if (&state.marks, &state.kept) != (&marks, &kept) {
+            (state.marks, state.kept) = (marks, kept);
+            drop(state);
+            self.later();
+        }
+        Ok(())
     }
 
     /// Change what the user said about an item. Nothing changes when it cannot
@@ -672,23 +733,24 @@ impl Host {
         id: &ItemId,
         change: impl FnOnce(&mut Mark),
     ) -> Result<(), Problem> {
-        // An item that merged into another one keeps one mark.
-        let id = self
-            .catalog()
-            .get(id)
-            .map_or_else(|| id.clone(), |entry| entry.item.id.clone());
+        let names = self.catalog().names(id);
         let mut state = lock(&self.state);
-        self.keep(&mut state, &id)?;
-        let mut marks = state.marks.clone();
-        let mark = marks.entry(id.clone()).or_default();
-        change(mark);
-        if *mark == Mark::default() {
-            marks.remove(&id);
+        for id in &names {
+            self.keep(&mut state, id)?;
         }
-        let text = serde_json::to_string_pretty(&marks)
-            .map_err(|error| Problem::new("Cannot save your change").because(error))?;
-        self.world.write(Place::User, MARKS, &text)?;
-        state.marks = marks;
+        state.marks = self.change_user(MARKS, |marks: &mut Marks| {
+            let mut mark = Mark::of(&names, marks);
+            change(&mut mark);
+            // Every name that has a mark says the same, so that a note on a
+            // repo stays when its clone comes and when it goes.
+            for (at, id) in names.iter().enumerate() {
+                if mark == Mark::default() {
+                    marks.remove(id);
+                } else if at == 0 || marks.contains_key(id) {
+                    marks.insert(id.clone(), mark.clone());
+                }
+            }
+        })?;
         drop(state);
         self.later();
         Ok(())
@@ -699,17 +761,14 @@ impl Host {
         let Some(item) = state.live.get(id).cloned() else {
             return Ok(());
         };
-        let mut kept = state.kept.clone();
-        kept.insert(id.clone(), item);
-        let text = serde_json::to_string_pretty(&kept)
-            .map_err(|error| Problem::new("Cannot save your change").because(error))?;
-        self.world.write(Place::User, KEPT, &text)?;
-        state.kept = kept;
+        state.kept = self.change_user(KEPT, |kept: &mut Kept| {
+            kept.insert(id.clone(), item);
+        })?;
         Ok(())
     }
 
     pub fn marked(&self, id: &ItemId) -> Mark {
-        lock(&self.state).marks.get(id).cloned().unwrap_or_default()
+        Mark::of(&self.catalog().names(id), &lock(&self.state).marks)
     }
 
     /// The user opened the item now.
@@ -993,512 +1052,4 @@ fn file_name(text: &str) -> String {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::{doc::Block, world::Job};
-
-    /// Runs every job at once or when told, and keeps files in memory.
-    #[derive(Default)]
-    struct Desk {
-        files: Mutex<HashMap<(Place, String), String>>,
-        jobs: Mutex<Vec<Job>>,
-        full: AtomicBool,
-    }
-
-    impl Desk {
-        fn work(&self) {
-            loop {
-                let jobs = std::mem::take(&mut *lock(&self.jobs));
-                if jobs.is_empty() {
-                    return;
-                }
-                for job in jobs {
-                    job();
-                }
-            }
-        }
-    }
-
-    impl World for Desk {
-        fn now(&self) -> i64 {
-            1_000
-        }
-        fn spawn(&self, _: bool, job: Job) {
-            lock(&self.jobs).push(job);
-        }
-        fn read(&self, place: Place, name: &str) -> Result<Option<String>, Problem> {
-            Ok(lock(&self.files).get(&(place, name.to_string())).cloned())
-        }
-        fn write(&self, place: Place, name: &str, text: &str) -> Result<(), Problem> {
-            if self.full.load(Ordering::SeqCst) {
-                return Err(Problem::new("The disk is full"));
-            }
-            lock(&self.files).insert((place, name.to_string()), text.to_string());
-            Ok(())
-        }
-    }
-
-    /// Brings the names in `names`, or fails when there are none.
-    #[derive(Default)]
-    struct Fake {
-        names: Mutex<Vec<&'static str>>,
-        /// Full looks so far.
-        looks: AtomicUsize,
-        folder: Option<String>,
-    }
-
-    impl Plugin for Fake {
-        fn info(&self) -> Info {
-            Info {
-                id: "fake".to_string(),
-                folder: self.folder.clone(),
-                ..Info::default()
-            }
-        }
-        fn scan(&self, scan: &Scan, sink: Sink<Batch>) {
-            if !scan.trial && scan.search.is_none() && scan.changed.is_empty() {
-                self.looks.fetch_add(1, Ordering::SeqCst);
-            }
-            let item = |name: &str| Item::new(ItemId::new(format!("fake:{name}")), "repo", name);
-            if let Some(text) = &scan.search {
-                sink.put(Batch::Put(vec![item(text)]));
-                return sink.done(Ok(()));
-            }
-            let names = lock(&self.names).clone();
-            if names.is_empty() {
-                sink.put(Batch::Put(vec![item("half")]));
-                return sink.done(Err(Problem::new("No network")));
-            }
-            sink.put(Batch::Put(names.into_iter().map(item).collect()));
-            sink.put(Batch::Complete);
-            sink.done(Ok(()));
-        }
-        fn tabs(&self, _: &Item) -> Vec<Tab> {
-            vec![Tab {
-                id: "about".to_string(),
-                title: "About".to_string(),
-                icon: None,
-                rank: 0,
-                ..Tab::default()
-            }]
-        }
-        fn creators(&self, _: Option<&Item>) -> Vec<Action> {
-            let mut action = Action::new("clone", "Clone", "x");
-            action.fields = vec![crate::plugin::Field {
-                id: "address".to_string(),
-                ..Default::default()
-            }];
-            vec![action]
-        }
-        fn preview(&self, item: &Item, _: &str, sink: Sink<Doc>) {
-            let count = lock(&self.names).len();
-            if count == 0 {
-                return sink.done(Ok(()));
-            }
-            let text = format!("{} {count}", item.name);
-            sink.put(Doc::of([Block::Note { text }]));
-            sink.done(Ok(()));
-        }
-    }
-
-    fn host(desk: &Arc<Desk>, fake: &Arc<Fake>) -> Arc<Host> {
-        lock(&desk.files)
-            .entry((Place::Config, FILE.to_string()))
-            .or_insert_with(|| "[[sources]]\nplugin = \"fake\"\n".to_string());
-        let host = Host::start(Arc::clone(desk) as _, vec![Arc::clone(fake) as _]);
-        desk.work();
-        host
-    }
-
-    fn names(host: &Host) -> Vec<String> {
-        let catalog = host.catalog();
-        let entries = catalog.entries.iter();
-        entries.map(|entry| entry.item.name.clone()).collect()
-    }
-
-    #[test]
-    fn a_failed_look_loses_nothing() {
-        let (desk, fake) = (Arc::new(Desk::default()), Arc::new(Fake::default()));
-        *lock(&fake.names) = vec!["reef", "tide"];
-        let first = host(&desk, &fake);
-        assert_eq!(names(&first), ["reef", "tide"]);
-
-        // The next start has no network. It shows the last list and says why.
-        lock(&fake.names).clear();
-        let second = host(&desk, &fake);
-        assert_eq!(names(&second), ["half", "reef", "tide"]);
-        let status = &second.catalog().sources[0];
-        assert!(!status.loading && status.problem.is_some());
-
-        *lock(&fake.names) = vec!["tide"];
-        second.refresh(&[]);
-        desk.work();
-        assert_eq!(names(&second), ["tide"], "a complete list removes the rest");
-        *lock(&fake.names) = vec!["reef"];
-        second.refresh(&["/one/path".to_string()]);
-        desk.work();
-        assert_eq!(
-            names(&second),
-            ["reef", "tide"],
-            "a small look removes nothing"
-        );
-        assert!(second.catalog().sources[0].problem.is_none());
-    }
-
-    #[test]
-    fn a_small_look_without_news_is_quiet() {
-        let (desk, fake) = (Arc::new(Desk::default()), Arc::new(Fake::default()));
-        *lock(&fake.names) = vec!["reef"];
-        let host = host(&desk, &fake);
-        let version = host.catalog().version;
-        let look = || {
-            host.refresh(&["/one/path".to_string()]);
-            desk.work();
-            host.catalog().version
-        };
-        assert_eq!(look(), version);
-        lock(&fake.names).push("tide");
-        assert!(look() > version);
-        assert_eq!(names(&host), ["reef", "tide"]);
-        let again = Host::start(Arc::clone(&desk) as _, vec![Arc::clone(&fake) as _]);
-        assert_eq!(names(&again), ["reef", "tide"], "it was saved");
-    }
-
-    #[test]
-    fn what_a_scan_could_not_see_stays() {
-        let item = |id: &str, parent: Option<&str>| {
-            let mut item = Item::new(ItemId::new(id), "folder", id);
-            item.parent = parent.map(ItemId::new);
-            (item.id.clone(), item)
-        };
-        let found = Found {
-            key: String::new(),
-            source: Config::default().sources[0].clone(),
-            items: BTreeMap::from([
-                item("a", None),
-                item("a/b", Some("a")),
-                item("a/b/c", Some("a/b")),
-                item("d", None),
-            ]),
-            status: Status::default(),
-            cancel: Cancel::default(),
-            unsaved: false,
-        };
-        let mut seen = Seen::default();
-        seen.put.insert(ItemId::new("a"));
-        seen.unsure.insert(ItemId::new("a"));
-        assert_eq!(found.gone(&seen), [ItemId::new("d")]);
-        seen.unsure.clear();
-        assert_eq!(found.gone(&seen).len(), 3);
-    }
-
-    #[test]
-    fn the_last_list_shows_before_any_plugin_ran() {
-        let (desk, fake) = (Arc::new(Desk::default()), Arc::new(Fake::default()));
-        *lock(&fake.names) = vec!["reef"];
-        host(&desk, &fake);
-        let again = Host::start(Arc::clone(&desk) as _, vec![Arc::clone(&fake) as _]);
-        assert_eq!(names(&again), ["reef"]);
-        assert_eq!(again.catalog().sources[0].items, 1);
-    }
-
-    #[test]
-    fn marks_survive_and_need_a_disk() {
-        let (desk, fake) = (Arc::new(Desk::default()), Arc::new(Fake::default()));
-        *lock(&fake.names) = vec!["reef"];
-        let id = ItemId::new("fake:reef");
-        let first = host(&desk, &fake);
-        first
-            .mark(&id, |mark| mark.tags = Some(vec!["sea".to_string()]))
-            .expect("it saves");
-        first.opened(&id).expect("it saves");
-        let second = host(&desk, &fake);
-        let catalog = second.catalog();
-        let item = &catalog.get(&id).expect("it is there").item;
-        assert_eq!(
-            (item.tags.as_slice(), item.opened),
-            (&["sea".to_string()][..], Some(1_000))
-        );
-
-        desk.full.store(true, Ordering::SeqCst);
-        assert!(second.mark(&id, |mark| mark.tags = None).is_err());
-        assert!(second.marked(&id).tags.is_some(), "nothing changed");
-    }
-
-    #[test]
-    fn a_live_search_joins_and_leaves() {
-        let (desk, fake) = (Arc::new(Desk::default()), Arc::new(Fake::default()));
-        *lock(&fake.names) = vec!["reef"];
-        let host = host(&desk, &fake);
-        host.search("whale");
-        host.search("shark");
-        assert!(host.searching());
-        desk.work();
-        assert!(!host.searching());
-        assert_eq!(
-            names(&host),
-            ["reef", "shark"],
-            "only the last search counts"
-        );
-        host.search("");
-        desk.work();
-        assert_eq!(names(&host), ["reef"]);
-
-        // What the user opened stays, also after a restart.
-        host.search("whale");
-        desk.work();
-        host.opened(&ItemId::new("fake:whale")).expect("it saves");
-        host.search("");
-        desk.work();
-        assert_eq!(names(&host), ["reef", "whale"]);
-        let again = Host::start(Arc::clone(&desk) as _, vec![Arc::clone(&fake) as _]);
-        assert_eq!(names(&again), ["reef", "whale"]);
-    }
-
-    #[test]
-    fn the_user_turns_a_preview_off() {
-        let (desk, fake) = (Arc::new(Desk::default()), Arc::new(Fake::default()));
-        *lock(&fake.names) = vec!["reef"];
-        let host = host(&desk, &fake);
-        let item = host.catalog().entries[0].item.clone();
-        assert_eq!(host.tabs(&item).len(), 1);
-        let off = serde_json::json!(["fake/about"]);
-        host.set_config("preview.off", &off).expect("valid");
-        assert!(host.tabs(&item).is_empty());
-        assert_eq!(host.all_tabs(&item).len(), 1);
-    }
-
-    #[test]
-    fn a_preview_shows_what_it_knew_first() {
-        let (desk, fake) = (Arc::new(Desk::default()), Arc::new(Fake::default()));
-        *lock(&fake.names) = vec!["reef"];
-        let host = host(&desk, &fake);
-        let item = host.catalog().entries[0].item.clone();
-        let tab = host.tabs(&item).remove(0);
-        let look = || {
-            let seen = Arc::new(Mutex::new(Vec::new()));
-            let put = Arc::clone(&seen);
-            host.preview(&item, &tab, move |answer| {
-                if let Preview::Doc { doc, fresh } = answer {
-                    let Block::Note { text } = &doc.blocks[0] else {
-                        panic!("a note");
-                    };
-                    lock(&put).push((text.clone(), fresh));
-                }
-            });
-            desk.work();
-            let seen = lock(&seen).clone();
-            seen
-        };
-        assert_eq!(look(), [("reef 1".to_string(), true)]);
-        lock(&fake.names).push("tide");
-        assert_eq!(
-            look(),
-            [("reef 1".to_string(), false), ("reef 2".to_string(), true)]
-        );
-    }
-
-    #[test]
-    fn a_preview_that_is_gone_does_not_come_back() {
-        let (desk, fake) = (Arc::new(Desk::default()), Arc::new(Fake::default()));
-        *lock(&fake.names) = vec!["reef"];
-        let host = host(&desk, &fake);
-        let item = host.catalog().entries[0].item.clone();
-        let tab = host.tabs(&item).remove(0);
-        let look = || {
-            let count = Arc::new(Mutex::new(0));
-            let seen = Arc::clone(&count);
-            host.preview(&item, &tab, move |answer| {
-                *lock(&seen) += usize::from(matches!(answer, Preview::Doc { .. }));
-            });
-            desk.work();
-            let count = *lock(&count);
-            count
-        };
-        assert_eq!(look(), 1);
-        lock(&fake.names).clear();
-        assert_eq!(look(), 1, "the last known state");
-        assert_eq!(look(), 0);
-    }
-
-    #[test]
-    fn what_came_before_a_failure_is_kept_and_a_small_look_hides_no_problem() {
-        let (desk, fake) = (Arc::new(Desk::default()), Arc::new(Fake::default()));
-        let first = host(&desk, &fake);
-        assert!(first.catalog().sources[0].problem.is_some());
-        let again = Host::start(Arc::clone(&desk) as _, vec![Arc::clone(&fake) as _]);
-        assert_eq!(names(&again), ["half"], "it shows before any plugin ran");
-        assert!(again.catalog().sources[0].loading);
-        desk.work();
-        *lock(&fake.names) = vec!["reef"];
-        again.refresh(&["/one/path".to_string()]);
-        desk.work();
-        assert_eq!(names(&again), ["half", "reef"]);
-        assert!(again.catalog().sources[0].problem.is_some());
-    }
-
-    #[test]
-    fn a_short_action_gets_its_fields() {
-        let (desk, fake) = (Arc::new(Desk::default()), Arc::new(Fake::default()));
-        let host = host(&desk, &fake);
-        let mut short = Action {
-            id: "clone".to_string(),
-            plugin: "fake".to_string(),
-            ..Action::default()
-        };
-        short.values = [("address", "x/y"), ("more", "1")]
-            .map(|(key, value)| (key.to_string(), value.to_string()))
-            .into();
-        let whole = host.complete(None, &short).expect("the plugin offers it");
-        assert_eq!((whole.label.as_str(), whole.fields.len()), ("Clone", 1));
-        assert_eq!(whole.fields[0].value, "x/y");
-        assert_eq!(whole.values.len(), 1, "a field is no fixed value");
-        short.id = "other".to_string();
-        assert!(host.complete(None, &short).is_none());
-    }
-
-    #[test]
-    fn only_a_new_source_is_looked_at() {
-        let (desk, fake) = (Arc::new(Desk::default()), Arc::new(Fake::default()));
-        *lock(&fake.names) = vec!["reef"];
-        let host = host(&desk, &fake);
-        let looks = |change: &str| {
-            let text = format!("{change}\n[[sources]]\nplugin = \"fake\"\n");
-            host.write_config(&text).expect("valid");
-            desk.work();
-            fake.looks.swap(0, Ordering::SeqCst)
-        };
-        looks("");
-        assert_eq!(looks("[look]\nsize = 20\n"), 0, "a theme brings no items");
-        assert_eq!(looks("[plugins.fake]\ndeep = true\n"), 1);
-        assert_eq!(looks("[[sources]]\nplugin = \"fake\"\nname = \"two\"\n"), 2);
-        host.reload_config().expect("valid");
-        desk.work();
-        assert_eq!(fake.looks.load(Ordering::SeqCst), 0, "nothing is new");
-    }
-
-    #[test]
-    fn a_source_on_trial_changes_nothing() {
-        let (desk, fake) = (Arc::new(Desk::default()), Arc::new(Fake::default()));
-        *lock(&fake.names) = vec!["reef", "tide"];
-        let host = host(&desk, &fake);
-        host.write_config("sources = []\n").expect("valid");
-        desk.work();
-        let found = Arc::new(Mutex::new((0, false)));
-        let seen = Arc::clone(&found);
-        let source = Source {
-            plugin: "fake".to_string(),
-            name: None,
-            off: false,
-            options: serde_json::Map::new(),
-        };
-        host.try_source(&source, move |event| match event {
-            Event::Item(items) => lock(&seen).0 += items.len(),
-            Event::Done(result) => lock(&seen).1 = result.is_ok(),
-        });
-        desk.work();
-        assert_eq!(*lock(&found), (2, true));
-        assert!(names(&host).is_empty());
-    }
-
-    #[test]
-    fn a_plugin_from_a_folder_can_change() {
-        let (desk, fake) = (Arc::new(Desk::default()), Arc::new(Fake::default()));
-        *lock(&fake.names) = vec!["reef"];
-        let at = Some("/plugins/fake".to_string());
-        let first = Arc::new(Fake {
-            folder: at.clone(),
-            ..Fake::default()
-        });
-        *lock(&first.names) = vec!["reef"];
-        let host = host(&desk, &first);
-        assert_eq!(names(&host), ["reef"]);
-        let news = Arc::new(Mutex::new(Vec::new()));
-        let heard = Arc::clone(&news);
-        host.on_change(move |change| lock(&heard).push(change.clone()));
-        let next = Arc::new(Fake {
-            folder: at,
-            ..Fake::default()
-        });
-        *lock(&next.names) = vec!["tide"];
-        host.use_folder_plugins(vec![next]);
-        desk.work();
-        assert_eq!(names(&host), ["tide"]);
-        assert!(lock(&news).contains(&Change::Plugins));
-        assert_eq!(host.plugins().filter(|info| info.id == "fake").count(), 1);
-        host.use_folder_plugins(Vec::new());
-        desk.work();
-        assert!(host.catalog().sources[0].problem.is_some());
-        assert_eq!(names(&host), ["tide"], "what it brought stays");
-    }
-
-    #[test]
-    fn a_cleared_cache_fills_again() {
-        let (desk, fake) = (Arc::new(Desk::default()), Arc::new(Fake::default()));
-        *lock(&fake.names) = vec!["reef"];
-        let host = host(&desk, &fake);
-        lock(&desk.files).retain(|(place, _), _| *place != Place::Cache);
-        host.clear_cache().expect("it clears");
-        desk.work();
-        let saved =
-            |(place, name): &(Place, String)| *place == Place::Cache && name.starts_with("items/");
-        assert!(lock(&desk.files).keys().any(saved));
-    }
-
-    #[test]
-    fn a_bad_config_changes_nothing() {
-        let (desk, fake) = (Arc::new(Desk::default()), Arc::new(Fake::default()));
-        *lock(&fake.names) = vec!["reef"];
-        let host = host(&desk, &fake);
-        assert!(host.write_config("[look]\nthem = 1\n").is_err());
-        assert_eq!(names(&host), ["reef"]);
-        host.write_config("sources = []\n").expect("valid");
-        desk.work();
-        assert!(names(&host).is_empty());
-    }
-
-    #[test]
-    fn action_overrides_hide_and_reorder_plugin_actions() {
-        struct Two;
-        impl Plugin for Two {
-            fn info(&self) -> Info {
-                Info {
-                    id: "two".to_string(),
-                    ..Info::default()
-                }
-            }
-            fn actions(&self, _: &Item) -> Vec<Action> {
-                vec![
-                    Action {
-                        rank: 20,
-                        ..Action::new("first", "First", "")
-                    },
-                    Action {
-                        rank: 10,
-                        ..Action::new("second", "Second", "")
-                    },
-                ]
-            }
-        }
-        let desk = Arc::new(Desk::default());
-        let config = r#"
-[action_overrides."two:first"]
-hide = true
-
-[action_overrides."two:second"]
-rank = 50
-"#;
-        lock(&desk.files).insert((Place::Config, FILE.to_string()), config.to_string());
-        let host = Host::start(Arc::clone(&desk) as _, vec![Arc::new(Two)]);
-        desk.work();
-        let item = Item::new(ItemId::new("x:1"), "repo", "x");
-        let visible = host.actions(&item);
-        assert_eq!(visible.len(), 1);
-        assert_eq!(visible[0].id, "second");
-        assert_eq!(visible[0].rank, 50);
-        let all = host.all_actions(&item);
-        assert_eq!(all.len(), 2);
-        assert!(!all[0].1 && all[0].0.id == "second");
-        assert!(all[1].1 && all[1].0.id == "first");
-    }
-}
+mod tests;

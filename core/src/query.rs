@@ -114,7 +114,8 @@ impl Test {
                     .any(|field| field.to_lowercase().contains(&text))
             }
             Self::Below(name) => {
-                around.above.iter().any(|above| same(above, name))
+                let above = around.above.iter().chain(&item.above);
+                above.into_iter().any(|above| same(above, name))
                     || item
                         .prefix
                         .as_deref()
@@ -137,9 +138,10 @@ impl Test {
                 same(&item.kind, flag) || item.flags.iter().any(|have| same(have, flag))
             }
             Self::Kind(kinds) => kinds.iter().any(|kind| same(kind, &item.kind)),
-            Self::In(sources) => sources
-                .iter()
-                .any(|source| around.sources.iter().any(|have| same(have, source))),
+            Self::In(sources) => sources.iter().any(|source| {
+                let have = around.sources.iter().chain(&item.sources);
+                have.into_iter().any(|have| same(have, source))
+            }),
             Self::Has(file) => item
                 .facts
                 .get("files")
