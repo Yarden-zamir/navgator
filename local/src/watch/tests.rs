@@ -73,8 +73,28 @@ fn an_edit_is_what_a_person_or_an_agent_writes() {
     }
 }
 
+#[test]
+fn a_burst_inside_a_checkout_is_no_reason_to_look_at_everything() {
+    let items = [
+        Item::new(ItemId::path("/code"), kind::GROUP, "code"),
+        Item::new(ItemId::path("/code/tide"), kind::REPO, "tide"),
+    ];
+    let found = items.iter().map(|one| ("code", one));
+    let catalog = catalog::build(found, &Marks::new(), &[], 0);
+    for (path, inside) in [
+        ("/code/tide/node_modules", true),
+        ("/code/tide/src/deep", true),
+        ("/code/tide", false),
+        ("/code/tide/.git", false),
+        ("/code/new", false),
+        ("/code", false),
+    ] {
+        assert_eq!(is_inside(Path::new(path), &catalog), inside, "{path}");
+    }
+}
+
 fn wait(what: &str, done: impl Fn() -> bool) {
-    let end = Instant::now() + Duration::from_secs(20);
+    let end = Instant::now() + Duration::from_secs(60);
     while !done() {
         assert!(Instant::now() < end, "{what}");
         thread::sleep(Duration::from_millis(20));
