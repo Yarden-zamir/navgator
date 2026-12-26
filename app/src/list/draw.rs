@@ -31,10 +31,7 @@ impl Render for ListPane {
             .map(|options| deferred(div().absolute().top(px(2.)).left(rems(3.4)).child(options)));
         let body = div()
             .size_full()
-            .flex()
-            .flex_col()
-            .child(div().flex_1().min_h_0().child(self.body(&ui, cx)))
-            .children(self.inline_bar(&ui, cx))
+            .child(self.body(&ui, cx))
             .children(popover);
         div()
             .id("list")
@@ -94,6 +91,9 @@ impl ListPane {
     fn body(&self, ui: &Ui, cx: &mut Context<Self>) -> AnyElement {
         if self.lines.is_empty() {
             return self.empty(ui, cx);
+        }
+        if let Some(edit) = self.edit.as_ref().filter(|e| e.opens_under_row()) {
+            return self.body_with_inline_editor(edit, ui, cx);
         }
         uniform_list(
             "rows",
@@ -169,7 +169,7 @@ impl ListPane {
             .into_any_element()
     }
 
-    fn line(&self, at: usize, ui: &Ui, cx: &mut Context<Self>) -> AnyElement {
+    pub(super) fn line(&self, at: usize, ui: &Ui, cx: &mut Context<Self>) -> AnyElement {
         let selected = at == self.at;
         let frame = row(("row", at), selected, self.focused, ui).group("row");
         match &self.lines[at] {
