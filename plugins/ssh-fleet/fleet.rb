@@ -73,10 +73,6 @@ def add_host(inventory, values)
   send_answer(finished: {say: "Added #{host}", select: "ssh:#{host}", changed: [inventory]})
 end
 
-def field(id, label, value = "")
-  {id: id, label: label, value: value, required: true}
-end
-
 def run(action, host, values)
   case action
   when "copy"
@@ -102,16 +98,10 @@ begin
   settings = request["settings"] || {}
   inventory = settings["inventory"] && File.expand_path(settings["inventory"])
   item = request["item"] || {}
-  supported = %w[host service].include?(item["kind"])
   values = request["values"] || {}
   case request.fetch("ask")
-  when "info"
-    send_answer(info: {id: "ssh-fleet", name: "SSH Fleet", source: {type: "object"},
-                       settings: {type: "object", properties: {inventory: {type: "string"}}}})
   when "scan"
     scan(inventory)
-  when "tabs"
-    send_answer(tabs: supported ? [{id: "status", title: "SSH status", load: "on-confirm"}] : [])
   when "preview"
     host = host_name(item.dig("facts", "host"))
     service = item.dig("facts", "service")
@@ -124,22 +114,12 @@ begin
                                      "-oStrictHostKeyChecking=yes", "--", host, command)
     raise (err.strip.empty? ? "SSH failed (#{status})" : err.strip) unless status.success? || (service && status.exitstatus == 3)
     send_answer(doc: {blocks: [{block: "title", text: host}, {block: "note", text: out.strip}]})
-  when "actions"
-    actions = [{id: "ssh", label: "Connect with SSH"}, {id: "copy", label: "Copy host"},
-               {id: "tunnel", label: "Forward a port", fields: [field("local", "Local port", "8080"),
-                                                                field("remote", "Remote port", "80")]}]
-    send_answer(actions: supported ? actions : [])
-  when "creators"
-    send_answer(actions: [{id: "add", label: "Add SSH host", fields: [field("environment", "Environment"),
-                                                                     field("host", "SSH alias")]}])
   when "run"
     if request["action"] == "add"
       add_host(inventory, values)
     else
       run(request["action"], host_name(item.dig("facts", "host")), values)
     end
-  when "outlook"
-    send_answer(outlook: {result: inventory.to_s})
   when "suggest"
     send_answer(suggestions: [])
   else raise "Unknown request"

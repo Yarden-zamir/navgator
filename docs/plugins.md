@@ -1,40 +1,63 @@
 # Programs as navgator plugins
 
-A plugin is a folder inside `plugins` beside the file printed by `navgator config path`. Installing one authorizes local code execution, including during discovery. Read the program first. Powers describe what navgator asks the program to do. They provide no sandbox.
+## Copy a shell command for a local checkout
 
-## Start with a working source
+This complete Ruby plugin adds **Copy cd command** to local repos and worktrees. It quotes spaces and shell punctuation in the path. Run the example once in a shell with navgator on PATH.
 
 ```sh
-dir=$(navgator plugin new acorn)
-navgator plugin check "$dir"
-navgator source add acorn
-navgator list in:acorn --json
-```
-
-Edit the generated Ruby script or replace it with any executable. The check runs the info handshake. Start a new CLI command or restart the app to discover a new plugin. Use a temporary `NAVGATOR_HOME` to isolate configuration, marks and caches. For a test without default sources, set `navgator config set sources '[]'` **only in the temporary home**.
-
-## Manifest and protocol
-
-The file `plugin.toml` supplies the command and deadline.
-
-```toml
-id = "acorn"
-name = "Acorn"
+dir=$(navgator plugin new copy-cd) || exit 1
+cat > "$dir/plugin.toml" <<'TOML'
+id = "copy-cd"
+name = "Copy cd"
 protocol = 1
-powers = ["source"]
 run = ["ruby", "main.rb"]
-timeout_ms = 5000
+[[actions]]
+id = "copy-cd"
+label = "Copy cd command"
+when = "is:local kind:repo|worktree"
+TOML
+cat > "$dir/main.rb" <<'RUBY'
+require "json"
+require "shellwords"
+path = JSON.parse(STDIN.readline).fetch("item").fetch("path")
+puts JSON.generate(finished: {then: {copy: "cd -- " + Shellwords.escape(path)}})
+RUBY
+navgator plugin check "$dir"
 ```
 
-Use a unique id with ASCII letters, digits, underscores and hyphens. Each request starts one process in the plugin folder. Arguments go directly to the executable. The default limit is 10 seconds. On timeout or cancellation the host kills the process group. Keep stdout within 64 MiB and stderr within 1 MiB. The last stderr line can appear in an error, so keep credentials out of diagnostics.
+Use `navgator actions ID` to check the menu for a local checkout. Run `navgator run ID copy-cd` to copy the command. A new CLI invocation or an app restart picks up manifest changes.
 
-Read one UTF-8 JSON line from stdin. Each request includes `protocol`, `ask` and `settings` from `[plugins.ID]` (null during discovery). Write one JSON value per stdout line. This example shows a scan request.
+## What belongs in the manifest
+
+A plugin lives in a folder inside `plugins` beside the file printed by `navgator config path`. Programs run with your permissions. Review code before installation. `navgator plugin check DIR` reads and validates the manifest without starting the program. `navgator plugin list` includes broken plugins with a `problem` explaining why loading failed.
+
+Use a unique id with ASCII letters, digits, underscores and hyphens. The example above shows the required keys. Optional keys include `about`, `icon` and `timeout_ms` (default 10000). The following declarations determine what navgator offers.
+
+- `[source]` contains the JSON schema for a source, expressed as TOML. For a source without options, use `type = "object"`. Add an instance with `navgator source add ID`.
+- `[settings]` describes `[plugins.ID]` in the user's config using the same schema format.
+- `[[previews]]` takes the fields of a Tab, including id, title and load. **Use `load = "on-open"` for previews that contact servers.** This waits for the user to open the tab. Use `on-confirm` for destinations that need explicit consent.
+- `[[actions]]` and `[[create]]` take Action fields including id, label, fields, values and confirm. Creators can add `result = "{path}/{branch}"`. The host fills the template from the selected item and field values and reports missing required fields as the user types.
+
+Each preview, action and creator can include a `when` query. It runs against each item in memory. Leave it out for a standalone creator. For actions that depend on live data, return a preview with a `rows` block and a row such as `{"text":"Connect","to":{"action":{"id":"connect","label":"Connect"}}}`. The host assigns the plugin id.
+
+## Program requests
+
+The host starts one process per request in the plugin directory, passing the arguments in `run` directly. Read one UTF-8 JSON line from stdin. Each request includes `protocol`, `ask` and `settings` from `[plugins.ID]`. Write one JSON value per stdout line.
+
+| Request and inputs | Answer keys |
+| --- | --- |
+| scan with scan | put, gone, complete |
+| preview with item and tab | doc with blocks |
+| run with item (nullable), action, values | say, finished |
+| suggest with item, action, field, values | suggestions |
+
+For example, a scan request looks like this.
 
 ```json
 {"protocol":1,"settings":null,"ask":"scan","scan":{"source":"acorn","options":{},"changed":[],"search":null}}
 ```
 
-A successful response can end at exit code zero or with an explicit final `"done"` line and exit code zero.
+A successful response ends at exit code zero. The final `"done"` line is optional.
 
 ```json
 {"put":[{"id":"acorn:ferry","kind":"project","name":"Ferry"}]}
@@ -42,21 +65,9 @@ A successful response can end at exit code zero or with an explicit final `"done
 "done"
 ```
 
-Use `{"failed":{"title":"Could not read inventory","cause":"Choose an existing file"}}` to report failure. Keep item ids stable and use `parent` for a hierarchy. Send `"complete"` only if every item is accounted for. A partial update can send `{"gone":["acorn:ferry"]}` for known removals. The host commits scan batches after a successful exit. Preview documents and progress stream immediately.
+Use `{"failed":{"title":"Could not read inventory","cause":"Choose an existing file"}}` to report failure. Keep item ids stable and use `parent` for a hierarchy. Send `"complete"` only after a full listing. A partial update can send `{"gone":["acorn:ferry"]}` for known removals. The host commits scan batches after a successful exit. Preview documents and progress stream immediately.
 
-| Power | Request and inputs | Answer keys |
-| --- | --- | --- |
-| All | info | info with matching id and name, optional source and settings schemas |
-| source | scan with scan | put, gone, complete |
-| preview | tabs with item | tabs |
-| preview | preview with item and tab | doc with blocks |
-| action | actions with item | actions |
-| create | creators with near (nullable) | actions |
-| action or create | run with item (nullable), action, values | say, finished |
-| action or create | suggest with item, action, field, values | suggestions |
-| action or create | outlook with item, action, values | outlook |
-
-Return one info object per handshake. Menus are cached by item kind until settings change, so keep the same tabs, actions and creators for all items of that kind. Resolve item-specific arguments during run. For full JSON shapes see [the protocol](../core/src/plugin.rs), [items](../core/src/item.rs) and [preview blocks](../core/src/doc.rs).
+On timeout or cancellation the host kills the process group. Keep stdout within 64 MiB and stderr within 1 MiB. The last stderr line can appear in an error, so keep credentials out of diagnostics. See [the protocol](../core/src/plugin.rs), [items](../core/src/item.rs) and [preview blocks](../core/src/doc.rs) for full JSON shapes.
 
 ## SSH Fleet
 
@@ -86,7 +97,7 @@ navgator actions ssh:acorn
 navgator run ssh:acorn copy
 ```
 
-Listing makes no connections. A confirmed status preview uses noninteractive SSH with strict host key checking to run uptime or query a service. The ssh and tunnel actions start interactive SSH in the current CLI terminal. Tunnel fields are `local` and `remote`, with a loopback-only listener.
+Listing makes no connections. Opening the status tab uses noninteractive SSH with strict host key checking to run uptime or query a service. The ssh and tunnel actions start interactive SSH in the current CLI terminal. Tunnel fields are `local` and `remote`, with a loopback-only listener.
 
 ## Shell output
 

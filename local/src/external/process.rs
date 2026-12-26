@@ -59,10 +59,6 @@ fn answers(
 }
 
 impl External {
-    pub(super) fn call(&self, ask: Ask, cancel: &Cancel) -> Result<Vec<Answer>, Problem> {
-        self.exchange(ask, cancel, Some)
-    }
-
     pub(super) fn exchange(
         &self,
         ask: Ask,
@@ -76,7 +72,11 @@ impl External {
         };
         let request = Request {
             protocol: PROTOCOL,
-            settings: self.settings.read().unwrap().clone(),
+            settings: self
+                .settings
+                .read()
+                .unwrap_or_else(|e| e.into_inner())
+                .clone(),
             ask,
         };
         let mut input = serde_json::to_vec(&request).map_err(|e| problem(e.to_string()))?;
