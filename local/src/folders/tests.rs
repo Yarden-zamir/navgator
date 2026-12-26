@@ -263,7 +263,7 @@ fn a_small_look_finds_what_changed() {
     host.look();
     let answer = host.ask(&[&container], None);
     assert_eq!((answer.put.len(), answer.gone), (0, 0), "nothing new");
-    let answer = host.ask(&[&desk.path("work")], None);
+    let answer = host.ask(&[&desk.path("origin")], None);
     assert_eq!(answer.put.len(), 0, "not in this source");
 
     // A worktree comes. Only git's own folder says so.

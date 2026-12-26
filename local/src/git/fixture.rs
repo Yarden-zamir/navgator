@@ -67,51 +67,73 @@ impl Desk {
         self.git_in(checkout, &["commit", "-q", "-m", text]);
     }
 
-    /// The server side: `main`, `feat/reef`, and pull request 7.
+    /// The server side: `main`, `feat/reef`, and pull request 7. One git
+    /// process makes all of it, because the tests make many.
     pub fn origin(&self, name: &str) -> PathBuf {
         let path = self.path("origin").join(name);
         if path.exists() {
             return path;
         }
-        let work = self.path("work").join(name);
-        fs::create_dir_all(&work).expect("a folder");
-        self.git_in(&work, &["init", "-q", "-b", "main"]);
-        fs::write(work.join("README.md"), format!("# {name}\n")).expect("written");
-        fs::write(work.join("Cargo.toml"), "").expect("written");
-        fs::write(work.join(".gitignore"), "target\n.env\nlink\n").expect("written");
-        self.git_in(&work, &["add", "."]);
-        self.commit(&work, "start");
-        self.git_in(&work, &["checkout", "-q", "-b", "feat/reef"]);
-        self.commit(&work, "reef");
-        self.git_in(&work, &["checkout", "-q", "-b", "proposal", "main"]);
-        self.commit(&work, "proposal");
-        self.git_in(&work, &["update-ref", "refs/pull/7/head", "proposal"]);
-        self.git_in(&work, &["checkout", "-q", "main"]);
-        self.git_in(&work, &["branch", "-q", "-D", "proposal"]);
         fs::create_dir_all(&path).expect("a folder");
-        let target = path.to_str().expect("text");
-        self.git_in(&work, &["init", "-q", "--bare", "-b", "main", target]);
-        self.git_in(&work, &["push", "-q", target, "refs/*:refs/*"]);
+        self.git_in(&path, &["init", "-q", "--bare", "-b", "main"]);
+        let file = |name: &str, text: &str| {
+            format!("M 100644 inline {name}\ndata {}\n{text}\n", text.len())
+        };
+        let commit = |to: &str, text: &str, from: &str, files: &str| {
+            let who = "Navgator Test <navgator@example.invalid> 1700000000 +0000";
+            let size = text.len();
+            format!("commit {to}\ncommitter {who}\ndata {size}\n{text}\n{from}{files}\n")
+        };
+        let first = [
+            file("README.md", &format!("# {name}\n")),
+            file("Cargo.toml", ""),
+            file(".gitignore", "target\n.env\nlink\n"),
+            file("file.txt", "start"),
+        ];
+        let from = "from refs/heads/main\n";
+        let stream = [
+            commit("refs/heads/main", "start", "", &first.concat()),
+            commit(
+                "refs/heads/feat/reef",
+                "reef",
+                from,
+                &file("file.txt", "reef"),
+            ),
+            commit(
+                "refs/pull/7/head",
+                "proposal",
+                from,
+                &file("file.txt", "proposal"),
+            ),
+        ];
+        let stream_file = self.path("stream");
+        fs::write(&stream_file, stream.concat()).expect("written");
+        let status = Command::new("git")
+            .args(["fast-import", "--quiet"])
+            .current_dir(&path)
+            .env("GIT_CONFIG_GLOBAL", "/dev/null")
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .stdin(fs::File::open(&stream_file).expect("readable"))
+            .status();
+        assert!(status.expect("git runs").success());
         path
     }
 
     /// The remote has the name of a repo on GitHub and the content of
     /// `origin`, so a test needs no network.
-    fn name_it(&self, repo: &Path, name: &str) {
+    fn names(&self, name: &str) -> (String, String) {
         let origin = self.origin(name);
-        let url = format!("https://github.com/{name}.git");
         let key = format!("url.{}.insteadOf", origin.display());
-        self.git_in(repo, &["config", &key, &url]);
-        self.git_in(repo, &["config", "remote.origin.url", &url]);
+        (key, format!("https://github.com/{name}.git"))
     }
 
     /// A plain clone in `code/<name>`.
     pub fn clone_of(&self, name: &str) -> PathBuf {
         let path = self.path("code").join(name);
-        let origin = self.origin(name);
-        let (from, to) = (origin.to_str().expect("text"), path.to_str().expect("text"));
-        self.git(".", &["clone", "-q", from, to]);
-        self.name_it(&path, name);
+        let (key, url) = self.names(name);
+        let to = path.to_str().expect("text");
+        let instead = format!("{key}={url}");
+        self.git(".", &["clone", "-q", "-c", &instead, &url, to]);
         path
     }
 
@@ -120,12 +142,9 @@ impl Desk {
         let path = self.path("code").join(name);
         fs::create_dir_all(&path).expect("a folder");
         self.git_in(&path, &["init", "-q", "--bare", "-b", "main", ".bare"]);
-        let origin = self.origin(name);
-        self.git_in(
-            &path,
-            &["remote", "add", "origin", origin.to_str().expect("text")],
-        );
-        self.name_it(&path, name);
+        let (key, url) = self.names(name);
+        self.git_in(&path, &["config", &key, &url]);
+        self.git_in(&path, &["remote", "add", "origin", &url]);
         self.git_in(&path, &["fetch", "-q", "origin"]);
         let args = [
             "worktree",

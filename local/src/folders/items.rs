@@ -63,7 +63,8 @@ pub fn all(walk: &Walk, cancel: &Cancel) -> Vec<Item> {
         found.collect::<Vec<_>>()
     });
     found.sort_by_key(|(at, _)| *at);
-    let mut items = found.into_iter().flat_map(|(_, items)| items).collect();
+    let items = found.into_iter().flat_map(|(_, items)| items);
+    let mut items = items.collect::<Vec<_>>();
     count_groups(&mut items);
     items
 }
@@ -255,7 +256,7 @@ fn language(names: &[String]) -> Option<&'static str> {
 }
 
 /// Say what is in each group, and which owner on the web it stands for.
-fn count_groups(items: &mut Vec<Item>) {
+fn count_groups(items: &mut [Item]) {
     #[derive(Default)]
     struct Group {
         repos: usize,

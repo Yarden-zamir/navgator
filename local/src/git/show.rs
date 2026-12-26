@@ -41,8 +41,7 @@ pub fn checkout(
     whole: bool,
     sink: &Sink<Doc>,
 ) -> Result<(), Problem> {
-    let mut page = Page::default();
-    page.facts = match checkout.map(|one| &one.head) {
+    let facts = match checkout.map(|one| &one.head) {
         Some(Head::Branch(branch)) => vec![fact(BRANCH, branch)],
         Some(Head::Detached(id)) => {
             vec![fact(
@@ -52,13 +51,19 @@ pub fn checkout(
         }
         None => vec![fact(BRANCH, "no worktree yet")],
     };
+    let mut page = Page {
+        facts,
+        ..Page::default()
+    };
     if let Some(busy) = checkout.and_then(unfinished) {
         page.facts.push(fact("\u{f071}", busy));
     }
-    let (linked, lost) = repo
-        .linked()
-        .map_err(|error| Problem::new("Cannot read the worktrees").because(error))?;
+    let mut linked = Vec::new();
     if whole {
+        let all = repo.linked();
+        let lost;
+        (linked, lost) =
+            all.map_err(|error| Problem::new("Cannot read the worktrees").because(error))?;
         page.worktrees = worktrees(&linked, lost.len());
     }
     sink.put(page.doc());
@@ -107,8 +112,10 @@ pub fn branch(
     remote: Option<&str>,
     sink: &Sink<Doc>,
 ) -> Result<(), Problem> {
-    let mut page = Page::default();
-    page.facts = vec![fact(BRANCH, name)];
+    let mut page = Page {
+        facts: vec![fact(BRANCH, name)],
+        ..Page::default()
+    };
     page.facts.push(match remote {
         Some(remote) => fact(REMOTE, format!("on {remote}")),
         None => fact("\u{f108}", "only on this Mac, without a worktree"),

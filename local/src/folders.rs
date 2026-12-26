@@ -317,7 +317,8 @@ impl Plugin for Folders {
             let known = lock(shelf);
             known.items.contains_key(&item.id).then(|| {
                 let items = known.items.values();
-                let below = items.filter(|one| known.is_below(&one.id, &[item.id.clone()]));
+                let below =
+                    items.filter(|one| known.is_below(&one.id, std::slice::from_ref(&item.id)));
                 below.cloned().collect::<Vec<_>>()
             })
         });

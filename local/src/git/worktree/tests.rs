@@ -33,6 +33,8 @@ fn a_clone_and_a_bare_repo_can_do_the_same() {
         let name = format!("acorn/{}", super::super::read::name(path));
         let work = desk.path("work").join(&name);
         let origin = desk.origin(&name);
+        let (from, to) = (origin.to_str().expect("text"), work.to_str().expect("text"));
+        desk.git(".", &["clone", "-q", from, to]);
         desk.commit(&work, "newer");
         desk.git_in(
             &work,
@@ -196,7 +198,7 @@ fn nothing_goes_that_is_only_here() {
         problem
     };
     stays(&clone, "the repo itself");
-    stays(&desk.path("work"), "not a git worktree");
+    stays(&desk.path("code"), "not a git worktree");
 
     fs::write(tree.join("new.txt"), "").expect("written");
     stays(&tree, "new.txt");
