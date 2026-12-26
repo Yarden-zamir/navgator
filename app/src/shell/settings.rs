@@ -3,7 +3,7 @@
 
 use super::{
     draw::{segments, source_sign},
-    Overlay, Shell,
+    Again, Overlay, Shell,
 };
 use crate::{
     choice::{self, Choice, Pick},
@@ -111,7 +111,7 @@ impl Shell {
                 .children(bad.map(|problem| {
                     Button::new(format!("why-{index}"), "Why", Kind::Plain).on_click(cx.listener(
                         move |this, _, window, cx| {
-                            let overlay = Overlay::Problem(problem.clone(), None);
+                            let overlay = Overlay::Problem(problem.clone(), Again::Look);
                             this.show_overlay(overlay, window, cx);
                         },
                     ))

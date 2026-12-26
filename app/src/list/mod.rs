@@ -70,6 +70,8 @@ pub struct ListPane {
     pub scroll: UniformListScrollHandle,
     pub focused: bool,
     pub busy: bool,
+    /// The sources look for more than their lists hold.
+    pub beyond: bool,
     pub narrow: bool,
     /// The width of the pane in rems.
     pub width: f32,
@@ -101,6 +103,7 @@ impl ListPane {
             scroll: UniformListScrollHandle::new(),
             focused: true,
             busy: false,
+            beyond: false,
             narrow: false,
             width: 40.,
             _changes: changes,
@@ -153,6 +156,7 @@ impl ListPane {
         self.search
             .update(cx, |search, _| search.set_catalog(&catalog));
         self.busy = self.catalog.sources.iter().any(|source| source.loading);
+        self.beyond = self.host.searching();
         self.rebuild(cx);
     }
 

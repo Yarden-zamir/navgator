@@ -19,8 +19,41 @@ fn key(ui: &mut Ui, key: &str) -> Duration {
     start.elapsed()
 }
 
-pub fn measure() {
-    let host = demo::many(5_000);
+/// The same with the real host, once its lists are complete or 40 s went by.
+pub fn real() {
+    let start = Instant::now();
+    let host = navgator_local::start();
+    println!("start: {:.1} ms", start.elapsed().as_secs_f32() * 1e3);
+    let loading = || host.catalog().sources.iter().any(|one| one.loading);
+    while loading() && start.elapsed().as_secs() < 40 {
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    for one in &host.catalog().sources {
+        println!(
+            "{}: {} items, problem: {}",
+            one.source,
+            one.items,
+            one.problem.is_some()
+        );
+    }
+    println!("lists after {:.2} s", start.elapsed().as_secs_f32());
+    let mut ui = Ui::on(
+        std::sync::Arc::clone(&host),
+        demo::Handle::default(),
+        size(px(1728.), px(1080.)),
+    );
+    ui.picture("start");
+    ui.text("nav");
+    std::thread::sleep(Duration::from_millis(300));
+    ui.settle();
+    ui.picture("search");
+    ui.keys("cmd-k");
+    ui.picture("actions");
+    drop(ui);
+    measure(host);
+}
+
+pub fn measure(host: std::sync::Arc<navgator_core::host::Host>) {
     let mut ui = Ui::on(host, demo::Handle::default(), size(px(1728.), px(1080.)));
     let mut typed = Vec::new();
     let mut moved = Vec::new();

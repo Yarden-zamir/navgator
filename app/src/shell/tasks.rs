@@ -1,6 +1,6 @@
 //! Actions that run, and what comes out of them.
 
-use super::{Done, News, Overlay, Shell};
+use super::{Again, Done, News, Overlay, Shell};
 use crate::platform;
 use gpui::{Context, Window};
 use navgator_core::{
@@ -260,7 +260,7 @@ impl Shell {
             }
             self.form_changed(window, cx);
         } else {
-            let again = Some((run.action, run.item));
+            let again = Again::Run(run.action, run.item);
             self.show_overlay(Overlay::Problem(problem, again), window, cx);
         }
         if !self.visible {

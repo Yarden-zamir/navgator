@@ -12,7 +12,7 @@ mod state;
 mod tasks;
 
 pub use form::{Done, Form, FormField};
-pub use overlay::{Menu, Overlay};
+pub use overlay::{Again, Menu, Overlay};
 pub use state::Saved;
 pub use tasks::Run;
 
@@ -490,6 +490,7 @@ impl Shell {
                     String::new()
                 };
                 this.host.search(&text);
+                this.list.update(cx, |list, cx| list.refresh(cx));
             });
         }));
     }

@@ -238,8 +238,18 @@ fn main() {
         // The offscreen platform keeps threads that never end.
         std::process::exit(0);
     }
+    // The folders of this Mac, only to look at. Never put the pictures in the
+    // repo. `NAVGATOR_HOME` keeps the files of the app apart.
+    if std::env::var_os("NAVGATOR_REAL").is_some() {
+        assert!(
+            std::env::var_os("NAVGATOR_HOME").is_some(),
+            "set NAVGATOR_HOME to a temp folder"
+        );
+        speed::real();
+        std::process::exit(0);
+    }
     if std::env::var_os("NAVGATOR_SPEED").is_some() {
-        speed::measure();
+        speed::measure(demo::many(5_000));
         std::process::exit(0);
     }
     let page = size(px(1280.), px(800.));

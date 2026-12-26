@@ -21,6 +21,15 @@ pub struct Menu {
     pub at: usize,
 }
 
+/// What failed, to try it again.
+#[derive(Clone)]
+pub enum Again {
+    Run(Action, Option<Arc<Item>>),
+    /// Ask the sources again.
+    Look,
+    No,
+}
+
 pub enum Overlay {
     Menu(Menu),
     /// The theme at this place in `Shell::themes` shows on the whole app.
@@ -29,8 +38,7 @@ pub enum Overlay {
     /// Ask before something that cannot be undone.
     Confirm(Action, Option<Arc<Item>>, Values),
     Progress(u64),
-    /// With what failed, to try it again.
-    Problem(Problem, Option<(Action, Option<Arc<Item>>)>),
+    Problem(Problem, Again),
     Keys,
     Settings,
 }
@@ -196,12 +204,16 @@ impl Shell {
             Some(Overlay::Confirm(..)) if pick => self.confirm(window, cx),
             Some(Overlay::Problem(problem, again)) if pick => {
                 let fix = problem.fixes.first().cloned();
-                let again = again.take().filter(|_| problem.again);
+                let again = if problem.again {
+                    again.clone()
+                } else {
+                    Again::No
+                };
                 self.close(window, cx);
                 if let Some(fix) = fix {
                     self.start(fix, self.target.clone(), window, cx);
-                } else if let Some((action, item)) = again {
-                    self.start(action, item, window, cx);
+                } else {
+                    self.again(again, window, cx);
                 }
             }
             _ if by != 0 => {
@@ -213,6 +225,14 @@ impl Shell {
             _ => {}
         }
         cx.notify();
+    }
+
+    pub(super) fn again(&mut self, again: Again, window: &mut Window, cx: &mut Context<Self>) {
+        match again {
+            Again::Run(action, item) => self.start(action, item, window, cx),
+            Again::Look => self.command(Command::Refresh, window, cx),
+            Again::No => {}
+        }
     }
 
     /// The user said yes.

@@ -1,6 +1,6 @@
 //! Draw the page, the footer and what lies above them.
 
-use super::{Done, Form, Menu, Overlay, PaneId, Shell, FADE};
+use super::{Again, Done, Form, Menu, Overlay, PaneId, Shell, FADE};
 use crate::{
     choice::sign,
     components::{
@@ -196,6 +196,16 @@ impl Shell {
         });
         let left = self.hints(cx);
         let catalog = self.host.catalog();
+        let loading = catalog
+            .sources
+            .iter()
+            .filter(|source| source.loading)
+            .map(|source| match source.items {
+                0 => source.source.clone(),
+                items => format!("{} {items}", source.source),
+            })
+            .collect::<Vec<_>>()
+            .join(" · ");
         let sources = catalog
             .sources
             .iter()
@@ -212,7 +222,7 @@ impl Shell {
                     .label(format!("\u{f071} {}", problem.title))
                     .title("Read why")
                     .on_click(cx.listener(move |this, _, window, cx| {
-                        let overlay = Overlay::Problem(problem.clone(), None);
+                        let overlay = Overlay::Problem(problem.clone(), Again::Look);
                         this.show_overlay(overlay, window, cx);
                     }))
             })
@@ -247,6 +257,16 @@ impl Shell {
                     .children(left),
             )
             .children(troubles)
+            .children((!loading.is_empty()).then(|| {
+                div()
+                    .flex_none()
+                    .flex()
+                    .items_center()
+                    .gap(rems(0.3))
+                    .text_color(palette.muted)
+                    .child(spinner("loading", cx))
+                    .child(loading)
+            }))
             .children(self.busy().then(|| spinner("busy", cx)))
             .child(
                 div()
@@ -350,7 +370,7 @@ impl Shell {
                 match problem {
                     // Nothing that the user works on goes away for it.
                     Some(problem) if this.overlay.is_none() => {
-                        this.show_overlay(Overlay::Problem(problem, None), window, cx);
+                        this.show_overlay(Overlay::Problem(problem, Again::No), window, cx);
                     }
                     _ => cx.notify(),
                 }
@@ -400,12 +420,12 @@ impl Shell {
                 .into_any_element(),
             Overlay::Progress(id) => self.progress_card(*id, ui, cx),
             Overlay::Problem(problem, again) => {
-                let run = again.as_ref().map(|(action, item)| {
-                    let (this, action, item) = (cx.weak_entity(), action.clone(), item.clone());
+                let (this, again) = (cx.weak_entity(), again.clone());
+                let run = (!matches!(again, Again::No)).then(|| {
                     Box::new(move |window: &mut Window, cx: &mut App| {
                         let _ = this.update(cx, |this, cx| {
                             this.close(window, cx);
-                            this.start(action.clone(), item.clone(), window, cx);
+                            this.again(again.clone(), window, cx);
                         });
                     }) as Box<dyn Fn(&mut Window, &mut App)>
                 });
