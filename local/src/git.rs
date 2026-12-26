@@ -3,11 +3,17 @@
 
 #[cfg(test)]
 pub(crate) mod fixture;
+mod new;
+mod place;
 pub mod read;
 pub mod remote;
 pub mod run;
+mod want;
+mod worktree;
 
 use navgator_core::plugin::{Info, Plugin};
+
+pub const ID: &str = "git";
 
 #[derive(Default)]
 pub struct Git {}

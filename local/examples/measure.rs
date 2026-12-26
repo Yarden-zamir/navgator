@@ -43,13 +43,14 @@ fn main() {
         let kinds = kinds.lock().expect("no panic").clone();
         (took, kinds)
     };
-    let report = |name: &str, runs: usize, ask: &dyn Fn() -> (Duration, BTreeMap<String, usize>)| {
-        let mut runs = (0..runs).map(|_| ask()).collect::<Vec<_>>();
-        runs.sort_by_key(|(took, _)| *took);
-        let (median, kinds) = &runs[runs.len() / 2];
-        let worst = runs.last().expect("a run").0;
-        println!("{name}: median {median:.1?}, worst {worst:.1?}, {kinds:?}");
-    };
+    let report =
+        |name: &str, runs: usize, ask: &dyn Fn() -> (Duration, BTreeMap<String, usize>)| {
+            let mut runs = (0..runs).map(|_| ask()).collect::<Vec<_>>();
+            runs.sort_by_key(|(took, _)| *took);
+            let (median, kinds) = &runs[runs.len() / 2];
+            let worst = runs.last().expect("a run").0;
+            println!("{name}: median {median:.1?}, worst {worst:.1?}, {kinds:?}");
+        };
     report("first look", 1, &|| look(Vec::new(), None));
     report("full look", 21, &|| look(Vec::new(), None));
     if let Some(changed) = changed {
