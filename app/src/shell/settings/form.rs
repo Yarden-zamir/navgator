@@ -1,7 +1,7 @@
 //! Draw the form below a row.
 
 use super::{
-    draw::switch,
+    controls::switch,
     editor::{Edit, Editor},
     fields::{Field, Shape},
     rules::names,

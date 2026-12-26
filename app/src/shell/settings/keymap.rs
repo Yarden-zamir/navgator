@@ -13,6 +13,9 @@ use navgator_core::{
 };
 use std::collections::BTreeMap;
 
+/// More actions of one plugin than anybody reads through.
+const MANY: usize = 20;
+
 /// What the next key is for.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Recording {
@@ -110,7 +113,22 @@ impl Page {
                 parts.extend(rows);
             }
         }
-        let actions = self.known_actions().into_iter().filter_map(|(id, label)| {
+        // The scripts of every project would bury the rest.
+        let mut known = self.known_actions();
+        let mut folded = 0;
+        if !self.searches() && self.pressed.is_none() {
+            let many = self.brings.values().map(|brings| &brings.actions);
+            for id in many
+                .filter(|all| all.len() > MANY)
+                .flat_map(|all| all.keys())
+            {
+                let free = keymap.chords(&Bound::Action(id.clone())).is_empty();
+                if free && known.remove(id).is_some() {
+                    folded += 1;
+                }
+            }
+        }
+        let actions = known.into_iter().filter_map(|(id, label)| {
             let mut row = self.key_row(&keymap, Bound::Action(id))?;
             row.label = label.into();
             Some(row.icon(sign("\u{f0e7}")).into())
@@ -122,6 +140,11 @@ impl Page {
                 "for the selected item".into(),
             ));
             parts.extend(actions);
+        }
+        if folded > 0 {
+            parts.push(Part::Note(
+                format!("{folded} more, such as the scripts of projects. Search for one.").into(),
+            ));
         }
         if self.pressed.is_some() && parts.len() == 1 {
             parts.push(Part::Note(

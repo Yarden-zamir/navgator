@@ -2,6 +2,7 @@
 
 use super::{
     fields::{Fields, Plan, Shape},
+    parts::Shift,
     trial::Trial,
     words::slug,
     Page,
@@ -405,12 +406,7 @@ impl Page {
     }
 
     /// Moves an entry up or down in its list.
-    #[allow(clippy::type_complexity)] // The type of `Row::shift`.
-    pub(super) fn shift(
-        &self,
-        list: &'static str,
-        at: usize,
-    ) -> Rc<dyn Fn(&mut Page, isize, &mut Window, &mut Context<Page>)> {
+    pub(super) fn shift(&self, list: &'static str, at: usize) -> Shift {
         Rc::new(move |page, by, _, cx| {
             let Some(to) = at
                 .checked_add_signed(by)

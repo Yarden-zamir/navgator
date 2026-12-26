@@ -165,6 +165,12 @@ impl Plugin for Harbor {
 }
 
 impl Plugin for Broken {
+    /// As many as the scripts of real projects.
+    fn actions(&self, _: &Item) -> Vec<Action> {
+        let all = (0..30).map(|at| Action::new(&format!("row-{at}"), &format!("Row {at}"), "x"));
+        all.collect()
+    }
+
     fn info(&self) -> Info {
         Info {
             id: "raft".to_string(),
@@ -595,6 +601,12 @@ pub fn keys(_: &mut Ui) {
     assert_eq!(shown(&mut ui, "key:actions"), ["cmd+k", "ctrl+enter"]);
     assert_eq!(shown(&mut ui, "key:action/tests"), ["cmd+j"]);
     assert!(row(&mut ui, "key:action/horn").is_some(), "of a plugin");
+    assert!(row(&mut ui, "key:action/row-7").is_none(), "too many");
+    ui.text("row 7");
+    assert!(
+        row(&mut ui, "key:action/row-7").is_some(),
+        "a search has it"
+    );
 }
 
 pub fn find_key(_: &mut Ui) {

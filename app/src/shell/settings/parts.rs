@@ -8,6 +8,9 @@ use std::rc::Rc;
 
 pub type Act = Rc<dyn Fn(&mut Page, &mut Window, &mut Context<Page>)>;
 
+/// Moves an entry in its list, up or down.
+pub type Shift = Rc<dyn Fn(&mut Page, isize, &mut Window, &mut Context<Page>)>;
+
 pub fn act(work: impl Fn(&mut Page, &mut Window, &mut Context<Page>) + 'static) -> Act {
     Rc::new(work)
 }
@@ -71,7 +74,7 @@ pub struct Row {
     pub enter: Option<Act>,
     pub remove: Option<Act>,
     /// Up or down in its list.
-    pub shift: Option<Rc<dyn Fn(&mut Page, isize, &mut Window, &mut Context<Page>)>>,
+    pub shift: Option<Shift>,
     /// More that a click can do.
     pub more: Vec<(SharedString, Act)>,
     pub problem: Option<Problem>,

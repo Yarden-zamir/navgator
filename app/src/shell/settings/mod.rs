@@ -2,6 +2,7 @@
 //! thing at once.
 
 mod app;
+mod controls;
 mod draw;
 mod editor;
 mod fields;

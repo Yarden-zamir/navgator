@@ -278,7 +278,7 @@ mod tests {
         }
         fn read(&self, place: Place, _: &str) -> Result<Option<String>, Problem> {
             let text = self.0.lock().expect("the lock is fine").clone();
-            Ok(Some(text).filter(|_| place == Place::Config))
+            Ok((place == Place::Config).then_some(text))
         }
         fn write(&self, place: Place, _: &str, text: &str) -> Result<(), Problem> {
             if place == Place::Config {

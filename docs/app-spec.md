@@ -44,10 +44,20 @@
 26. After an action the panel hides, unless the action says that it stays or selects something.
 27. A failure shows what did not happen, why, and buttons that fix it.
 
+## Settings
+
+28. The settings lie beside the list and never over it, so each change shows on the real thing at once.
+29. Every change goes through `shell::config::Edits` and can be undone, also after the page closed. Undo leaves alone what another program wrote meanwhile. The config keeps its comments and gets no value that is the default.
+30. A row says what each key does with it, once. The mouse, the keyboard, the search and the hints read it from there.
+31. A source shows what it finds before it is saved. A rule shows how many items it finds, and which.
+32. A key that belongs to something else moves only after the user saw both sides.
+33. The page knows no plugin. Forms come from the JSON schemas in `Info`, suggestions from `Plugin::suggest`.
+34. The config, the themes folder and the plugin manifests are followed while the app runs. A file with a mistake changes nothing and shows its reason.
+
 ## Look
 
-28. A theme is data of `core::theme`: `quiet`, `neo-brutalism`, `console`, `catppuccin`, `tokyo-night`, or `themes/<name>.toml` in the config folder.
-29. `look.density` sets the height of rows. Cmd with plus, minus and 0 zooms everything in steps; the app remembers it.
-30. The width of the list can be dragged. Two clicks restore it. Below 48 rem, one pane shows at a time.
-31. With "Reduce motion" on, nothing fades or spins.
-32. A source that loads shows in the footer, and one that failed with its problem. The rest of the list stays usable.
+35. A theme is data of `core::theme`: `quiet`, `neo-brutalism`, `console`, `catppuccin`, `tokyo-night`, or `themes/<name>.toml` in the config folder.
+36. `look.density` sets the height of rows. Cmd with plus, minus and 0 zooms everything in steps; the app remembers it.
+37. The width of the list can be dragged. Two clicks restore it. Below 48 rem, one pane shows at a time.
+38. With "Reduce motion" on, nothing fades or spins.
+39. A source that loads shows in the footer, and one that failed with its problem. The rest of the list stays usable.

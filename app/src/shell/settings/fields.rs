@@ -248,10 +248,9 @@ impl Field {
         };
         self.at = at;
         let have = self.value.as_array().cloned().unwrap_or_default();
-        let new = all.iter().enumerate().filter_map(|(index, (value, _))| {
-            (have.contains(value) != (index == at)).then(|| value.clone())
-        });
-        self.value = new.collect();
+        let new = all.iter().enumerate();
+        let new = new.filter(|(index, (value, _))| have.contains(value) != (*index == at));
+        self.value = new.map(|(_, (value, _))| value.clone()).collect();
     }
 }
 
