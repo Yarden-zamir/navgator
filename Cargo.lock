@@ -3482,7 +3482,7 @@ dependencies = [
 
 [[package]]
 name = "navgator-app"
-version = "1.0.1"
+version = "1.0.2"
 dependencies = [
  "block2 0.6.2",
  "futures",
@@ -3510,7 +3510,7 @@ dependencies = [
 
 [[package]]
 name = "navgator-cli"
-version = "1.0.1"
+version = "1.0.2"
 dependencies = [
  "navgator-core",
  "navgator-demo",
