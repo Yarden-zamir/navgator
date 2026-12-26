@@ -123,6 +123,14 @@ impl Stream {
         if folders.is_empty() {
             return None;
         }
+        // macOS may ask the user about a folder first, and this waits for the
+        // answer. So it needs a thread that nobody else waits for.
+        debug_assert!(
+            std::thread::current().name().is_some_and(|name| {
+                name.starts_with("navgator-") || cfg!(test) && name.starts_with("watch::events")
+            }),
+            "watch on a thread of its own"
+        );
         // The disk of another Mac can have a number from the future.
         let since = since.filter(|since| *since <= last()).unwrap_or(SINCE_NOW);
         let call: *mut Call = Box::into_raw(Box::new(Box::new(call)));
