@@ -1,6 +1,7 @@
 //! Finds the website that a project names in its files.
 
 use super::address;
+use crate::{files::paths, git::read::Repo};
 use serde_json::Value;
 use std::{
     fs::File,
@@ -11,7 +12,8 @@ use std::{
 /// No manifest is larger. It also stops at a device or a wrong file.
 const LARGEST: u64 = 1 << 20;
 
-pub fn website(folder: &Path) -> Option<String> {
+/// The website, and the checkout whose files name it.
+pub fn website(folder: &Path) -> Option<(String, PathBuf)> {
     let mut folders = vec![folder.to_path_buf()];
     folders.extend(checkouts(folder));
     folders.iter().find_map(|folder| {
@@ -26,9 +28,23 @@ pub fn website(folder: &Path) -> Option<String> {
             let text = read(&folder.join(name))?;
             address::website(text.lines().next()?)
         });
-        named
+        let site = named
             .or_else(|| package_json(&read(&folder.join("package.json"))?))
-            .or_else(|| cargo_toml(&read(&folder.join("Cargo.toml"))?))
+            .or_else(|| cargo_toml(&read(&folder.join("Cargo.toml"))?))?;
+        Some((site, folder.clone()))
+    })
+}
+
+/// The files are those that the owner of the repo let in. Without an answer
+/// they are not.
+pub fn on_default_branch(checkout: &Path) -> bool {
+    let real = paths::real(checkout);
+    let repo = Repo::around(&real).ok().flatten();
+    repo.is_some_and(|repo| {
+        let checkouts = repo.checkouts().unwrap_or_default();
+        let here = checkouts.iter().find(|one| one.path == real);
+        let branch = here.and_then(|here| here.branch());
+        branch.is_some_and(|branch| repo.is_default(branch))
     })
 }
 
@@ -82,7 +98,7 @@ mod tests {
             fs::create_dir_all(file.parent().expect("a folder")).expect("ours");
             fs::write(file, text).expect("writable");
         }
-        website(folder.path())
+        website(folder.path()).map(|(site, _)| site)
     }
 
     #[test]
