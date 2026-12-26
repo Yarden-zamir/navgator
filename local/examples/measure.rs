@@ -37,6 +37,7 @@ fn main() {
             changed,
             search,
             fresh: false,
+            trial: false,
         };
         let start = Instant::now();
         folders.scan(&scan, sink);

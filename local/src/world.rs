@@ -324,9 +324,11 @@ mod tests {
         let mac = mac(folder.path());
         assert_eq!(mac.size(Place::Cache), 0);
         mac.clear_cache().expect("nothing to clear is fine");
-        mac.write(Place::Cache, "items/a.json", "12345").expect("writable");
+        mac.write(Place::Cache, "items/a.json", "12345")
+            .expect("writable");
         mac.write(Place::Cache, "app.lock", "").expect("writable");
-        mac.write(Place::User, "marks.json", "{}").expect("writable");
+        mac.write(Place::User, "marks.json", "{}")
+            .expect("writable");
         assert_eq!(mac.size(Place::Cache), 5);
         mac.clear_cache().expect("it clears");
         assert_eq!(mac.size(Place::Cache), 0);

@@ -71,10 +71,13 @@ impl Github {
         if !scan.changed.is_empty() {
             return lists::look_again(&self.api, &options, &scan.changed, sink);
         }
-        self.options
-            .write()
-            .expect("the lock is fine")
-            .clone_from(&options);
+        // The previews and forms go on with the options that the user saved.
+        if !scan.trial {
+            self.options
+                .write()
+                .expect("the lock is fine")
+                .clone_from(&options);
+        }
         lists::list(&self.api, &options, sink)
     }
 }

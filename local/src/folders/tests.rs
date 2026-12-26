@@ -38,7 +38,7 @@ impl Host {
             options: self.options.clone(),
             changed: changed.collect(),
             search: search.map(str::to_string),
-            fresh: false,
+            ..Scan::default()
         };
         self.folders.scan(&scan, sink);
         let mut answer = Answer {
