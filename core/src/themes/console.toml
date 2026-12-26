@@ -1,0 +1,59 @@
+id = "console"
+name = "Console"
+license = "MIT"
+about = "One monospaced font, square corners and an inverted selection."
+
+[shape]
+radius = 0.0
+card_radius = 0.0
+edge = 1.0
+row_edge = 0.0
+row_stripe = true
+shadow = "none"
+focus = "invert"
+chrome = "rule"
+sans = "JetBrainsMono Nerd Font Mono"
+mono = "JetBrainsMono Nerd Font Mono"
+strong_weight = 700
+
+[light]
+canvas = "#FBFBF7"
+stripe = "#EAF0F8"
+shadow = "#000000"
+surface = "#FBFBF7"
+raised = "#DDE7F4"
+ink = "#14213D"
+muted = "#4A5876"
+hairline = "#C3CFE0"
+line = "#6B7A99"
+gator = "#FBFBF7"
+gator_ink = "#14213D"
+select = "#14213D"
+select_ink = "#FBFBF7"
+hit = "#F9D9CF"
+accent = "#B23A1E"
+accent_ink = "#FFFFFF"
+error = "#F9E0DA"
+error_ink = "#8F2410"
+wait = "#F6E08A"
+
+[dark]
+canvas = "#120E08"
+stripe = "#18130B"
+shadow = "#000000"
+surface = "#120E08"
+raised = "#241B0E"
+ink = "#FFC873"
+muted = "#BC8F4E"
+hairline = "#3B2D17"
+line = "#7A5E2E"
+gator = "#120E08"
+gator_ink = "#FFC873"
+select = "#FFB547"
+select_ink = "#1A1206"
+hit = "#5C3F10"
+accent = "#FFDFA3"
+accent_ink = "#1A1206"
+error = "#3A1710"
+error_ink = "#FF9C85"
+wait = "#FFE08A"

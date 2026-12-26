@@ -1,0 +1,62 @@
+# Tokyo Night Day (light) and Night (dark)
+# Source: https://github.com/enkia/tokyo-night-vscode-theme (MIT)
+#         https://github.com/folke/tokyonight.nvim (Apache-2.0)
+id = "tokyo-night"
+name = "Tokyo Night"
+license = "MIT / Apache-2.0 (Tokyo Night)"
+about = "Clean, crisp palette inspired by Tokyo at night and day."
+
+[shape]
+radius = 6.0
+card_radius = 10.0
+edge = 1.0
+row_edge = 3.0
+row_stripe = false
+shadow = "soft"
+focus = "bar"
+chrome = "plain"
+sans = "Bricolage Grotesque"
+mono = "JetBrainsMono Nerd Font Mono"
+strong_weight = 700
+
+[light]
+canvas = "#C4C8DA"
+stripe = "#D9DCE5"
+shadow = "#000000"
+surface = "#E1E2E7"
+raised = "#D0D5E3"
+ink = "#343B58"
+muted = "#4A5270"
+hairline = "#B4B9CC"
+line = "#8990B3"
+gator = "#D0D5E3"
+gator_ink = "#343B58"
+select = "#C4C8DA"
+select_ink = "#343B58"
+hit = "#C2D4F8"
+accent = "#3760BF"
+accent_ink = "#FFFFFF"
+error = "#F5D0DB"
+error_ink = "#B81D4B"
+wait = "#8C6C3E"
+
+[dark]
+canvas = "#16161E"
+stripe = "#16161E"
+shadow = "#000000"
+surface = "#1A1B26"
+raised = "#24283B"
+ink = "#C0CAF5"
+muted = "#9AA5CE"
+hairline = "#292E42"
+line = "#565F89"
+gator = "#16161E"
+gator_ink = "#C0CAF5"
+select = "#292E42"
+select_ink = "#C0CAF5"
+hit = "#2E3C64"
+accent = "#7AA2F7"
+accent_ink = "#15161E"
+error = "#331F2A"
+error_ink = "#F7768E"
+wait = "#E0AF68"

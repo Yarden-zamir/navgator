@@ -1,0 +1,62 @@
+# Catppuccin Latte (light) and Mocha (dark)
+# Source: https://github.com/catppuccin/catppuccin
+# License: MIT (Copyright (c) 2021 Catppuccin)
+id = "catppuccin"
+name = "Catppuccin"
+license = "MIT (Catppuccin)"
+about = "Soothing pastel theme: Latte light and Mocha dark."
+
+[shape]
+radius = 6.0
+card_radius = 10.0
+edge = 1.0
+row_edge = 3.0
+row_stripe = false
+shadow = "soft"
+focus = "bar"
+chrome = "plain"
+sans = "Bricolage Grotesque"
+mono = "JetBrainsMono Nerd Font Mono"
+strong_weight = 700
+
+[light]
+canvas = "#DCE0E8"
+stripe = "#E6E9EF"
+shadow = "#000000"
+surface = "#EFF1F5"
+raised = "#E6E9EF"
+ink = "#4C4F69"
+muted = "#5C5F77"
+hairline = "#CCD0DA"
+line = "#ACB0BE"
+gator = "#E6E9EF"
+gator_ink = "#4C4F69"
+select = "#CCD0DA"
+select_ink = "#4C4F69"
+hit = "#DFCFF8"
+accent = "#8839EF"
+accent_ink = "#FFFFFF"
+error = "#FCE8EC"
+error_ink = "#D20F39"
+wait = "#DF8E1D"
+
+[dark]
+canvas = "#11111B"
+stripe = "#181825"
+shadow = "#000000"
+surface = "#1E1E2E"
+raised = "#313244"
+ink = "#CDD6F4"
+muted = "#A6ADC8"
+hairline = "#313244"
+line = "#585B70"
+gator = "#181825"
+gator_ink = "#CDD6F4"
+select = "#313244"
+select_ink = "#CDD6F4"
+hit = "#453A5E"
+accent = "#CBA6F7"
+accent_ink = "#11111B"
+error = "#35222C"
+error_ink = "#F38BA8"
+wait = "#F9E2AF"

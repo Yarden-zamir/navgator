@@ -1,0 +1,60 @@
+id = "neo-brutalism"
+name = "Neo-brutalism"
+license = "MIT"
+about = "Cards with thick ink borders and hard shadows on a dotted canvas."
+
+[shape]
+radius = 4.0
+card_radius = 4.0
+edge = 2.0
+row_edge = 8.0
+row_stripe = false
+shadow = "hard"
+shadow_offset = 3.0
+focus = "card"
+chrome = "dots"
+sans = "Bricolage Grotesque"
+mono = "JetBrainsMono Nerd Font Mono"
+strong_weight = 800
+
+[light]
+canvas = "#E4E7FF"
+stripe = "#FFFFFF"
+shadow = "#000000"
+surface = "#FFFFFF"
+raised = "#F1F2FF"
+ink = "#000000"
+muted = "#3D3D5C"
+hairline = "#000000"
+line = "#000000"
+gator = "#E4E7FF"
+gator_ink = "#000000"
+select = "#FFE14D"
+select_ink = "#000000"
+hit = "#D5CBFF"
+accent = "#6C5CE7"
+accent_ink = "#FFFFFF"
+error = "#FFE3E9"
+error_ink = "#B0002A"
+wait = "#FFE14D"
+
+[dark]
+canvas = "#15122B"
+stripe = "#262147"
+shadow = "#B9A8FF"
+surface = "#262147"
+raised = "#1D1938"
+ink = "#F3F0FF"
+muted = "#BDB6E6"
+hairline = "#F3F0FF"
+line = "#F3F0FF"
+gator = "#15122B"
+gator_ink = "#F3F0FF"
+select = "#6C5CE7"
+select_ink = "#FFFFFF"
+hit = "#4F43A8"
+accent = "#B9A8FF"
+accent_ink = "#000000"
+error = "#3A1830"
+error_ink = "#FF8A8A"
+wait = "#FFE14D"
