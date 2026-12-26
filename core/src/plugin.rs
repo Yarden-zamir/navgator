@@ -257,14 +257,11 @@ pub mod git {
     pub const PLUGIN: &str = "git";
     /// Needs [`ADDRESS`].
     pub const CLONE: &str = "clone";
-    /// Near a repo. Takes [`FROM`] and [`BRANCH`].
+    /// Near a repo. Needs [`BRANCH`].
     pub const WORKTREE: &str = "worktree";
     /// The address of a repo, such as `https://github.com/owner/name`.
-    pub const ADDRESS: &str = "address";
-    /// What it starts from: a branch here or on the remote, or a ref of the
-    /// remote such as `pull/12/head`. Empty: the default branch.
-    pub const FROM: &str = "from";
-    /// The name of the branch that the worktree gets.
+    pub const ADDRESS: &str = "url";
+    /// A branch here or on the remote, a new name, or `#12` for a pull request.
     pub const BRANCH: &str = "branch";
 }
 
