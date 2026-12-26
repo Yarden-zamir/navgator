@@ -6,7 +6,6 @@ use gpui::{
     px, size, App, Bounds, WindowBackgroundAppearance, WindowBounds, WindowKind, WindowOptions,
 };
 use navgator_core::{
-    host::Host,
     problem::Problem,
     remote::{self, Reply, SOCKET},
     world::Place,
@@ -168,7 +167,7 @@ fn start(args: &[String], request: remote::Request) -> Result<(), Problem> {
         drop(requests.send(first));
     }
     socket::listen(&socket, requests.clone())?;
-    let host = open_host(mac);
+    let host = navgator_local::start_with(mac);
 
     let application = gpui_platform::application();
     // A click on the app in Finder or Spotlight while it runs.
@@ -202,14 +201,6 @@ fn start(args: &[String], request: remote::Request) -> Result<(), Problem> {
         .detach();
     });
     Ok(())
-}
-
-/// What `navgator_local::start` does, for a world that this process has.
-fn open_host(mac: Arc<Mac>) -> Arc<Host> {
-    let plugins = navgator_local::plugins(&mac);
-    let host = Host::start(mac, plugins);
-    navgator_local::watch::follow(&host);
-    host
 }
 
 /// Send the request to an app that is still starting.

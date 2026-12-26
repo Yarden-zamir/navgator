@@ -41,8 +41,15 @@ pub fn plugins(world: &Arc<world::Mac>) -> Vec<Arc<dyn Plugin>> {
 /// The host with everything that this Mac has.
 pub fn start() -> Arc<Host> {
     let world = Arc::new(world::Mac::new());
+    start_with(world)
+}
+
+/// The same for a world that the caller already has.
+pub fn start_with(world: Arc<world::Mac>) -> Arc<Host> {
     let plugins = plugins(&world);
+    let config = world.folder(Place::Config).to_path_buf();
     let host = Host::start(world, plugins);
     watch::follow(&host);
+    watch::follow_config(&host, &config);
     host
 }

@@ -1,8 +1,10 @@
 //! Installed programs are trusted like the user's own scripts.
 mod discovery;
 mod manifest;
+mod new;
 mod process;
-pub use discovery::find;
+pub(crate) use discovery::discover;
+pub use discovery::{find, FOLDER};
 pub use manifest::valid_id;
 use manifest::Manifest;
 use navgator_core::{
@@ -11,6 +13,7 @@ use navgator_core::{
     plugin::*,
     problem::Problem,
 };
+pub use new::create;
 use serde_json::Value;
 use std::{
     fs,
@@ -93,7 +96,10 @@ impl External {
 
 impl Plugin for External {
     fn info(&self) -> Info {
-        self.manifest.info()
+        Info {
+            folder: Some(self.dir.to_string_lossy().into_owned()),
+            ..self.manifest.info()
+        }
     }
     fn configure(&self, settings: &Value) -> Result<(), Problem> {
         *self.settings.write().unwrap_or_else(|e| e.into_inner()) = settings.clone();

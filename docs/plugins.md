@@ -25,7 +25,7 @@ RUBY
 navgator plugin check "$dir"
 ```
 
-Use `navgator actions ID` to check the menu for a local checkout. Run `navgator run ID copy-cd` to copy the command. A new CLI invocation or an app restart picks up manifest changes.
+Use `navgator actions ID` to check the menu for a local checkout. Run `navgator run ID copy-cd` to copy the command. The running app picks up a changed manifest by itself.
 
 ## What belongs in the manifest
 
@@ -34,6 +34,7 @@ A plugin lives in a folder inside `plugins` beside the file printed by `navgator
 Use a unique id with ASCII letters, digits, underscores and hyphens. The example above shows the required keys. Optional keys include `about`, `icon`, `timeout_ms` (default 10000) and `slow = true` for a source that needs seconds, such as one over a network. The command line then shows its last known list unless you pass `--fresh`. A scan with `"fresh": true` means the user asked to look again, so skip your own cache. The following declarations determine what navgator offers.
 
 - `[source]` contains the JSON schema for a source, expressed as TOML. For a source without options, use `type = "object"`. Add an instance with `navgator source add ID`.
+  The app draws the form of a source from this schema: `title`, `description`, `default`, `enum`, `required`, and lists of texts or of an `enum`. A property with `suggest = true` gets values while the user types, from a `suggest` request with the action `source`. A scan with `"trial": true` shows the user what a source would bring before they save it, so do not remember its options.
 - `[settings]` describes `[plugins.ID]` in the user's config using the same schema format.
 - `[[previews]]` takes the fields of a Tab, including id, title and load. **Use `load = "on-open"` for previews that contact servers.** This waits for the user to open the tab. Use `on-confirm` for destinations that need explicit consent.
 - `[[actions]]` and `[[create]]` take Action fields including id, label, fields, values and confirm. Creators can add `result = "{path}/{branch}"`. The host fills the template from the selected item and field values and reports missing required fields as the user types.

@@ -4,9 +4,11 @@
 //! the files of git, and folders that come and go.
 
 mod events;
+mod home;
 
 use crate::{files::paths, folders};
 use events::{Event, Stream};
+pub use home::follow_config;
 use navgator_core::{
     catalog::Catalog,
     host::{Change, Host},

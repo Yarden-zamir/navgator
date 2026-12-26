@@ -147,8 +147,8 @@ impl Manifest {
             icon: self.icon.clone(),
             source: self.source.clone().map(Value::Object),
             settings: self.settings.clone().map(Value::Object),
-            problem: None,
             slow: self.slow,
+            ..Info::default()
         }
     }
 
