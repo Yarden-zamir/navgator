@@ -18,6 +18,9 @@ use std::{
     time::Duration,
 };
 
+/// The start is over by then, and the first list is there.
+const IDLE: Duration = Duration::from_secs(3);
+
 const HELP: &str = "\
 navgator-app: everything you can open, one key away
 
@@ -178,6 +181,13 @@ fn start(args: &[String], request: remote::Request) -> Result<(), Problem> {
             let shell = window
                 .update(cx, |root, _, _| crate::shell(root))
                 .expect("the panel is open");
+            let preview = shell.read_with(cx, |shell, _| shell.preview.downgrade());
+            cx.spawn(async move |cx| {
+                cx.background_executor().timer(IDLE).await;
+                // An app that quits by now needs no page.
+                let _ = preview.update(cx, |preview, cx| preview.warm_up(cx));
+            })
+            .detach();
             while let Some(request) = incoming.recv().await {
                 let updated = window.update(cx, |_, window, cx| {
                     shell.update(cx, |shell, cx| shell.request(request, window, cx));

@@ -377,6 +377,8 @@ fn page(path: &str) -> (&'static str, &'static str, &'static str) {
 fn a_site_loads_and_follows_the_panel(bench: &mut Bench, server: &Server) {
     let url = server.at("/look");
     bench.load(&url);
+    let warm = |bench: &mut Bench| bench.cx.update(|cx| bench.sites.read(cx).is_warm());
+    assert!(!warm(bench), "the first site took the page");
     assert_eq!(bench.state(&url), Some(State::Loading));
     let state = bench.until_ready(&url);
     assert_eq!(state, State::Ready { status: Some(200) });
@@ -574,6 +576,11 @@ fn main() {
     let cache = tempfile::tempdir().expect("a folder");
     let server = Server::start();
     let mut bench = Bench::open(cache.path());
+    // The page made ahead is the first one, and it does all that the others do.
+    bench.sites.update(&mut bench.cx, |sites, _| {
+        sites.warm_up();
+        assert!(sites.is_warm());
+    });
     let mut run = |name: &str, test: &dyn Fn(&mut Bench)| {
         let start = Instant::now();
         objc2::rc::autoreleasepool(|_| test(&mut bench));
