@@ -187,6 +187,17 @@ impl Item {
         self.flags.contains(flag)
     }
 
+    /// The branch of a worktree, when the name of its folder does not tell it.
+    /// `feat/reef` in `reef`, `feat-reef` or `tide.reef` needs no words.
+    pub fn other_branch(&self) -> Option<&str> {
+        let branch = self.facts.get("branch")?;
+        let last = branch.rsplit('/').next().unwrap_or(branch);
+        let told = [last, &branch.replace('/', "-")]
+            .iter()
+            .any(|word| self.name == **word || self.name.ends_with(&format!(".{word}")));
+        (self.kind == kind::WORKTREE && !told).then_some(branch)
+    }
+
     /// The last time that this thing mattered: opened here or changed.
     pub fn recent(&self) -> Option<i64> {
         self.opened.max(self.changed)
@@ -226,6 +237,28 @@ impl Item {
             if !self.same_as.contains(name) {
                 self.same_as.push(name.clone());
             }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_folder_that_hides_its_branch_says_so() {
+        for (name, branch, other) in [
+            ("main", "vk-devenv", true),
+            ("main", "main", false),
+            ("reef", "feat/reef", false),
+            ("feat-reef", "feat/reef", false),
+            ("tide.reef", "feat/reef", false),
+            ("tree2", "feat/reef", true),
+        ] {
+            let mut item = Item::new(ItemId::new("x"), kind::WORKTREE, name);
+            assert_eq!(item.other_branch(), None, "no branch");
+            item.facts.insert("branch".to_string(), branch.to_string());
+            assert_eq!(item.other_branch(), other.then_some(branch), "{name}");
         }
     }
 }
