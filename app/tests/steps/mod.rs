@@ -65,6 +65,10 @@ pub const STEPS: &[Step] = &[
     ("fields come and go with a choice", forms::dependent_field),
     ("tags, notes and names save", forms::marks),
     (
+        "inline tags and note open under first, middle, last, and nested rows",
+        forms::inline_under_row_positions,
+    ),
+    (
         "a failed inline save keeps the text",
         forms::inline_edit_failed_save,
     ),
