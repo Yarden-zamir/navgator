@@ -1,10 +1,7 @@
 //! The settings that people change often, and where the items come from. The
 //! rest is in the config file.
 
-use super::{
-    draw::{segments, source_sign},
-    Again, Overlay, Shell,
-};
+use super::{cards::segments, draw::source_sign, Again, Overlay, Shell};
 use crate::{
     choice::{self, Choice, Pick},
     components::{glyph, icon, spinner, Button, Dialog, Kind},

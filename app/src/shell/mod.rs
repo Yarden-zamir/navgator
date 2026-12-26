@@ -1,5 +1,6 @@
 //! The whole app: two panes, the footer, and what lies above them.
 
+mod cards;
 mod commands;
 mod config;
 mod draw;
