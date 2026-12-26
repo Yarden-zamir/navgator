@@ -3,6 +3,7 @@
 mod branches;
 mod items;
 mod options;
+mod places;
 mod summary;
 mod walk;
 
@@ -14,7 +15,10 @@ use items::Place;
 use navgator_core::{
     doc::Doc,
     item::{kind, Icon, Item, ItemId},
-    plugin::{Action, Batch, Cancel, Effect, Info, Outcome, Plugin, Scan, Sink, Step, Tab, Values},
+    plugin::{
+        Action, Batch, Cancel, Effect, Info, Outcome, Plugin, Scan, Sink, Step, Suggestion, Tab,
+        Values, SOURCE,
+    },
     problem::Problem,
 };
 use options::Options;
@@ -63,6 +67,9 @@ impl Folders {
 
     fn look(&self, scan: &Scan, sink: &Sink<Batch>) -> Result<(), Problem> {
         let options = Options::read(&scan.options)?;
+        if scan.trial {
+            return Known::default().look_at_all(&options, sink);
+        }
         let shelf = self.shelf(scan);
         let mut known = lock(&shelf);
         if let Some(text) = &scan.search {
@@ -337,6 +344,27 @@ impl Plugin for Folders {
             then: Some(Effect::OpenUrl(page.to_string())),
             ..Outcome::default()
         }));
+        sink.done(Ok(()));
+    }
+
+    /// For the folder of a new source: those that hold repos, then whatever
+    /// the user types.
+    fn suggest(
+        &self,
+        _: Option<&Item>,
+        action: &str,
+        field: &str,
+        values: &Values,
+        sink: Sink<Vec<Suggestion>>,
+    ) {
+        if action == SOURCE && field == "path" {
+            let text = values.get(field).map_or("", |text| text.trim());
+            sink.put(if text.is_empty() {
+                places::with_repos(&paths::home(), &sink.cancel)
+            } else {
+                paths::suggest(text)
+            });
+        }
         sink.done(Ok(()));
     }
 }

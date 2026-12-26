@@ -63,6 +63,20 @@ pub fn set_path(text: &str, path: &str, value: &Value) -> Result<String, Problem
     apply_values(text, &values)
 }
 
+/// Take back the change from `before` to `after` in the text of now. What
+/// another program wrote since then stays.
+pub fn undo(before: &str, after: &str, now: &str) -> Result<String, Problem> {
+    if now == after {
+        return Ok(before.to_string());
+    }
+    let values = rebase(
+        &toml_to_json(after)?,
+        &toml_to_json(now)?,
+        &toml_to_json(before)?,
+    )?;
+    apply_values(now, &values)
+}
+
 /// Move the edit from `base` to `edited` onto `current`. Tables merge key by
 /// key; any other value that changed on both sides is a conflict.
 pub fn rebase(base: &Value, current: &Value, edited: &Value) -> Result<Value, Problem> {
@@ -137,6 +151,12 @@ fn merge_table(
         if value.is_null() {
             continue;
         }
+        let was_empty = old.get(key).and_then(Value::as_array);
+        if !inline && old.get(key) != Some(value) && was_empty.is_some_and(Vec::is_empty) {
+            // An empty list says nothing about how the user writes tables, and
+            // its place among the first keys is wrong for them.
+            table.remove(key);
+        }
         match (table.get_mut(key), old.get(key)) {
             (Some(item), Some(old_value)) => merge_item(item, old_value, value, inline)?,
             _ => {
@@ -160,7 +180,9 @@ fn merge_item(item: &mut Item, old: &Value, new: &Value, inline: bool) -> Result
         }
         (Value::Array(old_items), Value::Array(new_items)) => {
             if let Some(tables) = item.as_array_of_tables_mut() {
-                if tables.len() == old_items.len() {
+                // Without its last table, nothing would be left in the file, and
+                // a missing list means the default one. That needs a `[]`.
+                if tables.len() == old_items.len() && !new_items.is_empty() {
                     return merge_array_of_tables(tables, old_items, new_items);
                 }
             }
@@ -319,7 +341,7 @@ fn toml_value(value: &Value) -> Result<toml_edit::Value, Problem> {
 
 #[cfg(test)]
 mod tests {
-    use super::{apply_values, rebase, rebase_draft, set_path, toml_to_json};
+    use super::{apply_values, rebase, rebase_draft, set_path, toml_to_json, undo};
     use serde_json::json;
 
     const CONFIG: &str = r#"# My navgator config
@@ -491,6 +513,34 @@ theme = "dark"
             text.contains("# First\n[[actions.items]]\nid = \"a\""),
             "{text}"
         );
+    }
+
+    #[test]
+    fn a_list_can_get_empty_and_full_again() {
+        let text = "# Mine\n[look]\nsize = 14\n\n[[rules]]\nwhen = \"a\"\nhide = true\n";
+        let empty = set_path(text, "rules", &json!([])).expect("the edit applies");
+        assert_eq!(
+            toml_to_json(&empty).expect("valid")["rules"],
+            json!([]),
+            "a missing list would mean the default one: {empty}"
+        );
+        let rules = json!([{ "when": "b", "hide": true }]);
+        let full = set_path(&empty, "rules", &rules).expect("the edit applies");
+        assert_eq!(toml_to_json(&full).expect("valid")["rules"], rules);
+        assert!(full.contains("[[rules]]"), "{full}");
+        assert!(full.starts_with("# Mine"), "{full}");
+    }
+
+    #[test]
+    fn undo_leaves_the_work_of_others_alone() {
+        let after = set_path(CONFIG, "sort.default", &json!("name")).expect("set");
+        assert_eq!(undo(CONFIG, &after, &after).expect("undo"), CONFIG);
+        let later = format!("{after}\n# Later\n[app]\nhotkey = \"off\"\n");
+        let back = undo(CONFIG, &after, &later).expect("undo");
+        assert!(back.contains("default = \"recents\""), "{back}");
+        assert!(back.contains("# Later\n[app]"), "{back}");
+        let clash = set_path(&after, "sort.default", &json!("match")).expect("set");
+        assert!(undo(CONFIG, &after, &clash).is_err(), "it changed again");
     }
 
     #[test]

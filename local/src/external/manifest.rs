@@ -3,6 +3,7 @@ use navgator_core::{
     item::{Icon, Item},
     plugin::{Action, Info, Outlook, Tab, Values, PROTOCOL},
     query::{Around, Query},
+    starter::valid_id,
     user::fill,
 };
 use serde::{Deserialize, Deserializer};
@@ -101,13 +102,6 @@ impl<T> Entry<T> {
     }
 }
 
-pub fn valid_id(id: &str) -> bool {
-    !id.is_empty()
-        && id
-            .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
-}
-
 impl Manifest {
     pub fn parse(text: &str) -> Result<Self, String> {
         let m: Self = toml::from_str(text).map_err(|e| e.to_string())?;
@@ -147,8 +141,8 @@ impl Manifest {
             icon: self.icon.clone(),
             source: self.source.clone().map(Value::Object),
             settings: self.settings.clone().map(Value::Object),
-            problem: None,
             slow: self.slow,
+            ..Info::default()
         }
     }
 

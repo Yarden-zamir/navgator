@@ -1,4 +1,4 @@
-//! A form: what an action needs to know, tags, a note, a name or a source.
+//! A form: what an action needs to know, tags, a note or a name.
 
 use super::{News, Overlay, Shell};
 use crate::components::input;
@@ -6,23 +6,11 @@ use gpui::{prelude::*, Context, Entity, SharedString, Subscription, Window};
 use gpui_component::input::{InputEvent, InputState};
 use navgator_core::{
     command::{Chord, Command},
-    item::{Item, ItemId},
+    item::Item,
     plugin::{Action, Cancel, Event, Field, FieldKind, Outlook, Suggestion, Values},
     problem::Problem,
 };
-use serde_json::Value;
 use std::sync::Arc;
-
-/// What the form is for.
-#[derive(Clone, Debug, PartialEq)]
-pub enum Done {
-    Action(Action),
-    Tags(ItemId),
-    Note(ItemId),
-    Name(ItemId),
-    /// A new source with this plugin.
-    Source(String),
-}
 
 pub struct FormField {
     pub field: Field,
@@ -36,7 +24,7 @@ pub struct Form {
     pub note: SharedString,
     /// What the button says.
     pub verb: SharedString,
-    pub done: Done,
+    pub action: Action,
     pub item: Option<Arc<Item>>,
     pub fields: Vec<FormField>,
     pub active: usize,
@@ -184,7 +172,7 @@ impl Shell {
         &mut self,
         title: impl Into<SharedString>,
         verb: &'static str,
-        done: Done,
+        action: Action,
         item: Option<Arc<Item>>,
         fields: Vec<Field>,
         window: &mut Window,
@@ -236,7 +224,7 @@ impl Shell {
             title: title.into(),
             note: note.into(),
             verb: verb.into(),
-            done,
+            action,
             item,
             fields,
             active: 0,
@@ -263,33 +251,7 @@ impl Shell {
     ) {
         let fields = action.fields.clone();
         let title = action.label.clone();
-        self.show_form(
-            title,
-            "Do it",
-            Done::Action(action),
-            item,
-            fields,
-            window,
-            cx,
-        );
-    }
-
-    /// A form from the schema that the plugin gives for its sources.
-    pub(super) fn add_source(&mut self, plugin: &str, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(info) = self.host.plugins().find(|info| info.id == plugin).cloned() else {
-            return;
-        };
-        let schema = info.source.unwrap_or_default();
-        let mut fields = schema_fields(&schema);
-        fields.push(Field {
-            id: "name".to_string(),
-            label: "Name".to_string(),
-            hint: format!("For searches, as in in:{plugin}"),
-            ..Field::default()
-        });
-        let title = format!("Add a source: {}", info.name);
-        let done = Done::Source(plugin.to_string());
-        self.show_form(title, "Add", done, None, fields, window, cx);
+        self.show_form(title, "Do it", action, item, fields, window, cx);
     }
 
     fn form_focus(&mut self, input: &Entity<InputState>, cx: &mut Context<Self>) {
@@ -311,7 +273,6 @@ impl Shell {
     pub(super) fn form_changed(&mut self, _: &mut Window, cx: &mut Context<Self>) {
         self.counter += 1;
         let turn = self.counter;
-        let known = self.host.catalog();
         let Some(Overlay::Form(form)) = &mut self.overlay else {
             return;
         };
@@ -323,45 +284,19 @@ impl Shell {
         let Some(field) = form.fields.get(form.active) else {
             return;
         };
-        match &form.done {
-            Done::Action(action) => {
-                form.outlook = self.host.outlook(item, action, &values);
-                if matches!(field.field.kind, FieldKind::Pick | FieldKind::Folder) {
-                    let send = self.news.clone();
-                    form.suggesting =
-                        self.host
-                            .suggest(item, action, &field.field.id, &values, move |event| {
-                                if let Event::Item(suggestions) = event {
-                                    let _ = send.send(News::Suggested(turn, suggestions));
-                                }
-                            });
-                } else {
-                    form.suggestions.clear();
+        let action = &form.action;
+        form.outlook = self.host.outlook(item, action, &values);
+        if matches!(field.field.kind, FieldKind::Pick | FieldKind::Folder) {
+            let send = self.news.clone();
+            let answer = move |event| {
+                if let Event::Item(suggestions) = event {
+                    let _ = send.send(News::Suggested(turn, suggestions));
                 }
-            }
-            Done::Tags(_) => {
-                let text = field.text(cx);
-                let word = text.rsplit(' ').next().unwrap_or("").to_lowercase();
-                let have = text.split_whitespace().collect::<Vec<_>>();
-                let mut counts = std::collections::BTreeMap::<&str, usize>::new();
-                for tag in known.entries.iter().flat_map(|entry| &entry.item.tags) {
-                    if tag.to_lowercase().contains(&word) && !have.contains(&tag.as_str()) {
-                        *counts.entry(tag).or_default() += 1;
-                    }
-                }
-                let mut tags = counts.into_iter().collect::<Vec<_>>();
-                tags.sort_by_key(|(_, count)| std::cmp::Reverse(*count));
-                form.suggestions = tags
-                    .into_iter()
-                    .take(8)
-                    .map(|(tag, count)| Suggestion {
-                        value: tag.to_string(),
-                        about: format!("{count} items"),
-                        ..Suggestion::default()
-                    })
-                    .collect();
-            }
-            _ => {}
+            };
+            let id = &field.field.id;
+            form.suggesting = self.host.suggest(item, action, id, &values, answer);
+        } else {
+            form.suggestions.clear();
         }
         cx.notify();
     }
@@ -373,15 +308,7 @@ impl Shell {
         let Some(value) = form.suggestions.get(at).map(|one| one.value.clone()) else {
             return;
         };
-        let tags = matches!(form.done, Done::Tags(_));
         let active = form.active;
-        let text = form.fields[active].text(cx);
-        let value = if tags {
-            let before = text.rfind(' ').map_or("", |at| &text[..=at]);
-            format!("{before}{value} ")
-        } else {
-            value
-        };
         form.fields[active].set(&value, window, cx);
         self.form_changed(window, cx);
         self.apply_focus(window, cx);
@@ -449,88 +376,5 @@ impl Shell {
         }
         cx.notify();
         true
-    }
-}
-
-/// Fields from a JSON schema: texts, numbers, switches, choices and lists.
-fn schema_fields(schema: &Value) -> Vec<Field> {
-    let required = |key: &str| {
-        schema["required"]
-            .as_array()
-            .is_some_and(|all| all.iter().any(|one| one == key))
-    };
-    let properties = schema["properties"].as_object();
-    let mut fields = properties
-        .into_iter()
-        .flatten()
-        // The app asks for these itself.
-        .filter(|(key, _)| !matches!(key.as_str(), "plugin" | "name" | "off"))
-        .map(|(key, schema)| {
-            let text = |name: &str| schema[name].as_str().map(str::to_string);
-            let default = match &schema["default"] {
-                Value::Null => String::new(),
-                Value::String(text) => text.clone(),
-                Value::Array(all) => all
-                    .iter()
-                    .filter_map(Value::as_str)
-                    .collect::<Vec<_>>()
-                    .join(", "),
-                other => other.to_string(),
-            };
-            let choices = schema["enum"].as_array().map(|all| {
-                all.iter()
-                    .filter_map(Value::as_str)
-                    .map(|value| Suggestion {
-                        value: value.to_string(),
-                        ..Suggestion::default()
-                    })
-                    .collect::<Vec<_>>()
-            });
-            Field {
-                id: key.clone(),
-                label: text("title").unwrap_or_else(|| key.replace('_', " ")),
-                hint: text("description").unwrap_or_default(),
-                value: default,
-                required: required(key),
-                kind: match (choices, schema["type"].as_str()) {
-                    (Some(choices), _) => FieldKind::Choice(choices),
-                    (None, Some("boolean")) => FieldKind::Switch,
-                    _ => FieldKind::Text,
-                },
-                only: None,
-                takes: Vec::new(),
-            }
-        })
-        .collect::<Vec<_>>();
-    fields.sort_by_key(|field| !field.required);
-    fields
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn a_schema_becomes_fields() {
-        let schema = serde_json::json!({
-            "required": ["path"],
-            "properties": {
-                "depth": { "type": "integer", "default": 4 },
-                "hide": { "type": "array", "default": ["a", "b"] },
-                "name": { "type": "string" },
-                "path": { "type": "string", "title": "Folder", "description": "Such as ~/code" },
-                "show": { "enum": ["mine", "all"] },
-                "deep": { "type": "boolean" }
-            }
-        });
-        let fields = schema_fields(&schema);
-        assert_eq!(fields[0].label, "Folder");
-        assert!(fields[0].required && fields[0].hint.contains("~/code"));
-        let field = |id: &str| fields.iter().find(|field| field.id == id).expect(id);
-        assert_eq!(field("depth").value, "4");
-        assert_eq!(field("hide").value, "a, b");
-        assert_eq!(field("deep").kind, FieldKind::Switch);
-        assert!(matches!(&field("show").kind, FieldKind::Choice(all) if all.len() == 2));
-        assert!(!fields.iter().any(|field| field.id == "name"));
     }
 }

@@ -1,6 +1,9 @@
 use super::*;
 use crate::world::Mac;
-use navgator_core::world::Place;
+use navgator_core::{
+    starter::{valid_id, FOLDER},
+    world::Place,
+};
 use std::{collections::HashSet, sync::Arc};
 
 struct Unavailable(Info);
@@ -35,15 +38,16 @@ fn broken(path: &Path, problem: Problem) -> Arc<dyn Plugin> {
         id,
         name,
         problem: Some(problem),
+        folder: Some(path.to_string_lossy().into_owned()),
         ..Info::default()
     }))
 }
 
 pub fn find(world: &Mac) -> Vec<Arc<dyn Plugin>> {
-    discover(&world.folder(Place::Config).join("plugins"))
+    discover(&world.folder(Place::Config).join(FOLDER))
 }
 
-pub(super) fn discover(root: &Path) -> Vec<Arc<dyn Plugin>> {
+pub(crate) fn discover(root: &Path) -> Vec<Arc<dyn Plugin>> {
     let error = |e: std::io::Error| {
         broken(
             root,

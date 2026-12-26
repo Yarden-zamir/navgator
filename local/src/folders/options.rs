@@ -11,13 +11,16 @@ use std::path::{Path, PathBuf};
 #[serde(deny_unknown_fields)]
 struct Entry {
     /// A folder with projects, one project, or a file, such as ~/code.
+    #[schemars(title = "Folder")]
     path: String,
     /// How many levels to list. 0 is the folder itself. Without it, navgator
     /// looks for repos, at most 4 levels deep.
     #[serde(default)]
+    #[schemars(title = "Levels")]
     depth: Option<usize>,
     /// Names or paths to leave out, such as "archive", "*.old" or "~/code/tmp".
     #[serde(default)]
+    #[schemars(title = "Leave out")]
     hide: Vec<String>,
 }
 
@@ -49,7 +52,19 @@ impl Options {
     }
 
     pub fn schema() -> Value {
-        serde_json::to_value(schemars::schema_for!(Entry)).expect("the schema is JSON")
+        let schema = schemars::schema_for!(Entry);
+        let mut schema = serde_json::to_value(schema).expect("the schema is JSON");
+        schema["properties"]["path"]["suggest"] = true.into();
+        schema
+    }
+
+    /// Look a few levels into this folder.
+    pub fn below(path: PathBuf, depth: usize) -> Self {
+        Self {
+            path,
+            depth: Some(depth),
+            hide: Vec::new(),
+        }
     }
 
     pub fn hides(&self, path: &Path, name: &str) -> bool {

@@ -168,6 +168,62 @@ impl World for Mac {
         })
     }
 
+    fn list(&self, place: Place, folder: &str) -> Result<Vec<String>, Problem> {
+        let path = self.folder(place).join(folder);
+        let bad = |error: std::io::Error| {
+            Problem::new(format!("Cannot list {}", path.display())).because(error)
+        };
+        let entries = match fs::read_dir(&path) {
+            Ok(entries) => entries,
+            Err(error) if error.kind() == ErrorKind::NotFound => return Ok(Vec::new()),
+            Err(error) => return Err(bad(error)),
+        };
+        let mut names = Vec::new();
+        for entry in entries {
+            let entry = entry.map_err(bad)?;
+            // A link to a file counts as one: many keep their files elsewhere.
+            if let (true, Ok(name)) = (entry.path().is_file(), entry.file_name().into_string()) {
+                names.push(name);
+            }
+        }
+        names.sort();
+        Ok(names)
+    }
+
+    fn path(&self, place: Place, name: &str) -> Option<String> {
+        let path = self.folder(place).join(name);
+        Some(path.to_string_lossy().into_owned())
+    }
+
+    fn size(&self, place: Place) -> u64 {
+        size(self.folder(place))
+    }
+
+    fn clear_cache(&self) -> Result<(), Problem> {
+        let folder = self.folder(Place::Cache);
+        let bad = |error: std::io::Error| {
+            Problem::new("Cannot clear the cache").because(format!("{}: {error}", folder.display()))
+        };
+        let entries = match fs::read_dir(folder) {
+            Ok(entries) => entries,
+            Err(error) if error.kind() == ErrorKind::NotFound => return Ok(()),
+            Err(error) => return Err(bad(error)),
+        };
+        for entry in entries {
+            let entry = entry.map_err(bad)?;
+            // The files beside the folders are the socket and the lock of the
+            // app that runs.
+            if entry.file_type().map_err(bad)?.is_dir() {
+                match fs::remove_dir_all(entry.path()) {
+                    // A worker wrote a file meanwhile. It is a new one.
+                    Err(error) if error.kind() == ErrorKind::DirectoryNotEmpty => {}
+                    result => result.map_err(bad)?,
+                }
+            }
+        }
+        Ok(())
+    }
+
     fn output(
         &self,
         program: &str,
@@ -185,6 +241,21 @@ impl World for Mac {
             Err(_) => path.to_string(),
         }
     }
+}
+
+/// All files below a folder. What cannot be read counts as nothing.
+fn size(folder: &Path) -> u64 {
+    let entries = fs::read_dir(folder).into_iter().flatten().flatten();
+    entries
+        .filter_map(|entry| {
+            let facts = entry.metadata().ok()?;
+            Some(if facts.is_dir() {
+                size(&entry.path())
+            } else {
+                facts.len()
+            })
+        })
+        .sum()
 }
 
 /// Write next to the file, then move it into place. A link, such as a config
@@ -245,6 +316,39 @@ mod tests {
         assert_eq!(fs::read_to_string(&real).expect("readable"), "new");
         let show = |name: &str| mac.show_path(&folder.path().join(name).to_string_lossy());
         assert_eq!(show("x/y"), "~/x/y");
+    }
+
+    #[test]
+    fn the_cache_goes_and_the_rest_stays() {
+        let folder = tempfile::tempdir().expect("a folder");
+        let mac = mac(folder.path());
+        assert_eq!(mac.size(Place::Cache), 0);
+        mac.clear_cache().expect("nothing to clear is fine");
+        mac.write(Place::Cache, "items/a.json", "12345")
+            .expect("writable");
+        mac.write(Place::Cache, "app.lock", "").expect("writable");
+        mac.write(Place::User, "marks.json", "{}")
+            .expect("writable");
+        assert_eq!(mac.size(Place::Cache), 5);
+        mac.clear_cache().expect("it clears");
+        assert_eq!(mac.size(Place::Cache), 0);
+        let there = |place, name| mac.read(place, name).expect("readable").is_some();
+        assert!(!there(Place::Cache, "items/a.json"));
+        assert!(there(Place::Cache, "app.lock") && there(Place::User, "marks.json"));
+    }
+
+    #[test]
+    fn a_folder_of_ours_has_its_files() {
+        let folder = tempfile::tempdir().expect("a folder");
+        let mac = mac(folder.path());
+        let themes = |mac: &Mac| mac.list(Place::Config, "themes").expect("readable");
+        assert!(themes(&mac).is_empty());
+        for name in ["themes/b.toml", "themes/a.toml", "themes/more/c.toml"] {
+            mac.write(Place::Config, name, "").expect("writable");
+        }
+        assert_eq!(themes(&mac), ["a.toml", "b.toml"]);
+        let path = mac.path(Place::Config, "themes").expect("a Mac has paths");
+        assert!(Path::new(&path).is_dir());
     }
 
     #[test]

@@ -13,6 +13,7 @@ struct Hotkeys {
 
 thread_local! {
     static HOTKEYS: RefCell<Option<Hotkeys>> = const { RefCell::new(None) };
+    static ASKED: RefCell<String> = const { RefCell::new(String::new()) };
 }
 
 /// Start to listen. Call once, on the main thread.
@@ -32,9 +33,15 @@ pub fn listen(requests: UnboundedSender<Request>) -> Result<(), Problem> {
     Ok(())
 }
 
+/// The last key that the app wanted. A test has no other way to see it.
+pub fn asked_hotkey() -> String {
+    ASKED.with_borrow(Clone::clone)
+}
+
 /// Use this key in place of the current one. When macOS refuses it, the
 /// current one stays. "off" is no key.
 pub fn set_hotkey(text: &str) -> Result<(), Problem> {
+    ASKED.set(text.to_string());
     let chord = match text {
         "off" | "none" | "" => None,
         text => Some(text.parse::<Chord>().map_err(|error| {

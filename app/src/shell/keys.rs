@@ -1,6 +1,6 @@
 //! Where a keystroke goes.
 
-use super::{Overlay, PaneId, Shell};
+use super::{settings::Took, Overlay, PaneId, Shell};
 use crate::{keys, ui::Ui};
 use gpui::{Context, Keystroke, Subscription, WeakEntity, Window};
 use navgator_core::command::{Bound, Chord, Command, Where};
@@ -120,6 +120,16 @@ impl Shell {
         if let Some(Overlay::Actions(menu)) = &self.overlay {
             if menu.editor.as_ref().is_some_and(|e| e.recording_key) {
                 return self.action_menu_key(None, keystroke, &chords[0], window, cx);
+            }
+        }
+        if let Some(Overlay::Settings(page)) = &self.overlay {
+            let took = page
+                .clone()
+                .update(cx, |page, cx| page.on_key(chords, window, cx));
+            match took {
+                Took::Yes => return true,
+                Took::Text => return false,
+                Took::No => {}
             }
         }
         let place = match &self.overlay {

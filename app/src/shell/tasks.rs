@@ -1,6 +1,6 @@
 //! Actions that run, and what comes out of them.
 
-use super::{Again, Done, News, Overlay, Shell};
+use super::{Again, News, Overlay, Shell};
 use crate::platform;
 use gpui::{Context, Window};
 use navgator_core::{
@@ -308,32 +308,14 @@ impl Shell {
             return cx.notify();
         }
         let values = form.values(cx);
-        let done = form.done.clone();
+        let action = form.action.clone();
         let item = form.item.clone();
-        let result = match &done {
-            Done::Action(action) => {
-                let (action, before) = (action.clone(), self.counter);
-                self.start_now(action, item, values, window, cx);
-                if let Some(Overlay::Form(form)) = &mut self.overlay {
-                    form.running = Some(before + 1);
-                    form.problem = None;
-                }
-                return cx.notify();
-            }
-            Done::Tags(id) | Done::Note(id) | Done::Name(id) => {
-                let text = values.values().next().cloned().unwrap_or_default();
-                self.mark(id, &done, &text)
-            }
-            Done::Source(plugin) => self.save_source(plugin, &values),
-        };
-        match result {
-            Ok(()) => self.close(window, cx),
-            Err(problem) => {
-                if let Some(Overlay::Form(form)) = &mut self.overlay {
-                    form.problem = Some(problem);
-                }
-                cx.notify();
-            }
+        let id = self.counter + 1;
+        self.start_now(action, item, values, window, cx);
+        if let Some(Overlay::Form(form)) = &mut self.overlay {
+            form.running = Some(id);
+            form.problem = None;
         }
+        cx.notify();
     }
 }

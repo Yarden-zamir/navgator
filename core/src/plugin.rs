@@ -48,7 +48,14 @@ pub struct Info {
     /// shows the last known list.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub slow: bool,
+    /// Where its files are, for a plugin that the user can edit.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub folder: Option<String>,
 }
+
+/// The `action` of [`Plugin::suggest`] for a field of a `[[sources]]` entry.
+/// The settings ask for the fields whose schema says `"suggest": true`.
+pub const SOURCE: &str = "source";
 
 /// One `[[sources]]` entry of the config, or a live search in it.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -66,6 +73,10 @@ pub struct Scan {
     /// The user asked to look again: what the plugin remembers is too old.
     #[serde(default)]
     pub fresh: bool,
+    /// The user has not saved this source yet and wants to see what it would
+    /// bring. Remember nothing of it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub trial: bool,
 }
 
 /// What a scan found. A failed scan sends a [`Problem`] and changes nothing, so

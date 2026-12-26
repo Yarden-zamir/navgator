@@ -1,6 +1,6 @@
 //! What each command does.
 
-use super::{Done, Overlay, PaneId, Request, Shell};
+use super::{settings, Overlay, PaneId, Request, Section, Shell};
 use crate::{
     choice::{self, Pick},
     platform,
@@ -9,6 +9,7 @@ use crate::{
 use gpui::{Context, Window};
 use navgator_core::{
     command::Command,
+    config::FILE,
     item::{kind, Item, ItemId},
     plugin::Effect,
     problem::Problem,
@@ -72,7 +73,8 @@ impl Shell {
             }
             Command::Group => {
                 let group = !self.config.list.group;
-                self.set("list.group", &group.into(), window, cx);
+                let what = format!("Group by folder: {}", if group { "on" } else { "off" });
+                self.set(&what, "list.group", &group.into(), window, cx);
             }
             // The preview of git lists them. It takes this command itself when
             // it can show them at once.
@@ -85,8 +87,14 @@ impl Shell {
                 self.set_search(">", window, cx);
             }
             Command::Themes => self.show_themes(window, cx),
-            Command::Settings => self.show_overlay(Overlay::Settings, window, cx),
-            Command::Sources => self.show_sources(window, cx),
+            Command::Settings => self.open_settings(Section::Look, window, cx),
+            Command::OpenConfig => self.open_config(window, cx),
+            Command::Undo | Command::Redo => {
+                if let Some(page) = self.settings() {
+                    page.update(cx, |page, cx| page.step(command == Command::Redo, cx));
+                }
+            }
+            Command::Sources => self.open_settings(Section::Sources, window, cx),
             Command::Keys => self.show_overlay(Overlay::Keys, window, cx),
             Command::Density => {
                 let choices = choice::densities(self.config.look.density);
@@ -133,7 +141,11 @@ impl Shell {
         if let Err(problem) = self.saved.save(&self.host) {
             self.trouble(problem, window, cx);
         }
-        self.say(format!("{:.0} %", self.saved.zoom * 100.), window, cx);
+        let zoom = self.saved.zoom;
+        if let Some(page) = self.settings() {
+            page.update(cx, |page, cx| page.zoomed(zoom, cx));
+        }
+        self.say(format!("{:.0} %", zoom * 100.), window, cx);
         self.apply_look(cx);
     }
 
@@ -148,7 +160,7 @@ impl Shell {
             return self.pick(pick, window, cx);
         }
         if list.lines.get(list.at) == Some(&crate::list::Line::Add) {
-            return self.show_sources(window, cx);
+            return self.open_settings(Section::Sources, window, cx);
         }
         let at = list.at;
         let Some(target) = self.target.clone() else {
@@ -176,8 +188,15 @@ impl Shell {
         match pick {
             Pick::Does(does) => self.run(&does, window, cx),
             Pick::Run(action, item) => self.start((*action).clone(), item, window, cx),
-            Pick::Set(key, value) => self.set(key, &value, window, cx),
-            Pick::Source(plugin) => self.add_source(&plugin, window, cx),
+            Pick::Set(key, value) => {
+                let name = key.rsplit('.').next().unwrap_or(key).replace('_', " ");
+                let what = match value.as_str() {
+                    Some(value) => format!("{name}: {value}"),
+                    None => format!("{name}: {value}"),
+                };
+                self.set(&what, key, &value, window, cx);
+            }
+            Pick::Settings(section) => self.open_settings(section, window, cx),
         }
     }
 
@@ -208,6 +227,18 @@ impl Shell {
         let item = item.clone();
         self.list
             .update(cx, |list, cx| list.start_edit(kind, &item, window, cx));
+    }
+
+    /// Open the config in the editor of the user. What they save there shows at
+    /// once.
+    fn open_config(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Err(problem) = settings::ensure_config(&self.host) {
+            return self.trouble(problem, window, cx);
+        }
+        match settings::open_effect(&self.host, FILE) {
+            Some(effect) => self.perform(effect, window, cx),
+            None => self.say("There are no files here", window, cx),
+        }
     }
 
     fn copy_path(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -271,25 +302,6 @@ impl Shell {
             ),
             Err(problem) => self.trouble(problem, window, cx),
         }
-    }
-
-    pub(super) fn mark(&mut self, id: &ItemId, done: &Done, text: &str) -> Result<(), Problem> {
-        let text = text.trim();
-        let some = (!text.is_empty()).then(|| text.to_string());
-        self.host.mark(id, |mark| match done {
-            Done::Tags(_) => {
-                let mut tags = Vec::new();
-                for tag in text.split([',', ' ']) {
-                    let tag = tag.trim().trim_start_matches('#').to_string();
-                    if !tag.is_empty() && !tags.contains(&tag) {
-                        tags.push(tag);
-                    }
-                }
-                mark.tags = Some(tags);
-            }
-            Done::Note(_) => mark.note = some,
-            _ => mark.name = some,
-        })
     }
 
     // ------------------------------------------------------------ requests

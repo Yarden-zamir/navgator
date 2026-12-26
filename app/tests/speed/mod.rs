@@ -2,6 +2,7 @@
 
 use crate::{demo, Ui};
 use gpui::{px, size};
+use navgator_app::shell::Section;
 use std::time::{Duration, Instant};
 
 fn report(what: &str, mut times: Vec<Duration>) {
@@ -49,6 +50,19 @@ pub fn real() {
     ui.picture("search");
     ui.keys("cmd-k");
     ui.picture("actions");
+    ui.keys("escape");
+    let mut opened = Vec::new();
+    for section in Section::ALL {
+        let start = Instant::now();
+        ui.with(|shell, window, cx| shell.open_settings(section, window, cx));
+        ui.cx.run_until_parked();
+        opened.push(start.elapsed());
+        // The plugins look around in the background.
+        std::thread::sleep(Duration::from_millis(900));
+        ui.settle();
+        ui.picture(&format!("settings-{}", section.title().to_lowercase()));
+    }
+    report("a section of the settings", opened);
     drop(ui);
     measure(host);
 }
@@ -58,6 +72,14 @@ pub fn measure(host: std::sync::Arc<navgator_core::host::Host>) {
     let mut typed = Vec::new();
     let mut moved = Vec::new();
     let mut shown = Vec::new();
+    let mut settings = Vec::new();
+    for section in Section::ALL.into_iter().cycle().take(45) {
+        let start = Instant::now();
+        ui.with(|shell, window, cx| shell.open_settings(section, window, cx));
+        ui.cx.run_until_parked();
+        settings.push(start.elapsed());
+    }
+    ui.keys("escape");
     for _ in 0..20 {
         for letter in ["t", "i", "d", "e", "space", "l", "a"] {
             typed.push(key(&mut ui, letter));
@@ -80,4 +102,5 @@ pub fn measure(host: std::sync::Arc<navgator_core::host::Host>) {
     report("a letter in the search", typed);
     report("a step in the list", moved);
     report("show the panel", shown);
+    report("a section of the settings", settings);
 }

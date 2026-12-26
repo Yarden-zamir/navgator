@@ -9,13 +9,14 @@ mod form;
 mod hold;
 mod keys;
 mod overlay;
-mod settings;
+pub mod settings;
 mod state;
 mod tasks;
 
 pub use create::{actions::ActionMenu, CreateSheet};
-pub use form::{Done, Form, FormField};
+pub use form::{Form, FormField};
 pub use overlay::{Again, Menu, Overlay};
+pub use settings::{Page, Section};
 pub use state::Saved;
 pub use tasks::Run;
 
@@ -26,6 +27,7 @@ use crate::{
     theme::{self, Palette},
     ui::{Metrics, Ui},
 };
+use config::Edits;
 use gpui::{
     prelude::*, Context, Entity, FocusHandle, Focusable, Pixels, ScrollHandle, Subscription, Task,
     WeakEntity, Window,
@@ -41,6 +43,7 @@ use navgator_core::{
     theme as core_theme,
     world::Place,
 };
+use settings::SettingsEvent;
 use std::{collections::BTreeMap, sync::Arc, time::Duration};
 use tokio::sync::mpsc::{unbounded_channel, UnboundedReceiver, UnboundedSender};
 
@@ -142,7 +145,11 @@ pub struct Shell {
     /// What Enter opens.
     pub target: Option<Arc<Item>>,
     pub saved: Saved,
-    pub themes: Vec<core_theme::Theme>,
+    pub themes: settings::Themes,
+    /// Every change of a setting, to take it back.
+    edits: Edits,
+    /// The settings, while a dialog that they opened is above them.
+    behind: Option<Entity<Page>>,
     root: FocusHandle,
     news: UnboundedSender<News>,
     hold: Hold,
@@ -153,7 +160,10 @@ pub struct Shell {
     /// The last width of the window, for the drag of the line.
     page: Pixels,
     overlay_scroll: ScrollHandle,
+    /// The chosen theme that is not there, as the user knows by now.
+    lost_theme: Option<String>,
     _live: Option<Task<()>>,
+    _settings: Option<Subscription>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -198,7 +208,9 @@ impl Shell {
             actions: Vec::new(),
             target: None,
             saved,
-            themes: core_theme::builtin(),
+            themes: settings::Themes::default(),
+            edits: Edits::new(Arc::clone(&host)),
+            behind: None,
             root: cx.focus_handle(),
             news,
             hold: Hold::default(),
@@ -208,7 +220,9 @@ impl Shell {
             looked: host.world().now(),
             page: gpui::px(0.),
             overlay_scroll: ScrollHandle::new(),
+            lost_theme: None,
             _live: None,
+            _settings: None,
             _subscriptions: subscriptions,
             host,
         };
@@ -241,11 +255,18 @@ impl Shell {
                         all.iter()
                             .any(|news| matches!(news, News::Changed(have) if have == change))
                     };
-                    if changed(&Change::Config) {
+                    if changed(&Change::Config) || changed(&Change::Themes) {
                         this.use_config(window, cx);
+                    }
+                    if changed(&Change::Plugins) {
+                        this.ask_plugins_again(window, cx);
                     }
                     if changed(&Change::Catalog) || changed(&Change::Config) {
                         this.list.update(cx, |list, cx| list.refresh(cx));
+                    }
+                    if let Some(page) = this.settings() {
+                        let (themes, plugins) = (this.themes.clone(), changed(&Change::Plugins));
+                        page.update(cx, |page, cx| page.news(themes, plugins, cx));
                     }
                     for news in all {
                         this.on_news(news, window, cx);
@@ -281,7 +302,7 @@ impl Shell {
 
     fn use_config(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.config = self.host.config();
-        self.read_theme(window, cx);
+        self.read_themes(window, cx);
         let list = self.config.list;
         self.list.update(cx, |view, _| {
             view.ask.sort = list.sort;
@@ -293,30 +314,104 @@ impl Shell {
         self.apply_look(cx);
     }
 
-    /// A theme that is not built in is a file in the config folder.
-    fn read_theme(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.themes = core_theme::builtin();
-        let id = &self.config.look.theme;
-        if core_theme::find(id).is_none() {
-            let name = format!("themes/{id}.toml");
-            let read = self.host.world().read(Place::Config, &name);
-            let theme =
-                read.and_then(|text| match text {
-                    Some(text) => core_theme::parse(&text),
-                    None => Err(Problem::new(format!("There is no theme {id:?}")).because(
-                        format!("It is not built in, and {name} is not in the config folder."),
-                    )),
-                });
-            match theme {
+    /// The built-in themes and those of the user, which are files in the config
+    /// folder. The name of the file is the id.
+    fn read_themes(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let mut themes = settings::Themes {
+            all: core_theme::builtin(),
+            broken: Vec::new(),
+        };
+        let world = self.host.world();
+        let names = world
+            .list(Place::Config, "themes")
+            .unwrap_or_else(|problem| {
+                themes.broken.push(("themes".to_string(), problem));
+                Vec::new()
+            });
+        for id in names.iter().filter_map(|name| name.strip_suffix(".toml")) {
+            let read = world.read(Place::Config, &format!("themes/{id}.toml"));
+            match read.and_then(|text| core_theme::parse(&text.unwrap_or_default())) {
                 Ok(mut theme) => {
-                    theme.id.clone_from(id);
-                    self.themes.push(theme);
+                    theme.id = id.to_string();
+                    // A file with the name of a built-in theme replaces it.
+                    themes.all.retain(|have| have.id != theme.id);
+                    themes.all.push(theme);
                 }
-                Err(problem) => self.trouble(problem, window, cx),
+                Err(problem) => themes.broken.push((id.to_string(), problem)),
             }
         }
-        let themes = self.themes.clone();
-        self.list.update(cx, |list, _| list.themes = themes);
+        let id = &self.config.look.theme;
+        let there = themes
+            .all
+            .iter()
+            .any(|theme| theme.id.eq_ignore_ascii_case(id));
+        let problem = (!there).then(|| {
+            let broken = themes.broken.iter().find(|(broken, _)| broken == id);
+            broken.map_or_else(
+                || {
+                    Problem::new(format!("There is no theme {id:?}")).because(format!(
+                        "It is not built in, and themes/{id}.toml is not in the config folder."
+                    ))
+                },
+                |(_, problem)| problem.clone(),
+            )
+        });
+        // Say it once, not with each change of another setting.
+        let known = self.themes.all.iter().any(|theme| theme.id == *id);
+        let said = self.lost_theme.as_ref() == Some(id) && !known;
+        self.lost_theme = problem.is_some().then(|| id.clone());
+        let all = themes.all.clone();
+        self.themes = themes;
+        self.list.update(cx, |list, _| list.themes = all);
+        if let Some(problem) = problem.filter(|_| !said) {
+            self.trouble(problem, window, cx);
+        }
+    }
+
+    /// The open settings, also behind a dialog.
+    fn settings(&self) -> Option<Entity<Page>> {
+        match &self.overlay {
+            Some(Overlay::Settings(page)) => Some(page.clone()),
+            _ => self.behind.clone(),
+        }
+    }
+
+    /// Nobody presses the new key any more. The key from everywhere sleeps
+    /// while it is recorded, and must not sleep on.
+    pub(super) fn stop_recording(&self, cx: &mut Context<Self>) {
+        if let Some(page) = self.settings() {
+            page.update(cx, |page, cx| {
+                page.stop_recording();
+                cx.notify();
+            });
+        }
+    }
+
+    pub fn open_settings(&mut self, section: Section, window: &mut Window, cx: &mut Context<Self>) {
+        let page = self.settings().unwrap_or_else(|| {
+            let (host, edits) = (Arc::clone(&self.host), self.edits.clone());
+            let (themes, zoom) = (self.themes.clone(), self.saved.zoom);
+            let page = cx.new(|cx| Page::new(host, edits, themes, zoom, window, cx));
+            self._settings = Some(
+                cx.subscribe_in(&page, window, |this, _, event, window, cx| {
+                    match event.clone() {
+                        SettingsEvent::Do(effect) => this.perform(effect, window, cx),
+                        SettingsEvent::Say(text) => this.say(text, window, cx),
+                    }
+                }),
+            );
+            page
+        });
+        page.update(cx, |page, cx| page.open(section, window, cx));
+        self.show_overlay(Overlay::Settings(page), window, cx);
+    }
+
+    /// Another plugin may do other things with the selected item.
+    fn ask_plugins_again(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.target = None;
+        self.preview
+            .update(cx, |preview, cx| preview.show(None, window, cx));
+        self.selected(window, cx);
     }
 
     /// Install the theme that the user looks at in the menu, else the chosen
@@ -324,11 +419,11 @@ impl Shell {
     pub fn apply_look(&mut self, cx: &mut Context<Self>) {
         let look = &self.config.look;
         let name = match &self.overlay {
-            Some(Overlay::Themes(at)) => &self.themes[*at].id,
+            Some(Overlay::Themes(at)) => &self.themes.all[*at].id,
             _ => &look.theme,
         };
         let dark = theme::is_dark(look.mode, cx);
-        let palette = Palette::new(&core_theme::resolve(name, &self.themes), dark);
+        let palette = Palette::new(&core_theme::resolve(name, &self.themes.all), dark);
         let size = Metrics::new(look.density);
         let rem = look.size * self.saved.zoom;
         let ui = Ui::get(cx);
@@ -419,7 +514,17 @@ impl Shell {
             self.wide = false;
         }
         self.pane = pane;
-        let list = pane == PaneId::List;
+        self.mark_panes(cx);
+        self.apply_focus(window, cx);
+        cx.notify();
+    }
+
+    /// Each pane shows whether it has the keyboard. The settings lie beside the
+    /// list, and then none of them has it.
+    fn mark_panes(&self, cx: &mut Context<Self>) {
+        let free = !matches!(self.overlay, Some(Overlay::Settings(_)));
+        let list = free && self.pane == PaneId::List;
+        let preview = free && self.pane == PaneId::Preview;
         self.list.update(cx, |view, cx| {
             if view.focused != list {
                 view.focused = list;
@@ -427,13 +532,11 @@ impl Shell {
             }
         });
         self.preview.update(cx, |view, cx| {
-            if view.focused == list {
-                view.focused = !list;
+            if view.focused != preview {
+                view.focused = preview;
                 cx.notify();
             }
         });
-        self.apply_focus(window, cx);
-        cx.notify();
     }
 
     /// Give the keyboard to the widget that the current state needs.
@@ -442,6 +545,9 @@ impl Shell {
             Some(Overlay::Form(form)) => form.input(),
             Some(Overlay::Create(sheet)) => sheet.input(),
             Some(Overlay::Actions(menu)) => menu.input(),
+            Some(Overlay::Settings(page)) => {
+                return page.update(cx, |page, cx| page.focus(window, cx));
+            }
             Some(_) => None,
             None if self.pane == PaneId::List => {
                 let list = self.list.read(cx);
@@ -537,6 +643,7 @@ impl Shell {
             return;
         }
         self.visible = false;
+        self.stop_recording(cx);
         // Without a choice, the shell that waits gets no path.
         self.picking = None;
         self.unhold(cx);
@@ -582,9 +689,12 @@ impl Shell {
     /// that would be lost from sight.
     fn blurred(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.unhold(cx);
+        self.stop_recording(cx);
         let work = matches!(
             self.overlay,
-            Some(Overlay::Form(_) | Overlay::Create(_) | Overlay::Progress(_) | Overlay::Settings)
+            Some(
+                Overlay::Form(_) | Overlay::Create(_) | Overlay::Progress(_) | Overlay::Settings(_)
+            )
         ) || matches!(
             &self.overlay,
             Some(Overlay::Actions(menu)) if menu.editor.is_some()

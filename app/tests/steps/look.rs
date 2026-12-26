@@ -1,7 +1,7 @@
 use crate::Ui;
 use gpui::{point, px, size, Modifiers, MouseButton};
 use navgator_app::{shell::PaneId, ui::Ui as Look};
-use navgator_core::{config::FILE, world::Place};
+use navgator_core::world::Place;
 
 pub fn zoom(ui: &mut Ui) {
     let rem = |ui: &mut Ui| ui.with(|_, window, _| f32::from(window.rem_size()));
@@ -39,25 +39,6 @@ pub fn themes(ui: &mut Ui) {
     ui.host.write_config(&text).expect("valid");
     ui.settle();
     assert!(ui.toast().contains("nope"), "{}", ui.toast());
-    ui.host.write_config(crate::demo::CONFIG).expect("valid");
-    ui.settle();
-}
-
-pub fn settings(ui: &mut Ui) {
-    ui.keys("cmd-,");
-    assert_eq!(ui.above(), "settings");
-    ui.shot("settings");
-    ui.keys("escape");
-    ui.text(">keyboard hide when");
-    ui.keys("enter");
-    assert!(!ui.host.config().app.hide_on_blur);
-    let text = ui
-        .host
-        .world()
-        .read(Place::Config, FILE)
-        .expect("readable")
-        .expect("a config");
-    assert!(text.starts_with("# The config of the UI checks"), "{text}");
     ui.host.write_config(crate::demo::CONFIG).expect("valid");
     ui.settle();
 }

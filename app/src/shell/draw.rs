@@ -5,12 +5,12 @@ use crate::{
     choice::sign,
     components::{problem_card, scrim, spinner, toast, Button, Dialog, Kind},
     platform,
-    theme::{dots, Palette},
+    theme::{dots, Palette, Shapes},
     ui::{Does, Ui},
 };
 use gpui::{
     div, prelude::*, px, relative, rems, Animation, AnimationExt, AnyElement, App, Context,
-    CursorStyle, DragMoveEvent, Pixels, StyleRefinement, Window,
+    CursorStyle, DragMoveEvent, Entity, Pixels, StyleRefinement, Window,
 };
 use navgator_core::command::{Bound, Command, Where};
 
@@ -18,6 +18,8 @@ use navgator_core::command::{Bound, Command, Where};
 const NARROW: f32 = 48.;
 /// A list needs no more than this, however wide the screen is.
 const LIST: f32 = 46.;
+/// Longer lines are hard to follow from the name to the control.
+const SETTINGS: f32 = 64.;
 
 /// The drag of the line between the panes.
 #[derive(Clone)]
@@ -379,10 +381,16 @@ impl Shell {
                 }
             },
         ));
+        // Above the footer, also that of the settings.
+        let above = if matches!(self.overlay, Some(Overlay::Settings(_))) {
+            ui.size.footer + 1.4
+        } else {
+            0.9
+        };
         Some(
             div()
                 .absolute()
-                .bottom(rems(ui.size.footer + 0.9))
+                .bottom(rems(ui.size.footer + above))
                 .left_0()
                 .right_0()
                 .flex()
@@ -446,13 +454,38 @@ impl Shell {
                     .into_any_element()
             }
             Overlay::Keys => self.keys_card(ui),
-            Overlay::Settings => self.settings_card(ui, cx),
+            Overlay::Settings(page) => return Some(self.beside(page.clone(), ui)),
         };
         Some(scrim(card, ui).into_any_element())
     }
-}
 
-/// The icon of a source of problems, for the settings.
-pub(super) fn source_sign(bad: bool) -> Option<navgator_core::item::Icon> {
-    sign(if bad { "\u{f071}" } else { "\u{f1c0}" })
+    /// The settings cover the preview. The list stays in sight and scrolls, and
+    /// a click on it closes them.
+    fn beside(&self, page: Entity<super::Page>, ui: &Ui) -> AnyElement {
+        let rem = px(ui.rem);
+        let palette = ui.palette;
+        let narrow = self.page < rem * NARROW;
+        let list = if narrow { px(0.) } else { self.list_width(rem) };
+        let gap = rem * 0.35;
+        let width = (self.page - list - gap * 2.).min(rem * SETTINGS);
+        div()
+            .id("beside")
+            .absolute()
+            .inset_0()
+            .block_mouse_except_scroll()
+            .on_click(|_, window, cx| Ui::run(&Command::Back.into(), window, cx))
+            .child(
+                div()
+                    .absolute()
+                    .top(gap)
+                    .bottom(rems(ui.size.footer) + rems(0.35))
+                    .left(list + gap)
+                    .w(width)
+                    .occlude()
+                    .card(&palette)
+                    .overflow_hidden()
+                    .child(page),
+            )
+            .into_any_element()
+    }
 }

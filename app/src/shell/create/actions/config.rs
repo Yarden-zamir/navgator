@@ -4,13 +4,7 @@
 use super::ActionEntry;
 use crate::shell::{Overlay, Shell};
 use gpui::{Context, Window};
-use navgator_core::{
-    config::{UserAction, FILE},
-    edit,
-    plugin::Action,
-    problem::Problem,
-    world::Place,
-};
+use navgator_core::{config::UserAction, plugin::Action, problem::Problem};
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
 
@@ -45,7 +39,13 @@ impl Shell {
         } else {
             value
         };
-        self.set("action_overrides", &path_val, window, cx);
+        self.set(
+            "Actions in the menu",
+            "action_overrides",
+            &path_val,
+            window,
+            cx,
+        );
         self.refresh_action_menu(cx);
     }
 
@@ -90,7 +90,13 @@ impl Shell {
                 );
             }
         };
-        self.set("action_overrides", &value, window, cx);
+        self.set(
+            "Order of the actions",
+            "action_overrides",
+            &value,
+            window,
+            cx,
+        );
         self.refresh_action_menu(cx);
     }
 
@@ -185,31 +191,18 @@ impl Shell {
         actions: &[UserAction],
         keys: &BTreeMap<String, String>,
     ) -> Result<(), Problem> {
-        let text = self
-            .host
-            .world()
-            .read(Place::Config, FILE)?
-            .unwrap_or_default();
-        let mut doc = edit::toml_to_json(&text)?;
-        let Some(root) = doc.as_object_mut() else {
-            return Err(Problem::new("The config file must be a table"));
-        };
-        if actions.is_empty() {
-            root.remove("actions");
-        } else {
-            root.insert(
-                "actions".to_string(),
-                serde_json::to_value(actions)
-                    .map_err(|error| Problem::new("Cannot serialize actions").because(error))?,
-            );
-        }
-        if keys.is_empty() {
-            root.remove("keys");
-        } else {
-            root.insert("keys".to_string(), json!(keys));
-        }
-        let updated = edit::apply_values(&text, &doc)?;
-        self.host.write_config(&updated)
+        let bad = |error| Problem::new("Cannot save the action").because(error);
+        let actions = serde_json::to_value(actions).map_err(bad)?;
+        self.edits.change("Your actions", |config| {
+            for (part, value) in [("actions", actions), ("keys", json!(keys))] {
+                let empty = value.as_array().is_some_and(Vec::is_empty)
+                    || value.as_object().is_some_and(serde_json::Map::is_empty);
+                match empty {
+                    true => config.remove(part),
+                    false => config.insert(part.to_string(), value),
+                };
+            }
+        })
     }
 }
 
@@ -241,38 +234,39 @@ fn unique_id(label: &str, existing: &[UserAction]) -> String {
 /// parts together.
 pub fn split_args(text: &str) -> Vec<String> {
     let mut args = Vec::new();
-    let mut current = String::new();
+    // `Some` once an argument began, so that "" counts as an empty one.
+    let mut current: Option<String> = None;
     let mut quote: Option<char> = None;
     for ch in text.chars() {
         match quote {
             Some(q) if ch == q => quote = None,
-            Some(_) => current.push(ch),
-            None if ch == '"' || ch == '\'' => quote = Some(ch),
-            None if ch.is_whitespace() => {
-                if !current.is_empty() {
-                    args.push(std::mem::take(&mut current));
-                }
+            Some(_) => current.get_or_insert_default().push(ch),
+            None if ch == '"' || ch == '\'' => {
+                quote = Some(ch);
+                current.get_or_insert_default();
             }
-            None => current.push(ch),
+            None if ch.is_whitespace() => args.extend(current.take()),
+            None => current.get_or_insert_default().push(ch),
         }
     }
-    if !current.is_empty() {
-        args.push(current);
-    }
+    args.extend(current);
     args
 }
 
+/// The text that [`split_args`] reads back as the same arguments.
 pub(super) fn join_args(args: &[String]) -> String {
-    args.iter()
-        .map(|arg| {
-            if arg.contains(char::is_whitespace) {
-                format!("\"{arg}\"")
-            } else {
-                arg.clone()
-            }
-        })
-        .collect::<Vec<_>>()
-        .join(" ")
+    let quoted = |arg: &String| {
+        let plain = !arg.contains(|ch: char| ch.is_whitespace() || ch == '"' || ch == '\'');
+        if plain && !arg.is_empty() {
+            arg.clone()
+        } else if !arg.contains('"') {
+            format!("\"{arg}\"")
+        } else {
+            // A single quote inside gets double quotes of its own.
+            format!("'{}'", arg.replace('\'', "'\"'\"'"))
+        }
+    };
+    args.iter().map(quoted).collect::<Vec<_>>().join(" ")
 }
 
 #[cfg(test)]
@@ -284,6 +278,23 @@ mod tests {
         let args = split_args(r#"open -a "Visual Studio Code" {path}"#);
         assert_eq!(args, ["open", "-a", "Visual Studio Code", "{path}"]);
         assert_eq!(join_args(&args), r#"open -a "Visual Studio Code" {path}"#);
+    }
+
+    #[test]
+    fn every_command_survives_the_editor() {
+        for args in [
+            vec![
+                "zsh",
+                "-c",
+                r#"exec "$HOME/bin/open" "$1""#,
+                "open",
+                "{path}",
+            ],
+            vec!["say", "it's", r#"both ' and ""#, "", "two\nlines"],
+        ] {
+            let args = args.into_iter().map(str::to_string).collect::<Vec<_>>();
+            assert_eq!(split_args(&join_args(&args)), args);
+        }
     }
 
     #[test]

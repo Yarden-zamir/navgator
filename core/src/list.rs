@@ -14,7 +14,10 @@ use std::{
 };
 
 pub use crate::list_complete::{chips, complete, Chip, ChipKind, Completion};
-pub use crate::list_rules::{rule_count, rule_counts, why_hidden, HiddenReason};
+pub use crate::list_rules::{
+    rule_count, rule_counts, rule_matches, suggest_rules, why_hidden, HiddenReason, Matches,
+    Suggested,
+};
 
 /// What the user asked for.
 #[derive(Clone, Debug, Default)]

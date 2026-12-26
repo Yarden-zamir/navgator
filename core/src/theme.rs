@@ -252,6 +252,46 @@ impl Theme {
     }
 }
 
+/// Text that is hard to read: its name, whether it is the dark one, and the
+/// contrast. WCAG asks for 4.5.
+pub fn faint(theme: &Theme) -> Vec<(&'static str, bool, f32)> {
+    let of = |dark: bool| {
+        let pairs = theme.palette(dark).text_pairs().into_iter();
+        pairs.filter_map(move |(name, text, fill)| {
+            let contrast = text.contrast(fill);
+            (contrast < 4.5).then_some((name, dark, contrast))
+        })
+    };
+    of(false).chain(of(true)).collect()
+}
+
+/// The file of a new theme that starts as a copy of this one.
+pub fn copy(theme: &Theme, id: &str, name: &str) -> Result<String, Problem> {
+    let copy = Theme {
+        id: id.to_string(),
+        name: name.to_string(),
+        about: format!("Made from {}.", theme.name),
+        ..theme.clone()
+    };
+    let text = toml::to_string(&copy)
+        .map_err(|error| Problem::new("Cannot copy the theme").because(error))?;
+    Ok(format!(
+        "# Save this file, and navgator shows the change at once.\n# Colors are #RRGGBB. [light] and [dark] hold the two sides, [shape] the corners,\n# lines, shadows and fonts.\n\n{text}"
+    ))
+}
+
+/// A free name for a copy of `id`: `quiet-copy`, then `quiet-copy-2`.
+pub fn copy_id(id: &str, taken: impl Fn(&str) -> bool) -> String {
+    let first = format!("{id}-copy");
+    if !taken(&first) {
+        return first;
+    }
+    (2..)
+        .map(|number| format!("{first}-{number}"))
+        .find(|id| !taken(id))
+        .expect("there is always another number")
+}
+
 /// Parse a theme from TOML text.
 pub fn parse(text: &str) -> Result<Theme, Problem> {
     toml::from_str::<Theme>(text)
@@ -348,6 +388,22 @@ mod tests {
         );
         assert_eq!(resolve("TOKYO-NIGHT", &[custom.clone()]).id, "tokyo-night");
         assert_eq!(resolve("missing-theme", &[custom]).id, "quiet");
+    }
+
+    #[test]
+    fn a_copy_is_a_theme_of_its_own() {
+        let quiet = find("quiet").expect("it is built in");
+        let taken = ["quiet-copy"];
+        let id = copy_id("quiet", |id| taken.contains(&id));
+        assert_eq!(id, "quiet-copy-2");
+        let mut copy = parse(&copy(&quiet, &id, "Mine").expect("it writes")).expect("it reads");
+        assert_eq!((copy.id.as_str(), copy.name.as_str()), (&*id, "Mine"));
+        assert_eq!((&copy.light, &copy.shape), (&quiet.light, &quiet.shape));
+        assert!(faint(&copy).is_empty());
+        copy.dark.muted = copy.dark.surface;
+        assert!(faint(&copy)
+            .iter()
+            .any(|(name, dark, _)| *name == "muted/surface" && *dark));
     }
 
     #[test]

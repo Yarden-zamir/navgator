@@ -3,6 +3,11 @@
 //! The front end asks the host and never a plugin. Every question has an answer
 //! from memory; the fresh one follows as a [`Change`] or through a callback.
 
+mod files;
+mod trial;
+
+pub use trial::Brings;
+
 use crate::{
     catalog::{self, Catalog, Mark, Marks, Status},
     config::{Config, Source, FILE},
@@ -37,6 +42,10 @@ pub enum Change {
     Catalog,
     /// Read [`Host::config`] again.
     Config,
+    /// Read [`Host::plugins`] again, and ask again for actions and tabs.
+    Plugins,
+    /// A file in the themes folder changed.
+    Themes,
     /// Something in the background failed that no other place shows.
     Trouble(Problem),
 }
@@ -97,10 +106,12 @@ struct State {
 
 type Listener = Box<dyn Fn(&Change) + Send + Sync>;
 type DocKey = (ItemId, String, String);
+type PluginOf = (Info, Arc<dyn Plugin>);
+type Plugins = Vec<PluginOf>;
 
 pub struct Host {
     world: Arc<dyn World>,
-    plugins: Vec<(Info, Arc<dyn Plugin>)>,
+    plugins: RwLock<Arc<Plugins>>,
     yours: Arc<Yours>,
     config: RwLock<Arc<Config>>,
     state: Mutex<State>,
@@ -159,9 +170,10 @@ impl Host {
     /// shows what it brought last, or gets its first look.
     pub fn glance(world: Arc<dyn World>, plugins: Vec<Arc<dyn Plugin>>) -> Arc<Self> {
         let host = Self::open(world, plugins);
+        let plugins = host.all_plugins();
         let due = |found: &Found| {
             let slow = |(info, _): &(Info, _)| info.slow && info.id == found.source.plugin;
-            found.items.is_empty() || !host.plugins.iter().any(slow)
+            found.items.is_empty() || !plugins.iter().any(slow)
         };
         let due = lock(&host.state).found.iter().map(due).collect::<Vec<_>>();
         for (at, _) in due.into_iter().enumerate().filter(|(_, due)| *due) {
@@ -177,10 +189,11 @@ impl Host {
         all.extend(plugins);
         let host = Arc::new(Self {
             world,
-            plugins: all
-                .into_iter()
-                .map(|plugin| (plugin.info(), plugin))
-                .collect(),
+            plugins: RwLock::new(Arc::new(
+                all.into_iter()
+                    .map(|plugin| (plugin.info(), plugin))
+                    .collect(),
+            )),
             yours,
             config: RwLock::new(Arc::new(Config::default())),
             state: Mutex::default(),
@@ -219,7 +232,8 @@ impl Host {
             .push(Box::new(listener));
     }
 
-    fn tell(&self, change: &Change) {
+    /// Pass on what the place where the host runs noticed.
+    pub fn tell(&self, change: &Change) {
         for listener in self.listeners.read().expect("the lock is fine").iter() {
             listener(change);
         }
@@ -237,12 +251,17 @@ impl Host {
         Arc::clone(&self.catalog.read().expect("the lock is fine"))
     }
 
-    pub fn plugins(&self) -> impl Iterator<Item = &Info> {
-        self.plugins.iter().map(|(info, _)| info)
+    fn all_plugins(&self) -> Arc<Plugins> {
+        Arc::clone(&self.plugins.read().expect("the lock is fine"))
+    }
+
+    pub fn plugins(&self) -> impl Iterator<Item = Info> {
+        let all = self.all_plugins();
+        (0..all.len()).map(move |at| all[at].0.clone())
     }
 
     fn plugin(&self, id: &str) -> Option<Arc<dyn Plugin>> {
-        self.plugins
+        self.all_plugins()
             .iter()
             .find(|(info, _)| info.id == id)
             .map(|(_, plugin)| Arc::clone(plugin))
@@ -254,10 +273,16 @@ impl Host {
     pub fn write_config(self: &Arc<Self>, text: &str) -> Result<(), Problem> {
         let config = Config::parse(text)?;
         self.world.write(Place::Config, FILE, text)?;
-        self.use_config(config);
-        self.later();
-        self.refresh(&[]);
+        self.change_config(config);
         Ok(())
+    }
+
+    /// Look again only where the change counts: another theme brings no items.
+    fn change_config(self: &Arc<Self>, config: Config) {
+        for at in self.use_config(config) {
+            self.scan(at, &[], false);
+        }
+        self.later();
     }
 
     /// Change one value of the config, such as `look.theme`. The rest of the
@@ -270,21 +295,30 @@ impl Host {
     /// Read the file again after another program changed it.
     pub fn reload_config(self: &Arc<Self>) -> Result<(), Problem> {
         let text = self.world.read(Place::Config, FILE)?;
-        self.use_config(Config::parse(text.as_deref().unwrap_or_default())?);
-        self.later();
-        self.refresh(&[]);
+        let config = Config::parse(text.as_deref().unwrap_or_default())?;
+        // Our own change comes back as news of the disk.
+        if config != *self.config() {
+            self.change_config(config);
+        }
         Ok(())
     }
 
-    fn use_config(self: &Arc<Self>, config: Config) {
-        let config = Arc::new(config);
-        self.yours.set(Arc::clone(&config));
-        for (info, plugin) in &self.plugins {
+    fn configure<'a>(&self, config: &Config, plugins: impl IntoIterator<Item = &'a PluginOf>) {
+        for (info, plugin) in plugins {
             let settings = config.plugins.get(&info.id).cloned().unwrap_or_default();
             if let Err(problem) = plugin.configure(&settings) {
                 self.tell(&Change::Trouble(problem));
             }
         }
+    }
+
+    /// Gives the places in `State::found` that need a look.
+    fn use_config(self: &Arc<Self>, config: Config) -> Vec<usize> {
+        let config = Arc::new(config);
+        let before = self.config();
+        let mut due = Vec::new();
+        self.yours.set(Arc::clone(&config));
+        self.configure(&config, &*self.all_plugins());
         let mut state = lock(&self.state);
         let mut old = std::mem::take(&mut state.found);
         let mut names = HashMap::<&str, usize>::new();
@@ -296,6 +330,10 @@ impl Host {
                 count => format!("{}-{count}", source.name()),
             };
             let known = old.iter().position(|found| found.source == *source);
+            let settings = |config: &Config| config.plugins.get(&source.plugin).cloned();
+            if known.is_none() || settings(&before) != settings(&config) {
+                due.push(state.found.len());
+            }
             let found = match known {
                 Some(at) => Found {
                     key,
@@ -326,6 +364,7 @@ impl Host {
         drop(state);
         *self.config.write().expect("the lock is fine") = config;
         self.tell(&Change::Config);
+        due
     }
 
     // -------------------------------------------------------------- items
@@ -392,7 +431,10 @@ impl Host {
     fn scan(self: &Arc<Self>, at: usize, changed: &[String], fresh: bool) {
         let (key, plugin, scan, cancel) = {
             let mut state = lock(&self.state);
-            let found = &mut state.found[at];
+            // Another thread may have used a shorter config meanwhile.
+            let Some(found) = state.found.get_mut(at) else {
+                return;
+            };
             // A full look replaces the one before; a small one runs beside it.
             if changed.is_empty() {
                 found.cancel.cancel();
@@ -405,6 +447,7 @@ impl Host {
                 changed: changed.to_vec(),
                 search: None,
                 fresh,
+                trial: false,
             };
             let key = found.key.clone();
             (key, found.source.plugin.clone(), scan, found.cancel.clone())
@@ -533,6 +576,7 @@ impl Host {
                 changed: Vec::new(),
                 search: Some(text.to_string()),
                 fresh: false,
+                trial: false,
             };
             let host = Arc::clone(self);
             let (open, stopped) = (Arc::clone(&open), cancel.clone());
@@ -687,7 +731,7 @@ impl Host {
     /// Also those that the user turned off.
     pub fn all_tabs(&self, item: &Item) -> Vec<TabOf> {
         let mut tabs = self
-            .plugins
+            .all_plugins()
             .iter()
             .flat_map(|(info, plugin)| {
                 plugin.tabs(item).into_iter().map(|tab| TabOf {
@@ -855,7 +899,7 @@ impl Host {
 
     fn gather(&self, ask: impl Fn(&dyn Plugin) -> Vec<Action>) -> Vec<Action> {
         let mut actions = self
-            .plugins
+            .all_plugins()
             .iter()
             .flat_map(|(info, plugin)| {
                 ask(plugin.as_ref()).into_iter().map(|mut action| {
@@ -998,16 +1042,23 @@ mod tests {
     #[derive(Default)]
     struct Fake {
         names: Mutex<Vec<&'static str>>,
+        /// Full looks so far.
+        looks: AtomicUsize,
+        folder: Option<String>,
     }
 
     impl Plugin for Fake {
         fn info(&self) -> Info {
             Info {
                 id: "fake".to_string(),
+                folder: self.folder.clone(),
                 ..Info::default()
             }
         }
         fn scan(&self, scan: &Scan, sink: Sink<Batch>) {
+            if !scan.trial && scan.search.is_none() && scan.changed.is_empty() {
+                self.looks.fetch_add(1, Ordering::SeqCst);
+            }
             let item = |name: &str| Item::new(ItemId::new(format!("fake:{name}")), "repo", name);
             if let Some(text) = &scan.search {
                 sink.put(Batch::Put(vec![item(text)]));
@@ -1304,6 +1355,94 @@ mod tests {
         assert_eq!(whole.values.len(), 1, "a field is no fixed value");
         short.id = "other".to_string();
         assert!(host.complete(None, &short).is_none());
+    }
+
+    #[test]
+    fn only_a_new_source_is_looked_at() {
+        let (desk, fake) = (Arc::new(Desk::default()), Arc::new(Fake::default()));
+        *lock(&fake.names) = vec!["reef"];
+        let host = host(&desk, &fake);
+        let looks = |change: &str| {
+            let text = format!("{change}\n[[sources]]\nplugin = \"fake\"\n");
+            host.write_config(&text).expect("valid");
+            desk.work();
+            fake.looks.swap(0, Ordering::SeqCst)
+        };
+        looks("");
+        assert_eq!(looks("[look]\nsize = 20\n"), 0, "a theme brings no items");
+        assert_eq!(looks("[plugins.fake]\ndeep = true\n"), 1);
+        assert_eq!(looks("[[sources]]\nplugin = \"fake\"\nname = \"two\"\n"), 2);
+        host.reload_config().expect("valid");
+        desk.work();
+        assert_eq!(fake.looks.load(Ordering::SeqCst), 0, "nothing is new");
+    }
+
+    #[test]
+    fn a_source_on_trial_changes_nothing() {
+        let (desk, fake) = (Arc::new(Desk::default()), Arc::new(Fake::default()));
+        *lock(&fake.names) = vec!["reef", "tide"];
+        let host = host(&desk, &fake);
+        host.write_config("sources = []\n").expect("valid");
+        desk.work();
+        let found = Arc::new(Mutex::new((0, false)));
+        let seen = Arc::clone(&found);
+        let source = Source {
+            plugin: "fake".to_string(),
+            name: None,
+            off: false,
+            options: serde_json::Map::new(),
+        };
+        host.try_source(&source, move |event| match event {
+            Event::Item(items) => lock(&seen).0 += items.len(),
+            Event::Done(result) => lock(&seen).1 = result.is_ok(),
+        });
+        desk.work();
+        assert_eq!(*lock(&found), (2, true));
+        assert!(names(&host).is_empty());
+    }
+
+    #[test]
+    fn a_plugin_from_a_folder_can_change() {
+        let (desk, fake) = (Arc::new(Desk::default()), Arc::new(Fake::default()));
+        *lock(&fake.names) = vec!["reef"];
+        let at = Some("/plugins/fake".to_string());
+        let first = Arc::new(Fake {
+            folder: at.clone(),
+            ..Fake::default()
+        });
+        *lock(&first.names) = vec!["reef"];
+        let host = host(&desk, &first);
+        assert_eq!(names(&host), ["reef"]);
+        let news = Arc::new(Mutex::new(Vec::new()));
+        let heard = Arc::clone(&news);
+        host.on_change(move |change| lock(&heard).push(change.clone()));
+        let next = Arc::new(Fake {
+            folder: at,
+            ..Fake::default()
+        });
+        *lock(&next.names) = vec!["tide"];
+        host.use_folder_plugins(vec![next]);
+        desk.work();
+        assert_eq!(names(&host), ["tide"]);
+        assert!(lock(&news).contains(&Change::Plugins));
+        assert_eq!(host.plugins().filter(|info| info.id == "fake").count(), 1);
+        host.use_folder_plugins(Vec::new());
+        desk.work();
+        assert!(host.catalog().sources[0].problem.is_some());
+        assert_eq!(names(&host), ["tide"], "what it brought stays");
+    }
+
+    #[test]
+    fn a_cleared_cache_fills_again() {
+        let (desk, fake) = (Arc::new(Desk::default()), Arc::new(Fake::default()));
+        *lock(&fake.names) = vec!["reef"];
+        let host = host(&desk, &fake);
+        lock(&desk.files).retain(|(place, _), _| *place != Place::Cache);
+        host.clear_cache().expect("it clears");
+        desk.work();
+        let saved =
+            |(place, name): &(Place, String)| *place == Place::Cache && name.starts_with("items/");
+        assert!(lock(&desk.files).keys().any(saved));
     }
 
     #[test]
