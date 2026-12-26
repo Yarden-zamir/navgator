@@ -170,11 +170,12 @@ impl ListPane {
     }
 
     pub(super) fn line(&self, at: usize, ui: &Ui, cx: &mut Context<Self>) -> AnyElement {
-        let selected = at == self.at;
+        // While an item is on its way, no other one is selected.
+        let selected = at == self.at && self.waiting().is_none();
         let frame = row(("row", at), selected, self.focused, ui).group("row");
-        match &self.lines[at] {
-            Line::Row(Row::Item(row)) => self.item_row(at, row, frame, ui, cx),
-            Line::Row(Row::More { hidden, depth, .. }) => self
+        match (self.lines[at], self.row(at)) {
+            (_, Some(Row::Item(row))) => self.item_row(at, row, frame, ui, cx),
+            (_, Some(Row::More { hidden, depth, .. })) => self
                 .clicks(at, frame, cx)
                 .child(self.indent(*depth, ui))
                 // Where the names of the others start.
@@ -190,7 +191,7 @@ impl ListPane {
                         .child(format!("Show {hidden} more")),
                 )
                 .into_any_element(),
-            Line::Row(Row::Title(title)) => div()
+            (_, Some(Row::Title(title))) => div()
                 .h(rems(ui.size.row))
                 .px(rems(ui.size.side + 0.3))
                 .flex()
@@ -201,8 +202,8 @@ impl ListPane {
                 .text_color(ui.palette.muted)
                 .child(title.clone())
                 .into_any_element(),
-            Line::Choice(index) => self.choice_row(at, *index, frame, ui, cx),
-            Line::Add => self
+            (Line::Choice(index), _) => self.choice_row(at, index, frame, ui, cx),
+            _ => self
                 .clicks(at, frame, cx)
                 .when(!selected, |row| row.text_color(ui.palette.muted))
                 .child(self.indent(0, ui))
@@ -218,7 +219,7 @@ impl ListPane {
             cx.emit(ListEvent::Focus);
             this.select(at, cx);
             // One click is enough where there is nothing to look at.
-            let single = !matches!(this.lines.get(at), Some(Line::Row(Row::Item(_))));
+            let single = this.row_at(at).is_none();
             if event.click_count() == 2 || single {
                 cx.emit(ListEvent::Open);
             }
@@ -562,17 +563,16 @@ impl ListPane {
     }
 
     /// The time that the list is sorted by.
-    fn when(&self, entry: &Entry, row: &ItemRow) -> String {
+    pub fn when(&self, entry: &Entry, row: &ItemRow) -> String {
         let time = |entry: &Entry| match self.ask.sort {
             Sort::Recent | Sort::Name => entry.item.recent(),
             Sort::Opened => entry.item.opened,
             Sort::Changed => entry.item.changed,
             Sort::Created => entry.item.created,
         };
-        let because = row.because.map(|at| &self.catalog.entries[at]);
-        because
-            .and_then(time)
-            .max(time(entry))
+        // The badge names a worktree, and then the time is that of the worktree.
+        let shown = self.stands_for(row).or(row.because);
+        time(shown.map_or(entry, |at| &self.catalog.entries[at]))
             .map_or_else(String::new, |then| age(self.ask.now, then))
     }
 

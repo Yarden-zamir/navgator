@@ -99,12 +99,23 @@ struct Seen {
     unsure: HashSet<ItemId>,
 }
 
+/// An item of a live search.
+struct Live {
+    source: String,
+    /// The search that brought it.
+    turn: u64,
+    item: Item,
+}
+
 #[derive(Default)]
 struct State {
     found: Vec<Found>,
     marks: Marks,
-    /// Items of the live search. They go with the next search.
-    live: BTreeMap<ItemId, (String, Item)>,
+    /// Items of the live search. Those of the one before stay until the source
+    /// has answered the new one, so that a list never empties on a key.
+    live: BTreeMap<ItemId, Live>,
+    /// The number of the last live search.
+    live_turn: u64,
     /// Those of a live search that the user opened or marked.
     kept: Kept,
     version: u64,
@@ -591,11 +602,13 @@ impl Host {
         let open = Arc::new(AtomicUsize::new(0));
         let new = (cancel.clone(), Arc::clone(&open));
         std::mem::replace(&mut *lock(&self.search), new).0.cancel();
-        let sources = {
+        let (turn, sources) = {
             let mut state = lock(&self.state);
-            let had = !state.live.is_empty();
-            state.live.clear();
+            state.live_turn += 1;
+            let turn = state.live_turn;
             if text.is_empty() {
+                let had = !state.live.is_empty();
+                state.live.clear();
                 drop(state);
                 if had {
                     self.later();
@@ -603,7 +616,8 @@ impl Host {
                 return;
             }
             let found = state.found.iter();
-            found.map(|found| found.source.clone()).collect::<Vec<_>>()
+            let sources = found.map(|found| found.source.clone());
+            (turn, sources.collect::<Vec<_>>())
         };
         let sources = sources
             .into_iter()
@@ -625,8 +639,17 @@ impl Host {
             let sink = Sink::new(cancel.clone(), move |event| match event {
                 Event::Item(Batch::Put(items)) => {
                     let mut state = lock(&host.state);
+                    // A newer search began while this answer was on its way.
+                    if state.live_turn != turn {
+                        return;
+                    }
                     for item in items {
-                        state.live.insert(item.id.clone(), (name.clone(), item));
+                        let live = Live {
+                            source: name.clone(),
+                            turn,
+                            item,
+                        };
+                        state.live.insert(live.item.id.clone(), live);
                     }
                     drop(state);
                     host.later();
@@ -637,8 +660,13 @@ impl Host {
                     if stopped.is_cancelled() {
                         return;
                     }
-                    if let Err(problem) = result {
-                        host.tell(&Change::Trouble(problem));
+                    match result {
+                        Ok(()) => {
+                            let old = |live: &Live| live.source == name && live.turn < turn;
+                            lock(&host.state).live.retain(|_, live| !old(live));
+                            host.later();
+                        }
+                        Err(problem) => host.tell(&Change::Trouble(problem)),
                     }
                     if last {
                         // The front end stops to say that it searches.
@@ -650,6 +678,17 @@ impl Host {
             self.world
                 .spawn(true, Box::new(move || plugin.scan(&scan, sink)));
         }
+    }
+
+    /// The items that are only there because of the live search.
+    pub fn live(&self) -> HashSet<ItemId> {
+        let state = lock(&self.state);
+        let listed = |id: &ItemId| {
+            state.kept.contains_key(id)
+                || state.found.iter().any(|found| found.items.contains_key(id))
+        };
+        let live = state.live.keys().filter(|id| !listed(id));
+        live.cloned().collect()
     }
 
     /// A live search still runs. A change of the catalog follows its end.
@@ -677,10 +716,13 @@ impl Host {
         let live = state
             .live
             .values()
-            .chain(state.kept.values())
+            .map(|live| (live.source.as_str(), &live.item));
+        let kept = state
+            .kept
+            .values()
             .map(|(name, item)| (name.as_str(), item));
         let mut catalog = catalog::build(
-            listed.chain(live),
+            listed.chain(live).chain(kept),
             &state.marks,
             &config.rules,
             self.world.now(),
@@ -786,9 +828,10 @@ impl Host {
 
     /// An item of the live search that the user cared for stays in the list.
     fn keep(&self, state: &mut State, id: &ItemId) -> Result<(), Problem> {
-        let Some(item) = state.live.get(id).cloned() else {
+        let Some(live) = state.live.get(id) else {
             return Ok(());
         };
+        let item = (live.source.clone(), live.item.clone());
         state.kept = self.change_user(KEPT, |kept: &mut Kept| {
             kept.insert(id.clone(), item);
         })?;

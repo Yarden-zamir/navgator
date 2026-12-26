@@ -169,6 +169,10 @@ impl Sites {
         }
     }
 
+    pub fn is_warm(&self) -> bool {
+        self.spare.is_some()
+    }
+
     fn make(&mut self) -> (u64, Page) {
         self.count += 1;
         let main = MainThreadMarker::new().expect("gpui runs on the main thread");

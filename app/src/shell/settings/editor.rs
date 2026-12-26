@@ -905,7 +905,7 @@ impl Render for Editor {
             .on_click(|_, _, cx| cx.stop_propagation())
             .children(about)
             .children(fields)
-            .children(problem.map(|problem| problem_card(problem, None, &ui)))
+            .children(problem.map(|problem| problem_card(problem, None, None, &ui)))
             .children(self.has_buttons.then(|| self.buttons(&cx.entity())))
     }
 }
@@ -963,7 +963,7 @@ impl Editor {
                     .flex_col()
                     .gap(rems(0.4))
                     .children(found.then(|| line(sign, trial.found(), more)))
-                    .children(problem.map(|problem| problem_card(problem, None, ui)))
+                    .children(problem.map(|problem| problem_card(problem, None, None, ui)))
                     .into_any_element(),
             );
         }

@@ -2,8 +2,10 @@
 
 use navgator_core::{
     config::FILE,
+    doc::{Block, Doc},
     host::Host,
     item::{Icon, Item, ItemId},
+    plugin::Tab,
     plugin::{
         Action, Batch, Effect, Field, FieldKind, Info, InputKind, Outcome, Outlook, Plugin, Scan,
         Sink, Step, Suggestion, Values,
@@ -12,7 +14,10 @@ use navgator_core::{
     world::Place,
 };
 use navgator_demo::{Demo, Memory};
-use std::sync::{Arc, Mutex};
+use std::sync::{
+    atomic::{AtomicI64, AtomicUsize, Ordering},
+    Arc, Mutex,
+};
 
 pub const CONFIG: &str = r#"# The config of the UI checks
 [[sources]]
@@ -37,6 +42,12 @@ pub struct Handle {
     pub trouble: Arc<Mutex<Option<Problem>>>,
     /// The texts of live searches.
     pub searches: Arc<Mutex<Vec<String>>>,
+    /// Full looks at the source.
+    pub scans: Arc<AtomicUsize>,
+    /// Items whose log was asked for.
+    pub previews: Arc<Mutex<Vec<String>>>,
+    /// Seconds since the start of the demo.
+    pub clock: Arc<AtomicI64>,
 }
 
 struct Hands(Handle);
@@ -123,7 +134,19 @@ impl Plugin for Hands {
     }
 
     fn scan(&self, scan: &Scan, sink: Sink<Batch>) {
+        if scan.search.is_none() {
+            self.0.scans.fetch_add(1, Ordering::SeqCst);
+        }
         if let Some(text) = &scan.search {
+            if text.starts_with("wha") && !text.contains("whale") {
+                let item = |n| {
+                    let id = ItemId::new(format!("far:whal-{n}"));
+                    let mut item = Item::new(id, "repo", format!("whal-{n}"));
+                    item.flags.insert("remote".to_string());
+                    item
+                };
+                sink.put(Batch::Put((0..12).map(item).collect()));
+            }
             self.0.searches.lock().unwrap().push(text.clone());
             if text.contains("whale") {
                 let mut item = Item::new(ItemId::new("far:whale-song"), "repo", "whale-song");
@@ -134,6 +157,28 @@ impl Plugin for Hands {
         }
         let trouble = self.0.trouble.lock().unwrap().clone();
         sink.done(trouble.map_or(Ok(()), Err));
+    }
+
+    fn tabs(&self, item: &Item) -> Vec<Tab> {
+        // One kind is enough to count, and the others keep their pictures.
+        let tab = Tab {
+            id: "log".to_string(),
+            title: "Log".to_string(),
+            rank: -10,
+            ..Tab::default()
+        };
+        (item.kind == "worktree")
+            .then_some(tab)
+            .into_iter()
+            .collect()
+    }
+
+    fn preview(&self, item: &Item, _: &str, sink: Sink<Doc>) {
+        self.0.previews.lock().unwrap().push(item.name.clone());
+        sink.put(Doc::of([Block::Note {
+            text: "Nothing happened".to_string(),
+        }]));
+        sink.done(Ok(()));
     }
 
     fn actions(&self, item: &Item) -> Vec<Action> {
@@ -337,7 +382,10 @@ pub fn many(count: usize) -> Arc<Host> {
 
 pub fn host(config: &str) -> (Arc<Host>, Handle) {
     let handle = Handle::default();
-    let world = Memory::new(|job| job()).with(Place::Config, FILE, config);
+    let clock = Arc::clone(&handle.clock);
+    let world = Memory::new(|job| job())
+        .clock(move || navgator_demo::NOW + clock.load(Ordering::SeqCst))
+        .with(Place::Config, FILE, config);
     let plugins: Vec<Arc<dyn Plugin>> =
         vec![Arc::new(Demo::default()), Arc::new(Hands(handle.clone()))];
     (Host::start(Arc::new(world), plugins), handle)

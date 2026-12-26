@@ -9,7 +9,7 @@ use navgator_core::{
     plugin::{Action, Values},
     problem::Problem,
 };
-use std::sync::Arc;
+use std::{collections::BTreeMap, sync::Arc};
 
 pub struct Menu {
     pub title: SharedString,
@@ -40,8 +40,10 @@ pub enum Overlay {
     /// Ask before something that cannot be undone.
     Confirm(Action, Option<Arc<Item>>, Values),
     Progress(u64),
-    Problem(Problem, Again),
-    Keys,
+    /// With the item that it is about. The fixes are for that one.
+    Problem(Problem, Option<Arc<Item>>, Again),
+    /// With the names of the actions, by their ids.
+    Keys(BTreeMap<String, String>),
     /// Beside the list and not above it, so that each change shows.
     Settings(Entity<Page>),
 }
@@ -210,8 +212,9 @@ impl Shell {
                 }
             }
             Some(Overlay::Confirm(..)) if pick => self.confirm(window, cx),
-            Some(Overlay::Problem(problem, again)) if pick => {
+            Some(Overlay::Problem(problem, about, again)) if pick => {
                 let fix = problem.fixes.first().cloned();
+                let about = about.clone();
                 let again = if problem.again {
                     again.clone()
                 } else {
@@ -219,7 +222,7 @@ impl Shell {
                 };
                 self.close(window, cx);
                 if let Some(fix) = fix {
-                    self.start(fix, self.target.clone(), window, cx);
+                    self.start(fix, about, window, cx);
                 } else {
                     self.again(again, window, cx);
                 }

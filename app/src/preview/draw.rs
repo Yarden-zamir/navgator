@@ -187,7 +187,7 @@ impl PreviewPane {
                     // The pane goes only with its window.
                     let _ = this.update(cx, |this, cx| this.reload(cx));
                 };
-                let card = problem_card(problem, Some(Box::new(again)), ui);
+                let card = problem_card(problem, self.item.as_ref(), Some(Box::new(again)), ui);
                 block().child(card).into_any_element()
             }
             Piece::Loading => block().child(spinner("loading", cx)).into_any_element(),

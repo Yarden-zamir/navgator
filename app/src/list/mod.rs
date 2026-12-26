@@ -26,9 +26,10 @@ use navgator_core::{
 use std::{collections::HashMap, sync::Arc};
 
 /// What one line of the list shows.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Line {
-    Row(Row),
+    /// By its place in the rows of `view`.
+    Row(usize),
     /// A command, by its place in `choices`.
     Choice(usize),
     /// "+ Add a source", below everything.
@@ -69,6 +70,8 @@ pub struct ListPane {
     pub acting: Option<Arc<Item>>,
     /// The user moved the selection since the list started over.
     touched: bool,
+    /// Grows with each thing that the user types, selects or folds.
+    pub deeds: u64,
     pub themes: Vec<Theme>,
     pub scroll: UniformListScrollHandle,
     pub focused: bool,
@@ -88,7 +91,10 @@ impl EventEmitter<ListEvent> for ListPane {}
 impl ListPane {
     pub fn new(host: Arc<Host>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let search = cx.new(|cx| Search::new(window, cx));
-        let changes = cx.subscribe(&search, |this, _, _: &Changed, cx| this.searched(cx));
+        let changes = cx.subscribe(&search, |this, _, _: &Changed, cx| {
+            this.deeds += 1;
+            this.searched(cx);
+        });
         Self {
             host,
             search,
@@ -104,6 +110,7 @@ impl ListPane {
             actions: Vec::new(),
             acting: None,
             touched: false,
+            deeds: 0,
             themes: Vec::new(),
             scroll: UniformListScrollHandle::new(),
             focused: true,
@@ -118,6 +125,14 @@ impl ListPane {
     }
 
     // --------------------------------------------------------------- lines
+
+    /// Search for this text now. What the caller does next, such as selecting an
+    /// item, stays.
+    pub fn set_search(&mut self, text: &str, window: &mut Window, cx: &mut Context<Self>) {
+        self.search
+            .update(cx, |search, cx| search.set_text(text, window, cx));
+        self.searched(cx);
+    }
 
     fn searched(&mut self, cx: &mut Context<Self>) {
         let search = self.search.read(cx);
@@ -195,7 +210,8 @@ impl ListPane {
             }
         }
         self.view = View::of(&self.catalog, &self.ask);
-        self.lines = self.view.rows.iter().cloned().map(Line::Row).collect();
+        self.lines.clear();
+        self.lines.extend((0..self.view.rows.len()).map(Line::Row));
         if self.ask.text.is_empty() && !self.catalog.entries.is_empty() {
             self.lines.push(Line::Add);
         }
@@ -216,7 +232,8 @@ impl ListPane {
     }
 
     fn is(&self, line: &Line, id: &ItemId) -> bool {
-        matches!(line, Line::Row(Row::Item(row)) if self.catalog.entries[row.entry].item.id == *id)
+        let Line::Row(at) = line else { return false };
+        matches!(&self.view.rows[*at], Row::Item(row) if self.catalog.entries[row.entry].item.id == *id)
     }
 
     /// Open everything above an item, so that its row exists.
@@ -245,9 +262,7 @@ impl ListPane {
 
     /// The selection can rest here.
     fn rests(&self, at: usize) -> bool {
-        self.lines
-            .get(at)
-            .is_some_and(|line| !matches!(line, Line::Row(Row::Title(_))))
+        at < self.lines.len() && !matches!(self.row(at), Some(Row::Title(_)))
     }
 
     /// `by` lines on, without the titles. It stops at the ends, so that a held
@@ -292,14 +307,30 @@ impl ListPane {
 
     // ----------------------------------------------------------- selection
 
-    pub fn row_at(&self, at: usize) -> Option<&ItemRow> {
-        match self.lines.get(at) {
-            Some(Line::Row(Row::Item(row))) => Some(row),
+    pub fn row(&self, at: usize) -> Option<&Row> {
+        match self.lines.get(at)? {
+            Line::Row(at) => self.view.rows.get(*at),
             _ => None,
         }
     }
 
+    pub fn row_at(&self, at: usize) -> Option<&ItemRow> {
+        match self.row(at) {
+            Some(Row::Item(row)) => Some(row),
+            _ => None,
+        }
+    }
+
+    /// An item that a source has yet to bring takes the selection when it
+    /// comes. Until then nothing is selected: Enter must not open another one.
+    pub fn waiting(&self) -> Option<&ItemId> {
+        self.wanted.as_ref()
+    }
+
     pub fn entry(&self) -> Option<&Entry> {
+        if self.wanted.is_some() {
+            return None;
+        }
         self.row_at(self.at)
             .and_then(|row| self.catalog.entries.get(row.entry))
             // While `>` searches commands, they are about the item from before.
@@ -320,6 +351,7 @@ impl ListPane {
     pub fn target(&self) -> Option<&Item> {
         let shown = self
             .row_at(self.at)
+            .filter(|_| self.wanted.is_none())
             .and_then(|row| self.stands_for(row))
             .map(|at| &self.catalog.entries[at].item);
         shown.or_else(|| self.item())
@@ -363,8 +395,11 @@ impl ListPane {
         }
     }
 
+    /// The user goes to this line.
     pub fn select(&mut self, at: usize, cx: &mut Context<Self>) {
-        if self.rests(at) && at != self.at {
+        self.deeds += 1;
+        let waited = self.wanted.take().is_some();
+        if self.rests(at) && (at != self.at || waited) {
             self.touched = true;
             self.at = at;
             self.settled(false, cx);
@@ -377,6 +412,27 @@ impl ListPane {
         self.wanted = Some(id);
         self.rebuild(cx);
         self.scroll.scroll_to_item(self.at, ScrollStrategy::Center);
+    }
+
+    /// Nobody brings it. `false` when it came or the user went on.
+    pub fn give_up(&mut self, id: &ItemId, cx: &mut Context<Self>) -> bool {
+        let waits = self.wanted.as_ref() == Some(id) && !self.busy;
+        if waits {
+            self.wanted = None;
+            self.settled(false, cx);
+        }
+        waits
+    }
+
+    /// Items on the screen that the lists hold, without those of the live
+    /// search.
+    pub fn found_here(&self) -> usize {
+        let live = self.host.live();
+        let live = self.view.rows.iter().filter(|row| match row {
+            Row::Item(row) => live.contains(&self.catalog.entries[row.entry].item.id),
+            _ => false,
+        });
+        self.view.found.saturating_sub(live.count())
     }
 
     /// Start over: everything folded, at the first row. Enter then opens the
@@ -401,6 +457,7 @@ impl ListPane {
 
     fn fold(&mut self, open: bool, cx: &mut Context<Self>) {
         self.touched = true;
+        self.deeds += 1;
         if let Some(id) = self.item().map(|item| item.id.clone()) {
             self.ask.open.insert(id, open);
             self.rebuild(cx);
@@ -419,7 +476,7 @@ impl ListPane {
 
     /// "Show 7 more".
     pub fn show_more(&mut self, cx: &mut Context<Self>) -> bool {
-        let Some(Line::Row(Row::More { parent, .. })) = self.lines.get(self.at) else {
+        let Some(Row::More { parent, .. }) = self.row(self.at) else {
             return false;
         };
         let id = self.catalog.entries[*parent].item.id.clone();

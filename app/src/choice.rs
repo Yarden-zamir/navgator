@@ -69,10 +69,8 @@ impl Choice {
     }
 
     pub fn action(action: Action, item: Option<Arc<Item>>, ui: &Ui) -> Self {
-        let does = Does::from(action);
-        let Does::Action(action) = &does else {
-            unreachable!("it was made from an action");
-        };
+        let action = Arc::new(action);
+        let does = Does::Action(Arc::clone(&action), item.clone());
         Self {
             row: MenuRow {
                 icon: does.icon(),
@@ -80,7 +78,7 @@ impl Choice {
                 key: ui.key(&does),
                 ..MenuRow::default()
             },
-            pick: Pick::Run(Arc::clone(action), item),
+            pick: Pick::Run(action, item),
         }
     }
 }

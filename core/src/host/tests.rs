@@ -253,6 +253,18 @@ fn a_live_search_joins_and_leaves() {
     desk.work();
     assert_eq!(names(&host), ["reef"]);
 
+    // Those of the last search stay until the new one has its answer.
+    host.search("whale");
+    desk.work();
+    host.search("shark");
+    host.rebuild();
+    assert_eq!(names(&host), ["reef", "whale"]);
+    assert_eq!(host.live(), HashSet::from([ItemId::new("fake:whale")]));
+    desk.work();
+    assert_eq!(names(&host), ["reef", "shark"]);
+    host.search("");
+    desk.work();
+
     // What the user opened stays, also after a restart.
     host.search("whale");
     desk.work();

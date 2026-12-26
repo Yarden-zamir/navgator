@@ -317,10 +317,12 @@ impl Page {
                 let again = Box::new(|window: &mut Window, cx: &mut gpui::App| {
                     Ui::run(&Command::Refresh.into(), window, cx);
                 });
-                div()
-                    .pt(rems(0.25))
-                    .pb(rems(0.3))
-                    .child(problem_card(problem, Some(again), ui))
+                div().pt(rems(0.25)).pb(rems(0.3)).child(problem_card(
+                    problem,
+                    None,
+                    Some(again),
+                    ui,
+                ))
             }))
             .children(self.taken(recording, ui, cx))
             .children(editor.map(|editor| {

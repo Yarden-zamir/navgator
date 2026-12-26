@@ -3,6 +3,7 @@
 mod actions;
 mod forms;
 mod keys;
+mod late;
 mod look;
 pub mod settings;
 mod walk;
@@ -56,6 +57,25 @@ pub const STEPS: &[Step] = &[
     ),
     ("a key of the config runs an action", actions::own_key),
     ("an action hands over to another one", actions::hand_over),
+    ("a yes is for the item that failed", actions::fix_belongs),
+    ("a fix from a message too", actions::fix_from_message),
+    ("a new worktree is what Enter opens", late::new_worktree),
+    ("a link leads to its item", late::link),
+    ("Enter waits for what is on its way", late::on_its_way),
+    ("a late result leaves the search alone", late::selects),
+    ("a late end does not hide the panel", late::dismisses),
+    ("a late failure takes no key", late::fails),
+    ("a late step asks before it opens", late::goes_on),
+    ("a failure in the back waits for the panel", late::hidden),
+    ("live results stay while the user types", late::live_search),
+    ("asking for changes looks at old checkouts", late::changes),
+    ("showing the panel starts no scan", late::show),
+    ("a hidden panel loads nothing", late::hidden_preview),
+    ("a badge and its time belong together", late::badge),
+    ("the footer offers what works", late::footer),
+    ("the keys have names", late::key_names),
+    ("a fix can run a command of the app", late::app_fix),
+    ("the settings cover the preview", late::settings_cover),
     ("a failure says why and offers a fix", actions::failure),
     (
         "a long run shows itself and can go on alone",

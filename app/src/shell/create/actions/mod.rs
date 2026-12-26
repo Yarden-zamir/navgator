@@ -152,9 +152,12 @@ impl Shell {
             menu.entries = entries;
             menu.filter();
         }
-        self.actions = self.host.actions(&item);
-        let actions = self.actions.clone();
-        self.list.update(cx, |list, _| list.actions = actions);
+        // The menu keeps its item while the list can go on to another one.
+        if self.target.as_ref().is_some_and(|now| now.id == item.id) {
+            self.actions = self.host.actions(&item);
+            let actions = self.actions.clone();
+            self.list.update(cx, |list, _| list.actions = actions);
+        }
         cx.notify();
     }
 

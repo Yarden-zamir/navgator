@@ -34,6 +34,18 @@ use tokio::sync::mpsc::{unbounded_channel, UnboundedReceiver, UnboundedSender};
 /// A held arrow key passes many items. Load when the selection rests.
 const REST: Duration = Duration::from_millis(120);
 
+/// The keys of the preview that are no commands, for the list of all keys.
+/// `on_key` answers them, and a website gets them itself.
+pub const KEYS: &[(&str, &[&str])] = &[
+    ("Next or last row, or scroll", &["up", "down"]),
+    ("Scroll by a page", &["pageup", "pagedown", "space"]),
+    ("Go to the start or the end", &["cmd+up", "cmd+down"]),
+    ("Open the row", &["enter"]),
+    ("Unfold", &["right"]),
+    ("Fold, or go back to the list", &["left"]),
+    ("Back and forward in a website", &["cmd+[", "cmd+]"]),
+];
+
 /// What the preview asks of the shell. Commands go through `Ui::run`.
 #[derive(Clone, Debug, PartialEq)]
 pub enum PreviewEvent {
@@ -47,7 +59,8 @@ pub enum PreviewEvent {
     /// Enter opens.
     Run(Box<Action>, Arc<Item>),
     Say(String),
-    Trouble(Problem),
+    /// With the item that it is about.
+    Trouble(Problem, Option<Arc<Item>>),
 }
 
 enum News {
@@ -78,6 +91,10 @@ pub struct PreviewPane {
     agreed: BTreeSet<String>,
     /// The panel is on the screen.
     visible: bool,
+    /// What was selected while the panel was away.
+    next: Option<Option<Arc<Item>>>,
+    /// The panel went away while something loaded.
+    stopped: bool,
     /// The room that a website has.
     room: Rc<Cell<Size<Pixels>>>,
     /// What had the keyboard when it was drawn last.
@@ -142,6 +159,8 @@ impl PreviewPane {
             sites,
             agreed: BTreeSet::new(),
             visible: false,
+            next: None,
+            stopped: false,
             room: Rc::new(Cell::new(gpui::size(px(700.), px(600.)))),
             held: None,
             turn: 0,
@@ -200,6 +219,15 @@ impl PreviewPane {
 
     /// The selection moved, or the selected item has news.
     pub fn show(&mut self, item: Option<Arc<Item>>, _: &mut Window, cx: &mut Context<Self>) {
+        if self.visible {
+            self.look_at(item, cx);
+        } else {
+            // Nobody sees it. `visible` goes on from here.
+            self.next = Some(item);
+        }
+    }
+
+    fn look_at(&mut self, item: Option<Arc<Item>>, cx: &mut Context<Self>) {
         if item == self.item {
             return;
         }
@@ -239,20 +267,57 @@ impl PreviewPane {
         let Some(item) = &self.item else { return };
         self.strip.update(self.host.tabs(item));
         self.layout();
-        self.load_soon(cx);
+        if self.visible {
+            self.load_soon(cx);
+        } else {
+            self.stopped = true;
+        }
         cx.notify();
     }
 
     /// The panel is on the screen, or not. gpui cannot fade a website, so it
     /// goes before the panel does.
     pub fn visible(&mut self, visible: bool, cx: &mut Context<Self>) {
-        self.visible = visible;
+        let was = std::mem::replace(&mut self.visible, visible);
         if visible {
+            if let Some(item) = self.next.take() {
+                self.look_at(item, cx);
+            }
+            if std::mem::take(&mut self.stopped) {
+                self.load_soon(cx);
+            }
             self.load_sites(cx);
         } else {
             self.sites.update(cx, |sites, _| sites.hide());
+            if was {
+                self.stop_loads();
+            }
         }
         cx.notify();
+    }
+
+    /// What loads now stops, and starts again when the panel shows.
+    fn stop_loads(&mut self) {
+        self.stopped = self._rest.take().is_some_and(|rest| !rest.is_ready());
+        self.turn += 1;
+        let turn = self.turn;
+        let loading = self.strip.slots().iter();
+        let loading = loading.filter(|slot| slot.phase == Phase::Loading);
+        for key in loading.map(|slot| slot.key.clone()).collect::<Vec<_>>() {
+            self.stopped = true;
+            self.strip.change_slot(&key, |slot| {
+                slot.cancel.cancel();
+                slot.phase = Phase::Waiting;
+                slot.turn = turn;
+            });
+        }
+    }
+
+    /// Get ready for the first website while nothing else happens. It then
+    /// shows in half the time, and the panel does not stop for it.
+    #[cfg(target_os = "macos")]
+    pub fn warm_up(&mut self, cx: &mut Context<Self>) {
+        self.sites.update(cx, |sites, _| sites.warm_up());
     }
 
     /// Commands for the preview. `false` when it is none of them.

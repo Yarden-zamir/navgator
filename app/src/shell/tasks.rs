@@ -1,11 +1,12 @@
 //! Actions that run, and what comes out of them.
 
-use super::{Again, News, Overlay, Shell};
+use super::{Again, Lead, News, Overlay, Shell};
 use crate::platform;
 use gpui::{Context, Window};
 use navgator_core::{
+    command::Command,
     item::Item,
-    plugin::{Action, Cancel, Effect, Event, Outcome, Step, Values},
+    plugin::{Action, Cancel, Effect, Event, Outcome, Step, Values, APP},
     problem::Problem,
 };
 use std::{sync::Arc, time::Duration};
@@ -23,6 +24,8 @@ pub struct Run {
     outcome: Option<Outcome>,
     /// Its effect runs now.
     performing: bool,
+    /// What the user had done when it began, and whether they saw the panel.
+    began: (u64, bool),
 }
 
 impl Shell {
@@ -56,6 +59,18 @@ impl Shell {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if action.plugin == APP {
+            // A way out of a problem that the app itself knows.
+            let command = Command::ALL.iter().find(|one| one.id() == action.id);
+            return match command {
+                Some(command) => self.command(*command, window, cx),
+                None => self.say(
+                    format!("The app has no command {:?}", action.id),
+                    window,
+                    cx,
+                ),
+            };
+        }
         if !action.fields.is_empty() {
             return self.show_action_form(action, item, window, cx);
         }
@@ -74,6 +89,7 @@ impl Shell {
         cx: &mut Context<Self>,
     ) {
         let id = self.next_id();
+        let began = (self.list.read(cx).deeds, self.visible);
         let send = self.news.clone();
         let cancel = self
             .host
@@ -90,16 +106,18 @@ impl Shell {
                 cancel,
                 outcome: None,
                 performing: false,
+                began,
             },
         );
         cx.spawn_in(window, async move |this, cx| {
             cx.background_executor().timer(QUIET).await;
             let _ = this.update_in(cx, |this, window, cx| {
                 // A form that waits for this run shows the progress itself.
-                let free = this.overlay.is_none()
-                    || matches!(&this.overlay, Some(Overlay::Form(form)) if form.running == Some(id))
-                    || matches!(&this.overlay, Some(Overlay::Create(sheet)) if sheet.running == Some(id));
-                if this.runs.contains_key(&id) && free {
+                if this
+                    .runs
+                    .get(&id)
+                    .is_some_and(|run| this.is_awaited(id, run, cx))
+                {
                     this.show_overlay(Overlay::Progress(id), window, cx);
                 }
             });
@@ -161,16 +179,21 @@ impl Shell {
         let Some(run) = self.runs.remove(&id) else {
             return;
         };
+        let awaited = self.is_awaited(id, &run, cx);
         if mine {
             self.close(window, cx);
         }
         let label = next.label.clone();
         match self.host.complete(run.item.as_deref(), &next) {
-            Some(next) => self.start(next, run.item, window, cx),
+            Some(next) if awaited => self.start(next, run.item, window, cx),
+            Some(next) => {
+                let text = format!("{} can go on: {}", run.action.label, next.label);
+                self.set_toast(text, Lead::Start(next, run.item), window, cx);
+            }
             None => {
                 let problem = Problem::new(format!("Cannot go on with {label}"))
                     .because("No plugin offers it for this item.");
-                self.trouble(problem, window, cx);
+                self.trouble_with(problem, run.item, window, cx);
             }
         }
     }
@@ -206,41 +229,67 @@ impl Shell {
     }
 
     fn finished(&mut self, id: u64, said: String, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(run) = self.runs.remove(&id) else {
+        let Some(mut run) = self.runs.remove(&id) else {
             return;
         };
-        let outcome = run.outcome.unwrap_or_default();
+        // The user stopped it and knows.
+        if run.cancel.is_cancelled() {
+            return;
+        }
+        let outcome = run.outcome.take().unwrap_or_default();
         if let Some(item) = &run.item {
             if let Err(problem) = self.host.opened(&item.id) {
                 self.trouble(problem, window, cx);
             }
         }
         let mine = self.shows(id);
+        let awaited = self.is_awaited(id, &run, cx);
         if mine {
             self.close(window, cx);
         }
-        if let Some(select) = outcome.select.clone() {
-            self.go(select, window, cx);
-            self.selected(window, cx);
+        let text = if said.is_empty() { outcome.say } else { said };
+        if !awaited {
+            // The user is somewhere else. Say it, and lead there on a click.
+            let text = if text.is_empty() {
+                format!("{} is done", run.action.label)
+            } else {
+                text
+            };
+            let lead = outcome.select.map_or(Lead::Nowhere, Lead::Item);
+            return self.set_toast(text, lead, window, cx);
         }
-        let mut text = if said.is_empty() { outcome.say } else { said };
-        if outcome.select.is_some() {
-            if let Some(first) = self.actions.first() {
-                if text.is_empty() {
-                    text = format!("Enter to {}", first.label);
-                } else {
-                    text = format!("{text} · ↵ {}", first.label);
-                }
+        let Some(select) = outcome.select else {
+            if !text.is_empty() {
+                self.say(text, window, cx);
             }
-        }
-        let stay = run.action.stay || outcome.select.is_some() || platform::ALWAYS_THERE;
+            if !run.action.stay && !platform::ALWAYS_THERE {
+                self.dismiss(true, window, cx);
+            }
+            return;
+        };
+        self.go(select.clone(), window, cx);
+        self.selected(window, cx);
+        let there = self.target.as_ref().is_some_and(|item| item.id == select);
+        let next = self.actions.first().filter(|_| there);
+        let next = next.map(|action| action.label.clone());
+        let text = match (text.is_empty(), next) {
+            (true, Some(next)) => format!("Enter to {next}"),
+            (false, Some(next)) => format!("{text} · ↵ {next}"),
+            (_, None) => text,
+        };
         if !text.is_empty() {
             self.say(text, window, cx);
         }
-        // Someone who went on to another dialog wants to stay.
-        if !stay && self.overlay.is_none() {
-            self.dismiss(true, window, cx);
-        }
+    }
+
+    /// The user still waits for this run: the panel is there as it was, and the
+    /// dialog of the run shows or nothing was typed or selected since it
+    /// began. Else its end is only a message.
+    fn is_awaited(&self, id: u64, run: &Run, cx: &Context<Self>) -> bool {
+        let list = self.list.read(cx);
+        let (deeds, visible) = run.began;
+        let idle = self.overlay.is_none() && list.editing().is_none() && deeds == list.deeds;
+        visible == self.visible && (self.shows(id) || idle)
     }
 
     fn failed(&mut self, id: u64, problem: Problem, window: &mut Window, cx: &mut Context<Self>) {
@@ -265,10 +314,21 @@ impl Shell {
                 return cx.notify();
             }
         }
-        if (self.overlay.is_some() && !self.shows(id)) || self.list.read(cx).editing().is_some() {
-            return self.trouble(problem, window, cx);
-        }
+        let mut action = run.action.clone();
         // A form gives its values back, so that nothing has to be typed twice.
+        for field in &mut action.fields {
+            if let Some(value) = run.values.get(&field.id) {
+                field.value.clone_from(value);
+            }
+        }
+        let again = Again::Run(action, run.item.clone());
+        if !self.is_awaited(id, &run, cx) {
+            if self.shows(id) {
+                self.close(window, cx);
+            }
+            let lead = Lead::Problem(problem.clone(), run.item, again);
+            return self.set_toast(problem.title, lead, window, cx);
+        }
         if !run.action.fields.is_empty() {
             self.overlay = None;
             self.show_action_form(run.action, run.item, window, cx);
@@ -278,8 +338,7 @@ impl Shell {
             }
             self.form_changed(window, cx);
         } else {
-            let again = Again::Run(run.action, run.item);
-            self.show_overlay(Overlay::Problem(problem, again), window, cx);
+            self.show_overlay(Overlay::Problem(problem, run.item, again), window, cx);
         }
         if !self.visible {
             self.show_panel(window, cx);
