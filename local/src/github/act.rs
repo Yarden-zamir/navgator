@@ -16,7 +16,6 @@ use navgator_core::{
 use serde_json::{json, Value};
 
 const OPEN: &str = "open";
-const CLONE: &str = "clone";
 const STAR: &str = "star";
 const UNSTAR: &str = "unstar";
 const FROM_PULL: &str = "worktree-from-pull";
@@ -43,9 +42,8 @@ pub fn actions(item: &Item) -> Vec<Action> {
         Some(Spot::Owner(_)) => vec![open],
         Some(Spot::Repo { .. }) => {
             let mut actions = vec![open];
-            if away {
-                actions.push(ranked(CLONE, "Clone", "\u{f409}", 50));
-            } else {
+            // The clone is an action of git, whoever has the repo.
+            if !away {
                 let number = |id: &str, label: &str| Field {
                     id: id.to_string(),
                     label: label.to_string(),
@@ -196,7 +194,6 @@ pub fn run(
     let page = format!("https://github.com/{owner}/{name}");
     match action {
         OPEN => then(Effect::OpenUrl(item.url.clone().unwrap_or(page))),
-        CLONE => then(hand_over(git::CLONE, git::ADDRESS, page)),
         STAR | UNSTAR => {
             let (method, title, say) = match action == STAR {
                 true => ("PUT", format!("{owner}/{name} got no star"), "Starred"),
