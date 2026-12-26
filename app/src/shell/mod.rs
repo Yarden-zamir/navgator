@@ -3,6 +3,7 @@
 mod cards;
 mod commands;
 mod config;
+mod create;
 mod draw;
 mod form;
 mod hold;
@@ -12,6 +13,7 @@ mod settings;
 mod state;
 mod tasks;
 
+pub use create::{action_menu::ActionMenu, CreateSheet};
 pub use form::{Done, Form, FormField};
 pub use overlay::{Again, Menu, Overlay};
 pub use state::Saved;
@@ -267,11 +269,11 @@ impl Shell {
             News::Changed(_) => {}
             News::Step(run, event) => self.on_step(run, event, window, cx),
             News::Performed(run, result) => self.on_performed(run, result, window, cx),
-            News::Suggested(turn, suggestions) => {
-                if let Some(Overlay::Form(form)) = &mut self.overlay {
-                    form.suggested(turn, suggestions);
-                }
-            }
+            News::Suggested(turn, suggestions) => match &mut self.overlay {
+                Some(Overlay::Form(form)) => form.suggested(turn, suggestions),
+                Some(Overlay::Create(sheet)) => sheet.suggested(turn, suggestions),
+                _ => {}
+            },
         }
     }
 
@@ -433,9 +435,15 @@ impl Shell {
     fn apply_focus(&self, window: &mut Window, cx: &mut Context<Self>) {
         let input = match &self.overlay {
             Some(Overlay::Form(form)) => form.input(),
+            Some(Overlay::Create(sheet)) => sheet.input(),
+            Some(Overlay::Actions(menu)) => menu.input(),
             Some(_) => None,
             None if self.pane == PaneId::List => {
-                Some(self.list.read(cx).search.read(cx).input.clone())
+                let list = self.list.read(cx);
+                Some(match list.editing() {
+                    Some(edit) => edit.input.clone(),
+                    None => list.search.read(cx).input.clone(),
+                })
             }
             None => {
                 let handle = self.preview.focus_handle(cx);
@@ -571,8 +579,11 @@ impl Shell {
         self.unhold(cx);
         let work = matches!(
             self.overlay,
-            Some(Overlay::Form(_) | Overlay::Progress(_) | Overlay::Settings)
-        );
+            Some(Overlay::Form(_) | Overlay::Create(_) | Overlay::Progress(_) | Overlay::Settings)
+        ) || matches!(
+            &self.overlay,
+            Some(Overlay::Actions(menu)) if menu.editor.is_some()
+        ) || self.list.read(cx).editing().is_some();
         if self.config.app.hide_on_blur && !work {
             self.dismiss(false, window, cx);
         }

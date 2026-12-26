@@ -2,9 +2,9 @@
 
 use super::{Done, Overlay, PaneId, Request, Shell};
 use crate::{
-    choice::{self, Choice, Pick},
+    choice::{self, Pick},
     platform,
-    ui::{Does, Ui},
+    ui::Does,
 };
 use gpui::{Context, Window};
 use navgator_core::{
@@ -45,12 +45,12 @@ impl Shell {
         match command {
             Command::Open => self.open(window, cx),
             Command::Actions => self.show_actions(window, cx),
-            Command::Create => self.show_creators(None, window, cx),
+            Command::Create => self.show_create_sheet(None, window, cx),
             Command::CopyPath => self.copy_path(window, cx),
             Command::OpenPage => self.open_page(window, cx),
-            Command::EditTags => self.with_item(Self::edit_tags, window, cx),
-            Command::EditNote => self.with_item(Self::edit_note, window, cx),
-            Command::Rename => self.with_item(Self::edit_name, window, cx),
+            Command::EditTags => self.with_item(Self::inline_edit_tags, window, cx),
+            Command::EditNote => self.with_item(Self::inline_edit_note, window, cx),
+            Command::Rename => self.with_item(Self::inline_edit_name, window, cx),
             Command::Hide => self.with_item(Self::toggle_hidden, window, cx),
             Command::NextPane | Command::PreviousPane => {
                 let other = match self.pane {
@@ -182,51 +182,32 @@ impl Shell {
     }
 
     pub(super) fn show_actions(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(target) = self.target.clone() else {
-            return self.say("Nothing is selected", window, cx);
-        };
-        let ui = Ui::get(cx);
-        let choices = self
-            .actions
-            .iter()
-            .map(|action| Choice::action(action.clone(), Some(Arc::clone(&target)), ui))
-            .collect();
-        let above = self
-            .host
-            .catalog()
-            .get(&target.id)
-            .and_then(|entry| entry.above.last().cloned());
-        let title = match above {
-            Some(above) => format!("{above} / {}", target.name),
-            None => target.name.clone(),
-        };
-        self.show_menu(&title, choices, window, cx);
+        self.show_action_menu(window, cx);
     }
 
-    /// The ways to create something. One way opens its form at once.
-    pub(super) fn show_creators(
+    fn inline_edit_tags(&mut self, item: &Item, window: &mut Window, cx: &mut Context<Self>) {
+        self.start_inline_edit(crate::list::EditKind::Tags, item, window, cx);
+    }
+
+    fn inline_edit_note(&mut self, item: &Item, window: &mut Window, cx: &mut Context<Self>) {
+        self.start_inline_edit(crate::list::EditKind::Note, item, window, cx);
+    }
+
+    fn inline_edit_name(&mut self, item: &Item, window: &mut Window, cx: &mut Context<Self>) {
+        self.start_inline_edit(crate::list::EditKind::Name, item, window, cx);
+    }
+
+    fn start_inline_edit(
         &mut self,
-        recipe: Option<&str>,
+        kind: crate::list::EditKind,
+        item: &Item,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let near = self.list.read(cx).item().map(|item| Arc::new(item.clone()));
-        let creators = self.host.creators(near.as_deref());
-        if let Some(id) = recipe {
-            return match creators.into_iter().find(|action| action.id == id) {
-                Some(action) => self.start(action, near, window, cx),
-                None => {
-                    let problem = Problem::new(format!("There is no way to create {id:?} here"));
-                    self.trouble(problem, window, cx);
-                }
-            };
-        }
-        let ui = Ui::get(cx);
-        let choices = creators
-            .into_iter()
-            .map(|action| Choice::action(action, near.clone(), ui))
-            .collect();
-        self.show_menu("New", choices, window, cx);
+        self.focus(PaneId::List, window, cx);
+        let item = item.clone();
+        self.list
+            .update(cx, |list, cx| list.start_edit(kind, &item, window, cx));
     }
 
     fn copy_path(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -330,7 +311,7 @@ impl Shell {
             Request::Create { recipe, near } => {
                 self.show(window, cx);
                 self.near(near, window, cx);
-                self.show_creators(recipe.as_deref(), window, cx);
+                self.show_create_sheet(recipe.as_deref(), window, cx);
             }
             Request::Pick { text, answer } => {
                 self.show(window, cx);

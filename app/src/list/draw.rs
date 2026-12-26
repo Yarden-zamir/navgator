@@ -31,7 +31,10 @@ impl Render for ListPane {
             .map(|options| deferred(div().absolute().top(px(2.)).left(rems(3.4)).child(options)));
         let body = div()
             .size_full()
-            .child(self.body(&ui, cx))
+            .flex()
+            .flex_col()
+            .child(div().flex_1().min_h_0().child(self.body(&ui, cx)))
+            .children(self.inline_bar(&ui, cx))
             .children(popover);
         div()
             .id("list")
@@ -308,6 +311,18 @@ impl ListPane {
             .map(|at| self.catalog.entries[at].item.name.clone());
         let archived = entry.item.is("archived");
 
+        let editing_name = selected
+            && self
+                .edit
+                .as_ref()
+                .is_some_and(|e| e.kind == super::EditKind::Name && e.id == entry.item.id);
+        let name_el = if editing_name {
+            self.inline_name_input(ui)
+                .unwrap_or_else(|| self.name(at, entry, row, strong, ui).into_any_element())
+        } else {
+            self.name(at, entry, row, strong, ui).into_any_element()
+        };
+
         self.clicks(at, frame, cx)
             .when(
                 at % 2 == 1 && !selected && palette.stripe != palette.surface,
@@ -317,7 +332,7 @@ impl ListPane {
             .child(self.indent(row.depth, ui))
             .child(self.chevron(at, row, ui, cx).text_color(quiet))
             .child(item_icon(&entry.item, strong.then_some(quiet), ui))
-            .child(self.name(at, entry, row, strong, ui))
+            .child(name_el)
             .children(named.map(|name| {
                 small(div())
                     .flex_shrink(1.)

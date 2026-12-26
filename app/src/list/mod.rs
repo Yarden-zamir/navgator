@@ -1,6 +1,9 @@
 //! The left pane: the search box and the tree of items below it.
 
 mod draw;
+pub mod edit;
+
+pub use edit::{EditKind, InlineEdit};
 
 use crate::{
     choice::{self, Choice},
@@ -75,6 +78,7 @@ pub struct ListPane {
     pub narrow: bool,
     /// The width of the pane in rems.
     pub width: f32,
+    pub edit: Option<InlineEdit>,
     _changes: Subscription,
 }
 
@@ -106,6 +110,7 @@ impl ListPane {
             beyond: false,
             narrow: false,
             width: 40.,
+            edit: None,
             _changes: changes,
         }
     }
