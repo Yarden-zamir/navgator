@@ -395,6 +395,8 @@ impl Shell {
     fn above(&self, ui: &Ui, cx: &mut Context<Self>) -> Option<AnyElement> {
         let card = match self.overlay.as_ref()? {
             Overlay::Menu(menu) => self.menu_card(menu, ui, cx),
+            Overlay::Actions(menu) => self.action_menu_card(menu, ui, cx),
+            Overlay::Create(sheet) => self.create_card(sheet, ui, cx),
             Overlay::Themes(at) => self.themes_card(*at, ui, cx),
             Overlay::Form(form) => self.form_card(form, ui, cx),
             Overlay::Confirm(action, item, _) => Dialog::new(action.label.clone(), 30.)

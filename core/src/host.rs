@@ -804,7 +804,29 @@ impl Host {
     // ------------------------------------------------------------ actions
 
     pub fn actions(&self, item: &Item) -> Vec<Action> {
-        self.gather(|plugin| plugin.actions(item))
+        self.all_actions(item)
+            .into_iter()
+            .filter_map(|(action, hidden)| (!hidden).then_some(action))
+            .collect()
+    }
+
+    /// All actions for an item, with whether the user hid each plugin action.
+    pub fn all_actions(&self, item: &Item) -> Vec<(Action, bool)> {
+        let config = self.config();
+        let mut actions = self
+            .gather(|plugin| plugin.actions(item))
+            .into_iter()
+            .map(|mut action| {
+                let ov = config.action_override(&action.plugin, &action.id);
+                let hidden = ov.is_some_and(|ov| ov.hide);
+                if let Some(rank) = ov.and_then(|ov| ov.rank) {
+                    action.rank = rank;
+                }
+                (action, hidden)
+            })
+            .collect::<Vec<_>>();
+        actions.sort_by_key(|(action, hidden)| (*hidden, -action.rank));
+        actions
     }
 
     pub fn creators(&self, near: Option<&Item>) -> Vec<Action> {
@@ -1294,5 +1316,50 @@ mod tests {
         host.write_config("sources = []\n").expect("valid");
         desk.work();
         assert!(names(&host).is_empty());
+    }
+
+    #[test]
+    fn action_overrides_hide_and_reorder_plugin_actions() {
+        struct Two;
+        impl Plugin for Two {
+            fn info(&self) -> Info {
+                Info {
+                    id: "two".to_string(),
+                    ..Info::default()
+                }
+            }
+            fn actions(&self, _: &Item) -> Vec<Action> {
+                vec![
+                    Action {
+                        rank: 20,
+                        ..Action::new("first", "First", "")
+                    },
+                    Action {
+                        rank: 10,
+                        ..Action::new("second", "Second", "")
+                    },
+                ]
+            }
+        }
+        let desk = Arc::new(Desk::default());
+        let config = r#"
+[action_overrides."two:first"]
+hide = true
+
+[action_overrides."two:second"]
+rank = 50
+"#;
+        lock(&desk.files).insert((Place::Config, FILE.to_string()), config.to_string());
+        let host = Host::start(Arc::clone(&desk) as _, vec![Arc::new(Two)]);
+        desk.work();
+        let item = Item::new(ItemId::new("x:1"), "repo", "x");
+        let visible = host.actions(&item);
+        assert_eq!(visible.len(), 1);
+        assert_eq!(visible[0].id, "second");
+        assert_eq!(visible[0].rank, 50);
+        let all = host.all_actions(&item);
+        assert_eq!(all.len(), 2);
+        assert!(!all[0].1 && all[0].0.id == "second");
+        assert!(all[1].1 && all[1].0.id == "first");
     }
 }

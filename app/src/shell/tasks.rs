@@ -97,7 +97,8 @@ impl Shell {
             let _ = this.update_in(cx, |this, window, cx| {
                 // A form that waits for this run shows the progress itself.
                 let free = this.overlay.is_none()
-                    || matches!(&this.overlay, Some(Overlay::Form(form)) if form.running == Some(id));
+                    || matches!(&this.overlay, Some(Overlay::Form(form)) if form.running == Some(id))
+                    || matches!(&this.overlay, Some(Overlay::Create(sheet)) if sheet.running == Some(id));
                 if this.runs.contains_key(&id) && free {
                     this.show_overlay(Overlay::Progress(id), window, cx);
                 }
@@ -220,8 +221,18 @@ impl Shell {
         }
         if let Some(select) = outcome.select.clone() {
             self.go(select, window, cx);
+            self.selected(window, cx);
         }
-        let text = if said.is_empty() { outcome.say } else { said };
+        let mut text = if said.is_empty() { outcome.say } else { said };
+        if outcome.select.is_some() {
+            if let Some(first) = self.actions.first() {
+                if text.is_empty() {
+                    text = format!("Enter to {}", first.label);
+                } else {
+                    text = format!("{text} · ↵ {}", first.label);
+                }
+            }
+        }
         let stay = run.action.stay || outcome.select.is_some() || platform::ALWAYS_THERE;
         if !text.is_empty() {
             self.say(text, window, cx);
@@ -247,7 +258,14 @@ impl Shell {
                 return cx.notify();
             }
         }
-        if self.overlay.is_some() && !self.shows(id) {
+        if let Some(Overlay::Create(sheet)) = &mut self.overlay {
+            if sheet.running == Some(id) {
+                sheet.running = None;
+                sheet.problem = Some(problem);
+                return cx.notify();
+            }
+        }
+        if (self.overlay.is_some() && !self.shows(id)) || self.list.read(cx).editing().is_some() {
             return self.trouble(problem, window, cx);
         }
         // A form gives its values back, so that nothing has to be typed twice.
@@ -277,6 +295,7 @@ impl Shell {
         match &self.overlay {
             Some(Overlay::Progress(shown)) => *shown == id,
             Some(Overlay::Form(form)) => form.running == Some(id),
+            Some(Overlay::Create(sheet)) => sheet.running == Some(id),
             _ => false,
         }
     }

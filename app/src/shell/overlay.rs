@@ -1,6 +1,6 @@
 //! What can lie above the panes, and how it opens, closes and takes keys.
 
-use super::{Form, Shell};
+use super::{ActionMenu, CreateSheet, Form, Shell};
 use crate::choice::{self, Choice, Pick};
 use gpui::{px, Context, Keystroke, SharedString, Window};
 use navgator_core::{
@@ -32,6 +32,8 @@ pub enum Again {
 
 pub enum Overlay {
     Menu(Menu),
+    Actions(Box<ActionMenu>),
+    Create(Box<CreateSheet>),
     /// The theme at this place in `Shell::themes` shows on the whole app.
     Themes(usize),
     Form(Box<Form>),
@@ -80,8 +82,22 @@ impl Shell {
                 menu.find();
                 cx.notify();
             }
+            Some(Overlay::Actions(menu)) if menu.editor.is_some() => {
+                menu.editor = None;
+                self.apply_focus(window, cx);
+                cx.notify();
+            }
+            Some(Overlay::Actions(menu)) if !menu.text.is_empty() => {
+                menu.text.clear();
+                menu.filter();
+                cx.notify();
+            }
             Some(Overlay::Form(form)) if form.picked.is_some() => {
                 form.picked = None;
+                cx.notify();
+            }
+            Some(Overlay::Create(sheet)) if sheet.picked.is_some() => {
+                sheet.picked = None;
                 cx.notify();
             }
             // The work goes on; its result comes as a message.

@@ -37,7 +37,7 @@ pub fn enter(ui: &mut Ui) {
 
 pub fn menu(ui: &mut Ui) {
     ui.keys("cmd-k");
-    assert_eq!(ui.above(), "menu");
+    assert_eq!(ui.above(), "actions");
     ui.shot("actions");
     ui.text("term");
     ui.keys("enter");
@@ -47,6 +47,116 @@ pub fn menu(ui: &mut Ui) {
         [Effect::Terminal { program: None, .. }]
     ));
     ran(ui);
+}
+
+pub fn action_editor_and_plugins(ui: &mut Ui) {
+    ui.keys("cmd-k");
+    assert_eq!(ui.above(), "actions");
+    // Open "+ Add an action" (filter by "add" and press Enter).
+    ui.text("add");
+    ui.keys("enter");
+    let editing = |ui: &mut Ui| {
+        ui.with(|shell, _, _| match &shell.overlay {
+            Some(navgator_app::shell::Overlay::Actions(menu)) => menu.editor.is_some(),
+            _ => false,
+        })
+    };
+    assert!(editing(ui), "editor opens inside the action menu");
+    ui.text("Open Docs");
+    ui.keys("tab cmd-a backspace");
+    ui.text("echo {path}");
+    // Record a shortcut in the key recorder.
+    ui.with(|shell, _, _| {
+        if let Some(navgator_app::shell::Overlay::Actions(menu)) = &mut shell.overlay {
+            if let Some(editor) = &mut menu.editor {
+                editor.recording_key = true;
+            }
+        }
+    });
+    ui.keys("cmd-shift-y");
+    let recorded = ui.with(|shell, _, _| match &shell.overlay {
+        Some(navgator_app::shell::Overlay::Actions(menu)) => {
+            menu.editor.as_ref().and_then(|e| e.key.clone())
+        }
+        _ => None,
+    });
+    assert_eq!(recorded.as_deref(), Some("cmd+shift+y"));
+    ui.shot("action-editor");
+    // Try it runs once for the selected item without closing the editor.
+    ui.with(|shell, window, cx| shell.try_editor_action(window, cx));
+    ui.settle();
+    assert!(editing(ui), "Try it keeps the editor open");
+    assert!(matches!(
+        ui.effects().as_slice(),
+        [Effect::Launch { program, args, .. }] if program == "echo" && args[0].contains("moon-phase")
+    ));
+    // Save writes to config (including recorded key) and returns to the action menu.
+    ui.keys("enter");
+    assert!(!editing(ui));
+    assert_eq!(ui.above(), "actions");
+    assert!(
+        ui.host
+            .config()
+            .actions
+            .iter()
+            .any(|action| action.label == "Open Docs"),
+        "saved to config"
+    );
+    assert_eq!(
+        ui.host.config().keys.get("cmd+shift+y").map(String::as_str),
+        Some("open-docs"),
+        "recorded shortcut saved to [keys]"
+    );
+    // Cmd+E on the new user action opens it back in the editor.
+    ui.keys("cmd-e");
+    assert!(editing(ui), "Cmd+E edits a user action");
+    ui.keys("escape");
+    assert!(!editing(ui));
+
+    // Plugin action hide & move up persist to action_overrides in config.
+    let first_plugin = ui.with(|shell, _, _| {
+        shell
+            .actions
+            .iter()
+            .find(|a| a.plugin == "hands")
+            .cloned()
+            .expect("a plugin action")
+    });
+    let second_plugin = ui.with(|shell, _, _| {
+        shell
+            .actions
+            .iter()
+            .filter(|a| a.plugin == "hands")
+            .nth(1)
+            .cloned()
+            .expect("second plugin action")
+    });
+    ui.with(|shell, window, cx| shell.move_plugin_action_up(&second_plugin, window, cx));
+    ui.settle();
+    assert!(
+        ui.host
+            .config()
+            .action_override(&second_plugin.plugin, &second_plugin.id)
+            .and_then(|ov| ov.rank)
+            .is_some(),
+        "move up writes rank override"
+    );
+    ui.with(|shell, window, cx| shell.toggle_hide_plugin_action(&first_plugin, true, window, cx));
+    ui.settle();
+    assert!(
+        ui.host
+            .config()
+            .action_override(&first_plugin.plugin, &first_plugin.id)
+            .is_some_and(|ov| ov.hide),
+        "hide writes hide override"
+    );
+    ui.shot("actions-customized");
+    // Delete the user action we created and restore config for subsequent steps.
+    ui.keys("escape");
+    ui.host
+        .write_config(crate::demo::CONFIG)
+        .expect("restore config");
+    ui.settle();
 }
 
 pub fn own_key(ui: &mut Ui) {
@@ -88,7 +198,8 @@ pub fn long_run(ui: &mut Ui) {
     });
     sink.done(Err(Problem::new("The remote hung up")));
     ui.settle();
-    assert_eq!(ui.above(), "form", "the open form stays");
+    let still_editing = ui.with(|shell, _, cx| shell.list.read(cx).editing().is_some());
+    assert!(still_editing, "the inline edit stays open");
     assert_eq!(ui.toast(), "The remote hung up");
     ran(ui);
 }

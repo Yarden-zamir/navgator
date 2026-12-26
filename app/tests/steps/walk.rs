@@ -219,7 +219,7 @@ pub fn clicks(ui: &mut Ui) {
     ui.cx
         .simulate_mouse_down(window, at, MouseButton::Right, Modifiers::default());
     ui.settle();
-    assert_eq!(ui.above(), "menu");
+    assert_eq!(ui.above(), "actions");
     ui.keys("escape");
     ui.shot("hover");
 }

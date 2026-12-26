@@ -92,7 +92,7 @@ fn applies(when: &str, item: &Item) -> bool {
 }
 
 impl UserAction {
-    fn effect(&self, item: &Item) -> Option<Effect> {
+    pub fn effect(&self, item: &Item) -> Option<Effect> {
         let fill = |text: &str| fill(text, Some(item), &Values::new());
         if let Some(url) = &self.open {
             return Some(Effect::OpenUrl(fill(url)?));

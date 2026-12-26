@@ -8,8 +8,8 @@ use super::{
 use navgator_core::{
     item::{flag, kind, Icon, Item},
     plugin::{
-        git, Action, Cancel, Effect, Field, FieldKind, Outcome, Outlook, Sink, Step, Suggestion,
-        Values,
+        git, Action, Cancel, Effect, Field, FieldKind, InputKind, Outcome, Outlook, Sink, Step,
+        Suggestion, Values,
     },
     problem::Problem,
 };
@@ -122,6 +122,7 @@ pub fn creators(me: Option<&Me>, near: Option<&Item>) -> Vec<Action> {
     }
     let mut name = field("name", "Name", FieldKind::Text, "");
     name.required = true;
+    name.takes = vec![InputKind::Name];
     let mut template = field("template", "Template", FieldKind::Pick, "");
     template.hint = "owner/name, or empty".to_string();
     let seen = vec![choice("private", "Private"), choice("public", "Public")];
