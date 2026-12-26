@@ -1,61 +1,65 @@
-//! Drain both pipes while writing stdin. Even a child that never reads its
-//! request or leaves a grandchild holding a pipe must obey the deadline.
+//! One question to the program of a plugin. The runner keeps the time limit,
+//! also when the program reads nothing or leaves a helper behind.
 use super::External;
+use crate::run::{End, Task};
 use navgator_core::{
     plugin::{Answer, Ask, Cancel, Request, PROTOCOL},
     problem::Problem,
 };
-use std::{
-    io::{self, BufRead, BufReader, Read, Write},
-    os::unix::process::CommandExt,
-    process::{Command, Stdio},
-    thread,
-    time::{Duration, Instant},
-};
+use std::{cell::RefCell, process::Command, time::Duration};
 
-fn read(pipe: impl Read, limit: u64) -> io::Result<Vec<u8>> {
-    let mut data = Vec::new();
-    pipe.take(limit + 1).read_to_end(&mut data)?;
-    if data.len() as u64 > limit {
-        return Err(io::Error::other("plugin output too large"));
-    }
-    Ok(data)
+const LARGEST: usize = 64 << 20;
+
+/// Reads the answers while they come, one in each line.
+struct Reader<F> {
+    early: F,
+    /// Bytes that are read.
+    at: usize,
+    answers: Vec<Answer>,
+    done: bool,
+    /// The first mistake. What comes after it does not count.
+    wrong: Option<String>,
 }
 
-fn answers(
-    pipe: impl Read,
-    early: impl Fn(Answer) -> Option<Answer>,
-) -> Result<Vec<Answer>, String> {
-    const LIMIT: u64 = 64 << 20;
-    let mut input = BufReader::new(pipe.take(LIMIT + 1));
-    let mut line = Vec::new();
-    let mut answers = Vec::new();
-    let mut done = false;
-    loop {
-        line.clear();
-        if input
-            .read_until(b'\n', &mut line)
-            .map_err(|e| e.to_string())?
-            == 0
-        {
-            break;
+impl<F: Fn(Answer) -> Option<Answer>> Reader<F> {
+    fn new(early: F) -> Self {
+        Self {
+            early,
+            at: 0,
+            answers: Vec::new(),
+            done: false,
+            wrong: None,
         }
-        if input.get_ref().limit() == 0 {
-            return Err("plugin output too large".into());
-        }
-        if done {
-            return Err("output after final answer".into());
-        }
-        let answer: Answer =
-            serde_json::from_slice(&line).map_err(|e| format!("invalid JSON answer: {e}"))?;
-        done = matches!(answer, Answer::Done | Answer::Failed(_));
-        if !matches!(answer, Answer::Done) {
-            if let Some(answer) = early(answer) {
-                answers.push(answer)
+    }
+
+    /// `out` is everything so far. Without a line end, the last line may grow.
+    fn read(&mut self, out: &[u8], ended: bool) {
+        while self.wrong.is_none() && self.at < out.len() {
+            let rest = &out[self.at..];
+            let size = match rest.iter().position(|byte| *byte == b'\n') {
+                Some(end) => end + 1,
+                None if ended => rest.len(),
+                None => return,
+            };
+            self.at += size;
+            if let Err(wrong) = self.line(&rest[..size]) {
+                self.wrong = Some(wrong);
             }
         }
     }
-    Ok(answers)
+
+    fn line(&mut self, line: &[u8]) -> Result<(), String> {
+        if self.done {
+            return Err("output after final answer".to_string());
+        }
+        let answer = serde_json::from_slice::<Answer>(line)
+            .map_err(|error| format!("invalid JSON answer: {error}"))?;
+        self.done = matches!(answer, Answer::Done | Answer::Failed(_));
+        if !matches!(answer, Answer::Done) {
+            self.answers.extend((self.early)(answer));
+        }
+        Ok(())
+    }
 }
 
 impl External {
@@ -63,7 +67,7 @@ impl External {
         &self,
         ask: Ask,
         cancel: &Cancel,
-        early: impl Fn(Answer) -> Option<Answer> + Send + 'static,
+        early: impl Fn(Answer) -> Option<Answer>,
     ) -> Result<Vec<Answer>, Problem> {
         let m = &self.manifest;
 
@@ -84,67 +88,55 @@ impl External {
         if cancel.is_cancelled() {
             return Err(problem("cancelled".into()));
         }
-        let mut child = Command::new(&m.run[0])
-            .args(&m.run[1..])
-            .current_dir(&self.dir)
-            .process_group(0)
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .spawn()
-            .map_err(|e| problem(e.to_string()))?;
-        let mut stdin = child.stdin.take().unwrap();
-        let stdout = child.stdout.take().unwrap();
-        let stderr = child.stderr.take().unwrap();
-        let writer = thread::spawn(move || stdin.write_all(&input));
-        let output = thread::spawn(move || answers(stdout, early));
-        let errors = thread::spawn(move || read(stderr, 1 << 20));
-        let start = Instant::now();
-        let status = loop {
-            if cancel.is_cancelled() {
-                break Err("cancelled".to_owned());
-            }
-            if start.elapsed() >= Duration::from_millis(m.timeout_ms) {
-                break Err(format!("timed out after {} ms", m.timeout_ms));
-            }
-            // Keep the leader unreaped until the pipes close so its group
-            // number cannot be reused while a descendant is still writing.
-            if writer.is_finished() && output.is_finished() && errors.is_finished() {
-                match child.try_wait() {
-                    Ok(Some(status)) => break Ok(status),
-                    Ok(None) => (),
-                    Err(e) => break Err(e.to_string()),
-                }
-            }
-            thread::sleep(Duration::from_millis(3));
-        };
-        if status.is_err() {
-            // SAFETY: the unreaped child leads the private group we created.
-            unsafe {
-                libc::kill(-(child.id() as i32), libc::SIGKILL);
-            }
-            let _ = child.wait();
+        let mut command = Command::new(&m.run[0]);
+        command.args(&m.run[1..]).current_dir(&self.dir);
+        let reader = RefCell::new(Reader::new(early));
+        let said = RefCell::new(Vec::<String>::new());
+        let result = Task {
+            command,
+            limit: Duration::from_millis(m.timeout_ms),
+            cancel: Some(cancel),
+            say: &|line| said.borrow_mut().push(line.to_string()),
+            enough: &|out| {
+                reader.borrow_mut().read(out, false);
+                out.len() > LARGEST
+            },
+            behind: false,
+            input,
         }
-        let stderr = errors.join().unwrap().map_err(|e| problem(e.to_string()))?;
-        let stderr = String::from_utf8_lossy(&stderr);
-        let fail = |why: String| match stderr.lines().rev().find(|s| !s.trim().is_empty()) {
+        .run();
+        let (mut reader, said) = (reader.into_inner(), said.into_inner());
+        let fail = |why: String| match said.last() {
             Some(line) => problem(format!("{why} — {line}")),
             None => problem(why),
         };
-        let status = status.map_err(fail)?;
-        let mut answers = output.join().unwrap().map_err(fail)?;
+        let (out, bad) = match result {
+            Ok(out) if out.len() > LARGEST => return Err(fail("plugin output too large".into())),
+            Ok(out) => (out, None),
+            Err(End::Bad { status, out, .. }) => (out, Some(status)),
+            Err(End::Cancelled) => return Err(fail("cancelled".into())),
+            Err(End::Slow) => {
+                return Err(fail(format!("timed out after {} ms", m.timeout_ms)));
+            }
+            Err(End::Missing) => return Err(problem(format!("{} is not installed", m.run[0]))),
+            Err(End::NotStarted(error)) => return Err(problem(error.to_string())),
+        };
+        reader.read(&out, true);
+        if let Some(wrong) = reader.wrong {
+            return Err(fail(wrong));
+        }
+        let mut answers = reader.answers;
         if let Some(Answer::Failed(error)) = answers.last_mut() {
             error.title = format!("{}: {}", m.name, error.title);
-            if let Some(last) = stderr.lines().last() {
+            if let Some(last) = said.last() {
                 let cause = error.cause.take().unwrap_or_default();
                 error.cause = Some(format!("{cause} {last}").trim().to_string());
             }
             return Err(error.clone());
         }
-        if !status.success() {
+        if let Some(status) = bad {
             return Err(fail(status.to_string()));
         }
-        writer.join().unwrap().map_err(|e| fail(e.to_string()))?;
         Ok(answers)
     }
 }

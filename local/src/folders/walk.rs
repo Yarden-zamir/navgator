@@ -63,6 +63,9 @@ pub fn is_noise(path: &Path, name: &str) -> bool {
         || name.ends_with(".photoslibrary")
         || matches!(name, "node_modules" | "target" | "__pycache__" | "venv")
         || path == home().join("Library");
+    if name.contains(crate::git::UNFINISHED) {
+        return true;
+    }
     // A repo can have any name, such as `.github`.
     odd && !path.join(".git").exists() && !path.join(".bare").exists()
 }

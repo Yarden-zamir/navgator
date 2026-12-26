@@ -112,6 +112,7 @@ impl Plugin for External {
             |answer| match answer {
                 Answer::Put(items) => Some(Batch::Put(items)),
                 Answer::Gone(ids) => Some(Batch::Gone(ids)),
+                Answer::Unsure(ids) => Some(Batch::Unsure(ids)),
                 Answer::Complete => Some(Batch::Complete),
                 _ => None,
             },

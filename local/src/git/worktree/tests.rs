@@ -358,9 +358,16 @@ fn a_pull_request_opens_in_its_last_version() {
     let say = open().say;
     assert!(say.contains("still the old version"), "{say}");
     assert_eq!(text(), "edited");
+    // It starts over once more while the edit is there. Later it can follow.
+    desk.git_in(&work, &["reset", "-q", "--hard", "HEAD~2"]);
+    push("rebased again");
+    assert!(open().say.contains("still the old version"));
     desk.git_in(&tree, &["checkout", "-q", "file.txt"]);
+    open();
+    assert_eq!(text(), "rebased again");
 
     // So does a commit.
+    push("last");
     desk.commit(&tree, "mine");
     let path = tree.to_str().expect("text");
     for _ in ["open", "closed"] {
@@ -495,5 +502,39 @@ fn a_switch_never_overwrites_a_hidden_change() {
         assert!(problem.contains("file.txt"), "{problem}");
         let text = fs::read_to_string(clone.join("file.txt")).expect("a file");
         assert_eq!(text, "mine");
+    }
+}
+
+#[test]
+fn stop_counts_until_the_last_step() {
+    let desk = Desk::new();
+    let clone = desk.clone_of("acorn/tidepool");
+    // The user presses Stop when this shows.
+    let stop_at = |word: &'static str| {
+        let cancel = Cancel::default();
+        let stop = cancel.clone();
+        let say = move |text: &str| {
+            if text.starts_with(word) {
+                stop.cancel();
+            }
+        };
+        (cancel, say)
+    };
+    let ask = values(&[("branch", "fix")]);
+    for word in ["Fetching", "Making"] {
+        let (cancel, say) = stop_at(word);
+        let usual = Settings::default();
+        add(&repo(&clone), &usual, &ask, &cancel, &say).expect_err(word);
+        assert!(!repo(&clone).has_ref("refs/heads/fix"), "{word}");
+    }
+    let (cancel, say) = stop_at("Switching");
+    let own = repo(&clone).own().expect("a checkout");
+    switch(&repo(&clone), &own, "feat/reef", &cancel, &say).expect_err("stopped");
+    assert_eq!(desk.git_in(&clone, &["branch", "--show-current"]), "main");
+    let tree = plain(&clone, "fix").expect("a worktree");
+    for word in ["Looking", "Removing"] {
+        let (cancel, say) = stop_at(word);
+        remove(&tree, &Values::new(), &cancel, &say).expect_err(word);
+        assert!(tree.exists(), "{word}");
     }
 }
