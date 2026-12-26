@@ -13,6 +13,8 @@ pub mod edit;
 pub mod host;
 pub mod item;
 pub mod list;
+mod list_complete;
+mod list_rules;
 pub mod plugin;
 pub mod problem;
 pub mod query;

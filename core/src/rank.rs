@@ -224,6 +224,9 @@ pub fn frecency(opened: Option<i64>, changed: Option<i64>, now: i64) -> i32 {
 /// Typo-tolerant match using Damerau-Levenshtein distance against the whole
 /// haystack, its prefix of matching length, and its word segments.
 pub fn typo(needle: &str, haystack: &str) -> Option<i32> {
+    if needle.is_ascii() && haystack.is_ascii() {
+        return typo_ascii(needle.as_bytes(), haystack.as_bytes());
+    }
     let needle_chars: Vec<char> = needle.chars().flat_map(char::to_lowercase).collect();
     let nlen = needle_chars.len();
     if nlen < 3 {
@@ -278,6 +281,106 @@ pub fn typo(needle: &str, haystack: &str) -> Option<i32> {
     }
 
     best_score
+}
+
+/// Zero-allocation ASCII fast path for [`typo`].
+fn typo_ascii(needle: &[u8], haystack: &[u8]) -> Option<i32> {
+    let nlen = needle.len();
+    if !(3..=64).contains(&nlen) || haystack.is_empty() {
+        return None;
+    }
+    let max_dist = if nlen >= 7 { 2 } else { 1 };
+    let mut nbuf = [0u8; 64];
+    for (dst, &src) in nbuf.iter_mut().zip(needle) {
+        *dst = src.to_ascii_lowercase();
+    }
+    let nslice = &nbuf[..nlen];
+
+    let mut best_score: Option<i32> = None;
+    let mut consider = |candidate: &[u8], bonus: i32| {
+        if candidate.is_empty() || candidate.len() > 68 {
+            return;
+        }
+        let len_diff = candidate.len().abs_diff(nlen);
+        if len_diff > max_dist {
+            return;
+        }
+        if let Some(dist) = damerau_levenshtein_ascii(nslice, candidate, max_dist) {
+            if dist > 0 {
+                let score = bonus - (dist as i32) * 30 - (len_diff as i32) * 4;
+                best_score = Some(best_score.map_or(score, |prev| prev.max(score)));
+            }
+        }
+    };
+
+    consider(haystack, 90);
+    for delta in [0_isize, -1, 1] {
+        let plen = (nlen as isize + delta).max(1) as usize;
+        if plen < haystack.len() {
+            consider(&haystack[..plen], 75);
+        }
+    }
+
+    let mut start = 0;
+    for (idx, &byte) in haystack.iter().enumerate() {
+        if is_sep_byte(byte) {
+            if idx > start {
+                consider(&haystack[start..idx], 65);
+            }
+            start = idx + 1;
+        }
+    }
+    if start > 0 && start < haystack.len() {
+        consider(&haystack[start..], 65);
+    }
+
+    best_score
+}
+
+/// Stack-allocated Damerau-Levenshtein on ASCII bytes (`a` is already lowercase).
+fn damerau_levenshtein_ascii(a: &[u8], b: &[u8], max_dist: usize) -> Option<usize> {
+    let m = a.len();
+    let n = b.len();
+    if m.abs_diff(n) > max_dist || n > 68 {
+        return None;
+    }
+    let mut b_low = [0u8; 68];
+    for (dst, &src) in b_low.iter_mut().zip(b) {
+        *dst = src.to_ascii_lowercase();
+    }
+    let mut prev2 = [0u8; 69];
+    let mut prev1 = [0u8; 69];
+    let mut curr = [0u8; 69];
+    for (j, slot) in prev1.iter_mut().enumerate().take(n + 1) {
+        *slot = j as u8;
+    }
+    let max_u8 = max_dist as u8;
+
+    for i in 1..=m {
+        curr[0] = i as u8;
+        let mut row_min = curr[0];
+        let ai = a[i - 1];
+        for j in 1..=n {
+            let bj = b_low[j - 1];
+            let cost = u8::from(ai != bj);
+            let mut val = (prev1[j] + 1).min(curr[j - 1] + 1).min(prev1[j - 1] + cost);
+            if i > 1 && j > 1 && ai == b_low[j - 2] && a[i - 2] == bj {
+                val = val.min(prev2[j - 2] + 1);
+            }
+            curr[j] = val;
+            if val < row_min {
+                row_min = val;
+            }
+        }
+        if row_min > max_u8 {
+            return None;
+        }
+        prev2[..=n].copy_from_slice(&prev1[..=n]);
+        prev1[..=n].copy_from_slice(&curr[..=n]);
+    }
+
+    let dist = prev1[n] as usize;
+    (dist <= max_dist).then_some(dist)
 }
 
 /// Optimal string alignment (Damerau-Levenshtein) distance, returning `None`
