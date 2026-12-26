@@ -42,6 +42,8 @@ pub struct Handle {
     pub trouble: Arc<Mutex<Option<Problem>>>,
     /// The texts of live searches.
     pub searches: Arc<Mutex<Vec<String>>>,
+    /// Live searches for "whelk", which wait for the check to end them.
+    pub looking: Arc<Mutex<Vec<Sink<Batch>>>>,
     /// Full looks at the source.
     pub scans: Arc<AtomicUsize>,
     /// Items whose log was asked for.
@@ -148,6 +150,9 @@ impl Plugin for Hands {
                 sink.put(Batch::Put((0..12).map(item).collect()));
             }
             self.0.searches.lock().unwrap().push(text.clone());
+            if text == "whelk" {
+                return self.0.looking.lock().unwrap().push(sink);
+            }
             if text.contains("whale") {
                 let mut item = Item::new(ItemId::new("far:whale-song"), "repo", "whale-song");
                 item.prefix = Some("ocean/".to_string());

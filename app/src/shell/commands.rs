@@ -151,6 +151,12 @@ impl Shell {
         for brings in self.host.brings().into_values() {
             names.extend(brings.actions);
         }
+        // Those of the config are known also when they are for other items.
+        let own = self.config.actions.iter();
+        names.extend(
+            own.filter(|one| !one.label.is_empty())
+                .map(|one| (one.id.clone(), one.label.clone())),
+        );
         names.extend(
             self.actions
                 .iter()

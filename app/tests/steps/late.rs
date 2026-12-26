@@ -340,6 +340,21 @@ pub fn key_names(ui: &mut Ui) {
     assert!(!everywhere.contains(&"test".to_string()));
     let preview = place("In the preview");
     assert!(preview.len() > 5, "{preview:?}");
+    // An own action has its name also when it is not for the selected item.
+    ui.keys("escape");
+    let old = crate::demo::CONFIG;
+    let own = "[[actions]]\nid = \"polish\"\nlabel = \"Polish the brass\"\nwhen = \"zzqqxx\"\nrun = [\"polish\"]\n";
+    ui.host
+        .write_config(&format!("{old}\"cmd+u\" = \"polish\"\n\n{own}"))
+        .expect("valid");
+    ui.settle();
+    ui.keys("f1");
+    let names = ui.with(|shell, _, cx| match &shell.overlay {
+        Some(Overlay::Keys(names)) => format!("{:?}", Shell::listed_keys(names, cx)),
+        _ => panic!("the keys show"),
+    });
+    ui.host.write_config(old).expect("valid");
+    assert!(names.contains("Polish the brass"), "{names}");
 }
 
 pub fn app_fix(ui: &mut Ui) {
@@ -390,7 +405,65 @@ pub fn changes(ui: &mut Ui) {
     // start a search on GitHub, where nothing has changes.
     assert_eq!(asked(ui, "is:dirty "), ["is:dirty"]);
     assert_eq!(asked(ui, "@acorn moon is:dirty "), ["is:dirty"]);
+    // Two repos of an owner are few, and GitHub knows the others. Eight are
+    // enough.
+    assert_eq!(asked(ui, "@harbor-labs "), ["@harbor-labs"]);
     assert_eq!(asked(ui, "@acorn "), Vec::<String>::new());
+    // The sources read a filter better than its loose words.
+    let whole = "@acorn lang:rust \"night sky\"";
+    assert_eq!(asked(ui, whole), [whole]);
+    assert_eq!(asked(ui, "ab"), Vec::<String>::new(), "too short");
+    assert_eq!(asked(ui, "-@acorn zz"), Vec::<String>::new());
+}
+
+pub fn hidden_search(ui: &mut Ui) {
+    let seen = |ui: &Ui| std::mem::take(&mut *ui.plugin.searches.lock().unwrap());
+    let hide = |ui: &mut Ui, reset| {
+        ui.with(|shell, window, cx| shell.dismiss(reset, window, cx));
+        ui.settle();
+        ui.wait(Duration::from_secs(1));
+    };
+    let show = |ui: &mut Ui| {
+        ui.with(|shell, window, cx| shell.show(window, cx));
+        ui.settle();
+    };
+    seen(ui);
+    ui.cx.simulate_input(ui.window, "whale");
+    hide(ui, false);
+    assert_eq!(seen(ui), Vec::<String>::new(), "nobody waits for it");
+    show(ui);
+    assert_eq!(
+        (ui.query().as_str(), seen(ui)),
+        ("whale", vec!["whale".into()])
+    );
+    assert_eq!(ui.rows(), ["whale-song"]);
+    // It is done, so the next look starts nothing.
+    hide(ui, false);
+    show(ui);
+    assert_eq!(seen(ui), Vec::<String>::new());
+    // One that runs already stops, and starts again.
+    ui.keys("cmd-a backspace");
+    ui.text("whelk");
+    let running = |ui: &Ui| {
+        let sinks = ui.plugin.looking.lock().unwrap();
+        let stopped = sinks.iter().map(|sink| sink.cancel.is_cancelled());
+        stopped.map(|stopped| !stopped).collect::<Vec<_>>()
+    };
+    assert_eq!(running(ui), [true]);
+    hide(ui, false);
+    assert_eq!(running(ui), [false]);
+    show(ui);
+    assert_eq!(running(ui), [false, true]);
+    ui.keys("cmd-a backspace");
+    ui.text("whale");
+    assert_eq!(running(ui), [false, false]);
+    seen(ui);
+    // What it found goes with the search.
+    hide(ui, true);
+    let live = ui.host.live();
+    assert!(live.is_empty(), "{live:?}");
+    show(ui);
+    assert_eq!(seen(ui), Vec::<String>::new());
 }
 
 pub fn stopped_too_late(ui: &mut Ui) {
