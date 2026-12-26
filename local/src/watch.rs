@@ -33,6 +33,8 @@ const SETTLE: Duration = Duration::from_millis(200);
 /// Between two looks, however busy the disk is.
 const GAP: Duration = Duration::from_secs(2);
 
+/// To watch a folder takes no time, unless macOS asks the user first.
+const ASKED: Duration = Duration::from_secs(1);
 /// Between two looks for a folder that is not there. A question for one name
 /// costs nothing, and a whole home folder would have a lot to tell.
 const LATER: Duration = Duration::from_secs(5);
@@ -70,9 +72,22 @@ pub fn follow(host: &Arc<Host>) {
     });
     status::follow(host);
     let mut roots = Roots::of(host);
-    let mut stream = watch(&roots.there, &send);
+    if dirty::flags().event().is_none() {
+        // The stream comes a little later, and the next start wants to know
+        // where this one began, also when nothing happens until then.
+        dirty::flags().heard(events::last());
+    }
     let host = Arc::downgrade(host);
     let work = move || {
+        let start = Instant::now();
+        let mut stream = watch(&roots.there, &send);
+        if start.elapsed() > ASKED {
+            // The user answered a question of macOS. What was hidden before
+            // can be there now, and nobody watched meanwhile.
+            if let Some(host) = host.upgrade() {
+                host.refresh(&[]);
+            }
+        }
         let mut waiting = BTreeSet::new();
         let mut due: Option<Instant> = None;
         let mut last: Option<Instant> = None;
@@ -179,13 +194,7 @@ impl Roots {
 fn watch(folders: &[PathBuf], send: &Sender<News>) -> Option<Stream> {
     let send = send.clone();
     // Also what someone edited since the app ran last.
-    let flags = dirty::flags();
-    if flags.event().is_none() {
-        // So the next start knows where this one began, also when nothing
-        // happens until then.
-        flags.heard(events::last());
-    }
-    let since = flags.event();
+    let since = dirty::flags().event();
     Stream::new(folders, LATENCY, since, move |events| {
         // The thread is gone only when nobody needs the news.
         let _ = send.send(News::Changed(events));

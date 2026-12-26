@@ -104,11 +104,15 @@ pub fn follow_config(host: &Arc<Host>, config: &Path) {
     let (host, config) = (Arc::downgrade(host), config.to_path_buf());
     let places = (config, PathBuf::from(user));
     let watched = folders(&places.0, &places.1);
-    let stream = watch(&watched, &send);
     let seen = Seen::now(&places.0, &places.1);
     thread::Builder::new()
         .name("navgator-config".to_string())
-        .spawn(move || work(&host, &places, &news, &send, (watched, stream), seen))
+        .spawn(move || {
+            let stream = watch(&watched, &send);
+            // Something can have changed before the stream was there.
+            let _ = send.send(News::Config);
+            work(&host, &places, &news, &send, (watched, stream), seen);
+        })
         .expect("the system starts a thread");
 }
 
