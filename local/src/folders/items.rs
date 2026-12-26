@@ -3,6 +3,7 @@
 use super::walk::{Kind, Node, Walk};
 use crate::{
     files::paths,
+    git::dirty,
     git::read::{Checkout, Head, Layout, Repo},
 };
 use navgator_core::{
@@ -159,17 +160,25 @@ fn of_worktree(repo: &Repo, checkout: &Checkout) -> Item {
     if checkout.locked.is_some() {
         item.flags.insert("locked".to_string());
     }
-    let page = checkout.branch().and_then(|branch| {
+    let remote = repo.remote();
+    let branch = checkout.branch().filter(|branch| {
         // Only when the branch is there under this name.
-        let (_, there) = repo.upstream(branch)?;
-        (there == branch).then(|| repo.remote()?.branch_page(branch))?
+        let there = repo.upstream(branch);
+        there.is_some_and(|(_, there)| there == *branch)
     });
-    item.url = page;
+    // Without a branch on the remote, it still belongs to its repo there.
+    item.url = remote.and_then(|remote| match branch {
+        Some(branch) => remote.branch_page(branch),
+        None => remote.page(),
+    });
     item
 }
 
 fn on_checkout(item: &mut Item, checkout: &Checkout) {
     item.changed = checkout.changed();
+    if dirty::flags().is_dirty(&checkout.path.to_string_lossy()) {
+        item.flags.insert(flag::DIRTY.to_string());
+    }
     match &checkout.head {
         Head::Branch(branch) => fact(item, "branch", branch),
         Head::Detached(_) => {

@@ -368,8 +368,8 @@ fn actions(item: &Item, apps: &[Found]) -> Vec<Action> {
         let place = count - at as i32;
         if app.role == Role::Browser {
             for (what, name, rank) in [("site", "website", 400), ("page", "page", 300)] {
-                // One browser is enough for the website; the page has them all.
-                if address_of(item, what).is_some() && (app.usual || what == "page") {
+                // One browser is enough, unless the user named more.
+                if address_of(item, what).is_some() && (app.usual || app.first) {
                     let rank = if app.usual { rank + place } else { 100 + place };
                     let label = format!("Open {name} in {}", app.name);
                     add(format!("{what}:{}", app.id), label, app, rank);
@@ -569,12 +569,14 @@ mod tests {
         });
         assert_eq!(
             labels(&item, &apps),
-            [
-                "Open website in Chrome",
-                "Open page in Chrome",
-                "Open page in Safari"
-            ]
+            ["Open website in Chrome", "Open page in Chrome"]
         );
+        let settings = Settings {
+            first: vec!["safari".to_string()],
+            ..Settings::default()
+        };
+        let named = order(mac(&["Safari", "Chrome"], &["Chrome"]), &settings);
+        assert!(labels(&item, &named).contains(&"Open page in Safari".to_string()));
         item.url = Some("file:///etc".to_string());
         item.site = None;
         assert!(labels(&item, &apps).is_empty());

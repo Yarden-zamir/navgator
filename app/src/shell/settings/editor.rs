@@ -440,7 +440,8 @@ impl Editor {
                 match self.host.why_hidden(&id) {
                     Some(HiddenReason::Rule { when, .. }) => format!("the rule {when}"),
                     Some(HiddenReason::UserMark) => "you hid it".to_string(),
-                    None => "what it is in is hidden".to_string(),
+                    Some(HiddenReason::Below(above)) => format!("{above} is hidden"),
+                    None => String::new(),
                 }
             } else {
                 match entry.above.last() {

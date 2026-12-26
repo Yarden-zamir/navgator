@@ -103,6 +103,17 @@ pub fn add(
     let no = |wrong: String| Problem::new("No worktree").because(wrong);
     let mut plan = Plan::new(repo, settings, values).map_err(|(_, wrong)| no(wrong))?;
     let git = Git::at(&repo.common).until(cancel);
+    if let (Some(path), Want::Pull { remote, number }) = (&plan.open, &plan.want) {
+        // It can have new commits since it was opened.
+        let state = fetch_pull(repo, remote, *number, &git, say)
+            .and_then(|pull| bring_forward(repo, &plan.want.branch(), &pull, Some(path)));
+        let what = match state {
+            Ok(state) => state.say(),
+            Err(problem) => problem.to_string(),
+        };
+        let text = format!("{} is already open. {what}", paths::show(path));
+        return Ok(done(repo, path, text));
+    }
     if let Some(path) = &plan.open {
         let text = format!(
             "{} is already open in {}",
@@ -155,7 +166,14 @@ pub fn add(
         }
     };
     follow(repo, &plan.want, &branch, say);
-    let text = format!("{branch} is in {}", paths::show(&path));
+    let mut text = format!("{branch} is in {}", paths::show(&path));
+    if let (Want::Pull { number, .. }, None) = (&plan.want, &start) {
+        // The branch is from before.
+        let new = format!("{PULLS}/{number}");
+        if forward(repo, &branch, &Pull { new, old: None })? == Forward::Differs {
+            text = format!("{text}. {}", Forward::Differs.say());
+        }
+    }
     Ok(done(repo, &path, text))
 }
 
@@ -185,19 +203,14 @@ fn fetch(
             }
         }
         Want::Pull { remote, number } => {
-            say(&format!("Fetching pull request {number}"));
-            let to = format!("{PULLS}/{number}");
-            let from = match repo.remote() {
-                Some(remote) => remote.pull_ref(*number),
-                None => format!("refs/pull/{number}/head"),
-            };
-            let what = format!("+{from}:{to}");
-            git.work(&["fetch", "--progress", remote, &what], say)
-                .map_err(|failed| failed.so(format!("Cannot get pull request {number}")))?;
+            let pull = fetch_pull(repo, remote, *number, git, say)?;
             let branch = plan.want.branch();
-            // It is here from before; keep what the user did there.
-            let known = repo.has_ref(&format!("refs/heads/{branch}"));
-            Ok((!known).then_some(to))
+            if !repo.has_ref(&format!("refs/heads/{branch}")) {
+                return Ok(Some(pull.new));
+            }
+            // It is here from before. Nobody has it open, so it can move.
+            bring_forward(repo, &branch, &pull, None)?;
+            Ok(None)
         }
         Want::New(_) => {
             let there = plan.base.split_once('/').filter(|(remote, branch)| {
@@ -219,6 +232,117 @@ fn fetch(
             Ok(Some(to))
         }
     }
+}
+
+/// The last version of a pull request, and the one that was here before.
+struct Pull {
+    new: String,
+    old: Option<String>,
+}
+
+fn fetch_pull(
+    repo: &Repo,
+    remote: &str,
+    number: u64,
+    git: &Git,
+    say: &dyn Fn(&str),
+) -> Result<Pull, Problem> {
+    say(&format!("Fetching pull request {number}"));
+    let to = format!("{PULLS}/{number}");
+    let old = git.read(&["rev-parse", "--verify", "--quiet", &to]);
+    let from = match repo.remote() {
+        Some(remote) => remote.pull_ref(number),
+        None => format!("refs/pull/{number}/head"),
+    };
+    let what = format!("+{from}:{to}");
+    git.work(&["fetch", "--progress", remote, &what], say)
+        .map_err(|failed| failed.so(format!("Cannot get pull request {number}")))?;
+    Ok(Pull {
+        new: to,
+        old: old.ok().map(|old| old.trim().to_string()),
+    })
+}
+
+/// How a branch here stands to the pull request it came from.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Forward {
+    Same,
+    /// It has nothing of its own, so it can follow.
+    Behind,
+    /// It has commits that the pull request does not have (any more).
+    Differs,
+}
+
+impl Forward {
+    fn say(self) -> String {
+        match self {
+            Self::Same => "It has the last version of the pull request",
+            Self::Behind => "It follows the pull request to its last version",
+            Self::Differs => {
+                "It differs from the pull request, which has another version now. \
+                 Your commits stay as they are"
+            }
+        }
+        .to_string()
+    }
+}
+
+fn forward(repo: &Repo, branch: &str, pull: &Pull) -> Result<Forward, Problem> {
+    let count = |args: &[&str]| {
+        let mut all = vec!["rev-list", "--count"];
+        all.extend(args);
+        let count = Git::at(&repo.common).read(&all);
+        let count = count.map(|count| count.trim() != "0");
+        count.map_err(|failed| failed.so(format!("Cannot compare {branch} with the pull request")))
+    };
+    let head = format!("refs/heads/{branch}");
+    if !count(&[&pull.new, "--not", &head])? {
+        // It has all of it, and maybe more that the user added.
+        return Ok(Forward::Same);
+    }
+    // A pull request can start over with other commits. Those of its last
+    // version are not the work of the user.
+    let mut own = vec![head.as_str(), "--not", &pull.new];
+    own.extend(pull.old.as_deref());
+    Ok(if count(&own)? {
+        Forward::Differs
+    } else {
+        Forward::Behind
+    })
+}
+
+/// Move the branch to the new version when that loses nothing. `open` is its
+/// checkout.
+fn bring_forward(
+    repo: &Repo,
+    branch: &str,
+    pull: &Pull,
+    open: Option<&Path>,
+) -> Result<Forward, Problem> {
+    let state = forward(repo, branch, pull)?;
+    if state != Forward::Behind {
+        return Ok(state);
+    }
+    let title = format!("{branch} is still the old version of the pull request");
+    let Some(path) = open else {
+        let git = Git::at(&repo.common);
+        let name = format!("refs/heads/{branch}");
+        // With the old commit in the command, nothing gets lost in between.
+        let moved = git
+            .read(&["rev-parse", "--verify", &name])
+            .and_then(|old| git.read(&["update-ref", &name, &pull.new, old.trim()]));
+        moved.map_err(|failed| failed.so(title))?;
+        return Ok(state);
+    };
+    let git = Git::at(path);
+    let changes = git.read(&["status", "--porcelain", "-z"]);
+    let changes = changes.map_err(|failed| failed.so(title.clone()))?;
+    if !changes.is_empty() {
+        return Err(Problem::new(title).because("Its files have changes"));
+    }
+    git.work(&["reset", "--keep", "--quiet", &pull.new], &|_| {})
+        .map_err(|failed| failed.so(title))?;
+    Ok(state)
 }
 
 fn make(

@@ -131,8 +131,8 @@ impl External {
             Some(line) => problem(format!("{why} — {line}")),
             None => problem(why),
         };
-        let status = status.map_err(&fail)?;
-        let mut answers = output.join().unwrap().map_err(&fail)?;
+        let status = status.map_err(fail)?;
+        let mut answers = output.join().unwrap().map_err(fail)?;
         if let Some(Answer::Failed(error)) = answers.last_mut() {
             error.title = format!("{}: {}", m.name, error.title);
             if let Some(last) = stderr.lines().last() {

@@ -323,10 +323,19 @@ impl Catalog {
 
     /// The choice of the user is stronger than a rule.
     fn hide(&mut self, marks: &Marks) {
+        let mut chosen = vec![None; self.entries.len()];
         for (id, mark) in marks {
-            if let (Some(at), Some(hidden)) = (self.at(id), mark.hidden) {
-                self.entries[at].hidden = hidden;
+            if let Some(at) = self.at(id) {
+                chosen[at] = mark.hidden.or(chosen[at]);
             }
+        }
+        // What is below something hidden goes with it, unless the user wants
+        // to see it.
+        let mut open = self.roots.iter().map(|&at| (at, false)).collect::<Vec<_>>();
+        while let Some((at, above)) = open.pop() {
+            let entry = &mut self.entries[at];
+            entry.hidden = chosen[at].unwrap_or(entry.hidden || above);
+            open.extend(entry.children.iter().map(|&child| (child, entry.hidden)));
         }
     }
 }

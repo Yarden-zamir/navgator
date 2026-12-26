@@ -9,19 +9,25 @@ mod walk;
 
 use crate::{
     files::paths,
-    git::read::{self, Found, Repo},
+    git::{
+        dirty,
+        read::{self, Found, Repo},
+    },
 };
 use items::Place;
 use navgator_core::{
+    command::Command,
     doc::Doc,
-    item::{kind, Icon, Item, ItemId},
+    item::{flag, kind, Icon, Item, ItemId},
     plugin::{
         Action, Batch, Cancel, Effect, Info, Outcome, Plugin, Scan, Sink, Step, Suggestion, Tab,
         Values, SOURCE,
     },
     problem::Problem,
+    query::{Query, Test},
 };
 use options::Options;
+pub use places::with_repos;
 use std::{
     collections::{BTreeMap, BTreeSet, HashMap},
     io::ErrorKind,
@@ -73,6 +79,9 @@ impl Folders {
         let shelf = self.shelf(scan);
         let mut known = lock(&shelf);
         if let Some(text) = &scan.search {
+            if asks_for_changes(text) {
+                dirty::flags().want_all();
+            }
             let source = scan.source.as_str();
             let found = branches::search(&known.items, &known.repos, text, source, &sink.cancel);
             sink.put(Batch::Put(found));
@@ -94,6 +103,13 @@ impl Folders {
             Touched::Tree => known.look_at_all(&options, sink),
         }
     }
+}
+
+/// `is:dirty`, also turned around.
+fn asks_for_changes(text: &str) -> bool {
+    let query = Query::parse(text);
+    let mut terms = query.terms.iter();
+    terms.any(|term| matches!(&term.test, Test::Is(word) if word.eq_ignore_ascii_case(flag::DIRTY)))
 }
 
 enum Touched {
@@ -243,6 +259,7 @@ fn cannot_read(options: &Options, error: &std::io::Error) -> Problem {
     if error.kind() == ErrorKind::NotFound {
         return Problem::new(format!("There is no {path}"))
             .because("A source in the config names it. What it had before stays in the list.")
+            .fix(Action::command(Command::Sources))
             .try_again();
     }
     let problem = Problem::new(format!("Cannot read {path}")).because(error);
@@ -296,6 +313,7 @@ impl Plugin for Folders {
             about: "Repos, worktrees and folders on this Mac".to_string(),
             icon: Some(Icon::Glyph("\u{f07b}".to_string())),
             source: Some(Options::schema()),
+            paths: true,
             ..Info::default()
         }
     }

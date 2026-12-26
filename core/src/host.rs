@@ -3,6 +3,7 @@
 //! The front end asks the host and never a plugin. Every question has an answer
 //! from memory; the fresh one follows as a [`Change`] or through a callback.
 
+mod docs;
 mod files;
 mod trial;
 
@@ -21,10 +22,11 @@ use crate::{
     user::{self, Yours},
     world::{Place, World},
 };
+use docs::{DocKey, Docs};
 use serde::{de::DeserializeOwned, Deserialize, Serialize};
 use serde_json::Value;
 use std::{
-    collections::{BTreeMap, HashMap, HashSet},
+    collections::{BTreeMap, HashSet},
     sync::{
         atomic::{AtomicBool, AtomicUsize, Ordering},
         Arc, Mutex, MutexGuard, RwLock,
@@ -35,8 +37,8 @@ use std::{
 /// call [`Host::reload_user`].
 pub const MARKS: &str = "marks.json";
 pub const KEPT: &str = "kept.json";
-/// Previews in memory. The rest stays in the cache folder.
-const WARM: usize = 300;
+/// Seconds until a source that nobody watches is worth another look.
+const PATIENCE: i64 = 600;
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum Change {
@@ -79,6 +81,8 @@ pub enum Preview {
 struct Found {
     /// Never changes and never comes back, also when the config moves the entry.
     number: u64,
+    /// When the last full look began.
+    looked: i64,
     source: Source,
     items: BTreeMap<ItemId, Item>,
     status: Status,
@@ -110,7 +114,6 @@ struct State {
 
 type Kept = BTreeMap<ItemId, (String, Item)>;
 type Listener = Box<dyn Fn(&Change) + Send + Sync>;
-type DocKey = (ItemId, String, String);
 type PluginOf = (Info, Arc<dyn Plugin>);
 type Plugins = Vec<PluginOf>;
 
@@ -121,7 +124,7 @@ pub struct Host {
     config: RwLock<Arc<Config>>,
     state: Mutex<State>,
     catalog: RwLock<Arc<Catalog>>,
-    docs: Mutex<HashMap<DocKey, (u64, Arc<Doc>)>>,
+    docs: Mutex<Docs>,
     listeners: RwLock<Vec<Listener>>,
     /// A rebuild is on its way, so more news needs no other one.
     building: AtomicBool,
@@ -348,6 +351,7 @@ impl Host {
                     state.next += 1;
                     Found {
                         number: state.next,
+                        looked: 0,
                         status: Status {
                             source: source.name().to_string(),
                             plugin: source.plugin.clone(),
@@ -420,17 +424,40 @@ impl Host {
 
     /// Look at the sources again. With `changed`, only at these paths.
     pub fn refresh(self: &Arc<Self>, changed: &[String]) {
-        self.look(changed, false);
+        self.look(changed, false, |info| changed.is_empty() || info.paths);
+    }
+
+    /// The user is here: look again where nobody tells us of changes and the
+    /// last look is some time ago.
+    pub fn due(self: &Arc<Self>) {
+        let old = self.world.now() - PATIENCE;
+        let plugins = self.all_plugins();
+        let state = lock(&self.state);
+        let due = state.found.iter().filter(|found| {
+            let paths = |(info, _): &PluginOf| info.id == found.source.plugin && info.paths;
+            found.looked < old && !plugins.iter().any(paths)
+        });
+        let due = due.map(|found| found.number).collect::<Vec<_>>();
+        drop(state);
+        for number in due {
+            self.scan(number, &[], false);
+        }
     }
 
     /// Look at everything, also where a plugin thinks that it knows enough.
     pub fn renew(self: &Arc<Self>) {
-        self.look(&[], true);
+        self.look(&[], true, |_| true);
     }
 
-    fn look(self: &Arc<Self>, changed: &[String], fresh: bool) {
+    fn look(self: &Arc<Self>, changed: &[String], fresh: bool, wants: impl Fn(&Info) -> bool) {
+        let plugins = self.all_plugins();
+        let wants = |found: &&Found| {
+            let own = |(info, _): &&PluginOf| info.id == found.source.plugin;
+            // A source without a plugin says so when it is asked.
+            plugins.iter().find(own).is_none_or(|(info, _)| wants(info))
+        };
         let state = lock(&self.state);
-        let all = state.found.iter().map(|found| found.number);
+        let all = state.found.iter().filter(wants).map(|found| found.number);
         let all = all.collect::<Vec<_>>();
         drop(state);
         for number in all {
@@ -455,6 +482,7 @@ impl Host {
                 found.cancel.cancel();
                 found.cancel = Cancel::default();
                 found.status.loading = true;
+                found.looked = self.world.now();
             }
             let scan = Scan {
                 source: found.source.name().to_string(),
@@ -859,16 +887,13 @@ impl Host {
     }
 
     fn known_doc(&self, key: &DocKey) -> Option<Arc<Doc>> {
-        let mut docs = lock(&self.docs);
-        let turn = docs.values().map(|(turn, _)| *turn).max().unwrap_or(0) + 1;
-        if let Some((used, doc)) = docs.get_mut(key) {
-            *used = turn;
-            return Some(Arc::clone(doc));
+        if let Some(doc) = lock(&self.docs).get(key) {
+            return Some(doc);
         }
+        // Other tabs do not wait for the disk.
         let text = self.world.read(Place::Cache, &Self::doc_name(key)).ok()??;
         let doc = Arc::new(serde_json::from_str::<Doc>(&text).ok()?);
-        docs.insert(key.clone(), (turn, Arc::clone(&doc)));
-        Some(doc)
+        Some(lock(&self.docs).put(key, doc))
     }
 
     /// There is nothing to see any more, such as a website that is gone.
@@ -883,19 +908,13 @@ impl Host {
     }
 
     fn keep_doc(&self, key: &DocKey, doc: Arc<Doc>) {
-        let mut docs = lock(&self.docs);
-        if docs.get(key).is_some_and(|(_, known)| *known == doc) {
-            return;
-        }
-        let turn = docs.values().map(|(turn, _)| *turn).max().unwrap_or(0) + 1;
-        docs.insert(key.clone(), (turn, Arc::clone(&doc)));
-        if docs.len() > WARM {
-            let oldest = docs.iter().min_by_key(|(_, (turn, _))| *turn);
-            if let Some(oldest) = oldest.map(|(key, _)| key.clone()) {
-                docs.remove(&oldest);
+        {
+            let mut docs = lock(&self.docs);
+            if docs.get(key).is_some_and(|known| known == doc) {
+                return;
             }
+            docs.put(key, Arc::clone(&doc));
         }
-        drop(docs);
         let saved = serde_json::to_string(&*doc)
             .map_err(|error| Problem::new("Cannot save a preview").because(error))
             .and_then(|text| self.world.write(Place::Cache, &Self::doc_name(key), &text));
@@ -981,10 +1000,11 @@ impl Host {
     ) -> Cancel {
         let cancel = Cancel::default();
         let host = Arc::clone(self);
+        let own = action.plugin.clone();
         let sink = Sink::new(cancel.clone(), move |event| {
             if let Event::Item(Step::Finished(outcome)) = &event {
                 if !outcome.changed.is_empty() {
-                    host.refresh(&outcome.changed);
+                    host.look(&outcome.changed, false, |info| info.paths || info.id == own);
                 }
             }
             news(event);
