@@ -1,5 +1,6 @@
 //! Paths as people write and read them.
 
+use navgator_core::plugin::Suggestion;
 use std::{
     env,
     path::{Path, PathBuf},
@@ -70,4 +71,36 @@ pub fn ago(time: i64) -> String {
         _ => (31_536_000, "year"),
     };
     format!("{} ago", count((seconds / size) as usize, word))
+}
+
+/// Folders that continue what the user typed.
+pub fn suggest(text: &str) -> Vec<Suggestion> {
+    const MOST: usize = 20;
+    let Some(typed) = full(if text.is_empty() { "~/" } else { text }) else {
+        return Vec::new();
+    };
+    let (folder, start) = if text.is_empty() || text.ends_with('/') || text == "~" {
+        (typed.as_path(), String::new())
+    } else {
+        let start = typed.file_name().unwrap_or_default().to_string_lossy();
+        (typed.parent().unwrap_or(&typed), start.to_lowercase())
+    };
+    // No such folder means nothing to suggest; the outlook says what is wrong.
+    let entries = std::fs::read_dir(folder).into_iter().flatten().flatten();
+    let mut found = entries
+        .filter_map(|entry| {
+            let name = entry.file_name().into_string().ok()?;
+            let fits = name.to_lowercase().starts_with(&start)
+                && (!name.starts_with('.') || start.starts_with('.'));
+            let path = entry.path();
+            (fits && path.is_dir()).then(|| Suggestion {
+                value: show(&path),
+                label: name,
+                ..Suggestion::default()
+            })
+        })
+        .collect::<Vec<_>>();
+    found.sort_by_key(|one| one.label.to_lowercase());
+    found.truncate(MOST);
+    found
 }
