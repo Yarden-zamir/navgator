@@ -3560,6 +3560,22 @@ dependencies = [
 ]
 
 [[package]]
+name = "navgator-page"
+version = "0.0.0"
+dependencies = [
+ "gpui",
+ "gpui-component",
+ "js-sys",
+ "navgator-app",
+ "navgator-core",
+ "navgator-demo",
+ "serde_json",
+ "tokio",
+ "wasm-bindgen",
+ "web-sys",
+]
+
+[[package]]
 name = "ndk-sys"
 version = "0.6.0+11769913"
 source = "registry+https://github.com/rust-lang/crates.io-index"

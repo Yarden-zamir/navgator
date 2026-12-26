@@ -17,6 +17,11 @@ use navgator_core::config::FILE;
 /// The panel comes and goes with its key.
 pub const ALWAYS_THERE: bool = false;
 
+/// A Mac has both keys.
+pub const fn control_is_command() -> bool {
+    false
+}
+
 pub fn quit(cx: &mut App) {
     cx.quit();
 }

@@ -1,0 +1,135 @@
+// Use the website as a visitor does, in a hidden browser.
+//
+//   scripts/build-site.sh
+//   npm install --prefix <folder> playwright-core
+//   node scripts/site-check.mjs <folder> [folder for screenshots]
+import assert from "node:assert/strict";
+import { mkdirSync } from "node:fs";
+import { createRequire } from "node:module";
+import { join, resolve } from "node:path";
+import { serve } from "./site-serve.mjs";
+
+const { chromium } = createRequire(resolve(process.argv[2] ?? ".", "x.js"))("playwright-core");
+const shots = process.argv[3];
+if (shots) mkdirSync(shots, { recursive: true });
+const server = await serve();
+const browser = await chromium.launch({
+  channel: "chrome",
+  args: ["--enable-unsafe-webgpu", "--enable-gpu", ...(process.platform === "darwin" ? ["--use-angle=metal"] : [])],
+});
+
+async function visit(name, options, steps) {
+  const context = await browser.newContext({ viewport: { width: 1360, height: 900 }, ...options });
+  const page = await context.newPage();
+  const wrong = [];
+  page.on("pageerror", (error) => wrong.push(String(error)));
+  page.on("console", (line) => line.type() === "error" && wrong.push(line.text()));
+  page.on("request", (ask) => {
+    if (!ask.url().startsWith(server.address) && !/^(data|blob):/.test(ask.url())) wrong.push(`asks ${ask.url()}`);
+  });
+  const shot = async (what, whole = false) => {
+    if (!shots) return;
+    // Pictures below the fold load when they come near.
+    if (whole) await page.evaluate(() => {
+      for (const img of document.images) img.loading = "eager";
+      return Promise.all([...document.images].map((img) => img.decode()));
+    });
+    await page.screenshot({ path: join(shots, `${name}-${what}.png`), fullPage: whole });
+  };
+  try {
+    await page.goto(server.address);
+    await steps(page, shot);
+    const wide = await page.evaluate(() => document.documentElement.scrollWidth - innerWidth);
+    assert(wide <= 0, `the page is ${wide} pixels too wide`);
+    assert.deepEqual(wrong, []);
+    console.log(`ok    ${name}`);
+  } catch (error) {
+    process.exitCode = 1;
+    await shot("failed");
+    console.log(`FAIL  ${name}: ${error.stack}\n${wrong.join("\n")}`);
+  } finally {
+    await context.close();
+  }
+}
+
+const started = (page) => page.waitForSelector("#sets:not([hidden])", { timeout: 40_000 });
+const demo = (page, run) => page.frames()[1].evaluate(run);
+const config = (page) => demo(page, () => window.navgator.config());
+const settle = (page) => page.waitForTimeout(700);
+
+const checks = [
+  ["desktop", {}, async (page, shot) => {
+    assert.equal(await page.locator("iframe").count(), 0, "nothing loads before a click");
+    await shot("whole", true);
+    await page.click("#start");
+    await started(page);
+    await page.waitForTimeout(1500);
+    await page.keyboard.type("tide");
+    await settle(page);
+    await shot("search");
+    // The first Esc empties the search, the second one leaves.
+    await page.keyboard.press("Escape");
+    await settle(page);
+    await page.keyboard.press("Escape");
+    await settle(page);
+    assert.equal(await page.evaluate(() => document.activeElement.id), "leave");
+  }],
+  ["themes", {}, async (page, shot) => {
+    const canvas = () => page.evaluate(() => getComputedStyle(document.body).backgroundColor);
+    const before = await canvas();
+    await page.click("label[for=theme-tokyo-night]");
+    assert.notEqual(await canvas(), before);
+    await page.click("#start");
+    await started(page);
+    assert.match(await config(page), /theme = "tokyo-night"/, "the demo starts in the theme of the page");
+    await page.click("label[for=mode-dark]");
+    await page.click("label[for=theme-console]");
+    await settle(page);
+    assert.match(await config(page), /theme = "console"[^[]*mode = "dark"/);
+    await shot("console");
+    // And the other way round.
+    await page.click("#config summary");
+    await page.fill("#toml", (await config(page)).replace('"console"', '"catppuccin"'));
+    await settle(page);
+    assert(await page.isChecked("#theme-catppuccin"));
+    await page.fill("#toml", "[look");
+    await settle(page);
+    assert.match(await page.textContent("#wrong"), /mistake/);
+    await shot("mistake");
+  }],
+  ["examples", { colorScheme: "dark" }, async (page, shot) => {
+    await page.click("section.flip .needs");
+    await started(page);
+    await page.waitForTimeout(1500);
+    assert.match(await config(page), /plugin = "fleet"/);
+    await shot("servers");
+    await page.click('td [data-search="#maps"]');
+    await settle(page);
+    assert.match(await config(page), /plugin = "folders"/, "a search for projects brings them back");
+    await shot("rule");
+  }],
+  ["dark", { colorScheme: "dark" }, (_, shot) => shot("whole", true)],
+  ["phone", { viewport: { width: 390, height: 844 }, hasTouch: true }, async (page, shot) => {
+    await shot("whole", true);
+    await page.click("#start");
+    await page.waitForFunction(() => performance.getEntriesByName("shown").length, null, { timeout: 40_000 });
+    await page.waitForTimeout(1500);
+    await shot("demo");
+  }],
+  ["phone-dark", { viewport: { width: 390, height: 844 }, colorScheme: "dark" }, (_, shot) => shot("whole", true)],
+  ["no-script", { javaScriptEnabled: false }, async (page, shot) => {
+    assert.equal(await page.locator("button:visible").count(), 0, "only what works shows");
+    await page.click("label[for=theme-quiet]");
+    await shot("quiet");
+  }],
+];
+
+try {
+  const run = async () => {
+    for (let check = checks.shift(); check; check = checks.shift()) await visit(...check);
+  };
+  await Promise.all([run(), run(), run()]);
+} finally {
+  await browser.close();
+  server.close();
+}

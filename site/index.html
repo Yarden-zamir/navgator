@@ -1,0 +1,216 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>navgator: everything you can open, one key away</title>
+<meta name="description" content="A macOS launcher for repos, worktrees, GitHub and whatever a plugin brings. Try the real app in this page.">
+<meta name="color-scheme" content="light dark">
+<link rel="icon" href="icon.svg">
+<link rel="preload" href="fonts/bricolage-ExtraBold.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="stylesheet" href="themes.css">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<a class="skip" href="#more">Skip the demo</a>
+
+<header class="top">
+  <a class="name" href="#"><img src="icon.svg" alt="" width="34" height="34">navgator</a>
+  <fieldset class="looks">
+    <legend>Theme</legend>
+    <span class="seg">
+      <input type="radio" name="theme" id="theme-neo-brutalism" value="neo-brutalism" checked><label for="theme-neo-brutalism">Neo</label>
+      <input type="radio" name="theme" id="theme-quiet" value="quiet"><label for="theme-quiet">Quiet</label>
+      <input type="radio" name="theme" id="theme-console" value="console"><label for="theme-console">Console</label>
+      <input type="radio" name="theme" id="theme-catppuccin" value="catppuccin"><label for="theme-catppuccin">Catppuccin</label>
+      <input type="radio" name="theme" id="theme-tokyo-night" value="tokyo-night"><label for="theme-tokyo-night">Tokyo Night</label>
+    </span>
+  </fieldset>
+  <fieldset class="looks">
+    <legend>Light or dark</legend>
+    <span class="seg">
+      <input type="radio" name="mode" id="mode-auto" value="auto" checked><label for="mode-auto">Auto</label>
+      <input type="radio" name="mode" id="mode-light" value="light"><label for="mode-light">Light</label>
+      <input type="radio" name="mode" id="mode-dark" value="dark"><label for="mode-dark">Dark</label>
+    </span>
+  </fieldset>
+  <a class="btn code" href="https://github.com/Yarden-zamir/navgator">GitHub</a>
+</header>
+
+<main>
+<section class="hero">
+  <h1>Everything you can open, one key away.</h1>
+  <p class="lead">Press <kbd>⌥ Space</kbd>, type a few letters, press <kbd>↵</kbd>. Folders, worktrees, GitHub repos you never cloned, servers, and whatever a plugin brings. For macOS.</p>
+  <p class="go"><a class="btn primary" href="#install">Install</a><a class="btn" href="#demo">Try it here</a></p>
+</section>
+
+<section class="gator" id="demo" aria-label="Demo">
+  <div class="eyes" aria-hidden="true"><i></i><i></i></div>
+  <div class="head">
+    <div class="seg" id="sets" hidden>
+      <button type="button" data-show="projects" aria-pressed="true">Projects</button>
+      <button type="button" data-show="servers" aria-pressed="false">Servers</button>
+    </div>
+    <span class="hint" id="hint">The real app, compiled for the browser, on made-up projects.</span>
+    <button type="button" class="btn" id="leave" hidden>Leave the demo</button>
+  </div>
+  <div class="teeth" aria-hidden="true"></div>
+  <div class="mouth">
+    <a class="poster" id="start" href="demo/"><span class="btn primary">Try the real app</span><small>About 9 MB. Runs only in your browser.</small></a>
+  </div>
+  <div class="teeth down" aria-hidden="true"></div>
+  <div class="jaw">
+    <span id="tries" class="tries" hidden>Type this:
+      <button type="button" class="chip" data-search="tide">tide</button>
+      <button type="button" class="chip" data-search="is:dirty">is:dirty</button>
+      <button type="button" class="chip" data-search="#web lang:typescript">#web lang:typescript</button>
+      <button type="button" class="chip" data-search="whale">whale</button>
+      <button type="button" class="chip" data-search="&gt;theme">&gt;theme</button>
+    </span>
+    <details id="config" hidden>
+      <summary>config.toml</summary>
+      <label for="toml">Change it, and the demo follows. Nothing leaves this page.</label>
+      <textarea id="toml" spellcheck="false" autocapitalize="off" autocomplete="off" rows="16"></textarea>
+      <p id="wrong" role="status"></p>
+    </details>
+  </div>
+</section>
+
+<section id="more" class="two">
+  <div>
+    <h2>Ten worktrees per repo, and still one short list</h2>
+    <p>Everything sits in a tree. A repo is one row that names the worktree you used last. Open it only when you want the others.</p>
+    <p>Search for a repo, press <kbd>←</kbd> to fold it, press <kbd>↓</kbd>, and you are on the next repo.</p>
+    <button type="button" class="btn needs" data-search="tidepool" hidden>Show me tidepool</button>
+  </div>
+  <ul class="tree card" aria-label="An example of the tree">
+    <li><b>acorn/</b>tidepool <em>moon-phase</em>
+      <ul><li class="on">moon-phase <em>3 files changed</em></li><li>dst-offset</li><li>main</li></ul></li>
+    <li><b>acorn/</b>lantern <em>dark-paper</em></li>
+    <li><b>ferry/</b>night-boat <em>fog</em></li>
+  </ul>
+</section>
+
+<section class="two">
+  <div>
+  <h2>A rule is a search you could have typed</h2>
+  <p>The search box, the config and the command line use the same words. Try one, then give it an effect.</p>
+  <div class="scroll"><table>
+    <thead><tr><th>You type</th><th>You find</th></tr></thead>
+    <tbody>
+      <tr><td><code data-search="@harbor-labs">@harbor-labs</code></td><td>what is below an owner or a folder</td></tr>
+      <tr><td><code data-search="#maps">#maps</code></td><td>a tag</td></tr>
+      <tr><td><code data-search="kind:worktree is:dirty">kind:worktree is:dirty</code></td><td>unfinished work, wherever it is</td></tr>
+      <tr><td><code data-search="changed:&lt;7d !lang:rust">changed:&lt;7d !lang:rust</code></td><td>this week, but not Rust</td></tr>
+      <tr><td><code data-search="stars:&gt;1000">stars:&gt;1000</code></td><td>any fact, compared</td></tr>
+    </tbody>
+  </table></div>
+  </div>
+<pre><b>config.toml</b><code># Old things stay out of the way.
+[[rules]]
+when = "in:github is:archived"
+hide = true
+
+# Unfinished work comes first.
+[[rules]]
+when = "is:dirty"
+boost = 5
+
+# A key of your own.
+[[actions]]
+id = "tests"
+label = "Run the tests"
+when = "lang:rust"
+run = ["cargo", "test"]
+terminal = true
+
+[keys]
+"cmd+j" = "tests"</code></pre>
+</section>
+
+<section class="two">
+  <div>
+    <h2>Keys that show themselves</h2>
+    <p>Hold <kbd>⌘</kbd> for a moment, and every control that uses it lights up. Buttons, menus and hints read the keys from one table, so a key that you change is right everywhere.</p>
+    <p><kbd>⌘ K</kbd> lists what you can do with the selected thing. <kbd>⌘ N</kbd> makes a new one.</p>
+  </div>
+  <figure class="card shot"><img src="shots/held.webp" alt="The app while the Command key is held: a bar at the bottom lists each command with its key" width="1200" height="400" loading="lazy"></figure>
+</section>
+
+<section class="two flip">
+  <div>
+    <h2>It is not about code</h2>
+    <p>The core knows no repos. It knows things in a tree. Give it another source, and the same app walks your servers.</p>
+    <p>An example plugin for SSH hosts comes with it. In the demo, one service is down. You can bring it back.</p>
+    <button type="button" class="btn needs" data-show="servers" hidden>Show me the servers</button>
+  </div>
+  <figure class="card shot"><img src="shots/servers.webp" alt="The app with environments, hosts and services in place of repos" width="1200" height="750" loading="lazy"></figure>
+</section>
+
+<section>
+  <h2>A plugin is a manifest and a program</h2>
+  <p>In any language. It reads one line of JSON and writes some back. This one adds an action that copies a <code>cd</code> command:</p>
+  <div class="two high">
+<pre><b>plugin.toml</b><code>id = "copy-cd"
+name = "Copy cd"
+protocol = 1
+run = ["ruby", "main.rb"]
+
+[[actions]]
+id = "copy-cd"
+label = "Copy cd command"
+when = "is:local kind:repo|worktree"</code></pre>
+<pre><b>main.rb</b><code>require "json"
+require "shellwords"
+
+ask  = JSON.parse(STDIN.readline)
+path = ask["item"]["path"]
+text = "cd -- " + Shellwords.escape(path)
+
+puts JSON.generate(
+  finished: { then: { copy: text } })</code></pre>
+  </div>
+  <p>A plugin can bring items, preview them, act on them and create new ones. Read <a href="https://github.com/Yarden-zamir/navgator/blob/main/docs/plugins.md">how plugins work</a>. Agents can read the <a href="https://github.com/Yarden-zamir/navgator/blob/main/skills/navgator/SKILL.md">skill</a>.</p>
+</section>
+
+<section>
+  <h2>Five themes, or yours</h2>
+  <p>Each one has a light and a dark side. Pick one: this page reads the same theme files as the app.</p>
+  <div class="cards">
+    <label for="theme-neo-brutalism" data-theme="neo-brutalism"><i></i><i class="on"></i><i></i>Neo-brutalism</label>
+    <label for="theme-quiet" data-theme="quiet"><i></i><i class="on"></i><i></i>Quiet</label>
+    <label for="theme-console" data-theme="console"><i></i><i class="on"></i><i></i>Console</label>
+    <label for="theme-catppuccin" data-theme="catppuccin"><i></i><i class="on"></i><i></i>Catppuccin</label>
+    <label for="theme-tokyo-night" data-theme="tokyo-night"><i></i><i class="on"></i><i></i>Tokyo Night</label>
+  </div>
+</section>
+
+<section id="install">
+  <h2>Install</h2>
+  <div class="two high">
+    <div>
+      <h3>The app</h3>
+      <p>Your Mac builds and signs it. That needs Rust and some minutes.</p>
+<pre><code>git clone https://github.com/Yarden-zamir/navgator
+cd navgator
+scripts/install-app.sh --login</code></pre>
+    </div>
+    <div>
+      <h3>The command line</h3>
+      <p>For your shell, your scripts and your agents.</p>
+<pre><code>brew install yarden-zamir/tap/navgator
+navgator list "is:local lang:rust"</code></pre>
+    </div>
+  </div>
+</section>
+</main>
+
+<footer>
+  <span>MIT license</span>
+  <a href="https://github.com/Yarden-zamir/navgator">Source</a>
+  <a href="https://github.com/Yarden-zamir/navgator/issues">Problems and ideas</a>
+  <span>This page has no tracker and loads nothing from other sites.</span>
+</footer>
+<script type="module" src="page.js"></script>
+</body>
+</html>

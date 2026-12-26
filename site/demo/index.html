@@ -1,0 +1,86 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,interactive-widget=resizes-content">
+<meta name="robots" content="noindex">
+<title>navgator demo</title>
+<link rel="icon" href="../icon.svg">
+<link rel="stylesheet" href="../themes.css">
+<style>
+html,body{margin:0;height:100%;overflow:hidden;background:var(--canvas);color:var(--ink);font:16px/1.5 system-ui,sans-serif}
+#wait{position:fixed;inset:0;display:grid;place-content:center;justify-items:center;gap:12px;padding:24px;text-align:center}
+#wait[hidden]{display:none}
+progress{width:min(260px,60vw);height:10px;accent-color:var(--accent)}
+button{font:inherit;font-weight:700;padding:6px 14px;color:var(--ink);background:var(--surface);border:2px solid var(--line);border-radius:4px}
+</style>
+</head>
+<body>
+<div id="wait" role="status"><progress id="bar" max="1" aria-label="Loading the demo"></progress><span id="say">Loading the app</span></div>
+<script type="module">
+const wait = document.getElementById("wait"), bar = document.getElementById("bar"), say = document.getElementById("say");
+const ask = new URLSearchParams(location.search);
+// The page around the demo is of the same site, or there is none.
+const outside = parent !== window ? parent : null;
+const tell = (name, detail) => outside?.document.dispatchEvent(new CustomEvent("navgator:" + name, { detail }));
+
+function fail(text) {
+  bar.remove();
+  say.textContent = text;
+  const again = document.createElement("button");
+  again.textContent = "Load it again";
+  again.onclick = () => location.reload();
+  wait.append(again);
+  wait.hidden = false;
+  tell("failed", text);
+}
+
+// The app cannot draw without one of these, and would only say so in words
+// for developers.
+async function canDraw() {
+  if (await navigator.gpu?.requestAdapter().catch(() => null)) return true;
+  return !!document.createElement("canvas").getContext("webgl2");
+}
+
+async function unpacked(url) {
+  const answer = await fetch(url);
+  if (!answer.ok) throw new Error(`The server answered ${answer.status}`);
+  const size = Number(answer.headers.get("content-length"));
+  let got = 0;
+  const count = new TransformStream({
+    transform(part, out) {
+      got += part.length;
+      if (size) bar.value = Math.min(got / size, 1);
+      out.enqueue(part);
+    },
+  });
+  const file = answer.body.pipeThrough(count).pipeThrough(new DecompressionStream("gzip"));
+  return new Response(file, { headers: { "content-type": "application/wasm" } });
+}
+
+try {
+  if (!(await canDraw())) throw new Error("This browser has no WebGPU and no WebGL");
+  const [app, wasm] = await Promise.all([import("./assets/NAVGATOR.js"), unpacked("assets/NAVGATOR.wasm.gz")]);
+  await app.default({ module_or_path: wasm });
+  const changed = () => {
+    const [theme, mode, density] = app.looks();
+    tell("changed", { theme, mode, density, config: app.config() });
+  };
+  addEventListener("navgator:hide", () => tell("hide"));
+  window.navgator = {
+    look: app.look, show: app.show, search: app.search,
+    config: app.config, setConfig: app.set_config,
+  };
+  app.start(ask.get("theme") ?? "neo-brutalism", ask.get("mode") ?? "auto", changed, () => {
+    wait.hidden = true;
+    performance.mark("shown");
+    tell("ready");
+    changed();
+  });
+} catch (error) {
+  console.error(error);
+  fail(`The demo did not start. ${error.message ?? error}`);
+}
+</script>
+</body>
+</html>

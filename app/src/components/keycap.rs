@@ -1,6 +1,7 @@
 //! Keys as they look on the keyboard, and tooltips that name them.
 
 use crate::{
+    keys,
     theme::MONO,
     ui::{Does, Ui},
 };
@@ -11,8 +12,6 @@ use navgator_core::command::Chord;
 /// One key. `lit` is for the key that the held modifiers wait for.
 pub fn keycap(chord: &Chord, lit: bool, ui: &Ui) -> Div {
     let palette = &ui.palette;
-    // Neither of our fonts has the usual sign for Enter.
-    let signs = chord.signs().replace('↵', "\u{f0311}");
     gpui::div()
         .flex_none()
         .font_family(MONO)
@@ -34,7 +33,7 @@ pub fn keycap(chord: &Chord, lit: bool, ui: &Ui) -> Div {
                     .text_color(palette.muted)
             }
         })
-        .child(signs)
+        .child(keys::signs(chord))
 }
 
 /// A tooltip with the name of a control and its key.

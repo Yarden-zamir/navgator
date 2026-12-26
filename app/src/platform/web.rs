@@ -1,7 +1,8 @@
 //! A browser page: the app is always there, and nothing can start a program.
 
 use crate::shell::Request;
-use gpui::{App, ClipboardItem, Window, WindowOptions};
+use gpui::{App, ClipboardItem, Window, WindowHandle, WindowOptions};
+use gpui_component::Root;
 use navgator_core::{host::Host, plugin::Effect, problem::Problem};
 use std::sync::Arc;
 
@@ -10,7 +11,21 @@ pub const ALWAYS_THERE: bool = true;
 
 pub fn bring_up(_: &mut Window, _: &mut App) {}
 
-pub fn hide(_: &Window) {}
+/// Nothing hides, but the page around the app may take the keyboard back.
+pub fn hide(_: &Window) {
+    let event = web_sys::Event::new("navgator:hide");
+    if let (Some(window), Ok(event)) = (web_sys::window(), event) {
+        // It only fails for an event that is under way already.
+        let _ = window.dispatch_event(&event);
+    }
+}
+
+/// Only the keyboards of Apple have a Command key.
+pub fn control_is_command() -> bool {
+    web_sys::window()
+        .and_then(|window| window.navigator().platform().ok())
+        .is_some_and(|name| !name.starts_with("Mac") && !name.starts_with("iP"))
+}
 
 pub fn quit(_: &mut App) {}
 
@@ -42,13 +57,12 @@ pub fn perform(
         format!("Demo: this would run {program} {}", args.join(" "))
     };
     done(Ok(match effect {
-        Effect::OpenUrl(url) => {
-            cx.open_url(&url);
-            String::new()
-        }
+        // The projects are made up, and so are their addresses.
+        Effect::OpenUrl(url) => format!("Demo: this would open {url}"),
         Effect::Copy(text) => {
+            let said = format!("Copied {text}");
             cx.write_to_clipboard(ClipboardItem::new_string(text));
-            String::new()
+            said
         }
         Effect::Launch { program, args, .. } => would(&program, &args),
         Effect::Terminal {
@@ -65,8 +79,8 @@ pub fn perform(
     }));
 }
 
-/// Open the app as the whole page.
-pub fn run_in_page(host: Arc<Host>, on_ready: impl FnOnce() + 'static) {
+/// Open the app as the whole page. `ready` gets its window.
+pub fn run_in_page(host: Arc<Host>, ready: impl FnOnce(WindowHandle<Root>, &mut App) + 'static) {
     gpui_platform::single_threaded_web().run(move |cx: &mut App| {
         crate::init(&host.config(), cx);
         let opening = cx.open_window(WindowOptions::default(), move |window, cx| {
@@ -80,7 +94,7 @@ pub fn run_in_page(host: Arc<Host>, on_ready: impl FnOnce() + 'static) {
                         .update(cx, |shell, cx| shell.request(Request::Show, window, cx));
                 })
                 .expect("the page is open");
-            on_ready();
+            cx.update(|cx| ready(window, cx));
         })
         .detach();
     });
