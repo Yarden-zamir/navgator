@@ -81,8 +81,20 @@ impl Plugin for Harbor {
                         "type": "array", "items": { "type": "string" },
                         "description": "Boats that come first"
                     },
-                    "quiet": { "type": "boolean", "description": "No horn" }
-                }
+                    "quiet": { "type": "boolean", "description": "No horn" },
+                    "berth": {
+                        "allOf": [{ "$ref": "#/definitions/Berth" }],
+                        "default": "pier", "description": "Where they lie."
+                    },
+                    "run": {
+                        "type": "array", "items": { "type": "string" },
+                        "command": true, "description": "Such as tow {boat}"
+                    }
+                },
+                "definitions": { "Berth": { "oneOf": [
+                    { "description": "At the shore.", "enum": ["pier"] },
+                    { "description": "Out in the bay.", "enum": ["buoy"] }
+                ] } }
             })),
             ..Info::default()
         }
@@ -744,7 +756,18 @@ pub fn plugins(_: &mut Ui) {
         ui.host.config().plugins["harbor"],
         serde_json::json!({ "first": ["gull", "a, b"], "quiet": true })
     );
-    ui.keys("enter cmd-a backspace tab space enter");
+    // In the order of the schema: first, quiet, berth, run.
+    ui.keys("enter tab tab right tab");
+    ui.text("tow --rope '3 m' {boat}");
+    ui.shot("settings-plugin-command");
+    ui.keys("enter");
+    let harbor = ui.host.config().plugins["harbor"].clone();
+    assert_eq!(harbor["berth"], "buoy", "a choice, also behind a reference");
+    assert_eq!(
+        harbor["run"],
+        serde_json::json!(["tow", "--rope", "3 m", "{boat}"])
+    );
+    ui.keys("enter cmd-a backspace tab space tab left tab cmd-a backspace enter");
     assert!(
         ui.host.config().plugins.is_empty(),
         "nothing is left behind: {}",

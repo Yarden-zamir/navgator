@@ -7,11 +7,11 @@ use navgator_core::{
     problem::Problem,
 };
 use schemars::JsonSchema;
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::path::{Path, PathBuf};
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize, JsonSchema)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "kebab-case")]
 pub enum NewLayout {
     /// A folder with files and .git.
@@ -33,8 +33,8 @@ pub struct Settings {
     pub repos: Option<String>,
     /// How to make a clone or a new repo.
     pub layout: NewLayout,
-    /// A program that makes worktrees in place of git, such as
-    /// ["wt-new", "{branch}", "{base}"]. It runs in a checkout of the repo.
+    /// A program that makes worktrees in place of git, with its arguments, such
+    /// as wt-new {branch} {base}. It runs in a checkout of the repo.
     pub run: Vec<String>,
 }
 
@@ -69,7 +69,10 @@ impl Settings {
     }
 
     pub fn schema() -> Value {
-        serde_json::to_value(schemars::schema_for!(Settings)).expect("the schema is JSON")
+        let schema = schemars::schema_for!(Settings);
+        let mut schema = serde_json::to_value(schema).expect("the schema is JSON");
+        schema["properties"]["run"]["command"] = true.into();
+        schema
     }
 
     /// The folder for a new worktree of `branch`.

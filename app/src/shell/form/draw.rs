@@ -1,7 +1,9 @@
 //! Draw the fields of every form, and the card of a form above the panes.
 
 use super::{
-    fields::{hear, is_switch, Did, Field, Fields, Hear, Shape},
+    fields::{Field, Fields},
+    filled::{hear, Did, Hear},
+    plan::{is_switch, Pair, Shape},
     recorder::{self, Ask},
     Form,
 };
@@ -205,14 +207,7 @@ fn switch_line(own: &Field, at: usize, active: bool, hear: &Hear, ui: &Ui) -> St
 }
 
 /// Any of a few: each one is in or out.
-fn many(
-    own: &Field,
-    all: &[super::fields::Pair],
-    at: usize,
-    active: bool,
-    hear: &Hear,
-    ui: &Ui,
-) -> AnyElement {
+fn many(own: &Field, all: &[Pair], at: usize, active: bool, hear: &Hear, ui: &Ui) -> AnyElement {
     let palette = ui.palette;
     let have = own.value.as_array().cloned().unwrap_or_default();
     let chips = all.iter().enumerate().map(|(index, (value, label))| {

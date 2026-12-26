@@ -1,5 +1,6 @@
 use crate::{session::Session, Result};
 use navgator_core::{
+    host::Host,
     item::Item,
     plugin::{Action, Effect, Event, Step, Values},
 };
@@ -64,10 +65,22 @@ fn perform(effect: Effect) -> Result<()> {
     Ok(())
 }
 
+/// What can be done with an item or, without one, on its own. Something that is
+/// an action and a way to create comes once, with the values it starts with.
+pub fn all(host: &Host, item: Option<&Item>) -> Vec<Action> {
+    let mut all = host.creators(item);
+    let same = |left: &Action, right: &Action| left.plugin == right.plugin && left.id == right.id;
+    let actions = item.map(|item| host.actions(item)).unwrap_or_default();
+    let actions = actions
+        .into_iter()
+        .filter(|action| !all.iter().any(|have| same(have, action)))
+        .collect::<Vec<_>>();
+    all.splice(0..0, actions);
+    all
+}
+
 pub fn run(session: &Session, item: Option<&Item>, id: &str, args: &[String]) -> Result<()> {
-    let host = &session.host;
-    let mut actions = item.map(|i| host.actions(i)).unwrap_or_default();
-    actions.extend(host.creators(item));
+    let actions = all(&session.host, item);
     let matches = actions
         .iter()
         .filter(|a| a.id == id || format!("{}:{}", a.plugin, a.id) == id)

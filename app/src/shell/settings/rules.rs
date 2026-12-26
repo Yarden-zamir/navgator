@@ -6,7 +6,7 @@ use super::{
     Page,
 };
 use crate::shell::form::{
-    fields::{Pair, Plan, Shape},
+    plan::{Pair, Plan, Shape},
     words::count,
 };
 use gpui::{Context, SharedString, Window};

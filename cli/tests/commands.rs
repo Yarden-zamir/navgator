@@ -335,3 +335,44 @@ fn an_old_config_makes_way_for_a_new_one() {
     assert_eq!(fs::read_to_string(file("config.old.toml")).unwrap(), old);
     assert_eq!(h.ok(&["config", "check"]), "OK");
 }
+
+#[test]
+fn a_new_user_makes_a_worktree_of_a_plain_clone() {
+    let h = Home::new();
+    // Nothing is set up yet, only a repo is there.
+    fs::remove_file(h.path().join("config/config.toml")).unwrap();
+    let repo = h.path().join("Github/acorn/reef");
+    let git = |args: &[&str]| {
+        let done = Command::new("git")
+            .env("GIT_CONFIG_GLOBAL", "/dev/null")
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .args([
+                "-c",
+                "user.name=Test",
+                "-c",
+                "user.email=test@example.invalid",
+            ])
+            .args(args)
+            .status();
+        assert!(done.unwrap().success(), "{args:?}");
+    };
+    let path = repo.to_str().unwrap();
+    git(&["init", "-q", "-b", "main", path]);
+    git(&["-C", path, "commit", "-q", "--allow-empty", "-m", "start"]);
+    // Without a gh on this PATH, GitHub is a problem but no reason to stop.
+    let listed = h.exec(&["list", "kind:repo", "--json"]);
+    let listed = serde_json::from_slice::<Value>(&listed.stdout).unwrap();
+    let id = listed[0]["id"].as_str().expect("the repo is there");
+
+    let actions = h.exec(&["actions", id]);
+    let actions = serde_json::from_slice::<Value>(&actions.stdout).unwrap();
+    let worktree = |one: &&Value| one["plugin"] == "git" && one["id"] == "worktree";
+    assert_eq!(
+        actions.as_array().unwrap().iter().filter(worktree).count(),
+        1
+    );
+    let made = h.exec(&["run", id, "git:worktree", "branch=tide"]);
+    let said = String::from_utf8_lossy(&made.stderr);
+    assert!(made.status.success(), "{said}");
+    assert!(h.path().join("Github/acorn/reef.tide").is_dir());
+}

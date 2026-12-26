@@ -42,6 +42,7 @@ pub struct Session {
 impl Session {
     /// `fresh` also asks the slow sources, such as GitHub.
     pub fn start(mac: Mac, fresh: bool) -> Result<Self> {
+        navgator_local::first::config(&mac)?;
         Config::parse(&mac.read(Place::Config, FILE)?.unwrap_or_default())?;
         // Never write over unreadable marks when the UI would offer recovery.
         if let Some(text) = mac.read(Place::User, "marks.json")? {
