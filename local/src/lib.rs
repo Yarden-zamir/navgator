@@ -8,7 +8,7 @@ pub mod apps;
 pub mod dev;
 pub mod external;
 pub mod files;
-mod first;
+pub mod first;
 pub mod folders;
 pub mod git;
 pub mod github;

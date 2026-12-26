@@ -153,12 +153,16 @@ impl View {
             return view;
         }
 
-        let mut roots = Vec::new();
-        for &root in &catalog.roots {
-            if ask.group || catalog.entries[root].item.kind != kind::GROUP {
-                roots.push(root);
-            } else {
-                roots.extend(&catalog.entries[root].children);
+        let mut roots = catalog.roots.clone();
+        if !ask.group {
+            // A group can hold groups, such as company/team/repo.
+            let mut open = std::mem::take(&mut roots);
+            while let Some(at) = open.pop() {
+                let entry = &catalog.entries[at];
+                match entry.item.kind == kind::GROUP {
+                    true => open.extend(&entry.children),
+                    false => roots.push(at),
+                }
             }
         }
 

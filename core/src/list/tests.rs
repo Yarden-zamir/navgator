@@ -500,3 +500,26 @@ fn what_is_below_something_hidden_goes_with_it() {
         "one stays by choice"
     );
 }
+
+#[test]
+fn without_groups_every_repo_is_on_the_first_level() {
+    let company = Item::new(ItemId::new("x:company"), kind::GROUP, "company");
+    let mut team = Item::new(ItemId::new("x:team"), kind::GROUP, "team");
+    team.parent = Some(company.id.clone());
+    let mut repo = Item::new(ItemId::new("x:repo"), "repo", "reef");
+    repo.parent = Some(team.id.clone());
+    let catalog = build(
+        [("x", &company), ("x", &team), ("x", &repo)],
+        &Marks::new(),
+        &[],
+        NOW,
+    );
+    let first = |ask: &Ask| match &View::of(&catalog, ask).rows[0] {
+        Row::Item(row) => (catalog.entries[row.entry].item.name.clone(), row.depth),
+        other => panic!("{other:?}"),
+    };
+    let mut ask = asking("");
+    assert_eq!(first(&ask), ("reef".to_string(), 0));
+    ask.group = true;
+    assert_eq!(first(&ask), ("company".to_string(), 0));
+}

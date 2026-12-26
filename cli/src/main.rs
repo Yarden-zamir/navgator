@@ -126,8 +126,7 @@ fn command(args: &[String], fresh: bool) -> Result<()> {
             println!("{data}")
         }
         ("actions", []) => {
-            let mut actions = host.actions(item);
-            actions.extend(host.creators(Some(item)));
+            let actions = action::all(host, Some(item));
             println!("{}", serde_json::to_string(&actions)?)
         }
         ("run", [name, rest @ ..]) => action::run(&session, Some(item), name, rest)?,
