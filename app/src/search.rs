@@ -20,6 +20,7 @@ use std::sync::Arc;
 
 const SHOWN: usize = 7;
 
+/// The user changed the text.
 pub struct Changed;
 
 pub struct Search {
@@ -106,12 +107,13 @@ impl Search {
             .filter(|_| self.chips.is_empty())
     }
 
+    /// Only the list calls this, and it reads the new text at once. An event
+    /// would come later, after what the caller does next.
     pub fn set_text(&mut self, text: &str, window: &mut Window, cx: &mut Context<Self>) {
         self.chips.clear();
         self.set_typed(text.to_string(), window, cx);
         self.settle(window, cx);
         self.options.clear();
-        cx.emit(Changed);
         cx.notify();
     }
 

@@ -128,15 +128,16 @@ impl Ui {
     pub fn rows(&mut self) -> Vec<String> {
         self.with(|shell, _, cx| {
             let list = shell.list.read(cx);
-            let lines = list.lines.iter().map(|line| match line {
-                Line::Row(Row::Item(row)) => {
+            let lines = list.lines.iter().enumerate();
+            let lines = lines.map(|(at, line)| match (line, list.row(at)) {
+                (_, Some(Row::Item(row))) => {
                     let name = &list.catalog.entries[row.entry].item.name;
                     format!("{}{name}", "  ".repeat(row.depth))
                 }
-                Line::Row(Row::More { hidden, .. }) => format!("+{hidden} more"),
-                Line::Row(Row::Title(title)) => format!("# {title}"),
-                Line::Choice(at) => list.choices[*at].row.label.to_string(),
-                Line::Add => "+ Add a source".to_string(),
+                (_, Some(Row::More { hidden, .. })) => format!("+{hidden} more"),
+                (_, Some(Row::Title(title))) => format!("# {title}"),
+                (Line::Choice(at), _) => list.choices[*at].row.label.to_string(),
+                _ => "+ Add a source".to_string(),
             });
             lines.collect()
         })
@@ -163,7 +164,7 @@ impl Ui {
             Some(Overlay::Confirm(..)) => "confirm",
             Some(Overlay::Progress(_)) => "progress",
             Some(Overlay::Problem(..)) => "problem",
-            Some(Overlay::Keys) => "keys",
+            Some(Overlay::Keys(_)) => "keys",
             Some(Overlay::Settings(_)) => "settings",
         })
     }
@@ -215,6 +216,14 @@ impl Ui {
         self.count += 1;
         let name = format!("{:02}-{name}", self.count);
         self.picture(&name);
+    }
+
+    pub fn image(&mut self) -> image::RgbaImage {
+        self.with(|_, window, _| window.refresh());
+        self.cx.run_until_parked();
+        self.cx
+            .capture_screenshot(self.window)
+            .expect("the app draws")
     }
 
     pub fn picture(&mut self, name: &str) {

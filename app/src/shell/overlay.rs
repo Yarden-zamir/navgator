@@ -9,7 +9,7 @@ use navgator_core::{
     plugin::{Action, Values},
     problem::Problem,
 };
-use std::sync::Arc;
+use std::{collections::BTreeMap, sync::Arc};
 
 pub struct Menu {
     pub title: SharedString,
@@ -42,7 +42,8 @@ pub enum Overlay {
     Progress(u64),
     /// With the item that it is about. The fixes are for that one.
     Problem(Problem, Option<Arc<Item>>, Again),
-    Keys,
+    /// With the names of the actions, by their ids.
+    Keys(BTreeMap<String, String>),
     /// Beside the list and not above it, so that each change shows.
     Settings(Entity<Page>),
 }

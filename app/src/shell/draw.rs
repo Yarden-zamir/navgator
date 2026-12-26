@@ -1,6 +1,6 @@
 //! Draw the page, the footer and what lies above them.
 
-use super::{Again, Overlay, PaneId, Shell, FADE};
+use super::{Again, Lead, Overlay, PaneId, Shell, FADE};
 use crate::{
     choice::sign,
     components::{problem_card, scrim, spinner, toast, Button, Dialog, Kind},
@@ -286,50 +286,70 @@ impl Shell {
     }
 
     fn hints(&self, cx: &Context<Self>) -> Vec<AnyElement> {
+        let hints = self.hinted(cx).into_iter();
+        hints
+            .map(|(command, label)| {
+                Button::of(command, Kind::Hint)
+                    .label(label)
+                    .into_any_element()
+            })
+            .collect()
+    }
+
+    /// What the footer offers, in the words of the moment.
+    pub fn hinted(&self, cx: &App) -> Vec<(Command, String)> {
         if self.overlay.is_some() {
             return Vec::new();
         }
-        let hint = |command: Command| Button::of(command, Kind::Hint);
-        let mut hints = Vec::new();
+        let own = |command: Command| (command, command.title().to_string());
+        let named = |command: Command, label: &str| (command, label.to_string());
         let list = self.list.read(cx);
-        if self.pane == PaneId::List {
-            let label = match (&self.target, self.actions.first(), list.choice()) {
-                (_, _, Some(_)) => "Do it".to_string(),
-                (Some(_), _, _) if self.picking.is_some() => {
-                    "Give the path to the shell".to_string()
-                }
-                (Some(target), ..) if target.kind == "group" => "Fold or unfold".to_string(),
-                (Some(_), Some(action), _) => action.label.clone(),
-                _ => Command::Open.title().to_string(),
+        if list.editing().is_some() {
+            return vec![
+                named(Command::Confirm, "Save"),
+                named(Command::Back, "Cancel"),
+            ];
+        }
+        let mut hints = Vec::new();
+        let target = self.target.as_ref();
+        if self.pane == PaneId::Preview {
+            hints.push(named(Command::Back, "Back to the list"));
+        } else if list.choice().is_some() {
+            hints.push(named(Command::Open, "Do it"));
+        } else if let Some(target) = target {
+            let first = self.actions.first();
+            let label = if self.picking.is_some() {
+                Some("Give the path to the shell")
+            } else if target.kind == "group" {
+                Some("Fold or unfold")
+            } else {
+                first.map(|action| action.label.as_str())
             };
-            hints.push(hint(Command::Open).label(label));
-        } else {
-            hints.push(hint(Command::Back).label("Back to the list"));
+            hints.extend(label.map(|label| named(Command::Open, label)));
         }
-        hints.push(hint(Command::Actions));
-        hints.push(hint(Command::Create));
+        if target.is_some() {
+            hints.push(own(Command::Actions));
+        }
+        hints.push(own(Command::Create));
         if self.pane == PaneId::List {
-            if list
-                .row_at(list.at)
-                .is_some_and(|row| row.open == Some(true))
-            {
-                hints.push(hint(Command::Fold).label("Fold"));
-            } else if list
-                .row_at(list.at)
-                .is_some_and(|row| row.open == Some(false))
-            {
-                hints.push(hint(Command::Unfold).label("Unfold"));
+            match list.row_at(list.at).and_then(|row| row.open) {
+                Some(true) => hints.push(named(Command::Fold, "Fold")),
+                Some(false) => hints.push(named(Command::Unfold, "Unfold")),
+                None => {}
             }
-            hints.push(hint(Command::NextPane).label("Preview"));
-        } else {
-            hints.push(hint(Command::NextTab));
         }
-        hints.push(hint(Command::CopyPath));
-        hints.push(hint(Command::EditTags).label("Tags"));
+        if target.is_some() {
+            if self.pane == PaneId::List {
+                hints.push(named(Command::NextPane, "Preview"));
+            } else {
+                hints.push(own(Command::NextTab));
+            }
+            if target.is_some_and(|item| item.path.is_some() || item.url.is_some()) {
+                hints.push(own(Command::CopyPath));
+            }
+            hints.push(named(Command::EditTags, "Tags"));
+        }
         hints
-            .into_iter()
-            .map(IntoElement::into_any_element)
-            .collect()
     }
 
     /// Every key that uses the modifiers that are down.
@@ -370,8 +390,25 @@ impl Shell {
 
     fn toast_layer(&self, ui: &Ui, cx: &mut Context<Self>) -> Option<AnyElement> {
         let note = self.toast.as_ref()?;
-        let card = toast(note.text.clone(), note.problem.is_some(), ui)
-            .on_click(cx.listener(|this, _, window, cx| this.read_toast(window, cx)));
+        let leads = match note.lead {
+            Lead::Nowhere => None,
+            Lead::Problem(..) => Some("Why"),
+            Lead::Item(_) => Some("Show it"),
+            Lead::Start(..) => Some("Go on"),
+        };
+        let card = toast(
+            note.text.clone(),
+            matches!(note.lead, Lead::Problem(..)),
+            ui,
+        )
+        .children(leads.map(|text| {
+            div()
+                .flex_none()
+                .font_weight(gpui::FontWeight::BOLD)
+                .underline()
+                .child(text)
+        }))
+        .on_click(cx.listener(|this, _, window, cx| this.read_toast(window, cx)));
         // Above the footer, also that of the settings.
         let above = if matches!(self.overlay, Some(Overlay::Settings(_))) {
             ui.size.footer + 1.4
@@ -444,7 +481,7 @@ impl Shell {
                     )
                     .into_any_element()
             }
-            Overlay::Keys => self.keys_card(ui),
+            Overlay::Keys(names) => self.keys_card(names, ui, cx),
             Overlay::Settings(page) => return Some(self.beside(page.clone(), ui)),
         };
         Some(scrim(card, ui).into_any_element())
@@ -465,6 +502,16 @@ impl Shell {
             .inset_0()
             .block_mouse_except_scroll()
             .on_click(|_, window, cx| Ui::run(&Command::Back.into(), window, cx))
+            // Nothing of the preview peeks out around the card.
+            .child(
+                div()
+                    .absolute()
+                    .top_0()
+                    .right_0()
+                    .bottom(rems(ui.size.footer))
+                    .left(list)
+                    .bg(palette.canvas),
+            )
             .child(
                 div()
                     .absolute()

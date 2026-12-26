@@ -3,6 +3,7 @@
 use crate::{demo, Ui};
 use gpui::{px, size};
 use navgator_app::shell::Section;
+use navgator_core::list::{Ask, View};
 use std::time::{Duration, Instant};
 
 fn report(what: &str, mut times: Vec<Duration>) {
@@ -99,6 +100,22 @@ pub fn measure(host: std::sync::Arc<navgator_core::host::Host>) {
         shown.push(start.elapsed());
         ui.settle();
     }
+    // The same letters without the app: what the ranking takes of them.
+    let (catalog, now) = (ui.host.catalog(), ui.host.world().now());
+    let mut ranked = Vec::new();
+    for _ in 0..20 {
+        for text in ["t", "ti", "tid", "tide", "tide ", "tide l", "tide la"] {
+            let ask = Ask {
+                text: text.to_string(),
+                now,
+                ..Ask::default()
+            };
+            let start = Instant::now();
+            std::hint::black_box(View::of(&catalog, &ask));
+            ranked.push(start.elapsed());
+        }
+    }
+    report("ranking of a letter", ranked);
     report("a letter in the search", typed);
     report("a step in the list", moved);
     report("show the panel", shown);

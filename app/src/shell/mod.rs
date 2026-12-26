@@ -36,9 +36,10 @@ use hold::Hold;
 use navgator_core::{
     config::Config,
     host::{Change, Host},
-    item::{Item, ItemId},
+    item::{flag, Item, ItemId},
     plugin::{Action, Effect, Event, Step, Suggestion},
     problem::Problem,
+    query::{Query, Test},
     remote::{self, Reply},
     theme as core_theme,
     world::Place,
@@ -50,9 +51,8 @@ use tokio::sync::mpsc::{unbounded_channel, UnboundedReceiver, UnboundedSender};
 const FADE: Duration = Duration::from_millis(90);
 /// Scans bring many small changes. Draw at most this often for them.
 const BREATH: Duration = Duration::from_millis(60);
-/// Look for changes when the panel shows and the last look is older, in
-/// seconds.
-const STALE: i64 = 10;
+/// Wait this long for a scan to bring a new item.
+const PATIENCE: Duration = Duration::from_secs(4);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PaneId {
@@ -121,12 +121,19 @@ enum News {
     Suggested(u64, Vec<Suggestion>),
 }
 
+/// Where a click on a message leads.
+pub enum Lead {
+    Nowhere,
+    /// To the reason and the ways out. The item is what it is about.
+    Problem(Problem, Option<Arc<Item>>, Again),
+    Item(ItemId),
+    /// To the next step of an action that ended while the user was busy.
+    Start(Action, Option<Arc<Item>>),
+}
+
 pub struct Toast {
     pub text: String,
-    /// Click it to read the rest.
-    pub problem: Option<Problem>,
-    /// The item that the problem is about.
-    about: Option<Arc<Item>>,
+    pub lead: Lead,
     id: u64,
 }
 
@@ -158,7 +165,6 @@ pub struct Shell {
     runs: BTreeMap<u64, Run>,
     picking: Option<Answer>,
     counter: u64,
-    looked: i64,
     /// The last width of the window, for the drag of the line.
     page: Pixels,
     overlay_scroll: ScrollHandle,
@@ -219,7 +225,6 @@ impl Shell {
             runs: BTreeMap::new(),
             picking: None,
             counter: 0,
-            looked: host.world().now(),
             page: gpui::px(0.),
             overlay_scroll: ScrollHandle::new(),
             lost_theme: None,
@@ -484,10 +489,26 @@ impl Shell {
         }
     }
 
-    /// Select an item, also when the search hides it.
+    /// Select an item, also when the search hides it. One that a scan has yet to
+    /// bring gets a few seconds.
     fn go(&mut self, id: ItemId, window: &mut Window, cx: &mut Context<Self>) {
         self.set_search("", window, cx);
-        self.list.update(cx, |list, cx| list.want(id, cx));
+        self.list.update(cx, |list, cx| list.want(id.clone(), cx));
+        cx.spawn_in(window, async move |this, cx| loop {
+            cx.background_executor().timer(PATIENCE).await;
+            let waits = this.update_in(cx, |this, window, cx| {
+                let gone = this.list.update(cx, |list, cx| list.give_up(&id, cx));
+                if gone {
+                    this.say("No source of the list brings it", window, cx);
+                }
+                this.list.read(cx).waiting() == Some(&id)
+            });
+            // It came, the user went on, or the window is gone.
+            if !waits.unwrap_or(false) {
+                return;
+            }
+        })
+        .detach();
     }
 
     /// Another item is selected.
@@ -589,26 +610,31 @@ impl Shell {
     }
 
     pub fn set_search(&mut self, text: &str, window: &mut Window, cx: &mut Context<Self>) {
-        let search = self.list.read(cx).search.clone();
-        search.update(cx, |search, cx| search.set_text(text, window, cx));
+        self.list
+            .update(cx, |list, cx| list.set_search(text, window, cx));
     }
 
     /// Ask the sources for more when the lists hold little that fits.
     fn search_beyond(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         const ENOUGH: usize = 8;
         const SHORTEST: usize = 3;
-        let ask = self.list.read(cx).ask.text.clone();
-        let words = navgator_core::query::Query::parse(&ask)
-            .words()
-            .collect::<Vec<_>>()
-            .join(" ");
+        let query = Query::parse(&self.list.read(cx).ask.text);
+        let words = query.words().collect::<Vec<_>>().join(" ");
+        // Checkouts that nobody used for long get their look when the user asks
+        // for changes. Nothing on GitHub has any, so the words stay out of it.
+        let changes = query.terms.into_iter().find(
+            |term| matches!(&term.test, Test::Is(flag) if flag.eq_ignore_ascii_case(flag::DIRTY)),
+        );
+        let changes = changes.map(|term| term.to_string());
         self._live = Some(cx.spawn_in(window, async move |this, cx| {
             cx.background_executor()
                 .timer(Duration::from_millis(300))
                 .await;
             let _ = this.update(cx, |this, cx| {
-                let few = this.list.read(cx).view.found < ENOUGH;
-                let text = if few && words.chars().count() >= SHORTEST {
+                let few = this.list.read(cx).found_here() < ENOUGH;
+                let text = if let Some(changes) = changes {
+                    changes
+                } else if few && words.chars().count() >= SHORTEST {
                     words
                 } else {
                     String::new()
@@ -623,7 +649,7 @@ impl Shell {
 
     pub fn show(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.closing = false;
-        self.visible = true;
+        let was_visible = std::mem::replace(&mut self.visible, true);
         cx.set_reduce_motion(platform::reduce_motion());
         platform::bring_up(window, cx);
         self.list.update(cx, |list, cx| list.resume(cx));
@@ -632,10 +658,10 @@ impl Shell {
         self.apply_focus(window, cx);
         self.preview
             .update(cx, |preview, cx| preview.visible(true, cx));
-        let now = self.host.world().now();
-        if now - self.looked > STALE {
-            self.looked = now;
-            self.host.refresh(&[]);
+        // The watcher tells of changes on the disk.
+        self.host.due();
+        if !was_visible {
+            self.end_toast(window, cx);
         }
         cx.notify();
     }
@@ -709,7 +735,7 @@ impl Shell {
     }
 
     pub fn say(&mut self, text: impl Into<String>, window: &mut Window, cx: &mut Context<Self>) {
-        self.set_toast(text.into(), None, None, window, cx);
+        self.set_toast(text.into(), Lead::Nowhere, window, cx);
     }
 
     /// Something in the background failed that is about no item.
@@ -725,39 +751,50 @@ impl Shell {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.set_toast(problem.title.clone(), Some(problem), about, window, cx);
+        let lead = Lead::Problem(problem.clone(), about, Again::No);
+        self.set_toast(problem.title, lead, window, cx);
     }
 
     /// Go to what the message is about.
     pub fn read_toast(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let toast = self.toast.take();
-        let found = toast.and_then(|toast| Some((toast.problem?, toast.about)));
-        match found {
-            // Nothing that the user works on goes away for it.
-            Some((problem, about)) if self.overlay.is_none() => {
-                self.show_overlay(Overlay::Problem(problem, about, Again::No), window, cx);
+        // Nothing that the user works on goes away for it.
+        if self.overlay.is_some() && !matches!(self.overlay, Some(Overlay::Settings(_))) {
+            return;
+        }
+        match self.toast.take().map(|toast| toast.lead) {
+            Some(Lead::Problem(problem, about, again)) => {
+                self.show_overlay(Overlay::Problem(problem, about, again), window, cx);
             }
-            _ => cx.notify(),
+            Some(Lead::Item(id)) => {
+                if self.overlay.is_some() {
+                    self.close(window, cx);
+                }
+                self.focus(PaneId::List, window, cx);
+                self.go(id, window, cx);
+            }
+            Some(Lead::Start(action, item)) => self.start(action, item, window, cx),
+            Some(Lead::Nowhere) | None => {}
+        }
+        cx.notify();
+    }
+
+    fn set_toast(&mut self, text: String, lead: Lead, window: &mut Window, cx: &mut Context<Self>) {
+        let id = self.next_id();
+        self.toast = Some(Toast { text, lead, id });
+        cx.notify();
+        // Nobody reads it while the panel is away. `show` starts its time.
+        if self.visible {
+            self.end_toast(window, cx);
         }
     }
 
-    fn set_toast(
-        &mut self,
-        text: String,
-        problem: Option<Problem>,
-        about: Option<Arc<Item>>,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let id = self.next_id();
-        let seconds = if problem.is_some() { 10 } else { 3 };
-        self.toast = Some(Toast {
-            text,
-            problem,
-            about,
-            id,
-        });
-        cx.notify();
+    fn end_toast(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(toast) = &self.toast else { return };
+        let id = toast.id;
+        let seconds = match toast.lead {
+            Lead::Nowhere => 3,
+            _ => 10,
+        };
         cx.spawn_in(window, async move |this, cx| {
             cx.background_executor()
                 .timer(Duration::from_secs(seconds))

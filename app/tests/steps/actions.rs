@@ -8,7 +8,7 @@ use navgator_core::{
 };
 use std::sync::mpsc::channel;
 
-fn ran(ui: &Ui) -> Vec<String> {
+pub fn ran(ui: &Ui) -> Vec<String> {
     std::mem::take(&mut ui.plugin.ran.lock().unwrap())
 }
 

@@ -15,7 +15,7 @@ use navgator_core::{
     problem::Problem,
     remote::Reply,
 };
-use std::sync::Arc;
+use std::{collections::BTreeMap, sync::Arc};
 
 impl Shell {
     pub fn run(&mut self, does: &Does, window: &mut Window, cx: &mut Context<Self>) {
@@ -95,7 +95,10 @@ impl Shell {
                 }
             }
             Command::Sources => self.open_settings(Section::Sources, window, cx),
-            Command::Keys => self.show_overlay(Overlay::Keys, window, cx),
+            Command::Keys => {
+                let names = self.action_names();
+                self.show_overlay(Overlay::Keys(names), window, cx);
+            }
             Command::Density => {
                 let choices = choice::densities(self.config.look.density);
                 self.show_menu("Row height", choices, window, cx);
@@ -103,12 +106,14 @@ impl Shell {
             Command::Bigger => self.zoom(super::Saved::bigger, window, cx),
             Command::Smaller => self.zoom(super::Saved::smaller, window, cx),
             Command::NormalSize => self.zoom(|saved| saved.zoom = 1., window, cx),
-            Command::Refresh => {
-                self.looked = self.host.world().now();
-                self.host.renew();
-            }
+            Command::Refresh => self.host.renew(),
             Command::Back => self.back(window, cx),
             Command::Leave => self.dismiss(false, window, cx),
+            // The button of the footer; the editor takes the key itself.
+            Command::Confirm if self.list.read(cx).editing().is_some() => {
+                self.list
+                    .update(cx, |list, cx| list.commit_edit(window, cx));
+            }
             // The list, the preview, a menu or a form does these.
             _ => {}
         }
@@ -121,6 +126,11 @@ impl Shell {
         if self.overlay.is_some() {
             return self.go_back(window, cx);
         }
+        if self.list.read(cx).editing().is_some() {
+            return self
+                .list
+                .update(cx, |list, cx| list.cancel_edit(window, cx));
+        }
         if self.pane == PaneId::Preview {
             return self.focus(PaneId::List, window, cx);
         }
@@ -129,6 +139,20 @@ impl Shell {
         } else {
             self.set_search("", window, cx);
         }
+    }
+
+    /// What the actions with a key are called, by their ids.
+    fn action_names(&self) -> BTreeMap<String, String> {
+        let mut names = BTreeMap::new();
+        for brings in self.host.brings().into_values() {
+            names.extend(brings.actions);
+        }
+        names.extend(
+            self.actions
+                .iter()
+                .map(|one| (one.id.clone(), one.label.clone())),
+        );
+        names
     }
 
     fn zoom(
@@ -161,6 +185,9 @@ impl Shell {
         }
         if list.lines.get(list.at) == Some(&crate::list::Line::Add) {
             return self.open_settings(Section::Sources, window, cx);
+        }
+        if list.waiting().is_some() {
+            return self.say("It is not in the list yet", window, cx);
         }
         let at = list.at;
         let Some(target) = self.target.clone() else {

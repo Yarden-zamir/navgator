@@ -7,14 +7,19 @@ use crate::{
         field, glyph, icon, keycap, menu, problem_card, row, spinner, Button, Dialog, Field, Kind,
         MenuRow,
     },
+    preview,
     theme::{dots, Palette, Shapes, MONO},
     ui::Ui,
 };
 use gpui::{div, prelude::*, px, rems, AnyElement, App, Context, CursorStyle, Div, Window};
 use navgator_core::{
-    command::{Bound, Command, Where},
+    command::{Bound, Chord, Command, Where},
     plugin::FieldKind,
 };
+use std::collections::BTreeMap;
+
+/// What some keys do, and the keys.
+type KeyLine = (String, Vec<Chord>);
 
 impl Shell {
     pub(super) fn menu_card(&self, open: &Menu, ui: &Ui, cx: &mut Context<Self>) -> AnyElement {
@@ -352,56 +357,77 @@ impl Shell {
         })
     }
 
-    pub(super) fn keys_card(&self, ui: &Ui) -> AnyElement {
-        let places = [
+    /// Every key with what it does, by the place where it works.
+    pub fn listed_keys(
+        names: &BTreeMap<String, String>,
+        cx: &App,
+    ) -> Vec<(&'static str, Vec<KeyLine>)> {
+        let keymap = &Ui::get(cx).keymap;
+        [
             (Where::Always, "Everywhere"),
             (Where::List, "In the list"),
             (Where::Preview, "In the preview"),
             (Where::Menu, "In a menu"),
             (Where::Form, "In a form"),
             (Where::Settings, "In the settings"),
-        ];
-        let groups = places.into_iter().map(|(place, name)| {
+        ]
+        .into_iter()
+        .map(|(place, name)| {
             // One line per command, with all of its keys.
-            let mut lines: Vec<(String, Vec<_>)> = Vec::new();
-            for (_, chord, bound) in ui.keymap.all().filter(|(at, ..)| *at == place) {
+            let mut lines: Vec<KeyLine> = Vec::new();
+            for (_, chord, bound) in keymap.all().filter(|(at, ..)| *at == place) {
                 let name = match bound {
                     Bound::Command(command) => command.title().to_string(),
-                    Bound::Action(id) => self
-                        .config
-                        .actions
-                        .iter()
-                        .find(|action| action.id == *id)
-                        .map_or_else(|| id.clone(), |action| action.label.clone()),
+                    Bound::Action(id) => names.get(id).unwrap_or(id).clone(),
                     Bound::Off => continue,
                 };
                 match lines.iter_mut().find(|(have, _)| *have == name) {
-                    Some((_, chords)) => chords.push(chord),
-                    None => lines.push((name, vec![chord])),
+                    Some((_, chords)) => chords.push(chord.clone()),
+                    None => lines.push((name, vec![chord.clone()])),
                 }
             }
+            if place == Where::Preview {
+                lines.extend(preview::KEYS.iter().map(|(name, keys)| {
+                    let keys = keys.iter().map(|key| key.parse().expect("a key"));
+                    (name.to_string(), keys.collect())
+                }));
+            }
             lines.sort_by(|(left, _), (right, _)| left.cmp(right));
-            div()
-                .w(rems(18.5))
-                .flex()
-                .flex_col()
-                .gap(rems(0.22))
-                .child(
-                    div()
-                        .font_weight(ui.palette.strong())
-                        .text_color(ui.palette.accent)
-                        .child(name),
-                )
-                .children(lines.into_iter().map(|(name, chords)| {
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap(rems(0.3))
-                        .text_size(rems(ui.size.small + 0.04))
-                        .child(div().flex_1().min_w_0().truncate().child(name))
-                        .children(chords.into_iter().map(|key| keycap(key, false, ui)))
-                }))
-        });
+            (name, lines)
+        })
+        .collect()
+    }
+
+    pub(super) fn keys_card(
+        &self,
+        names: &BTreeMap<String, String>,
+        ui: &Ui,
+        cx: &App,
+    ) -> AnyElement {
+        let groups = Self::listed_keys(names, cx)
+            .into_iter()
+            .map(|(name, lines)| {
+                div()
+                    .w(rems(18.5))
+                    .flex()
+                    .flex_col()
+                    .gap(rems(0.22))
+                    .child(
+                        div()
+                            .font_weight(ui.palette.strong())
+                            .text_color(ui.palette.accent)
+                            .child(name),
+                    )
+                    .children(lines.into_iter().map(|(name, chords)| {
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(rems(0.3))
+                            .text_size(rems(ui.size.small + 0.04))
+                            .child(div().flex_1().min_w_0().truncate().child(name))
+                            .children(chords.iter().map(|key| keycap(key, false, ui)))
+                    }))
+            });
         Dialog::new("Keys", 62.)
             .note("hold ⌘, ⌥ or ⌃ to see them in place")
             .child(
