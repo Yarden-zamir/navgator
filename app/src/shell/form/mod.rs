@@ -3,15 +3,18 @@
 
 mod draw;
 pub mod fields;
+pub mod filled;
+pub mod plan;
 pub mod recorder;
+pub mod schema;
 mod suggest;
 pub mod words;
 
 pub use draw::{all as draw_fields, VALUES};
-pub use fields::{Did, Fields, Filled};
+pub use fields::Fields;
+pub use filled::{Did, Filled};
 
 use super::{create::Kinds, News, Overlay, Shell};
-use fields::Plan;
 use gpui::{Context, Entity, ScrollHandle, SharedString, Window};
 use gpui_component::input::InputState;
 use navgator_core::{
@@ -20,6 +23,7 @@ use navgator_core::{
     plugin::{Action, Event, Field, Outlook, Suggestion, Values},
     problem::Problem,
 };
+use plan::Plan;
 use serde_json::{json, Map, Value};
 use std::sync::Arc;
 

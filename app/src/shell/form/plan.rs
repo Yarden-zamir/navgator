@@ -1,0 +1,133 @@
+//! What a field is before it has a value: made by hand or wanted by a plugin.
+
+use gpui::SharedString;
+use navgator_core::plugin::{self, FieldKind};
+use serde_json::{json, Value};
+
+/// A value and its name.
+pub type Pair = (Value, SharedString);
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum Shape {
+    Text,
+    /// A search, with completions.
+    Query,
+    /// A program and its arguments.
+    Words,
+    /// Names with commas between them.
+    List,
+    Number,
+    /// One of a few, side by side. A switch is one with two.
+    One(Vec<Pair>),
+    /// Any of a few.
+    Many(Vec<Pair>),
+    /// A text, or one of the signs to choose from.
+    Icon,
+    /// Keys, recorded one after the other.
+    Keys,
+    /// No value but something to do now.
+    Press,
+}
+
+/// What a field is before it has a value.
+#[derive(Clone, Debug)]
+pub struct Plan {
+    pub key: String,
+    pub label: SharedString,
+    pub hint: SharedString,
+    pub required: bool,
+    /// Its plugin has values for it while the user types.
+    pub suggests: bool,
+    pub shape: Shape,
+    /// What holds without a value.
+    pub default: Value,
+    /// Stands in the empty text field.
+    pub empty: SharedString,
+    /// The field counts only while another one has this value.
+    pub only: Option<(String, String)>,
+    /// The text can hold values of the item, such as `{path}`.
+    pub inserts: bool,
+}
+
+/// Starts the key of a field that the form needs for itself. Its value goes
+/// nowhere.
+const OWN: char = '#';
+
+impl Plan {
+    pub fn new(key: &str, label: impl Into<SharedString>, shape: Shape) -> Self {
+        Self {
+            key: key.to_string(),
+            label: label.into(),
+            hint: SharedString::default(),
+            required: false,
+            suggests: false,
+            shape,
+            default: Value::Null,
+            empty: SharedString::default(),
+            only: None,
+            inserts: false,
+        }
+    }
+
+    pub fn only(mut self, other: &str, value: &str) -> Self {
+        self.only = Some((other.to_string(), value.to_string()));
+        self
+    }
+
+    pub fn inserts(mut self) -> Self {
+        self.inserts = true;
+        self
+    }
+
+    pub(super) fn is_own(&self) -> bool {
+        self.key.starts_with(OWN)
+    }
+
+    /// The field that a plugin wants for an action.
+    pub fn of(field: &plugin::Field) -> Self {
+        let shape = match &field.kind {
+            FieldKind::Choice(all) => Shape::One(
+                all.iter()
+                    .map(|one| {
+                        let label = match one.label.as_str() {
+                            "" => one.value.clone(),
+                            label => label.to_string(),
+                        };
+                        (json!(one.value), label.into())
+                    })
+                    .collect(),
+            ),
+            FieldKind::Switch => on_off(),
+            _ => Shape::Text,
+        };
+        Self {
+            required: field.required,
+            suggests: matches!(field.kind, FieldKind::Pick | FieldKind::Folder),
+            only: field.only.clone(),
+            hint: field.hint.clone().into(),
+            ..Self::new(&field.id, field.label.clone(), shape)
+        }
+    }
+
+    pub fn hint(mut self, hint: impl Into<SharedString>) -> Self {
+        self.hint = hint.into();
+        self
+    }
+
+    pub fn required(mut self) -> Self {
+        self.required = true;
+        self
+    }
+}
+
+pub fn on_off() -> Shape {
+    Shape::One(vec![
+        (json!(true), "On".into()),
+        (json!(false), "Off".into()),
+    ])
+}
+
+/// Off is the same as nothing.
+pub fn is_switch(all: &[Pair]) -> bool {
+    all.len() == 2 && all[0].0 == true && all[1].0 == false
+}

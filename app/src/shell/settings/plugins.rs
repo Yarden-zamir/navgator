@@ -6,7 +6,8 @@ use super::{
     Page,
 };
 use crate::shell::form::{
-    fields::{plans, Plan, Shape},
+    plan::{Plan, Shape},
+    schema::plans,
     words::count,
 };
 use navgator_core::{plugin::Info, starter::FOLDER, user, world::Place};

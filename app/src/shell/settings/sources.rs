@@ -6,7 +6,8 @@ use super::{
     News, Page,
 };
 use crate::shell::form::{
-    fields::{plans, Plan, Shape},
+    plan::{Plan, Shape},
+    schema::plans,
     words::join_list,
 };
 use gpui::{Context, SharedString, Window};
