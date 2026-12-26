@@ -10,6 +10,7 @@ use std::{
     collections::VecDeque,
     env, fs,
     io::{ErrorKind, Write},
+    os::unix::fs::{DirBuilderExt, PermissionsExt},
     path::{Path, PathBuf},
     sync::{
         atomic::{AtomicU64, Ordering},
@@ -174,18 +175,32 @@ impl World for Mac {
 
     fn read(&self, place: Place, name: &str) -> Result<Option<String>, Problem> {
         let path = self.folder(place).join(name);
+        let bad = |error: std::io::Error| {
+            Problem::new(format!("Cannot read {}", path.display())).because(error)
+        };
         match fs::read_to_string(&path) {
             Ok(text) => Ok(Some(text)),
-            Err(error) if error.kind() == ErrorKind::NotFound => Ok(None),
-            Err(error) => {
-                Err(Problem::new(format!("Cannot read {}", path.display())).because(error))
-            }
+            Err(error) if error.kind() == ErrorKind::NotFound => match lost(&path) {
+                Some(error) => Err(bad(error)),
+                None => Ok(None),
+            },
+            Err(error) => Err(bad(error)),
         }
+    }
+
+    fn first_config(&self) -> Result<String, Problem> {
+        crate::first::text(self)
     }
 
     fn write(&self, place: Place, name: &str, text: &str) -> Result<(), Problem> {
         let path = self.folder(place).join(name);
-        write(&path, text).map_err(|error| {
+        // Notes, lists and previews tell about private projects.
+        let ready = match place {
+            Place::Config => Ok(()),
+            Place::User | Place::Cache => private(self.folder(place)),
+        };
+        let done = ready.and_then(|()| write(&path, text));
+        done.map_err(|error| {
             Problem::new(format!("Cannot write {}", path.display())).because(error)
         })
     }
@@ -306,17 +321,50 @@ fn size(folder: &Path) -> u64 {
         .sum()
 }
 
+/// Why a link leads nowhere. Its target can be on a disk that is not there now,
+/// so this is not the same as no file.
+fn lost(path: &Path) -> Option<std::io::Error> {
+    let target = fs::read_link(path).ok()?;
+    let gone = !path.exists();
+    gone.then(|| {
+        let text = format!("It is a link to {}, which is not there", target.display());
+        std::io::Error::new(ErrorKind::NotFound, text)
+    })
+}
+
+/// A folder of ours that no other account of this Mac can look into.
+fn private(folder: &Path) -> std::io::Result<()> {
+    fs::DirBuilder::new()
+        .recursive(true)
+        .mode(0o700)
+        .create(folder)?;
+    let mode = fs::metadata(folder)?.permissions().mode();
+    if mode & 0o077 != 0 {
+        fs::set_permissions(folder, fs::Permissions::from_mode(0o700))?;
+    }
+    Ok(())
+}
+
 /// Write next to the file, then move it into place. A link, such as a config
 /// that lives in a dotfiles repo, stays a link.
 fn write(path: &Path, text: &str) -> std::io::Result<()> {
     static NEXT: AtomicU64 = AtomicU64::new(0);
+    if let Some(error) = lost(path) {
+        return Err(error);
+    }
     let path = fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
     let folder = path.parent().ok_or(ErrorKind::InvalidInput)?;
     fs::create_dir_all(folder)?;
     let number = NEXT.fetch_add(1, Ordering::Relaxed);
     let new = folder.join(format!(".navgator-{}-{number}", std::process::id()));
     let result = fs::File::create(&new)
-        .and_then(|mut file| file.write_all(text.as_bytes()))
+        .and_then(|mut file| {
+            // A file that only its owner may read stays like that.
+            if let Ok(old) = fs::metadata(&path) {
+                file.set_permissions(old.permissions())?;
+            }
+            file.write_all(text.as_bytes())
+        })
         .and_then(|()| fs::rename(&new, &path));
     if result.is_err() {
         // The first error counts; this only cleans up.
@@ -446,6 +494,52 @@ mod tests {
         while Arc::strong_count(&queue) > 1 {
             thread::sleep(Duration::from_millis(1));
         }
+    }
+
+    #[test]
+    fn a_link_without_its_target_is_no_missing_file() {
+        let folder = tempfile::tempdir().expect("a folder");
+        let mac = mac(folder.path());
+        let dotfiles = folder.path().join("dotfiles");
+        fs::create_dir_all(&dotfiles).expect("a folder");
+        fs::create_dir_all(mac.folder(Place::Config)).expect("a folder");
+        fs::write(dotfiles.join("nav.toml"), "mine").expect("written");
+        let link = mac.folder(Place::Config).join("config.toml");
+        std::os::unix::fs::symlink(dotfiles.join("nav.toml"), &link).expect("a link");
+
+        // The disk with the dotfiles is not there for a while.
+        let away = folder.path().join("away");
+        fs::rename(&dotfiles, &away).expect("moved");
+        let problem = mac.read(Place::Config, "config.toml").expect_err("lost");
+        assert!(problem.to_string().contains("is a link to"), "{problem}");
+        crate::first::config(&mac).expect_err("this is no first start");
+        mac.write(Place::Config, "config.toml", "new")
+            .expect_err("it would cut the link");
+        fs::rename(&away, &dotfiles).expect("moved");
+        let text = mac.read(Place::Config, "config.toml").expect("readable");
+        assert_eq!(text.as_deref(), Some("mine"));
+    }
+
+    #[test]
+    fn others_on_this_mac_cannot_look() {
+        let folder = tempfile::tempdir().expect("a folder");
+        let mac = mac(folder.path());
+        let mode = |path: &Path| {
+            let info = fs::metadata(path).expect("it is there");
+            info.permissions().mode() & 0o777
+        };
+        fs::create_dir_all(mac.folder(Place::User)).expect("a folder");
+        for place in [Place::User, Place::Cache] {
+            mac.write(place, "a/b.json", "1").expect("written");
+            assert_eq!(mode(mac.folder(place)), 0o700);
+        }
+        mac.write(Place::Config, "config.toml", "1")
+            .expect("written");
+        let file = mac.folder(Place::Config).join("config.toml");
+        fs::set_permissions(&file, fs::Permissions::from_mode(0o600)).expect("changed");
+        mac.write(Place::Config, "config.toml", "2")
+            .expect("written");
+        assert_eq!(mode(&file), 0o600);
     }
 
     #[test]

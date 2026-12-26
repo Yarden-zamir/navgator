@@ -17,6 +17,9 @@ struct Jobs {
 }
 
 impl World for Jobs {
+    fn inner(&self) -> Option<&dyn World> {
+        Some(&*self.mac)
+    }
     fn now(&self) -> i64 {
         self.mac.now()
     }
@@ -28,9 +31,6 @@ impl World for Jobs {
     }
     fn write(&self, place: Place, name: &str, text: &str) -> std::result::Result<(), Problem> {
         self.mac.write(place, name, text)
-    }
-    fn show_path(&self, path: &str) -> String {
-        self.mac.show_path(path)
     }
 }
 
