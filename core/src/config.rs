@@ -23,6 +23,7 @@ pub struct Config {
     pub rules: Vec<Rule>,
     /// Your own actions, before those of the plugins.
     pub actions: Vec<UserAction>,
+    pub preview: PreviewSettings,
     /// Your own previews.
     pub previews: Vec<UserPreview>,
     /// Your own ways to create something.
@@ -122,6 +123,13 @@ pub enum Sort {
     Changed,
     Created,
     Name,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(default, deny_unknown_fields)]
+pub struct PreviewSettings {
+    /// Previews to leave out, by plugin and id, such as "github/issues".
+    pub off: Vec<String>,
 }
 
 /// One place to get items from. The other keys belong to the plugin.
@@ -246,6 +254,7 @@ impl Config {
             sources: Vec::new(),
             rules: Vec::new(),
             actions: Vec::new(),
+            preview: PreviewSettings::default(),
             previews: Vec::new(),
             create: Vec::new(),
             keys: BTreeMap::new(),
