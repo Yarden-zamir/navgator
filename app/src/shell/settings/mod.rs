@@ -37,7 +37,7 @@ use navgator_core::{
     theme::Theme,
     world::Place,
 };
-use std::{collections::BTreeMap, sync::Arc};
+use std::{cell::Cell, collections::BTreeMap, rc::Rc, sync::Arc};
 use tokio::sync::mpsc::{unbounded_channel, UnboundedReceiver, UnboundedSender};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -150,6 +150,8 @@ pub struct Page {
     scroll: ScrollHandle,
     /// Has the keyboard while no text field needs it.
     root: FocusHandle,
+    /// The keys went to another field, which may be out of sight.
+    follow: Rc<Cell<bool>>,
     _wait: Option<Task<()>>,
     _changes: Subscription,
 }
@@ -209,6 +211,7 @@ impl Page {
             turn: 0,
             scroll: ScrollHandle::new(),
             root: cx.focus_handle(),
+            follow: Rc::default(),
             _wait: None,
             _changes: changes,
         };
@@ -351,7 +354,9 @@ impl Page {
     fn near(&self, at: usize) -> Option<usize> {
         let is = |at: &usize| matches!(self.parts.get(*at), Some(Part::Row(_)));
         let count = self.parts.len();
-        (at..count).find(is).or_else(|| (0..at.min(count)).rev().find(is))
+        (at..count)
+            .find(is)
+            .or_else(|| (0..at.min(count)).rev().find(is))
     }
 
     pub fn row(&self) -> Option<&Row> {

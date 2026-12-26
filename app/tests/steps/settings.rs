@@ -222,7 +222,9 @@ fn row(ui: &mut Ui, key: &str) -> Option<Row> {
 
 fn selected(ui: &mut Ui) -> String {
     page(ui, |page| {
-        page.row().map(|row| row.key.to_string()).unwrap_or_default()
+        page.row()
+            .map(|row| row.key.to_string())
+            .unwrap_or_default()
     })
 }
 
@@ -268,7 +270,11 @@ pub fn beside(_: &mut Ui) {
             (list.focused, preview.focused)
         })
     };
-    assert_eq!(focused(&mut ui), (false, false), "the settings have the keys");
+    assert_eq!(
+        focused(&mut ui),
+        (false, false),
+        "the settings have the keys"
+    );
     // The list is still there, and a click on it goes back to it.
     ui.click(200., 300.);
     assert_eq!(ui.above(), "nothing");
@@ -287,16 +293,17 @@ pub fn beside(_: &mut Ui) {
 pub fn undo(_: &mut Ui) {
     let mut ui = open();
     let before = text(&ui);
-    let row_height = |ui: &mut Ui| {
-        ui.with(|_, _, cx| navgator_app::ui::Ui::get(cx).size.row)
-    };
+    let row_height = |ui: &mut Ui| ui.with(|_, _, cx| navgator_app::ui::Ui::get(cx).size.row);
     let normal = row_height(&mut ui);
     go(&mut ui, "look.density");
     ui.keys("left");
     assert!(row_height(&mut ui) < normal, "the list has it at once");
     assert!(text(&ui).starts_with("# Mine"), "{}", text(&ui));
     ui.keys("left");
-    assert!(text(&ui).contains("compact"), "there is nothing further left");
+    assert!(
+        text(&ui).contains("compact"),
+        "there is nothing further left"
+    );
     go(&mut ui, "look.size");
     ui.keys("right right");
     assert_eq!(ui.host.config().look.size, 16.);
@@ -454,7 +461,10 @@ pub fn rules(_: &mut Ui) {
     ui.keys("enter");
     assert!(!shown(&mut ui, "gull"));
     let rule = ui.host.config().rules[1].clone();
-    assert_eq!((rule.when.as_str(), rule.hide), ("@harbor-labs", Some(true)));
+    assert_eq!(
+        (rule.when.as_str(), rule.hide),
+        ("@harbor-labs", Some(true))
+    );
 
     // It becomes one that marks, and a rule without an effect is none.
     ui.keys("enter tab right enter");
@@ -593,7 +603,9 @@ pub fn find_key(_: &mut Ui) {
     assert_eq!(selected(&mut ui), "keys.find");
     ui.keys("enter enter");
     let found = page(&mut ui, |page| {
-        rows(page).map(|row| row.key.to_string()).collect::<Vec<_>>()
+        rows(page)
+            .map(|row| row.key.to_string())
+            .collect::<Vec<_>>()
     });
     assert_eq!(
         found,
@@ -626,7 +638,9 @@ pub fn theme_files(_: &mut Ui) {
         })
     };
     assert_eq!(names(&mut ui).len(), 5);
-    let copy = row(&mut ui, "look.theme").expect("the themes").more[0].1.clone();
+    let copy = row(&mut ui, "look.theme").expect("the themes").more[0]
+        .1
+        .clone();
     ui.with(|shell, window, cx| {
         let Some(Overlay::Settings(page)) = &shell.overlay else {
             panic!("the settings are open");
@@ -635,7 +649,10 @@ pub fn theme_files(_: &mut Ui) {
     });
     ui.settle();
     assert_eq!(ui.host.config().look.theme, "quiet-copy");
-    assert_eq!(names(&mut ui).last().map(String::as_str), Some("quiet-copy"));
+    assert_eq!(
+        names(&mut ui).last().map(String::as_str),
+        Some("quiet-copy")
+    );
     let opened = ui.effects();
     assert!(
         matches!(&opened[..], [Effect::Launch { args, .. }]
@@ -654,9 +671,7 @@ pub fn theme_files(_: &mut Ui) {
         ui.host.tell(&Change::Themes);
         ui.settle();
     };
-    let canvas = |ui: &mut Ui| {
-        ui.with(|_, _, cx| navgator_app::ui::Ui::get(cx).palette.canvas)
-    };
+    let canvas = |ui: &mut Ui| ui.with(|_, _, cx| navgator_app::ui::Ui::get(cx).palette.canvas);
     let before = canvas(&mut ui);
     save(&mut ui, &red);
     assert_ne!(canvas(&mut ui), before);
@@ -789,7 +804,8 @@ pub fn narrow(_: &mut Ui) {
 /// Every section, for the gallery of a theme.
 pub fn pictures(look: &str, name: &str) {
     let look = look.split("[[sources]]").next().unwrap_or_default();
-    let more = "[[previews]]\nid = \"log\"\ntitle = \"Log\"\nrun = [\"git\", \"log\", \"--oneline\"]\n";
+    let more =
+        "[[previews]]\nid = \"log\"\ntitle = \"Log\"\nrun = [\"git\", \"log\", \"--oneline\"]\n";
     let config = format!("{look}\n{CONFIG}\n{more}").replace("~/harbor", "~/nowhere");
     let (mut ui, _) = open_with(&config, size(px(1280.), px(800.)));
     for one in Section::ALL {
@@ -804,11 +820,18 @@ pub fn pictures(look: &str, name: &str) {
             _ => continue,
         };
         go(&mut ui, key);
-        ui.keys(if one == Section::Sources { "enter" } else { keys });
+        ui.keys(if one == Section::Sources {
+            "enter"
+        } else {
+            keys
+        });
         if one == Section::Sources {
             ui.keys("down enter");
         }
-        ui.picture(&format!("{name}-settings-{}-open", one.title().to_lowercase()));
+        ui.picture(&format!(
+            "{name}-settings-{}-open",
+            one.title().to_lowercase()
+        ));
         ui.keys("escape");
     }
 }

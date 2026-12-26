@@ -22,7 +22,12 @@ fn action_plans() -> Vec<Plan> {
             .hint(format!("Such as open -a Zed {{path}}. {VALUES}.")),
         Plan::new("terminal", "In a new terminal window", on_off()),
         Plan::new("open", "Or open an address", Shape::Text).hint("Such as {url}/issues"),
-        Plan::new("when", "Only for items that this search finds", Shape::Query).hint(WHEN),
+        Plan::new(
+            "when",
+            "Only for items that this search finds",
+            Shape::Query,
+        )
+        .hint(WHEN),
         Plan::new("icon", "Icon", Shape::Text)
             .hint("A sign, an emoji, an address of a picture, or an app such as Zed.app"),
         Plan::new("confirm", "Ask this first", Shape::Text)
@@ -36,11 +41,17 @@ fn action_plans() -> Vec<Plan> {
 fn preview_plans() -> Vec<Plan> {
     vec![
         Plan::new("title", "Name", Shape::Text).required(),
-        Plan::new("site", "Show this website", Shape::Text)
-            .hint(format!("Such as https://grafana.local/d/{{name}}. {VALUES}.")),
+        Plan::new("site", "Show this website", Shape::Text).hint(format!(
+            "Such as https://grafana.local/d/{{name}}. {VALUES}."
+        )),
         Plan::new("run", "Or show what a program prints", Shape::Words)
             .hint("Such as git -C {path} log --oneline -20. Colors and Markdown work."),
-        Plan::new("when", "Only for items that this search finds", Shape::Query).hint(WHEN),
+        Plan::new(
+            "when",
+            "Only for items that this search finds",
+            Shape::Query,
+        )
+        .hint(WHEN),
         Plan::new("icon", "Icon", Shape::Text)
             .hint("A sign, an emoji, an address of a picture, or an app"),
         Plan::new("rank", "Rank", Shape::Number).hint("Higher comes first. The README has 50."),
@@ -165,7 +176,7 @@ impl Page {
                     info.name.clone()
                 };
                 let mut row = Row::new(format!("tab:{key}"), name.clone())
-                    .icon(info.icon.clone())
+                    .icon(info.icon.clone().or_else(|| sign("\u{f06e}")))
                     .about(about)
                     .words("preview tab hide show")
                     .control(Control::Switch {

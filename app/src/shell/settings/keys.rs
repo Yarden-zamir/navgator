@@ -33,14 +33,21 @@ impl Page {
             &[Where::Settings, Where::Menu, Where::Always]
         };
         places.iter().find_map(|place| {
-            chords.iter().find_map(|chord| match keymap.find(*place, chord) {
-                Some(Bound::Command(command)) if command.place() == *place => Some(*command),
-                _ => None,
-            })
+            chords
+                .iter()
+                .find_map(|chord| match keymap.find(*place, chord) {
+                    Some(Bound::Command(command)) if command.place() == *place => Some(*command),
+                    _ => None,
+                })
         })
     }
 
-    pub fn on_key(&mut self, chords: &[Chord], window: &mut Window, cx: &mut Context<Self>) -> Took {
+    pub fn on_key(
+        &mut self,
+        chords: &[Chord],
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Took {
         let command = self.command_of(chords, cx);
         match &self.recording {
             Some(Recording::Taken { .. }) => {
@@ -90,7 +97,7 @@ impl Page {
         if self.editor.is_some() {
             self.form_key(command, &chords[0], window, cx)
         } else {
-            self.row_key(command, &chords[0], window, cx)
+            self.row_key(command, window, cx)
         }
     }
 
@@ -113,11 +120,9 @@ impl Page {
     fn row_key(
         &mut self,
         command: Option<Command>,
-        chord: &Chord,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Took {
-        let plain = chord.mods == Mods::default();
         let row = self.row().cloned();
         let row = row.as_ref();
         match command {
@@ -148,11 +153,13 @@ impl Page {
                 self.next_section(by, window, cx);
             }
             Some(Command::FocusList) => self.focus(window, cx),
-            _ if plain && matches!(chord.key.as_str(), "left" | "right") => {
-                let by = if chord.key == "left" { -1 } else { 1 };
+            Some(command @ (Command::Less | Command::More)) => {
+                let by = if command == Command::Less { -1 } else { 1 };
                 match row.and_then(|row| row.turn(by)) {
                     Some(act) => act(self, window, cx),
-                    None if row.is_some_and(|row| matches!(row.control, super::Control::Themes)) => {
+                    None if row
+                        .is_some_and(|row| matches!(row.control, super::Control::Themes)) =>
+                    {
                         let at = self.theme_at() as isize + by;
                         if at >= 0 {
                             self.use_theme(at as usize, cx);
@@ -243,6 +250,7 @@ impl Page {
         if let Some(editor) = &mut self.editor {
             editor.fields.walk(by);
         }
+        self.follow.set(true);
         self.field_changed(window, cx);
         self.focus(window, cx);
     }

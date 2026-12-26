@@ -144,7 +144,9 @@ impl Page {
             Bound::Action(id) => format!("action/{id}"),
             Bound::Off => return None,
         };
-        let signs = chords.iter().map(|chord| format!("{} {chord}", chord.signs()));
+        let signs = chords
+            .iter()
+            .map(|chord| format!("{} {chord}", chord.signs()));
         let words = format!("key shortcut {id} {}", signs.collect::<Vec<_>>().join(" "));
         let keys = chords.into_iter().cloned().map(|chord| {
             let (from, taken) = (bound.clone(), chord.clone());
@@ -222,6 +224,8 @@ impl Page {
                     self.bind(&chord, &wanted, cx);
                 } else {
                     self.recording = Some(Recording::Taken { chord, wanted, by });
+                    // The question hangs below the row.
+                    self.scroll.scroll_to_item(self.at);
                 }
             }
             Some(Recording::Hotkey) => self.use_hotkey(&chord, cx),

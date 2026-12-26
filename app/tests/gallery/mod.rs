@@ -11,11 +11,14 @@ pub fn draw(theme: &str) {
                     "[look]\ntheme = \"{theme}\"\nmode = \"{mode}\"\ndensity = \"{density}\"\n{}",
                     demo::CONFIG
                 );
-                if width == 1280. {
-                    settings::pictures(&look, &format!("{theme}-{mode}-{density}"));
+                // `NAVGATOR_SETTINGS=dark-compact` draws only the settings, and
+                // only like this.
+                let only = std::env::var("NAVGATOR_SETTINGS").ok();
+                let kind = format!("{mode}-{density}");
+                if width == 1280. && only.as_ref().is_none_or(|only| kind.contains(only)) {
+                    settings::pictures(&look, &format!("{theme}-{kind}"));
                 }
-                // Only the settings, to look at them again and again.
-                if std::env::var_os("NAVGATOR_SETTINGS").is_some() {
+                if only.is_some() {
                     continue;
                 }
                 let mut ui = Ui::open(&look, size(px(width), px(height)));

@@ -42,7 +42,9 @@ pub fn set_start_at_login(on: bool) -> Result<(), Problem> {
     }
     let bad = |cause: String| Problem::new("Cannot change what starts at login").because(cause);
     let (Some(file), Some(app)) = (file(), app()) else {
-        return Err(bad("Only the installed Navgator.app can start by itself.".to_string()));
+        return Err(bad(
+            "Only the installed Navgator.app can start by itself.".to_string()
+        ));
     };
     write(&file, on.then_some(app.as_path())).map_err(|error| bad(error.to_string()))
 }

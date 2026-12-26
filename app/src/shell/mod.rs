@@ -25,13 +25,12 @@ use crate::{
     theme::{self, Palette},
     ui::{Metrics, Ui},
 };
+use config::Edits;
 use gpui::{
     prelude::*, Context, Entity, FocusHandle, Focusable, Pixels, ScrollHandle, Subscription, Task,
     WeakEntity, Window,
 };
-use config::Edits;
 use hold::Hold;
-use settings::SettingsEvent;
 use navgator_core::{
     config::Config,
     host::{Change, Host},
@@ -42,6 +41,7 @@ use navgator_core::{
     theme as core_theme,
     world::Place,
 };
+use settings::SettingsEvent;
 use std::{collections::BTreeMap, sync::Arc, time::Duration};
 use tokio::sync::mpsc::{unbounded_channel, UnboundedReceiver, UnboundedSender};
 
@@ -320,10 +320,12 @@ impl Shell {
             broken: Vec::new(),
         };
         let world = self.host.world();
-        let names = world.list(Place::Config, "themes").unwrap_or_else(|problem| {
-            themes.broken.push(("themes".to_string(), problem));
-            Vec::new()
-        });
+        let names = world
+            .list(Place::Config, "themes")
+            .unwrap_or_else(|problem| {
+                themes.broken.push(("themes".to_string(), problem));
+                Vec::new()
+            });
         for id in names.iter().filter_map(|name| name.strip_suffix(".toml")) {
             let read = world.read(Place::Config, &format!("themes/{id}.toml"));
             match read.and_then(|text| core_theme::parse(&text.unwrap_or_default())) {
@@ -337,7 +339,10 @@ impl Shell {
             }
         }
         let id = &self.config.look.theme;
-        let there = themes.all.iter().any(|theme| theme.id.eq_ignore_ascii_case(id));
+        let there = themes
+            .all
+            .iter()
+            .any(|theme| theme.id.eq_ignore_ascii_case(id));
         let problem = (!there).then(|| {
             let broken = themes.broken.iter().find(|(broken, _)| broken == id);
             broken.map_or_else(
@@ -374,12 +379,14 @@ impl Shell {
             let (host, edits) = (Arc::clone(&self.host), self.edits.clone());
             let (themes, zoom) = (self.themes.clone(), self.saved.zoom);
             let page = cx.new(|cx| Page::new(host, edits, themes, zoom, window, cx));
-            self._settings = Some(cx.subscribe_in(&page, window, |this, _, event, window, cx| {
-                match event.clone() {
-                    SettingsEvent::Do(effect) => this.perform(effect, window, cx),
-                    SettingsEvent::Say(text) => this.say(text, window, cx),
-                }
-            }));
+            self._settings = Some(
+                cx.subscribe_in(&page, window, |this, _, event, window, cx| {
+                    match event.clone() {
+                        SettingsEvent::Do(effect) => this.perform(effect, window, cx),
+                        SettingsEvent::Say(text) => this.say(text, window, cx),
+                    }
+                }),
+            );
             page
         });
         page.update(cx, |page, cx| page.open(section, window, cx));

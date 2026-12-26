@@ -25,10 +25,19 @@ const SHOWN: usize = 7;
 /// a new one.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Edit {
-    Source { plugin: String, at: Option<usize> },
-    Rule { at: Option<usize> },
-    Action { at: Option<usize> },
-    Preview { at: Option<usize> },
+    Source {
+        plugin: String,
+        at: Option<usize>,
+    },
+    Rule {
+        at: Option<usize>,
+    },
+    Action {
+        at: Option<usize>,
+    },
+    Preview {
+        at: Option<usize>,
+    },
     /// `[plugins.<id>]`
     Plugin(String),
     NewPlugin,
@@ -403,7 +412,10 @@ impl Page {
         at: usize,
     ) -> Rc<dyn Fn(&mut Page, isize, &mut Window, &mut Context<Page>)> {
         Rc::new(move |page, by, _, cx| {
-            let Some(to) = at.checked_add_signed(by).filter(|to| *to < page.count(list)) else {
+            let Some(to) = at
+                .checked_add_signed(by)
+                .filter(|to| *to < page.count(list))
+            else {
                 return;
             };
             let key = page.row().map(|row| row.key.clone()).unwrap_or_default();
@@ -459,12 +471,7 @@ impl Page {
     }
 }
 
-fn one_of(
-    values: &Map<String, Value>,
-    run: &str,
-    open: &str,
-    what: &str,
-) -> Result<(), Problem> {
+fn one_of(values: &Map<String, Value>, run: &str, open: &str, what: &str) -> Result<(), Problem> {
     match (values.contains_key(run), values.contains_key(open)) {
         (false, false) => Err(Problem::new(format!("It needs a program or {what}"))
             .because("Fill in one of the two.")),
@@ -477,7 +484,9 @@ fn one_of(
 /// Ways to go on with a search. The value is the whole new text.
 fn complete(host: &navgator_core::host::Host, text: &str, cursor: usize) -> Vec<Suggestion> {
     let options = list::complete(&host.catalog(), text, cursor.min(text.len()));
-    let finished = options.iter().any(|one| one.text == text[one.range.clone()]);
+    let finished = options
+        .iter()
+        .any(|one| one.text == text[one.range.clone()]);
     if finished {
         return Vec::new();
     }

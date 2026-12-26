@@ -49,14 +49,17 @@ impl Page {
         let mut parts = vec![
             title("Window"),
             row.control(Control::Keys(keys.collect())).into(),
-            Row::new("app.hide_on_blur", "Hide when another window takes the keyboard")
-                .words("blur focus")
-                .control(switch(
-                    "Hide when another window takes the keyboard",
-                    "app.hide_on_blur",
-                    app.hide_on_blur,
-                ))
-                .into(),
+            Row::new(
+                "app.hide_on_blur",
+                "Hide when another window takes the keyboard",
+            )
+            .words("blur focus")
+            .control(switch(
+                "Hide when another window takes the keyboard",
+                "app.hide_on_blur",
+                app.hide_on_blur,
+            ))
+            .into(),
         ];
         if let Some(on) = platform::starts_at_login() {
             parts.push(
@@ -77,10 +80,7 @@ impl Page {
         let terminal = app.terminal.as_deref();
         parts.push(
             Row::new("app.terminal", "Terminal")
-                .about(terminal.map_or_else(
-                    || "Found by itself".to_string(),
-                    join_words,
-                ))
+                .about(terminal.map_or_else(|| "Found by itself".to_string(), join_words))
                 .words("ghostty iterm program shell")
                 .control(Control::Button("Change".into()))
                 .enter(|page, window, cx| page.edit_terminal(window, cx))

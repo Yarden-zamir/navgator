@@ -38,8 +38,8 @@ fn told(options: &Map<String, Value>) -> String {
 }
 
 fn name_plan(plugin: &str) -> Plan {
-    let mut plan = Plan::new("name", "Name", Shape::Text)
-        .hint("For the list and for searches, as in in:name");
+    let mut plan =
+        Plan::new("name", "Name", Shape::Text).hint("For the list and for searches, as in in:name");
     plan.default = json!(plugin);
     plan
 }
@@ -119,7 +119,12 @@ impl Page {
             .as_ref()
             .map_or_else(|| source.plugin.clone(), |info| info.name.clone());
         let mut about = told(&source.options);
-        if source.name.is_some() || about.is_empty() {
+        if about.is_empty() && source.name.is_none() {
+            about = info
+                .as_ref()
+                .map(|info| info.about.clone())
+                .unwrap_or_default();
+        } else if source.name.is_some() {
             about = [plugin.clone(), about]
                 .into_iter()
                 .filter(|text| !text.is_empty())
@@ -138,10 +143,7 @@ impl Page {
         let (id, off, what) = (source.plugin.clone(), source.off, name.clone());
         let turned = name.clone();
         let mut row = Row::new(format!("source:{at}"), name)
-            .icon(
-                info.and_then(|info| info.icon)
-                    .or_else(|| sign("\u{f1c0}")),
-            )
+            .icon(info.and_then(|info| info.icon).or_else(|| sign("\u{f1c0}")))
             .about(about)
             .value(value)
             .words(format!("source {}", source.plugin))

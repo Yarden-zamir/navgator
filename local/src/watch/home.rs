@@ -219,7 +219,10 @@ mod tests {
         thread::sleep(Duration::from_millis(900));
         assert_eq!(count(&Change::Plugins), before);
         for bad in ["reef", "../reef"] {
-            assert!(starter::create(host.world().as_ref(), bad).is_err(), "{bad}");
+            assert!(
+                starter::create(host.world().as_ref(), bad).is_err(),
+                "{bad}"
+            );
         }
     }
 }

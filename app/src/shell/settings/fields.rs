@@ -69,7 +69,10 @@ impl Plan {
 }
 
 pub fn on_off() -> Shape {
-    Shape::One(vec![(json!(true), "On".into()), (json!(false), "Off".into())])
+    Shape::One(vec![
+        (json!(true), "On".into()),
+        (json!(false), "Off".into()),
+    ])
 }
 
 pub struct Field {
@@ -342,7 +345,10 @@ impl Fields {
     /// Every required field has a value. Else go to the first gap.
     pub fn check(&mut self, cx: &App) -> bool {
         self.tried = true;
-        let gap = self.all.iter().position(|one| one.wrong(true, cx).is_some());
+        let gap = self
+            .all
+            .iter()
+            .position(|one| one.wrong(true, cx).is_some());
         if let Some(gap) = gap {
             self.active = gap;
         }
@@ -411,7 +417,9 @@ mod tests {
 
     #[test]
     fn many_keep_their_order() {
-        let pairs = ["a", "b", "c"].map(|name| (json!(name), name.into())).to_vec();
+        let pairs = ["a", "b", "c"]
+            .map(|name| (json!(name), name.into()))
+            .to_vec();
         let mut field = Field {
             plan: Plan::new("show", "Show", Shape::Many(pairs)),
             input: None,

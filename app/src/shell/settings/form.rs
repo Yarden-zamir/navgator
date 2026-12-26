@@ -16,14 +16,34 @@ use crate::{
     theme::Shapes,
     ui::Ui,
 };
-use gpui::{div, prelude::*, rems, AnyElement, Context, CursorStyle, Div, SharedString, Window};
+use gpui::{
+    canvas, div, prelude::*, rems, AnyElement, Context, CursorStyle, Div, SharedString, Window,
+};
 use navgator_core::command::Command;
 
 pub(super) fn draw(page: &Page, editor: &Editor, ui: &Ui, cx: &mut Context<Page>) -> AnyElement {
     let palette = ui.palette;
-    let fields = (0..editor.fields.all.len())
-        .map(|at| field(editor, at, ui, cx))
-        .collect::<Vec<_>>();
+    // What the values lead to stands below the field that decides it.
+    let decides = editor.fields.all.iter().rposition(|one| {
+        one.plan.shape == Shape::Query || (one.plan.required && editor.trial.is_some())
+    });
+    let mut fields = Vec::new();
+    for at in 0..editor.fields.all.len() {
+        let active = at == editor.fields.active;
+        fields.push(
+            div()
+                .relative()
+                .child(field(editor, at, ui, cx))
+                .children(active.then(|| follow(page)))
+                .into_any_element(),
+        );
+        if Some(at) == decides || (decides.is_none() && at + 1 == editor.fields.all.len()) {
+            fields.extend(found(editor, ui, cx).map(IntoElement::into_any_element));
+        }
+    }
+    if editor.fields.all.is_empty() {
+        fields.extend(found(editor, ui, cx).map(IntoElement::into_any_element));
+    }
     let brought = match &editor.edit {
         Edit::Plugin(id) => page.brought(id),
         _ => Vec::new(),
@@ -56,7 +76,6 @@ pub(super) fn draw(page: &Page, editor: &Editor, ui: &Ui, cx: &mut Context<Page>
                 .child(div().flex_1().min_w_0().child(all))
         }))
         .children(fields)
-        .children(found(editor, ui, cx))
         .children(
             editor
                 .problem
@@ -65,6 +84,34 @@ pub(super) fn draw(page: &Page, editor: &Editor, ui: &Ui, cx: &mut Context<Page>
         )
         .child(buttons(editor, cx))
         .into_any_element()
+}
+
+/// Scrolls the rows until the field with the keyboard is in sight. Only the
+/// layout knows where it is.
+fn follow(page: &Page) -> impl IntoElement {
+    let (wanted, scroll) = (page.follow.clone(), page.scroll.clone());
+    canvas(
+        move |field, window, _| {
+            if !wanted.take() {
+                return;
+            }
+            let view = scroll.bounds();
+            let by = if field.bottom() > view.bottom() {
+                view.bottom() - field.bottom()
+            } else if field.top() < view.top() {
+                view.top() - field.top()
+            } else {
+                return;
+            };
+            let mut offset = scroll.offset();
+            offset.y += by;
+            scroll.set_offset(offset);
+            window.refresh();
+        },
+        |_, _, _, _| {},
+    )
+    .absolute()
+    .inset_0()
 }
 
 /// What the values of now lead to.
@@ -114,6 +161,9 @@ fn found(editor: &Editor, ui: &Ui, cx: &mut Context<Page>) -> Option<Div> {
             String::new()
         };
         let problem = trial.problem.as_ref();
+        if let (Some(problem), true) = (problem, trial.is_empty()) {
+            return Some(problem_card(problem, None, ui));
+        }
         return Some(
             div()
                 .flex()
@@ -163,13 +213,7 @@ fn field(editor: &Editor, at: usize, ui: &Ui, cx: &mut Context<Page>) -> AnyElem
                 .map(|(index, (_, label))| (index.to_string(), label.to_string()))
                 .collect::<Vec<_>>();
             let now = all.iter().position(|(value, _)| *value == own.value);
-            segments(
-                600 + at,
-                &values,
-                &now.unwrap_or(0).to_string(),
-                ui,
-                turn,
-            )
+            segments(600 + at, &values, &now.unwrap_or(0).to_string(), ui, turn)
         }
         (Shape::Many(all), _) => many(own, all, at, active, ui, cx),
         _ => div().into_any_element(),
@@ -264,7 +308,7 @@ fn many(
                 })
                 .child(
                     glyph(if on { "\u{f046}" } else { "\u{f096}" }, ui).text_color(if on {
-                        palette.accent
+                        palette.select_ink
                     } else {
                         palette.muted
                     }),
@@ -301,23 +345,28 @@ fn suggestions(editor: &Editor, ui: &Ui, cx: &mut Context<Page>) -> Option<Div> 
         } else {
             &one.label
         };
-        row(("setting-option", index), fields.picked == Some(index), true, ui)
-            .children(one.icon.as_ref().map(|own| icon(own, label, ui)))
-            .child(div().min_w_0().truncate().child(label.clone()))
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .truncate()
-                    .text_right()
-                    .text_size(rems(ui.size.small))
-                    .opacity(0.8)
-                    .child(one.about.clone()),
-            )
-            .on_click(cx.listener(move |this, _, window, cx| {
-                cx.stop_propagation();
-                this.accept(index, window, cx);
-            }))
+        row(
+            ("setting-option", index),
+            fields.picked == Some(index),
+            true,
+            ui,
+        )
+        .children(one.icon.as_ref().map(|own| icon(own, label, ui)))
+        .child(div().min_w_0().truncate().child(label.clone()))
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .truncate()
+                .text_right()
+                .text_size(rems(ui.size.small))
+                .opacity(0.8)
+                .child(one.about.clone()),
+        )
+        .on_click(cx.listener(move |this, _, window, cx| {
+            cx.stop_propagation();
+            this.accept(index, window, cx);
+        }))
     });
     Some(
         div()
@@ -329,7 +378,10 @@ fn suggestions(editor: &Editor, ui: &Ui, cx: &mut Context<Page>) -> Option<Div> 
 }
 
 fn buttons(editor: &Editor, cx: &mut Context<Page>) -> Div {
-    let failed = editor.trial.as_ref().is_some_and(|one| one.problem.is_some());
+    let failed = editor
+        .trial
+        .as_ref()
+        .is_some_and(|one| one.problem.is_some());
     let verb = match &editor.edit {
         Edit::Lookup => None,
         Edit::NewPlugin => Some("Make it"),

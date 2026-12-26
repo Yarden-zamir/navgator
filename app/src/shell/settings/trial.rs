@@ -76,6 +76,10 @@ impl Trial {
         }
     }
 
+    pub fn is_empty(&self) -> bool {
+        self.kinds.is_empty()
+    }
+
     /// "168 repos, 12 groups".
     pub fn found(&self) -> String {
         let mut kinds = self.kinds.iter().collect::<Vec<_>>();
@@ -121,7 +125,12 @@ impl Page {
         // What the old values found is no answer to the new ones.
         editor.trial = None;
         self._wait = None;
-        if editor.fields.all.iter().any(|one| one.wrong(true, cx).is_some()) {
+        if editor
+            .fields
+            .all
+            .iter()
+            .any(|one| one.wrong(true, cx).is_some())
+        {
             return;
         }
         let options = editor.fields.values(&editor.old, cx);
@@ -171,7 +180,11 @@ mod tests {
         assert_eq!((trial.found(), trial.news()), ("Looking".into(), "".into()));
         let mut tree = item("main", "worktree");
         tree.parent = Some(ItemId::new("tide"));
-        trial.hear(Answer::Items(vec![item("reef", "repo"), item("tide", "repo"), tree]));
+        trial.hear(Answer::Items(vec![
+            item("reef", "repo"),
+            item("tide", "repo"),
+            tree,
+        ]));
         assert_eq!(trial.found(), "2 repos, 1 worktree so far");
         trial.hear(Answer::Items(vec![item("tide", "repo")]));
         trial.hear(Answer::Done(Ok(())));

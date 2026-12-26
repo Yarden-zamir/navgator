@@ -373,10 +373,16 @@ impl Shell {
                 }
             },
         ));
+        // Above the footer, also that of the settings.
+        let above = if matches!(self.overlay, Some(Overlay::Settings(_))) {
+            ui.size.footer + 1.4
+        } else {
+            0.9
+        };
         Some(
             div()
                 .absolute()
-                .bottom(rems(ui.size.footer + 0.9))
+                .bottom(rems(ui.size.footer + above))
                 .left_0()
                 .right_0()
                 .flex()
@@ -449,11 +455,7 @@ impl Shell {
         let rem = px(ui.rem);
         let palette = ui.palette;
         let narrow = self.page < rem * NARROW;
-        let list = if narrow {
-            px(0.)
-        } else {
-            self.list_width(rem)
-        };
+        let list = if narrow { px(0.) } else { self.list_width(rem) };
         let gap = rem * 0.35;
         let width = (self.page - list - gap * 2.).min(rem * SETTINGS);
         div()

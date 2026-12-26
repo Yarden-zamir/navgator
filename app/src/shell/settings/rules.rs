@@ -163,7 +163,8 @@ impl Page {
             Some(Value::Object(old)) => old,
             _ => Map::from_iter([("hide".to_string(), json!(true))]),
         };
-        let pair = |value: Value, label: &'static str| -> Pair { (value, SharedString::from(label)) };
+        let pair =
+            |value: Value, label: &'static str| -> Pair { (value, SharedString::from(label)) };
         let mut places = vec![
             pair(json!(FAR), "Earlier"),
             pair(Value::Null, "As it is"),

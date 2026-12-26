@@ -134,7 +134,9 @@ impl Page {
             list_row(("section", at), on, false, ui)
                 .rounded(palette.corner())
                 .when(on, |row| row.font_weight(palette.strong()))
-                .child(glyph(section.icon(), ui).text_color(if on {
+                .child(glyph(section.icon(), ui).text_color(if bad && narrow {
+                    palette.error_ink
+                } else if on {
                     palette.accent
                 } else {
                     palette.muted
@@ -143,7 +145,7 @@ impl Page {
                     row.child(div().flex_1().child(section.title()))
                 })
                 .when(narrow, |row| row.tooltip(tip(section.title(), None)))
-                .when(bad, |row| {
+                .when(bad && !narrow, |row| {
                     row.child(glyph("\u{f071}", ui).text_color(palette.error_ink))
                 })
                 .on_click(cx.listener(move |this, _, window, cx| {
@@ -176,7 +178,7 @@ impl Page {
                 .pt(rems(if at == 0 { 0.2 } else { 0.95 }))
                 .pb(rems(0.25))
                 .flex()
-                .items_baseline()
+                .items_center()
                 .gap(rems(0.6))
                 .child(
                     div()
@@ -264,12 +266,14 @@ impl Page {
                 )
             })
             .children(row.loading.then(|| spinner(format!("row-{at}"), cx)))
-            .child(self.control(at, row, recording, ui, cx));
+            .children(self.control(at, row, recording, ui, cx));
         div()
             .id(("part", at))
             .relative()
             .flex_none()
-            .px(rems(ui.size.side + 0.1))
+            .pr(rems(ui.size.side + 0.1))
+            // The mark of the selection is wide in some themes.
+            .pl(rems(ui.size.side + 0.1) + rems(palette.mark / ui.rem * 0.5))
             .py(rems(ui.size.row * 0.09))
             .rounded(palette.corner())
             .when(on, |part| {
@@ -346,11 +350,11 @@ impl Page {
         recording: Option<&Recording>,
         ui: &Ui,
         cx: &mut Context<Self>,
-    ) -> AnyElement {
+    ) -> Option<AnyElement> {
         let palette = ui.palette;
         let this = cx.weak_entity();
-        match &row.control {
-            Control::None | Control::Themes => div().into_any_element(),
+        Some(match &row.control {
+            Control::None | Control::Themes => return None,
             Control::Choice { all, on } => {
                 let (all, on) = (all.clone(), *on);
                 let values = all.iter().enumerate();
@@ -378,18 +382,18 @@ impl Page {
             Control::Step { text, less, more } => {
                 let button = |id: &'static str, sign: &'static str, act: &Act| {
                     let act = act.clone();
-                    Button::new(format!("{id}-{at}"), "", Kind::Plain)
-                        .icon(super::parts::sign(sign))
-                        .on_click(cx.listener(move |this, _, window, cx| {
+                    Button::new(format!("{id}-{at}"), sign, Kind::Plain).on_click(cx.listener(
+                        move |this, _, window, cx| {
                             this.press(at, &act, window, cx);
-                        }))
+                        },
+                    ))
                 };
                 div()
                     .flex_none()
                     .flex()
                     .items_center()
                     .gap(rems(0.3))
-                    .child(button("less", "\u{f068}", less))
+                    .child(button("less", "−", less))
                     .child(
                         div()
                             .w(rems(2.2))
@@ -397,7 +401,7 @@ impl Page {
                             .justify_center()
                             .child(text.clone()),
                     )
-                    .child(button("more", "\u{f067}", more))
+                    .child(button("more", "+", more))
                     .into_any_element()
             }
             Control::Button(label) => {
@@ -413,7 +417,7 @@ impl Page {
             Control::Keys(keys) => {
                 let waits = recording.filter(|one| !matches!(one, Recording::Taken { .. }));
                 if waits.is_some() {
-                    return waiting(ui).into_any_element();
+                    return Some(waiting(ui).into_any_element());
                 }
                 let caps = keys.iter().enumerate().map(|(index, key)| {
                     let remove = key.remove.clone().filter(|_| at == self.at);
@@ -442,7 +446,7 @@ impl Page {
                     .children(caps.collect::<Vec<_>>())
                     .into_any_element()
             }
-        }
+        })
     }
 
     /// Small drawings of all themes. The page shows the chosen one.
@@ -453,8 +457,8 @@ impl Page {
             let on = index == now;
             div()
                 .id(("theme-tile", index))
-                .w(rems(10.2))
-                .p(rems(0.3))
+                .w(rems(8.3))
+                .p(rems(0.14))
                 .flex()
                 .flex_col()
                 .gap(rems(0.25))
@@ -490,12 +494,7 @@ impl Page {
     }
 
     /// The key that the user pressed belongs to something else.
-    fn taken(
-        &self,
-        recording: Option<&Recording>,
-        ui: &Ui,
-        cx: &mut Context<Self>,
-    ) -> Option<Div> {
+    fn taken(&self, recording: Option<&Recording>, ui: &Ui, cx: &mut Context<Self>) -> Option<Div> {
         let Some(Recording::Taken { chord, wanted, by }) = recording else {
             return None;
         };
@@ -556,9 +555,8 @@ impl Page {
 
     /// The keys that do something with the selected row.
     fn hints(&self) -> Vec<Button> {
-        let hint = |command: Command, label: &'static str| {
-            Button::of(command, Kind::Hint).label(label)
-        };
+        let hint =
+            |command: Command, label: &'static str| Button::of(command, Kind::Hint).label(label);
         if let Some(recording) = &self.recording {
             return match recording {
                 Recording::Taken { .. } => Vec::new(),
@@ -588,6 +586,14 @@ impl Page {
                 _ => None,
             };
             hints.extend(label.map(|label| hint(Command::MenuPick, label)));
+            let turns = matches!(
+                row.control,
+                Control::Choice { .. } | Control::Step { .. } | Control::Themes
+            );
+            if turns {
+                hints.push(hint(Command::Less, ""));
+                hints.push(hint(Command::More, "Change"));
+            }
             if row.remove.is_some() {
                 hints.push(hint(Command::Remove, "Remove"));
             }
@@ -690,10 +696,9 @@ pub(super) fn switch(on: bool, ui: &Ui) -> Div {
         })
         .bg(if on { palette.accent } else { palette.surface })
         .cursor(CursorStyle::PointingHand)
-        .child(
-            div()
-                .size(rems(0.68))
-                .rounded(round(0.4))
-                .bg(if on { palette.accent_ink } else { palette.muted }),
-        )
+        .child(div().size(rems(0.68)).rounded(round(0.4)).bg(if on {
+            palette.accent_ink
+        } else {
+            palette.muted
+        }))
 }
