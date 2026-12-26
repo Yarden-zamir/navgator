@@ -55,7 +55,9 @@ impl Desk {
             .expect("git runs");
         let error = String::from_utf8_lossy(&output.stderr);
         assert!(output.status.success(), "git {args:?}: {error}");
-        String::from_utf8_lossy(&output.stdout).trim_end().to_string()
+        String::from_utf8_lossy(&output.stdout)
+            .trim_end()
+            .to_string()
     }
 
     /// Change a file and commit it.
@@ -119,10 +121,22 @@ impl Desk {
         fs::create_dir_all(&path).expect("a folder");
         self.git_in(&path, &["init", "-q", "--bare", "-b", "main", ".bare"]);
         let origin = self.origin(name);
-        self.git_in(&path, &["remote", "add", "origin", origin.to_str().expect("text")]);
+        self.git_in(
+            &path,
+            &["remote", "add", "origin", origin.to_str().expect("text")],
+        );
         self.name_it(&path, name);
         self.git_in(&path, &["fetch", "-q", "origin"]);
-        let args = ["worktree", "add", "-q", "--track", "-b", "main", "../main", "origin/main"];
+        let args = [
+            "worktree",
+            "add",
+            "-q",
+            "--track",
+            "-b",
+            "main",
+            "../main",
+            "origin/main",
+        ];
         self.git_in(&path, &args);
         path
     }

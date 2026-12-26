@@ -340,7 +340,11 @@ impl Repo {
         if self.uses_reftable() {
             let args = ["for-each-ref", "--format=%(refname)", start];
             let names = super::run::Git::at(&self.common).read(&args);
-            return names.unwrap_or_default().lines().map(str::to_string).collect();
+            return names
+                .unwrap_or_default()
+                .lines()
+                .map(str::to_string)
+                .collect();
         }
         let packed = self.packed();
         let mut names = packed
@@ -408,7 +412,11 @@ fn short(name: &str) -> &str {
 
 fn loose(common: &Path, at: &str, names: &mut Vec<String>) {
     // No such folder means no such refs.
-    for entry in fs::read_dir(common.join(at)).into_iter().flatten().flatten() {
+    for entry in fs::read_dir(common.join(at))
+        .into_iter()
+        .flatten()
+        .flatten()
+    {
         let name = format!("{at}/{}", entry.file_name().to_string_lossy());
         if entry.file_type().is_ok_and(|kind| kind.is_dir()) {
             loose(common, &name, names);
@@ -545,7 +553,16 @@ mod tests {
             desk.git_in(&clone, &["worktree", "add", "-q", "-b", branch, path]);
         }
         desk.git_in(&far, &["checkout", "-q", "--detach"]);
-        desk.git_in(&clone, &["worktree", "lock", "--reason", "mine", far.to_str().unwrap()]);
+        desk.git_in(
+            &clone,
+            &[
+                "worktree",
+                "lock",
+                "--reason",
+                "mine",
+                far.to_str().unwrap(),
+            ],
+        );
         let repo = repo(&clone);
         let (found, lost) = repo.linked().expect("readable");
         assert!(lost.is_empty());
@@ -582,7 +599,17 @@ mod tests {
         assert!(empty.remote().is_none());
 
         // Refs that are no files.
-        desk.git(".", &["init", "-q", "-b", "start", "--ref-format=reftable", "table"]);
+        desk.git(
+            ".",
+            &[
+                "init",
+                "-q",
+                "-b",
+                "start",
+                "--ref-format=reftable",
+                "table",
+            ],
+        );
         let table = desk.path("table");
         desk.commit(&table, "one");
         let table = repo(&table);
@@ -607,7 +634,10 @@ mod tests {
         let other = desk.origin("acorn/lantern");
         let other = other.to_str().expect("text");
         let allow = "protocol.file.allow=always";
-        desk.git_in(&clone, &["-c", allow, "submodule", "--quiet", "add", other, "lib"]);
+        desk.git_in(
+            &clone,
+            &["-c", allow, "submodule", "--quiet", "add", other, "lib"],
+        );
         let module = repo(&clone.join("lib"));
         assert_eq!(module.root, clone.join("lib"));
         assert_eq!(module.layout, Layout::Clone);

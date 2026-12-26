@@ -1,5 +1,7 @@
 use navgator_core::plugin::{Info, Plugin};
 
+pub mod paths;
+
 #[derive(Default)]
 pub struct Files {}
 

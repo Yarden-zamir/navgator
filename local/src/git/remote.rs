@@ -16,7 +16,9 @@ impl Remote {
             Some(("file", _)) => return None,
             Some((_, rest)) => rest.split_once('/')?,
             // `git@github.com:acorn/tidepool.git`
-            None => url.split_once(':').filter(|(host, _)| !host.contains('/'))?,
+            None => url
+                .split_once(':')
+                .filter(|(host, _)| !host.contains('/'))?,
         };
         let host = host.rsplit_once('@').map_or(host, |(_, host)| host);
         let host = host.split(':').next()?.to_lowercase();
@@ -106,7 +108,13 @@ mod tests {
             assert_eq!(remote.same_as(), "git:github.com/acorn/tidepool", "{url}");
             assert!(!format!("{remote:?}").contains("secret"));
         }
-        for url in ["/code/tidepool", "../tidepool", "file:///code/x", "", "./a:b/c"] {
+        for url in [
+            "/code/tidepool",
+            "../tidepool",
+            "file:///code/x",
+            "",
+            "./a:b/c",
+        ] {
             assert_eq!(Remote::parse(url), None, "{url}");
         }
     }
@@ -120,7 +128,9 @@ mod tests {
         );
         let lab = Remote::parse("https://gitlab.com/a/b/c.git").expect("valid");
         assert_eq!((lab.owner(), lab.name()), (Some("a/b"), "c"));
-        assert!(lab.commit_page("1f").is_some_and(|page| page.contains("/-/commit/1f")));
+        assert!(lab
+            .commit_page("1f")
+            .is_some_and(|page| page.contains("/-/commit/1f")));
         let short = Remote::parse("git@work:acorn/tidepool").expect("valid");
         assert_eq!(short.page(), None);
     }

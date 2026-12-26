@@ -168,7 +168,9 @@ fn run(
         if Instant::now() > end {
             stop(&mut child);
             let seconds = limit.as_secs();
-            return Err(failed(format!("{program} took longer than {seconds} seconds")));
+            return Err(failed(format!(
+                "{program} took longer than {seconds} seconds"
+            )));
         }
     }
     let status = child.wait().map_err(|error| failed(error.to_string()))?;
@@ -212,7 +214,8 @@ fn prepare(command: &mut Command) {
 
 /// An app from the Dock has a short `PATH` without the tools of the user.
 fn path() -> std::ffi::OsString {
-    let mut folders = env::split_paths(&env::var_os("PATH").unwrap_or_default()).collect::<Vec<_>>();
+    let mut folders =
+        env::split_paths(&env::var_os("PATH").unwrap_or_default()).collect::<Vec<_>>();
     let home = PathBuf::from(env::var_os("HOME").unwrap_or_default());
     for usual in [
         PathBuf::from("/opt/homebrew/bin"),
@@ -315,7 +318,10 @@ mod tests {
             assert!(failed.cause.contains("longer"), "{failed}");
         }
         // It ended well, but left something behind that holds the output.
-        assert_eq!(shell("sleep 20 & echo hi", QUICK, None).as_deref(), Ok("hi\n"));
+        assert_eq!(
+            shell("sleep 20 & echo hi", QUICK, None).as_deref(),
+            Ok("hi\n")
+        );
         let cancel = Cancel::default();
         cancel.cancel();
         let failed = shell("sleep 20", QUICK, Some(&cancel)).expect_err("cancelled");
@@ -325,12 +331,19 @@ mod tests {
 
     #[test]
     fn the_cause_is_what_the_program_said() {
-        let failed = shell("echo 'fatal: no' >&2; echo 'hint: x' >&2; exit 3", QUICK, None);
+        let failed = shell(
+            "echo 'fatal: no' >&2; echo 'hint: x' >&2; exit 3",
+            QUICK,
+            None,
+        );
         assert_eq!(failed.expect_err("it failed").cause, "no");
         let silent = shell("exit 3", QUICK, None).expect_err("it failed");
         assert!(silent.cause.contains("said nothing"));
         let missing = run(Command::new("no-such-tool"), QUICK, None, &|_| {});
-        assert!(missing.expect_err("missing").cause.contains("not installed"));
+        assert!(missing
+            .expect_err("missing")
+            .cause
+            .contains("not installed"));
     }
 
     #[test]
