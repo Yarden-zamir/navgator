@@ -191,6 +191,15 @@ impl PreviewPane {
                 block().child(card).into_any_element()
             }
             Piece::Loading => block().child(spinner("loading", cx)).into_any_element(),
+            // The keyboard goes to the preview, and that loads it.
+            Piece::Look => block()
+                .flex()
+                .items_center()
+                .gap(rems(0.7))
+                .text_color(palette.muted)
+                .child(Button::of(Command::FocusPreview, Kind::Primary).label("Look"))
+                .child("This preview waits until you look at it")
+                .into_any_element(),
             Piece::Title(text) => block()
                 .text_size(rems(1.3))
                 .font_weight(palette.strong())

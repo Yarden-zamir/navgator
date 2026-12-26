@@ -12,7 +12,13 @@ use navgator_app::{
     preview::PreviewPane,
     shell::{Overlay, PaneId, Shell},
 };
-use navgator_core::{config::FILE, host::Host, plugin::Effect, world::Place};
+use navgator_core::{
+    config::FILE,
+    doc::{Block, Doc},
+    host::Host,
+    plugin::Effect,
+    world::Place,
+};
 use navgator_demo::{Demo, Memory};
 use objc2_foundation::{NSDate, NSRunLoop};
 use plugin::{Handle, Looks};
@@ -375,6 +381,55 @@ fn fresh_then(ui: &mut Ui, then: impl FnOnce(&mut Ui)) {
     then(ui);
 }
 
+/// Walking past an item must not reach its server.
+fn a_server_waits_until_the_user_looks(ui: &mut Ui) {
+    let asked = |ui: &Ui| ui.handle.waiting.lock().unwrap().len();
+    let to = |ui: &mut Ui, name: &str| {
+        ui.keys("cmd-1 cmd-a backspace");
+        ui.text(name);
+    };
+    // Nothing else says anything about it, so it is the only tab.
+    let one = format!("{SOURCES}[preview]\noff = [\"demo/about\"]\n");
+    ui.host.write_config(&one).expect("valid");
+    to(ui, "kettle");
+    assert_eq!(asked(ui), 0, "it is only selected");
+    assert_eq!(
+        (ui.tabs().as_str(), ui.body().as_str()),
+        ("*Servers", "look")
+    );
+    // A panel that comes back is no look either.
+    ui.with(|shell, window, cx| shell.dismiss(false, window, cx));
+    ui.settle();
+    ui.with(|shell, window, cx| shell.show(window, cx));
+    ui.settle();
+    assert_eq!(asked(ui), 0);
+    ui.keys("cmd-2");
+    assert_eq!((asked(ui), ui.tabs().as_str()), (1, "*Servers~"));
+    // Hiding stops it, and it goes on by itself.
+    ui.with(|shell, window, cx| shell.dismiss(false, window, cx));
+    ui.settle();
+    ui.with(|shell, window, cx| shell.show(window, cx));
+    ui.settle();
+    assert_eq!((asked(ui), ui.tabs().as_str()), (2, "*Servers~"));
+    // The next visit is a new one, and choosing the tab is enough.
+    to(ui, "tidepool");
+    to(ui, "kettle");
+    assert_eq!((asked(ui), ui.body().as_str()), (2, "look"));
+    ui.keys("cmd-shift-]");
+    assert_eq!(asked(ui), 3);
+    let sink = ui.handle.waiting.lock().unwrap().pop().expect("it runs");
+    sink.put(Doc::of([Block::Note {
+        text: "One server".to_string(),
+    }]));
+    sink.done(Ok(()));
+    ui.settle();
+    assert_eq!(ui.body(), "2 pieces");
+    // What it said the last time shows, and nobody asks again.
+    to(ui, "tidepool");
+    to(ui, "kettle");
+    assert_eq!((asked(ui), ui.body().as_str()), (2, "look"));
+}
+
 type Check = (&'static str, fn(&mut Ui));
 
 const CHECKS: &[Check] = &[
@@ -394,6 +449,10 @@ const CHECKS: &[Check] = &[
         a_site_does_not_take_the_place_of_a_choice,
     ),
     ("a stranger waits for a yes", a_stranger_waits_for_a_yes),
+    (
+        "a server waits until the user looks",
+        a_server_waits_until_the_user_looks,
+    ),
     (
         "the plus tab turns previews on and off",
         the_plus_tab_turns_previews_on_and_off,
@@ -438,6 +497,9 @@ fn gallery(folder: &Path, cache: &Path) {
             });
             ui.keys("down");
             ui.picture(folder, &name("offers"));
+            ui.keys("cmd-1 cmd-a backspace");
+            ui.text("kettle");
+            ui.picture(folder, &name("look"));
         }
     }
 }

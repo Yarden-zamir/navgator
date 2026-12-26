@@ -16,6 +16,8 @@ pub enum Piece {
     Problem(Problem),
     /// Nothing is known yet, and something is on its way.
     Loading,
+    /// It loads once the user looks at it.
+    Look,
     Title(SharedString),
     Note(SharedString),
     Facts(Vec<Fact>),

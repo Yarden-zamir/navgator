@@ -27,6 +27,8 @@ pub struct Slot {
     /// The document is of this load and not from the last time.
     pub fresh: bool,
     pub phase: Phase,
+    /// The user looked at it since the item was selected.
+    pub opened: bool,
     /// It became ready while the user looked at another tab.
     pub news: bool,
     /// Its place among those that moved to the front.
@@ -44,6 +46,7 @@ impl Slot {
             doc: None,
             fresh: false,
             phase: Phase::Waiting,
+            opened: false,
             news: false,
             front: None,
             turn: 0,

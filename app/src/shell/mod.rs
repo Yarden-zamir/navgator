@@ -574,10 +574,7 @@ impl Shell {
             }
         });
         self.preview.update(cx, |view, cx| {
-            if view.focused != preview {
-                view.focused = preview;
-                cx.notify();
-            }
+            view.set_focused(preview, cx);
         });
     }
 
