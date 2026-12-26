@@ -364,3 +364,39 @@ fn a_group_shows_its_projects() {
         "also before the first look"
     );
 }
+
+/// Someone keeps worktrees in one clone and forgot about an old second one.
+#[test]
+fn a_branch_belongs_to_the_clone_with_the_worktrees() {
+    let desk = Desk::new();
+    let old = desk.clone_of("acorn/tidepool");
+    desk.git_in(&old, &["branch", "feat/reef", "origin/feat/reef"]);
+    desk.git_in(&old, &["branch", "only-old"]);
+    let copy = old.with_file_name("tidepool-copy");
+    fs::rename(&old, &copy).expect("moved");
+    let home = desk.container_of("acorn/tidepool");
+    let mut host = Host::new(json!({ "path": desk.path("code") }));
+    host.look();
+    let mut parents = |text: &str| {
+        host.ask(&[], Some(text));
+        let all = host.items.values();
+        let all = all.filter(|item| item.kind == "branch");
+        let all = all.map(|item| (item.name.clone(), item.parent.clone().expect("a repo")));
+        let found = all.collect::<Vec<_>>();
+        host.items.retain(|_, item| item.kind != "branch");
+        found
+    };
+    let of = |name: &str, repo: &Path| (name.to_string(), items::id(repo));
+    assert_eq!(parents("reef"), [of("feat/reef", &home)]);
+    // What only the old one has is still there, and so is a clear wish.
+    assert_eq!(parents("only-old"), [of("only-old", &copy)]);
+    assert_eq!(parents("@tidepool-copy reef"), [of("feat/reef", &copy)]);
+
+    // Open in the one, so there is nothing to open in the other, whatever the
+    // folder is called.
+    let main = home.join("main");
+    desk.git_in(&main, &["checkout", "-q", "feat/reef"]);
+    let mut host = Host::new(json!({ "path": desk.path("code") }));
+    host.look();
+    assert!(host.ask(&[], Some("reef")).put.is_empty());
+}

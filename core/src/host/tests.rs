@@ -278,6 +278,32 @@ fn a_live_search_joins_and_leaves() {
 }
 
 #[test]
+fn an_opened_branch_does_not_outlive_its_use() {
+    let (desk, fake) = (Arc::new(Desk::default()), Arc::new(Fake::default()));
+    *lock(&fake.names) = vec!["reef", "tide"];
+    let id = ItemId::new("branch:whale");
+    let mut whale = Item::new(id.clone(), kind::BRANCH, "whale");
+    whale.parent = Some(ItemId::new("fake:reef"));
+    let kept = Kept::from([(id.clone(), ("fake".to_string(), whale))]);
+    let kept = serde_json::to_string(&kept).expect("our own types are JSON");
+    lock(&desk.files).insert((Place::User, KEPT.to_string()), kept);
+    let host = host(&desk, &fake);
+    host.opened(&id).expect("it saves");
+    desk.work();
+    assert_eq!(names(&host), ["reef", "tide"], "it has a checkout now");
+
+    let tag = |mark: &mut Mark| mark.tags = Some(vec!["sea".to_string()]);
+    host.mark(&id, tag).expect("it saves");
+    desk.work();
+    assert_eq!(names(&host), ["reef", "tide", "whale"]);
+
+    *lock(&fake.names) = vec!["tide"];
+    host.refresh(&[]);
+    desk.work();
+    assert_eq!(names(&host), ["tide"], "its repo is gone");
+}
+
+#[test]
 fn the_user_turns_a_preview_off() {
     let (desk, fake) = (Arc::new(Desk::default()), Arc::new(Fake::default()));
     *lock(&fake.names) = vec!["reef"];

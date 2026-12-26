@@ -318,7 +318,10 @@ impl ListPane {
         };
         let named = self
             .stands_for(row)
-            .map(|at| self.catalog.entries[at].item.name.clone());
+            .map(|at| &self.catalog.entries[at].item)
+            .map(|item| item.other_branch().unwrap_or(&item.name))
+            .or_else(|| entry.item.other_branch())
+            .map(str::to_string);
         let archived = entry.item.is("archived");
         // Buttons for each row would take a third of the time of a letter.
         let hovered = self.hovered == Some(at);

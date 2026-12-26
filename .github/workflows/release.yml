@@ -1,6 +1,6 @@
 name: release
 
-# Every push to main releases. The version commit and the release use the token
+# Every push to main releases, unless it only changes the website. The version commit and the release use the token
 # that GitHub gives each run; its pushes start no other workflow.
 #
 # The Homebrew formula has no job here. kitshn hears the new tag and starts
@@ -9,6 +9,8 @@ name: release
 on:
   push:
     branches: [main]
+    # The website has its own way out: site.yml.
+    paths-ignore: ["site/**", "scripts/site-*"]
   workflow_dispatch:
 
 # Never let two releases race: each pushes a version commit to main.

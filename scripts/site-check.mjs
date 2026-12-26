@@ -12,7 +12,9 @@ import { serve } from "./site-serve.mjs";
 const { chromium } = createRequire(resolve(process.argv[2] ?? ".", "x.js"))("playwright-core");
 const shots = process.argv[3];
 if (shots) mkdirSync(shots, { recursive: true });
-const server = await serve();
+// SITE=https://... checks a page that is online.
+const online = process.env.SITE && new URL("/", process.env.SITE).href;
+const server = online ? { address: online, close() {} } : await serve();
 const browser = await chromium.launch({
   channel: "chrome",
   args: ["--enable-unsafe-webgpu", "--enable-gpu", ...(process.platform === "darwin" ? ["--use-angle=metal"] : [])],

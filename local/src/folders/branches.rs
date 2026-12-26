@@ -1,13 +1,16 @@
 //! Branches without a checkout. There can be thousands, so they come only
 //! when a search asks for them.
 
-use crate::git::read::Repo;
+use crate::git::read::{Layout, Repo};
 use navgator_core::{
     item::{flag, kind, Item, ItemId},
     plugin::Cancel,
     query::{Around, Query, Test},
 };
-use std::collections::{BTreeMap, HashSet};
+use std::{
+    cmp::Reverse,
+    collections::{BTreeMap, HashMap, HashSet},
+};
 
 /// More than this helps nobody; another letter in the search does.
 const MOST: usize = 200;
@@ -32,6 +35,27 @@ pub fn search(
     }
     let sources = [source.to_string()];
     let mut found = Vec::new();
+    // Two clones of one repo share their branches: a branch that is open in
+    // one of them needs no worktree in the other. The clone where the user
+    // keeps worktrees comes first, so a new one goes there.
+    let mut open = HashMap::<_, HashSet<String>>::new();
+    let mut trees = HashMap::<&ItemId, usize>::new();
+    for item in items.values() {
+        let of = match &item.parent {
+            Some(parent) if item.kind == kind::WORKTREE => parent,
+            _ => &item.id,
+        };
+        *trees.entry(of).or_default() += usize::from(*of != item.id);
+        if let (Some(branch), Some(repo)) = (item.facts.get("branch"), items.get(of)) {
+            let open = open.entry(same(repo)).or_default();
+            open.insert(branch.clone());
+        }
+    }
+    let mut repos = repos.iter().collect::<Vec<_>>();
+    repos.sort_by_key(|(repo, id)| {
+        let trees = trees.get(id).copied().unwrap_or(0);
+        (repo.layout == Layout::Clone, Reverse(trees))
+    });
     for (repo, id) in repos {
         if cancel.is_cancelled() {
             break;
@@ -60,12 +84,7 @@ pub fn search(
                 .all(|word| branch.contains(word) || place.contains(word))
                 && (asked || words.iter().any(|word| branch.contains(word)))
         };
-        let open = items
-            .values()
-            .filter(|item| item.parent.as_ref() == Some(id));
-        let open = open.chain([parent]);
-        let open = open.filter_map(|item| item.facts.get("branch"));
-        let mut seen = open.map(String::as_str).collect::<HashSet<_>>();
+        let seen = open.entry(same(parent)).or_default();
         let (local, remote) = (repo.refs("refs/heads/"), repo.refs("refs/remotes/"));
         let local = local
             .iter()
@@ -75,12 +94,13 @@ pub fn search(
             Some((Some(remote), branch))
         });
         for (remote, branch) in local.chain(remote) {
-            if !fits(branch) || !seen.insert(branch) {
+            if !fits(branch) || seen.contains(branch) {
                 continue;
             }
             let item = item(repo, parent, remote, branch);
             if query.filters(&item, around) {
                 found.push(item);
+                seen.insert(branch.to_string());
             }
             if found.len() == MOST {
                 return found;
@@ -88,6 +108,12 @@ pub fn search(
         }
     }
     found
+}
+
+/// What two clones of one repo have in common.
+fn same(repo: &Item) -> &str {
+    let name = repo.same_as.first().map(String::as_str);
+    name.unwrap_or(repo.id.as_str())
 }
 
 fn item(repo: &Repo, parent: &Item, remote: Option<&str>, branch: &str) -> Item {
