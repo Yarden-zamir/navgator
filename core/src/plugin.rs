@@ -91,6 +91,11 @@ pub struct Tab {
     /// another tab.
     #[serde(default)]
     pub promote: bool,
+    /// Nobody knows yet whether there is anything to see, such as a website that
+    /// a file may name. Load it without showing the tab, and show the tab once a
+    /// document came.
+    #[serde(default)]
+    pub maybe: bool,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -246,6 +251,26 @@ pub enum Effect {
         #[serde(default)]
         folder: Option<String>,
     },
+    /// Go on with an action, often of another plugin, such as the clone of git.
+    /// It has a plugin, an id and values; [`crate::host::Host::complete`] adds
+    /// the fields, so the user sees the form with these values in it.
+    Action(Box<Action>),
+}
+
+/// The creators of git that other plugins hand over to, and their fields.
+pub mod git {
+    pub const PLUGIN: &str = "git";
+    /// Needs [`ADDRESS`].
+    pub const CLONE: &str = "clone";
+    /// Near a repo. Takes [`FROM`] and [`BRANCH`].
+    pub const WORKTREE: &str = "worktree";
+    /// The address of a repo, such as `https://github.com/owner/name`.
+    pub const ADDRESS: &str = "address";
+    /// What it starts from: a branch here or on the remote, or a ref of the
+    /// remote such as `pull/12/head`. Empty: the default branch.
+    pub const FROM: &str = "from";
+    /// The name of the branch that the worktree gets.
+    pub const BRANCH: &str = "branch";
 }
 
 /// Tells a plugin that nobody waits for the answer any more.

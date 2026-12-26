@@ -7,6 +7,8 @@ pub mod platform;
 pub mod readme;
 pub mod schema;
 pub mod settings_view;
+#[path = "platform/macos/site/mod.rs"]
+pub mod site;
 pub mod theme;
 pub mod view;
 
