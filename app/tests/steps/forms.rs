@@ -1,31 +1,32 @@
 use crate::Ui;
 use navgator_app::shell::Overlay;
-use navgator_core::{command::Command, config::FILE, world::Place};
+use navgator_core::{command::Command, config::FILE, plugin::Effect, world::Place};
 
 fn command(ui: &mut Ui, command: Command) {
     ui.with(|shell, window, cx| shell.command(command, window, cx));
     ui.settle();
 }
 
-fn problem(ui: &mut Ui) -> Option<String> {
+fn create_problem(ui: &mut Ui) -> Option<String> {
     ui.with(|shell, _, _| match &shell.overlay {
-        Some(Overlay::Form(form)) => form.problem.as_ref().map(|problem| problem.title.clone()),
+        Some(Overlay::Create(sheet)) => sheet.problem.as_ref().map(|problem| problem.title.clone()),
         _ => None,
     })
 }
 
 pub fn action_form(ui: &mut Ui) {
-    ui.keys("cmd-n enter");
-    assert_eq!(ui.above(), "form");
+    // Cmd+N opens the unified create sheet directly (no menu first).
+    ui.keys("cmd-n");
+    assert_eq!(ui.above(), "create");
     ui.plugin.ran.lock().unwrap().clear();
     ui.keys("enter");
-    assert_eq!(ui.above(), "form", "a required field is empty");
+    assert_eq!(ui.above(), "create", "a required field is empty");
     ui.text("lamp");
-    ui.shot("form");
+    ui.shot("create");
     ui.keys("down enter");
     let value = ui.with(|shell, _, cx| match &shell.overlay {
-        Some(Overlay::Form(form)) => form.values(cx)["branch"].clone(),
-        _ => panic!("the form is open"),
+        Some(Overlay::Create(sheet)) => sheet.values(cx)["branch"].clone(),
+        _ => panic!("the create sheet is open"),
     });
     assert_eq!(value, "feat/lamps", "the suggestion went into the field");
     ui.keys("cmd-a backspace");
@@ -38,8 +39,11 @@ pub fn action_form(ui: &mut Ui) {
     ui.keys("cmd-a backspace");
     ui.text("taken");
     ui.keys("enter");
-    assert_eq!(problem(ui).as_deref(), Some("The branch taken is in use"));
-    ui.shot("form-problem");
+    assert_eq!(
+        create_problem(ui).as_deref(),
+        Some("The branch taken is in use")
+    );
+    ui.shot("create-problem");
     ui.keys("cmd-a backspace");
     ui.text("feat/dusk");
     ui.keys("enter");
@@ -48,28 +52,93 @@ pub fn action_form(ui: &mut Ui) {
     assert!(ran.contains("branch=feat/dusk"), "{ran}");
     assert_eq!(ui.selected(), "  dark-paper", "the result is selected");
     assert!(ui.visible(), "and the panel stays to show it");
+    assert!(
+        ui.toast().contains("Open in the editor"),
+        "offers the first action with Enter: {}",
+        ui.toast()
+    );
+    // Pressing Enter immediately runs the new item's first action.
+    ui.keys("enter");
+    assert!(
+        matches!(ui.effects().as_slice(), [Effect::Launch { program, .. }] if program == "code"),
+        "Enter ran the first action on the newly created item"
+    );
+}
+
+pub fn create_smart_and_tab(ui: &mut Ui) {
+    ui.keys("cmd-n");
+    assert_eq!(ui.above(), "create");
+    let active_id = |ui: &mut Ui| {
+        ui.with(|shell, _, _| match &shell.overlay {
+            Some(Overlay::Create(sheet)) => sheet
+                .active_creator()
+                .map(|c| c.id.clone())
+                .unwrap_or_default(),
+            _ => String::new(),
+        })
+    };
+    let smart_text = |ui: &mut Ui| {
+        ui.with(|shell, _, cx| match &shell.overlay {
+            Some(Overlay::Create(sheet)) => sheet.smart.read(cx).value().to_string(),
+            _ => String::new(),
+        })
+    };
+    let outlook = |ui: &mut Ui| {
+        ui.with(|shell, _, _| match &shell.overlay {
+            Some(Overlay::Create(sheet)) => sheet.outlook.result.clone(),
+            _ => String::new(),
+        })
+    };
+    assert_eq!(active_id(ui), "worktree", "best guess for a repo");
+
+    // Typing a GitHub URL auto-selects Clone and shows its resulting path.
+    ui.text("https://github.com/acorn/tidepool");
+    assert_eq!(active_id(ui), "clone");
+    assert_eq!(outlook(ui), "/code/tidepool");
+    ui.shot("create-url");
+
+    // Clear and type a plain name, then Tab switches kinds without losing text.
+    ui.keys("cmd-a backspace");
+    ui.text("my-tool");
+    let before = active_id(ui);
+    ui.keys("tab");
+    let after = active_id(ui);
+    assert_ne!(before, after, "Tab switches creator kind");
+    assert_eq!(
+        smart_text(ui),
+        "my-tool",
+        "Tab changes nothing the user typed"
+    );
+    // Tab to Scratch folder and check live outlook.
+    while active_id(ui) != "scratch" {
+        ui.keys("tab");
+    }
+    assert_eq!(smart_text(ui), "my-tool");
+    assert_eq!(outlook(ui), "/scratch/my-tool");
+    ui.keys("escape");
+    assert_eq!(ui.above(), "nothing");
 }
 
 pub fn dependent_field(ui: &mut Ui) {
-    ui.keys("cmd-n enter");
+    ui.keys("cmd-n");
     let shown = |ui: &mut Ui| {
         ui.with(|shell, _, cx| match &shell.overlay {
-            Some(Overlay::Form(form)) => (0..form.fields.len())
-                .filter(|&at| form.shows(at, cx))
+            Some(Overlay::Create(sheet)) => (0..sheet.secondary.len())
+                .filter(|&at| sheet.shows_secondary(at, cx))
                 .count(),
             _ => 0,
         })
     };
-    assert_eq!(shown(ui), 2);
-    ui.keys("tab right");
-    assert_eq!(shown(ui), 3, "the remote matters now");
-    ui.keys("tab");
-    ui.text("x");
-    ui.keys("shift-tab shift-tab");
+    assert_eq!(shown(ui), 1, "Start from is the one secondary field");
+    // Move past suggestions (none after typing a branch with no matches) to secondary field.
     ui.text("y");
+    ui.keys("down right");
+    assert_eq!(shown(ui), 2, "the remote field appears now");
+    ui.keys("down");
+    ui.text("x");
     let values = ui.with(|shell, _, cx| match &shell.overlay {
-        Some(Overlay::Form(form)) => form.values(cx),
-        _ => panic!("the form is open"),
+        Some(Overlay::Create(sheet)) => sheet.values(cx),
+        _ => panic!("the create sheet is open"),
     });
     assert_eq!(
         (values["branch"].as_str(), values["remote"].as_str()),
@@ -79,10 +148,11 @@ pub fn dependent_field(ui: &mut Ui) {
 
 pub fn marks(ui: &mut Ui) {
     ui.text("kettle");
+    // Inline tag editing: add a new tag, test Esc puts back, then save.
     ui.keys("ctrl-t");
-    ui.text(" tea tea");
-    ui.shot("tags");
-    ui.keys("enter");
+    assert_eq!(ui.above(), "nothing", "tags edit inline, not in a modal");
+    ui.text("cancelled");
+    ui.keys("escape");
     let entry = |ui: &Ui| {
         let catalog = ui.host.catalog();
         catalog
@@ -90,14 +160,47 @@ pub fn marks(ui: &mut Ui) {
             .expect("it is there")
             .clone()
     };
-    assert_eq!(entry(ui).item.tags, ["mac", "tea"]);
+    assert_eq!(entry(ui).item.tags, ["mac"], "Esc puts back");
+
+    ui.keys("ctrl-t");
+    // Complete a known tag via Tab, then add a new tag "tea" and save.
+    ui.text("r");
+    ui.keys("tab");
+    ui.text("tea");
+    ui.shot("inline-tags");
+    ui.keys("enter");
+    assert!(entry(ui).item.tags.contains(&"tea".to_string()));
+    assert!(entry(ui).item.tags.len() >= 2);
+
+    // Remove the last tag with Backspace on empty input.
+    let before_len = entry(ui).item.tags.len();
+    ui.keys("ctrl-t backspace enter");
+    assert_eq!(entry(ui).item.tags.len(), before_len - 1);
+
+    // Inline note editing: Esc puts back, Enter saves.
+    ui.keys("cmd-shift-n");
+    assert_eq!(ui.above(), "nothing", "note edits inline");
+    ui.text("discard me");
+    ui.keys("escape");
+    assert_eq!(entry(ui).note, None, "Esc puts back note");
+
     ui.keys("cmd-shift-n");
     ui.text("boil first");
+    ui.shot("inline-note");
     ui.keys("enter");
     assert_eq!(entry(ui).note.as_deref(), Some("boil first"));
-    ui.shot("note");
+
+    // Inline rename in the row (F2): Esc puts back, Enter saves, empty restores.
     ui.keys("f2");
+    assert_eq!(ui.above(), "nothing", "rename edits inline in the row");
+    ui.keys("cmd-a backspace");
+    ui.text("Nope");
+    ui.keys("escape");
+    assert_eq!(entry(ui).item.name, "kettle", "Esc puts back name");
+
+    ui.keys("f2 cmd-a backspace");
     ui.text("Teapot");
+    ui.shot("inline-rename");
     ui.keys("enter");
     assert_eq!(entry(ui).item.name, "Teapot");
     ui.keys("f2 cmd-a backspace enter");
@@ -106,6 +209,69 @@ pub fn marks(ui: &mut Ui) {
         "kettle",
         "empty brings its own name back"
     );
+}
+
+pub fn inline_edit_failed_save(_ui: &mut Ui) {
+    use gpui::{px, size};
+    use navgator_core::{
+        host::Host,
+        plugin::Plugin,
+        problem::Problem,
+        world::{Job, Place, World},
+    };
+    use navgator_demo::{Demo, Memory};
+    use std::sync::{
+        atomic::{AtomicBool, Ordering},
+        Arc,
+    };
+
+    struct FlakyWorld {
+        inner: Memory,
+        fail_user: AtomicBool,
+    }
+    impl World for FlakyWorld {
+        fn now(&self) -> i64 {
+            self.inner.now()
+        }
+        fn spawn(&self, urgent: bool, job: Job) {
+            self.inner.spawn(urgent, job);
+        }
+        fn read(&self, place: Place, name: &str) -> Result<Option<String>, Problem> {
+            self.inner.read(place, name)
+        }
+        fn write(&self, place: Place, name: &str, text: &str) -> Result<(), Problem> {
+            if place == Place::User && self.fail_user.load(Ordering::SeqCst) {
+                return Err(Problem::new("Disk is read-only"));
+            }
+            self.inner.write(place, name, text)
+        }
+    }
+
+    let world = Arc::new(FlakyWorld {
+        inner: Memory::new(|job| job()).with(Place::Config, FILE, crate::demo::CONFIG),
+        fail_user: AtomicBool::new(true),
+    });
+    let host = Host::start(world, vec![Arc::new(Demo::default()) as Arc<dyn Plugin>]);
+    let mut ui = Ui::on(
+        host,
+        crate::demo::Handle::default(),
+        size(px(1280.), px(800.)),
+    );
+    ui.text("kettle");
+    ui.keys("f2 cmd-a backspace");
+    ui.text("Unsaved Name");
+    ui.keys("enter");
+    // Failed save must keep the inline editor open with the user's text and show the error.
+    let (still_open, kept_text, err) = ui.with(|shell, _, cx| {
+        let list = shell.list.read(cx);
+        match list.editing() {
+            Some(edit) => (true, edit.text(cx), edit.problem.clone()),
+            None => (false, String::new(), None),
+        }
+    });
+    assert!(still_open, "failed save keeps inline editor open");
+    assert_eq!(kept_text, "Unsaved Name", "failed save keeps the text");
+    assert_eq!(err.as_deref(), Some("Disk is read-only"));
 }
 
 pub fn hide(ui: &mut Ui) {

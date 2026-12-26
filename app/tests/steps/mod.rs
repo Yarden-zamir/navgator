@@ -37,6 +37,10 @@ pub const STEPS: &[Step] = &[
     ),
     ("enter runs the first action and hides", actions::enter),
     ("the action menu filters and runs", actions::menu),
+    (
+        "the action editor adds, tries, edits, and overrides plugins",
+        actions::action_editor_and_plugins,
+    ),
     ("a key of the config runs an action", actions::own_key),
     ("an action hands over to another one", actions::hand_over),
     ("a failure says why and offers a fix", actions::failure),
@@ -54,8 +58,16 @@ pub const STEPS: &[Step] = &[
         "a form checks, suggests and keeps its values",
         forms::action_form,
     ),
+    (
+        "the create sheet understands input and Tab keeps text",
+        forms::create_smart_and_tab,
+    ),
     ("fields come and go with a choice", forms::dependent_field),
     ("tags, notes and names save", forms::marks),
+    (
+        "a failed inline save keeps the text",
+        forms::inline_edit_failed_save,
+    ),
     ("a hidden item leaves the list", forms::hide),
     ("a source from a form lands in the config", forms::source),
     ("tab and command digits move the keyboard", keys::panes),
