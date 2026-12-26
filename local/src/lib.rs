@@ -8,6 +8,7 @@ pub mod apps;
 pub mod dev;
 pub mod external;
 pub mod files;
+mod first;
 pub mod folders;
 pub mod git;
 pub mod github;
@@ -17,7 +18,11 @@ pub mod watch;
 pub mod web;
 pub mod world;
 
-use navgator_core::{host::Host, plugin::Plugin, world::Place};
+use navgator_core::{
+    host::{Change, Host},
+    plugin::Plugin,
+    world::Place,
+};
 use std::sync::Arc;
 
 /// The built-in plugins, and those that the config names.
@@ -46,9 +51,13 @@ pub fn start() -> Arc<Host> {
 
 /// The same for a world that the caller already has.
 pub fn start_with(world: Arc<world::Mac>) -> Arc<Host> {
+    let first = first::config(&world);
     let plugins = plugins(&world);
     let config = world.folder(Place::Config).to_path_buf();
     let host = Host::start(world, plugins);
+    if let Err(problem) = first {
+        host.tell(&Change::Trouble(problem));
+    }
     watch::follow(&host);
     watch::follow_config(&host, &config);
     host

@@ -255,6 +255,7 @@ fn a_folder_that_cannot_be_read_keeps_what_it_had() {
     let mut host = Host::new(json!({ "path": desk.path("nowhere") }));
     let problem = host.look().problem.expect("no folder");
     assert!(problem.title.starts_with("There is no"), "{problem}");
+    assert_eq!(problem.fixes, [Action::command(Command::Sources)]);
 }
 
 #[test]
