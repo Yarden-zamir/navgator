@@ -3,7 +3,6 @@
 use super::{settings, Overlay, PaneId, Request, Section, Shell};
 use crate::{
     choice::{self, Pick},
-    platform,
     ui::Does,
 };
 use gpui::{Context, Window};
@@ -339,6 +338,10 @@ impl Shell {
     // ------------------------------------------------------------ requests
 
     pub fn request(&mut self, request: Request, window: &mut Window, cx: &mut Context<Self>) {
+        // Who waits for an answer hears that there is none.
+        if self.quitting {
+            return;
+        }
         match request {
             Request::Show => self.show(window, cx),
             Request::Toggle if self.visible => self.dismiss(false, window, cx),
@@ -385,10 +388,7 @@ impl Shell {
                     }
                 }
             }
-            Request::Quit => {
-                self.dismiss(true, window, cx);
-                platform::quit(cx);
-            }
+            Request::Quit => self.quit(window, cx),
         }
     }
 

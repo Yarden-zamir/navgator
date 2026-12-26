@@ -59,6 +59,12 @@ pub const STEPS: &[Step] = &[
     ("an action hands over to another one", actions::hand_over),
     ("a yes is for the item that failed", actions::fix_belongs),
     ("a fix from a message too", actions::fix_from_message),
+    (
+        "a stop that came too late shows the result",
+        late::stopped_too_late,
+    ),
+    ("quit stops the runs and waits for them", late::quit),
+    ("quit does not wait for ever", late::quit_anyway),
     ("a new worktree is what Enter opens", late::new_worktree),
     ("a link leads to its item", late::link),
     ("Enter waits for what is on its way", late::on_its_way),

@@ -14,6 +14,10 @@ use std::{sync::Arc, time::Duration};
 /// Shorter work shows nothing but its result.
 const QUIET: Duration = Duration::from_millis(180);
 
+/// How long the app waits for its runs when it quits, and how often it looks.
+const LAST_WORDS: Duration = Duration::from_secs(3);
+const BLINK: Duration = Duration::from_millis(20);
+
 /// An action that runs now.
 pub struct Run {
     pub action: Action,
@@ -159,13 +163,14 @@ impl Shell {
             Event::Item(Step::Finished(outcome)) => run.outcome = Some(outcome),
             Event::Done(Ok(())) => {
                 let then = run.outcome.as_mut().and_then(|outcome| outcome.then.take());
+                let stopped = run.cancel.is_cancelled();
                 match then {
                     Some(Effect::Action(next)) => self.go_on(id, *next, window, cx),
-                    Some(effect) => {
+                    Some(effect) if !stopped => {
                         run.performing = true;
                         self.perform_for(id, effect, window, cx);
                     }
-                    None => self.finished(id, String::new(), window, cx),
+                    _ => self.finished(id, String::new(), window, cx),
                 }
             }
             Event::Done(Err(problem)) => self.failed(id, problem, window, cx),
@@ -232,11 +237,15 @@ impl Shell {
         let Some(mut run) = self.runs.remove(&id) else {
             return;
         };
-        // The user stopped it and knows.
+        let outcome = run.outcome.take();
         if run.cancel.is_cancelled() {
+            // It stopped, as the user knows, or the stop came too late.
+            if let Some(outcome) = outcome {
+                self.finished_anyway(&run, outcome, window, cx);
+            }
             return;
         }
-        let outcome = run.outcome.take().unwrap_or_default();
+        let outcome = outcome.unwrap_or_default();
         if let Some(item) = &run.item {
             if let Err(problem) = self.host.opened(&item.id) {
                 self.trouble(problem, window, cx);
@@ -282,6 +291,58 @@ impl Shell {
         }
     }
 
+    /// The user stopped it, but it was done before it heard of that. They must
+    /// know what there is now.
+    fn finished_anyway(
+        &mut self,
+        run: &Run,
+        outcome: Outcome,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if outcome.say.is_empty() && outcome.select.is_none() && outcome.changed.is_empty() {
+            return;
+        }
+        let text = if outcome.say.is_empty() {
+            format!("{} was done already", run.action.label)
+        } else {
+            format!("Too late to stop: {}", outcome.say)
+        };
+        let lead = outcome.select.map_or(Lead::Nowhere, Lead::Item);
+        self.set_toast(text, lead, window, cx);
+    }
+
+    /// Stop every run, and end the app when they have ended. One can be in the
+    /// middle of a step, so it gets a moment; one that hears nothing does not
+    /// keep the app.
+    pub(super) fn quit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.quitting {
+            return;
+        }
+        self.quitting = true;
+        self.dismiss(true, window, cx);
+        self.stop_all();
+        cx.spawn(async move |this, cx| {
+            for _ in 0..LAST_WORDS.as_millis() / BLINK.as_millis() {
+                // A program that an action started goes on without the app.
+                let busy =
+                    this.read_with(cx, |this, _| this.runs.values().any(|run| !run.performing));
+                if !busy.unwrap_or(false) {
+                    break;
+                }
+                cx.background_executor().timer(BLINK).await;
+            }
+            cx.update(platform::quit);
+        })
+        .detach();
+    }
+
+    pub(super) fn stop_all(&self) {
+        for run in self.runs.values() {
+            run.cancel.cancel();
+        }
+    }
+
     /// The user still waits for this run: the panel is there as it was, and the
     /// dialog of the run shows or nothing was typed or selected since it
     /// began. Else its end is only a message.
@@ -289,7 +350,8 @@ impl Shell {
         let list = self.list.read(cx);
         let (deeds, visible) = run.began;
         let idle = self.overlay.is_none() && list.editing().is_none() && deeds == list.deeds;
-        visible == self.visible && (self.shows(id) || idle)
+        let stopped = run.cancel.is_cancelled();
+        !stopped && visible == self.visible && (self.shows(id) || idle)
     }
 
     fn failed(&mut self, id: u64, problem: Problem, window: &mut Window, cx: &mut Context<Self>) {
