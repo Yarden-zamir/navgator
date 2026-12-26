@@ -353,6 +353,8 @@ pub enum Event<T> {
 /// Where a plugin sends its answer, from any thread, now or later.
 pub struct Sink<T> {
     send: Arc<dyn Fn(Event<T>) + Send + Sync>,
+    /// What counts also after a cancel.
+    always: fn(&T) -> bool,
     pub cancel: Cancel,
 }
 
@@ -360,6 +362,7 @@ impl<T> Clone for Sink<T> {
     fn clone(&self) -> Self {
         Self {
             send: Arc::clone(&self.send),
+            always: self.always,
             cancel: self.cancel.clone(),
         }
     }
@@ -369,12 +372,19 @@ impl<T> Sink<T> {
     pub fn new(cancel: Cancel, send: impl Fn(Event<T>) + Send + Sync + 'static) -> Self {
         Self {
             send: Arc::new(send),
+            always: |_| false,
             cancel,
         }
     }
 
+    /// Let these through after a cancel too, because they happened.
+    pub fn always(mut self, always: fn(&T) -> bool) -> Self {
+        self.always = always;
+        self
+    }
+
     pub fn put(&self, item: T) {
-        if !self.cancel.is_cancelled() {
+        if !self.cancel.is_cancelled() || (self.always)(&item) {
             (self.send)(Event::Item(item));
         }
     }

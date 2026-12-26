@@ -1,5 +1,5 @@
 use super::*;
-use crate::{doc::Block, world::Job};
+use crate::{doc::Block, plugin::Outcome, world::Job};
 use std::collections::HashMap;
 
 /// Runs every job at once or when told, and keeps files in memory.
@@ -767,4 +767,47 @@ fn only_those_who_live_from_files_hear_of_the_disk() {
     assert_eq!(looks(), [0, 1, 1], "the watcher follows the files");
     host.due();
     assert_eq!(looks(), [0, 0, 0]);
+}
+
+/// Does its work whatever it hears, and says so.
+struct Deaf;
+
+impl Plugin for Deaf {
+    fn info(&self) -> Info {
+        Info {
+            id: "deaf".to_string(),
+            ..Info::default()
+        }
+    }
+    fn run(&self, _: Option<&Item>, _: &str, _: &Values, sink: Sink<Step>) {
+        assert!(sink.cancel.is_cancelled());
+        sink.put(Step::Say("half way".to_string()));
+        sink.put(Step::Finished(Outcome {
+            say: "done".to_string(),
+            ..Outcome::default()
+        }));
+        sink.done(Ok(()));
+    }
+}
+
+#[test]
+fn a_result_arrives_also_after_a_stop() {
+    let desk = Arc::new(Desk::default());
+    let host = Host::start(Arc::clone(&desk) as _, vec![Arc::new(Deaf) as _]);
+    let action = Action {
+        plugin: "deaf".to_string(),
+        ..Action::new("work", "Work", "")
+    };
+    let heard = Arc::new(Mutex::new(Vec::new()));
+    let put = Arc::clone(&heard);
+    let cancel = host.run(None, &action, &Values::new(), move |event| {
+        lock(&put).push(match event {
+            Event::Item(Step::Say(text)) => text,
+            Event::Item(Step::Finished(outcome)) => outcome.say,
+            Event::Done(result) => format!("end {}", result.is_ok()),
+        });
+    });
+    cancel.cancel();
+    desk.work();
+    assert_eq!(*lock(&heard), ["done", "end true"]);
 }
