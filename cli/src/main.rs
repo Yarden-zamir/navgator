@@ -17,7 +17,7 @@ use std::process::ExitCode;
 
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 
-const HELP: &str = "navgator list [QUERY] [--json|--tsv]
+const HELP: &str = "Usage: navgator list [QUERY] [--json|--tsv]
          show ID | actions ID | run ID [PLUGIN:]ACTION [key=value ...] [--yes]
          actions - | run - CREATOR [key=value ...]
          open ID | pick [QUERY] | create [TEXT]
