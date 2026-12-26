@@ -807,3 +807,26 @@ fn a_failed_look_is_due_again_soon() {
     assert_eq!(starts(710), first, "not at once");
     assert!(starts(740) > first);
 }
+
+#[test]
+fn a_stopped_run_that_finished_says_so() {
+    let fleet = Arc::new(Counting {
+        id: "fleet",
+        paths: false,
+        looks: Mutex::default(),
+    });
+    let desk = Arc::new(Desk::default());
+    let host = Host::start(Arc::clone(&desk) as _, vec![fleet]);
+    let action = Action {
+        plugin: "fleet".to_string(),
+        ..Action::default()
+    };
+    let heard = Arc::new(Mutex::new(Vec::new()));
+    let put = Arc::clone(&heard);
+    let cancel = host.run(None, &action, &Values::new(), move |event| {
+        lock(&put).push(matches!(event, Event::Item(Step::Finished(_))));
+    });
+    cancel.cancel();
+    desk.work();
+    assert_eq!(lock(&heard)[..], [true, false]);
+}

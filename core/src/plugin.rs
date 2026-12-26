@@ -353,6 +353,8 @@ pub enum Event<T> {
 /// Where a plugin sends its answer, from any thread, now or later.
 pub struct Sink<T> {
     send: Arc<dyn Fn(Event<T>) + Send + Sync>,
+    /// Counts also after a cancel.
+    counts: fn(&T) -> bool,
     pub cancel: Cancel,
 }
 
@@ -360,6 +362,7 @@ impl<T> Clone for Sink<T> {
     fn clone(&self) -> Self {
         Self {
             send: Arc::clone(&self.send),
+            counts: self.counts,
             cancel: self.cancel.clone(),
         }
     }
@@ -369,12 +372,20 @@ impl<T> Sink<T> {
     pub fn new(cancel: Cancel, send: impl Fn(Event<T>) + Send + Sync + 'static) -> Self {
         Self {
             send: Arc::new(send),
+            counts: |_| false,
             cancel,
         }
     }
 
+    /// These get through although nobody waits any more: what was done is done,
+    /// and the user must hear of it.
+    pub fn counting(mut self, counts: fn(&T) -> bool) -> Self {
+        self.counts = counts;
+        self
+    }
+
     pub fn put(&self, item: T) {
-        if !self.cancel.is_cancelled() {
+        if !self.cancel.is_cancelled() || (self.counts)(&item) {
             (self.send)(Event::Item(item));
         }
     }

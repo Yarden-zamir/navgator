@@ -1066,7 +1066,8 @@ impl Host {
                 }
             }
             news(event);
-        });
+        })
+        .counting(|step| matches!(step, Step::Finished(_)));
         let mut all = action.values.clone();
         all.extend(values.clone());
         // An action of the host itself has no plugin.
