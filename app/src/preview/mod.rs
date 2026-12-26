@@ -1,34 +1,40 @@
 //! The right pane: the tabs of the selected item and what they show.
 //!
-//! This version draws every block as plain text. It stands in for the real
-//! preview and shows how to talk to the shell.
+//! `strip` knows which tab comes first, `pieces` turns a document into lines,
+//! `draw` draws them, `live` shows websites and `offers` turns previews on and
+//! off. This file loads documents and takes the keys.
 
-use crate::{
-    components::{
-        glyph, item_icon, problem_card, spinner, tag, tip, Button, Kind, Pane, TabState, TabStrip,
-        TabView,
-    },
-    theme::MONO,
-    ui::Ui,
-};
+mod draw;
+mod live;
+mod offers;
+mod pieces;
+mod strip;
+#[cfg(target_family = "wasm")]
+mod web;
+
+use crate::ui::{Does, Ui};
 use gpui::{
-    div, prelude::*, rems, AnyElement, App, Context, Div, EventEmitter, FocusHandle, Focusable,
-    MouseButton, ScrollHandle, Task, Window,
+    prelude::*, px, Context, EventEmitter, FocusHandle, Focusable, KeyDownEvent, ListOffset,
+    ListState, Pixels, ScrollHandle, Size, Subscription, Task, Window,
 };
+use live::Sites;
 use navgator_core::{
     command::Command,
-    doc::{Block, Doc, Node},
-    host::{Host, Preview, TabOf},
+    doc::Link,
+    host::{Change, Host, Preview},
     item::{Item, ItemId},
-    plugin::Cancel,
+    plugin::{Action, Load},
     problem::Problem,
 };
-use std::{sync::Arc, time::Duration};
+use pieces::{Folds, Piece};
+use std::{cell::Cell, collections::BTreeSet, rc::Rc, sync::Arc, time::Duration};
+use strip::{Phase, Strip};
+use tokio::sync::mpsc::{unbounded_channel, UnboundedReceiver, UnboundedSender};
 
 /// A held arrow key passes many items. Load when the selection rests.
 const REST: Duration = Duration::from_millis(120);
 
-/// What the preview asks of the shell. Actions go through `Ui::run`.
+/// What the preview asks of the shell. Commands go through `Ui::run`.
 #[derive(Clone, Debug, PartialEq)]
 pub enum PreviewEvent {
     /// The user clicked in here.
@@ -37,6 +43,18 @@ pub enum PreviewEvent {
     Go(ItemId),
     /// Open this address in the browser.
     Url(String),
+    /// Run it for the item of the preview, which is not always the one that
+    /// Enter opens.
+    Run(Box<Action>, Arc<Item>),
+    Say(String),
+    Trouble(Problem),
+}
+
+enum News {
+    /// The key of the tab and the turn of its load.
+    Answer(String, u64, Preview),
+    /// The user turned previews on or off, or wrote one.
+    Config,
 }
 
 pub struct PreviewPane {
@@ -44,44 +62,141 @@ pub struct PreviewPane {
     focus: FocusHandle,
     pub focused: bool,
     pub item: Option<Arc<Item>>,
-    pub tabs: Vec<TabOf>,
-    pub active: usize,
-    pub doc: Option<Arc<Doc>>,
-    pub problem: Option<Problem>,
-    pub loading: bool,
-    cancel: Cancel,
-    /// Grows with each load, so that a late answer is no answer.
+    strip: Strip,
+    /// The document of the tab on the screen, and the tab it is from.
+    pieces: Rc<Vec<Piece>>,
+    from: Option<String>,
+    folds: Folds,
+    /// The row that Enter follows.
+    cursor: Option<usize>,
+    list: ListState,
+    tabs_scroll: ScrollHandle,
+    /// The page that turns previews on and off, with its selected row.
+    offers: Option<usize>,
+    sites: gpui::Entity<Sites>,
+    /// Websites of strangers that the user agreed to load.
+    agreed: BTreeSet<String>,
+    /// The panel is on the screen.
+    visible: bool,
+    /// The room that a website has.
+    room: Rc<Cell<Size<Pixels>>>,
+    /// What had the keyboard when it was drawn last.
+    held: Option<FocusHandle>,
     turn: u64,
-    scroll: ScrollHandle,
+    news: UnboundedSender<News>,
     _rest: Option<Task<()>>,
+    _subscriptions: Vec<Subscription>,
 }
 
 impl EventEmitter<PreviewEvent> for PreviewPane {}
 
 impl Focusable for PreviewPane {
-    fn focus_handle(&self, _: &App) -> FocusHandle {
-        self.focus.clone()
+    /// The page takes the keyboard itself.
+    fn focus_handle(&self, cx: &gpui::App) -> FocusHandle {
+        let page = self
+            .page()
+            .and_then(|_| self.sites.read(cx).focus_handle(cx));
+        page.unwrap_or_else(|| self.focus.clone())
     }
 }
 
 impl PreviewPane {
-    pub fn new(host: Arc<Host>, _: &mut Window, cx: &mut Context<Self>) -> Self {
+    pub fn new(host: Arc<Host>, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let (news, incoming) = unbounded_channel();
+        let send = news.clone();
+        host.on_change(move |change| {
+            if *change == Change::Config {
+                // A closed channel means that the window is gone.
+                let _ = send.send(News::Config);
+            }
+        });
+        Self::listen(incoming, cx);
+        let sites = cx.new(live::open);
+        let keymap = Arc::clone(&Ui::get(cx).keymap);
+        live::reserve_keys(&keymap, cx);
+        let focus = cx.focus_handle();
+        let subscriptions = vec![
+            cx.subscribe(&sites, Self::on_site),
+            // A click into a page gives it the keyboard behind our back.
+            cx.on_focus_in(&focus, window, |this, _, cx| {
+                if !this.focused {
+                    cx.emit(PreviewEvent::Focus);
+                }
+            }),
+            Self::follow_keymap(cx),
+            Self::intercept_page_keys(window, cx),
+        ];
         Self {
             host,
-            focus: cx.focus_handle(),
+            focus,
             focused: false,
             item: None,
-            tabs: Vec::new(),
-            active: 0,
-            doc: None,
-            problem: None,
-            loading: false,
-            cancel: Cancel::default(),
+            strip: Strip::default(),
+            pieces: Rc::default(),
+            from: None,
+            folds: Folds::new(),
+            cursor: None,
+            list: ListState::new(0, gpui::ListAlignment::Top, px(400.)),
+            tabs_scroll: ScrollHandle::new(),
+            offers: None,
+            sites,
+            agreed: BTreeSet::new(),
+            visible: false,
+            room: Rc::new(Cell::new(gpui::size(px(700.), px(600.)))),
+            held: None,
             turn: 0,
-            scroll: ScrollHandle::new(),
+            news,
             _rest: None,
+            _subscriptions: subscriptions,
         }
     }
+
+    fn listen(mut incoming: UnboundedReceiver<News>, cx: &mut Context<Self>) {
+        cx.spawn(async move |this, cx| {
+            while let Some(news) = incoming.recv().await {
+                let known = this.update(cx, |this, cx| {
+                    match news {
+                        News::Answer(key, turn, answer) => this.answer(&key, turn, answer, cx),
+                        News::Config => this.refresh_tabs(cx),
+                    }
+                    cx.notify();
+                });
+                if known.is_err() {
+                    return;
+                }
+            }
+        })
+        .detach();
+    }
+
+    /// The pages must not see keys that got a meaning just now.
+    fn follow_keymap(cx: &mut Context<Self>) -> Subscription {
+        let mut known = Arc::clone(&Ui::get(cx).keymap);
+        cx.observe_global::<Ui>(move |_, cx| {
+            let keymap = Arc::clone(&Ui::get(cx).keymap);
+            if !keymap.all().eq(known.all()) {
+                live::reserve_keys(&keymap, cx);
+                known = keymap;
+            }
+        })
+    }
+
+    /// Copy, paste and the like in a page. The app has no menu that does it.
+    fn intercept_page_keys(window: &Window, cx: &mut Context<Self>) -> Subscription {
+        let this = cx.weak_entity();
+        let mine = window.window_handle();
+        cx.intercept_keystrokes(move |event, window, cx| {
+            if window.window_handle() != mine {
+                return;
+            }
+            let sites = this.upgrade().map(|this| this.read(cx).sites.clone());
+            if sites.is_some_and(|sites| sites.read(cx).press(&event.keystroke, window, cx)) {
+                cx.stop_propagation();
+            }
+        })
+    }
+
+    // --------------------------------------------------------------- shell
 
     /// The selection moved, or the selected item has news.
     pub fn show(&mut self, item: Option<Arc<Item>>, _: &mut Window, cx: &mut Context<Self>) {
@@ -93,280 +208,424 @@ impl PreviewPane {
             _ => false,
         };
         self.item = item;
-        let tabs = self.item.as_ref().map(|item| self.host.tabs(item));
-        self.tabs = tabs.unwrap_or_default();
-        if !same {
-            self.active = 0;
-            self.doc = None;
-            self.problem = None;
-            self.scroll.set_offset(gpui::Point::default());
+        if same {
+            return self.refresh_tabs(cx);
         }
-        self.active = self.active.min(self.tabs.len().saturating_sub(1));
-        self.cancel.cancel();
-        self.loading = !self.tabs.is_empty();
+        self.offers = None;
+        self.folds.clear();
+        self.from = None;
+        let item = self.item.clone();
+        let tabs = item.as_ref().map(|item| self.host.tabs(item));
+        // The old one stops its loads when it goes.
+        self.strip = Strip::new(tabs.unwrap_or_default());
+        self.strip.change(|strip| {
+            // What is known shows in this frame, without a "Loading".
+            let keys = strip.slots().iter().map(|slot| slot.key.clone());
+            for key in keys.collect::<Vec<_>>() {
+                strip.change_slot(&key, |slot| {
+                    if let Some(item) = &item {
+                        slot.doc = self.host.known_preview(item, &slot.of);
+                    }
+                });
+            }
+        });
+        self.layout();
+        self.load_soon(cx);
         cx.notify();
-        self._rest = Some(cx.spawn(async move |this, cx| {
-            cx.background_executor().timer(REST).await;
-            // The pane went away with its window.
-            let _ = this.update(cx, |this, cx| this.load(cx));
-        }));
     }
 
-    /// The panel is on the screen, or not. Websites sleep while it is not.
-    pub fn visible(&mut self, _visible: bool, _: &mut Context<Self>) {}
+    /// The same item can have other tabs now, and other things in them.
+    fn refresh_tabs(&mut self, cx: &mut Context<Self>) {
+        let Some(item) = &self.item else { return };
+        self.strip.update(self.host.tabs(item));
+        self.layout();
+        self.load_soon(cx);
+        cx.notify();
+    }
+
+    /// The panel is on the screen, or not. gpui cannot fade a website, so it
+    /// goes before the panel does.
+    pub fn visible(&mut self, visible: bool, cx: &mut Context<Self>) {
+        self.visible = visible;
+        if visible {
+            self.load_sites(cx);
+        } else {
+            self.sites.update(cx, |sites, _| sites.hide());
+        }
+        cx.notify();
+    }
 
     /// Commands for the preview. `false` when it is none of them.
     pub fn command(&mut self, command: Command, _: &mut Window, cx: &mut Context<Self>) -> bool {
-        let count = self.tabs.len();
         match command {
-            Command::NextTab if count > 0 => self.open((self.active + 1) % count, cx),
-            Command::PreviousTab if count > 0 => self.open((self.active + count - 1) % count, cx),
-            Command::ReloadPreview => self.load(cx),
-            Command::NextTab | Command::PreviousTab => {}
+            Command::NextTab | Command::PreviousTab => {
+                self.offers = None;
+                let by = if command == Command::NextTab { 1 } else { -1 };
+                self.strip.step(by);
+                self.picked(cx);
+            }
+            Command::ReloadPreview => self.reload(cx),
+            Command::AddPreview => {
+                cx.emit(PreviewEvent::Focus);
+                self.offers = match self.offers {
+                    Some(_) => None,
+                    None => Some(0),
+                };
+            }
+            Command::ForgetSites => self.forget_sites(cx),
             _ => return false,
         }
+        cx.notify();
         true
+    }
+
+    /// The pane has the keyboard and does something with arrows and letters, or
+    /// a page in it does.
+    pub fn takes_keys(&self, window: &Window, cx: &gpui::App) -> bool {
+        self.focus.contains_focused(window, cx)
     }
 
     /// Scroll by lines while the preview has the keyboard.
     pub fn scroll_by(&mut self, lines: f32, window: &Window, cx: &mut Context<Self>) {
-        let mut offset = self.scroll.offset();
-        offset.y = (offset.y - window.rem_size() * (lines * 1.5))
-            .clamp(-self.scroll.max_offset().y, gpui::px(0.));
-        self.scroll.set_offset(offset);
+        self.strip.touched = true;
+        if lines.abs() > 1e5 {
+            // The end is far away, and nothing on the way is measured yet.
+            match lines > 0. {
+                true => self.list.scroll_to_end(),
+                false => self.list.scroll_to(ListOffset::default()),
+            }
+        } else {
+            self.list.scroll_by(window.rem_size() * (lines * 1.5));
+        }
         cx.notify();
     }
 
-    fn open(&mut self, at: usize, cx: &mut Context<Self>) {
-        self.active = at;
-        self.doc = None;
-        self.problem = None;
-        self.scroll.set_offset(gpui::Point::default());
-        self.load(cx);
+    // ---------------------------------------------------------------- load
+
+    fn pick(&mut self, at: usize, cx: &mut Context<Self>) {
+        self.offers = None;
+        self.strip.pick(at);
+        self.picked(cx);
     }
 
-    fn load(&mut self, cx: &mut Context<Self>) {
-        self.cancel.cancel();
-        self.turn += 1;
-        let turn = self.turn;
-        let (Some(item), Some(tab)) = (&self.item, self.tabs.get(self.active)) else {
-            self.loading = false;
+    /// Another tab is on the screen.
+    fn picked(&mut self, cx: &mut Context<Self>) {
+        self.layout();
+        let load = self.strip.active().and_then(|slot| {
+            let wanted = slot.phase == Phase::Waiting && self.may_ask(slot);
+            wanted.then(|| slot.key.clone())
+        });
+        if let Some(key) = load {
+            self.load(&key, cx);
+        }
+        self.load_sites(cx);
+        cx.notify();
+    }
+
+    fn load_soon(&mut self, cx: &mut Context<Self>) {
+        self._rest = Some(cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(REST).await;
+            // The pane went away with its window.
+            let _ = this.update(cx, |this, cx| this.load_all(cx));
+        }));
+    }
+
+    /// What loads by itself, the tab on the screen first, and what loaded
+    /// before.
+    fn load_all(&mut self, cx: &mut Context<Self>) {
+        let active = self.strip.active().map(|slot| slot.key.clone());
+        let mut keys = self
+            .strip
+            .slots()
+            .iter()
+            .filter(|slot| {
+                let here = Some(&slot.key) == active.as_ref();
+                match slot.of.tab.load {
+                    Load::Auto => true,
+                    Load::OnOpen => here || slot.phase != Phase::Waiting,
+                    Load::OnConfirm => slot.phase != Phase::Waiting,
+                }
+            })
+            .map(|slot| slot.key.clone())
+            .collect::<Vec<_>>();
+        keys.sort_by_key(|key| Some(key) != active.as_ref());
+        for key in keys {
+            self.load(&key, cx);
+        }
+    }
+
+    fn load(&mut self, key: &str, cx: &mut Context<Self>) {
+        let (Some(item), Some(slot)) = (self.item.clone(), self.strip.slot(key)) else {
             return;
         };
-        self.loading = true;
-        let (send, mut news) = tokio::sync::mpsc::unbounded_channel();
-        // A closed channel means that nobody waits for this preview.
-        self.cancel = self.host.preview(item, tab, move |answer| {
-            let _ = send.send(answer);
+        let of = slot.of.clone();
+        slot.cancel.cancel();
+        self.turn += 1;
+        let turn = self.turn;
+        // The host can answer before it returns, so the turn must be known.
+        self.strip.change_slot(key, |slot| {
+            slot.phase = Phase::Loading;
+            slot.turn = turn;
         });
-        cx.spawn(async move |this, cx| {
-            while let Some(answer) = news.recv().await {
-                let kept = this.update(cx, |this, cx| {
-                    let kept = this.turn == turn;
-                    if kept {
-                        this.answer(answer);
-                        cx.notify();
-                    }
-                    kept
-                });
-                if !kept.unwrap_or(false) {
-                    return;
-                }
-            }
-        })
-        .detach();
+        let (send, name) = (self.news.clone(), key.to_string());
+        let cancel = self.host.preview(&item, &of, move |answer| {
+            // Nobody waits for it when the window is gone.
+            let _ = send.send(News::Answer(name.clone(), turn, answer));
+        });
+        self.strip.change_slot(key, |slot| slot.cancel = cancel);
+        self.layout();
         cx.notify();
     }
 
-    fn answer(&mut self, answer: Preview) {
-        match answer {
-            Preview::Doc { doc, .. } => self.doc = Some(doc),
-            Preview::Done(result) => {
-                self.loading = false;
-                self.problem = result.err();
+    fn answer(&mut self, key: &str, turn: u64, answer: Preview, cx: &mut Context<Self>) {
+        if self.strip.slot(key).is_none_or(|slot| slot.turn != turn) {
+            return;
+        }
+        self.strip.change_slot(key, |slot| match answer {
+            Preview::Doc { doc, fresh } => {
+                slot.doc = Some(doc);
+                slot.fresh = fresh;
+            }
+            Preview::Done(Ok(())) => {
+                slot.phase = Phase::Done;
+                // Nothing came, so what was known is not true any more.
+                if !slot.fresh {
+                    slot.doc = None;
+                }
+                slot.fresh = true;
+            }
+            Preview::Done(Err(problem)) => slot.phase = Phase::Failed(problem),
+        });
+        let good = self.strip.slot(key).is_some_and(|slot| {
+            slot.phase == Phase::Done && !slot.is_empty() && slot.site().is_none()
+        });
+        if good {
+            self.ready(key);
+        }
+        self.layout();
+        self.load_sites(cx);
+    }
+
+    fn ready(&mut self, key: &str) {
+        // Someone who reads or writes in here chose this tab.
+        self.strip.touched |= self.focused || self.offers.is_some();
+        self.strip.ready(key);
+    }
+
+    fn reload(&mut self, cx: &mut Context<Self>) {
+        self.strip.touched = true;
+        let Some(slot) = self.strip.active() else {
+            return;
+        };
+        let key = slot.key.clone();
+        if let Some(url) = slot.site().map(|site| site.url.clone()) {
+            self.sites.update(cx, |sites, cx| sites.reload(&url, cx));
+        }
+        self.load(&key, cx);
+    }
+
+    /// Turn the document on the screen into pieces. The place in it stays when
+    /// it is only newer.
+    fn layout(&mut self) {
+        let active = self.strip.active();
+        let key = active.map(|slot| slot.key.clone());
+        let mut pieces = vec![Piece::Place];
+        if let Some(slot) = active {
+            if let Phase::Failed(problem) = &slot.phase {
+                pieces.push(Piece::Problem(problem.clone()));
+            }
+            match &slot.doc {
+                Some(doc) => pieces.extend(pieces::pieces(doc, &self.folds)),
+                None if slot.phase == Phase::Done => {
+                    pieces.push(Piece::Note("There is nothing to show here".into()));
+                }
+                None if slot.phase == Phase::Loading => pieces.push(Piece::Loading),
+                None => {}
+            }
+        }
+        if key == self.from && pieces == *self.pieces {
+            return;
+        }
+        self.tabs_scroll.scroll_to_item(self.strip.at());
+        let top = self.list.logical_scroll_top();
+        let stays = key == self.from;
+        self.from = key;
+        self.list.reset(pieces.len());
+        self.pieces = Rc::new(pieces);
+        if stays {
+            self.list.scroll_to(top);
+            let still = |at: &usize| self.pieces.get(*at).is_some_and(Piece::is_link);
+            self.cursor = self.cursor.filter(still);
+        } else {
+            self.cursor = None;
+        }
+    }
+
+    // ---------------------------------------------------------------- keys
+
+    fn on_key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        // A page left this key over. The arrows of a page never leave it.
+        if self.sites.read(cx).is_focused(window, cx) {
+            return;
+        }
+        let held = event.keystroke.modifiers;
+        let key = event.keystroke.key.as_str();
+        if held.platform && matches!(key, "up" | "down") {
+            self.scroll_by(if key == "up" { -1e6 } else { 1e6 }, window, cx);
+        } else if held.modified() {
+            return;
+        } else if !self.offers_key(key, cx) {
+            match key {
+                "up" => self.walk(-1, window, cx),
+                "down" => self.walk(1, window, cx),
+                "pageup" => self.scroll_by(-20., window, cx),
+                "pagedown" | "space" => self.scroll_by(20., window, cx),
+                "enter" => self.enter(cx),
+                "right" => drop(self.fold(true)),
+                "left" if self.fold(false) => {}
+                // Back to where the user came from.
+                // The shell changes this pane, so it has to wait for its turn.
+                "left" => window.defer(cx, |window, cx| {
+                    Ui::run(&Does::Command(Command::FocusList), window, cx);
+                }),
+                _ => return,
+            }
+        }
+        cx.stop_propagation();
+        cx.notify();
+    }
+
+    /// To the next row that leads somewhere when it is near, else scroll.
+    fn walk(&mut self, by: isize, window: &Window, cx: &mut Context<Self>) {
+        self.strip.touched = true;
+        let is_link = |at: &usize| self.pieces.get(*at).is_some_and(Piece::is_link);
+        let next = match (self.cursor, by > 0) {
+            (None, true) => (0..self.pieces.len()).find(is_link),
+            (Some(at), true) => (at + 1..self.pieces.len()).find(is_link),
+            (Some(at), false) => (0..at).rev().find(is_link),
+            (None, false) => None,
+        };
+        let view = self.list.viewport_bounds();
+        let near = next.filter(|&next| {
+            self.cursor.is_some_and(|at| at.abs_diff(next) == 1)
+                || self
+                    .list
+                    .bounds_for_item(next)
+                    .is_some_and(|row| row.top() >= view.top() && row.bottom() <= view.bottom())
+        });
+        match near {
+            Some(next) => {
+                self.cursor = Some(next);
+                self.list.scroll_to_reveal_item(next);
+                cx.notify();
+            }
+            None => {
+                self.cursor = self.cursor.filter(|_| next.is_some() || by < 0);
+                self.scroll_by(2. * by as f32, window, cx);
             }
         }
     }
 
-    // ---------------------------------------------------------------- draw
-
-    fn header(&self, ui: &Ui, cx: &mut Context<Self>) -> Div {
-        let palette = ui.palette;
-        let row = div()
-            .size_full()
-            .px(rems(ui.size.pane))
-            .flex()
-            .items_center()
-            .gap(rems(0.6));
-        let Some(item) = &self.item else {
-            return row.child("Nothing selected");
-        };
-        let tabs = self.tabs.iter().enumerate().map(|(index, tab)| TabView {
-            title: tab.tab.title.clone().into(),
-            icon: tab.tab.icon.clone(),
-            state: match index == self.active {
-                true if self.problem.is_some() => TabState::Failed,
-                true if self.loading => TabState::Loading,
-                _ => TabState::Ready,
-            },
-            tip: None,
-        });
-        let strip = TabStrip::new("tabs", tabs.collect(), self.active, {
-            let pick = cx.listener(|this: &mut Self, at: &usize, _, cx| {
-                cx.emit(PreviewEvent::Focus);
-                this.open(*at, cx);
-            });
-            move |at, window, cx| pick(&at, window, cx)
-        });
-        row.child(item_icon(item, None, ui))
-            .child(
-                div()
-                    .flex_shrink(1.)
-                    .min_w(rems(3.))
-                    .truncate()
-                    .text_size(rems(ui.size.text + 0.1))
-                    .font_weight(palette.strong())
-                    .child(item.name.clone()),
-            )
-            .child(div().flex_1().min_w_0().child(strip))
-            .child(Button::of(Command::CopyPath, Kind::Tool))
-            .when(item.url.is_some(), |row| {
-                row.child(Button::of(Command::OpenPage, Kind::Tool))
-            })
-            .child(Button::of(Command::Actions, Kind::Tool))
-            .child(Button::of(Command::WidePreview, Kind::Tool))
-    }
-
-    fn body(&self, ui: &Ui, cx: &mut Context<Self>) -> AnyElement {
-        let blocks = self.doc.iter().flat_map(|doc| &doc.blocks);
-        let blocks = blocks.map(|block| plain(block, ui)).collect::<Vec<_>>();
-        let waiting = self.loading && self.doc.is_none();
-        div()
-            .id("preview-scroll")
-            .size_full()
-            .overflow_y_scroll()
-            .track_scroll(&self.scroll)
-            .p(rems(ui.size.pane + 0.3))
-            .flex()
-            .flex_col()
-            .gap(rems(0.6))
-            .children(self.item.as_ref().map(|item| self.place(item, ui)))
-            .when(waiting, |page| page.child(spinner("loading", cx)))
-            .children(self.problem.as_ref().map(|problem| {
-                let this = cx.weak_entity();
-                let again = move |_: &mut Window, cx: &mut App| {
-                    let _ = this.update(cx, |this, cx| this.load(cx));
-                };
-                problem_card(problem, Some(Box::new(again)), ui)
-            }))
-            .children(blocks)
-            .into_any_element()
-    }
-
-    /// Where it is, and what the user said about it.
-    fn place(&self, item: &Item, ui: &Ui) -> Div {
-        let path = item.path.as_deref().or(item.url.as_deref());
-        let note = self
-            .host
-            .catalog()
-            .get(&item.id)
-            .and_then(|entry| entry.note.clone());
-        div()
-            .flex()
-            .flex_col()
-            .gap(rems(0.35))
-            .child(
-                div()
-                    .flex()
-                    .flex_wrap()
-                    .items_center()
-                    .gap(rems(0.4))
-                    .children(path.map(|path| {
-                        div()
-                            .font_family(MONO)
-                            .text_size(rems(ui.size.small))
-                            .text_color(ui.palette.muted)
-                            .pr(rems(0.4))
-                            .child(self.host.world().show_path(path))
-                    }))
-                    .children(item.tags.iter().map(|name| tag(name, false, ui)))
-                    .child(Button::of(Command::EditTags, Kind::Tool))
-                    .child(Button::of(Command::EditNote, Kind::Tool)),
-            )
-            .children(note.map(|note| {
-                div()
-                    .id("note")
-                    .flex()
-                    .gap(rems(0.4))
-                    .child(glyph("\u{f249}", ui).text_color(ui.palette.muted))
-                    .child(note)
-                    .tooltip(tip("Your note", Some(Command::EditNote.into())))
-            }))
-    }
-}
-
-/// The words of a block.
-fn plain(block: &Block, ui: &Ui) -> Div {
-    let small = || {
-        div()
-            .font_family(MONO)
-            .text_size(rems(ui.size.small + 0.04))
-    };
-    match block {
-        Block::Title { text } => div()
-            .text_size(rems(1.3))
-            .font_weight(ui.palette.strong())
-            .child(text.clone()),
-        Block::Note { text } => div().text_color(ui.palette.muted).child(text.clone()),
-        Block::Markdown { text, .. } => div().max_w(rems(52.)).child(text.clone()),
-        Block::Facts { facts } => small()
-            .flex()
-            .flex_wrap()
-            .gap(rems(1.))
-            .text_color(ui.palette.muted)
-            .children(facts.iter().map(|fact| fact.text.clone())),
-        Block::Lines { lines } => small().children(lines.iter().map(|line| {
-            let text = line.iter().map(|span| span.text.as_str());
-            div().whitespace_nowrap().child(text.collect::<String>())
-        })),
-        Block::Rows { title, rows } => div()
-            .children(
-                title
-                    .clone()
-                    .map(|title| div().font_weight(ui.palette.strong()).child(title)),
-            )
-            .children(rows.iter().map(|row| div().child(row.text.clone()))),
-        Block::Tree { nodes } => {
-            let mut lines = Vec::new();
-            names(nodes, 0, &mut lines);
-            small().children(lines)
+    fn enter(&mut self, cx: &mut Context<Self>) {
+        self.strip.touched = true;
+        if self.agree(cx) {
+            return;
         }
-        Block::Site(site) => div().child(site.url.clone()),
-        Block::Image { .. } => div(),
+        if let Some(at) = self.cursor {
+            self.follow(at, cx);
+        }
+    }
+
+    /// Do what the row at this place says.
+    fn follow(&mut self, at: usize, cx: &mut Context<Self>) {
+        self.cursor = Some(at);
+        let pieces = Rc::clone(&self.pieces);
+        match pieces.get(at) {
+            Some(Piece::Node(branch)) => {
+                if let Some(open) = branch.open {
+                    self.folds.insert(branch.key.clone(), !open);
+                    self.layout();
+                }
+            }
+            Some(piece) => match (piece.link(), &self.item) {
+                (Some(Link::Item(id)), _) => cx.emit(PreviewEvent::Go(id.clone())),
+                (Some(Link::Url(url)), _) => cx.emit(PreviewEvent::Url(url.clone())),
+                (Some(Link::Action(action)), Some(item)) => {
+                    let mut action = action.clone();
+                    if action.plugin.is_empty() {
+                        // A plugin speaks of its own actions.
+                        if let Some(slot) = self.strip.active() {
+                            action.plugin.clone_from(&slot.of.plugin);
+                        }
+                    }
+                    cx.emit(PreviewEvent::Run(action, Arc::clone(item)));
+                }
+                _ => {}
+            },
+            None => {}
+        }
+        cx.notify();
+    }
+
+    /// Open or close the folder under the cursor. `false` when there is none.
+    fn fold(&mut self, open: bool) -> bool {
+        let Some(Piece::Node(branch)) = self.cursor.and_then(|at| self.pieces.get(at)) else {
+            return false;
+        };
+        if branch.open.is_none_or(|is| is == open) {
+            return false;
+        }
+        self.folds.insert(branch.key.clone(), open);
+        self.layout();
+        true
     }
 }
 
-fn names(nodes: &[Node], depth: usize, lines: &mut Vec<String>) {
-    for node in nodes {
-        let end = if node.folder { "/" } else { "" };
-        lines.push(format!("{}{}{end}", "  ".repeat(depth), node.name));
-        names(&node.children, depth + 1, lines);
+/// What the user sees, in words, for the checks.
+impl PreviewPane {
+    /// `*` is selected, `!` has news, `~` loads and `?` failed.
+    pub fn describe_tabs(&self, cx: &gpui::App) -> String {
+        use crate::components::TabState;
+        let at = self.strip.at();
+        let shown = self.strip.visible().into_iter().enumerate();
+        let tabs = shown.map(|(index, slot)| {
+            let mark = if index == at { "*" } else { "" };
+            let state = match self.tab_state(slot, cx) {
+                TabState::Ready => "",
+                TabState::News => "!",
+                TabState::Loading => "~",
+                TabState::Failed => "?",
+            };
+            format!("{mark}{}{state}", slot.of.tab.title)
+        });
+        tabs.collect::<Vec<_>>().join(" ")
     }
-}
 
-impl Render for PreviewPane {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let ui = Ui::get(cx).clone();
-        let header = self.header(&ui, cx);
-        let body = self.body(&ui, cx);
-        div()
-            .id("preview")
-            .size_full()
-            .track_focus(&self.focus)
-            .on_mouse_down(
-                MouseButton::Left,
-                cx.listener(|_, _, _, cx| cx.emit(PreviewEvent::Focus)),
-            )
-            .child(Pane::new("preview-pane", self.focused, header, body))
+    /// The selected row, or what stands in place of a document.
+    pub fn describe_body(&self, _: &gpui::App) -> String {
+        if let Some(url) = self.asks() {
+            return format!("asks {url}");
+        }
+        match self.cursor.and_then(|at| self.pieces.get(at)) {
+            Some(Piece::Row(row)) => format!("row {}", row.text),
+            Some(Piece::Node(branch)) => format!("branch {}", branch.name),
+            _ => format!("{} pieces", self.pieces.len()),
+        }
+    }
+
+    pub fn is_at_end(&self) -> bool {
+        let end = self.list.viewport_bounds().bottom();
+        let last = self.pieces.len().saturating_sub(1);
+        let last = self.list.bounds_for_item(last);
+        last.is_some_and(|row| row.bottom() <= end + gpui::px(1.))
+    }
+
+    /// A website is on the screen now.
+    pub fn paints_page(&self, cx: &gpui::App) -> bool {
+        self.visible && self.sites.read(cx).focus_handle(cx).is_some()
+    }
+
+    pub fn has_page_focus(&self, cx: &gpui::App) -> bool {
+        self.focus_handle(cx) != self.focus
     }
 }

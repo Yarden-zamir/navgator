@@ -52,3 +52,9 @@ harness = false
 [[test]]
 name = "site"
 harness = false
+
+# The preview pane with every kind of block, and with real websites.
+[[test]]
+name = "previews"
+harness = false
+path = "tests/previews/main.rs"
