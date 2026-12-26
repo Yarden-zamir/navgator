@@ -66,6 +66,15 @@ fn a_clone_and_a_bare_repo_can_do_the_same() {
             "one is enough"
         );
 
+        // Someone pushed this one, and nobody fetched it here.
+        desk.git_in(&origin, &["branch", "fresh", "feat/reef"]);
+        let fresh = plain(path, "fresh").expect("the one of the remote");
+        assert_eq!(
+            fs::read_to_string(fresh.join("file.txt")).expect("a file"),
+            "reef"
+        );
+        assert_eq!(repo(path).upstream("fresh"), Some(("origin", "fresh")));
+
         let pull = plain(path, "#7").expect("a pull request");
         assert_eq!(
             fs::read_to_string(pull.join("file.txt")).expect("a file"),
@@ -76,7 +85,7 @@ fn a_clone_and_a_bare_repo_can_do_the_same() {
         desk.git_in(path, &["branch", "old", "origin/main"]);
         let old = plain(path, "old").expect("a local branch");
         assert_eq!(repo(&old).root, repo(path).root);
-        for one in [&new, &reef, &pull, &old] {
+        for one in [&new, &reef, &fresh, &pull, &old] {
             remove(one, "", &|_| {}).expect("nothing is lost");
             assert!(!one.exists());
         }

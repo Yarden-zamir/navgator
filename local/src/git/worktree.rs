@@ -13,7 +13,10 @@ use navgator_core::{
     plugin::{Action, Cancel, Outcome, Values},
     problem::Problem,
 };
-use std::path::{Path, PathBuf};
+use std::{
+    path::{Path, PathBuf},
+    thread,
+};
 
 /// Pull requests stay apart from branches, so that no fetch cleans them up.
 const PULLS: &str = "refs/navgator/pull";
@@ -107,15 +110,21 @@ pub fn add(
         );
         return Ok(done(repo, path, text));
     }
-    if matches!(plan.want, Want::New(_)) {
-        say("Asking the remote for this name");
-        plan.want = plan.want.ask_the_remote(repo, &git);
-    }
-    let first = matches!(plan.want, Want::New(_)) && repo.refs("refs/").is_empty();
-    if first {
+    if matches!(plan.want, Want::New(_)) && repo.refs("refs/").is_empty() {
         return Err(no("The repo has no commit yet to start from".to_string()));
     }
-    let start = fetch(repo, &plan, &git, say)?;
+    // Both ask the remote, so they go together.
+    let (want, mut start) = thread::scope(|scope| {
+        let want = scope.spawn(|| plan.want.clone().ask_the_remote(repo, &git));
+        let start = fetch(repo, &plan, &git, say);
+        (want.join().expect("no question panics"), start)
+    });
+    if want != plan.want {
+        say("The remote has a branch with this name");
+        plan.want = want;
+        start = fetch(repo, &plan, &git, say);
+    }
+    let start = start?;
     if cancel.is_cancelled() {
         return Err(no("Stopped".to_string()));
     }
