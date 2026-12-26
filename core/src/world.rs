@@ -27,6 +27,18 @@ pub trait World: Send + Sync + 'static {
     /// All of it or nothing: a crash never leaves half a file.
     fn write(&self, place: Place, name: &str, text: &str) -> Result<(), Problem>;
 
+    /// Read a file, change it and write it, while no other program does the
+    /// same. When `change` fails, the file stays as it is.
+    fn change(
+        &self,
+        place: Place,
+        name: &str,
+        change: &mut dyn FnMut(Option<String>) -> Result<String, Problem>,
+    ) -> Result<(), Problem> {
+        let text = change(self.read(place, name)?)?;
+        self.write(place, name, &text)
+    }
+
     /// The names of the files in a folder of ours, sorted. None when there is no
     /// such folder.
     fn list(&self, _place: Place, _folder: &str) -> Result<Vec<String>, Problem> {

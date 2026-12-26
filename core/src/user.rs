@@ -35,6 +35,16 @@ impl Yours {
         host.ok_or_else(|| Problem::new("The app is about to end"))
     }
 
+    /// The item knows its sources and what is above it.
+    pub(crate) fn applies(&self, when: &str, item: &Item) -> bool {
+        let now = self.host().map_or(0, |host| host.world().now());
+        let around = Around {
+            now,
+            ..Around::default()
+        };
+        Query::parse(when).matches(item, around)
+    }
+
     pub fn set(&self, config: Arc<Config>) {
         *self.config.write().expect("the lock is fine") = config;
     }
@@ -47,6 +57,11 @@ impl Yours {
 /// Put the values of an item, and of a form, in place of `{name}`. `None` when
 /// a value is missing: then the action does not apply.
 pub fn fill(text: &str, item: Option<&Item>, values: &Values) -> Option<String> {
+    try_fill(text, item, values).ok()
+}
+
+/// Like [`fill`], but says which value is missing.
+fn try_fill(text: &str, item: Option<&Item>, values: &Values) -> Result<String, Problem> {
     let mut out = String::new();
     let mut rest = text;
     while let Some(start) = rest.find('{') {
@@ -63,12 +78,18 @@ pub fn fill(text: &str, item: Option<&Item>, values: &Values) -> Option<String> 
             // Braces of a shell or of JSON stay.
             out.push_str(&rest[start..=end]);
         } else {
-            out.push_str(&value(key, item, values)?);
+            let missing = || {
+                Problem::new(format!("{{{key}}} has no value here")).because(match item {
+                    Some(item) => format!("{} has none", item.name),
+                    None => "Nothing is selected that has one".to_string(),
+                })
+            };
+            out.push_str(&value(key, item, values).ok_or_else(missing)?);
         }
         rest = &rest[end + 1..];
     }
     out.push_str(rest);
-    Some(out)
+    Ok(out)
 }
 
 fn value(key: &str, item: Option<&Item>, values: &Values) -> Option<String> {
@@ -85,10 +106,6 @@ fn value(key: &str, item: Option<&Item>, values: &Values) -> Option<String> {
         "about" => item.about.clone(),
         fact => item.facts.get(fact).cloned(),
     }
-}
-
-fn applies(when: &str, item: &Item) -> bool {
-    Query::parse(when).matches(item, Around::default())
 }
 
 impl UserAction {
@@ -163,7 +180,7 @@ impl Plugin for Yours {
         self.config()
             .previews
             .iter()
-            .filter(|preview| applies(&preview.when, item) && preview.fits(item))
+            .filter(|preview| self.applies(&preview.when, item) && preview.fits(item))
             .map(UserPreview::tab)
             .collect()
     }
@@ -187,7 +204,7 @@ impl Plugin for Yours {
             .actions
             .iter()
             .enumerate()
-            .filter(|(_, action)| applies(&action.when, item) && action.effect(item).is_some())
+            .filter(|(_, action)| self.applies(&action.when, item) && action.effect(item).is_some())
             .map(|(index, action)| Action {
                 id: action.id.clone(),
                 label: action.label.clone(),
@@ -205,7 +222,7 @@ impl Plugin for Yours {
             .create
             .iter()
             .filter(|recipe| {
-                recipe.when.is_empty() || near.is_some_and(|item| applies(&recipe.when, item))
+                recipe.when.is_empty() || near.is_some_and(|item| self.applies(&recipe.when, item))
             })
             .map(Recipe::action)
             .collect()
@@ -242,12 +259,16 @@ impl Plugin for Yours {
         let Some(recipe) = config.create.iter().find(|recipe| recipe.id == id) else {
             return sink.done(Err(Problem::new(format!("There is no action {id:?}"))));
         };
-        let mut parts = recipe.run.iter().map(|part| fill(part, item, values));
-        let (Some(Some(program)), args) = (parts.next(), parts.collect::<Option<Vec<_>>>()) else {
-            return sink.done(Err(Problem::new(format!(
-                "{} has nothing to run",
-                recipe.label
-            ))));
+        let fill = |text: &String| try_fill(text, item, values);
+        let parts = recipe.run.iter().map(fill).collect::<Result<Vec<_>, _>>();
+        let folder = recipe.folder.as_ref().map(fill).transpose();
+        let (mut parts, folder) = match (parts, folder) {
+            (Ok(parts), Ok(folder)) => (parts.into_iter(), folder),
+            (Err(problem), _) | (_, Err(problem)) => return sink.done(Err(problem)),
+        };
+        let Some(program) = parts.next() else {
+            let problem = Problem::new(format!("{} has nothing to run", recipe.label));
+            return sink.done(Err(problem));
         };
         let result = recipe.result(item, values);
         sink.put(Step::Finished(Outcome {
@@ -255,11 +276,8 @@ impl Plugin for Yours {
             changed: result.into_iter().collect(),
             then: Some(Effect::Launch {
                 program,
-                args: args.unwrap_or_default(),
-                folder: recipe
-                    .folder
-                    .as_ref()
-                    .and_then(|folder| fill(folder, item, values)),
+                args: parts.collect(),
+                folder,
             }),
             ..Outcome::default()
         }));

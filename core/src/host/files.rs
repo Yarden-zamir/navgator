@@ -29,12 +29,11 @@ impl Host {
         let due = lock(&self.state)
             .found
             .iter()
-            .enumerate()
-            .filter(|(_, found)| changed.contains(&found.source.plugin))
-            .map(|(at, _)| at)
+            .filter(|found| changed.contains(&found.source.plugin))
+            .map(|found| found.number)
             .collect::<Vec<_>>();
-        for at in due {
-            self.scan(at, &[], false);
+        for number in due {
+            self.scan(number, &[], false);
         }
         self.later();
     }

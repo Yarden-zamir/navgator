@@ -1,12 +1,13 @@
-//! Follows the user's own files: the config, the themes and the plugins. What
-//! an editor saves there shows at once.
+//! Follows the user's own files: the config, the themes, the plugins, and the
+//! tags and notes. What an editor or the command line saves there shows at once.
 
 use super::{events::Stream, Bell, News, LATENCY};
 use crate::{external, files::paths};
 use navgator_core::{
     config::FILE,
-    host::{Change, Host},
+    host::{Change, Host, KEPT, MARKS},
     starter::FOLDER,
+    world::Place,
 };
 use std::{
     collections::{hash_map::DefaultHasher, BTreeMap, BTreeSet},
@@ -30,6 +31,7 @@ const MANIFEST: &str = "plugin.toml";
 #[derive(Default, PartialEq)]
 struct Seen {
     config: Option<u64>,
+    marks: [Option<u64>; 2],
     themes: BTreeMap<PathBuf, Option<u64>>,
     plugins: BTreeMap<PathBuf, Option<u64>>,
 }
@@ -47,12 +49,13 @@ fn inside(folder: &Path) -> impl Iterator<Item = PathBuf> {
 }
 
 impl Seen {
-    fn now(config: &Path) -> Self {
+    fn now(config: &Path, user: &Path) -> Self {
         let themes = inside(&config.join("themes"));
         let themes = themes.filter(|path| path.extension().is_some_and(|end| end == "toml"));
         let plugins = inside(&config.join(FOLDER)).filter(|path| path.is_dir());
         Self {
             config: print(&config.join(FILE)),
+            marks: [MARKS, KEPT].map(|name| print(&user.join(name))),
             themes: themes.map(|path| (path.clone(), print(&path))).collect(),
             plugins: plugins
                 .map(|path| (path.clone(), print(&path.join(MANIFEST))))
@@ -63,7 +66,7 @@ impl Seen {
 
 /// The real folders to watch. The config is often a link into a repo with
 /// dotfiles, and a plugin one into the place where it is made.
-fn folders(config: &Path) -> Vec<PathBuf> {
+fn folders(config: &Path, user: &Path) -> Vec<PathBuf> {
     let there = |path: &Path| {
         let real = paths::real(path);
         let near = real.ancestors().find(|path| path.is_dir());
@@ -72,6 +75,7 @@ fn folders(config: &Path) -> Vec<PathBuf> {
     let file = paths::real(&config.join(FILE));
     let mut all = BTreeSet::new();
     all.extend(there(config));
+    all.extend(there(user));
     all.extend(file.parent().and_then(there));
     all.extend(there(&config.join("themes")));
     all.extend(inside(&config.join("themes")).filter_map(|path| {
@@ -96,13 +100,15 @@ pub fn follow_config(host: &Arc<Host>, config: &Path) {
     host.on_change(move |_| {
         let _ = &bell;
     });
+    let user = host.world().path(Place::User, "").unwrap_or_default();
     let (host, config) = (Arc::downgrade(host), config.to_path_buf());
-    let watched = folders(&config);
+    let places = (config, PathBuf::from(user));
+    let watched = folders(&places.0, &places.1);
     let stream = watch(&watched, &send);
-    let seen = Seen::now(&config);
+    let seen = Seen::now(&places.0, &places.1);
     thread::Builder::new()
         .name("navgator-config".to_string())
-        .spawn(move || work(&host, &config, &news, &send, (watched, stream), seen))
+        .spawn(move || work(&host, &places, &news, &send, (watched, stream), seen))
         .expect("the system starts a thread");
 }
 
@@ -116,7 +122,7 @@ fn watch(folders: &[PathBuf], send: &Sender<News>) -> Option<Stream> {
 
 fn work(
     host: &Weak<Host>,
-    config: &Path,
+    (config, user): &(PathBuf, PathBuf),
     news: &Receiver<News>,
     send: &Sender<News>,
     (mut watched, mut stream): (Vec<PathBuf>, Option<Stream>),
@@ -132,7 +138,7 @@ fn work(
             }
         }
         let Some(host) = host.upgrade() else { return };
-        let now = Seen::now(config);
+        let now = Seen::now(config, user);
         if now == seen {
             continue;
         }
@@ -142,13 +148,18 @@ fn work(
         if now.themes != seen.themes {
             host.tell(&Change::Themes);
         }
+        if now.marks != seen.marks {
+            if let Err(problem) = host.reload_user() {
+                host.tell(&Change::Trouble(problem));
+            }
+        }
         if now.config != seen.config {
             if let Err(problem) = host.reload_config() {
                 host.tell(&Change::Trouble(problem));
             }
         }
         seen = now;
-        let folders = folders(config);
+        let folders = folders(config, user);
         if folders != watched {
             stream = watch(&folders, send);
             watched = folders;
@@ -197,6 +208,12 @@ mod tests {
         let text = "sources = []\n[look]\nsize = 20\n";
         fs::write(dotfiles.join("nav.toml"), text).expect("written");
         until("bigger text", || host.config().look.size == 20.);
+
+        let id = navgator_core::item::ItemId::new("path:/code/reef");
+        fs::create_dir_all(place("user")).expect("a folder");
+        let marks = format!("{{\"{id}\": {{\"note\": \"from the shell\"}}}}");
+        fs::write(place("user").join(MARKS), marks).expect("written");
+        until("note", || host.marked(&id).note.is_some());
 
         fs::create_dir_all(config.join("themes")).expect("a folder");
         fs::write(config.join("themes/reef.toml"), "id = 1").expect("written");

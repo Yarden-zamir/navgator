@@ -65,6 +65,22 @@ impl Catalog {
     pub fn get(&self, id: &ItemId) -> Option<&Entry> {
         Some(&self.entries[self.at(id)?])
     }
+
+    /// Every id of the same thing, that of its entry first.
+    pub fn names(&self, id: &ItemId) -> Vec<ItemId> {
+        let Some(at) = self.at(id) else {
+            return vec![id.clone()];
+        };
+        let own = &self.entries[at].item.id;
+        let mut names = vec![own.clone()];
+        let others = self
+            .index
+            .iter()
+            .filter(|(id, to)| **to == at && *id != own);
+        names.extend(others.map(|(id, _)| id.clone()));
+        names[1..].sort();
+        names
+    }
 }
 
 /// What the user said about an item. It outlives every scan.
@@ -87,6 +103,22 @@ pub struct Mark {
 
 pub type Marks = BTreeMap<ItemId, Mark>;
 
+impl Mark {
+    /// What the user said about a thing under any of its names. The first name
+    /// counts most.
+    pub fn of(names: &[ItemId], marks: &Marks) -> Self {
+        let mut all = Self::default();
+        for mark in names.iter().filter_map(|id| marks.get(id)) {
+            all.tags = all.tags.or_else(|| mark.tags.clone());
+            all.note = all.note.or_else(|| mark.note.clone());
+            all.name = all.name.or_else(|| mark.name.clone());
+            all.hidden = all.hidden.or(mark.hidden);
+            all.opened = all.opened.max(mark.opened);
+        }
+        all
+    }
+}
+
 /// Merge what the sources brought. `found` is in the order of the config: the
 /// first source that brings an item owns it.
 pub fn build<'a>(
@@ -104,6 +136,7 @@ pub fn build<'a>(
     catalog.mark(marks);
     catalog.rule(rules, now);
     catalog.hide(marks);
+    catalog.place();
     catalog
 }
 
@@ -237,7 +270,9 @@ impl Catalog {
             if let Some(name) = &mark.name {
                 entry.item.name.clone_from(name);
             }
-            entry.note.clone_from(&mark.note);
+            if mark.note.is_some() {
+                entry.note.clone_from(&mark.note);
+            }
             entry.item.opened = entry.item.opened.max(mark.opened);
         }
     }
@@ -275,6 +310,14 @@ impl Catalog {
                     }
                 }
             }
+        }
+    }
+
+    /// Tell each item where it is, for the queries of actions and plugins.
+    fn place(&mut self) {
+        for entry in &mut self.entries {
+            entry.item.sources.clone_from(&entry.sources);
+            entry.item.above.clone_from(&entry.above);
         }
     }
 

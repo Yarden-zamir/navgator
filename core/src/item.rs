@@ -144,6 +144,12 @@ pub struct Item {
     /// one with the lowest tier keeps its id and the others fill its gaps.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub same_as: Vec<String>,
+    /// The sources that brought it. The host fills this and `above` in.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub sources: Vec<String>,
+    /// The names of everything above it, the nearest last.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub above: Vec<String>,
 }
 
 impl Item {
@@ -167,6 +173,8 @@ impl Item {
             opened: None,
             tier: Tier::Here,
             same_as: Vec::new(),
+            sources: Vec::new(),
+            above: Vec::new(),
         }
     }
 

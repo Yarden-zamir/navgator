@@ -168,6 +168,32 @@ impl World for Mac {
         })
     }
 
+    fn change(
+        &self,
+        place: Place,
+        name: &str,
+        change: &mut dyn FnMut(Option<String>) -> Result<String, Problem>,
+    ) -> Result<(), Problem> {
+        // The file itself is replaced by each write, so the lock is on one
+        // beside it. The system frees it when a program dies.
+        let path = self.folder(place).join(format!("{name}.lock"));
+        let bad = |error: std::io::Error| {
+            Problem::new(format!("Cannot lock {}", path.display())).because(error)
+        };
+        if let Some(folder) = path.parent() {
+            fs::create_dir_all(folder).map_err(bad)?;
+        }
+        let lock = fs::OpenOptions::new()
+            .create(true)
+            .truncate(false)
+            .write(true)
+            .open(&path)
+            .map_err(bad)?;
+        lock.lock().map_err(bad)?;
+        let text = change(self.read(place, name)?)?;
+        self.write(place, name, &text)
+    }
+
     fn list(&self, place: Place, folder: &str) -> Result<Vec<String>, Problem> {
         let path = self.folder(place).join(folder);
         let bad = |error: std::io::Error| {
@@ -349,6 +375,32 @@ mod tests {
         assert_eq!(themes(&mac), ["a.toml", "b.toml"]);
         let path = mac.path(Place::Config, "themes").expect("a Mac has paths");
         assert!(Path::new(&path).is_dir());
+    }
+
+    #[test]
+    fn changes_of_two_programs_add_up() {
+        let folder = tempfile::tempdir().expect("a folder");
+        let one = Arc::new(mac(folder.path()));
+        let two = Arc::new(mac(folder.path()));
+        let workers = [one, Arc::clone(&two)].map(|mac| {
+            thread::spawn(move || {
+                for _ in 0..100 {
+                    mac.change(Place::User, "count", &mut |text| {
+                        let count = text.map_or(0, |text| text.parse::<u32>().expect("a number"));
+                        Ok((count + 1).to_string())
+                    })
+                    .expect("it saves");
+                }
+            })
+        });
+        for worker in workers {
+            worker.join().expect("it works");
+        }
+        let read = || two.read(Place::User, "count").expect("readable");
+        assert_eq!(read().as_deref(), Some("200"));
+        two.change(Place::User, "count", &mut |_| Err(Problem::new("no")))
+            .expect_err("it says no");
+        assert_eq!(read().as_deref(), Some("200"));
     }
 
     #[test]
