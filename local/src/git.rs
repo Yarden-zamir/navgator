@@ -24,6 +24,7 @@ use navgator_core::{
     },
     problem::Problem,
 };
+pub(crate) use new::UNFINISHED;
 use place::{NewLayout, Settings};
 use read::{Checkout, Repo};
 use run::Git as Run;
