@@ -23,10 +23,8 @@ impl Shell {
             .as_ref()
             .map(|item| item.name.clone())
             .unwrap_or_default();
-        let active_creator = sheet.active_creator();
-        let verb = active_creator
-            .map(|creator| confirm_verb(&creator.label))
-            .unwrap_or_else(|| "Create".to_string());
+        // The chosen kind stands right above, in the words of its creator.
+        let verb = "Create";
         let smart_active = sheet.focus == CreateFocus::Smart;
         let smart_wrong = sheet.primary_wrong(cx);
         let running = sheet.running.and_then(|id| self.running(id));
@@ -338,52 +336,5 @@ impl Shell {
             .border_color(ui.palette.hairline)
             .children(rows)
             .into_any_element()
-    }
-}
-
-/// Turn a creator's label into a button verb, respecting the creator's own
-/// label first (e.g. `"Clone"` -> `"Clone"`, `"Worktree"` -> `"Create worktree"`,
-/// `"New repo"` -> `"Create repo"`).
-pub(crate) fn confirm_verb(label: &str) -> String {
-    let trimmed = label.trim();
-    if trimmed.is_empty() {
-        return "Create".to_string();
-    }
-    let first = trimmed.split_whitespace().next().unwrap_or("");
-    let verbs = [
-        "create", "clone", "add", "make", "open", "start", "init", "generate", "import", "run",
-        "connect", "install",
-    ];
-    if verbs.iter().any(|verb| first.eq_ignore_ascii_case(verb)) {
-        return trimmed.to_string();
-    }
-    if let Some(rest) = trimmed
-        .strip_prefix("New ")
-        .or_else(|| trimmed.strip_prefix("new "))
-    {
-        return format!("Create {rest}");
-    }
-    let mut chars = trimmed.chars();
-    let lower_first = chars
-        .next()
-        .map(|ch| ch.to_lowercase().to_string())
-        .unwrap_or_default();
-    format!("Create {lower_first}{}", chars.as_str())
-}
-
-#[cfg(test)]
-mod tests {
-    use super::confirm_verb;
-
-    #[test]
-    fn confirm_verb_respects_creator_labels() {
-        assert_eq!(confirm_verb("Worktree"), "Create worktree");
-        assert_eq!(confirm_verb("Scratch folder"), "Create scratch folder");
-        assert_eq!(confirm_verb("New repo"), "Create repo");
-        assert_eq!(confirm_verb("New repo on GitHub"), "Create repo on GitHub");
-        assert_eq!(confirm_verb("Clone"), "Clone");
-        assert_eq!(confirm_verb("Clone a repo"), "Clone a repo");
-        assert_eq!(confirm_verb("Add host"), "Add host");
-        assert_eq!(confirm_verb(""), "Create");
     }
 }
