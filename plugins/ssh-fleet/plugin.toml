@@ -1,0 +1,6 @@
+id = "ssh-fleet"
+name = "SSH Fleet"
+protocol = 1
+powers = ["source", "preview", "action", "create"]
+run = ["ruby", "fleet.rb"]
+timeout_ms = 10000

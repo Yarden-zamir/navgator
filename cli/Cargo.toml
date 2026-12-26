@@ -11,3 +11,12 @@ publish = false
 navgator-core = { path = "../core" }
 navgator-local = { path = "../local" }
 serde_json = "1"
+toml_edit = "0.25"
+
+[[bin]]
+name = "navgator"
+path = "src/main.rs"
+
+[dev-dependencies]
+navgator-demo = { path = "../demo" }
+tempfile = "3"

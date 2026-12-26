@@ -1,0 +1,287 @@
+use serde_json::{json, Value};
+use std::{
+    fs,
+    io::{BufRead, BufReader, Write},
+    os::unix::{
+        fs::{symlink, PermissionsExt},
+        net::UnixListener,
+    },
+    path::Path,
+    process::{Command, Output},
+    thread,
+};
+use tempfile::{tempdir_in, TempDir};
+
+struct Home(TempDir);
+impl Home {
+    fn new() -> Self {
+        let home = Self(tempdir_in("/tmp").unwrap());
+        fs::create_dir(home.path().join("config")).unwrap();
+        fs::write(
+            home.path().join("config/config.toml"),
+            "sources = []\nrules = []\n[look]\nsize = 12 # keep\n",
+        )
+        .unwrap();
+        home
+    }
+    fn path(&self) -> &Path {
+        self.0.path()
+    }
+    fn exec(&self, args: &[&str]) -> Output {
+        Command::new(env!("CARGO_BIN_EXE_navgator"))
+            .env("NAVGATOR_HOME", self.path())
+            .env("HOME", self.path())
+            .env("PATH", format!("{}:/usr/bin:/bin", self.path().display()))
+            .args(args)
+            .output()
+            .unwrap()
+    }
+    fn ok(&self, args: &[&str]) -> String {
+        let out = self.exec(args);
+        assert!(
+            out.status.success(),
+            "{args:?}: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        String::from_utf8(out.stdout).unwrap().trim_end().to_owned()
+    }
+    fn json(&self, args: &[&str]) -> Value {
+        serde_json::from_str(&self.ok(args)).unwrap()
+    }
+    fn fails(&self, args: &[&str]) {
+        let out = self.exec(args);
+        assert!(!out.status.success() && !out.stderr.is_empty(), "{args:?}");
+    }
+    fn fake(&self, program: &str) {
+        let path = self.path().join(program);
+        fs::write(&path,"#!/bin/sh\nprintf '%s\\n' \"$@\" > \"$HOME/args\"\n/bin/cat > \"$HOME/input\"\necho active\n").unwrap();
+        fs::set_permissions(path, fs::Permissions::from_mode(0o755)).unwrap()
+    }
+}
+
+#[test]
+fn config_edits_preserve_comments_and_defaults() {
+    let h = Home::new();
+    let path = h.ok(&["config", "path"]);
+    h.ok(&["config", "set", "look.size", "14"]);
+    let before = fs::read_to_string(&path).unwrap();
+    assert!(before.contains("14 # keep"), "{before}");
+    h.fails(&["config", "set", "look.density", "unknown"]);
+    h.fails(&["source", "remove", "0"]);
+    assert_eq!(before, fs::read_to_string(&path).unwrap());
+    assert_eq!(h.json(&["config", "get", "look.size"]), 14.0);
+    assert!(h.json(&["config", "schema"]).is_object());
+    h.ok(&["config", "check"]);
+    fs::write(&path, "").unwrap();
+    let count = h.json(&["rule", "list"]).as_array().unwrap().len();
+    h.ok(&["rule", "add", "kind:host", "boost=4"]);
+    assert_eq!(h.json(&["rule", "list"])[count]["boost"], 4);
+    for _ in 0..=count {
+        h.ok(&["rule", "remove", "1"]);
+    }
+    assert_eq!(h.json(&["rule", "list"]), json!([]));
+}
+
+#[test]
+fn scaffold_scan_mark_and_run() {
+    let h = Home::new();
+    h.fails(&["plugin", "new", "../escape"]);
+    let dir = h.ok(&["plugin", "new", "acorn"]);
+    h.fails(&["plugin", "new", "acorn"]);
+    assert_eq!(h.json(&["plugin", "check", &dir])["id"], "acorn");
+    assert!(h
+        .json(&["plugin", "list"])
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|i| i["id"] == "acorn"));
+    h.ok(&["source", "add", "acorn"]);
+    let id = "acorn:acorn";
+    assert_eq!(h.json(&["list", "--json"])[0]["id"], id);
+    assert!(h
+        .ok(&["list", "--tsv"])
+        .starts_with("acorn:acorn\tproject\tAcorn"));
+    h.ok(&["tag", id, "+green", "+green"]);
+    h.ok(&["note", id, "ready"]);
+    assert_eq!(
+        h.json(&["list", "#green", "--json"])[0]["tags"],
+        json!(["green"])
+    );
+    assert_eq!(h.json(&["show", id])["note"], "ready");
+    h.ok(&["tag", id, "-green"]);
+    h.ok(&["hide", id]);
+    assert_eq!(h.json(&["list", "--json"]), json!([]));
+    h.ok(&["hide", id, "false"]);
+    h.ok(&[
+        "action",
+        "add",
+        "print",
+        "label=Print",
+        r#"run=["/bin/echo","{name}"]"#,
+        "confirm=Print?",
+    ]);
+    h.fails(&["run", id, "print"]);
+    assert_eq!(h.ok(&["run", id, "print", "--yes"]), "Acorn");
+    h.fails(&["show", "missing"]);
+    h.ok(&["source", "remove", "1"]);
+    assert_eq!(h.json(&["source", "list"]), json!([]));
+}
+
+#[test]
+fn app_protocol() {
+    let h = Home::new();
+    let dir = h.path().join("cache");
+    fs::create_dir(&dir).unwrap();
+    h.fails(&["pick"]);
+    let server = UnixListener::bind(dir.join("app.sock")).unwrap();
+    let job = thread::spawn(move || {
+        for (expected, reply) in [
+            (json!({"pick":{"query":"a b"}}), json!({"picked":"/a b"})),
+            (json!({"open":{"id":"x"}}), json!("opened")),
+            (json!({"pick":{"query":""}}), json!("cancelled")),
+            (
+                json!({"open":{"id":"y"}}),
+                json!({"failed":{"title":"missing"}}),
+            ),
+        ] {
+            let (mut socket, _) = server.accept().unwrap();
+            let mut line = String::new();
+            BufReader::new(&socket).read_line(&mut line).unwrap();
+            assert_eq!(serde_json::from_str::<Value>(&line).unwrap(), expected);
+            writeln!(socket, "{reply}").unwrap();
+        }
+    });
+    assert_eq!(h.ok(&["pick", "a", "b"]), "/a b");
+    h.ok(&["open", "x"]);
+    assert_eq!(h.exec(&["pick"]).status.code(), Some(130));
+    h.fails(&["open", "y"]);
+    job.join().unwrap();
+}
+
+#[test]
+fn fleet_never_uses_real_ssh() {
+    let h = Home::new();
+    h.fake("ssh");
+    symlink("/usr/bin/uname", h.path().join("uname")).unwrap();
+    h.fake("pbcopy");
+    let fleet = Path::new(env!("CARGO_MANIFEST_DIR")).join("../plugins/ssh-fleet");
+    let plugins = h.path().join("config/plugins");
+    fs::create_dir(&plugins).unwrap();
+    symlink(&fleet, plugins.join("ssh-fleet")).unwrap();
+    fs::create_dir(h.path().join(".ssh")).unwrap();
+    fs::write(
+        h.path().join(".ssh/config"),
+        "Host * !skip\nHost acorn ferry\n",
+    )
+    .unwrap();
+    fs::write(h.path().join("hosts"), "prod acorn api").unwrap();
+    h.ok(&["source", "add", "ssh-fleet"]);
+    h.ok(&["config", "set", "plugins.ssh-fleet.inventory", "~/hosts"]);
+    let items = h.json(&["list", "kind:host", "--json"]);
+    assert_eq!(items.as_array().unwrap().len(), 2, "{items}");
+    let id = "ssh:acorn";
+    let service = h.json(&["show", "ssh:acorn/api"]);
+    assert_eq!(service["parent"], id);
+    assert!(!h.path().join("args").exists());
+    let mut child = Command::new("/usr/bin/ruby")
+        .arg(fleet.join("fleet.rb"))
+        .env("HOME", h.path())
+        .env("PATH", h.path())
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    writeln!(
+        child.stdin.take().unwrap(),
+        "{}",
+        json!({"protocol":1,"ask":"preview","item":service,"tab":"status"})
+    )
+    .unwrap();
+    let output = child.wait_with_output().unwrap();
+    let doc: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(doc["doc"]["blocks"][1]["text"], "active", "{doc}");
+    let args = || fs::read_to_string(h.path().join("args")).unwrap();
+    assert!(args().contains("systemctl is-active -- api"));
+    h.ok(&["run", id, "ssh"]);
+    assert_eq!(args(), "--\nacorn\n");
+    h.ok(&["run", id, "tunnel", "local=9000"]);
+    assert!(args().contains("127.0.0.1:9000:localhost:80"));
+    h.fails(&["run", id, "tunnel", "remote=65536"]);
+    h.ok(&["run", id, "copy"]);
+    assert_eq!(fs::read_to_string(h.path().join("input")).unwrap(), "acorn");
+    h.ok(&[
+        "run",
+        "-",
+        "ssh-fleet:add",
+        "host=lantern",
+        "environment=dev",
+    ]);
+    h.fails(&["run", id, "add", "host=lantern", "environment=dev"]);
+    h.fails(&["run", id, "add", "host=-bad", "environment=dev"]);
+    assert_eq!(
+        h.json(&["show", "ssh:lantern"])["facts"]["environment"],
+        "dev"
+    );
+}
+
+#[test]
+fn source_options_reach_a_real_repo_and_a_crash_retains_it() {
+    let h = Home::new();
+    let repo = h.path().join("acorn repo");
+    assert!(Command::new("git")
+        .env("GIT_CONFIG_GLOBAL", "/dev/null")
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .args(["init", "-q"])
+        .arg(&repo)
+        .status()
+        .unwrap()
+        .success());
+    let dir = h.ok(&["plugin", "new", "fixture"]);
+    let script = Path::new(&dir).join("main.rb");
+    fs::write(
+        &script,
+        r#"require "json"
+request = JSON.parse(STDIN.readline)
+if request["ask"] == "info"
+  puts JSON.generate(info: {id: "fixture", name: "Fixture"})
+else
+  path = request.fetch("scan").fetch("options").fetch("path")
+  raise "No repository" unless File.exist?(File.join(path, ".git", "HEAD"))
+  puts JSON.generate(put: [{id: "fixture:acorn", name: "Acorn", kind: "repo", path: path}])
+  puts JSON.generate("complete")
+end
+"#,
+    )
+    .unwrap();
+    h.ok(&[
+        "source",
+        "add",
+        "fixture",
+        &format!("path={}", repo.display()),
+    ]);
+    assert_eq!(
+        h.json(&["list", "--json"])[0]["path"],
+        repo.to_str().unwrap()
+    );
+    let text = fs::read_to_string(&script).unwrap();
+    fs::write(
+        &script,
+        text.replace(
+            "  path = request",
+            "  warn 'scan failed'\n  exit 4\n  path = request",
+        ),
+    )
+    .unwrap();
+    let failed = h.exec(&["list", "--json"]);
+    assert!(!failed.status.success());
+    assert!(String::from_utf8_lossy(&failed.stderr).contains("scan failed"));
+    assert_eq!(
+        serde_json::from_slice::<Value>(&failed.stdout).unwrap()[0]["id"],
+        "fixture:acorn"
+    );
+    fs::create_dir_all(h.path().join("user")).unwrap();
+    let marks = h.path().join("user/marks.json");
+    fs::write(&marks, "broken").unwrap();
+    h.fails(&["tag", "fixture:acorn", "new"]);
+    assert_eq!(fs::read_to_string(marks).unwrap(), "broken");
+}

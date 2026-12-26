@@ -1,1 +1,232 @@
-fn main() {}
+mod action;
+mod config;
+mod plugins;
+mod remote;
+mod session;
+
+use navgator_core::{
+    host::Host,
+    item::ItemId,
+    list::{Ask, Row, View},
+    remote::Request,
+};
+use navgator_local::world::Mac;
+use serde_json::{json, Value};
+use session::Session;
+use std::process::ExitCode;
+
+type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
+
+const HELP: &str = "navgator list [QUERY] [--json|--tsv]
+         show ID | actions ID | run ID [PLUGIN:]ACTION [key=value ...] [--yes]
+         actions - | run - CREATOR [key=value ...]
+         open ID | pick [QUERY]
+         tag ID [+TAG|-TAG ...] | note ID [TEXT] | hide ID [true|false]
+         source add PLUGIN [key=value ...] | rule add QUERY EFFECT=VALUE ...
+         action add ID label=LABEL run='[\"program\",\"{path}\"]'
+         source|rule|action list | remove POSITION
+         config get [KEY] | set KEY VALUE | path | check | schema
+         plugin list | new ID | check DIR";
+
+fn main() -> ExitCode {
+    let args = std::env::args().skip(1).collect::<Vec<_>>();
+    match command(&args) {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(e) => {
+            eprintln!("navgator: {e}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+fn command(args: &[String]) -> Result<()> {
+    let Some((cmd, args)) = args.split_first() else {
+        println!("{HELP}");
+        return Ok(());
+    };
+    let mac = Mac::new();
+    match (cmd.as_str(), args) {
+        ("--help" | "-h" | "help", _) => {
+            println!("{HELP}");
+            return Ok(());
+        }
+        ("config" | "source" | "rule" | "action", _) => return config::command(&mac, cmd, args),
+        ("pick", _) => {
+            return remote::send(
+                &mac,
+                Request::Pick {
+                    query: args.join(" "),
+                },
+            )
+        }
+        ("open", [id]) => {
+            return remote::send(
+                &mac,
+                Request::Open {
+                    id: ItemId::new(id),
+                },
+            )
+        }
+        ("plugin", [op]) if op == "list" => {
+            let session = Session::start(mac)?;
+            println!(
+                "{}",
+                serde_json::to_string(&session.host.plugins().collect::<Vec<_>>())?
+            );
+            return Ok(());
+        }
+        ("plugin", _) => return plugins::command(&mac, args),
+        ("list", _) | ("show" | "actions" | "hide" | "tag" | "note" | "run", [_, ..]) => (),
+        _ => return Err(HELP.into()),
+    }
+    let session = Session::start(mac)?;
+    session.drain();
+    let host = &session.host;
+    let catalog = host.catalog();
+    let mut failed = false;
+    for source in &catalog.sources {
+        if let Some(e) = &source.problem {
+            failed = true;
+            eprintln!("{}: {e}", source.source)
+        }
+    }
+    if cmd == "list" {
+        list(host, args)?;
+        if failed {
+            return Err("some sources failed, results may be stale".into());
+        }
+        return Ok(());
+    }
+    if args[0] == "-" {
+        match (cmd.as_str(), &args[1..]) {
+            ("actions", []) => {
+                println!("{}", serde_json::to_string(&host.creators(None))?);
+                return Ok(());
+            }
+            ("run", [name, rest @ ..]) => return action::run(&session, None, name, rest),
+            _ => (),
+        }
+    }
+    let entry = catalog
+        .get(&ItemId::new(&args[0]))
+        .ok_or_else(|| format!("no item with id {}", args[0]))?;
+    let item = &entry.item;
+    let id = &item.id;
+    match (cmd.as_str(), &args[1..]) {
+        ("show", []) => {
+            let mut data = json!(item);
+            data["note"] = json!(entry.note);
+            data["hidden"] = json!(entry.hidden);
+            data["sources"] = json!(entry.sources);
+            println!("{data}")
+        }
+        ("actions", []) => {
+            let mut actions = host.actions(item);
+            actions.extend(host.creators(Some(item)));
+            println!("{}", serde_json::to_string(&actions)?)
+        }
+        ("run", [name, rest @ ..]) => action::run(&session, Some(item), name, rest)?,
+        ("tag", []) => println!("{}", json!(item.tags)),
+        ("tag", changes) => {
+            let mut tags = item.tags.clone();
+            for change in changes {
+                let tag = change.trim_start_matches(['+', '-', '#']);
+                if tag.is_empty() {
+                    return Err("empty tag".into());
+                }
+                if change.starts_with('-') {
+                    tags.retain(|t| t != tag)
+                } else if !tags.iter().any(|t| t == tag) {
+                    tags.push(tag.into())
+                }
+            }
+            host.mark(id, |m| m.tags = Some(tags))?;
+        }
+        ("note", []) => println!("{}", entry.note.as_deref().unwrap_or_default()),
+        ("note", text) => {
+            let text = text.join(" ");
+            host.mark(id, |m| m.note = (!text.is_empty()).then_some(text))?
+        }
+        ("hide", [] | [_]) => {
+            let hide = args.get(1).map_or(Ok(true), |s| s.parse::<bool>())?;
+            host.mark(id, |m| m.hidden = Some(hide))?
+        }
+        _ => return Err(HELP.into()),
+    }
+    Ok(())
+}
+
+fn rows(host: &Host, text: String) -> Vec<Value> {
+    let catalog = host.catalog();
+    let ask = Ask {
+        text,
+        sort: host.config().list.sort,
+        group: true,
+        now: host.world().now(),
+        open: catalog
+            .entries
+            .iter()
+            .map(|e| (e.item.id.clone(), true))
+            .collect(),
+        ..Ask::default()
+    };
+    let query = navgator_core::query::Query::parse(&ask.text);
+    View::of(&catalog, &ask)
+        .rows
+        .into_iter()
+        .filter_map(|row| {
+            let Row::Item(row) = row else { return None };
+            let e = &catalog.entries[row.entry];
+            (query.filters(&e.item, e.around(ask.now)) && (!e.hidden || !query.is_empty()))
+                .then(|| json!(&e.item))
+        })
+        .collect()
+}
+
+fn list(host: &Host, args: &[String]) -> Result<()> {
+    let mut format = "";
+    let mut words = Vec::new();
+    for arg in args {
+        match arg.as_str() {
+            "--json" | "--tsv" if format.is_empty() => format = arg,
+            flag if flag.starts_with("--") => {
+                return Err(format!("unexpected option {flag}").into())
+            }
+            word => words.push(word),
+        }
+    }
+    let rows = rows(host, words.join(" "));
+    if format == "--json" {
+        println!("{}", Value::Array(rows));
+        return Ok(());
+    }
+    for row in rows {
+        let fields = if format == "--tsv" {
+            &["id", "kind", "name", "path"][..]
+        } else {
+            &["id", "name"][..]
+        };
+        let line = fields
+            .iter()
+            .map(|k| {
+                row[k]
+                    .as_str()
+                    .unwrap_or("")
+                    .replace(['\t', '\r', '\n'], " ")
+            })
+            .collect::<Vec<_>>()
+            .join("\t");
+        println!("{line}");
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn demo_projects_use_the_same_search() {
+        let host = navgator_demo::host(|job| job());
+        let items = super::rows(&host, "tide".into());
+        assert!(items.iter().any(|i| i["id"] == "path:/code/acorn/tidepool"));
+    }
+}
