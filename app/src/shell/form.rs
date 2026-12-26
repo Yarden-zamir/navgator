@@ -132,6 +132,14 @@ impl Form {
 }
 
 impl FormField {
+    pub(super) fn new(field: Field, input: Option<Entity<InputState>>, value: String) -> Self {
+        Self {
+            field,
+            input,
+            value,
+        }
+    }
+
     pub fn text(&self, cx: &gpui::App) -> String {
         match &self.input {
             Some(input) => input.read(cx).value().to_string(),
@@ -139,7 +147,7 @@ impl FormField {
         }
     }
 
-    fn set(&mut self, value: &str, window: &mut Window, cx: &mut gpui::App) {
+    pub(super) fn set(&mut self, value: &str, window: &mut Window, cx: &mut gpui::App) {
         match &self.input {
             Some(input) => {
                 let value = value.to_string();
@@ -150,7 +158,7 @@ impl FormField {
     }
 
     /// The next value of a choice or a switch.
-    fn turn(&mut self, by: isize) {
+    pub(super) fn turn(&mut self, by: isize) {
         match &self.field.kind {
             FieldKind::Switch => {
                 self.value = (self.value != "true").to_string();
@@ -264,53 +272,6 @@ impl Shell {
             window,
             cx,
         );
-    }
-
-    pub(super) fn edit_tags(&mut self, item: &Item, window: &mut Window, cx: &mut Context<Self>) {
-        let field = Field {
-            id: "tags".to_string(),
-            label: "Tags".to_string(),
-            kind: FieldKind::Pick,
-            value: item.tags.join(" "),
-            hint: "Words with a space between them, such as work lang/rust".to_string(),
-            ..Field::default()
-        };
-        self.edit_mark("Tags", Done::Tags(item.id.clone()), item, field, window, cx);
-    }
-
-    pub(super) fn edit_note(&mut self, item: &Item, window: &mut Window, cx: &mut Context<Self>) {
-        let field = Field {
-            id: "note".to_string(),
-            label: "Note".to_string(),
-            value: self.host.marked(&item.id).note.unwrap_or_default(),
-            hint: "Only for you. The search finds it.".to_string(),
-            ..Field::default()
-        };
-        self.edit_mark("Note", Done::Note(item.id.clone()), item, field, window, cx);
-    }
-
-    pub(super) fn edit_name(&mut self, item: &Item, window: &mut Window, cx: &mut Context<Self>) {
-        let field = Field {
-            id: "name".to_string(),
-            label: "Name in the list".to_string(),
-            value: self.host.marked(&item.id).name.unwrap_or_default(),
-            hint: "Empty shows its own name. The folder keeps its name.".to_string(),
-            ..Field::default()
-        };
-        self.edit_mark("Name", Done::Name(item.id.clone()), item, field, window, cx);
-    }
-
-    fn edit_mark(
-        &mut self,
-        title: &'static str,
-        done: Done,
-        item: &Item,
-        field: Field,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let item = Some(Arc::new(item.clone()));
-        self.show_form(title, "Save", done, item, vec![field], window, cx);
     }
 
     /// A form from the schema that the plugin gives for its sources.
@@ -537,6 +498,7 @@ fn schema_fields(schema: &Value) -> Vec<Field> {
                     _ => FieldKind::Text,
                 },
                 only: None,
+                takes: Vec::new(),
             }
         })
         .collect::<Vec<_>>();

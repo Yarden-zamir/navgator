@@ -5,8 +5,8 @@ use navgator_core::{
     host::Host,
     item::{Icon, Item, ItemId},
     plugin::{
-        Action, Batch, Effect, Field, FieldKind, Info, Outcome, Outlook, Plugin, Scan, Sink, Step,
-        Suggestion, Values,
+        Action, Batch, Effect, Field, FieldKind, Info, InputKind, Outcome, Outlook, Plugin, Scan,
+        Sink, Step, Suggestion, Values,
     },
     problem::Problem,
     world::Place,
@@ -69,6 +69,7 @@ impl Plugin for Many {
 
 fn form(id: &str, label: &str) -> Action {
     Action {
+        rank: 60,
         fields: vec![
             Field {
                 id: "branch".to_string(),
@@ -76,6 +77,7 @@ fn form(id: &str, label: &str) -> Action {
                 kind: FieldKind::Pick,
                 hint: "Such as feat/tides".to_string(),
                 required: true,
+                takes: vec![InputKind::Branch, InputKind::Pull],
                 ..Field::default()
             },
             Field {
@@ -168,7 +170,34 @@ impl Plugin for Hands {
     }
 
     fn creators(&self, near: Option<&Item>) -> Vec<Action> {
-        let mut all = vec![Action::new("scratch", "Scratch folder", "\u{f07b}")];
+        let mut all = vec![
+            Action {
+                rank: 45,
+                fields: vec![Field {
+                    id: "url".to_string(),
+                    label: "Repo".to_string(),
+                    kind: FieldKind::Text,
+                    hint: "owner/name or GitHub URL".to_string(),
+                    required: true,
+                    takes: vec![InputKind::Repo, InputKind::Url],
+                    ..Field::default()
+                }],
+                ..Action::new("clone", "Clone a repo", "\u{f019}")
+            },
+            Action {
+                rank: 30,
+                fields: vec![Field {
+                    id: "name".to_string(),
+                    label: "Name".to_string(),
+                    kind: FieldKind::Text,
+                    hint: "Folder name".to_string(),
+                    required: true,
+                    takes: vec![InputKind::Name],
+                    ..Field::default()
+                }],
+                ..Action::new("scratch", "Scratch folder", "\u{f07b}")
+            },
+        ];
         if near.is_some() {
             all.insert(0, form("worktree", "Worktree"));
         }
@@ -260,7 +289,33 @@ impl Plugin for Hands {
         sink.done(Ok(()));
     }
 
-    fn outlook(&self, item: Option<&Item>, _: &str, values: &Values) -> Outlook {
+    fn outlook(&self, item: Option<&Item>, action: &str, values: &Values) -> Outlook {
+        match action {
+            "clone" => {
+                let url = values.get("url").cloned().unwrap_or_default();
+                let name = url.trim_end_matches('/').rsplit('/').next().unwrap_or("");
+                return Outlook {
+                    result: if name.is_empty() {
+                        String::new()
+                    } else {
+                        format!("/code/{name}")
+                    },
+                    wrong: Vec::new(),
+                };
+            }
+            "scratch" => {
+                let name = values.get("name").cloned().unwrap_or_default();
+                return Outlook {
+                    result: if name.is_empty() {
+                        String::new()
+                    } else {
+                        format!("/scratch/{name}")
+                    },
+                    wrong: Vec::new(),
+                };
+            }
+            _ => {}
+        }
         let branch = values.get("branch").cloned().unwrap_or_default();
         let path = item.and_then(|item| item.path.clone()).unwrap_or_default();
         let wrong = branch.contains(' ');

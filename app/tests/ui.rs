@@ -156,6 +156,8 @@ impl Ui {
         self.with(|shell, _, _| match &shell.overlay {
             None => "nothing",
             Some(Overlay::Menu(_)) => "menu",
+            Some(Overlay::Actions(_)) => "actions",
+            Some(Overlay::Create(_)) => "create",
             Some(Overlay::Themes(_)) => "themes",
             Some(Overlay::Form(_)) => "form",
             Some(Overlay::Confirm(..)) => "confirm",
@@ -194,6 +196,9 @@ impl Ui {
         self.hold(Modifiers::default());
         self.with(|shell, window, cx| {
             shell.overlay = None;
+            shell
+                .list
+                .update(cx, |list, cx| list.cancel_edit(window, cx));
             shell.dismiss(true, window, cx);
         });
         self.settle();

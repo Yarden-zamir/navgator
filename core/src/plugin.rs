@@ -175,6 +175,29 @@ pub struct Field {
     /// Show the field only while another field has this value.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub only: Option<(String, String)>,
+    /// Hints for the create sheet: what kinds of typed or pasted text fit this
+    /// field. Empty means any text.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub takes: Vec<InputKind>,
+}
+
+/// What kind of input a creator's field expects, so the create sheet can rank
+/// creators for what the user typed or pasted without hard-coding names.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum InputKind {
+    /// A short name, such as a new repo or folder name.
+    Name,
+    /// A branch name (`feat/tides`, `main`).
+    Branch,
+    /// A repo address (`owner/name`, `https://github.com/owner/name`, `git@...`).
+    Repo,
+    /// A pull request reference (`#12`, `.../pull/12`).
+    Pull,
+    /// An issue reference (`#12`, `.../issues/12`).
+    Issue,
+    /// Any web address (`https://...`).
+    Url,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
