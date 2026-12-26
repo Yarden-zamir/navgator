@@ -1,0 +1,34 @@
+//! What the host needs from the place where it runs: a Mac, a test or a page.
+
+use crate::problem::Problem;
+
+pub type Job = Box<dyn FnOnce() + Send>;
+
+/// The files of the host. `User` data is made by the user and is never thrown
+/// away; `Cache` can go at any time.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Place {
+    Config,
+    User,
+    Cache,
+}
+
+pub trait World: Send + Sync + 'static {
+    /// Unix seconds.
+    fn now(&self) -> i64;
+
+    /// Run `job` soon and return at once: on a worker thread, or in a page
+    /// after this turn. Jobs for something the user looks at are `urgent`.
+    fn spawn(&self, urgent: bool, job: Job);
+
+    /// `None` when there is no such file.
+    fn read(&self, place: Place, name: &str) -> Result<Option<String>, Problem>;
+
+    /// All of it or nothing: a crash never leaves half a file.
+    fn write(&self, place: Place, name: &str, text: &str) -> Result<(), Problem>;
+
+    /// Text that people read, such as `~/x` for a path in the home folder.
+    fn show_path(&self, path: &str) -> String {
+        path.to_string()
+    }
+}

@@ -1,0 +1,18 @@
+# What navgator does without a config file. A part that your file has
+# replaces the part here.
+
+[[sources]]
+plugin = "folders"
+path = "~/code"
+
+[[sources]]
+plugin = "github"
+show = ["mine", "contributed", "organizations", "starred"]
+
+[[rules]]
+when = "is:archived"
+hide = true
+
+[[rules]]
+when = "in:github is:fork !is:local"
+hide = true

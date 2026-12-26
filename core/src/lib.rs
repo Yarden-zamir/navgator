@@ -1,0 +1,19 @@
+//! What navgator is about, without the outside world: items in a tree, the
+//! query language, rules, commands with their keys, and the plugin contract.
+//!
+//! Everything that brings, shows, changes or creates items is a [`plugin::Plugin`].
+//! [`host::Host`] runs the plugins, merges what they bring and tells the front
+//! end. The outside world comes in through [`world::World`].
+
+pub mod catalog;
+pub mod command;
+pub mod config;
+pub mod doc;
+pub mod host;
+pub mod item;
+pub mod list;
+pub mod plugin;
+pub mod problem;
+pub mod query;
+pub mod user;
+pub mod world;

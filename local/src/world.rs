@@ -1,0 +1,265 @@
+//! Threads, clock and files of this Mac.
+
+use navgator_core::{
+    problem::Problem,
+    world::{Job, Place, World},
+};
+use std::{
+    collections::VecDeque,
+    env, fs,
+    io::{ErrorKind, Write},
+    path::{Path, PathBuf},
+    sync::{
+        atomic::{AtomicU64, Ordering},
+        Arc, Condvar, Mutex,
+    },
+    thread,
+    time::{SystemTime, UNIX_EPOCH},
+};
+
+/// Enough for many slow programs at a time, few enough for a busy Mac.
+const WORKERS: usize = 8;
+/// These never take the last workers from what the user waits for.
+const IN_THE_BACKGROUND: usize = 5;
+
+#[derive(Default)]
+struct Queue {
+    urgent: VecDeque<Job>,
+    later: VecDeque<Job>,
+    /// Workers that run a job which nobody waits for.
+    slow: usize,
+}
+
+pub struct Mac {
+    home: PathBuf,
+    config: PathBuf,
+    user: PathBuf,
+    cache: PathBuf,
+    queue: Arc<(Mutex<Queue>, Condvar)>,
+}
+
+impl Default for Mac {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl Mac {
+    /// `NAVGATOR_HOME` moves all files of navgator into one folder, for tests
+    /// and experiments.
+    pub fn new() -> Self {
+        let home = PathBuf::from(env::var_os("HOME").unwrap_or_default());
+        if let Some(all) = env::var_os("NAVGATOR_HOME").map(PathBuf::from) {
+            return Self::at(
+                home,
+                all.join("config"),
+                all.join("user"),
+                all.join("cache"),
+            );
+        }
+        let folder = |name: &str, usual: &str| {
+            env::var_os(name)
+                .map(PathBuf::from)
+                .filter(|path| path.is_absolute())
+                .unwrap_or_else(|| home.join(usual))
+                .join("navgator")
+        };
+        let config = folder("XDG_CONFIG_HOME", ".config");
+        let user = folder("XDG_STATE_HOME", ".local/state");
+        let cache = folder("XDG_CACHE_HOME", ".cache");
+        Self::at(home, config, user, cache)
+    }
+
+    fn at(home: PathBuf, config: PathBuf, user: PathBuf, cache: PathBuf) -> Self {
+        let queue = Arc::new((Mutex::new(Queue::default()), Condvar::new()));
+        for number in 0..WORKERS {
+            let queue = Arc::clone(&queue);
+            thread::Builder::new()
+                .name(format!("navgator-{number}"))
+                .spawn(move || work(&queue))
+                .expect("the system starts a thread");
+        }
+        Self {
+            home,
+            config,
+            user,
+            cache,
+            queue,
+        }
+    }
+
+    pub fn home(&self) -> &Path {
+        &self.home
+    }
+
+    pub fn folder(&self, place: Place) -> &Path {
+        match place {
+            Place::Config => &self.config,
+            Place::User => &self.user,
+            Place::Cache => &self.cache,
+        }
+    }
+}
+
+fn work((queue, news): &(Mutex<Queue>, Condvar)) {
+    loop {
+        let (job, slow) = {
+            let mut queue = queue.lock().expect("no job panics with the lock");
+            loop {
+                if let Some(job) = queue.urgent.pop_front() {
+                    break (job, false);
+                }
+                if queue.slow < IN_THE_BACKGROUND {
+                    if let Some(job) = queue.later.pop_front() {
+                        queue.slow += 1;
+                        break (job, true);
+                    }
+                }
+                queue = news.wait(queue).expect("no job panics with the lock");
+            }
+        };
+        // A plugin that panics must not take a worker with it.
+        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(job));
+        if result.is_err() {
+            eprintln!("navgator: a job panicked");
+        }
+        if slow {
+            queue.lock().expect("no job panics with the lock").slow -= 1;
+            news.notify_all();
+        }
+    }
+}
+
+impl World for Mac {
+    fn now(&self) -> i64 {
+        SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map_or(0, |time| time.as_secs() as i64)
+    }
+
+    fn spawn(&self, urgent: bool, job: Job) {
+        let (queue, news) = &*self.queue;
+        let mut queue = queue.lock().expect("no job panics with the lock");
+        if urgent {
+            queue.urgent.push_back(job);
+        } else {
+            queue.later.push_back(job);
+        }
+        news.notify_one();
+    }
+
+    fn read(&self, place: Place, name: &str) -> Result<Option<String>, Problem> {
+        let path = self.folder(place).join(name);
+        match fs::read_to_string(&path) {
+            Ok(text) => Ok(Some(text)),
+            Err(error) if error.kind() == ErrorKind::NotFound => Ok(None),
+            Err(error) => {
+                Err(Problem::new(format!("Cannot read {}", path.display())).because(error))
+            }
+        }
+    }
+
+    fn write(&self, place: Place, name: &str, text: &str) -> Result<(), Problem> {
+        let path = self.folder(place).join(name);
+        write(&path, text).map_err(|error| {
+            Problem::new(format!("Cannot write {}", path.display())).because(error)
+        })
+    }
+
+    fn show_path(&self, path: &str) -> String {
+        match Path::new(path).strip_prefix(&self.home) {
+            Ok(rest) if rest.as_os_str().is_empty() => "~".to_string(),
+            Ok(rest) => format!("~/{}", rest.display()),
+            Err(_) => path.to_string(),
+        }
+    }
+}
+
+/// Write next to the file, then move it into place. A link, such as a config
+/// that lives in a dotfiles repo, stays a link.
+fn write(path: &Path, text: &str) -> std::io::Result<()> {
+    static NEXT: AtomicU64 = AtomicU64::new(0);
+    let path = fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+    let folder = path.parent().ok_or(ErrorKind::InvalidInput)?;
+    fs::create_dir_all(folder)?;
+    let number = NEXT.fetch_add(1, Ordering::Relaxed);
+    let new = folder.join(format!(".navgator-{}-{number}", std::process::id()));
+    let result = fs::File::create(&new)
+        .and_then(|mut file| file.write_all(text.as_bytes()))
+        .and_then(|()| fs::rename(&new, &path));
+    if result.is_err() {
+        // The first error counts; this only cleans up.
+        let _ = fs::remove_file(&new);
+    }
+    result
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::{sync::mpsc, time::Duration};
+
+    fn mac(folder: &Path) -> Mac {
+        let place = |name| folder.join(name);
+        Mac::at(
+            folder.to_path_buf(),
+            place("config"),
+            place("user"),
+            place("cache"),
+        )
+    }
+
+    #[test]
+    fn files_come_back_and_a_link_stays() {
+        let folder = tempfile::tempdir().expect("a folder");
+        let mac = mac(folder.path());
+        assert_eq!(mac.read(Place::Cache, "a/b.json").expect("readable"), None);
+        mac.write(Place::Cache, "a/b.json", "1").expect("writable");
+        assert_eq!(
+            mac.read(Place::Cache, "a/b.json")
+                .expect("readable")
+                .as_deref(),
+            Some("1")
+        );
+
+        let real = folder.path().join("dotfiles.toml");
+        fs::write(&real, "old").expect("writable");
+        fs::create_dir_all(mac.folder(Place::Config)).expect("a folder");
+        let link = mac.folder(Place::Config).join("config.toml");
+        std::os::unix::fs::symlink(&real, &link).expect("a link");
+        mac.write(Place::Config, "config.toml", "new")
+            .expect("writable");
+        assert!(link.is_symlink());
+        assert_eq!(fs::read_to_string(&real).expect("readable"), "new");
+        let show = |name: &str| mac.show_path(&folder.path().join(name).to_string_lossy());
+        assert_eq!(show("x/y"), "~/x/y");
+    }
+
+    #[test]
+    fn slow_work_never_blocks_the_user() {
+        let folder = tempfile::tempdir().expect("a folder");
+        let mac = mac(folder.path());
+        let (stop, wait) = mpsc::channel::<()>();
+        let wait = Arc::new(Mutex::new(wait));
+        for _ in 0..WORKERS * 2 {
+            let wait = Arc::clone(&wait);
+            mac.spawn(
+                false,
+                Box::new(move || {
+                    // It ends when the test drops the sender.
+                    let _ = wait.lock().map(|wait| wait.recv());
+                }),
+            );
+        }
+        let (done, urgent) = mpsc::channel();
+        mac.spawn(true, Box::new(|| panic!("a bad plugin")));
+        mac.spawn(
+            true,
+            Box::new(move || done.send(()).expect("the test waits")),
+        );
+        urgent
+            .recv_timeout(Duration::from_secs(5))
+            .expect("the urgent job ran");
+        drop(stop);
+    }
+}

@@ -1,0 +1,953 @@
+//! Runs the plugins, keeps what they brought, and tells the front end.
+//!
+//! The front end asks the host and never a plugin. Every question has an answer
+//! from memory; the fresh one follows as a [`Change`] or through a callback.
+
+use crate::{
+    catalog::{self, Catalog, Mark, Marks, Status},
+    config::{Config, Source, FILE},
+    doc::Doc,
+    item::{Item, ItemId},
+    plugin::{
+        Action, Batch, Cancel, Event, Info, Outlook, Plugin, Scan, Sink, Step, Suggestion, Tab,
+        Values,
+    },
+    problem::Problem,
+    user::{self, Yours},
+    world::{Place, World},
+};
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+use std::{
+    collections::{BTreeMap, HashMap, HashSet},
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        Arc, Mutex, MutexGuard, RwLock,
+    },
+};
+
+const MARKS: &str = "marks.json";
+/// Previews in memory. The rest stays in the cache folder.
+const WARM: usize = 300;
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum Change {
+    /// Read [`Host::catalog`] again.
+    Catalog,
+    /// Read [`Host::config`] again.
+    Config,
+    /// Something in the background failed that no other place shows.
+    Trouble(Problem),
+}
+
+/// A tab with the plugin that draws it.
+#[derive(Clone, Debug, PartialEq)]
+pub struct TabOf {
+    pub plugin: String,
+    pub tab: Tab,
+}
+
+pub enum Preview {
+    /// `fresh` is false for the last known state, while the new one loads.
+    Doc {
+        doc: Arc<Doc>,
+        fresh: bool,
+    },
+    Done(Result<(), Problem>),
+}
+
+/// The items of one `[[sources]]` entry.
+struct Found {
+    /// Unique, also when two entries have the same name.
+    key: String,
+    source: Source,
+    items: BTreeMap<ItemId, Item>,
+    status: Status,
+    /// Stops the scan that runs now.
+    cancel: Cancel,
+}
+
+#[derive(Default)]
+struct State {
+    found: Vec<Found>,
+    marks: Marks,
+    /// Items of the live search. They go with the next search.
+    live: BTreeMap<ItemId, (String, Item)>,
+    version: u64,
+}
+
+type Listener = Box<dyn Fn(&Change) + Send + Sync>;
+type DocKey = (ItemId, String, String);
+
+pub struct Host {
+    world: Arc<dyn World>,
+    plugins: Vec<(Info, Arc<dyn Plugin>)>,
+    yours: Arc<Yours>,
+    config: RwLock<Arc<Config>>,
+    state: Mutex<State>,
+    catalog: RwLock<Arc<Catalog>>,
+    docs: Mutex<HashMap<DocKey, (u64, Arc<Doc>)>>,
+    listeners: RwLock<Vec<Listener>>,
+    /// A rebuild is on its way, so more news needs no other one.
+    building: AtomicBool,
+    /// Cancels the last live search.
+    search: Mutex<Cancel>,
+}
+
+#[derive(Serialize, Deserialize)]
+struct Snapshot {
+    /// The entry that brought them. Another entry must not use them.
+    source: Source,
+    items: Vec<Item>,
+}
+
+fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    mutex.lock().expect("no thread panics with the lock")
+}
+
+impl Host {
+    /// Show the last known state, then look again behind it.
+    pub fn start(world: Arc<dyn World>, plugins: Vec<Arc<dyn Plugin>>) -> Arc<Self> {
+        let yours = Arc::new(Yours::default());
+        let mut all: Vec<Arc<dyn Plugin>> = vec![Arc::clone(&yours) as _];
+        all.extend(plugins);
+        let host = Arc::new(Self {
+            world,
+            plugins: all
+                .into_iter()
+                .map(|plugin| (plugin.info(), plugin))
+                .collect(),
+            yours,
+            config: RwLock::new(Arc::new(Config::default())),
+            state: Mutex::default(),
+            catalog: RwLock::default(),
+            docs: Mutex::default(),
+            listeners: RwLock::default(),
+            building: AtomicBool::new(false),
+            search: Mutex::default(),
+        });
+        match host.read_marks() {
+            Ok(marks) => lock(&host.state).marks = marks,
+            Err(problem) => host.tell(&Change::Trouble(problem)),
+        }
+        let config = host
+            .world
+            .read(Place::Config, FILE)
+            .and_then(|text| Config::parse(text.as_deref().unwrap_or_default()));
+        let config = config.unwrap_or_else(|problem| {
+            // Work with the defaults, but say so: the user wrote something else.
+            host.tell(&Change::Trouble(problem));
+            Config::default()
+        });
+        host.use_config(config);
+        host.rebuild();
+        host.refresh(&[]);
+        host
+    }
+
+    pub fn on_change(&self, listener: impl Fn(&Change) + Send + Sync + 'static) {
+        self.listeners
+            .write()
+            .expect("the lock is fine")
+            .push(Box::new(listener));
+    }
+
+    fn tell(&self, change: &Change) {
+        for listener in self.listeners.read().expect("the lock is fine").iter() {
+            listener(change);
+        }
+    }
+
+    pub fn world(&self) -> &Arc<dyn World> {
+        &self.world
+    }
+
+    pub fn config(&self) -> Arc<Config> {
+        Arc::clone(&self.config.read().expect("the lock is fine"))
+    }
+
+    pub fn catalog(&self) -> Arc<Catalog> {
+        Arc::clone(&self.catalog.read().expect("the lock is fine"))
+    }
+
+    pub fn plugins(&self) -> impl Iterator<Item = &Info> {
+        self.plugins.iter().map(|(info, _)| info)
+    }
+
+    fn plugin(&self, id: &str) -> Option<Arc<dyn Plugin>> {
+        self.plugins
+            .iter()
+            .find(|(info, _)| info.id == id)
+            .map(|(_, plugin)| Arc::clone(plugin))
+    }
+
+    // ------------------------------------------------------------- config
+
+    /// Check, save and use a new config text.
+    pub fn write_config(self: &Arc<Self>, text: &str) -> Result<(), Problem> {
+        let config = Config::parse(text)?;
+        self.world.write(Place::Config, FILE, text)?;
+        self.use_config(config);
+        self.later();
+        self.refresh(&[]);
+        Ok(())
+    }
+
+    /// Read the file again after another program changed it.
+    pub fn reload_config(self: &Arc<Self>) -> Result<(), Problem> {
+        let text = self.world.read(Place::Config, FILE)?;
+        self.use_config(Config::parse(text.as_deref().unwrap_or_default())?);
+        self.later();
+        self.refresh(&[]);
+        Ok(())
+    }
+
+    fn use_config(self: &Arc<Self>, config: Config) {
+        let config = Arc::new(config);
+        self.yours.set(Arc::clone(&config));
+        for (info, plugin) in &self.plugins {
+            let settings = config.plugins.get(&info.id).cloned().unwrap_or_default();
+            if let Err(problem) = plugin.configure(&settings) {
+                self.tell(&Change::Trouble(problem));
+            }
+        }
+        let mut state = lock(&self.state);
+        let mut old = std::mem::take(&mut state.found);
+        let mut names = HashMap::<&str, usize>::new();
+        for source in config.sources.iter().filter(|source| !source.off) {
+            let count = names.entry(source.name()).or_default();
+            *count += 1;
+            let key = match count {
+                1 => source.name().to_string(),
+                count => format!("{}-{count}", source.name()),
+            };
+            let known = old.iter().position(|found| found.source == *source);
+            let found = match known {
+                Some(at) => Found {
+                    key,
+                    ..old.swap_remove(at)
+                },
+                None => Found {
+                    items: self.read_snapshot(&key, source),
+                    status: Status {
+                        source: source.name().to_string(),
+                        plugin: source.plugin.clone(),
+                        ..Status::default()
+                    },
+                    key,
+                    source: source.clone(),
+                    cancel: Cancel::default(),
+                },
+            };
+            state.found.push(found);
+        }
+        for gone in old {
+            gone.cancel.cancel();
+        }
+        drop(state);
+        *self.config.write().expect("the lock is fine") = config;
+        self.tell(&Change::Config);
+    }
+
+    // -------------------------------------------------------------- items
+
+    fn snapshot_name(key: &str) -> String {
+        format!("items/{}.json", file_name(key))
+    }
+
+    fn read_snapshot(&self, key: &str, source: &Source) -> BTreeMap<ItemId, Item> {
+        // A cache that cannot be read is no cache.
+        self.world
+            .read(Place::Cache, &Self::snapshot_name(key))
+            .ok()
+            .flatten()
+            .and_then(|text| serde_json::from_str::<Snapshot>(&text).ok())
+            .filter(|snapshot| snapshot.source == *source)
+            .map(|snapshot| {
+                let items = snapshot.items.into_iter();
+                items.map(|item| (item.id.clone(), item)).collect()
+            })
+            .unwrap_or_default()
+    }
+
+    fn write_snapshot(&self, at: usize) {
+        let state = lock(&self.state);
+        let Some(found) = state.found.get(at) else {
+            return;
+        };
+        let snapshot = Snapshot {
+            source: found.source.clone(),
+            items: found.items.values().cloned().collect(),
+        };
+        let name = Self::snapshot_name(&found.key);
+        drop(state);
+        let saved = serde_json::to_string(&snapshot)
+            .map_err(|error| Problem::new("Cannot save the list").because(error))
+            .and_then(|text| self.world.write(Place::Cache, &name, &text));
+        if let Err(problem) = saved {
+            self.tell(&Change::Trouble(problem));
+        }
+    }
+
+    /// Look at the sources again. With `changed`, only at these paths.
+    pub fn refresh(self: &Arc<Self>, changed: &[String]) {
+        let count = lock(&self.state).found.len();
+        for at in 0..count {
+            self.scan(at, changed);
+        }
+    }
+
+    fn scan(self: &Arc<Self>, at: usize, changed: &[String]) {
+        let (key, plugin, scan, cancel) = {
+            let mut state = lock(&self.state);
+            let found = &mut state.found[at];
+            // A full look replaces the one before; a small one runs beside it.
+            if changed.is_empty() {
+                found.cancel.cancel();
+                found.cancel = Cancel::default();
+            }
+            found.status.loading = true;
+            let scan = Scan {
+                source: found.source.name().to_string(),
+                options: Value::Object(found.source.options.clone()),
+                changed: changed.to_vec(),
+                search: None,
+            };
+            let key = found.key.clone();
+            (key, found.source.plugin.clone(), scan, found.cancel.clone())
+        };
+        let host = Arc::clone(self);
+        let seen = Mutex::new(HashSet::new());
+        let partial = !changed.is_empty();
+        let sink = Sink::new(cancel.clone(), move |event| {
+            // A look at a few paths cannot know that the rest is gone.
+            if partial && matches!(event, Event::Item(Batch::Complete)) {
+                return;
+            }
+            host.scanned(&key, &cancel, &seen, event);
+        });
+        match self.plugin(&plugin) {
+            Some(plugin) => {
+                let job = Box::new(move || plugin.scan(&scan, sink));
+                self.world.spawn(false, job);
+            }
+            None => sink.done(Err(Problem::new(format!(
+                "There is no plugin {plugin:?} for this source"
+            )))),
+        }
+    }
+
+    fn scanned(
+        self: &Arc<Self>,
+        key: &str,
+        cancel: &Cancel,
+        seen: &Mutex<HashSet<ItemId>>,
+        event: Event<Batch>,
+    ) {
+        let mut state = lock(&self.state);
+        let Some(at) = state.found.iter().position(|found| found.key == key) else {
+            return;
+        };
+        if cancel.is_cancelled() {
+            return;
+        }
+        let found = &mut state.found[at];
+        let mut finished = false;
+        match event {
+            Event::Item(Batch::Put(items)) => {
+                let mut seen = lock(seen);
+                for item in items {
+                    seen.insert(item.id.clone());
+                    found.items.insert(item.id.clone(), item);
+                }
+            }
+            Event::Item(Batch::Gone(ids)) => {
+                for id in ids {
+                    found.items.remove(&id);
+                }
+            }
+            Event::Item(Batch::Complete) => {
+                let seen = lock(seen);
+                found.items.retain(|id, _| seen.contains(id));
+            }
+            Event::Done(result) => {
+                found.status.loading = false;
+                found.status.problem = result.err();
+                finished = found.status.problem.is_none();
+            }
+        }
+        found.status.items = found.items.len();
+        drop(state);
+        self.later();
+        if finished {
+            self.write_snapshot(at);
+        }
+    }
+
+    /// Search beyond the lists, for example on GitHub. What it finds joins the
+    /// catalog until the next search. An empty text ends the search.
+    pub fn search(self: &Arc<Self>, text: &str) {
+        let cancel = Cancel::default();
+        std::mem::replace(&mut *lock(&self.search), cancel.clone()).cancel();
+        let sources = {
+            let mut state = lock(&self.state);
+            let had = !state.live.is_empty();
+            state.live.clear();
+            if text.is_empty() {
+                drop(state);
+                if had {
+                    self.later();
+                }
+                return;
+            }
+            let found = state.found.iter();
+            found.map(|found| found.source.clone()).collect::<Vec<_>>()
+        };
+        for source in sources {
+            let Some(plugin) = self.plugin(&source.plugin) else {
+                continue;
+            };
+            let name = source.name().to_string();
+            let scan = Scan {
+                source: name.clone(),
+                options: Value::Object(source.options),
+                changed: Vec::new(),
+                search: Some(text.to_string()),
+            };
+            let host = Arc::clone(self);
+            let sink = Sink::new(cancel.clone(), move |event| match event {
+                Event::Item(Batch::Put(items)) => {
+                    let mut state = lock(&host.state);
+                    for item in items {
+                        state.live.insert(item.id.clone(), (name.clone(), item));
+                    }
+                    drop(state);
+                    host.later();
+                }
+                Event::Done(Err(problem)) => host.tell(&Change::Trouble(problem)),
+                _ => {}
+            });
+            self.world
+                .spawn(true, Box::new(move || plugin.scan(&scan, sink)));
+        }
+    }
+
+    /// Build the catalog soon. Many calls in a row build it once.
+    fn later(self: &Arc<Self>) {
+        if !self.building.swap(true, Ordering::SeqCst) {
+            let host = Arc::clone(self);
+            self.world.spawn(true, Box::new(move || host.rebuild()));
+        }
+    }
+
+    fn rebuild(&self) {
+        self.building.store(false, Ordering::SeqCst);
+        let config = self.config();
+        let mut state = lock(&self.state);
+        state.version += 1;
+        let listed = state.found.iter().flat_map(|found| {
+            let name = found.source.name();
+            found.items.values().map(move |item| (name, item))
+        });
+        let live = state
+            .live
+            .values()
+            .map(|(name, item)| (name.as_str(), item));
+        let mut catalog = catalog::build(
+            listed.chain(live),
+            &state.marks,
+            &config.rules,
+            self.world.now(),
+        );
+        catalog.version = state.version;
+        catalog.sources = state
+            .found
+            .iter()
+            .map(|found| found.status.clone())
+            .collect();
+        // Inside the lock, so an older build never replaces a newer one.
+        *self.catalog.write().expect("the lock is fine") = Arc::new(catalog);
+        drop(state);
+        self.tell(&Change::Catalog);
+    }
+
+    // -------------------------------------------------------------- marks
+
+    fn read_marks(&self) -> Result<Marks, Problem> {
+        let Some(text) = self.world.read(Place::User, MARKS)? else {
+            return Ok(Marks::new());
+        };
+        serde_json::from_str(&text)
+            .map_err(|error| Problem::new("Cannot read your tags and notes").because(error))
+    }
+
+    /// Change what the user said about an item. Nothing changes when it cannot
+    /// be saved.
+    pub fn mark(
+        self: &Arc<Self>,
+        id: &ItemId,
+        change: impl FnOnce(&mut Mark),
+    ) -> Result<(), Problem> {
+        // An item that merged into another one keeps one mark.
+        let id = self
+            .catalog()
+            .get(id)
+            .map_or_else(|| id.clone(), |entry| entry.item.id.clone());
+        let mut state = lock(&self.state);
+        let mut marks = state.marks.clone();
+        let mark = marks.entry(id.clone()).or_default();
+        change(mark);
+        if *mark == Mark::default() {
+            marks.remove(&id);
+        }
+        let text = serde_json::to_string_pretty(&marks)
+            .map_err(|error| Problem::new("Cannot save your change").because(error))?;
+        self.world.write(Place::User, MARKS, &text)?;
+        state.marks = marks;
+        drop(state);
+        self.later();
+        Ok(())
+    }
+
+    pub fn marked(&self, id: &ItemId) -> Mark {
+        lock(&self.state).marks.get(id).cloned().unwrap_or_default()
+    }
+
+    /// The user opened the item now.
+    pub fn opened(self: &Arc<Self>, id: &ItemId) -> Result<(), Problem> {
+        let now = self.world.now();
+        self.mark(id, |mark| mark.opened = Some(now))
+    }
+
+    // ----------------------------------------------------------- previews
+
+    pub fn tabs(&self, item: &Item) -> Vec<TabOf> {
+        let mut tabs = self
+            .plugins
+            .iter()
+            .flat_map(|(info, plugin)| {
+                plugin.tabs(item).into_iter().map(|tab| TabOf {
+                    plugin: info.id.clone(),
+                    tab,
+                })
+            })
+            .collect::<Vec<_>>();
+        tabs.sort_by_key(|tab| -tab.tab.rank);
+        tabs
+    }
+
+    /// The last known state comes at once, the fresh one follows. Cancel it
+    /// when the user moves on.
+    pub fn preview(
+        self: &Arc<Self>,
+        item: &Item,
+        tab: &TabOf,
+        answer: impl Fn(Preview) + Send + Sync + 'static,
+    ) -> Cancel {
+        let cancel = Cancel::default();
+        let key = (item.id.clone(), tab.plugin.clone(), tab.tab.id.clone());
+        if let Some(doc) = self.known_doc(&key) {
+            answer(Preview::Doc { doc, fresh: false });
+        }
+        let host = Arc::clone(self);
+        let last = Mutex::new(None);
+        let sink = Sink::new(cancel.clone(), move |event| match event {
+            Event::Item(doc) => {
+                let doc = Arc::new(doc);
+                *lock(&last) = Some(Arc::clone(&doc));
+                answer(Preview::Doc { doc, fresh: true });
+            }
+            Event::Done(result) => {
+                // Keep only what came to a good end.
+                if let (Ok(()), Some(doc)) = (&result, lock(&last).take()) {
+                    host.keep_doc(&key, doc);
+                }
+                answer(Preview::Done(result));
+            }
+        });
+        match self.plugin(&tab.plugin) {
+            Some(plugin) => {
+                let (item, tab) = (item.clone(), tab.tab.id.clone());
+                let job = Box::new(move || plugin.preview(&item, &tab, sink));
+                self.world.spawn(true, job);
+            }
+            None => sink.done(Err(Problem::new("The plugin of this preview is gone"))),
+        }
+        cancel
+    }
+
+    fn doc_name((item, plugin, tab): &DocKey) -> String {
+        format!(
+            "previews/{}.json",
+            file_name(&format!("{plugin} {tab} {item}"))
+        )
+    }
+
+    fn known_doc(&self, key: &DocKey) -> Option<Arc<Doc>> {
+        let mut docs = lock(&self.docs);
+        let turn = docs.values().map(|(turn, _)| *turn).max().unwrap_or(0) + 1;
+        if let Some((used, doc)) = docs.get_mut(key) {
+            *used = turn;
+            return Some(Arc::clone(doc));
+        }
+        let text = self.world.read(Place::Cache, &Self::doc_name(key)).ok()??;
+        let doc = Arc::new(serde_json::from_str::<Doc>(&text).ok()?);
+        docs.insert(key.clone(), (turn, Arc::clone(&doc)));
+        Some(doc)
+    }
+
+    fn keep_doc(&self, key: &DocKey, doc: Arc<Doc>) {
+        let mut docs = lock(&self.docs);
+        if docs.get(key).is_some_and(|(_, known)| *known == doc) {
+            return;
+        }
+        let turn = docs.values().map(|(turn, _)| *turn).max().unwrap_or(0) + 1;
+        docs.insert(key.clone(), (turn, Arc::clone(&doc)));
+        if docs.len() > WARM {
+            let oldest = docs.iter().min_by_key(|(_, (turn, _))| *turn);
+            if let Some(oldest) = oldest.map(|(key, _)| key.clone()) {
+                docs.remove(&oldest);
+            }
+        }
+        drop(docs);
+        let saved = serde_json::to_string(&*doc)
+            .map_err(|error| Problem::new("Cannot save a preview").because(error))
+            .and_then(|text| self.world.write(Place::Cache, &Self::doc_name(key), &text));
+        if let Err(problem) = saved {
+            self.tell(&Change::Trouble(problem));
+        }
+    }
+
+    // ------------------------------------------------------------ actions
+
+    pub fn actions(&self, item: &Item) -> Vec<Action> {
+        self.gather(|plugin| plugin.actions(item))
+    }
+
+    pub fn creators(&self, near: Option<&Item>) -> Vec<Action> {
+        self.gather(|plugin| plugin.creators(near))
+    }
+
+    fn gather(&self, ask: impl Fn(&dyn Plugin) -> Vec<Action>) -> Vec<Action> {
+        let mut actions = self
+            .plugins
+            .iter()
+            .flat_map(|(info, plugin)| {
+                ask(plugin.as_ref()).into_iter().map(|mut action| {
+                    action.plugin.clone_from(&info.id);
+                    action
+                })
+            })
+            .collect::<Vec<_>>();
+        actions.sort_by_key(|action| -action.rank);
+        actions
+    }
+
+    /// Run an action. The front end performs the effect of its outcome.
+    pub fn run(
+        self: &Arc<Self>,
+        item: Option<&Item>,
+        action: &Action,
+        values: &Values,
+        news: impl Fn(Event<Step>) + Send + Sync + 'static,
+    ) -> Cancel {
+        let cancel = Cancel::default();
+        let host = Arc::clone(self);
+        let sink = Sink::new(cancel.clone(), move |event| {
+            if let Event::Item(Step::Finished(outcome)) = &event {
+                if !outcome.changed.is_empty() {
+                    host.refresh(&outcome.changed);
+                }
+            }
+            news(event);
+        });
+        let mut all = action.values.clone();
+        all.extend(values.clone());
+        // An action of the host itself has no plugin.
+        let plugin = if action.plugin.is_empty() {
+            user::ID
+        } else {
+            &action.plugin
+        };
+        match self.plugin(plugin) {
+            Some(plugin) => {
+                let (item, id) = (item.cloned(), action.id.clone());
+                let job = Box::new(move || plugin.run(item.as_ref(), &id, &all, sink));
+                self.world.spawn(true, job);
+            }
+            None => sink.done(Err(Problem::new("The plugin of this action is gone"))),
+        }
+        cancel
+    }
+
+    pub fn suggest(
+        &self,
+        item: Option<&Item>,
+        action: &Action,
+        field: &str,
+        values: &Values,
+        answer: impl Fn(Event<Vec<Suggestion>>) + Send + Sync + 'static,
+    ) -> Cancel {
+        let cancel = Cancel::default();
+        let sink = Sink::new(cancel.clone(), answer);
+        if let Some(plugin) = self.plugin(&action.plugin) {
+            let (item, id) = (item.cloned(), action.id.clone());
+            let (field, values) = (field.to_string(), values.clone());
+            let job = Box::new(move || {
+                plugin.suggest(item.as_ref(), &id, &field, &values, sink);
+            });
+            self.world.spawn(true, job);
+        }
+        cancel
+    }
+
+    pub fn outlook(&self, item: Option<&Item>, action: &Action, values: &Values) -> Outlook {
+        self.plugin(&action.plugin)
+            .map(|plugin| plugin.outlook(item, &action.id, values))
+            .unwrap_or_default()
+    }
+}
+
+/// A short name that is safe for a file and different for different texts.
+fn file_name(text: &str) -> String {
+    let mut hash = 0xcbf2_9ce4_8422_2325_u64;
+    for byte in text.bytes() {
+        hash = (hash ^ u64::from(byte)).wrapping_mul(0x0100_0000_01b3);
+    }
+    let mut name = text
+        .chars()
+        .map(|ch| if ch.is_ascii_alphanumeric() { ch } else { '-' })
+        .collect::<String>();
+    let start = name.len().saturating_sub(40);
+    name.drain(..start);
+    format!("{name}-{hash:016x}")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{doc::Block, world::Job};
+
+    /// Runs every job at once or when told, and keeps files in memory.
+    #[derive(Default)]
+    struct Desk {
+        files: Mutex<HashMap<(Place, String), String>>,
+        jobs: Mutex<Vec<Job>>,
+        full: AtomicBool,
+    }
+
+    impl Desk {
+        fn work(&self) {
+            loop {
+                let jobs = std::mem::take(&mut *lock(&self.jobs));
+                if jobs.is_empty() {
+                    return;
+                }
+                for job in jobs {
+                    job();
+                }
+            }
+        }
+    }
+
+    impl World for Desk {
+        fn now(&self) -> i64 {
+            1_000
+        }
+        fn spawn(&self, _: bool, job: Job) {
+            lock(&self.jobs).push(job);
+        }
+        fn read(&self, place: Place, name: &str) -> Result<Option<String>, Problem> {
+            Ok(lock(&self.files).get(&(place, name.to_string())).cloned())
+        }
+        fn write(&self, place: Place, name: &str, text: &str) -> Result<(), Problem> {
+            if self.full.load(Ordering::SeqCst) {
+                return Err(Problem::new("The disk is full"));
+            }
+            lock(&self.files).insert((place, name.to_string()), text.to_string());
+            Ok(())
+        }
+    }
+
+    /// Brings the names in `names`, or fails when there are none.
+    #[derive(Default)]
+    struct Fake {
+        names: Mutex<Vec<&'static str>>,
+    }
+
+    impl Plugin for Fake {
+        fn info(&self) -> Info {
+            Info {
+                id: "fake".to_string(),
+                ..Info::default()
+            }
+        }
+        fn scan(&self, scan: &Scan, sink: Sink<Batch>) {
+            let item = |name: &str| Item::new(ItemId::new(format!("fake:{name}")), "repo", name);
+            if let Some(text) = &scan.search {
+                sink.put(Batch::Put(vec![item(text)]));
+                return sink.done(Ok(()));
+            }
+            let names = lock(&self.names).clone();
+            if names.is_empty() {
+                sink.put(Batch::Put(vec![item("half")]));
+                return sink.done(Err(Problem::new("No network")));
+            }
+            sink.put(Batch::Put(names.into_iter().map(item).collect()));
+            sink.put(Batch::Complete);
+            sink.done(Ok(()));
+        }
+        fn tabs(&self, _: &Item) -> Vec<Tab> {
+            vec![Tab {
+                id: "about".to_string(),
+                title: "About".to_string(),
+                icon: None,
+                rank: 0,
+                load: crate::plugin::Load::Auto,
+                promote: false,
+            }]
+        }
+        fn preview(&self, item: &Item, _: &str, sink: Sink<Doc>) {
+            let count = lock(&self.names).len();
+            let text = format!("{} {count}", item.name);
+            sink.put(Doc::of([Block::Note { text }]));
+            sink.done(Ok(()));
+        }
+    }
+
+    fn host(desk: &Arc<Desk>, fake: &Arc<Fake>) -> Arc<Host> {
+        lock(&desk.files)
+            .entry((Place::Config, FILE.to_string()))
+            .or_insert_with(|| "[[sources]]\nplugin = \"fake\"\n".to_string());
+        let host = Host::start(Arc::clone(desk) as _, vec![Arc::clone(fake) as _]);
+        desk.work();
+        host
+    }
+
+    fn names(host: &Host) -> Vec<String> {
+        let catalog = host.catalog();
+        let entries = catalog.entries.iter();
+        entries.map(|entry| entry.item.name.clone()).collect()
+    }
+
+    #[test]
+    fn a_failed_look_loses_nothing() {
+        let (desk, fake) = (Arc::new(Desk::default()), Arc::new(Fake::default()));
+        *lock(&fake.names) = vec!["reef", "tide"];
+        let first = host(&desk, &fake);
+        assert_eq!(names(&first), ["reef", "tide"]);
+
+        // The next start has no network. It shows the last list and says why.
+        lock(&fake.names).clear();
+        let second = host(&desk, &fake);
+        assert_eq!(names(&second), ["half", "reef", "tide"]);
+        let status = &second.catalog().sources[0];
+        assert!(!status.loading && status.problem.is_some());
+
+        *lock(&fake.names) = vec!["tide"];
+        second.refresh(&[]);
+        desk.work();
+        assert_eq!(names(&second), ["tide"], "a complete list removes the rest");
+        *lock(&fake.names) = vec!["reef"];
+        second.refresh(&["/one/path".to_string()]);
+        desk.work();
+        assert_eq!(
+            names(&second),
+            ["reef", "tide"],
+            "a small look removes nothing"
+        );
+        assert!(second.catalog().sources[0].problem.is_none());
+    }
+
+    #[test]
+    fn the_last_list_shows_before_any_plugin_ran() {
+        let (desk, fake) = (Arc::new(Desk::default()), Arc::new(Fake::default()));
+        *lock(&fake.names) = vec!["reef"];
+        host(&desk, &fake);
+        let again = Host::start(Arc::clone(&desk) as _, vec![Arc::clone(&fake) as _]);
+        assert_eq!(names(&again), ["reef"]);
+    }
+
+    #[test]
+    fn marks_survive_and_need_a_disk() {
+        let (desk, fake) = (Arc::new(Desk::default()), Arc::new(Fake::default()));
+        *lock(&fake.names) = vec!["reef"];
+        let id = ItemId::new("fake:reef");
+        let first = host(&desk, &fake);
+        first
+            .mark(&id, |mark| mark.tags = Some(vec!["sea".to_string()]))
+            .expect("it saves");
+        first.opened(&id).expect("it saves");
+        let second = host(&desk, &fake);
+        let catalog = second.catalog();
+        let item = &catalog.get(&id).expect("it is there").item;
+        assert_eq!(
+            (item.tags.as_slice(), item.opened),
+            (&["sea".to_string()][..], Some(1_000))
+        );
+
+        desk.full.store(true, Ordering::SeqCst);
+        assert!(second.mark(&id, |mark| mark.tags = None).is_err());
+        assert!(second.marked(&id).tags.is_some(), "nothing changed");
+    }
+
+    #[test]
+    fn a_live_search_joins_and_leaves() {
+        let (desk, fake) = (Arc::new(Desk::default()), Arc::new(Fake::default()));
+        *lock(&fake.names) = vec!["reef"];
+        let host = host(&desk, &fake);
+        host.search("whale");
+        host.search("shark");
+        desk.work();
+        assert_eq!(
+            names(&host),
+            ["reef", "shark"],
+            "only the last search counts"
+        );
+        host.search("");
+        desk.work();
+        assert_eq!(names(&host), ["reef"]);
+    }
+
+    #[test]
+    fn a_preview_shows_what_it_knew_first() {
+        let (desk, fake) = (Arc::new(Desk::default()), Arc::new(Fake::default()));
+        *lock(&fake.names) = vec!["reef"];
+        let host = host(&desk, &fake);
+        let item = host.catalog().entries[0].item.clone();
+        let tab = host.tabs(&item).remove(0);
+        let look = || {
+            let seen = Arc::new(Mutex::new(Vec::new()));
+            let put = Arc::clone(&seen);
+            host.preview(&item, &tab, move |answer| {
+                if let Preview::Doc { doc, fresh } = answer {
+                    let Block::Note { text } = &doc.blocks[0] else {
+                        panic!("a note");
+                    };
+                    lock(&put).push((text.clone(), fresh));
+                }
+            });
+            desk.work();
+            let seen = lock(&seen).clone();
+            seen
+        };
+        assert_eq!(look(), [("reef 1".to_string(), true)]);
+        lock(&fake.names).push("tide");
+        assert_eq!(
+            look(),
+            [("reef 1".to_string(), false), ("reef 2".to_string(), true)]
+        );
+    }
+
+    #[test]
+    fn a_bad_config_changes_nothing() {
+        let (desk, fake) = (Arc::new(Desk::default()), Arc::new(Fake::default()));
+        *lock(&fake.names) = vec!["reef"];
+        let host = host(&desk, &fake);
+        assert!(host.write_config("[look]\nthem = 1\n").is_err());
+        assert_eq!(names(&host), ["reef"]);
+        host.write_config("sources = []\n").expect("valid");
+        desk.work();
+        assert!(names(&host).is_empty());
+    }
+}

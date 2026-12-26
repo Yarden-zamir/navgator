@@ -1,0 +1,13 @@
+[package]
+name = "navgator-cli"
+version = "0.0.0"
+edition = "2021"
+description = "navgator for the shell and for agents"
+license = "MIT"
+repository = "https://github.com/Yarden-zamir/navgator"
+publish = false
+
+[dependencies]
+navgator-core = { path = "../core" }
+navgator-local = { path = "../local" }
+serde_json = "1"

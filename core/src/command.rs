@@ -1,0 +1,327 @@
+//! Everything the user can tell the app to do, in one table. Buttons, menus,
+//! the footer, the key hints and the `>` search all read it, so a control can
+//! never show a wrong key.
+
+use serde::{Deserialize, Serialize};
+use std::{collections::BTreeMap, fmt, str::FromStr};
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct Mods {
+    pub cmd: bool,
+    pub ctrl: bool,
+    pub alt: bool,
+    pub shift: bool,
+}
+
+/// A key with its modifiers, written `cmd+shift+k`.
+#[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct Chord {
+    pub mods: Mods,
+    /// Lower case, as gpui names it: `a`, `enter`, `up`, `f1`, `,`.
+    pub key: String,
+}
+
+impl FromStr for Chord {
+    type Err = String;
+
+    fn from_str(text: &str) -> Result<Self, String> {
+        let mut mods = Mods::default();
+        let mut key = None;
+        // `cmd++` is the plus key.
+        let parts = match text.strip_suffix("++") {
+            Some(rest) => rest.split('+').chain(["+"]).collect::<Vec<_>>(),
+            None if text == "+" => vec!["+"],
+            None => text.split('+').collect(),
+        };
+        for part in parts {
+            match part.trim().to_ascii_lowercase().as_str() {
+                "cmd" | "super" | "command" => mods.cmd = true,
+                "ctrl" | "control" => mods.ctrl = true,
+                "alt" | "opt" | "option" => mods.alt = true,
+                "shift" => mods.shift = true,
+                "" => return Err(format!("{text:?} has an empty part")),
+                name if key.is_none() => {
+                    key = Some(match name {
+                        "esc" => "escape".to_string(),
+                        "return" => "enter".to_string(),
+                        name => name.to_string(),
+                    });
+                }
+                _ => return Err(format!("{text:?} has two keys")),
+            }
+        }
+        let key = key.ok_or_else(|| format!("{text:?} has no key"))?;
+        Ok(Self { mods, key })
+    }
+}
+
+impl fmt::Display for Chord {
+    fn fmt(&self, out: &mut fmt::Formatter<'_>) -> fmt::Result {
+        for (held, name) in [
+            (self.mods.cmd, "cmd"),
+            (self.mods.ctrl, "ctrl"),
+            (self.mods.alt, "alt"),
+            (self.mods.shift, "shift"),
+        ] {
+            if held {
+                write!(out, "{name}+")?;
+            }
+        }
+        out.write_str(&self.key)
+    }
+}
+
+impl Chord {
+    /// The signs that macOS menus use: `⇧⌘K`.
+    pub fn signs(&self) -> String {
+        let mut signs = [
+            (self.mods.ctrl, '⌃'),
+            (self.mods.alt, '⌥'),
+            (self.mods.shift, '⇧'),
+            (self.mods.cmd, '⌘'),
+        ]
+        .into_iter()
+        .filter_map(|(held, sign)| held.then_some(sign))
+        .collect::<String>();
+        let key = match self.key.as_str() {
+            "enter" => "↵",
+            "escape" => "esc",
+            "tab" => "⇥",
+            "space" => "space",
+            "backspace" => "⌫",
+            "delete" => "⌦",
+            "up" => "↑",
+            "down" => "↓",
+            "left" => "←",
+            "right" => "→",
+            "pageup" => "⇞",
+            "pagedown" => "⇟",
+            key => return signs + &key.to_uppercase(),
+        };
+        signs.push_str(key);
+        signs
+    }
+}
+
+/// Where a key means something. The inner place wins over `Always`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum Where {
+    Always,
+    List,
+    Preview,
+    Menu,
+    Form,
+}
+
+macro_rules! commands {
+    ($($name:ident $id:literal $title:literal $icon:literal $place:ident [$($key:literal),*];)*) => {
+        #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+        pub enum Command { $($name),* }
+
+        impl Command {
+            pub const ALL: &'static [Self] = &[$(Self::$name),*];
+
+            /// The name in the config.
+            pub fn id(self) -> &'static str { match self { $(Self::$name => $id),* } }
+            pub fn title(self) -> &'static str { match self { $(Self::$name => $title),* } }
+            pub fn icon(self) -> &'static str { match self { $(Self::$name => $icon),* } }
+            pub fn place(self) -> Where { match self { $(Self::$name => Where::$place),* } }
+            fn keys(self) -> &'static [&'static str] { match self { $(Self::$name => &[$($key),*]),* } }
+        }
+    };
+}
+
+commands! {
+    Open "open" "Open" "\u{f08e}" List ["enter"];
+    Actions "actions" "Actions" "\u{f0e7}" Always ["cmd+k", "ctrl+enter"];
+    Create "create" "New" "\u{f067}" Always ["cmd+n", "ctrl+n"];
+    CopyPath "copy-path" "Copy path" "\u{f0c5}" Always ["cmd+shift+c", "ctrl+y"];
+    OpenPage "open-page" "Open page in the browser" "\u{f09b}" Always ["cmd+o"];
+    EditTags "edit-tags" "Edit tags" "\u{f02b}" Always ["ctrl+t"];
+    EditNote "edit-note" "Edit note" "\u{f249}" Always ["cmd+shift+n"];
+    Rename "rename" "Change the name shown" "\u{f246}" List ["f2"];
+    Hide "hide" "Hide from the list" "\u{f070}" Always [];
+    Up "up" "Up" "\u{f062}" List ["up"];
+    Down "down" "Down" "\u{f063}" List ["down"];
+    Fold "fold" "Fold, or go to the parent" "\u{f104}" List ["left"];
+    Unfold "unfold" "Unfold, or go inside" "\u{f105}" List ["right"];
+    PreviousSibling "previous-sibling" "Previous on this level" "\u{f102}" List ["alt+up"];
+    NextSibling "next-sibling" "Next on this level" "\u{f103}" List ["alt+down"];
+    FoldAll "fold-all" "Fold everything" "\u{f066}" List ["cmd+shift+left"];
+    UnfoldAll "unfold-all" "Unfold everything" "\u{f065}" List ["cmd+shift+right"];
+    PageUp "page-up" "Page up" "\u{f102}" List ["pageup"];
+    PageDown "page-down" "Page down" "\u{f103}" List ["pagedown"];
+    First "first" "First" "\u{f102}" List ["cmd+up"];
+    Last "last" "Last" "\u{f103}" List ["cmd+down"];
+    NextPane "next-pane" "Next pane" "\u{f061}" Always ["tab"];
+    PreviousPane "previous-pane" "Previous pane" "\u{f060}" Always ["shift+tab"];
+    FocusList "focus-list" "Go to the list" "\u{f03a}" Always ["cmd+1", "cmd+f", "cmd+l"];
+    FocusPreview "focus-preview" "Go to the preview" "\u{f06e}" Always ["cmd+2"];
+    NextTab "next-tab" "Next preview" "\u{f061}" Always ["cmd+shift+]", "ctrl+tab"];
+    PreviousTab "previous-tab" "Previous preview" "\u{f060}" Always ["cmd+shift+[", "ctrl+shift+tab"];
+    WidePreview "wide-preview" "Widen the preview" "\u{f065}" Always ["cmd+shift+enter"];
+    ReloadPreview "reload-preview" "Reload this preview" "\u{f021}" Preview ["cmd+shift+r"];
+    Sort "sort" "Sort" "\u{f0dc}" Always ["cmd+s"];
+    Group "group" "Group by folder" "\u{f07c}" Always ["cmd+g"];
+    Remotes "remotes" "Remote branches" "\u{f0c2}" Always ["ctrl+o"];
+    Commands "commands" "Search commands and settings" "\u{f120}" Always ["cmd+shift+p"];
+    Themes "themes" "Themes" "\u{f1fc}" Always ["cmd+t"];
+    Settings "settings" "Settings" "\u{f013}" Always ["cmd+,"];
+    Sources "sources" "Add a source" "\u{f1c0}" Always [];
+    Keys "keys" "Keys" "\u{f11c}" Always ["f1", "cmd+/"];
+    Bigger "bigger" "Bigger" "\u{f00e}" Always ["cmd+=", "cmd++"];
+    Smaller "smaller" "Smaller" "\u{f010}" Always ["cmd+-"];
+    NormalSize "normal-size" "Normal size" "\u{f002}" Always ["cmd+0"];
+    Density "density" "Row height" "\u{f0c9}" Always [];
+    Refresh "refresh" "Look again" "\u{f021}" Always ["cmd+r"];
+    Back "back" "Back" "\u{f060}" Always ["escape"];
+    Leave "leave" "Hide navgator" "\u{f00d}" Always ["cmd+w"];
+    Confirm "confirm" "Do it" "\u{f00c}" Form ["enter"];
+    Accept "accept" "Take the suggestion" "\u{f054}" Form ["tab"];
+    MenuUp "menu-up" "Up" "\u{f062}" Menu ["up"];
+    MenuDown "menu-down" "Down" "\u{f063}" Menu ["down"];
+    MenuPick "menu-pick" "Choose" "\u{f00c}" Menu ["enter"];
+    EditEntry "edit-entry" "Edit this entry" "\u{f044}" Menu ["cmd+e"];
+}
+
+/// What a key does: a command, an action of the config, or nothing.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Bound {
+    Command(Command),
+    Action(String),
+    Off,
+}
+
+#[derive(Clone, Debug)]
+pub struct Keymap {
+    bound: BTreeMap<(Where, Chord), Bound>,
+}
+
+impl Default for Keymap {
+    fn default() -> Self {
+        let mut bound = BTreeMap::new();
+        for &command in Command::ALL {
+            for key in command.keys() {
+                let chord = key.parse().expect("a built-in key is valid");
+                bound.insert((command.place(), chord), Bound::Command(command));
+            }
+        }
+        Self { bound }
+    }
+}
+
+impl Keymap {
+    /// The built-in keys with the `[keys]` of the config on top:
+    /// `"cmd+j" = "actions"`, `"cmd+t" = "off"` or `"cmd+1" = "open-t3"` for
+    /// an action id.
+    pub fn with(keys: &BTreeMap<String, String>) -> Result<Self, String> {
+        let mut keymap = Self::default();
+        for (key, name) in keys {
+            let chord = key
+                .parse::<Chord>()
+                .map_err(|error| format!("keys.{key:?}: {error}"))?;
+            let command = Command::ALL.iter().find(|command| command.id() == name);
+            // A key has one meaning, wherever it had others before.
+            let place = command.map_or(Where::Always, |command| command.place());
+            if place == Where::Always {
+                keymap.bound.retain(|(_, have), _| *have != chord);
+            }
+            let bound = match (command, name.as_str()) {
+                (Some(command), _) => Bound::Command(*command),
+                (None, "off") => Bound::Off,
+                (None, action) => Bound::Action(action.to_string()),
+            };
+            keymap.bound.insert((place, chord), bound);
+        }
+        Ok(keymap)
+    }
+
+    pub fn find(&self, place: Where, chord: &Chord) -> Option<&Bound> {
+        [place, Where::Always]
+            .into_iter()
+            .find_map(|place| self.bound.get(&(place, chord.clone())))
+    }
+
+    /// The keys of a command, the shortest first.
+    pub fn chords(&self, wanted: &Bound) -> Vec<&Chord> {
+        let mut chords = self
+            .bound
+            .iter()
+            .filter(|(_, bound)| *bound == wanted)
+            .map(|((_, chord), _)| chord)
+            .collect::<Vec<_>>();
+        let weight = |chord: &Chord| {
+            let mods = chord.mods;
+            [mods.cmd, mods.ctrl, mods.alt, mods.shift]
+                .iter()
+                .filter(|held| **held)
+                .count()
+        };
+        // Cmd is the key that people on a Mac expect.
+        chords.sort_by_key(|chord| (weight(chord), !chord.mods.cmd, chord.key.len()));
+        chords
+    }
+
+    pub fn chord(&self, command: Command) -> Option<&Chord> {
+        self.chords(&Bound::Command(command)).into_iter().next()
+    }
+
+    pub fn all(&self) -> impl Iterator<Item = (Where, &Chord, &Bound)> {
+        self.bound
+            .iter()
+            .map(|((place, chord), bound)| (*place, chord, bound))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn chords_read_and_show() {
+        for (text, back, signs) in [
+            ("cmd+shift+k", "cmd+shift+k", "⇧⌘K"),
+            ("Option+Up", "alt+up", "⌥↑"),
+            ("cmd++", "cmd++", "⌘+"),
+            ("esc", "escape", "esc"),
+            ("+", "+", "+"),
+        ] {
+            let chord = text.parse::<Chord>().expect(text);
+            assert_eq!(chord.to_string(), back);
+            assert_eq!(chord.signs(), signs);
+        }
+        for bad in ["", "cmd", "a+b", "cmd+"] {
+            assert!(bad.parse::<Chord>().is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn no_two_commands_share_a_key_in_one_place() {
+        let mut count = 0;
+        for command in Command::ALL {
+            count += command.keys().len();
+        }
+        assert_eq!(Keymap::default().bound.len(), count);
+    }
+
+    #[test]
+    fn the_config_changes_keys() {
+        let keys = [("cmd+j", "actions"), ("cmd+t", "off"), ("enter", "open-t3")];
+        let keys = keys
+            .map(|(key, name)| (key.to_string(), name.to_string()))
+            .into();
+        let keymap = Keymap::with(&keys).expect("valid keys");
+        let find = |key: &str| {
+            let chord = key.parse().expect("a key");
+            keymap.find(Where::List, &chord).cloned()
+        };
+        assert_eq!(find("cmd+j"), Some(Bound::Command(Command::Actions)));
+        assert_eq!(find("cmd+k"), Some(Bound::Command(Command::Actions)));
+        assert_eq!(find("cmd+t"), Some(Bound::Off));
+        assert_eq!(find("enter"), Some(Bound::Action("open-t3".to_string())));
+        assert_eq!(keymap.chord(Command::Themes), None);
+        let shown = keymap.chord(Command::Actions).map(Chord::to_string);
+        assert!(shown.is_some_and(|key| key.starts_with("cmd+")));
+    }
+}

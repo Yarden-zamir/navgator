@@ -1,0 +1,16 @@
+[package]
+name = "navgator-core"
+version = "0.0.0"
+edition = "2021"
+description = "Items, queries, rules and the plugin contract of navgator"
+license = "MIT"
+repository = "https://github.com/Yarden-zamir/navgator"
+publish = false
+
+# Builds for wasm32: no processes, files, threads or clocks in here. The front
+# end hands them in through `world::World`.
+[dependencies]
+schemars = "0.8"
+serde = { version = "1", features = ["derive", "rc"] }
+serde_json = "1"
+toml = "0.9"
