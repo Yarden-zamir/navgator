@@ -1,0 +1,134 @@
+use crate::{session::Session, Result};
+use navgator_core::{
+    item::Item,
+    plugin::{Effect, Event, Step, Values},
+};
+use std::{
+    io::Write,
+    process::{Command, Stdio},
+    sync::mpsc,
+};
+
+fn perform(effect: Effect) -> Result<()> {
+    let mut command = match effect {
+        Effect::Copy(text) => {
+            let mut child = Command::new("pbcopy").stdin(Stdio::piped()).spawn()?;
+            let sent = child.stdin.take().unwrap().write_all(text.as_bytes());
+            let status = child.wait()?;
+            sent?;
+            if !status.success() {
+                return Err(format!("pbcopy failed ({status})").into());
+            }
+            return Ok(());
+        }
+        Effect::OpenUrl(url) => {
+            let mut c = Command::new("open");
+            c.arg("--").arg(url);
+            c
+        }
+        Effect::Launch {
+            program,
+            args,
+            folder,
+        }
+        | Effect::Terminal {
+            program: Some(program),
+            args,
+            folder,
+        } => {
+            let mut c = Command::new(program);
+            c.args(args);
+            if let Some(folder) = folder {
+                c.current_dir(folder);
+            }
+            c
+        }
+        Effect::Terminal {
+            program: None,
+            args,
+            folder,
+        } => {
+            let mut c = Command::new(std::env::var_os("SHELL").unwrap_or_else(|| "/bin/sh".into()));
+            c.args(args);
+            if let Some(folder) = folder {
+                c.current_dir(folder);
+            }
+            c
+        }
+    };
+    let status = command.status()?;
+    if !status.success() {
+        return Err(format!("action failed ({status})").into());
+    }
+    Ok(())
+}
+
+pub fn run(session: &Session, item: &Item, id: &str, args: &[String]) -> Result<()> {
+    let host = &session.host;
+    let mut actions = host.actions(item);
+    actions.extend(host.creators(Some(item)));
+    let matches = actions
+        .iter()
+        .filter(|a| a.id == id || format!("{}:{}", a.plugin, a.id) == id)
+        .collect::<Vec<_>>();
+    let [action] = matches.as_slice() else {
+        return Err(if matches.is_empty() {
+            "unknown action, use actions ID"
+        } else {
+            "ambiguous action, use PLUGIN:ACTION"
+        }
+        .into());
+    };
+    if let Some(question) = &action.confirm {
+        if !args.iter().any(|a| a == "--yes") {
+            return Err(format!("{question} Pass --yes to confirm.").into());
+        }
+    }
+    let mut values = Values::new();
+    for field in &action.fields {
+        if !field.value.is_empty() {
+            values.insert(field.id.clone(), field.value.clone());
+        }
+    }
+    values.extend(action.values.clone());
+    for arg in args.iter().filter(|a| *a != "--yes") {
+        let (k, v) = arg.split_once('=').ok_or("expected key=value")?;
+        values.insert(k.into(), v.into());
+    }
+    for field in &action.fields {
+        if field.required
+            && field
+                .only
+                .as_ref()
+                .is_none_or(|(k, v)| values.get(k) == Some(v))
+            && values.get(&field.id).is_none_or(|v| v.trim().is_empty())
+        {
+            return Err(format!("missing {}=... ({})", field.id, field.label).into());
+        }
+    }
+    let (tx, rx) = mpsc::channel();
+    host.run(Some(item), action, &values, move |e| {
+        let _ = tx.send(e);
+    });
+    session.drain();
+    let mut result = None;
+    loop {
+        match rx.recv()? {
+            Event::Item(Step::Say(text)) => eprintln!("{text}"),
+            Event::Item(Step::Finished(outcome)) => result = Some(outcome),
+            Event::Done(done) => {
+                done?;
+                break;
+            }
+        }
+    }
+    if let Some(outcome) = result {
+        if let Some(effect) = outcome.then {
+            perform(effect)?
+        }
+        if !outcome.say.is_empty() {
+            println!("{}", outcome.say)
+        }
+    }
+    Ok(())
+}

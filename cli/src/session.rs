@@ -1,0 +1,65 @@
+//! Wait for a finite CLI snapshot, including the rebuild scheduled by the
+//! last source. Host starts scanning before callers can register a listener.
+use crate::Result;
+use navgator_core::{
+    catalog::Marks,
+    config::{Config, FILE},
+    host::{Change, Host},
+    problem::Problem,
+    world::{Job, Place, World},
+};
+use navgator_local::world::Mac;
+use std::sync::{mpsc, Arc};
+
+struct Jobs {
+    mac: Mac,
+    queue: mpsc::Sender<Job>,
+}
+
+impl World for Jobs {
+    fn now(&self) -> i64 {
+        self.mac.now()
+    }
+    fn spawn(&self, _urgent: bool, job: Job) {
+        let _ = self.queue.send(job);
+    }
+    fn read(&self, place: Place, name: &str) -> std::result::Result<Option<String>, Problem> {
+        self.mac.read(place, name)
+    }
+    fn write(&self, place: Place, name: &str, text: &str) -> std::result::Result<(), Problem> {
+        self.mac.write(place, name, text)
+    }
+    fn show_path(&self, path: &str) -> String {
+        self.mac.show_path(path)
+    }
+}
+
+pub struct Session {
+    pub host: Arc<Host>,
+    jobs: mpsc::Receiver<Job>,
+}
+
+impl Session {
+    pub fn start(mac: Mac) -> Result<Self> {
+        Config::parse(&mac.read(Place::Config, FILE)?.unwrap_or_default())?;
+        // Never write over unreadable marks when the UI would offer recovery.
+        if let Some(text) = mac.read(Place::User, "marks.json")? {
+            serde_json::from_str::<Marks>(&text)
+                .map_err(|e| format!("Cannot read tags and notes: {e}"))?;
+        }
+        let plugins = navgator_local::plugins(&mac);
+        let (queue, jobs) = mpsc::channel();
+        let host = Host::start(Arc::new(Jobs { mac, queue }), plugins);
+        host.on_change(|change| {
+            if let Change::Trouble(p) = change {
+                eprintln!("{p}")
+            }
+        });
+        Ok(Self { host, jobs })
+    }
+    pub fn drain(&self) {
+        while let Ok(job) = self.jobs.try_recv() {
+            job()
+        }
+    }
+}
