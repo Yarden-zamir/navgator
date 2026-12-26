@@ -3,6 +3,7 @@
 //! Each plugin has one module and knows nothing of the others. They meet only
 //! in the items that they bring.
 
+pub mod address;
 pub mod apps;
 pub mod dev;
 pub mod external;
@@ -10,6 +11,7 @@ pub mod files;
 pub mod folders;
 pub mod git;
 pub mod github;
+pub mod icons;
 pub mod watch;
 pub mod web;
 pub mod world;
