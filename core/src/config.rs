@@ -23,6 +23,9 @@ pub struct Config {
     pub rules: Vec<Rule>,
     /// Your own actions, before those of the plugins.
     pub actions: Vec<UserAction>,
+    /// Hide or reorder plugin actions, keyed by `plugin:id` or `id`.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub action_overrides: BTreeMap<String, ActionOverride>,
     /// Your own previews.
     pub previews: Vec<UserPreview>,
     /// Your own ways to create something.
@@ -159,6 +162,16 @@ pub struct Rule {
     pub trust_site: Option<bool>,
 }
 
+/// Hide or raise the rank of a plugin action.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(default, deny_unknown_fields)]
+pub struct ActionOverride {
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub hide: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub rank: Option<i32>,
+}
+
 /// Texts may hold {path}, {name}, {url}, {site}, {id} and any fact.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(default, deny_unknown_fields)]
@@ -246,6 +259,7 @@ impl Config {
             sources: Vec::new(),
             rules: Vec::new(),
             actions: Vec::new(),
+            action_overrides: BTreeMap::new(),
             previews: Vec::new(),
             create: Vec::new(),
             keys: BTreeMap::new(),
@@ -274,6 +288,13 @@ impl Config {
 
     pub fn keymap(&self) -> Result<Keymap, String> {
         Keymap::with(&self.keys)
+    }
+
+    /// Look up an override for a plugin action by `plugin:id`, then by `id`.
+    pub fn action_override(&self, plugin: &str, id: &str) -> Option<&ActionOverride> {
+        self.action_overrides
+            .get(&format!("{plugin}:{id}"))
+            .or_else(|| self.action_overrides.get(id))
     }
 
     pub fn json_schema() -> Value {

@@ -17,8 +17,8 @@ use navgator_core::{
     doc::Doc,
     item::{kind, Icon, Item},
     plugin::{
-        Action, Field, FieldKind, Info, Outcome, Outlook, Plugin, Sink, Step, Suggestion, Tab,
-        Values,
+        Action, Field, FieldKind, Info, InputKind, Outcome, Outlook, Plugin, Sink, Step,
+        Suggestion, Tab, Values,
     },
     problem::Problem,
 };
@@ -100,12 +100,15 @@ fn worktree_action(base: &str) -> Action {
     Action {
         rank: 40,
         fields: vec![
-            required(field(
-                "branch",
-                "Branch",
-                FieldKind::Pick,
-                "A new name, a branch that exists, or #12 for a pull request",
-            )),
+            Field {
+                takes: vec![InputKind::Branch, InputKind::Pull],
+                ..required(field(
+                    "branch",
+                    "Branch",
+                    FieldKind::Pick,
+                    "A new name, a branch that exists, or #12 for a pull request",
+                ))
+            },
             Field {
                 value: base.to_string(),
                 ..field(
@@ -334,7 +337,10 @@ impl Plugin for Git {
         creators.push(Action {
             rank: 50,
             fields: vec![
-                required(field("name", "Name", FieldKind::Text, "")),
+                Field {
+                    takes: vec![InputKind::Name],
+                    ..required(field("name", "Name", FieldKind::Text, ""))
+                },
                 inside.clone(),
                 self.layout_field(),
             ],
@@ -347,6 +353,7 @@ impl Plugin for Git {
             fields: vec![
                 required(Field {
                     value: away.and_then(|item| item.url.clone()).unwrap_or_default(),
+                    takes: vec![InputKind::Repo, InputKind::Url],
                     ..field(
                         "url",
                         "Repo",

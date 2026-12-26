@@ -537,6 +537,7 @@ fn schema_fields(schema: &Value) -> Vec<Field> {
                     _ => FieldKind::Text,
                 },
                 only: None,
+                takes: Vec::new(),
             }
         })
         .collect::<Vec<_>>();
