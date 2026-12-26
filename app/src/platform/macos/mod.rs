@@ -16,6 +16,7 @@ pub use panel::{bring_up, hide, reduce_motion, stay_offscreen};
 pub use process::run;
 
 use gpui::App;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 /// The panel comes and goes with its key.
 pub const ALWAYS_THERE: bool = false;
@@ -28,6 +29,16 @@ pub const fn control_is_command() -> bool {
     false
 }
 
+static HAS_QUIT: AtomicBool = AtomicBool::new(false);
+
 pub fn quit(cx: &mut App) {
-    cx.quit();
+    HAS_QUIT.store(true, Ordering::SeqCst);
+    if !panel::is_offscreen() {
+        cx.quit();
+    }
+}
+
+/// A test asked whether the app would have ended since the last call.
+pub fn has_quit() -> bool {
+    HAS_QUIT.swap(false, Ordering::SeqCst)
 }

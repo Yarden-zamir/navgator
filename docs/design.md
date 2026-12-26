@@ -28,7 +28,7 @@ What the app does in detail, by number:
 3. `app.hotkey` shows and hides the panel from every app. The default is `alt+space`; `off` turns it off. When macOS refuses a key, the old one stays and the app says so.
 4. The panel hides when another window takes the keyboard, unless `app.hide_on_blur` is false, or a form, a run or the settings are open.
 5. After Esc or an action, the next session starts at the top, folded, with an empty search. After the hotkey or a lost keyboard, the search stays.
-6. One process runs. `navgator-app show|toggle|actions|create|settings|quit` and `navgator pick|open` talk to it over `core::remote::SOCKET` in the cache folder. A pick answers when the user chooses, or with `Cancelled`.
+6. One process runs. `navgator-app show|toggle|actions|create|settings|quit` and `navgator pick|open` talk to it over `core::remote::SOCKET` in the cache folder. A pick answers when the user chooses, or with `Cancelled`. Quit stops all runs and waits up to 3 seconds for them, so none ends in the middle of a step.
 
 ## List
 
@@ -59,7 +59,7 @@ What the app does in detail, by number:
 
 23. An action that asks for values opens a form. The form shows what would happen, and marks what is wrong. After a failure, it gives the values back.
 24. An action that cannot be undone asks first. A dialog, a fix and a message belong to the item that they started from, whatever is selected by now.
-25. A run shows itself after 180 ms. The user can stop it or let it go on. Once they typed or selected something else, or hid the panel, its end is only a message: it opens nothing, selects nothing and hides nothing. A click on the message leads to the item, the reason or the next step. A message waits for the panel to show.
+25. A run shows itself after 180 ms. The user can stop it or let it go on. A stop that came too late says so and shows what was done; a last step that did not start stays undone. Once they typed or selected something else, or hid the panel, its end is only a message: it opens nothing, selects nothing and hides nothing. A click on the message leads to the item, the reason or the next step. A message waits for the panel to show.
 26. After an action the panel hides, unless the action says that it stays or selects something.
 27. A failure shows what did not happen, why, and buttons that fix it.
 

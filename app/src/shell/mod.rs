@@ -164,6 +164,8 @@ pub struct Shell {
     hold: Hold,
     runs: BTreeMap<u64, Run>,
     picking: Option<Answer>,
+    /// The app ends as soon as its runs have.
+    quitting: bool,
     counter: u64,
     /// The last width of the window, for the drag of the line.
     page: Pixels,
@@ -198,6 +200,12 @@ impl Shell {
                     this.blurred(window, cx);
                 }
             }),
+            // The end of the session of the user, which asks nobody.
+            cx.on_app_quit(|this, cx| {
+                this.stop_all();
+                // gpui gives this a fifth of a second.
+                cx.background_executor().timer(Duration::from_millis(150))
+            }),
             cx.observe_window_appearance(window, |this, _, cx| this.apply_look(cx)),
             Self::intercept_keys(&cx.weak_entity(), window, cx),
         ];
@@ -224,6 +232,7 @@ impl Shell {
             hold: Hold::default(),
             runs: BTreeMap::new(),
             picking: None,
+            quitting: false,
             counter: 0,
             page: gpui::px(0.),
             overlay_scroll: ScrollHandle::new(),
