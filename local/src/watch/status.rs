@@ -21,12 +21,9 @@ use navgator_core::{
     plugin::Cancel,
 };
 use std::{
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     path::Path,
-    sync::{
-        atomic::{AtomicUsize, Ordering},
-        Arc, Mutex, Weak,
-    },
+    sync::{Arc, Mutex, Weak},
     thread,
     time::{Duration, Instant},
 };
@@ -36,8 +33,6 @@ const AT_ONCE: usize = 2;
 const TRICKLE: Duration = Duration::from_secs(10);
 /// The first list and the window come before this.
 const START: Duration = Duration::from_secs(2);
-/// Then look again what is most urgent.
-const TURN: Duration = Duration::from_secs(3);
 /// Between two changes of the list, and between two writes of the file.
 const TELL: Duration = Duration::from_secs(3);
 const SAVE: Duration = Duration::from_secs(30);
@@ -98,7 +93,13 @@ fn is_checkout(item: &Item) -> bool {
 }
 
 impl Plan {
-    fn of(catalog: &Catalog, flags: &Flags, paces: &HashMap<String, Pace>, now: i64) -> Self {
+    fn of(
+        catalog: &Catalog,
+        flags: &Flags,
+        paces: &HashMap<String, Pace>,
+        busy: &HashSet<String>,
+        now: i64,
+    ) -> Self {
         let (mut plan, mut soon) = (Self::default(), Vec::new());
         let (clock, all) = (Instant::now(), flags.wants_all());
         for item in catalog.entries.iter().map(|entry| &entry.item) {
@@ -119,6 +120,9 @@ impl Plan {
                 changed: item.changed,
             };
             let recent = item.recent().unwrap_or(0);
+            if busy.contains(path) {
+                continue;
+            }
             if known.is_none() && !all && now - recent > RECENT {
                 if !paces.contains_key(path) {
                     plan.old.push(task);
@@ -152,116 +156,119 @@ pub(super) fn follow(host: &Arc<Host>) {
     let bell = Bell(flags);
     // Each change of the list can bring a checkout with other files.
     host.on_change(move |_| bell.0.ring());
-    let host = Arc::downgrade(host);
-    thread::Builder::new()
-        .name("navgator-status".to_string())
-        .spawn(move || work(&host, flags))
-        .expect("the system starts a thread");
+    let start = Instant::now() + if cfg!(test) { Duration::ZERO } else { START };
+    let desk = Arc::new(Mutex::new(Desk::new(start)));
+    // Each works for itself, so a repo that takes long holds up nobody.
+    for number in 0..AT_ONCE {
+        let (host, desk) = (Arc::downgrade(host), Arc::clone(&desk));
+        thread::Builder::new()
+            .name(format!("navgator-status-{number}"))
+            .spawn(move || work(&host, flags, &desk))
+            .expect("the system starts a thread");
+    }
 }
 
-fn work(host: &Weak<Host>, flags: &Flags) {
-    thread::sleep(if cfg!(test) { Duration::ZERO } else { START });
-    let mut paces = HashMap::new();
-    let mut told = HashMap::<String, (bool, Instant)>::new();
-    let start = Instant::now();
-    let (mut next_tell, mut next_old) = (start, start);
-    let (mut saved, mut saved_event) = (start, start);
-    let mut rings = 0;
-    loop {
-        let plan = {
-            let Some(host) = host.upgrade() else {
-                flags.save(true);
-                return;
-            };
-            let plan = Plan::of(&host.catalog(), flags, &paces, host.world().now());
-            let clock = Instant::now();
-            if clock >= next_tell {
-                // Once is enough: a source that does not listen has a reason.
-                let new = plan.wrong.iter().filter(|(path, dirty)| {
-                    let have = told.get(path);
-                    !have.is_some_and(|(have, at)| have == dirty && at.elapsed() < DIRTY)
-                });
-                let new = new.cloned().collect::<Vec<_>>();
-                if !new.is_empty() {
-                    next_tell = clock + TELL;
-                    let paths = new.iter().map(|(path, _)| path.clone());
-                    host.refresh(&paths.collect::<Vec<_>>());
-                    told.extend(new.into_iter().map(|(path, dirty)| (path, (dirty, clock))));
-                }
-            }
-            plan
-        };
+/// What the workers share.
+struct Desk {
+    paces: HashMap<String, Pace>,
+    busy: HashSet<String>,
+    /// What the host heard, and when.
+    told: HashMap<String, (bool, Instant)>,
+    next_tell: Instant,
+    /// The next look at an old checkout.
+    next_old: Instant,
+    saved: Instant,
+    saved_event: Instant,
+}
+
+/// What a worker does next.
+enum Next {
+    Look(Task),
+    Wait(Duration),
+}
+
+impl Desk {
+    fn new(start: Instant) -> Self {
+        Self {
+            paces: HashMap::new(),
+            busy: HashSet::new(),
+            told: HashMap::new(),
+            next_tell: start,
+            next_old: start,
+            saved: start,
+            saved_event: start,
+        }
+    }
+
+    fn next(&mut self, host: &Arc<Host>, flags: &Flags) -> Next {
+        let now = host.world().now();
+        let plan = Plan::of(&host.catalog(), flags, &self.paces, &self.busy, now);
+        self.tell(host, &plan);
         let clock = Instant::now();
-        if saved.elapsed() >= SAVE {
-            let event = saved_event.elapsed() >= SAVE_EVENT;
+        if clock.saturating_duration_since(self.saved) >= SAVE {
+            let event = clock.saturating_duration_since(self.saved_event) >= SAVE_EVENT;
             flags.save(event);
-            saved = clock;
+            self.saved = clock;
             if event {
-                saved_event = clock;
+                self.saved_event = clock;
             }
         }
-        if !plan.now.is_empty() {
-            look(&plan.now, flags, &mut paces, host);
-            continue;
+        let mut now = plan.now.into_iter();
+        if let Some(task) = now.next() {
+            return self.take(task);
         }
-        if plan.old.is_empty() {
+        let old = !plan.old.is_empty();
+        if !old {
             flags.has_all();
-        } else if clock >= next_old {
-            look(&plan.old[..1], flags, &mut paces, host);
-            next_old = Instant::now() + TRICKLE;
-            continue;
+        } else if clock >= self.next_old {
+            self.next_old = clock + TRICKLE;
+            return self.take(plan.old[0].clone());
         }
         // Everything is known. Sleep until one of these is due.
         let times = [
             plan.next,
-            (!plan.old.is_empty()).then_some(next_old),
-            (!plan.wrong.is_empty()).then_some(next_tell.max(clock + TELL)),
-            flags.is_unsaved().then_some(saved + SAVE),
+            old.then_some(self.next_old),
+            (!plan.wrong.is_empty()).then_some(self.next_tell.max(clock + TELL)),
+            flags.is_unsaved().then_some(self.saved + SAVE),
             Some(clock + FAILED),
         ];
         let next = times.into_iter().flatten().min().unwrap_or(clock);
-        rings = flags.wait(rings, next.saturating_duration_since(clock));
+        Next::Wait(next.saturating_duration_since(clock))
     }
-}
 
-/// Look at the first ones, and stop after a while: something more urgent can
-/// have come.
-fn look(tasks: &[Task], flags: &Flags, paces: &mut HashMap<String, Pace>, host: &Weak<Host>) {
-    let end = Instant::now() + TURN;
-    let next = AtomicUsize::new(0);
-    let found = Mutex::new(Vec::new());
-    let cancel = Cancel::default();
-    thread::scope(|scope| {
-        for _ in 0..AT_ONCE.min(tasks.len()) {
-            scope.spawn(|| {
-                while let Some(task) = tasks.get(next.fetch_add(1, Ordering::Relaxed)) {
-                    if host.strong_count() == 0 {
-                        return;
-                    }
-                    let before = flags.is_dirty(&task.path);
-                    let began = crate::files::paths::now();
-                    flags.begin(&task.path);
-                    let answer = dirty::look(Path::new(&task.path), &cancel);
-                    if let Ok(dirty) = answer {
-                        flags.learn(&task.path, dirty, task.changed, began);
-                    } else {
-                        // The answer is as old as before.
-                        flags.still_old(&task.path);
-                    }
-                    let answer = answer.ok().map(|dirty| (dirty, dirty != before));
-                    let mut found = found.lock().unwrap_or_else(|bad| bad.into_inner());
-                    found.push((task.clone(), answer, Instant::now()));
-                    if Instant::now() > end {
-                        return;
-                    }
-                }
-            });
+    fn take(&mut self, task: Task) -> Next {
+        self.busy.insert(task.path.clone());
+        Next::Look(task)
+    }
+
+    /// Let the sources look again at what the list shows wrong.
+    fn tell(&mut self, host: &Arc<Host>, plan: &Plan) {
+        let clock = Instant::now();
+        if clock < self.next_tell {
+            return;
         }
-    });
-    for (task, answer, ended) in found.into_inner().unwrap_or_else(|bad| bad.into_inner()) {
-        let last = paces
-            .get(&task.path)
-            .filter(|pace| pace.changed == task.changed);
+        // Once is enough: a source that does not listen has a reason.
+        let new = plan.wrong.iter().filter(|(path, dirty)| {
+            let have = self.told.get(path);
+            !have.is_some_and(|(have, at)| have == dirty && at.elapsed() < DIRTY)
+        });
+        let new = new.cloned().collect::<Vec<_>>();
+        if new.is_empty() {
+            return;
+        }
+        self.next_tell = clock + TELL;
+        let paths = new.iter().map(|(path, _)| path.clone());
+        host.refresh(&paths.collect::<Vec<_>>());
+        let new = new.into_iter();
+        self.told
+            .extend(new.map(|(path, dirty)| (path, (dirty, clock))));
+    }
+
+    /// `answer` has the flag and whether it is another one than before.
+    fn put_back(&mut self, task: Task, answer: Option<(bool, bool)>) {
+        self.busy.remove(&task.path);
+        let last = self.paces.get(&task.path);
+        let last = last.filter(|pace| pace.changed == task.changed);
         let double = last.map(|pace| pace.gap * 2);
         let gap = match answer {
             None => double.unwrap_or(DIRTY).clamp(DIRTY, FAILED),
@@ -270,11 +277,48 @@ fn look(tasks: &[Task], flags: &Flags, paces: &mut HashMap<String, Pace>, host: 
             Some((false, false)) => double.unwrap_or(SOON).clamp(SOON, LATE),
         };
         let pace = Pace {
-            ended,
+            ended: Instant::now(),
             gap,
             changed: task.changed,
         };
-        paces.insert(task.path, pace);
+        self.paces.insert(task.path, pace);
+    }
+}
+
+fn work(host: &Weak<Host>, flags: &Flags, desk: &Mutex<Desk>) {
+    // The start time says when the first look may be.
+    let lock = || desk.lock().unwrap_or_else(|bad| bad.into_inner());
+    thread::sleep(lock().next_tell.saturating_duration_since(Instant::now()));
+    let mut rings = 0;
+    loop {
+        let next = match host.upgrade() {
+            Some(host) => lock().next(&host, flags),
+            None => return flags.save(true),
+        };
+        match next {
+            Next::Look(task) => {
+                let answer = look(&task, flags);
+                lock().put_back(task, answer);
+            }
+            Next::Wait(limit) => rings = flags.wait(rings, limit),
+        }
+    }
+}
+
+fn look(task: &Task, flags: &Flags) -> Option<(bool, bool)> {
+    let before = flags.is_dirty(&task.path);
+    let began = crate::files::paths::now();
+    flags.begin(&task.path);
+    match dirty::look(Path::new(&task.path), &Cancel::default()) {
+        Ok(dirty) => {
+            flags.learn(&task.path, dirty, task.changed, began);
+            Some((dirty, dirty != before))
+        }
+        Err(_) => {
+            // The answer is as old as before.
+            flags.still_old(&task.path);
+            None
+        }
     }
 }
 
@@ -318,11 +362,12 @@ mod tests {
         flags.learn("/moved", false, Some(5), NOW);
         flags.edited("/edited");
         let mut paces = HashMap::new();
+        let mut busy = HashSet::new();
         let names = |tasks: &[Task]| {
             let names = tasks.iter().map(|task| task.path.trim_start_matches('/'));
             names.map(str::to_string).collect::<Vec<_>>()
         };
-        let plan = Plan::of(&catalog, &flags, &paces, NOW);
+        let plan = Plan::of(&catalog, &flags, &paces, &busy, NOW);
         assert_eq!(names(&plan.now), ["new", "clone", "moved", "edited"]);
         assert_eq!(names(&plan.old), ["old"]);
         assert_eq!(plan.wrong, [("/known".to_string(), true)]);
@@ -340,12 +385,19 @@ mod tests {
                 },
             );
         }
-        let plan = Plan::of(&catalog, &flags, &paces, NOW);
+        let plan = Plan::of(&catalog, &flags, &paces, &busy, NOW);
         assert_eq!(names(&plan.now), ["clone", "moved", "edited"]);
         assert!(plan.next.is_some());
         flags.want_all();
-        let plan = Plan::of(&catalog, &flags, &paces, NOW);
+        let plan = Plan::of(&catalog, &flags, &paces, &busy, NOW);
         assert_eq!(names(&plan.now), ["clone", "moved", "old", "edited"]);
         assert!(plan.old.is_empty());
+        busy.insert("/clone".to_string());
+        let plan = Plan::of(&catalog, &flags, &paces, &busy, NOW);
+        assert_eq!(
+            names(&plan.now),
+            ["moved", "old", "edited"],
+            "one looks at it"
+        );
     }
 }
