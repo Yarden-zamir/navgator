@@ -1,5 +1,6 @@
 use super::*;
 use crate::{doc::Block, world::Job};
+use std::collections::HashMap;
 
 /// Runs every job at once or when told, and keeps files in memory.
 #[derive(Default)]
@@ -7,6 +8,8 @@ struct Desk {
     files: Mutex<HashMap<(Place, String), String>>,
     jobs: Mutex<Vec<Job>>,
     full: AtomicBool,
+    /// Seconds since the start of the test.
+    later: AtomicUsize,
 }
 
 impl Desk {
@@ -25,7 +28,7 @@ impl Desk {
 
 impl World for Desk {
     fn now(&self) -> i64 {
-        1_000
+        1_000 + self.later.load(Ordering::SeqCst) as i64
     }
     fn spawn(&self, _: bool, job: Job) {
         lock(&self.jobs).push(job);
@@ -56,6 +59,7 @@ impl Plugin for Fake {
         Info {
             id: "fake".to_string(),
             folder: self.folder.clone(),
+            paths: true,
             ..Info::default()
         }
     }
@@ -177,6 +181,7 @@ fn what_a_scan_could_not_see_stays() {
     };
     let found = Found {
         number: 1,
+        looked: 0,
         source: Config::default().sources[0].clone(),
         items: BTreeMap::from([
             item("a", None),
@@ -675,4 +680,79 @@ fn an_action_can_ask_where_an_item_comes_from() {
     host.opened(&ItemId::new("fake:reef")).expect("it saves");
     desk.work();
     assert_eq!(ids(), ["here", "old"]);
+}
+
+/// Counts its looks, and says whether it lives from files.
+struct Counting {
+    id: &'static str,
+    paths: bool,
+    looks: Mutex<Vec<Vec<String>>>,
+}
+
+impl Plugin for Counting {
+    fn info(&self) -> Info {
+        Info {
+            id: self.id.to_string(),
+            paths: self.paths,
+            ..Info::default()
+        }
+    }
+    fn scan(&self, scan: &Scan, sink: Sink<Batch>) {
+        lock(&self.looks).push(scan.changed.clone());
+        sink.done(Ok(()));
+    }
+    fn run(&self, _: Option<&Item>, _: &str, _: &Values, sink: Sink<Step>) {
+        sink.put(Step::Finished(crate::plugin::Outcome {
+            changed: vec!["fleet:one".to_string()],
+            ..Default::default()
+        }));
+        sink.done(Ok(()));
+    }
+}
+
+#[test]
+fn only_those_who_live_from_files_hear_of_the_disk() {
+    let plugin = |id, paths| {
+        Arc::new(Counting {
+            id,
+            paths,
+            looks: Mutex::default(),
+        })
+    };
+    let (files, fleet, other) = (
+        plugin("files", true),
+        plugin("fleet", false),
+        plugin("other", false),
+    );
+    let desk = Arc::new(Desk::default());
+    let config = ["files", "fleet", "other"].map(|id| format!("[[sources]]\nplugin = \"{id}\"\n"));
+    lock(&desk.files).insert((Place::Config, FILE.to_string()), config.concat());
+    let all = [&files, &fleet, &other];
+    let host = Host::start(
+        Arc::clone(&desk) as _,
+        all.map(|one| Arc::clone(one) as _).to_vec(),
+    );
+    desk.work();
+    let looks = || {
+        desk.work();
+        all.map(|one| std::mem::take(&mut *lock(&one.looks)).len())
+    };
+    assert_eq!(looks(), [1, 1, 1]);
+    host.refresh(&["/code/reef".to_string()]);
+    assert_eq!(looks(), [1, 0, 0]);
+    // Its own action changed one of its items.
+    let action = Action {
+        plugin: "fleet".to_string(),
+        ..Action::default()
+    };
+    host.run(None, &action, &Values::new(), |_| {});
+    assert_eq!(looks(), [1, 1, 0]);
+
+    host.due();
+    assert_eq!(looks(), [0, 0, 0], "the last look is fresh");
+    desk.later.store(PATIENCE as usize + 1, Ordering::SeqCst);
+    host.due();
+    assert_eq!(looks(), [0, 1, 1], "the watcher follows the files");
+    host.due();
+    assert_eq!(looks(), [0, 0, 0]);
 }

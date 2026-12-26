@@ -136,6 +136,7 @@ impl Plugin for Demo {
     fn info(&self) -> Info {
         Info {
             id: "demo".to_string(),
+            paths: true,
             name: "Demo".to_string(),
             about: "Made-up projects".to_string(),
             source: Some(serde_json::json!({ "type": "object" })),

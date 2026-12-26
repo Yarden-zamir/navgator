@@ -296,6 +296,7 @@ impl Plugin for Folders {
             about: "Repos, worktrees and folders on this Mac".to_string(),
             icon: Some(Icon::Glyph("\u{f07b}".to_string())),
             source: Some(Options::schema()),
+            paths: true,
             ..Info::default()
         }
     }
