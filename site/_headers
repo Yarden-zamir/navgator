@@ -6,10 +6,16 @@
 /index.html
   Cache-Control: no-cache, no-transform
 
+/demo
+  Cache-Control: no-cache, no-transform
+
 /demo/
   Cache-Control: no-cache, no-transform
 
 /demo/index.html
+  Cache-Control: no-cache, no-transform
+
+/demo/sites/*
   Cache-Control: no-cache, no-transform
 
 /demo/assets/*
