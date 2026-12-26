@@ -85,6 +85,9 @@ struct Found {
     number: u64,
     /// When the last full look began.
     looked: i64,
+    /// A good look ended once, now or before the start. It can have found
+    /// nothing.
+    known: bool,
     source: Source,
     items: BTreeMap<ItemId, Item>,
     status: Status,
@@ -196,7 +199,7 @@ impl Host {
         let plugins = host.all_plugins();
         let due = |found: &Found| {
             let slow = |(info, _): &(Info, _)| info.slow && info.id == found.source.plugin;
-            found.items.is_empty() || !plugins.iter().any(slow)
+            !found.known || !plugins.iter().any(slow)
         };
         let state = lock(&host.state);
         let due = state.found.iter().filter(|found| due(found));
@@ -370,10 +373,13 @@ impl Host {
                 Some(at) => old.swap_remove(at),
                 None => {
                     let items = self.read_snapshot(source);
+                    let known = items.is_some();
+                    let items = items.unwrap_or_default();
                     state.next += 1;
                     Found {
                         number: state.next,
                         looked: 0,
+                        known,
                         status: Status {
                             source: source.name().to_string(),
                             plugin: source.plugin.clone(),
@@ -410,7 +416,7 @@ impl Host {
         format!("items/{}.json", file_name(&text))
     }
 
-    fn read_snapshot(&self, source: &Source) -> BTreeMap<ItemId, Item> {
+    fn read_snapshot(&self, source: &Source) -> Option<BTreeMap<ItemId, Item>> {
         // A cache that cannot be read is no cache.
         self.world
             .read(Place::Cache, &Self::snapshot_name(source))
@@ -422,7 +428,6 @@ impl Host {
                 let items = snapshot.items.into_iter();
                 items.map(|item| (item.id.clone(), item)).collect()
             })
-            .unwrap_or_default()
     }
 
     fn write_snapshot(&self, number: u64) {
@@ -587,6 +592,10 @@ impl Host {
                     if found.status.problem.is_some() {
                         // After waking, the network needs a moment.
                         found.looked = self.world.now() - PATIENCE + RETRY;
+                    } else {
+                        // Also save that there is nothing.
+                        found.unsaved |= !found.known;
+                        found.known = true;
                     }
                 } else if let Err(problem) = result {
                     // A good look at one path does not undo what went wrong
@@ -595,7 +604,7 @@ impl Host {
                     found.status.problem = Some(problem);
                 }
                 // What a failed scan did find is true all the same.
-                finished = before;
+                finished = before || found.unsaved;
             }
         }
         news |= found.unsaved;

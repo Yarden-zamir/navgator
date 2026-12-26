@@ -183,12 +183,12 @@ fn runner(package: &Value, has: impl Fn(&str) -> bool) -> &'static str {
     .map_or("npm", |(_, name)| name)
 }
 
+/// By name: the order in the file depends on how serde_json was built.
 fn keys(object: Option<&serde_json::Map<String, Value>>) -> Vec<String> {
-    object
-        .into_iter()
-        .flat_map(serde_json::Map::keys)
-        .cloned()
-        .collect()
+    let names = object.into_iter().flat_map(serde_json::Map::keys);
+    let mut names = names.cloned().collect::<Vec<_>>();
+    names.sort();
+    names
 }
 
 fn is_name(name: &str) -> bool {

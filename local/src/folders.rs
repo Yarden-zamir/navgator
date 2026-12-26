@@ -259,7 +259,10 @@ fn cannot_read(options: &Options, error: &std::io::Error) -> Problem {
     if error.kind() == ErrorKind::NotFound {
         return Problem::new(format!("There is no {path}"))
             .because("A source in the config names it. What it had before stays in the list.")
-            .fix(Action::command(Command::Sources))
+            .fix(Action {
+                label: "Open the sources".to_string(),
+                ..Action::command(Command::Sources)
+            })
             .try_again();
     }
     let problem = Problem::new(format!("Cannot read {path}")).because(error);

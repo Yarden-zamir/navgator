@@ -121,6 +121,7 @@ pub fn command(mac: &Mac, cmd: &str, args: &[String]) -> Result<()> {
         }
         _ => (),
     }
+    navgator_local::first::config(mac)?;
     let text = mac.read(Place::Config, FILE)?.unwrap_or_default();
     let config = Config::parse(&text)?;
     let key = format!("{cmd}s");

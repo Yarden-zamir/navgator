@@ -182,6 +182,7 @@ fn what_a_scan_could_not_see_stays() {
     let found = Found {
         number: 1,
         looked: 0,
+        known: true,
         source: Config::default().sources[0].clone(),
         items: BTreeMap::from([
             item("a", None),
@@ -829,4 +830,31 @@ fn a_stopped_run_that_finished_says_so() {
     cancel.cancel();
     desk.work();
     assert_eq!(lock(&heard)[..], [true, false]);
+}
+
+#[test]
+fn a_glance_does_not_wait_again_for_a_source_with_nothing() {
+    struct Empty(AtomicUsize);
+    impl Plugin for Empty {
+        fn info(&self) -> Info {
+            Info {
+                id: "empty".to_string(),
+                slow: true,
+                ..Info::default()
+            }
+        }
+        fn scan(&self, _: &Scan, sink: Sink<Batch>) {
+            self.0.fetch_add(1, Ordering::SeqCst);
+            sink.put(Batch::Complete);
+            sink.done(Ok(()));
+        }
+    }
+    let (desk, empty) = (Arc::new(Desk::default()), Arc::new(Empty(0.into())));
+    let config = "[[sources]]\nplugin = \"empty\"\n".to_string();
+    lock(&desk.files).insert((Place::Config, FILE.to_string()), config);
+    for _ in 0..3 {
+        Host::glance(Arc::clone(&desk) as _, vec![Arc::clone(&empty) as _]);
+        desk.work();
+    }
+    assert_eq!(empty.0.load(Ordering::SeqCst), 1);
 }

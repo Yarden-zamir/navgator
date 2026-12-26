@@ -4,8 +4,9 @@ use super::actions::ran;
 use crate::Ui;
 use gpui::{px, size};
 use navgator_app::{
+    platform,
     preview::PreviewEvent,
-    shell::{Overlay, Shell},
+    shell::{Overlay, Request, Shell},
 };
 use navgator_core::{
     command::Command,
@@ -390,4 +391,73 @@ pub fn changes(ui: &mut Ui) {
     assert_eq!(asked(ui, "is:dirty "), ["is:dirty"]);
     assert_eq!(asked(ui, "@acorn moon is:dirty "), ["is:dirty"]);
     assert_eq!(asked(ui, "@acorn "), Vec::<String>::new());
+}
+
+pub fn stopped_too_late(ui: &mut Ui) {
+    let stopped = |ui: &mut Ui| {
+        let sink = slow(ui);
+        ui.with(|shell, window, cx| shell.stop_shown(window, cx));
+        ui.settle();
+        assert!(sink.cancel.is_cancelled());
+        sink
+    };
+    let sink = stopped(ui);
+    end(ui, &sink, selects_dark_paper());
+    assert!(
+        ui.toast().contains("The worktree is ready"),
+        "{}",
+        ui.toast()
+    );
+    assert_eq!(ui.selected(), "tidepool", "it takes nothing over");
+    ui.with(|shell, window, cx| shell.read_toast(window, cx));
+    ui.settle();
+    assert_eq!(ui.selected(), "  dark-paper", "the message leads to it");
+
+    // The last step of what the user stopped does not start by itself.
+    ui.fresh();
+    let sink = stopped(ui);
+    let outcome = Outcome {
+        then: Some(Effect::OpenUrl("https://example.com".to_string())),
+        ..Outcome::default()
+    };
+    end(ui, &sink, outcome);
+    assert!(ui.effects().is_empty() && ui.visible());
+
+    // It really stopped, and the user knows.
+    ui.fresh();
+    let sink = stopped(ui);
+    sink.done(Ok(()));
+    ui.settle();
+    assert_eq!(ui.toast(), "");
+}
+
+fn ask_to_quit(ui: &mut Ui) {
+    platform::has_quit();
+    ui.with(|shell, window, cx| shell.request(Request::Quit, window, cx));
+    ui.settle();
+}
+
+pub fn quit(ui: &mut Ui) {
+    ask_to_quit(ui);
+    assert!(platform::has_quit(), "nothing to wait for");
+    *ui = Ui::open(crate::demo::CONFIG, size(px(1280.), px(800.)));
+
+    let sink = slow(ui);
+    ask_to_quit(ui);
+    assert!(sink.cancel.is_cancelled(), "the run hears of it");
+    assert!(!platform::has_quit(), "it may be in the middle of a step");
+    sink.done(Err(Problem::new("Stopped")));
+    ui.settle();
+    assert!(platform::has_quit());
+    *ui = Ui::open(crate::demo::CONFIG, size(px(1280.), px(800.)));
+}
+
+pub fn quit_anyway(ui: &mut Ui) {
+    let _never_ends = slow(ui);
+    ask_to_quit(ui);
+    assert!(!platform::has_quit());
+    ui.wait(Duration::from_secs(5));
+    ui.settle();
+    assert!(platform::has_quit());
+    *ui = Ui::open(crate::demo::CONFIG, size(px(1280.), px(800.)));
 }
