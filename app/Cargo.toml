@@ -22,6 +22,7 @@ web-sys = { version = "0.3", features = ["MediaQueryList", "Window"] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
 block2 = "0.6"
+image = { version = "0.25", default-features = false }
 navgator-local = { path = "../local" }
 global-hotkey = "0.11"
 # runtime_shaders: compile the Metal shaders at run time, so a build needs no full Xcode.

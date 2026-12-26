@@ -13,6 +13,9 @@ pub enum Subject<'a> {
     Item(&'a Item),
     /// The icon of an action, a tab or a menu row.
     Icon(&'a Icon),
+    /// A picture in a text or a picture file, by its address or path. It keeps
+    /// its shape and is at most as wide as asked.
+    Photo(&'a str),
 }
 
 /// A black logo does not show on a dark theme, and a white one not on a light
