@@ -23,6 +23,9 @@ env:
 jobs:
   checks:
     uses: ./.github/workflows/ci.yml
+    permissions:
+      contents: read
+      id-token: write
 
   # Derives the next version from the commits since the last tag, commits the
   # bump, and tags it. Releases nothing when there are no new commits, which
@@ -57,15 +60,23 @@ jobs:
         with:
           ref: ${{ needs.version.outputs.tag }}
       - uses: dtolnay/rust-toolchain@stable
+        with:
+          toolchain: "1.100.1"
       - run: cargo build --release --package navgator-cli
       - run: |
           mkdir -p dist
           cp "target/release/${BIN}" "dist/${BIN}"
           tar -C dist -czf "${BIN}-${{ matrix.artifact }}.tar.gz" "${BIN}"
+      # The cask in .homebrew/ installs this one.
+      - run: |
+          scripts/install-app.sh --bundle dist
+          ditto -c -k --keepParent dist/Navgator.app "Navgator-${{ matrix.artifact }}.zip"
       - uses: actions/upload-artifact@v4
         with:
           name: ${{ env.BIN }}-${{ matrix.artifact }}
-          path: ${{ env.BIN }}-${{ matrix.artifact }}.tar.gz
+          path: |
+            ${{ env.BIN }}-${{ matrix.artifact }}.tar.gz
+            Navgator-${{ matrix.artifact }}.zip
 
   release:
     needs: [version, build]
@@ -80,6 +91,7 @@ jobs:
       - uses: actions/download-artifact@v4
         with:
           path: dist
+          pattern: navgator-*
           merge-multiple: true
       - env:
           GH_TOKEN: ${{ github.token }}
@@ -91,4 +103,4 @@ jobs:
             exit 0
           fi
           bash .github/scripts/release-notes.sh "$tag" > release-notes.md
-          gh release create "$tag" dist/*.tar.gz --title "$tag" --notes-file release-notes.md
+          gh release create "$tag" dist/*.tar.gz dist/*.zip --title "$tag" --notes-file release-notes.md

@@ -4,6 +4,7 @@ use super::{Again, Overlay, PaneId, Shell, FADE};
 use crate::{
     choice::sign,
     components::{problem_card, scrim, spinner, toast, Button, Dialog, Kind},
+    platform,
     theme::{dots, Palette},
     ui::{Does, Ui},
 };
@@ -41,6 +42,9 @@ impl Render for Shell {
         let rem = px(ui.rem);
         window.set_rem_size(rem);
         self.page = window.viewport_size().width;
+        let alone = self.wide || self.page < rem * NARROW;
+        let covered = self.overlay.is_some() || (alone && self.pane == PaneId::List);
+        platform::make_room(covered, self.toast.is_some() || ui.held.is_some());
         let page = div()
             .size_full()
             .relative()

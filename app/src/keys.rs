@@ -1,15 +1,35 @@
 //! From the keystrokes of gpui to the chords of the keymap.
 
+use crate::platform;
 use gpui::{Keystroke, Modifiers};
 use navgator_core::command::{Chord, Mods};
 
 pub fn mods(held: Modifiers) -> Mods {
+    // Where the keyboard has no Command key, Control does its work.
+    let control = platform::control_is_command();
     Mods {
-        cmd: held.platform,
-        ctrl: held.control,
+        cmd: held.platform || (control && held.control),
+        ctrl: held.control && !control,
         alt: held.alt,
         shift: held.shift,
     }
+}
+
+/// A key as this keyboard shows it.
+pub fn signs(chord: &Chord) -> String {
+    // Neither of our fonts has the usual sign for Enter.
+    let mut signs = chord.signs().replace('↵', "\u{f0311}");
+    if platform::control_is_command() {
+        for (sign, name) in [
+            ('⌃', "Ctrl "),
+            ('⌥', "Alt "),
+            ('⇧', "Shift "),
+            ('⌘', "Ctrl "),
+        ] {
+            signs = signs.replace(sign, name);
+        }
+    }
+    signs
 }
 
 /// The ways to name a keystroke, best first. `cmd-shift-=` is also `cmd++`.

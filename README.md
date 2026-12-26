@@ -1,14 +1,20 @@
 # navgator
 
-🐊 Everything you can open, one key away: folders, repos, worktrees, GitHub repos you never cloned, servers, and whatever a plugin brings.
+🐊 Everything you can open, one key away: folders, repos, worktrees, GitHub repos you never cloned, servers, and whatever a plugin brings. For macOS.
+
+![The app with a list of repos and the live website of one of them](site/shots/neo-brutalism-light.webp)
 
 Press Option+Space, type a few letters, press Enter. The list is a tree that you walk with the arrow keys. The right side shows the most useful view of the selected thing, often its running website.
 
+The [website](site/index.html) runs the real app in the browser, on made-up projects.
+
 ## Install
 
-The app, from a checkout:
+The app. Your Mac builds and signs it, which needs Rust:
 
 ```sh
+git clone https://github.com/Yarden-zamir/navgator
+cd navgator
 scripts/install-app.sh --login
 ```
 
@@ -67,7 +73,45 @@ terminal = true
 "cmd+j" = "tests"
 ```
 
-A program in any language can bring items, previews and actions: see [plugins](docs/plugins.md) and the example [ssh-fleet](plugins/ssh-fleet). Agents can use the [skill](skills/navgator/SKILL.md).
+## Plugins
+
+A plugin is a folder with a manifest and a program in any language. The program reads one line of JSON and writes some back. This one adds an action that copies a `cd` command:
+
+```toml
+# plugin.toml
+id = "copy-cd"
+name = "Copy cd"
+protocol = 1
+run = ["ruby", "main.rb"]
+
+[[actions]]
+id = "copy-cd"
+label = "Copy cd command"
+when = "is:local kind:repo|worktree"
+```
+
+```ruby
+# main.rb
+require "json"
+require "shellwords"
+path = JSON.parse(STDIN.readline)["item"]["path"]
+puts JSON.generate(finished: { then: { copy: "cd -- " + Shellwords.escape(path) } })
+```
+
+Read [how plugins work](docs/plugins.md), or look at the example [ssh-fleet](plugins/ssh-fleet).
+
+## Command line
+
+```sh
+navgator list 'is:local lang:rust' --json   # the same search as in the app
+navgator actions ID                         # what can be done with an item
+navgator run ID git:fetch
+navgator tag ID +focus
+navgator source add folders path="$HOME/code"
+navgator rule add 'is:archived' hide=true
+```
+
+`navgator --help` has the rest. Agents can use the [skill](skills/navgator/SKILL.md).
 
 ## Shell
 
@@ -80,4 +124,10 @@ bindkey '^T' navigate
 
 ## Development
 
-See [AGENTS.md](AGENTS.md). MIT license.
+```sh
+cargo test --workspace
+cargo build --release
+scripts/build-site.sh   # the website with the demo
+```
+
+[AGENTS.md](AGENTS.md) has the layout and the checks, [design](docs/design.md) the ideas behind it. MIT license.

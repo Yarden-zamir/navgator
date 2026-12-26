@@ -1,29 +1,32 @@
-//! A browser page cannot show another website inside the canvas of the app. A
-//! card names the site and opens it in a new tab.
+//! Websites in a browser page. Those that the page has itself are live, in a
+//! frame above the canvas. Any other gets a card that opens it.
 
 use crate::{
     components::{glyph, Button, Kind},
+    platform::frames,
     theme::MONO,
     ui::Ui,
 };
 use gpui::{
-    div, prelude::*, rems, AnyElement, App, Context, EventEmitter, FocusHandle, Keystroke, Pixels,
-    Size, Window,
+    canvas, div, prelude::*, rems, AnyElement, App, Context, EventEmitter, FocusHandle, Keystroke,
+    Pixels, Size, Window,
 };
 use navgator_core::{command::Keymap, problem::Problem};
-use std::collections::BTreeSet;
+use std::collections::BTreeMap;
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum State {
     Loading,
     Ready,
+    /// Only a card; no reason to leave the tab that the user sees.
+    Card,
+    #[allow(dead_code, reason = "the pane draws it for the Mac")]
     Failed(Problem),
 }
 
 impl State {
-    /// A card is no reason to leave the tab that the user sees.
     pub fn is_good(&self) -> bool {
-        false
+        *self == Self::Ready
     }
 }
 
@@ -31,12 +34,13 @@ impl State {
 pub enum SiteEvent {
     Changed(String),
     Outside(String),
+    #[allow(dead_code, reason = "the pane hears it on the Mac")]
     Trouble(Problem),
 }
 
 #[derive(Default)]
 pub struct Sites {
-    urls: BTreeSet<String>,
+    urls: BTreeMap<String, State>,
 }
 
 impl EventEmitter<SiteEvent> for Sites {}
@@ -48,16 +52,39 @@ pub fn open(_: &mut Context<Sites>) -> Sites {
 pub fn reserve_keys(_: &Keymap, _: &mut App) {}
 
 impl Sites {
-    pub fn load(&mut self, url: &str, _: Size<Pixels>, _: &mut Context<Self>) {
-        self.urls.insert(url.to_string());
+    pub fn load(&mut self, url: &str, _: Size<Pixels>, cx: &mut Context<Self>) {
+        let url = url.to_string();
+        if !frames::has(&url) {
+            self.urls.insert(url, State::Card);
+            return;
+        }
+        self.urls.entry(url.clone()).or_insert(State::Loading);
+        let (send, loaded) = tokio::sync::oneshot::channel();
+        frames::load(&url, move || {
+            // The app may be gone when a slow page arrives.
+            let _ = send.send(());
+        });
+        cx.spawn(async move |this, cx| {
+            if loaded.await.is_ok() {
+                let _ = this.update(cx, |this, cx| {
+                    let old = this.urls.insert(url.clone(), State::Ready);
+                    if old != Some(State::Ready) {
+                        cx.emit(SiteEvent::Changed(url));
+                        cx.notify();
+                    }
+                });
+            }
+        })
+        .detach();
     }
 
     pub fn state(&self, url: &str) -> Option<&State> {
-        self.urls.contains(url).then_some(&State::Ready)
+        self.urls.get(url)
     }
 
     pub fn is_painted(&self, url: &str) -> bool {
-        self.urls.contains(url)
+        self.state(url)
+            .is_some_and(|state| *state != State::Loading)
     }
 
     pub fn view(
@@ -66,6 +93,14 @@ impl Sites {
         _: &mut Window,
         cx: &mut Context<Self>,
     ) -> Option<Result<AnyElement, Problem>> {
+        if self.state(url) == Some(&State::Ready) {
+            let url = url.to_string();
+            let place = canvas(
+                |_, _, _| {},
+                move |bounds, (), _, _| frames::place(&url, bounds),
+            );
+            return Some(Ok(place.size_full().into_any_element()));
+        }
         let ui = Ui::get(cx);
         let card = div()
             .size_full()
@@ -92,7 +127,9 @@ impl Sites {
         Some(Ok(card.into_any_element()))
     }
 
-    pub fn reload(&mut self, _: &str, _: &mut Context<Self>) {}
+    pub fn reload(&mut self, url: &str, _: &mut Context<Self>) {
+        frames::reload(url);
+    }
 
     pub fn step(&self, _: &str, _: bool) {}
 
@@ -104,11 +141,17 @@ impl Sites {
         None
     }
 
-    pub fn hide(&mut self) {}
+    pub fn hide(&mut self) {
+        frames::hide();
+    }
 
-    pub fn look(&mut self, _: bool, _: f32) {}
+    pub fn look(&mut self, dark: bool, _: f32) {
+        frames::look(dark);
+    }
 
     pub fn forget(&mut self, done: impl FnOnce() + 'static, _: &mut Context<Self>) {
+        frames::forget();
+        self.urls.clear();
         done();
     }
 

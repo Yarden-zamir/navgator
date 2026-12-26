@@ -1,0 +1,16 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Kelp</title>
+<link rel="icon" href="icon.svg">
+<link rel="stylesheet" href="../base.css">
+<style>:root{--tint:#2f8f5b;--paper:light-dark(#eefaf4,#05222d)}.tiles{display:grid;gap:8px;height:240px;margin:20px 0;grid-auto-flow:column;grid-template-rows:1fr 1fr}.tiles i{border-radius:10px;background:var(--tint);opacity:.85}.tiles i:first-child{grid-row:1/3}</style>
+<main>
+<img src="icon.svg" alt="">
+<h1>Windows that sway, not fight</h1>
+<div class="tiles"><i></i><i></i></div>
+<button id="more">Open a window</button> <button id="less">Close one</button>
+<script>const tiles = document.querySelector(".tiles"); more.onclick = () => tiles.append(document.createElement("i")); less.onclick = () => tiles.children.length > 1 && tiles.lastChild.remove();</script>
+</main>
+</html>

@@ -1,6 +1,24 @@
-# App spec
+# Design
 
-`navgator-app` shows everything you can open in one panel, one key away. It is a client of `core::host::Host`.
+One key opens a list of everything you can open: folders, repos, worktrees, GitHub repos you never cloned, servers, and whatever a plugin brings. The right side shows the most useful live view of the selected thing. One more key opens it in the right tool.
+
+## Five ideas
+
+1. **Items in a tree.** The core knows no projects and no worktrees. An item has a parent, at any depth.
+2. **One plugin contract.** A plugin brings items, previews them, acts on them or creates them. The features of navgator, a program in any language and the demo on the website all use the same contract. See [plugins](plugins.md).
+3. **One query language.** The search box, the rules, the `when` of an action or a preview, and the command line share one grammar. A rule is a query with an effect.
+4. **Nothing waits, and nothing fails silently.** The last known state shows at once and refreshes behind the scenes. A failed refresh keeps the old data. A failure is a problem with a cause and, where there is one, a fix.
+5. **Every control knows its key.** Buttons, tooltips, the footer, the hints while you hold a modifier and the `>` search read one table.
+
+## Rules that must stay true
+
+- `core/`, `demo/` and `app/` outside `platform/macos` build for the browser: no files, processes, threads or clocks. The host gets them through `core::world::World`.
+- The app talks to `core::host::Host` only. A plugin knows no other plugin.
+- Tags, notes and names are the user's. They are never treated as cache, and never lost with a source that fails.
+- A website that is not the user's own loads only after a yes.
+- Nothing is deleted that exists only here, such as uncommitted changes in a worktree.
+
+What the app does in detail, by number:
 
 ## Panel
 

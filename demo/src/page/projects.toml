@@ -1,0 +1,281 @@
+# More made-up projects for the page, beside `items.json`. `days` is the time
+# since the last push. A worktree is [folder, branch, hours, changed files].
+
+[[repos]]
+name = "acorn/harbor-map"
+about = "Every small harbour on one map"
+lang = "TypeScript"
+stars = 940
+days = 1.2
+tags = ["maps", "web"]
+site = true
+worktrees = [["main", "main", 30, 0], ["offline-tiles", "feat/offline-tiles", 29, 4], ["zoom-jump", "fix/zoom-jump", 52, 0]]
+
+[[repos]]
+name = "acorn/lamplight"
+about = "Turns the desk lamp on when a build breaks"
+lang = "Rust"
+stars = 133
+days = 3
+tags = ["cli", "home"]
+worktrees = [["main", "main", 80, 0], ["mqtt", "feat/mqtt", 72, 2]]
+
+[[repos]]
+name = "acorn/moss"
+about = "A static site generator that stays small"
+lang = "Go"
+stars = 2210
+days = 5
+tags = ["cli", "web"]
+site = true
+
+[[repos]]
+name = "acorn/plankton"
+about = "Tiny background jobs on SQLite"
+lang = "Python"
+stars = 415
+days = 8
+tags = ["data"]
+
+[[repos]]
+name = "acorn/homebrew-tap"
+about = "Formulas for the tools of acorn"
+lang = "Ruby"
+stars = 3
+days = 14
+tags = ["cli"]
+
+[[repos]]
+name = "ferry/night-boat"
+about = "A slow game about a late crossing"
+lang = "Lua"
+stars = 87
+days = 2.4
+tags = ["game"]
+worktrees = [["main", "main", 70, 0], ["fog", "feat/fog", 58, 6], ["save-slots", "feat/save-slots", 160, 0]]
+
+[[repos]]
+name = "ferry/ticket-printer"
+about = "Prints a ticket for each closed issue"
+lang = "Python"
+stars = 51
+days = 11
+tags = ["home"]
+
+[[repos]]
+name = "ferry/paper-planes"
+about = "Send files to the laptop next to you"
+lang = "Swift"
+stars = 702
+days = 6
+tags = ["mac"]
+site = true
+
+[[repos]]
+name = "ferry/window-seat"
+about = "What is that mountain? Point and see"
+lang = "Kotlin"
+stars = 19
+days = 34
+tags = ["mobile", "maps"]
+
+[[repos]]
+name = "harbor-labs/anchor"
+about = "Feature flags that expire"
+lang = "TypeScript"
+stars = 310
+days = 0.4
+tags = ["work"]
+tier = "ours"
+worktrees = [["main", "main", 11, 0], ["stale-flags", "feat/stale-flags", 10, 3], ["audit-log", "feat/audit-log", 34, 0], ["sdk-go", "feat/sdk-go", 90, 0]]
+
+[[repos]]
+name = "harbor-labs/breakwater"
+about = "Rate limits in front of everything"
+lang = "Go"
+stars = 88
+days = 0.9
+tags = ["work"]
+tier = "ours"
+worktrees = [["main", "main", 26, 0], ["burst", "feat/burst", 22, 1]]
+
+[[repos]]
+name = "harbor-labs/charts"
+about = "The design system, with charts"
+lang = "TypeScript"
+stars = 27
+days = 4
+tags = ["work", "web"]
+tier = "ours"
+site = true
+
+# Only on GitHub.
+
+[[repos]]
+name = "acorn/shell-sounds"
+about = "A sound for each exit code"
+lang = "Shell"
+stars = 260
+days = 40
+away = true
+
+[[repos]]
+name = "ferry/letterpress"
+about = "Type set by hand, in the browser"
+lang = "Svelte"
+stars = 1300
+days = 21
+away = true
+site = true
+
+[[repos]]
+name = "harbor-labs/runbooks"
+about = "What to do at 3 am"
+lang = "Markdown"
+stars = 0
+days = 2
+away = true
+tier = "ours"
+
+[[repos]]
+name = "harbor-labs/pilot"
+about = "Brings new services into the harbour"
+lang = "Go"
+stars = 41
+days = 7
+away = true
+tier = "ours"
+
+[[repos]]
+name = "someone/kelp"
+about = "A tiling window manager that sways"
+lang = "Zig"
+stars = 9100
+days = 1
+away = true
+tier = "others"
+site = true
+
+# Found only by a live search, like the rest of GitHub.
+
+[[far]]
+name = "ocean-sounds/whale-song"
+about = "Eleven hours of whales, tagged by mood"
+lang = "Python"
+stars = 640
+days = 90
+away = true
+tier = "others"
+
+[[far]]
+name = "ocean-sounds/whale-radio"
+about = "A radio station run by whales"
+lang = "Elixir"
+stars = 2900
+days = 12
+away = true
+tier = "others"
+
+[[far]]
+name = "deep-end/octopus-merge"
+about = "Merge eight branches at once, regret it later"
+lang = "Haskell"
+stars = 7800
+days = 60
+away = true
+tier = "others"
+
+[[far]]
+name = "deep-end/coral"
+about = "Terminal colors that grow"
+lang = "Rust"
+stars = 5300
+days = 5
+away = true
+tier = "others"
+
+[[far]]
+name = "little-lakes/duckweed"
+about = "Analytics that fit in a pond"
+lang = "TypeScript"
+stars = 1200
+days = 17
+away = true
+tier = "others"
+
+[[far]]
+name = "little-lakes/frogpond"
+about = "A chat server with good manners"
+lang = "Go"
+stars = 3400
+days = 3
+away = true
+tier = "others"
+
+# What the previews of some repos tell. The others get a short README.
+
+[stories."acorn/tidepool"]
+site = "https://tidepool.example"
+readme = """
+# Tidepool
+
+Realtime tide charts for **small harbours**, from one gauge and a bit of maths.
+
+| Harbour | Next high | Height |
+| --- | --- | --- |
+| North Quay | 14:20 | 3.1 m |
+| Lamp Island | 14:52 | 2.8 m |
+
+## Start
+
+```sh
+tidepool serve --gauge ./gauge.toml
+```
+
+- No account and no cloud
+- Reads a USB gauge or a CSV file
+- Knows about the moon, soon
+"""
+commits = ["Draw the moon next to the curve", "Read the gauge twice before it speaks", "fix: high tide at midnight belongs to both days", "Smaller chart on small screens", "Add Lamp Island"]
+pulls = [["42", "Moon phase next to the tide", "feat/moon-phase", "good"], ["40", "Summer time moves the curve by an hour", "feat/dst-offset", "bad"], ["37", "Read gauges over Bluetooth", "feat/bluetooth", "wait"]]
+issues = [["41", "Charts are upside down in the south"], ["33", "Let me name my own harbour"]]
+
+[stories."acorn/lantern"]
+site = "https://lantern.example"
+readme = """
+# Lantern
+
+A reading list that **glows** a little more each day you ignore it.
+
+1. Save a page
+2. Forget about it
+3. See the lantern
+"""
+commits = ["Dark paper for dark rooms", "Glow slower on Sundays", "fix: a page saved twice glows once", "Import from bookmarks"]
+pulls = [["18", "Dark paper", "feat/dark-paper", "good"]]
+issues = [["17", "Too bright at night"], ["12", "Export the list"]]
+
+[stories."ferry/postcards"]
+site = "https://postcards.example"
+readme = """
+# Postcards
+
+Send a photo as **paper**. Pick a picture, write three lines, and a printer near the reader does the rest.
+"""
+commits = ["Three lines are enough", "UV ink for the stamp", "fix: umlauts on old printers"]
+pulls = [["9", "UV ink", "feat/uv", "wait"]]
+issues = []
+
+[stories."harbor-labs/anchor"]
+readme = """
+# Anchor
+
+Feature flags that **expire**. A flag without an owner and an end date does not get in.
+
+```ts
+if (await anchor.on("new-checkout")) { … }
+```
+"""
+commits = ["List flags that nobody asked for in 30 days", "Say who turned it on", "fix: an expired flag answers with its default", "Smaller SDK"]
+pulls = [["211", "Clean up stale flags", "feat/stale-flags", "good"], ["209", "Audit log", "feat/audit-log", "wait"], ["204", "SDK for Go", "feat/sdk-go", "bad"], ["198", "Flags per region", "feat/regions", "good"]]
+issues = [["207", "A flag from last year is still on"]]

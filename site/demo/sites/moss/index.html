@@ -1,0 +1,18 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Moss</title>
+<link rel="icon" href="icon.svg">
+<link rel="stylesheet" href="../base.css">
+<style>:root{--tint:#4e9a35;--paper:light-dark(#f3faef,#13231a)}pre{padding:16px;border-radius:8px;background:color-mix(in srgb,var(--tint) 15%,transparent)}</style>
+<main>
+<img src="icon.svg" alt="">
+<h1>A site that stays small</h1>
+<p>Moss turns a folder of text into a website. Then it stops.</p>
+<pre>$ moss grow notes/
+41 pages in 0.03 s</pre>
+<button id="grow">Grow</button> <span id="say" role="status"></span>
+<script>let n = 41; grow.onclick = () => { say.textContent = `${++n} pages`; };</script>
+</main>
+</html>

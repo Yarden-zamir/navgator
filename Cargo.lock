@@ -3504,6 +3504,7 @@ dependencies = [
  "tempfile",
  "tokio",
  "url",
+ "wasm-bindgen",
  "web-sys",
 ]
 
@@ -3537,6 +3538,7 @@ dependencies = [
  "navgator-core",
  "serde",
  "serde_json",
+ "toml 0.9.12+spec-1.1.0",
 ]
 
 [[package]]
@@ -3556,6 +3558,22 @@ dependencies = [
  "tempfile",
  "toml 0.9.12+spec-1.1.0",
  "url",
+]
+
+[[package]]
+name = "navgator-page"
+version = "0.0.0"
+dependencies = [
+ "gpui",
+ "gpui-component",
+ "js-sys",
+ "navgator-app",
+ "navgator-core",
+ "navgator-demo",
+ "serde_json",
+ "tokio",
+ "wasm-bindgen",
+ "web-sys",
 ]
 
 [[package]]

@@ -1,0 +1,26 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Lantern</title>
+<link rel="icon" href="icon.svg">
+<link rel="stylesheet" href="../base.css">
+<style>:root{--tint:#b35c00;--paper:light-dark(#fff6e3,#1d1235)}ul{list-style:none;padding:0}li{margin:12px 0;padding:14px 16px;border-radius:12px;cursor:pointer;background:color-mix(in srgb,#ffb347 var(--glow),transparent);box-shadow:0 0 calc(var(--glow)*.6) #ffb34788;transition:.3s}li small{display:block;opacity:.75}li.read{opacity:.4;text-decoration:line-through}</style>
+<main>
+<img src="icon.svg" alt="">
+<h1>It glows until you read it</h1>
+<p id="left"></p>
+<ul>
+<li style="--glow:70%" tabindex="0">How lighthouses got their stripes<small>saved 12 days ago</small></li>
+<li style="--glow:45%" tabindex="0">A short history of the paperclip<small>saved 6 days ago</small></li>
+<li style="--glow:25%" tabindex="0">Why boats are measured in knots<small>saved 3 days ago</small></li>
+<li style="--glow:8%" tabindex="0">Bread, but slower<small>saved today</small></li>
+</ul>
+<script>
+const all = [...document.querySelectorAll("li")];
+const count = () => left.textContent = `${all.filter((li) => !li.className).length} lanterns are on. Click one to put it out.`;
+for (const li of all) { li.onclick = () => { li.classList.toggle("read"); if (!li.className) li.removeAttribute("class"); count(); }; li.onkeydown = (e) => e.key === "Enter" && li.click(); }
+count();
+</script>
+</main>
+</html>
