@@ -9,7 +9,8 @@ pub mod input;
 use super::{
     form::{
         self,
-        fields::{Fields, Plan, Shape},
+        fields::Fields,
+        plan::{Plan, Shape},
     },
     Form, Overlay, Shell,
 };

@@ -20,7 +20,7 @@ pub use editor::{action as action_editor, Editor, EditorEvent};
 pub use keys::Took;
 pub use parts::{Control, Part, Row};
 
-use super::{config::Edits, form::fields::Plan};
+use super::{config::Edits, form::plan::Plan};
 use editor::{Edit, Start};
 use gpui::{
     prelude::*, Context, Entity, EventEmitter, FocusHandle, ScrollHandle, SharedString,

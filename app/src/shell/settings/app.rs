@@ -9,7 +9,7 @@ use super::{
 use crate::{
     platform,
     shell::form::{
-        fields::{Plan, Shape},
+        plan::{Plan, Shape},
         words::{bytes, join_words},
     },
     ui::Ui,

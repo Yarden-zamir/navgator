@@ -1,8 +1,9 @@
-//! The fields of every form: those of an action, of the create sheet and of
-//! the settings. They come from a plugin, from a JSON schema or are made by
-//! hand, and all of them take the same keys.
+//! The fields of every form with their values: those of an action, of the
+//! create sheet and of the settings. All of them take the same keys.
 
 use super::{
+    filled::{Did, Filled},
+    plan::{is_switch, Plan, Shape},
     recorder::Ask,
     suggest::Suggestions,
     words::{join_list, join_words, split_list, split_words},
@@ -14,133 +15,10 @@ use gpui::{
 use gpui_component::input::{Input, InputEvent, InputState};
 use navgator_core::{
     command::{Chord, Command, Mods},
-    plugin::{self, FieldKind, Values},
+    plugin::Values,
 };
 use serde_json::{json, Map, Value};
 use std::{cell::Cell, rc::Rc};
-
-/// A value and its name.
-pub type Pair = (Value, SharedString);
-
-#[derive(Clone, Debug, PartialEq)]
-pub enum Shape {
-    Text,
-    /// A search, with completions.
-    Query,
-    /// A program and its arguments.
-    Words,
-    /// Names with commas between them.
-    List,
-    Number,
-    /// One of a few, side by side. A switch is one with two.
-    One(Vec<Pair>),
-    /// Any of a few.
-    Many(Vec<Pair>),
-    /// A text, or one of the signs to choose from.
-    Icon,
-    /// Keys, recorded one after the other.
-    Keys,
-    /// No value but something to do now.
-    Press,
-}
-
-/// What a field is before it has a value.
-#[derive(Clone, Debug)]
-pub struct Plan {
-    pub key: String,
-    pub label: SharedString,
-    pub hint: SharedString,
-    pub required: bool,
-    /// Its plugin has values for it while the user types.
-    pub suggests: bool,
-    pub shape: Shape,
-    /// What holds without a value.
-    pub default: Value,
-    /// Stands in the empty text field.
-    pub empty: SharedString,
-    /// The field counts only while another one has this value.
-    pub only: Option<(String, String)>,
-    /// The text can hold values of the item, such as `{path}`.
-    pub inserts: bool,
-}
-
-/// Starts the key of a field that the form needs for itself. Its value goes
-/// nowhere.
-const OWN: char = '#';
-
-impl Plan {
-    pub fn new(key: &str, label: impl Into<SharedString>, shape: Shape) -> Self {
-        Self {
-            key: key.to_string(),
-            label: label.into(),
-            hint: SharedString::default(),
-            required: false,
-            suggests: false,
-            shape,
-            default: Value::Null,
-            empty: SharedString::default(),
-            only: None,
-            inserts: false,
-        }
-    }
-
-    pub fn only(mut self, other: &str, value: &str) -> Self {
-        self.only = Some((other.to_string(), value.to_string()));
-        self
-    }
-
-    pub fn inserts(mut self) -> Self {
-        self.inserts = true;
-        self
-    }
-
-    fn is_own(&self) -> bool {
-        self.key.starts_with(OWN)
-    }
-
-    /// The field that a plugin wants for an action.
-    pub fn of(field: &plugin::Field) -> Self {
-        let shape = match &field.kind {
-            FieldKind::Choice(all) => Shape::One(
-                all.iter()
-                    .map(|one| {
-                        let label = match one.label.as_str() {
-                            "" => one.value.clone(),
-                            label => label.to_string(),
-                        };
-                        (json!(one.value), label.into())
-                    })
-                    .collect(),
-            ),
-            FieldKind::Switch => on_off(),
-            _ => Shape::Text,
-        };
-        Self {
-            required: field.required,
-            suggests: matches!(field.kind, FieldKind::Pick | FieldKind::Folder),
-            only: field.only.clone(),
-            hint: field.hint.clone().into(),
-            ..Self::new(&field.id, field.label.clone(), shape)
-        }
-    }
-
-    pub fn hint(mut self, hint: impl Into<SharedString>) -> Self {
-        self.hint = hint.into();
-        self
-    }
-
-    pub fn required(mut self) -> Self {
-        self.required = true;
-        self
-    }
-}
-
-pub fn on_off() -> Shape {
-    Shape::One(vec![
-        (json!(true), "On".into()),
-        (json!(false), "Off".into()),
-    ])
-}
 
 pub struct Field {
     pub plan: Plan,
@@ -170,220 +48,6 @@ pub struct Fields {
     _changes: Vec<Subscription>,
 }
 
-/// What the user did with a field, by key or by mouse.
-#[derive(Clone, Debug, PartialEq)]
-pub enum Did {
-    /// The text field has the key.
-    Text,
-    Nothing,
-    /// The text of a field changed.
-    Changed,
-    /// A click into this text field.
-    Into(EntityId),
-    /// To the next field, or to the one before.
-    Go(isize),
-    /// Another value of a choice.
-    Turn(usize, isize),
-    /// This one of many goes in or out.
-    Flip(usize, usize),
-    /// Space, on a choice.
-    Next(usize),
-    /// Put this text into the field.
-    Insert(usize, String),
-    /// Take a key out of the field.
-    Drop(usize, usize),
-    /// Take this suggestion.
-    Accept(usize),
-    /// Do what the field is for.
-    Press(usize),
-    Submit,
-}
-
-/// Something with a form. It gets one behavior for keys and mouse.
-pub trait Filled: Sized + 'static {
-    fn fields(&mut self) -> Option<&mut Fields>;
-    /// Ask what the values lead to and what can follow. `changed` is false when
-    /// only the keyboard went to another field.
-    fn ask(&mut self, changed: bool, window: &mut Window, cx: &mut Context<Self>);
-    fn submit(&mut self, window: &mut Window, cx: &mut Context<Self>);
-    /// Give the keyboard to the active field.
-    fn refocus(&mut self, window: &mut Window, cx: &mut Context<Self>);
-    fn press(&mut self, _at: usize, _: &mut Window, _: &mut Context<Self>) {}
-
-    fn accept(&mut self, at: usize, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(fields) = self.fields() {
-            let one = fields.suggestions.all.get(at);
-            if let Some(value) = one.map(|one| one.value.clone()) {
-                fields.set_text(fields.active, &value, window, cx);
-            }
-        }
-        self.ask(true, window, cx);
-        self.refocus(window, cx);
-    }
-
-    /// `false` lets the text field have the key.
-    fn did(&mut self, did: Did, window: &mut Window, cx: &mut Context<Self>) -> bool {
-        let Some(fields) = self.fields() else {
-            return false;
-        };
-        let mut changed = true;
-        match did {
-            Did::Text => return false,
-            Did::Nothing => {
-                cx.notify();
-                return true;
-            }
-            Did::Changed => {
-                self.ask(true, window, cx);
-                return true;
-            }
-            Did::Into(input) => {
-                if fields.go_into(input) {
-                    self.ask(false, window, cx);
-                }
-                return true;
-            }
-            Did::Accept(at) => {
-                self.accept(at, window, cx);
-                return true;
-            }
-            Did::Submit => {
-                self.submit(window, cx);
-                return true;
-            }
-            Did::Press(at) => {
-                fields.active = at;
-                self.press(at, window, cx);
-                cx.notify();
-                return true;
-            }
-            Did::Go(by) => {
-                fields.walk(by, cx);
-                changed = false;
-            }
-            Did::Turn(at, by) => {
-                fields.active = at;
-                fields.all[at].turn(by);
-            }
-            Did::Flip(at, index) => {
-                fields.active = at;
-                fields.all[at].flip(index);
-            }
-            Did::Next(at) => fields.all[at].next(),
-            Did::Insert(at, text) => {
-                fields.active = at;
-                let now = fields.all[at].text(cx);
-                let gap = !now.is_empty() && !now.ends_with([' ', '/', '=', '"', '\'']);
-                let gap = if gap && fields.all[at].plan.shape == Shape::Words {
-                    " "
-                } else {
-                    ""
-                };
-                fields.set_text(at, &format!("{now}{gap}{text}"), window, cx);
-            }
-            Did::Drop(at, index) => {
-                fields.active = at;
-                if let Some(keys) = fields.all[at].value.as_array_mut() {
-                    if index < keys.len() {
-                        keys.remove(index);
-                    }
-                }
-            }
-        }
-        self.ask(changed, window, cx);
-        self.refocus(window, cx);
-        true
-    }
-}
-
-pub type Hear = Rc<dyn Fn(Did, &mut Window, &mut App)>;
-
-/// Brings what the mouse does with a field to its form.
-pub fn hear<T: Filled>(cx: &Context<T>) -> Hear {
-    let this = cx.weak_entity();
-    Rc::new(move |did, window, cx| {
-        // Without its form, a field is gone.
-        let _ = this.update(cx, |this, cx| this.did(did, window, cx));
-    })
-}
-
-/// The type in a schema. An optional value has `null` beside it.
-fn kind(schema: &Value) -> (&str, bool) {
-    match &schema["type"] {
-        Value::Array(all) => {
-            let some = all.iter().filter_map(Value::as_str);
-            let first = some.clone().find(|kind| *kind != "null");
-            (first.unwrap_or(""), some.clone().any(|kind| kind == "null"))
-        }
-        kind => (kind.as_str().unwrap_or(""), false),
-    }
-}
-
-fn sentence(key: &str) -> SharedString {
-    let text = key.replace(['_', '-'], " ");
-    let mut chars = text.chars();
-    match chars.next() {
-        Some(first) => format!("{}{}", first.to_uppercase(), chars.as_str()).into(),
-        None => SharedString::default(),
-    }
-}
-
-fn pairs(all: &Value) -> Option<Vec<Pair>> {
-    let all = all.as_array()?.iter().filter(|value| !value.is_null());
-    let name = |value: &Value| match value {
-        Value::String(text) => sentence(text),
-        other => other.to_string().into(),
-    };
-    Some(all.map(|value| (value.clone(), name(value))).collect())
-}
-
-/// Fields for the properties of an object. The required ones come first.
-pub fn plans(schema: &Value) -> Vec<Plan> {
-    let required = |key: &str| {
-        let all = schema["required"].as_array();
-        all.is_some_and(|all| all.iter().any(|one| one == key))
-    };
-    let properties = schema["properties"].as_object().into_iter().flatten();
-    let mut plans = properties
-        // The page asks for these itself.
-        .filter(|(key, _)| !matches!(key.as_str(), "plugin" | "name" | "off"))
-        .map(|(key, part)| {
-            let text = |name: &str| part[name].as_str().map(str::to_string);
-            let (kind, optional) = kind(part);
-            let shape = match (pairs(&part["enum"]), kind) {
-                (Some(mut all), _) => {
-                    if part["default"].is_null() && !required(key) {
-                        all.insert(0, (Value::Null, "Not set".into()));
-                    }
-                    Shape::One(all)
-                }
-                (None, "boolean") if optional => Shape::One(vec![
-                    (Value::Null, "Not set".into()),
-                    (json!(true), "Yes".into()),
-                    (json!(false), "No".into()),
-                ]),
-                (None, "boolean") => on_off(),
-                (None, "integer" | "number") => Shape::Number,
-                (None, "array") => match pairs(&part["items"]["enum"]) {
-                    Some(all) => Shape::Many(all),
-                    None => Shape::List,
-                },
-                _ => Shape::Text,
-            };
-            Plan {
-                label: text("title").map_or_else(|| sentence(key), Into::into),
-                hint: text("description").unwrap_or_default().into(),
-                required: required(key),
-                suggests: part["suggest"] == true,
-                default: part["default"].clone(),
-                ..Plan::new(key, "", shape)
-            }
-        })
-        .collect::<Vec<_>>();
-    plans.sort_by_key(|plan| !plan.required);
-    plans
-}
-
 fn texts(value: &Value) -> Vec<String> {
     let all = value.as_array().into_iter().flatten();
     all.filter_map(Value::as_str).map(str::to_string).collect()
@@ -407,11 +71,6 @@ fn word(value: &Value) -> String {
         Value::String(text) => text.clone(),
         other => other.to_string(),
     }
-}
-
-/// Off is the same as nothing.
-pub fn is_switch(all: &[Pair]) -> bool {
-    all.len() == 2 && all[0].0 == true && all[1].0 == false
 }
 
 impl Field {
@@ -465,7 +124,7 @@ impl Field {
     }
 
     /// Left and right in a choice.
-    fn turn(&mut self, by: isize) {
+    pub(super) fn turn(&mut self, by: isize) {
         let step = |at: usize, count: usize| {
             (at as isize + by).clamp(0, count.saturating_sub(1) as isize) as usize
         };
@@ -480,7 +139,7 @@ impl Field {
     }
 
     /// The next one, and round at the end.
-    fn next(&mut self) {
+    pub(super) fn next(&mut self) {
         match &self.plan.shape {
             Shape::Many(_) => self.flip(self.at),
             Shape::One(all) if !all.is_empty() => {
@@ -708,7 +367,7 @@ impl Fields {
     }
 
     /// The next field that shows, and round at the end.
-    fn walk(&mut self, by: isize, cx: &App) {
+    pub(super) fn walk(&mut self, by: isize, cx: &App) {
         let count = self.all.len() as isize;
         let mut at = self.active as isize;
         for _ in 0..count {
@@ -722,7 +381,7 @@ impl Fields {
         self.follow.set(true);
     }
 
-    fn go_into(&mut self, input: EntityId) -> bool {
+    pub(super) fn go_into(&mut self, input: EntityId) -> bool {
         let is = |field: &Field| field.input.as_ref().map(Entity::entity_id) == Some(input);
         let at = self.all.iter().position(is);
         let new = at.filter(|at| *at != self.active);
@@ -790,42 +449,6 @@ impl Fields {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn a_schema_becomes_fields() {
-        let schema = json!({
-            "required": ["path"],
-            "properties": {
-                "depth": { "type": ["integer", "null"], "default": null },
-                "hide": { "type": "array", "items": { "type": "string" } },
-                "name": { "type": "string" },
-                "path": { "type": "string", "title": "Folder", "suggest": true },
-                "show": {
-                    "type": "array",
-                    "items": { "enum": ["mine", "not_mine"] },
-                    "default": ["mine"]
-                },
-                "size": { "enum": ["big", "small"] },
-                "deep": { "type": "boolean" }
-            }
-        });
-        let plans = plans(&schema);
-        assert_eq!(plans[0].label, "Folder");
-        assert!(plans[0].required && plans[0].suggests);
-        let shape = |key: &str| {
-            let plan = plans.iter().find(|plan| plan.key == key);
-            plan.map(|plan| plan.shape.clone())
-        };
-        assert_eq!(shape("name"), None);
-        assert_eq!(shape("depth"), Some(Shape::Number));
-        assert_eq!(shape("hide"), Some(Shape::List));
-        assert_eq!(shape("deep"), Some(on_off()));
-        let Some(Shape::Many(all)) = shape("show") else {
-            panic!("any of a few");
-        };
-        assert_eq!(all[1].1, "Not mine");
-        assert!(matches!(shape("size"), Some(Shape::One(all)) if all[0].0.is_null()));
-    }
 
     #[test]
     fn many_keep_their_order() {

@@ -7,7 +7,7 @@ use super::{
     Page,
 };
 use crate::shell::form::{
-    fields::{on_off, Plan, Shape},
+    plan::{on_off, Plan, Shape},
     words::join_words,
 };
 use gpui::{prelude::*, Context, Window};
