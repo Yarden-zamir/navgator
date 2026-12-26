@@ -212,7 +212,7 @@ impl Shell {
             return;
         };
         let (item, scroll) = (Some(Arc::clone(&menu.item)), menu.scroll.clone());
-        let editor = cx.new(|cx| action_editor(host, edits, at, item, scroll, window, cx));
+        let editor = cx.new(|cx| action_editor(host, edits, at, item, scroll, false, window, cx));
         menu._editor = Some(cx.subscribe_in(&editor, window, Self::on_action_editor));
         menu.editor = Some(editor);
         self.apply_focus(window, cx);

@@ -172,7 +172,7 @@ impl Page {
     pub fn edit_action(&mut self, at: Option<usize>, window: &mut Window, cx: &mut Context<Self>) {
         let (host, edits) = (self.host.clone(), self.edits.clone());
         let (item, scroll) = (self.item.clone(), self.scroll.clone());
-        let editor = cx.new(|cx| editor::action(host, edits, at, item, scroll, window, cx));
+        let editor = cx.new(|cx| editor::action(host, edits, at, item, scroll, true, window, cx));
         self.hold(editor, window, cx);
     }
 

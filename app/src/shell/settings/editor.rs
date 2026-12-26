@@ -22,7 +22,7 @@ use crate::{
     ui::Ui,
 };
 use gpui::{
-    div, prelude::*, rems, AnyElement, Context, Div, Entity, EventEmitter, ScrollHandle,
+    div, prelude::*, rems, AnyElement, App, Context, Div, Entity, EventEmitter, ScrollHandle,
     SharedString, Task, Window,
 };
 use gpui_component::input::InputState;
@@ -131,6 +131,8 @@ pub struct Editor {
     /// What the search in the form finds.
     pub matches: Option<Matches>,
     found: Vec<Found>,
+    /// Its owner has no place for them.
+    has_buttons: bool,
     /// The user pressed "Try it" once on something that asks first.
     sure: bool,
     pub(super) news: UnboundedSender<News>,
@@ -175,6 +177,7 @@ pub struct Start {
     pub item: Option<Arc<Item>>,
     pub about: Vec<(&'static str, String)>,
     pub scroll: ScrollHandle,
+    pub has_buttons: bool,
 }
 
 impl Editor {
@@ -219,6 +222,7 @@ impl Editor {
             trial: None,
             matches: None,
             found: Vec::new(),
+            has_buttons: start.has_buttons,
             sure: false,
             news,
             _wait: None,
@@ -297,7 +301,7 @@ impl Editor {
             .unwrap_or_default()
     }
 
-    fn text(&self, key: &str, cx: &gpui::App) -> String {
+    fn text(&self, key: &str, cx: &App) -> String {
         self.fields.values(cx).remove(key).unwrap_or_default()
     }
 
@@ -471,7 +475,7 @@ impl Editor {
     // ---------------------------------------------------------------- save
 
     /// The entry with the changes of the user and nothing else changed.
-    pub(super) fn draft(&self, cx: &gpui::App) -> Map<String, Value> {
+    pub(super) fn draft(&self, cx: &App) -> Map<String, Value> {
         let mut entry = self.old.clone();
         self.fields.patch(&mut entry, cx);
         entry
@@ -901,12 +905,12 @@ impl Render for Editor {
             .children(about)
             .children(fields)
             .children(problem.map(|problem| problem_card(problem, None, &ui)))
-            .child(self.buttons(cx))
+            .children(self.has_buttons.then(|| self.buttons(&cx.entity())))
     }
 }
 
 impl Editor {
-    fn outcome(&self, ui: &Ui, cx: &gpui::App) -> Option<AnyElement> {
+    fn outcome(&self, ui: &Ui, cx: &App) -> Option<AnyElement> {
         let palette = ui.palette;
         let line = |sign: AnyElement, text: String, more: String| {
             div()
@@ -971,7 +975,9 @@ impl Editor {
         Some(line(look().into_any_element(), text, more).into_any_element())
     }
 
-    fn buttons(&self, cx: &mut Context<Self>) -> Div {
+    /// What ends the form. It stands below the fields, or in the footer of a dialog
+    /// where it never scrolls away.
+    pub fn buttons(&self, editor: &Entity<Self>) -> Div {
         let failed = self.trial.as_ref().is_some_and(|one| one.problem.is_some());
         let verb = match &self.edit {
             Edit::Lookup => None,
@@ -981,39 +987,45 @@ impl Editor {
             _ => Some("Save"),
         };
         let there = self.edit.entry().is_some_and(|(_, at)| at.is_some());
+        let (remove, close, save) = (editor.clone(), editor.clone(), editor.clone());
         div()
+            .flex_1()
             .flex()
             .items_center()
             .gap(rems(0.5))
             .children(there.then(|| {
                 Button::new("form-remove", "Remove", Kind::Plain)
-                    .on_click(cx.listener(|this, _, _, cx| this.remove(cx)))
+                    .on_click(move |_, _, cx| remove.update(cx, |editor, cx| editor.remove(cx)))
             }))
             .child(div().flex_1())
             .child(
                 Button::of(Command::Back, Kind::Plain)
                     .icon(None)
                     .label(if verb.is_some() { "Cancel" } else { "Done" })
-                    .on_click(cx.listener(|_, _, _, cx| cx.emit(EditorEvent::Closed))),
+                    .on_click(move |_, _, cx| {
+                        close.update(cx, |_, cx| cx.emit(EditorEvent::Closed))
+                    }),
             )
             .children(verb.map(|verb| {
                 Button::of(Command::Confirm, Kind::Primary)
                     .icon(None)
                     .label(verb)
-                    .on_click(cx.listener(|this, _, window, cx| {
-                        this.did(Did::Submit, window, cx);
-                    }))
+                    .on_click(move |_, window, cx| {
+                        save.update(cx, |editor, cx| editor.did(Did::Submit, window, cx));
+                    })
             }))
     }
 }
 
 /// The editor of an action of the user, for the menu and for the settings.
+#[allow(clippy::too_many_arguments)] // What both places know.
 pub fn action(
     host: Arc<Host>,
     edits: Edits,
     at: Option<usize>,
     item: Option<Arc<Item>>,
     scroll: ScrollHandle,
+    has_buttons: bool,
     window: &mut Window,
     cx: &mut Context<Editor>,
 ) -> Editor {
@@ -1024,6 +1036,7 @@ pub fn action(
         item,
         about: Vec::new(),
         scroll,
+        has_buttons,
     };
     Editor::new(host, edits, start, window, cx)
 }

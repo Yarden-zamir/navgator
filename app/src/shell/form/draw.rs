@@ -176,7 +176,6 @@ fn switch_line(own: &Field, at: usize, active: bool, hear: &Hear, ui: &Ui) -> St
     let hear = hear.clone();
     div()
         .id(("form-switch", at))
-        .px(rems(0.3))
         .py(rems(0.15))
         .flex()
         .items_center()
@@ -330,6 +329,8 @@ fn press(own: &Field, at: usize, active: bool, hear: &Hear, ui: &Ui) -> Div {
 fn focused(control: AnyElement, active: bool, ui: &Ui) -> Div {
     let palette = ui.palette;
     div()
+        // The frame lies outside of the line where the fields begin.
+        .ml(rems(-0.22))
         .p(rems(0.1))
         .border_2()
         .rounded(palette.corner())

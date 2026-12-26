@@ -34,6 +34,7 @@ impl Shell {
             return Dialog::new(title, 42.)
                 .note(menu.title.clone())
                 .child(page)
+                .footer(editor.read(cx).buttons(editor))
                 .into_any_element();
         }
         let palette = ui.palette;

@@ -449,6 +449,7 @@ impl Page {
             item: self.item.clone(),
             about,
             scroll: self.scroll.clone(),
+            has_buttons: true,
         };
         let (host, edits) = (Arc::clone(&self.host), self.edits.clone());
         let editor = cx.new(|cx| Editor::new(host, edits, start, window, cx));

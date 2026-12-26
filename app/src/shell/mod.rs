@@ -290,12 +290,11 @@ impl Shell {
             News::Changed(_) => {}
             News::Step(run, event) => self.on_step(run, event, window, cx),
             News::Performed(run, result) => self.on_performed(run, result, window, cx),
-            News::Suggested(turn, suggestions) => match &mut self.overlay {
-                Some(Overlay::Form(form) | Overlay::Create(form)) => {
-                    form.suggested(turn, suggestions)
+            News::Suggested(turn, suggestions) => {
+                if let Some(form) = self.form() {
+                    form.suggested(turn, suggestions);
                 }
-                _ => {}
-            },
+            }
         }
     }
 
