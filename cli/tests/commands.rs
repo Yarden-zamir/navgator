@@ -109,6 +109,14 @@ fn scaffold_scan_mark_and_run() {
     );
     assert_eq!(h.json(&["show", id])["note"], "ready");
     h.ok(&["tag", id, "-green"]);
+    // Agents work at the same time.
+    let tags = (0..8).map(|at| format!("+t{at}")).collect::<Vec<_>>();
+    thread::scope(|scope| {
+        for tag in &tags {
+            scope.spawn(|| h.ok(&["tag", id, tag]));
+        }
+    });
+    assert_eq!(h.json(&["tag", id]).as_array().unwrap().len(), tags.len());
     h.ok(&["hide", id]);
     assert_eq!(h.json(&["list", "--json"]), json!([]));
     h.ok(&["hide", id, "false"]);
@@ -314,4 +322,16 @@ fn checking_and_listing_read_only_the_manifest() {
         .as_str()
         .unwrap()
         .contains("timout_ms"));
+}
+
+#[test]
+fn an_old_config_makes_way_for_a_new_one() {
+    let h = Home::new();
+    let file = |name: &str| h.path().join("config").join(name);
+    let old = "[paths]\nindex_folders = [\"/code\"]\n";
+    fs::write(file("config.toml"), old).unwrap();
+    h.fails(&["list"]);
+    h.ok(&["config", "fresh"]);
+    assert_eq!(fs::read_to_string(file("config.old.toml")).unwrap(), old);
+    assert_eq!(h.ok(&["config", "check"]), "OK");
 }

@@ -1,6 +1,7 @@
 use crate::Result;
 use navgator_core::{
     config::{Config, FILE},
+    host::put_aside,
     world::{Place, World},
 };
 use navgator_local::world::Mac;
@@ -103,6 +104,15 @@ pub fn command(mac: &Mac, cmd: &str, args: &[String]) -> Result<()> {
     match (cmd, op.as_str(), args) {
         ("config", "path", []) => {
             println!("{}", mac.folder(Place::Config).join(FILE).display());
+            return Ok(());
+        }
+        // Works also when the old one cannot be read.
+        ("config", "fresh", []) => {
+            let new = mac.first_config()?;
+            if let Some(name) = put_aside(mac)? {
+                println!("The old config is in {name}");
+            }
+            mac.write(Place::Config, FILE, &new)?;
             return Ok(());
         }
         ("config", "schema", []) => {
