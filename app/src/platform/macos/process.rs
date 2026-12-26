@@ -1,0 +1,351 @@
+//! Start the app, or hand the command to the one that runs.
+
+use super::{hotkey, socket};
+use crate::shell::Request;
+use gpui::{
+    px, size, App, Bounds, WindowBackgroundAppearance, WindowBounds, WindowKind, WindowOptions,
+};
+use navgator_core::{
+    host::Host,
+    problem::Problem,
+    remote::{self, Reply, SOCKET},
+    world::Place,
+};
+use navgator_local::world::Mac;
+use std::{
+    path::{Path, PathBuf},
+    process::{Command, ExitCode},
+    sync::{Arc, OnceLock},
+    time::Duration,
+};
+
+const HELP: &str = "\
+navgator-app: everything you can open, one key away
+
+Usage: navgator-app [COMMAND]
+
+Without a command it starts the app, or shows the panel of the running app.
+
+Commands:
+  show                  Show the panel
+  toggle                Show or hide the panel
+  actions [PATH]        Show the actions for PATH or for the selected item
+  create [ID] [PATH]    Create something near PATH
+  settings              Show the settings
+  quit                  Quit the running app
+  start                 Start the app without showing the panel
+  --version, --help
+";
+
+struct Folders {
+    config: PathBuf,
+    cache: PathBuf,
+}
+
+static FOLDERS: OnceLock<Folders> = OnceLock::new();
+
+/// Set at the start of `run`. A test has no app, so it gets the temp folder.
+pub(super) fn cache_folder() -> PathBuf {
+    FOLDERS.get().map_or_else(
+        || std::env::temp_dir().join("navgator"),
+        |all| all.cache.clone(),
+    )
+}
+
+pub(super) fn config_folder() -> Option<PathBuf> {
+    FOLDERS.get().map(|all| all.config.clone())
+}
+
+fn parse(args: &[String]) -> Result<remote::Request, String> {
+    let mut args = args.iter().map(String::as_str);
+    let request = match args.next() {
+        None | Some("show" | "start") => remote::Request::Show,
+        Some("toggle") => remote::Request::Toggle,
+        Some("settings") => remote::Request::Settings,
+        Some("quit") => remote::Request::Quit,
+        Some("actions") => remote::Request::Actions {
+            path: args.next().map(absolute),
+        },
+        Some("create") => remote::Request::Create {
+            recipe: args.next().map(str::to_string),
+            path: args.next().map(absolute),
+        },
+        Some(other) => return Err(format!("unknown command {other:?}")),
+    };
+    match args.next() {
+        None => Ok(request),
+        Some(extra) => Err(format!("unexpected argument {extra:?}")),
+    }
+}
+
+/// The app runs in another folder than the shell.
+fn absolute(path: &str) -> String {
+    // The path may not exist yet.
+    let full = std::fs::canonicalize(path).or_else(|_| std::path::absolute(path));
+    full.map_or_else(
+        |_| path.to_string(),
+        |path| path.to_string_lossy().into_owned(),
+    )
+}
+
+pub fn run() -> ExitCode {
+    let args = std::env::args().skip(1).collect::<Vec<_>>();
+    match args.first().map(String::as_str) {
+        Some("--help" | "-h" | "help") => {
+            print!("{HELP}");
+            return ExitCode::SUCCESS;
+        }
+        Some("--version" | "-V" | "version") => {
+            println!("navgator-app {}", env!("CARGO_PKG_VERSION"));
+            return ExitCode::SUCCESS;
+        }
+        _ => {}
+    }
+    let request = match parse(&args) {
+        Ok(request) => request,
+        Err(error) => {
+            eprintln!("navgator-app: {error}\n\n{HELP}");
+            return ExitCode::from(2);
+        }
+    };
+    match start(&args, request) {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(problem) => {
+            eprintln!("navgator-app: {problem}");
+            alert(&problem);
+            ExitCode::FAILURE
+        }
+    }
+}
+
+fn answered(reply: Reply) -> Result<(), Problem> {
+    match reply {
+        Reply::Failed(problem) => Err(problem),
+        _ => Ok(()),
+    }
+}
+
+fn start(args: &[String], request: remote::Request) -> Result<(), Problem> {
+    let mac = Arc::new(Mac::new());
+    let folders = FOLDERS.get_or_init(|| Folders {
+        config: mac.folder(Place::Config).to_path_buf(),
+        cache: mac.folder(Place::Cache).to_path_buf(),
+    });
+    let socket = folders.cache.join(SOCKET);
+    // At login, `start` waits in the background for the key.
+    let quiet = args.first().is_some_and(|arg| arg == "start");
+    if !quiet {
+        if let Some(reply) = socket::send(&socket, &request)? {
+            return answered(reply);
+        }
+        if request == remote::Request::Quit {
+            return Ok(());
+        }
+    }
+    let lock = socket.with_extension("lock");
+    if quiet && socket::own(&lock)?.is_none() {
+        return Ok(());
+    }
+    if relaunch_from_bundle(args) {
+        return Ok(());
+    }
+    let Some(_ownership) = socket::own(&lock)? else {
+        // Another process started a moment ago. Give it time to listen.
+        return if quiet {
+            Ok(())
+        } else {
+            hand_over(&socket, &request)
+        };
+    };
+    extend_path();
+
+    // Listen first: the first look at the folders can wait for a permission of
+    // macOS, and a later process must find this one meanwhile.
+    let (requests, mut incoming) = tokio::sync::mpsc::unbounded_channel();
+    if !quiet {
+        let first = Request::from_remote(request, Box::new(|_| {}));
+        // Ahead of the requests that arrive while the app starts.
+        drop(requests.send(first));
+    }
+    socket::listen(&socket, requests.clone())?;
+    let host = open_host(mac);
+
+    let application = gpui_platform::application();
+    // A click on the app in Finder or Spotlight while it runs.
+    application.on_reopen({
+        let requests = requests.clone();
+        move |_| drop(requests.send(Request::Show))
+    });
+    application.run(move |cx: &mut App| {
+        // No Dock icon and no menu bar: the panel floats over the other apps.
+        cx.set_activation_policy(gpui::ActivationPolicy::Accessory);
+        crate::init(&host.config(), cx);
+        if let Err(problem) = hotkey::listen(requests) {
+            alert(&problem);
+        }
+        let options = window_options(cx);
+        let opening = cx.open_window(options, move |window, cx| crate::open(host, window, cx));
+        cx.spawn(async move |cx| {
+            let window = opening.await.expect("the panel opens");
+            let shell = window
+                .update(cx, |root, _, _| crate::shell(root))
+                .expect("the panel is open");
+            while let Some(request) = incoming.recv().await {
+                let updated = window.update(cx, |_, window, cx| {
+                    shell.update(cx, |shell, cx| shell.request(request, window, cx));
+                });
+                if updated.is_err() {
+                    break;
+                }
+            }
+        })
+        .detach();
+    });
+    Ok(())
+}
+
+/// What `navgator_local::start` does, for a world that this process has.
+fn open_host(mac: Arc<Mac>) -> Arc<Host> {
+    let plugins = navgator_local::plugins(&mac);
+    let host = Host::start(mac, plugins);
+    navgator_local::watch::follow(&host);
+    host
+}
+
+/// Send the request to an app that is still starting.
+fn hand_over(socket: &Path, request: &remote::Request) -> Result<(), Problem> {
+    for _ in 0..50 {
+        if let Ok(Some(reply)) = socket::send(socket, request) {
+            return answered(reply);
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    Err(Problem::new("The running app does not answer"))
+}
+
+fn window_options(cx: &App) -> WindowOptions {
+    WindowOptions {
+        window_bounds: Some(WindowBounds::Windowed(Bounds::centered(
+            None,
+            size(px(1000.), px(640.)),
+            cx,
+        ))),
+        titlebar: None,
+        focus: false,
+        show: false,
+        is_movable: true,
+        kind: WindowKind::PopUp,
+        window_background: WindowBackgroundAppearance::Transparent,
+        ..Default::default()
+    }
+}
+
+/// Started from a shell or a script: let macOS start the installed app, so the
+/// command returns and the app outlives the terminal. `false` when this
+/// process should be the app, which launchd starts directly.
+fn relaunch_from_bundle(args: &[String]) -> bool {
+    if std::os::unix::process::parent_id() == 1 {
+        return false;
+    }
+    let program = std::env::current_exe().ok();
+    let Some(bundle) = program.as_deref().and_then(bundle_of) else {
+        return false;
+    };
+    let mut open = Command::new("/usr/bin/open");
+    open.arg("-g").arg(bundle);
+    if !args.is_empty() {
+        open.arg("--args").args(args);
+    }
+    open.status().is_ok_and(|status| status.success())
+}
+
+/// `/x/Navgator.app` for `/x/Navgator.app/Contents/MacOS/navgator-app`.
+fn bundle_of(program: &Path) -> Option<&Path> {
+    program.ancestors().nth(3).filter(|bundle| {
+        bundle
+            .extension()
+            .is_some_and(|extension| extension == "app")
+    })
+}
+
+/// Say why the app cannot start. There is no window yet, and nobody reads the
+/// log.
+fn alert(problem: &Problem) {
+    let shown = Command::new("/usr/bin/osascript")
+        .args([
+            "-e",
+            "on run argv",
+            "-e",
+            "display notification (item 1 of argv) with title \"Navgator\"",
+            "-e",
+            "end run",
+            &problem.to_string(),
+        ])
+        .status();
+    if let Err(error) = shown {
+        eprintln!("navgator-app: cannot show a notification: {error}");
+    }
+}
+
+/// launchd starts apps with a bare PATH. Add the folders where git, gh and the
+/// user's own tools live.
+fn extend_path() {
+    let current = std::env::var("PATH").unwrap_or_default();
+    let mut parts = current
+        .split(':')
+        .filter(|part| !part.is_empty())
+        .map(str::to_string)
+        .collect::<Vec<_>>();
+    let home = std::env::var("HOME").unwrap_or_default();
+    for extra in [
+        "/opt/homebrew/bin".to_string(),
+        "/usr/local/bin".to_string(),
+        format!("{home}/.local/bin"),
+        format!("{home}/.cargo/bin"),
+        format!("{home}/.bun/bin"),
+    ] {
+        if !parts.contains(&extra) {
+            parts.push(extra);
+        }
+    }
+    // The workers of the world wait for their first job and read no variables.
+    std::env::set_var("PATH", parts.join(":"));
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_command_line_becomes_a_request() {
+        let parse = |line: &str| {
+            let args = line.split_whitespace().map(str::to_string);
+            parse(&args.collect::<Vec<_>>())
+        };
+        assert_eq!(parse(""), Ok(remote::Request::Show));
+        assert_eq!(parse("toggle"), Ok(remote::Request::Toggle));
+        assert_eq!(
+            parse("create worktree /"),
+            Ok(remote::Request::Create {
+                recipe: Some("worktree".to_string()),
+                path: Some("/".to_string()),
+            })
+        );
+        assert!(parse("dance").is_err());
+        assert!(parse("quit now").is_err());
+        let Ok(remote::Request::Actions { path: Some(path) }) = parse("actions not/there") else {
+            panic!("a path");
+        };
+        assert!(
+            path.starts_with('/') && path.ends_with("/not/there"),
+            "{path}"
+        );
+    }
+
+    #[test]
+    fn only_an_installed_app_relaunches() {
+        let installed = Path::new("/x/Navgator.app/Contents/MacOS/navgator-app");
+        assert_eq!(bundle_of(installed), Some(Path::new("/x/Navgator.app")));
+        assert_eq!(bundle_of(Path::new("/x/target/release/navgator-app")), None);
+    }
+}
