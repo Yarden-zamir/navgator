@@ -25,6 +25,12 @@ pub enum Request {
         recipe: Option<String>,
         path: Option<String>,
     },
+    /// Create something near `path`, and wait until it is there. `Create` only
+    /// opens the dialog.
+    Make {
+        text: String,
+        path: Option<String>,
+    },
     Quit,
 }
 
@@ -32,6 +38,8 @@ pub enum Request {
 #[serde(rename_all = "kebab-case")]
 pub enum Reply {
     Picked(String),
+    /// The path of what was made.
+    Made(String),
     Opened,
     Cancelled,
     Failed(Problem),

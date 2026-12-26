@@ -23,6 +23,11 @@ impl ItemId {
         Self(format!("path:{path}").into())
     }
 
+    /// Where it is, when it is something on this disk.
+    pub fn on_disk(&self) -> Option<&str> {
+        self.0.strip_prefix("path:")
+    }
+
     pub fn as_str(&self) -> &str {
         &self.0
     }
