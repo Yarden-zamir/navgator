@@ -96,6 +96,7 @@ pub const STEPS: &[Step] = &[
     ("what cannot be undone asks first", actions::confirm),
     ("copy and open page", actions::copy_and_page),
     ("a shell gets the picked path", actions::pick),
+    ("a shell gets the path of what it made", actions::make),
     ("open from the shell", actions::open_from_outside),
     ("a broken source shows in the footer", actions::trouble),
     (

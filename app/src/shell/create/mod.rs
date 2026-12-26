@@ -18,6 +18,7 @@ use gpui::{Context, ScrollHandle, Window};
 use input::{classify, pick_creator, primary_field_index, Detected};
 use navgator_core::{
     command::Command,
+    item::Item,
     plugin::{Action, Outlook, Values},
     problem::Problem,
 };
@@ -48,6 +49,17 @@ impl Shell {
         cx: &mut Context<Self>,
     ) {
         let near = self.list.read(cx).item().map(|item| Arc::new(item.clone()));
+        self.create_sheet_near(near, recipe, window, cx);
+    }
+
+    /// The same for an item that need not be the selected one, or for none.
+    pub(super) fn create_sheet_near(
+        &mut self,
+        near: Option<Arc<Item>>,
+        recipe: Option<&str>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let all = self.host.creators(near.as_deref());
         if all.is_empty() {
             return self.say("There is nothing to create here", window, cx);

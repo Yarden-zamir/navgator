@@ -8,6 +8,7 @@ use navgator_core::{
     item::Item,
     plugin::{Action, Cancel, Effect, Event, Outcome, Step, Values, APP},
     problem::Problem,
+    remote::Reply,
 };
 use std::{sync::Arc, time::Duration};
 
@@ -26,6 +27,8 @@ pub struct Run {
     pub messages: Vec<String>,
     cancel: Cancel,
     outcome: Option<Outcome>,
+    /// It makes something for a shell, which goes there itself.
+    for_shell: bool,
     /// Its effect runs now.
     performing: bool,
     /// What the user had done when it began, and whether they saw the panel.
@@ -94,6 +97,13 @@ impl Shell {
     ) {
         let id = self.next_id();
         let began = (self.list.read(cx).deeds, self.visible);
+        let for_shell = match &mut self.making {
+            Some(making) if making.run.is_none() => {
+                making.run = Some(id);
+                true
+            }
+            _ => false,
+        };
         let send = self.news.clone();
         let cancel = self
             .host
@@ -109,6 +119,7 @@ impl Shell {
                 messages: Vec::new(),
                 cancel,
                 outcome: None,
+                for_shell,
                 performing: false,
                 began,
             },
@@ -145,6 +156,7 @@ impl Shell {
                 run.cancel.cancel();
             }
             self.close(window, cx);
+            self.stop_making(window, cx);
         }
     }
 
@@ -166,7 +178,7 @@ impl Shell {
                 let stopped = run.cancel.is_cancelled();
                 match then {
                     Some(Effect::Action(next)) => self.go_on(id, *next, window, cx),
-                    Some(effect) if !stopped => {
+                    Some(effect) if !stopped && !run.for_shell => {
                         run.performing = true;
                         self.perform_for(id, effect, window, cx);
                     }
@@ -188,6 +200,10 @@ impl Shell {
         if mine {
             self.close(window, cx);
         }
+        // The next one makes it for the shell.
+        if let Some(making) = self.making.as_mut().filter(|one| one.run == Some(id)) {
+            making.run = None;
+        }
         let label = next.label.clone();
         match self.host.complete(run.item.as_deref(), &next) {
             Some(next) if awaited => self.start(next, run.item, window, cx),
@@ -198,6 +214,9 @@ impl Shell {
             None => {
                 let problem = Problem::new(format!("Cannot go on with {label}"))
                     .because("No plugin offers it for this item.");
+                if self.making.as_ref().is_some_and(|one| one.run.is_none()) {
+                    return self.end_making(Reply::Failed(problem), window, cx);
+                }
                 self.trouble_with(problem, run.item, window, cx);
             }
         }
@@ -255,6 +274,9 @@ impl Shell {
         let awaited = self.is_awaited(id, &run, cx);
         if mine {
             self.close(window, cx);
+        }
+        if self.makes(id) {
+            return self.made(outcome, window, cx);
         }
         let text = if said.is_empty() { outcome.say } else { said };
         if !awaited {
@@ -433,6 +455,10 @@ impl Shell {
         let action = form.action.clone();
         let item = form.item.clone();
         let id = self.counter + 1;
+        // Also a second try is for the shell.
+        if let Some(making) = &mut self.making {
+            making.run = None;
+        }
         self.start_now(action, item, values, window, cx);
         if let Some(form) = self.form() {
             form.running = Some(id);

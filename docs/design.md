@@ -29,7 +29,7 @@ What the app does in detail, by number:
 3. `app.hotkey` shows and hides the panel from every app. The default is `alt+space`; `off` turns it off. When macOS refuses a key, the old one stays and the app says so.
 4. The panel hides when another window takes the keyboard, unless `app.hide_on_blur` is false, or a form, a run or the settings are open.
 5. After Esc or an action, the next session starts at the top, folded, with an empty search. After the hotkey or a lost keyboard, the search stays.
-6. One process runs. `navgator-app show|toggle|actions|create|settings|quit` and `navgator pick|open` talk to it over `core::remote::SOCKET` in the cache folder. A pick answers when the user chooses, or with `Cancelled`. Quit stops all runs and waits up to 3 seconds for them, so none ends in the middle of a step.
+6. One process runs. `navgator-app show|toggle|actions|create|settings|quit` and `navgator pick|create|open` talk to it over `core::remote::SOCKET` in the cache folder. A pick answers when the user chooses, or with `Cancelled`. A create does the same with the path of what was made: the panel hides and nothing opens, because the shell goes there. Quit stops all runs and waits up to 3 seconds for them, so none ends in the middle of a step.
 
 ## List
 

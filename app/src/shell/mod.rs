@@ -8,6 +8,7 @@ mod draw;
 mod form;
 mod hold;
 mod keys;
+mod make;
 mod overlay;
 pub mod settings;
 mod state;
@@ -80,6 +81,12 @@ pub enum Request {
         text: String,
         answer: Answer,
     },
+    /// Create something, starting with this text, and answer with its path.
+    Make {
+        text: String,
+        near: Option<String>,
+        answer: Answer,
+    },
     /// Open an item as Enter does.
     Open {
         id: ItemId,
@@ -97,6 +104,13 @@ impl Request {
             Remote::Pick { query } => {
                 return Self::Pick {
                     text: query,
+                    answer,
+                }
+            }
+            Remote::Make { text, path } => {
+                return Self::Make {
+                    text,
+                    near: path,
                     answer,
                 }
             }
@@ -164,6 +178,7 @@ pub struct Shell {
     hold: Hold,
     runs: BTreeMap<u64, Run>,
     picking: Option<Answer>,
+    making: Option<make::Making>,
     /// The app ends as soon as its runs have.
     quitting: bool,
     counter: u64,
@@ -234,6 +249,7 @@ impl Shell {
             hold: Hold::default(),
             runs: BTreeMap::new(),
             picking: None,
+            making: None,
             quitting: false,
             counter: 0,
             page: gpui::px(0.),
@@ -721,6 +737,7 @@ impl Shell {
         self.stop_recording(cx);
         // Without a choice, the shell that waits gets no path.
         self.picking = None;
+        self.making = None;
         self.unhold(cx);
         let wait = if cx.reduce_motion() {
             Duration::ZERO

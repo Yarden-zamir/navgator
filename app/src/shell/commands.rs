@@ -366,7 +366,11 @@ impl Shell {
                 self.near(near, window, cx);
                 self.show_create_sheet(recipe.as_deref(), window, cx);
             }
+            Request::Make { text, near, answer } => self.make(&text, near, answer, window, cx),
             Request::Pick { text, answer } => {
+                if self.making.take().is_some() {
+                    self.close(window, cx);
+                }
                 self.show(window, cx);
                 self.focus(PaneId::List, window, cx);
                 self.set_search(&text, window, cx);
@@ -400,20 +404,29 @@ impl Shell {
 
     /// Select the item of a path from outside.
     fn near(&mut self, path: Option<String>, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(path) = path else { return };
+        if let Some(path) = path.filter(|path| !self.go_near(path, window, cx)) {
+            self.say(format!("{path} is not in the list"), window, cx);
+        }
+    }
+
+    /// Select the nearest folder of this path that is an item, if there is one.
+    pub(super) fn go_near(
+        &mut self,
+        path: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
         let catalog = self.host.catalog();
-        // The nearest folder that is an item.
-        let found = std::iter::successors(Some(path.as_str()), |path| {
+        let found = std::iter::successors(Some(path), |path| {
             path.rsplit_once('/').map(|(above, _)| above)
         })
         .map(ItemId::path)
         .find(|id| catalog.at(id).is_some());
-        match found {
-            Some(id) => {
-                self.go(id, window, cx);
-                self.selected(window, cx);
-            }
-            None => self.say(format!("{path} is not in the list"), window, cx),
+        let there = found.is_some();
+        if let Some(id) = found {
+            self.go(id, window, cx);
+            self.selected(window, cx);
         }
+        there
     }
 }

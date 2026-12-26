@@ -20,7 +20,7 @@ type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 const HELP: &str = "navgator list [QUERY] [--json|--tsv]
          show ID | actions ID | run ID [PLUGIN:]ACTION [key=value ...] [--yes]
          actions - | run - CREATOR [key=value ...]
-         open ID | pick [QUERY]
+         open ID | pick [QUERY] | create [TEXT]
          tag ID [+TAG|-TAG ...] | note ID [TEXT] | hide ID [true|false]
          source add PLUGIN [key=value ...] | rule add QUERY EFFECT=VALUE ...
          action add ID label=LABEL run='[\"program\",\"{path}\"]'
@@ -63,6 +63,17 @@ fn command(args: &[String], fresh: bool) -> Result<()> {
                     query: args.join(" "),
                 },
             )
+        }
+        ("create", _) => {
+            // A folder that is gone is no reason to refuse.
+            let near = std::env::current_dir().ok();
+            return remote::send(
+                &mac,
+                Request::Make {
+                    text: args.join(" "),
+                    path: near.map(|near| near.to_string_lossy().into_owned()),
+                },
+            );
         }
         ("open", [id]) => {
             return remote::send(

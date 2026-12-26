@@ -8,7 +8,7 @@ use navgator_core::{
     remote::Reply,
     world::Place,
 };
-use std::sync::mpsc::channel;
+use std::sync::mpsc::{channel, TryRecvError};
 
 pub fn ran(ui: &Ui) -> Vec<String> {
     std::mem::take(&mut ui.plugin.ran.lock().unwrap())
@@ -382,6 +382,99 @@ pub fn pick(ui: &mut Ui) {
     let wait = ask(ui);
     ui.keys("escape escape");
     assert!(wait.recv().is_err(), "no choice, no answer");
+}
+
+pub fn make(ui: &mut Ui) {
+    let ask = |ui: &mut Ui, text: &str, near: &str| {
+        let (send, wait) = channel();
+        let request = Request::Make {
+            text: text.to_string(),
+            near: Some(near.to_string()),
+            answer: Box::new(move |reply| send.send(reply).expect("the check waits")),
+        };
+        ui.with(|shell, window, cx| shell.request(request, window, cx));
+        ui.settle();
+        assert_eq!(ui.above(), "create");
+        wait
+    };
+    let sheet = |ui: &mut Ui| {
+        ui.with(|shell, _, cx| match &shell.overlay {
+            Some(Overlay::Create(sheet)) => (
+                sheet.item.as_ref().map(|item| item.name.clone()),
+                sheet.action.id.clone(),
+                sheet.fields.all[0].text(cx),
+            ),
+            _ => panic!("the sheet shows"),
+        })
+    };
+    let to = |ui: &mut Ui, kind: &str| {
+        while sheet(ui).1 != kind {
+            ui.keys("tab");
+        }
+    };
+    let made = |path: &str| Ok(Reply::Made(path.to_string()));
+
+    // The shell goes there, so nothing opens. It need not be in the lists yet.
+    let wait = ask(ui, "tide-map", "/code/acorn/kettle/src");
+    ui.shot("make");
+    let (near, _, text) = sheet(ui);
+    assert_eq!(
+        (near.as_deref(), text.as_str()),
+        (Some("kettle"), "tide-map")
+    );
+    to(ui, "scratch");
+    ui.keys("enter");
+    assert_eq!(wait.try_recv(), made("/scratch/tide-map"));
+    assert!(!ui.visible() && ui.effects().is_empty(), "nothing opens");
+    assert_eq!(ui.above(), "nothing");
+
+    // A folder that is no project: the selected one has nothing to do with it.
+    let wait = ask(ui, "", "/somewhere/else");
+    assert_eq!(sheet(ui).0, None);
+    // A failure can be mended.
+    to(ui, "scratch");
+    ui.text("taken");
+    ui.keys("enter");
+    assert_eq!(wait.try_recv(), Err(TryRecvError::Empty));
+    ui.keys("cmd-a backspace");
+    ui.text("free");
+    ui.keys("enter");
+    assert_eq!(wait.try_recv(), made("/scratch/free"));
+
+    // The path is that of the last step, and an address chooses the kind.
+    let wait = ask(ui, "https://github.com/acorn/tidepool", "/code");
+    assert_eq!(sheet(ui).1, "clone");
+    ui.keys("enter");
+    assert_eq!(
+        (ui.above(), wait.try_recv()),
+        ("form", Err(TryRecvError::Empty))
+    );
+    ui.keys("enter");
+    assert_eq!(wait.try_recv(), made("/scratch/copy"));
+
+    // Every way out tells the shell that there is nothing.
+    let gone = || Err(TryRecvError::Disconnected);
+    let wait = ask(ui, "tide-map", "/code");
+    ui.keys("escape");
+    assert_eq!((wait.try_recv(), ui.visible()), (gone(), false));
+    let wait = ask(ui, "tide-map", "/code");
+    ui.keys("cmd-w");
+    assert_eq!((wait.try_recv(), ui.visible()), (gone(), false));
+    let first = ask(ui, "one", "/code");
+    let second = ask(ui, "two", "/code");
+    assert_eq!(first.try_recv(), gone(), "another shell took its place");
+    assert_eq!(second.try_recv(), Err(TryRecvError::Empty));
+    ui.keys("escape");
+    ui.effects();
+    ran(ui);
+
+    // Without a shell, the same thing opens as ever.
+    ui.fresh();
+    ui.keys("cmd-n");
+    to(ui, "scratch");
+    ui.text("own");
+    ui.keys("enter");
+    assert_eq!(ui.effects().len(), 1);
 }
 
 pub fn open_from_outside(ui: &mut Ui) {

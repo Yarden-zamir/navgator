@@ -303,6 +303,31 @@ impl Plugin for Hands {
             "worktree" if values.get("branch").is_some_and(|branch| branch == "taken") => {
                 sink.done(Err(Problem::new("The branch taken is in use")));
             }
+            "scratch" => {
+                let name = values.get("name").cloned().unwrap_or_default();
+                if name == "taken" {
+                    return sink.done(Err(Problem::new("The folder taken is there")));
+                }
+                let path = format!("/scratch/{name}");
+                finish(Outcome {
+                    select: Some(ItemId::path(&path)),
+                    then: Some(Effect::Launch {
+                        program: "code".to_string(),
+                        args: vec![path],
+                        folder: None,
+                    }),
+                    ..Outcome::default()
+                });
+            }
+            // One hands over to another one, as GitHub does to git.
+            "clone" => finish(Outcome {
+                then: Some(Effect::Action(Box::new(Action {
+                    plugin: "hands".to_string(),
+                    values: Values::from([("name".to_string(), "copy".to_string())]),
+                    ..Action::new("scratch", "Scratch folder", "")
+                }))),
+                ..Outcome::default()
+            }),
             "worktree" => finish(Outcome {
                 say: "The worktree is ready".to_string(),
                 select: Some(navgator_demo::id("acorn/lantern/dark-paper")),
