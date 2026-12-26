@@ -114,16 +114,27 @@ impl Edits {
         key: &str,
         edit: impl FnOnce(&mut Vec<Value>),
     ) -> Result<(), Problem> {
-        let config = serde_json::to_value(&*self.host.config())
-            .map_err(|error| Problem::new("Cannot change the config").because(error))?;
         self.change(what, |values| {
-            let list = values
-                .entry(key)
-                .or_insert_with(|| config.get(key).cloned().unwrap_or(Value::Array(Vec::new())));
-            if let Some(list) = list.as_array_mut() {
+            if let Some(list) = self.list_in(values, key) {
                 edit(list);
             }
         })
+    }
+
+    /// A list in the values of the config, or the one that holds without it.
+    pub fn list_in<'a>(
+        &self,
+        values: &'a mut Map<String, Value>,
+        key: &str,
+    ) -> Option<&'a mut Vec<Value>> {
+        let known = || {
+            let config = serde_json::to_value(&*self.host.config()).ok()?;
+            config.get(key).cloned()
+        };
+        let list = values
+            .entry(key)
+            .or_insert_with(|| known().unwrap_or(Value::Array(Vec::new())));
+        list.as_array_mut()
     }
 
     /// `Some(false)` shows an item whatever the rules say, `None` leaves it to

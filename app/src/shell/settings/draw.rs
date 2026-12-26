@@ -1,7 +1,6 @@
 //! Draw the page: the sections, the rows, and the keys that work now.
 
 use super::{
-    form,
     keymap::Recording,
     parts::{Act, Control, Part, Row},
     Page, Section,
@@ -63,7 +62,7 @@ impl Render for Page {
                             .children(parts),
                     ),
             )
-            .child(self.footer(&ui))
+            .child(self.footer(&ui, cx))
             .text_color(palette.ink)
     }
 }
@@ -202,7 +201,7 @@ impl Page {
     fn row_part(&self, at: usize, row: &Row, ui: &Ui, cx: &mut Context<Self>) -> AnyElement {
         let palette = ui.palette;
         let on = at == self.at;
-        let editor = self.editor.as_ref().filter(|one| one.key == row.key);
+        let editor = self.editor.as_ref().filter(|_| self.editor_at == row.key);
         let failed = self.problem.as_ref().filter(|(key, _)| *key == row.key);
         let failed = failed.map(|(_, problem)| problem);
         let recording = self.recording.as_ref().filter(|_| on);
@@ -324,7 +323,16 @@ impl Page {
                     .child(problem_card(problem, Some(again), ui))
             }))
             .children(self.taken(recording, ui, cx))
-            .children(editor.map(|editor| form::draw(self, editor, ui, cx)))
+            .children(editor.map(|editor| {
+                div()
+                    .cursor(CursorStyle::Arrow)
+                    .mt(rems(0.35))
+                    .mb(rems(0.35))
+                    .p(rems(0.75))
+                    .bg(palette.surface)
+                    .outlined(&palette)
+                    .child(editor.clone())
+            }))
             .into_any_element()
     }
 
@@ -347,7 +355,7 @@ impl Page {
     // -------------------------------------------------------------- footer
 
     /// The keys that do something with the selected row.
-    fn hints(&self) -> Vec<Button> {
+    fn hints(&self, cx: &Context<Self>) -> Vec<Button> {
         let hint =
             |command: Command, label: &'static str| Button::of(command, Kind::Hint).label(label);
         if let Some(recording) = &self.recording {
@@ -357,8 +365,9 @@ impl Page {
             };
         }
         if let Some(editor) = &self.editor {
+            let editor = editor.read(cx);
             let done = if editor.edit == super::editor::Edit::Lookup {
-                "Always show it"
+                "Do this"
             } else {
                 "Save"
             };
@@ -398,7 +407,7 @@ impl Page {
         hints
     }
 
-    fn footer(&self, ui: &Ui) -> Div {
+    fn footer(&self, ui: &Ui, cx: &Context<Self>) -> Div {
         let palette = ui.palette;
         let last = self.edits.last();
         div()
@@ -423,7 +432,7 @@ impl Page {
                     .items_center()
                     .gap_x(rems(0.9))
                     .gap_y(rems(0.5))
-                    .children(self.hints()),
+                    .children(self.hints(cx)),
             )
             .children(last.map(|last| {
                 div()

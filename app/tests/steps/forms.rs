@@ -70,16 +70,13 @@ pub fn create_smart_and_tab(ui: &mut Ui) {
     assert_eq!(ui.above(), "create");
     let active_id = |ui: &mut Ui| {
         ui.with(|shell, _, _| match &shell.overlay {
-            Some(Overlay::Create(sheet)) => sheet
-                .active_creator()
-                .map(|c| c.id.clone())
-                .unwrap_or_default(),
+            Some(Overlay::Create(sheet)) => sheet.action.id.clone(),
             _ => String::new(),
         })
     };
     let smart_text = |ui: &mut Ui| {
         ui.with(|shell, _, cx| match &shell.overlay {
-            Some(Overlay::Create(sheet)) => sheet.smart.read(cx).value().to_string(),
+            Some(Overlay::Create(sheet)) => sheet.fields.all[0].text(cx),
             _ => String::new(),
         })
     };
@@ -123,8 +120,8 @@ pub fn dependent_field(ui: &mut Ui) {
     ui.keys("cmd-n");
     let shown = |ui: &mut Ui| {
         ui.with(|shell, _, cx| match &shell.overlay {
-            Some(Overlay::Create(sheet)) => (0..sheet.secondary.len())
-                .filter(|&at| sheet.shows_secondary(at, cx))
+            Some(Overlay::Create(sheet)) => (1..sheet.fields.all.len())
+                .filter(|&at| sheet.fields.shows(at, cx))
                 .count(),
             _ => 0,
         })
@@ -144,6 +141,65 @@ pub fn dependent_field(ui: &mut Ui) {
         (values["branch"].as_str(), values["remote"].as_str()),
         ("y", "originx")
     );
+}
+
+/// Which field of the create sheet has the keyboard.
+fn at(ui: &mut Ui) -> usize {
+    ui.with(|shell, _, _| match &shell.overlay {
+        Some(Overlay::Create(sheet)) => sheet.fields.active,
+        _ => panic!("the create sheet is open"),
+    })
+}
+
+pub fn past_the_suggestions(ui: &mut Ui) {
+    ui.keys("cmd-n");
+    ui.keys("down");
+    let picked = |ui: &mut Ui| {
+        ui.with(|shell, _, _| match &shell.overlay {
+            Some(Overlay::Create(sheet)) => sheet.fields.suggestions.picked,
+            _ => None,
+        })
+    };
+    assert_eq!((at(ui), picked(ui)), (0, Some(0)));
+    // There are three; behind the last one is the next field.
+    ui.keys("down down");
+    assert_eq!((at(ui), picked(ui)), (0, Some(2)));
+    ui.shot("create-suggestions");
+    ui.keys("down");
+    assert_eq!((at(ui), picked(ui)), (1, None));
+    let kind = |ui: &mut Ui| {
+        ui.with(|shell, _, _| match &shell.overlay {
+            Some(Overlay::Create(sheet)) => sheet.action.id.clone(),
+            _ => String::new(),
+        })
+    };
+    let before = kind(ui);
+    ui.keys("tab");
+    assert_eq!(
+        (at(ui), kind(ui)),
+        (0, before.clone()),
+        "only the first field switches"
+    );
+    // Up from the text is the last field, and then the text again.
+    ui.keys("up down");
+    assert_eq!(at(ui), 0);
+    ui.keys("tab");
+    assert_ne!(kind(ui), before);
+}
+
+pub fn a_kind_remembers(ui: &mut Ui) {
+    ui.keys("cmd-n");
+    ui.text("y");
+    let remote = |ui: &mut Ui| {
+        ui.with(|shell, _, cx| match &shell.overlay {
+            Some(Overlay::Create(sheet)) => sheet.values(cx).get("from").cloned(),
+            _ => None,
+        })
+    };
+    ui.keys("down right up tab");
+    assert_eq!(remote(ui), None, "another kind has other fields");
+    ui.keys("shift-tab");
+    assert_eq!(remote(ui).as_deref(), Some("remote"));
 }
 
 pub fn marks(ui: &mut Ui) {

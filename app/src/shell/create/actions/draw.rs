@@ -18,7 +18,23 @@ impl Shell {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         if let Some(editor) = &menu.editor {
-            return self.action_editor_card(menu, editor, ui, cx);
+            let title = if editor.read(cx).edit.is_new() {
+                "New action"
+            } else {
+                "Edit action"
+            };
+            let page = div()
+                .id("action-editor")
+                .flex_shrink(1.)
+                .min_h_0()
+                .overflow_y_scroll()
+                .track_scroll(&menu.scroll)
+                .p(rems(0.9))
+                .child(editor.clone());
+            return Dialog::new(title, 42.)
+                .note(menu.title.clone())
+                .child(page)
+                .into_any_element();
         }
         let palette = ui.palette;
         let show_search = menu.entries.len() > 6 || !menu.text.is_empty();
@@ -124,7 +140,7 @@ impl Shell {
                                 .child("\u{f044}")
                                 .on_click(cx.listener(move |this, _, window, cx| {
                                     cx.stop_propagation();
-                                    this.edit_user_action(&action_id, window, cx);
+                                    this.open_action_editor(Some(&action_id), window, cx);
                                 })),
                         )
                     })

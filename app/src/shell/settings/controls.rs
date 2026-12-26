@@ -2,14 +2,17 @@
 //! and the themes.
 
 use super::{
-    keymap::{place, Recording},
+    keymap::Recording,
     parts::{Act, Control, Row},
     Page,
 };
 use crate::{
     components::{keycap, Button, Kind},
-    shell::cards::{sample, segments},
-    theme::{Palette, Shapes},
+    shell::{
+        cards::{sample, segments},
+        form::recorder,
+    },
+    theme::Palette,
     ui::Ui,
 };
 use gpui::{
@@ -92,7 +95,7 @@ impl Page {
             Control::Keys(keys) => {
                 let waits = recording.filter(|one| !matches!(one, Recording::Taken { .. }));
                 if waits.is_some() {
-                    return Some(waiting(ui).into_any_element());
+                    return Some(recorder::waiting(ui).into_any_element());
                 }
                 let caps = keys.iter().enumerate().map(|(index, key)| {
                     let remove = key.remove.clone().filter(|_| at == self.at);
@@ -175,78 +178,30 @@ impl Page {
         ui: &Ui,
         cx: &mut Context<Self>,
     ) -> Option<Div> {
-        let Some(Recording::Taken { chord, wanted, by }) = recording else {
+        let Some(Recording::Taken { taken, .. }) = recording else {
             return None;
         };
-        let palette = ui.palette;
-        let others = by.iter().map(|(at, bound)| {
-            div()
-                .flex()
-                .items_center()
-                .gap(rems(0.4))
-                .child(keycap(chord, true, ui))
-                .child(format!("does “{}” now", self.name_of(bound)))
-                .child(
-                    div()
-                        .text_color(palette.muted)
-                        .text_size(rems(ui.size.small))
-                        .child(place(*at).to_lowercase()),
-                )
-        });
-        Some(
-            div()
-                .mt(rems(0.3))
-                .mb(rems(0.3))
-                .p(rems(0.6))
-                .flex()
-                .flex_col()
-                .gap(rems(0.4))
-                .bg(palette.surface)
-                .outlined(&palette)
-                .border_color(palette.accent)
-                .children(others.collect::<Vec<_>>())
-                .child(
-                    div()
-                        .flex()
-                        .gap(rems(0.4))
-                        .child(
-                            Button::of(Command::MenuPick, Kind::Primary)
-                                .icon(None)
-                                .label(format!("Use it for “{}”", self.name_of(wanted)))
-                                .on_click(
-                                    cx.listener(|this, _, window, cx| this.take_key(window, cx)),
-                                ),
-                        )
-                        .child(
-                            Button::of(Command::Back, Kind::Plain)
-                                .icon(None)
-                                .label("Leave it")
-                                .on_click(cx.listener(|this, _, window, cx| {
-                                    this.recording = None;
-                                    this.focus(window, cx);
-                                    cx.notify();
-                                })),
-                        ),
-                ),
-        )
+        let (take, leave) = (cx.weak_entity(), cx.weak_entity());
+        Some(recorder::question(
+            taken,
+            Command::MenuPick,
+            Box::new(move |_, window, cx| {
+                let _ = take.update(cx, |this, cx| this.take_key(window, cx));
+            }),
+            Box::new(move |_, window, cx| {
+                let _ = leave.update(cx, |this, cx| {
+                    this.recording = None;
+                    this.focus(window, cx);
+                    cx.notify();
+                });
+            }),
+            ui,
+        ))
     }
 }
 
-fn waiting(ui: &Ui) -> Div {
-    let palette = ui.palette;
-    div()
-        .flex_none()
-        .px(rems(0.5))
-        .py(rems(0.1))
-        .rounded(palette.corner())
-        .bg(palette.accent)
-        .text_color(palette.accent_ink)
-        .text_size(rems(ui.size.small + 0.04))
-        .child("Press the keys")
-}
-
 /// On or off, readable without colors: the knob moves and the track fills.
-pub(super) fn switch(on: bool, ui: &Ui) -> Div {
+pub fn switch(on: bool, ui: &Ui) -> Div {
     let palette = ui.palette;
     let round = |size: f32| {
         if palette.mono {

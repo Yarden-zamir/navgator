@@ -1,12 +1,9 @@
 //! What a key does in the settings.
 
 use super::{keymap::Recording, Page, Section};
-use crate::ui::Ui;
-use gpui::{Context, Window};
-use navgator_core::{
-    command::{Bound, Chord, Command, Mods, Where},
-    problem::Problem,
-};
+use crate::{shell::form::recorder, ui::Ui};
+use gpui::{App, Context, Window};
+use navgator_core::command::{Bound, Chord, Command, Mods, Where};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Took {
@@ -17,61 +14,52 @@ pub enum Took {
     No,
 }
 
-/// The key alone would type a letter into the search.
-fn types(chord: &Chord) -> bool {
-    let Mods { cmd, ctrl, alt, .. } = chord.mods;
-    !(cmd || ctrl || alt) && (chord.key.chars().count() == 1 || chord.key == "space")
+/// The command of a key. The first place that knows it wins.
+pub(super) fn command_at(places: &[Where], chords: &[Chord], cx: &App) -> Option<Command> {
+    let keymap = &Ui::get(cx).keymap;
+    places.iter().find_map(|place| {
+        chords
+            .iter()
+            .find_map(|chord| match keymap.find(*place, chord) {
+                Some(Bound::Command(command)) if command.place() == *place => Some(*command),
+                _ => None,
+            })
+    })
 }
 
 impl Page {
-    /// The command of a key: that of the innermost place wins.
-    fn command_of(&self, chords: &[Chord], cx: &Context<Self>) -> Option<Command> {
-        let keymap = &Ui::get(cx).keymap;
-        let places: &[Where] = if self.editor.is_some() {
-            &[Where::Form, Where::Always]
-        } else {
-            &[Where::Settings, Where::Menu, Where::Always]
-        };
-        places.iter().find_map(|place| {
-            chords
-                .iter()
-                .find_map(|chord| match keymap.find(*place, chord) {
-                    Some(Bound::Command(command)) if command.place() == *place => Some(*command),
-                    _ => None,
-                })
-        })
-    }
-
     pub fn on_key(
         &mut self,
         chords: &[Chord],
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Took {
-        let command = self.command_of(chords, cx);
+        if let (Some(editor), None) = (self.editor.clone(), &self.recording) {
+            return editor.update(cx, |editor, cx| editor.on_key(chords, window, cx));
+        }
+        let command = command_at(&[Where::Settings, Where::Menu, Where::Always], chords, cx);
         match &self.recording {
             Some(Recording::Taken { .. }) => {
-                match command {
-                    Some(Command::MenuPick) => self.take_key(window, cx),
-                    Some(Command::Back) => {
+                match recorder::answer(command) {
+                    Some(true) => self.take_key(window, cx),
+                    Some(false) => {
                         self.recording = None;
                         self.focus(window, cx);
                     }
-                    _ => {}
+                    None => {}
                 }
                 cx.notify();
                 return Took::Yes;
             }
             Some(recording) => {
                 let chord = chords[0].clone();
-                if chord.key == "escape" && chord.mods == Mods::default() {
+                let stops = chord.key == "escape" && chord.mods == Mods::default();
+                let refused = recorder::refused(&chord).filter(|_| *recording != Recording::Find);
+                if stops || refused.is_some() {
                     self.stop_recording();
-                    self.focus(window, cx);
-                } else if *recording != Recording::Find && types(&chord) {
-                    let problem = Problem::new(format!("{} alone types text", chord.signs()))
-                        .because("Hold ⌘, ⌥ or ⌃ with it.");
-                    self.stop_recording();
-                    self.finish(Err(problem));
+                    if let Some(problem) = refused {
+                        self.finish(Err(problem));
+                    }
                     self.focus(window, cx);
                 } else {
                     self.recorded(chord, window, cx);
@@ -94,18 +82,12 @@ impl Page {
             }
             _ => {}
         }
-        if self.editor.is_some() {
-            self.form_key(command, &chords[0], window, cx)
-        } else {
-            self.row_key(command, window, cx)
-        }
+        self.row_key(command, window, cx)
     }
 
     /// One step back. `false` when there is none, so the page can close.
     fn back(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
-        if self.editor.is_some() {
-            self.leave_editor(cx);
-        } else if self.searches() {
+        if self.searches() {
             self.clear_search(window, cx);
             self.refresh(cx);
         } else if self.pressed.take().is_some() || self.sure.take().is_some() {
@@ -197,88 +179,5 @@ impl Page {
         let at = all.iter().position(|one| *one == self.section).unwrap_or(0);
         let next = (at as isize + by).rem_euclid(all.len() as isize) as usize;
         self.open(all[next], window, cx);
-    }
-
-    fn form_key(
-        &mut self,
-        command: Option<Command>,
-        chord: &Chord,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> Took {
-        let Some(editor) = &mut self.editor else {
-            return Took::No;
-        };
-        let plain = chord.mods == Mods::default();
-        let fields = &mut editor.fields;
-        let (typed, picked, count) = (
-            fields.input().is_some(),
-            fields.picked,
-            fields.suggestions.len(),
-        );
-        let lookup = editor.edit == super::editor::Edit::Lookup;
-        match (command, chord.key.as_str()) {
-            (Some(Command::Confirm), _) => match picked {
-                Some(at) => self.accept(at, window, cx),
-                None if lookup => self.accept(0, window, cx),
-                None => self.save(window, cx),
-            },
-            (Some(Command::Accept), _) if picked.is_some() => {
-                self.accept(picked.unwrap_or(0), window, cx);
-            }
-            (_, "down") if plain && count > 0 => {
-                fields.picked = Some(picked.map_or(0, |at| (at + 1) % count));
-            }
-            (_, "up") if plain && picked.is_some() => {
-                fields.picked = picked.and_then(|at| at.checked_sub(1));
-            }
-            (Some(Command::Accept), _) => self.go_to_field(1, window, cx),
-            (_, "down") if plain => self.go_to_field(1, window, cx),
-            (Some(Command::PreviousPane), _) => self.go_to_field(-1, window, cx),
-            (_, "up") if plain => self.go_to_field(-1, window, cx),
-            (_, "left") if plain && !typed => self.turn_field(-1, window, cx),
-            (_, "right") if plain && !typed => self.turn_field(1, window, cx),
-            (_, "space") if plain && !typed => self.flip_field(window, cx),
-            _ if typed => return Took::Text,
-            _ => {}
-        }
-        cx.notify();
-        Took::Yes
-    }
-
-    fn go_to_field(&mut self, by: isize, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(editor) = &mut self.editor {
-            editor.fields.walk(by);
-        }
-        self.follow.set(true);
-        self.field_changed(window, cx);
-        self.focus(window, cx);
-    }
-
-    pub(super) fn turn_field(&mut self, by: isize, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(editor) = &mut self.editor {
-            editor.fields.turn(by);
-        }
-        self.field_changed(window, cx);
-        self.focus(window, cx);
-    }
-
-    /// Space: in or out for one of many, on or off for a switch.
-    fn flip_field(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(editor) = &mut self.editor {
-            let active = editor.fields.active;
-            if let Some(field) = editor.fields.all.get_mut(active) {
-                match &field.plan.shape {
-                    super::fields::Shape::Many(_) => field.flip(field.at),
-                    super::fields::Shape::One(all) => {
-                        let at = all.iter().position(|(value, _)| *value == field.value);
-                        let next = at.map_or(0, |at| (at + 1) % all.len());
-                        field.value = all[next].0.clone();
-                    }
-                    _ => {}
-                }
-            }
-        }
-        self.field_changed(window, cx);
     }
 }

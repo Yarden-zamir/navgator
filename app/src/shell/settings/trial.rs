@@ -1,6 +1,7 @@
 //! What a source would bring, before the user saves it.
 
-use super::{editor::Edit, words::count, News, Page};
+use super::editor::{Edit, Editor, News};
+use crate::shell::form::words::count;
 use gpui::{Context, Window};
 use navgator_core::{
     config::Source,
@@ -10,6 +11,7 @@ use navgator_core::{
 };
 use std::{
     collections::{BTreeMap, BTreeSet},
+    sync::atomic::{AtomicU64, Ordering},
     time::Duration,
 };
 
@@ -108,32 +110,20 @@ impl Trial {
     }
 }
 
-impl Page {
-    pub(super) fn trial_mut(&mut self) -> Option<&mut Trial> {
-        self.editor.as_mut()?.trial.as_mut()
-    }
-
+impl Editor {
     /// Look at the source of the form as soon as the user rests.
     pub(super) fn try_soon(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(editor) = &mut self.editor else {
-            return;
-        };
-        let Edit::Source { plugin, .. } = &editor.edit else {
+        let Edit::Source { plugin, .. } = &self.edit else {
             return;
         };
         let plugin = plugin.clone();
         // What the old values found is no answer to the new ones.
-        editor.trial = None;
+        self.trial = None;
         self._wait = None;
-        if editor
-            .fields
-            .all
-            .iter()
-            .any(|one| one.wrong(true, cx).is_some())
-        {
+        if self.fields.all.iter().any(|field| field.is_missing(cx)) {
             return;
         }
-        let options = editor.fields.values(&editor.old, cx);
+        let options = self.draft(cx);
         let source = Source {
             plugin,
             name: None,
@@ -146,7 +136,8 @@ impl Page {
         self._wait = Some(cx.spawn_in(window, async move |this, cx| {
             cx.background_executor().timer(REST).await;
             let _ = this.update(cx, |this, cx| {
-                let turn = this.next_turn();
+                static TURN: AtomicU64 = AtomicU64::new(1);
+                let turn = TURN.fetch_add(1, Ordering::Relaxed);
                 let send = this.news.clone();
                 let known = this.host.catalog();
                 let known = known.entries.iter().map(|entry| entry.item.id.clone());
@@ -156,12 +147,10 @@ impl Page {
                         Event::Item(items) => Answer::Items(items),
                         Event::Done(result) => Answer::Done(result),
                     };
-                    // The page may be closed by now.
+                    // The form may be closed by now.
                     let _ = send.send(News::Trial(turn, answer));
                 });
-                if let Some(editor) = &mut this.editor {
-                    editor.trial = Some(Trial::new(turn, known, cancel));
-                }
+                this.trial = Some(Trial::new(turn, known, cancel));
                 cx.notify();
             });
         }));

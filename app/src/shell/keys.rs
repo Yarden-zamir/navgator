@@ -115,17 +115,18 @@ impl Shell {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
-        // When recording a shortcut in the action editor, capture every keystroke
-        // before global commands like Escape or Cmd+W intercept it.
-        if let Some(Overlay::Actions(menu)) = &self.overlay {
-            if menu.editor.as_ref().is_some_and(|e| e.recording_key) {
-                return self.action_menu_key(None, keystroke, &chords[0], window, cx);
+        let took = match &self.overlay {
+            Some(Overlay::Settings(page)) => {
+                let page = page.clone();
+                Some(page.update(cx, |page, cx| page.on_key(chords, window, cx)))
             }
-        }
-        if let Some(Overlay::Settings(page)) = &self.overlay {
-            let took = page
+            Some(Overlay::Actions(menu)) => menu
+                .editor
                 .clone()
-                .update(cx, |page, cx| page.on_key(chords, window, cx));
+                .map(|editor| editor.update(cx, |editor, cx| editor.on_key(chords, window, cx))),
+            _ => None,
+        };
+        if let Some(took) = took {
             match took {
                 Took::Yes => return true,
                 Took::Text => return false,
@@ -156,11 +157,8 @@ impl Shell {
             }
             _ => {}
         }
-        if let Some(Overlay::Form(_)) = self.overlay {
+        if let Some(Overlay::Form(_) | Overlay::Create(_)) = self.overlay {
             return self.form_key(command, &chords[0], window, cx);
-        }
-        if let Some(Overlay::Create(_)) = self.overlay {
-            return self.create_key(command, &chords[0], window, cx);
         }
         if let Some(Overlay::Actions(_)) = self.overlay {
             return self.action_menu_key(command, keystroke, &chords[0], window, cx);

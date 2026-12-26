@@ -2,10 +2,12 @@
 
 use super::{
     editor::Edit,
-    fields::{plans, Plan, Shape},
     parts::{act, sign, title, Control, Part, Row},
-    words::join_list,
     News, Page,
+};
+use crate::shell::form::{
+    fields::{plans, Plan, Shape},
+    words::join_list,
 };
 use gpui::{Context, SharedString, Window};
 use navgator_core::{
@@ -165,7 +167,7 @@ impl Page {
                 }),
             })
             .enter(move |page, window, cx| page.edit_source(Some(at), &id, window, cx))
-            .remove(move |page, _, cx| page.take_out("sources", at, &what, cx));
+            .remove(move |page, _, cx| page.take_out("sources", at, "", &what, cx));
         row.off = off;
         row.shift = Some(self.shift("sources", at));
         if let Some(status) = status {
@@ -197,7 +199,6 @@ impl Page {
             at,
         };
         self.edit(edit, plans, old, window, cx);
-        self.try_soon(window, cx);
     }
 
     // -------------------------------------------------------------- offers

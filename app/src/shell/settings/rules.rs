@@ -2,10 +2,12 @@
 
 use super::{
     editor::Edit,
-    fields::{Pair, Plan, Shape},
     parts::{sign, title, Control, Part, Row},
-    words::count,
     Page,
+};
+use crate::shell::form::{
+    fields::{Pair, Plan, Shape},
+    words::count,
 };
 use gpui::{Context, SharedString, Window};
 use navgator_core::{
@@ -98,7 +100,7 @@ impl Page {
                 .value(count(found.count, "item"))
                 .words("rule filter hide")
                 .enter(move |page, window, cx| page.edit_rule(Some(at), window, cx))
-                .remove(move |page, _, cx| page.take_out("rules", at, &what, cx));
+                .remove(move |page, _, cx| page.take_out("rules", at, "", &what, cx));
             row.code = true;
             row.shift = Some(self.shift("rules", at));
             parts.push(row.into());
@@ -138,7 +140,7 @@ impl Page {
             title("Something is missing"),
             Row::new("lookup", "Why does an item not show?")
                 .icon(sign("\u{f059}"))
-                .about("See which rule hides it, and show it whatever the rules say")
+                .about("See what hides it, show it whatever the rules say, or find where it is")
                 .value(format!("{hidden} hidden"))
                 .words("hidden always show exception missing")
                 .control(Control::Button("Find it".into()))
@@ -194,7 +196,7 @@ impl Page {
             .hint("A search for the name still finds what is hidden"),
             Plan::new("boost", "Place", Shape::One(places)),
             Plan::new("tags", "Add tags", Shape::List),
-            Plan::new("icon", "Icon", Shape::Text)
+            Plan::new("icon", "Icon", Shape::Icon)
                 .hint("A sign, an emoji, an address of a picture, or an app such as Xcode.app"),
             Plan::new(
                 "trust_site",

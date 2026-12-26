@@ -1,26 +1,63 @@
-//! The form that opens below a row, and what its values become.
+//! Edits one entry of the config: a source, a rule, an action, a preview or the
+//! settings of a plugin. It is a view of its own, so the settings page and the
+//! action menu have the same one.
 
 use super::{
-    fields::{Fields, Plan, Shape},
-    parts::Shift,
-    trial::Trial,
-    words::slug,
-    Page,
+    keys::{command_at, Took},
+    own,
+    trial::{Answer, Trial},
 };
-use gpui::{Context, Entity, SharedString, Window};
+use crate::{
+    components::{glyph, problem_card, spinner, Button, Kind},
+    shell::{
+        config::Edits,
+        form::{
+            draw_fields,
+            fields::{hear, Did, Fields, Filled, Plan, Shape},
+            recorder::{self, Ask, Heard},
+            words::{count, slug},
+            VALUES,
+        },
+    },
+    ui::Ui,
+};
+use gpui::{
+    div, prelude::*, rems, AnyElement, Context, Div, Entity, EventEmitter, ScrollHandle,
+    SharedString, Task, Window,
+};
 use gpui_component::input::InputState;
 use navgator_core::{
-    item::ItemId,
+    command::{Bound, Chord, Command, Where},
+    config::UserAction,
+    host::Host,
+    item::{Icon, Item, ItemId},
     list::{self, HiddenReason, Matches},
-    plugin::{Cancel, Event, Suggestion},
+    plugin::{Effect, Event, Suggestion},
     problem::Problem,
-    starter,
+    rebind, starter,
 };
 use serde_json::{json, Map, Value};
-use std::rc::Rc;
+use std::sync::Arc;
+use tokio::sync::mpsc::{unbounded_channel, UnboundedSender};
 
-/// Rows in the list below a field.
+/// Rows in the list below a field that finds items.
 const SHOWN: usize = 7;
+
+/// Signs for an action or a preview, by what people look for.
+const SIGNS: [(&str, &str); 12] = [
+    ("\u{f0e7}", "Bolt"),
+    ("\u{f120}", "Terminal"),
+    ("\u{f044}", "Editor"),
+    ("\u{f08e}", "Open"),
+    ("\u{f0ac}", "Web"),
+    ("\u{f04b}", "Run"),
+    ("\u{f0c3}", "Test"),
+    ("\u{f0ad}", "Tool"),
+    ("\u{e725}", "Git"),
+    ("\u{f07b}", "Folder"),
+    ("\u{f135}", "Launch"),
+    ("\u{f005}", "Star"),
+];
 
 /// What the form is for. `at` is the place of the entry in its list, `None` for
 /// a new one.
@@ -42,31 +79,65 @@ pub enum Edit {
     /// `[plugins.<id>]`
     Plugin(String),
     NewPlugin,
-    /// Find an item that does not show.
+    /// Find out why an item does not show.
     Lookup,
     Terminal,
 }
 
+/// What the owner of the editor has to do.
+#[derive(Clone, Debug, PartialEq)]
+pub enum EditorEvent {
+    /// It is in the config, with this id if it has one.
+    Saved(String),
+    Removed,
+    Closed,
+    /// Another field has the keyboard.
+    Focus,
+    Do(Effect),
+    Say(String),
+    /// Select this item in the list.
+    Go(ItemId),
+    /// Show where the items come from.
+    Sources,
+}
+
+pub(super) enum News {
+    Trial(u64, Answer),
+    Suggested(u64, Vec<Suggestion>),
+}
+
+/// What the lookup found, in the order of the suggestions.
+#[derive(Clone, Debug, PartialEq)]
+enum Found {
+    Hidden(ItemId, String),
+    Shown(ItemId),
+    /// No source brings it.
+    Nowhere,
+}
+
 pub struct Editor {
-    /// The row that it hangs below.
-    pub key: SharedString,
+    pub(super) host: Arc<Host>,
+    edits: Edits,
     pub edit: Edit,
     pub fields: Fields,
     /// The entry as it was.
-    pub old: Map<String, Value>,
+    old: Map<String, Value>,
+    /// What an action can be tried on.
+    item: Option<Arc<Item>>,
+    /// Quiet lines above the fields.
+    about: Vec<(&'static str, String)>,
     pub problem: Option<Problem>,
     pub trial: Option<Trial>,
     /// What the search in the form finds.
     pub matches: Option<Matches>,
-    turn: u64,
-    suggesting: Cancel,
+    found: Vec<Found>,
+    /// The user pressed "Try it" once on something that asks first.
+    sure: bool,
+    pub(super) news: UnboundedSender<News>,
+    pub(super) _wait: Option<Task<()>>,
 }
 
-impl Drop for Editor {
-    fn drop(&mut self) {
-        self.suggesting.cancel();
-    }
-}
+impl EventEmitter<EditorEvent> for Editor {}
 
 impl Edit {
     /// The list in the config and the place in it.
@@ -85,7 +156,7 @@ impl Edit {
     }
 
     /// The start of the keys of its rows.
-    fn row(&self) -> &'static str {
+    pub(super) fn row(&self) -> &'static str {
         match self {
             Self::Source { .. } => "source",
             Self::Rule { .. } => "rule",
@@ -96,390 +167,627 @@ impl Edit {
     }
 }
 
-impl Page {
-    /// Open a form below the selected row.
-    pub(super) fn edit(
-        &mut self,
-        edit: Edit,
-        plans: Vec<Plan>,
-        old: Map<String, Value>,
+/// What an editor starts with.
+pub struct Start {
+    pub edit: Edit,
+    pub plans: Vec<Plan>,
+    pub old: Map<String, Value>,
+    pub item: Option<Arc<Item>>,
+    pub about: Vec<(&'static str, String)>,
+    pub scroll: ScrollHandle,
+}
+
+impl Editor {
+    pub fn new(
+        host: Arc<Host>,
+        edits: Edits,
+        start: Start,
         window: &mut Window,
         cx: &mut Context<Self>,
-    ) {
-        let key = self.row().map(|row| row.key.clone()).unwrap_or_default();
-        self.stop_recording();
-        self.problem = None;
-        self.sure = None;
-        self.editor = Some(Editor {
-            key,
-            edit,
-            fields: Fields::new(plans, &old, window, cx),
-            old,
+    ) -> Self {
+        let (news, mut incoming) = unbounded_channel();
+        cx.spawn(async move |this, cx| {
+            while let Some(news) = incoming.recv().await {
+                let heard = this.update(cx, |this, cx| {
+                    match news {
+                        News::Trial(turn, answer) => {
+                            if let Some(trial) = this.trial.as_mut().filter(|one| one.turn == turn)
+                            {
+                                trial.hear(answer);
+                            }
+                        }
+                        News::Suggested(turn, all) => this.suggested(turn, all),
+                    }
+                    cx.notify();
+                });
+                if heard.is_err() {
+                    return;
+                }
+            }
+        })
+        .detach();
+        let fields = Fields::new(start.plans, &start.old, start.scroll, window, cx);
+        let mut editor = Self {
+            host,
+            edits,
+            edit: start.edit,
+            fields,
+            old: start.old,
+            item: start.item,
+            about: start.about,
             problem: None,
             trial: None,
             matches: None,
-            turn: 0,
-            suggesting: Cancel::default(),
-        });
-        self.scroll.scroll_to_item(self.at);
-        self.field_changed(window, cx);
-        self.focus(window, cx);
+            found: Vec::new(),
+            sure: false,
+            news,
+            _wait: None,
+        };
+        editor.ask(true, window, cx);
+        editor
     }
 
-    pub(super) fn leave_editor(&mut self, cx: &mut Context<Self>) {
-        self.editor = None;
-        self._wait = None;
-        cx.notify();
-    }
-
-    /// The text field that needs the keyboard.
+    /// `None` when something else than a text has the keyboard.
     pub fn input(&self) -> Option<Entity<InputState>> {
-        if self.recording.is_some() {
-            return None;
-        }
-        match &self.editor {
-            Some(editor) => editor.fields.input(),
-            None => Some(self.search.clone()),
-        }
+        self.fields.input()
     }
 
-    pub fn focus(&self, window: &mut Window, cx: &mut Context<Self>) {
-        match self.input() {
-            Some(input) => input.update(cx, |input, cx| input.focus(window, cx)),
-            None => window.focus(&self.root, cx),
-        }
-    }
-
-    /// The user clicked into a field.
-    pub(super) fn field_focus(
+    pub fn on_key(
         &mut self,
-        input: &Entity<InputState>,
+        chords: &[Chord],
         window: &mut Window,
         cx: &mut Context<Self>,
-    ) {
-        let Some(editor) = &mut self.editor else {
-            return;
-        };
-        let fields = editor.fields.all.iter();
-        let at = fields
-            .enumerate()
-            .find(|(_, field)| field.input.as_ref() == Some(input))
-            .map(|(at, _)| at);
-        if let Some(at) = at.filter(|at| *at != editor.fields.active) {
-            editor.fields.active = at;
-            self.suggest(window, cx);
+    ) -> Took {
+        let command = command_at(&[Where::Form, Where::Always], chords, cx);
+        match self.fields.asks.clone() {
+            Some(Ask::Press) => {
+                self.record(&chords[0], cx);
+                return Took::Yes;
+            }
+            Some(Ask::Taken(_)) => {
+                match recorder::answer(command) {
+                    Some(true) => self.press(self.fields.active, window, cx),
+                    Some(false) => self.fields.asks = None,
+                    None => {}
+                }
+                cx.notify();
+                return Took::Yes;
+            }
+            None => {}
+        }
+        match command {
+            Some(Command::Bigger | Command::Smaller | Command::NormalSize | Command::Leave) => {
+                return Took::No;
+            }
+            Some(Command::Back) => {
+                if !self.fields.suggestions.leave() {
+                    cx.emit(EditorEvent::Closed);
+                }
+                cx.notify();
+                return Took::Yes;
+            }
+            // There is nothing to save, so Enter is for the first answer.
+            Some(Command::Confirm)
+                if self.edit == Edit::Lookup && self.fields.suggestions.picked.is_none() =>
+            {
+                self.accept(0, window, cx);
+                return Took::Yes;
+            }
+            _ => {}
+        }
+        let did = self.fields.key(command, &chords[0]);
+        if self.did(did, window, cx) {
+            Took::Yes
+        } else {
+            Took::Text
         }
     }
 
-    /// Another value: what does it lead to, and what can follow?
-    pub(super) fn field_changed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let catalog = self.host.catalog();
-        let now = self.host.world().now();
-        let Some(editor) = &mut self.editor else {
-            return;
-        };
-        editor.problem = None;
-        let mut fields = editor.fields.all.iter();
-        let when = fields.find(|field| field.plan.shape == Shape::Query);
-        editor.matches = when.map(|field| {
-            let text = field.text(cx);
-            list::rule_matches(&catalog, &text, now, 4)
-        });
-        self.try_soon(window, cx);
-        self.suggest(window, cx);
+    // ---------------------------------------------------------------- keys
+
+    /// What the action is called in the keymap. A new one has no name yet.
+    fn bound(&self) -> Bound {
+        Bound::Action(self.id().to_string())
     }
 
-    fn suggest(&mut self, _: &mut Window, cx: &mut Context<Self>) {
-        let turn = self.next_turn();
-        let (host, send) = (self.host.clone(), self.news.clone());
-        let hidden = self.editor.as_ref().filter(|one| one.edit == Edit::Lookup);
-        let hidden = hidden.and_then(|editor| editor.fields.field());
-        let hidden = hidden.map(|field| self.hidden(&field.text(cx)));
-        let Some(editor) = &mut self.editor else {
-            return;
+    fn id(&self) -> &str {
+        self.old
+            .get("id")
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+    }
+
+    fn text(&self, key: &str, cx: &gpui::App) -> String {
+        self.fields.values(cx).remove(key).unwrap_or_default()
+    }
+
+    fn record(&mut self, chord: &Chord, cx: &mut Context<Self>) {
+        self.fields.asks = None;
+        self.problem = None;
+        let name = match self.text("label", cx) {
+            name if name.is_empty() => "this action".to_string(),
+            name => name,
         };
-        editor.suggesting.cancel();
-        editor.turn = turn;
-        editor.fields.picked = None;
-        let values = editor.fields.all.iter();
-        let values = values.map(|one| (one.plan.key.clone(), one.text(cx)));
-        let values = values.collect();
-        let found = match (editor.fields.field(), &editor.edit) {
-            (_, Edit::Lookup) => hidden.unwrap_or_default(),
-            (Some(field), _) if field.plan.shape == Shape::Query => {
-                let input = field.input.as_ref().map(|input| input.read(cx));
-                let (text, cursor) = input
-                    .map(|input| (input.value().to_string(), input.cursor()))
-                    .unwrap_or_default();
-                complete(&host, &text, cursor)
-            }
-            (Some(field), Edit::Source { plugin, .. }) if field.plan.suggests => {
-                editor.suggesting =
-                    host.suggest_source(plugin, &field.plan.key, &values, move |event| {
-                        if let Event::Item(all) = event {
-                            // The page may be closed by now.
-                            let _ = send.send(super::News::Suggested(turn, all));
-                        }
-                    });
-                // The old ones stay until the new ones are here.
-                return cx.notify();
-            }
-            _ => Vec::new(),
-        };
-        editor.fields.suggestions = found;
+        match recorder::hear(&self.host, chord, &self.bound(), &name) {
+            Heard::Stop => {}
+            Heard::Refused(problem) => self.problem = Some(problem),
+            Heard::Free(chord) => self.add_key(&chord),
+            Heard::Taken(taken) => self.fields.asks = Some(Ask::Taken(taken)),
+        }
         cx.notify();
     }
 
-    pub(super) fn suggested(&mut self, turn: u64, mut all: Vec<Suggestion>) {
-        if let Some(editor) = self.editor.as_mut().filter(|one| one.turn == turn) {
-            let now = editor.fields.field().map(|field| field.plan.key.clone());
-            let have = self.host.config();
-            // What is typed already is no suggestion, and neither is a source
-            // that is there.
-            if let (Edit::Source { plugin, .. }, Some(key)) = (&editor.edit, now) {
-                all.retain(|one| {
-                    !have.sources.iter().any(|source| {
-                        source.plugin == *plugin
-                            && source.options.get(&key) == Some(&json!(one.value))
-                    })
-                });
-            }
-            all.truncate(SHOWN);
-            editor.fields.suggestions = all;
-            editor.fields.picked = None;
+    fn add_key(&mut self, chord: &Chord) {
+        let active = self.fields.active;
+        let field = &mut self.fields.all[active];
+        let mut keys = field.value.as_array().cloned().unwrap_or_default();
+        let key = json!(chord.to_string());
+        if !keys.contains(&key) {
+            keys.push(key);
+        }
+        field.value = Value::Array(keys);
+    }
+
+    /// The keys that the user gave and took, for the `[keys]` of the config.
+    fn change_keys(&self, id: &str, keys: &mut rebind::Keys) {
+        let Some(field) = self
+            .fields
+            .all
+            .iter()
+            .find(|one| one.plan.shape == Shape::Keys)
+        else {
+            return;
+        };
+        let chords = |value: Option<&Value>| {
+            let all = value.and_then(Value::as_array).into_iter().flatten();
+            all.filter_map(|key| key.as_str()?.parse::<Chord>().ok())
+                .collect::<Vec<_>>()
+        };
+        let (before, now) = (
+            chords(self.old.get(&field.plan.key)),
+            chords(Some(&field.value)),
+        );
+        for chord in before.iter().filter(|chord| !now.contains(chord)) {
+            rebind::unbind(keys, chord);
+        }
+        for chord in now.iter().filter(|chord| !before.contains(chord)) {
+            rebind::bind(keys, chord, &Bound::Action(id.to_string()));
         }
     }
 
-    /// Take a suggestion into the field, or act on what the lookup found.
-    pub(super) fn accept(&mut self, at: usize, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(editor) = &mut self.editor else {
+    // --------------------------------------------------------- suggestions
+
+    fn suggest(&mut self, cx: &mut Context<Self>) {
+        let active = self.fields.active;
+        let turn = self.fields.suggestions.ask(active);
+        let Some(field) = self.fields.field() else {
             return;
         };
-        let Some(one) = editor.fields.suggestions.get(at).cloned() else {
-            return;
-        };
-        if editor.edit == Edit::Lookup {
-            self.show_always(&ItemId::new(&one.value), &one.label, cx);
-            return self.field_changed(window, cx);
-        }
-        let query = editor.fields.field().map(|field| field.plan.shape.clone());
-        let mut value = one.value;
-        if query == Some(Shape::Query) && !value.ends_with(':') {
-            value.push(' ');
-        }
-        if let Some(input) = editor.fields.input() {
-            input.update(cx, |input, cx| input.set_value(value, window, cx));
-        }
-        self.field_changed(window, cx);
-        // A finished word needs no more words, but a folder has more inside.
-        if query != Some(Shape::Query) {
-            if let Some(editor) = &mut self.editor {
-                editor.suggesting.cancel();
-                editor.fields.suggestions.clear();
+        let text = field.text(cx);
+        let cursor = field
+            .input
+            .as_ref()
+            .map_or(0, |input| input.read(cx).cursor())
+            .min(text.len());
+        let all = match (&self.edit, &field.plan.shape) {
+            (Edit::Lookup, _) => {
+                let (found, all) = self.look_up(&text);
+                self.found = found;
+                all
             }
+            (_, Shape::Query) => complete(&self.host, &text, cursor),
+            (_, Shape::Icon) => signs(&text),
+            (Edit::Source { plugin, .. }, _) if field.plan.suggests => {
+                let (send, values) = (self.news.clone(), self.fields.values(cx));
+                let key = field.plan.key.clone();
+                let cancel = self
+                    .host
+                    .suggest_source(plugin, &key, &values, move |event| {
+                        if let Event::Item(all) = event {
+                            // The form may be closed by now.
+                            let _ = send.send(News::Suggested(turn, all));
+                        }
+                    });
+                self.fields.suggestions.until(cancel);
+                return;
+            }
+            _ if field.plan.inserts => insert(&text, cursor, self.item.as_deref()),
+            _ => Vec::new(),
+        };
+        self.fields.suggestions.hear(turn, all);
+    }
+
+    fn suggested(&mut self, turn: u64, mut all: Vec<Suggestion>) {
+        // A source that is there already is no suggestion.
+        if let (Edit::Source { plugin, .. }, Some(field)) = (&self.edit, self.fields.field()) {
+            let config = self.host.config();
+            all.retain(|one| {
+                !config.sources.iter().any(|source| {
+                    source.plugin == *plugin
+                        && source.options.get(&field.plan.key) == Some(&json!(one.value))
+                })
+            });
         }
-        self.focus(window, cx);
+        all.truncate(SHOWN);
+        self.fields.suggestions.hear(turn, all);
+    }
+
+    /// Why an item does not show, or where it is. First what is hidden, since
+    /// that is what the user misses.
+    fn look_up(&self, text: &str) -> (Vec<Found>, Vec<Suggestion>) {
+        let catalog = self.host.catalog();
+        let text = text.trim().to_lowercase();
+        let words = text.split_whitespace().collect::<Vec<_>>();
+        let named = catalog.entries.iter().filter_map(|entry| {
+            let prefix = entry.item.prefix.as_deref().unwrap_or_default();
+            let name = format!("{prefix}{}", entry.item.name);
+            let lower = name.to_lowercase();
+            let fits = words.iter().all(|word| lower.contains(word));
+            // Without a name, only what is hidden is worth a line.
+            (fits && (entry.hidden || !words.is_empty())).then_some((entry, name))
+        });
+        let mut named = named.collect::<Vec<_>>();
+        named.sort_by_key(|(entry, _)| !entry.hidden);
+        named.truncate(SHOWN);
+        let (mut found, mut told) = (Vec::new(), Vec::new());
+        for (entry, name) in named {
+            let id = entry.item.id.clone();
+            let about = if entry.hidden {
+                match self.host.why_hidden(&id) {
+                    Some(HiddenReason::Rule { when, .. }) => format!("the rule {when}"),
+                    Some(HiddenReason::UserMark) => "you hid it".to_string(),
+                    None => "what it is in is hidden".to_string(),
+                }
+            } else {
+                match entry.above.last() {
+                    Some(above) => format!("it shows, inside {above}"),
+                    None => "it shows".to_string(),
+                }
+            };
+            told.push(Suggestion {
+                value: id.to_string(),
+                label: name.clone(),
+                about,
+                icon: entry.item.icon.clone(),
+            });
+            found.push(if entry.hidden {
+                Found::Hidden(id, name)
+            } else {
+                Found::Shown(id)
+            });
+        }
+        if found.is_empty() && !words.is_empty() {
+            found.push(Found::Nowhere);
+            told.push(Suggestion {
+                label: "No source brings this".to_string(),
+                about: "see the sources".to_string(),
+                icon: Some(Icon::Glyph("\u{f1c0}".to_string())),
+                ..Suggestion::default()
+            });
+        }
+        (found, told)
     }
 
     // ---------------------------------------------------------------- save
 
-    pub(super) fn save(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(editor) = &mut self.editor else {
-            return;
-        };
-        if !editor.fields.check(cx) {
-            self.focus(window, cx);
-            return cx.notify();
-        }
-        let edit = editor.edit.clone();
-        let values = editor.fields.values(&editor.old, cx);
-        let result = match &edit {
-            Edit::Lookup => return,
-            Edit::NewPlugin => return self.make_plugin(&values, window, cx),
+    /// The entry with the changes of the user and nothing else changed.
+    pub(super) fn draft(&self, cx: &gpui::App) -> Map<String, Value> {
+        let mut entry = self.old.clone();
+        self.fields.patch(&mut entry, cx);
+        entry
+    }
+
+    fn save(&mut self, cx: &mut Context<Self>) -> Result<(), Problem> {
+        match &self.edit {
+            Edit::Lookup => Ok(()),
+            Edit::NewPlugin => self.make_plugin(cx),
             Edit::Terminal => {
-                let program = values.get("terminal").cloned().unwrap_or(Value::Null);
+                let program = self.draft(cx).remove("terminal").unwrap_or(Value::Null);
                 self.edits.set("Terminal", "app.terminal", &program)
             }
-            Edit::Plugin(id) => self.save_plugin(id, values),
-            _ => self.save_entry(&edit, values),
-        };
-        match result {
-            Ok(()) => {
-                self.leave_editor(cx);
-                self.finish(Ok(()));
-                self.refresh(cx);
-                if let Some((list, None)) = edit.entry() {
-                    let count = self.count(list);
-                    let key = format!("{}:{}", edit.row(), count.saturating_sub(1));
-                    self.select(&key, cx);
-                }
-            }
-            Err(problem) => {
-                if let Some(editor) = &mut self.editor {
-                    editor.problem = Some(problem);
-                }
-                cx.notify();
-            }
+            Edit::Plugin(id) => self.save_plugin(id, cx),
+            _ => self.save_entry(cx),
         }
-        self.focus(window, cx);
-    }
-
-    fn count(&self, list: &str) -> usize {
-        let config = self.host.config();
-        match list {
-            "sources" => config.sources.len(),
-            "rules" => config.rules.len(),
-            "actions" => config.actions.len(),
-            _ => config.previews.len(),
-        }
-    }
-
-    fn save_entry(&self, edit: &Edit, mut values: Map<String, Value>) -> Result<(), Problem> {
-        let Some((list, at)) = edit.entry() else {
-            return Ok(());
-        };
-        let text = |key: &str| values.get(key).and_then(Value::as_str).unwrap_or_default();
-        let name = match edit {
-            Edit::Source { plugin, .. } => match text("name") {
-                "" => plugin.clone(),
-                name => name.to_string(),
-            },
-            Edit::Rule { .. } => text("when").to_string(),
-            Edit::Action { .. } => text("label").to_string(),
-            _ => text("title").to_string(),
-        };
-        match edit {
-            Edit::Rule { .. } if values.keys().all(|key| key == "when") => {
-                return Err(Problem::new("This rule changes nothing")
-                    .because("Say what happens to the items that it finds."));
-            }
-            Edit::Action { .. } => one_of(&values, "run", "open", "an address")?,
-            Edit::Preview { .. } => one_of(&values, "run", "site", "a website")?,
-            _ => {}
-        }
-        if matches!(edit, Edit::Action { .. } | Edit::Preview { .. }) && text("id").is_empty() {
-            let id = self.free_id(&name);
-            values.insert("id".to_string(), json!(id));
-        }
-        let word = if at.is_some() { "Change" } else { "Add" };
-        let entry = Value::Object(values);
-        self.edits
-            .list(&format!("{word} {name}"), list, |all| match at {
-                Some(at) if at < all.len() => all[at] = entry,
-                _ => all.push(entry),
-            })
-    }
-
-    /// An id that no action and no preview of the user has.
-    fn free_id(&self, name: &str) -> String {
-        let config = self.host.config();
-        let actions = config.actions.iter().map(|one| &one.id);
-        let taken = actions
-            .chain(config.previews.iter().map(|one| &one.id))
-            .collect::<Vec<_>>();
-        let slug = match slug(name) {
-            slug if slug.is_empty() => "mine".to_string(),
-            slug => slug,
-        };
-        let more = (2..).map(|number| format!("{slug}-{number}"));
-        std::iter::once(slug.clone())
-            .chain(more)
-            .find(|id| !taken.contains(&id))
-            .expect("there is always another number")
-    }
-
-    /// Take an entry out of its list.
-    pub(super) fn take_out(
-        &mut self,
-        list: &'static str,
-        at: usize,
-        name: &str,
-        cx: &mut Context<Self>,
-    ) {
-        self.leave_editor(cx);
-        let remove = |all: &mut Vec<Value>| {
-            if at < all.len() {
-                all.remove(at);
-            }
-        };
-        self.edit_list(&format!("Remove {name}"), list, remove, cx);
-    }
-
-    /// Moves an entry up or down in its list.
-    pub(super) fn shift(&self, list: &'static str, at: usize) -> Shift {
-        Rc::new(move |page, by, _, cx| {
-            let Some(to) = at
-                .checked_add_signed(by)
-                .filter(|to| *to < page.count(list))
-            else {
-                return;
-            };
-            let key = page.row().map(|row| row.key.clone()).unwrap_or_default();
-            page.leave_editor(cx);
-            let what = if by < 0 { "Move up" } else { "Move down" };
-            if page.edit_list(what, list, |all| all.swap(at, to), cx) {
-                // The selection goes along.
-                if let Some((start, _)) = key.rsplit_once(':') {
-                    page.select(&format!("{start}:{to}"), cx);
-                }
+        .map(|()| {
+            if !matches!(self.edit, Edit::Action { .. } | Edit::Preview { .. }) {
+                cx.emit(EditorEvent::Saved(String::new()));
             }
         })
     }
 
-    // -------------------------------------------------------------- lookup
-
-    /// Items that do not show and have these words, with the reason.
-    fn hidden(&self, text: &str) -> Vec<Suggestion> {
-        let catalog = self.host.catalog();
-        let text = text.to_lowercase();
-        let words = text.split_whitespace().collect::<Vec<_>>();
-        let hidden = catalog.entries.iter().filter(|entry| entry.hidden);
-        hidden
-            .map(|entry| {
-                let prefix = entry.item.prefix.as_deref().unwrap_or_default();
-                (entry, format!("{prefix}{}", entry.item.name))
-            })
-            .filter(|(_, name)| {
-                let name = name.to_lowercase();
-                words.iter().all(|word| name.contains(word))
-            })
-            .take(SHOWN)
-            .map(|(entry, name)| Suggestion {
-                value: entry.item.id.to_string(),
-                label: name,
-                about: match self.host.why_hidden(&entry.item.id) {
-                    Some(HiddenReason::Rule { when, .. }) => format!("the rule {when}"),
-                    Some(HiddenReason::UserMark) => "you hid it".to_string(),
-                    None => String::new(),
-                },
-                icon: entry.item.icon.clone(),
-            })
-            .collect()
+    fn save_entry(&mut self, cx: &mut Context<Self>) -> Result<(), Problem> {
+        let Some((list, at)) = self.edit.entry() else {
+            return Ok(());
+        };
+        let draft = self.draft(cx);
+        let text = |key: &str| draft.get(key).and_then(Value::as_str).unwrap_or_default();
+        let (name, needs) = match &self.edit {
+            Edit::Source { plugin, .. } => match text("name") {
+                "" => (plugin.clone(), None),
+                name => (name.to_string(), None),
+            },
+            Edit::Rule { .. } => (text("when").to_string(), None),
+            Edit::Action { .. } => (text("label").to_string(), Some("open")),
+            _ => (text("title").to_string(), Some("site")),
+        };
+        if list == "rules" && draft.keys().all(|key| key == "when") {
+            return Err(Problem::new("This rule changes nothing")
+                .because("Say what happens to the items that it finds."));
+        }
+        if needs.is_some_and(|other| !draft.contains_key("run") && !draft.contains_key(other)) {
+            return Err(Problem::new("It has nothing to do")
+                .because("Give it a program to run or an address."));
+        }
+        let id = match (needs, self.id()) {
+            (Some(_), "") => free_id(&self.host, &name),
+            (_, id) => id.to_string(),
+        };
+        let word = if at.is_some() { "Change" } else { "Add" };
+        let mut missing = false;
+        let mut keys = self.host.config().keys.clone();
+        self.change_keys(&id, &mut keys);
+        self.edits.change(&format!("{word} {name}"), |config| {
+            let Some(all) = self.edits.list_in(config, list) else {
+                return;
+            };
+            let place = at.map(|at| place_of(all, at, self.id()));
+            // Patch what is in the file, and not what we made of it.
+            let mut entry = match place {
+                Some(Some(place)) => all[place].as_object().cloned().unwrap_or_default(),
+                Some(None) => {
+                    missing = true;
+                    return;
+                }
+                None => self.old.clone(),
+            };
+            self.fields.patch(&mut entry, cx);
+            entry.retain(|key, _| !key.starts_with('#'));
+            if needs.is_some() {
+                entry.entry("id").or_insert_with(|| json!(id));
+            }
+            match place {
+                Some(Some(place)) => all[place] = Value::Object(entry),
+                _ => all.push(Value::Object(entry)),
+            }
+            if keys != self.host.config().keys {
+                config.insert("keys".to_string(), json!(keys));
+            }
+        })?;
+        if missing {
+            return Err(Problem::new(format!("{name} is gone from the config"))
+                .because("Another program removed it. Close this and add it again."));
+        }
+        if needs.is_some() {
+            cx.emit(EditorEvent::Saved(id));
+        }
+        Ok(())
     }
 
-    /// The word of the user is stronger than every rule.
-    fn show_always(&mut self, id: &ItemId, name: &str, cx: &mut Context<Self>) {
-        let result = self
-            .edits
-            .hide(&format!("Always show {name}"), id, Some(false));
-        self.finish(result);
-        self.refresh(cx);
+    fn save_plugin(&self, id: &str, cx: &mut Context<Self>) -> Result<(), Problem> {
+        self.edits.change(&format!("Settings of {id}"), |config| {
+            let plugins = config.entry("plugins").or_insert_with(|| json!({}));
+            let Some(plugins) = plugins.as_object_mut() else {
+                return;
+            };
+            let mut entry = plugins
+                .get(id)
+                .and_then(Value::as_object)
+                .cloned()
+                .unwrap_or_default();
+            self.fields.patch(&mut entry, cx);
+            if entry.is_empty() {
+                plugins.remove(id);
+            } else {
+                plugins.insert(id.to_string(), Value::Object(entry));
+            }
+        })
+    }
+
+    fn make_plugin(&self, cx: &mut Context<Self>) -> Result<(), Problem> {
+        let name = self.text("id", cx);
+        let id = if starter::valid_id(&name) {
+            name
+        } else {
+            slug(&name)
+        };
+        let world = self.host.world();
+        let folder = starter::create(world.as_ref(), &id)?;
+        let path = world.path(navgator_core::world::Place::Config, &folder);
+        if let Some(path) = path {
+            cx.emit(EditorEvent::Do(super::open_folder(path)));
+        }
+        // The plugins folder is watched, so its row comes by itself.
+        cx.emit(EditorEvent::Say("The plugin is ready to change".into()));
+        Ok(())
+    }
+
+    pub fn remove(&mut self, cx: &mut Context<Self>) {
+        let Some((list, Some(at))) = self.edit.entry() else {
+            return;
+        };
+        let name = ["label", "title", "when", "name", "plugin"]
+            .iter()
+            .find_map(|key| self.old.get(*key)?.as_str());
+        let what = format!("Remove {}", name.unwrap_or_default());
+        match remove(&self.host, &self.edits, &what, list, at, self.id()) {
+            Ok(()) => cx.emit(EditorEvent::Removed),
+            Err(problem) => self.problem = Some(problem),
+        }
+        cx.notify();
+    }
+
+    /// Run the action once, as it is now, on the selected item.
+    fn try_it(&mut self, cx: &mut Context<Self>) {
+        self.problem = None;
+        let draft = self.draft(cx);
+        let action = serde_json::from_value::<UserAction>(Value::Object(
+            draft
+                .into_iter()
+                .filter(|(key, _)| !key.starts_with('#'))
+                .collect(),
+        ));
+        let action = match action {
+            Ok(action) => action,
+            Err(error) => {
+                self.problem = Some(Problem::new("The action has a mistake").because(error));
+                return;
+            }
+        };
+        let Some(item) = &self.item else { return };
+        let Some(effect) = action.effect(item) else {
+            self.problem = Some(
+                Problem::new(format!("It does not fit {}", item.name))
+                    .because("It has nothing to run, or asks for a value that this item lacks."),
+            );
+            return;
+        };
+        // The question is there because it cannot be undone.
+        if let Some(question) = action.confirm.filter(|_| !self.sure) {
+            self.sure = true;
+            cx.emit(EditorEvent::Say(format!("{question} Press it again.")));
+            return;
+        }
+        self.sure = false;
+        cx.emit(EditorEvent::Do(effect));
+        cx.emit(EditorEvent::Say(format!("Tried it on {}", item.name)));
     }
 }
 
-fn one_of(values: &Map<String, Value>, run: &str, open: &str, what: &str) -> Result<(), Problem> {
-    match (values.contains_key(run), values.contains_key(open)) {
-        (false, false) => Err(Problem::new(format!("It needs a program or {what}"))
-            .because("Fill in one of the two.")),
-        (true, true) => Err(Problem::new(format!("It has a program and {what}"))
-            .because("Only one of them can run. Leave the other one empty.")),
-        _ => Ok(()),
+impl Filled for Editor {
+    fn fields(&mut self) -> Option<&mut Fields> {
+        Some(&mut self.fields)
     }
+
+    fn ask(&mut self, changed: bool, window: &mut Window, cx: &mut Context<Self>) {
+        if changed {
+            self.problem = None;
+            self.sure = false;
+            let mut fields = self.fields.all.iter();
+            let when = fields.find(|field| field.plan.shape == Shape::Query);
+            // A rule without a search is not finished; an action without one
+            // is for all items.
+            let when = when.filter(|field| !field.is_missing(cx));
+            let now = self.host.world().now();
+            self.matches = when.map(|field| {
+                let catalog = self.host.catalog();
+                list::rule_matches(&catalog, &field.text(cx), now, 4)
+            });
+            self.try_soon(window, cx);
+        }
+        self.suggest(cx);
+        cx.notify();
+    }
+
+    fn submit(&mut self, _: &mut Window, cx: &mut Context<Self>) {
+        if self.fields.check(cx) {
+            if let Err(problem) = self.save(cx) {
+                self.problem = Some(problem);
+            }
+        }
+        cx.emit(EditorEvent::Focus);
+        cx.notify();
+    }
+
+    fn refocus(&mut self, _: &mut Window, cx: &mut Context<Self>) {
+        cx.emit(EditorEvent::Focus);
+    }
+
+    fn press(&mut self, at: usize, _: &mut Window, cx: &mut Context<Self>) {
+        match (&self.fields.all[at].plan.shape, self.fields.asks.take()) {
+            (Shape::Keys, Some(Ask::Taken(taken))) => self.add_key(&taken.chord),
+            (Shape::Keys, Some(Ask::Press)) => {}
+            (Shape::Keys, None) => {
+                self.problem = None;
+                self.fields.asks = Some(Ask::Press);
+            }
+            _ => self.try_it(cx),
+        }
+        cx.emit(EditorEvent::Focus);
+    }
+
+    fn accept(&mut self, at: usize, window: &mut Window, cx: &mut Context<Self>) {
+        if self.edit != Edit::Lookup {
+            let one = self.fields.suggestions.all.get(at);
+            if let Some(value) = one.map(|one| one.value.clone()) {
+                self.fields.set_text(self.fields.active, &value, window, cx);
+            }
+            self.ask(true, window, cx);
+            return self.refocus(window, cx);
+        }
+        match self.found.get(at).cloned() {
+            Some(Found::Hidden(id, name)) => {
+                // The word of the user is stronger than every rule.
+                let what = format!("Always show {name}");
+                match self.edits.hide(&what, &id, Some(false)) {
+                    Ok(()) => cx.emit(EditorEvent::Say(format!("{name} shows from now on"))),
+                    Err(problem) => self.problem = Some(problem),
+                }
+                self.suggest(cx);
+            }
+            Some(Found::Shown(id)) => cx.emit(EditorEvent::Go(id)),
+            Some(Found::Nowhere) => cx.emit(EditorEvent::Sources),
+            None => {}
+        }
+        cx.notify();
+    }
+}
+
+/// Where the entry is by now. One with an id is found by it.
+fn place_of(all: &[Value], at: usize, id: &str) -> Option<usize> {
+    if id.is_empty() {
+        return (at < all.len()).then_some(at);
+    }
+    all.iter().position(|one| one["id"] == id)
+}
+
+/// Take an entry out of its list. The keys of an action go with it.
+pub(super) fn remove(
+    host: &Host,
+    edits: &Edits,
+    what: &str,
+    list: &str,
+    at: usize,
+    id: &str,
+) -> Result<(), Problem> {
+    let mut keys = host.config().keys.clone();
+    if list == "actions" && !id.is_empty() {
+        keys.retain(|_, have| have != id);
+    }
+    edits.change(what, |config| {
+        if let Some(all) = edits.list_in(config, list) {
+            if let Some(place) = place_of(all, at, id) {
+                all.remove(place);
+            }
+        }
+        if keys != host.config().keys {
+            config.insert("keys".to_string(), json!(keys));
+        }
+    })
+}
+
+/// An id that nothing else has which a key can be bound to.
+fn free_id(host: &Host, name: &str) -> String {
+    let config = host.config();
+    let taken = |id: &str| {
+        id == "off"
+            || Command::ALL.iter().any(|command| command.id() == id)
+            || config.actions.iter().any(|one| one.id == id)
+            || config.previews.iter().any(|one| one.id == id)
+    };
+    let slug = match slug(name) {
+        slug if slug.is_empty() => "mine".to_string(),
+        slug => slug,
+    };
+    let more = (2..).map(|number| format!("{slug}-{number}"));
+    std::iter::once(slug.clone())
+        .chain(more)
+        .find(|id| !taken(id))
+        .expect("there is always another number")
 }
 
 /// Ways to go on with a search. The value is the whole new text.
-fn complete(host: &navgator_core::host::Host, text: &str, cursor: usize) -> Vec<Suggestion> {
-    let options = list::complete(&host.catalog(), text, cursor.min(text.len()));
+fn complete(host: &Host, text: &str, cursor: usize) -> Vec<Suggestion> {
+    let options = list::complete(&host.catalog(), text, cursor);
     let finished = options
         .iter()
         .any(|one| one.text == text[one.range.clone()]);
@@ -491,6 +799,10 @@ fn complete(host: &navgator_core::host::Host, text: &str, cursor: usize) -> Vec<
         .map(|one| {
             let mut value = text.to_string();
             value.replace_range(one.range, &one.text);
+            // `lang:` waits for its value; anything else is finished.
+            if !value.ends_with(':') {
+                value.push(' ');
+            }
             Suggestion {
                 value,
                 label: one.text,
@@ -501,12 +813,250 @@ fn complete(host: &navgator_core::host::Host, text: &str, cursor: usize) -> Vec<
         .collect()
 }
 
-/// A name for a plugin becomes its id.
-pub(super) fn plugin_id(values: &Map<String, Value>) -> String {
-    let name = values.get("id").and_then(Value::as_str).unwrap_or_default();
-    if starter::valid_id(name) {
-        name.to_string()
-    } else {
-        slug(name)
+/// The signs whose name fits, or all of them next to one that is there.
+fn signs(text: &str) -> Vec<Suggestion> {
+    let text = text.trim().to_lowercase();
+    let known = text.is_empty() || SIGNS.iter().any(|(sign, _)| *sign == text);
+    let fit = SIGNS
+        .iter()
+        .filter(|(_, name)| known || name.to_lowercase().contains(&text));
+    fit.map(|(sign, name)| Suggestion {
+        value: sign.to_string(),
+        label: name.to_string(),
+        ..Suggestion::default()
+    })
+    .collect()
+}
+
+/// Values of the item after a `{`, with what they are now.
+fn insert(text: &str, cursor: usize, item: Option<&Item>) -> Vec<Suggestion> {
+    let Some(before) = text.get(..cursor) else {
+        return Vec::new();
+    };
+    let Some(start) = before.rfind('{').filter(|at| !before[*at..].contains('}')) else {
+        return Vec::new();
+    };
+    let typed = &before[start..];
+    let facts = item.into_iter().flat_map(|item| item.facts.keys());
+    let facts = facts
+        .filter(|key| *key != "files")
+        .map(|key| format!("{{{key}}}"));
+    let names = VALUES.iter().map(ToString::to_string).chain(facts);
+    let nothing = navgator_core::plugin::Values::new();
+    names
+        .filter(|name| name.starts_with(typed) && name != typed)
+        .take(SHOWN)
+        .map(|name| Suggestion {
+            value: format!("{}{name}{}", &text[..start], &text[cursor..]),
+            about: navgator_core::user::fill(&name, item, &nothing).unwrap_or_default(),
+            label: name,
+            icon: None,
+        })
+        .collect()
+}
+
+// ------------------------------------------------------------------ draw
+
+impl Render for Editor {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let ui = Ui::get(cx).clone();
+        let palette = ui.palette;
+        let hear = hear(cx);
+        // What the values lead to stands below the field that decides it.
+        let decides = self.fields.all.iter().rposition(|one| {
+            one.plan.shape == Shape::Query || (one.plan.required && self.trial.is_some())
+        });
+        let last = self.fields.all.len().saturating_sub(1);
+        let fields = draw_fields(&self.fields, &hear, &ui, cx, |at| {
+            let here = at == decides.unwrap_or(last);
+            here.then(|| self.outcome(&ui, cx))
+                .into_iter()
+                .flatten()
+                .collect()
+        });
+        let about = self.about.iter().map(|(name, all)| {
+            div()
+                .flex()
+                .gap(rems(0.6))
+                .text_size(rems(ui.size.small))
+                .child(
+                    div()
+                        .flex_none()
+                        .w(rems(5.))
+                        .text_color(palette.muted)
+                        .child(*name),
+                )
+                .child(div().flex_1().min_w_0().child(all.clone()))
+        });
+        let about = about.collect::<Vec<_>>();
+        let problem = self.problem.as_ref();
+        div()
+            .id("form")
+            .w_full()
+            .flex()
+            .flex_col()
+            .gap(rems(0.6))
+            // It is not the row around it that the user clicks.
+            .on_click(|_, _, cx| cx.stop_propagation())
+            .children(about)
+            .children(fields)
+            .children(problem.map(|problem| problem_card(problem, None, &ui)))
+            .child(self.buttons(cx))
+    }
+}
+
+impl Editor {
+    fn outcome(&self, ui: &Ui, cx: &gpui::App) -> Option<AnyElement> {
+        let palette = ui.palette;
+        let line = |sign: AnyElement, text: String, more: String| {
+            div()
+                .px(rems(0.5))
+                .py(rems(0.3))
+                .flex()
+                .gap(rems(0.5))
+                .rounded(palette.corner())
+                .bg(palette.raised)
+                .child(sign)
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .child(
+                            div()
+                                .font_weight(palette.strong())
+                                .child(SharedString::from(text)),
+                        )
+                        .when(!more.is_empty(), |texts| {
+                            texts.child(
+                                div()
+                                    .text_size(rems(ui.size.small))
+                                    .text_color(palette.muted)
+                                    .child(SharedString::from(more)),
+                            )
+                        }),
+                )
+        };
+        let look = || glyph("\u{f002}", ui).text_color(palette.accent);
+        if let Some(trial) = &self.trial {
+            let sign = if trial.loading {
+                spinner("trial", cx).into_any_element()
+            } else {
+                look().into_any_element()
+            };
+            // The items of an entry that is there are not new, and nobody else
+            // has them.
+            let more = if self.edit.is_new() {
+                trial.news()
+            } else {
+                String::new()
+            };
+            let problem = trial.problem.as_ref();
+            let found = problem.is_none() || !trial.is_empty();
+            return Some(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(rems(0.4))
+                    .children(found.then(|| line(sign, trial.found(), more)))
+                    .children(problem.map(|problem| problem_card(problem, None, ui)))
+                    .into_any_element(),
+            );
+        }
+        let matches = self.matches.as_ref()?;
+        let text = match matches.count {
+            0 => "No item now".to_string(),
+            some => count(some, "item"),
+        };
+        let more = super::rules::names(matches);
+        Some(line(look().into_any_element(), text, more).into_any_element())
+    }
+
+    fn buttons(&self, cx: &mut Context<Self>) -> Div {
+        let failed = self.trial.as_ref().is_some_and(|one| one.problem.is_some());
+        let verb = match &self.edit {
+            Edit::Lookup => None,
+            Edit::NewPlugin => Some("Make it"),
+            edit if edit.is_new() && failed => Some("Add it anyway"),
+            edit if edit.is_new() => Some("Add"),
+            _ => Some("Save"),
+        };
+        let there = self.edit.entry().is_some_and(|(_, at)| at.is_some());
+        div()
+            .flex()
+            .items_center()
+            .gap(rems(0.5))
+            .children(there.then(|| {
+                Button::new("form-remove", "Remove", Kind::Plain)
+                    .on_click(cx.listener(|this, _, _, cx| this.remove(cx)))
+            }))
+            .child(div().flex_1())
+            .child(
+                Button::of(Command::Back, Kind::Plain)
+                    .icon(None)
+                    .label(if verb.is_some() { "Cancel" } else { "Done" })
+                    .on_click(cx.listener(|_, _, _, cx| cx.emit(EditorEvent::Closed))),
+            )
+            .children(verb.map(|verb| {
+                Button::of(Command::Confirm, Kind::Primary)
+                    .icon(None)
+                    .label(verb)
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        this.did(Did::Submit, window, cx);
+                    }))
+            }))
+    }
+}
+
+/// The editor of an action of the user, for the menu and for the settings.
+pub fn action(
+    host: Arc<Host>,
+    edits: Edits,
+    at: Option<usize>,
+    item: Option<Arc<Item>>,
+    scroll: ScrollHandle,
+    window: &mut Window,
+    cx: &mut Context<Editor>,
+) -> Editor {
+    let start = Start {
+        edit: Edit::Action { at },
+        plans: own::action_plans(item.is_some()),
+        old: own::action_values(&host, at),
+        item,
+        about: Vec::new(),
+        scroll,
+    };
+    Editor::new(host, edits, start, window, cx)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_open_brace_offers_the_values_of_the_item() {
+        let mut item = Item::new(ItemId::path("/c/tide"), "repo", "tide");
+        item.path = Some("/c/tide".to_string());
+        item.facts.insert("lang".to_string(), "Rust".to_string());
+        let text = "code {pa --new";
+        let all = insert(text, "code {pa".len(), Some(&item));
+        assert_eq!(all.len(), 1);
+        assert_eq!(all[0].value, "code {path} --new");
+        assert_eq!(all[0].about, "/c/tide");
+        let lang = insert("echo {la", 8, Some(&item));
+        assert_eq!(lang[0].label, "{lang}");
+        assert!(insert("echo {path}", 11, Some(&item)).is_empty());
+        assert!(insert("echo", 4, Some(&item)).is_empty());
+    }
+
+    #[test]
+    fn signs_are_found_by_name() {
+        assert_eq!(signs("").len(), SIGNS.len());
+        assert_eq!(
+            signs(SIGNS[3].0).len(),
+            SIGNS.len(),
+            "to choose another one"
+        );
+        assert_eq!(signs("term")[0].value, SIGNS[1].0);
+        assert!(signs("https://x.dev/a.png").is_empty());
     }
 }

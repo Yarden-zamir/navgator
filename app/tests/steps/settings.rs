@@ -4,7 +4,7 @@
 use crate::{demo::Handle, Ui};
 use gpui::{px, size, Modifiers};
 use navgator_app::shell::{
-    settings::{Control, Part, Row},
+    settings::{Control, Editor, Part, Row},
     Overlay, Page, Section,
 };
 use navgator_core::{
@@ -215,6 +215,11 @@ fn page<R>(ui: &mut Ui, read: impl FnOnce(&Page) -> R) -> R {
     })
 }
 
+fn editor<R>(ui: &mut Ui, read: impl FnOnce(&Editor) -> R) -> R {
+    let editor = page(ui, |page| page.editor.clone()).expect("a form is open");
+    ui.with(|_, _, cx| read(editor.read(cx)))
+}
+
 fn rows(page: &Page) -> impl Iterator<Item = &Row> {
     page.parts.iter().filter_map(|part| match part {
         Part::Row(row) => Some(&**row),
@@ -407,8 +412,8 @@ pub fn new_source(_: &mut Ui) {
     go(&mut ui, "add:harbor");
     ui.keys("enter");
     let found = |ui: &mut Ui| {
-        page(ui, |page| {
-            let trial = page.editor.as_ref().and_then(|one| one.trial.as_ref());
+        editor(ui, |editor| {
+            let trial = editor.trial.as_ref();
             trial.map(|trial| (trial.found(), trial.news(), trial.problem.is_some()))
         })
     };
@@ -457,8 +462,7 @@ pub fn rules(_: &mut Ui) {
     assert!(edits(&mut ui), "a rule needs a search");
     ui.text("@harbor");
     ui.keys("down enter");
-    let count = page(&mut ui, |page| {
-        let editor = page.editor.as_ref().expect("the form");
+    let count = editor(&mut ui, |editor| {
         editor.matches.as_ref().map(|found| found.count)
     });
     assert_eq!(count, Some(8), "six boats and two of the demo");
@@ -474,10 +478,7 @@ pub fn rules(_: &mut Ui) {
 
     // It becomes one that marks, and a rule without an effect is none.
     ui.keys("enter tab right enter");
-    let problem = page(&mut ui, |page| {
-        let editor = page.editor.as_ref();
-        editor.and_then(|editor| editor.problem.clone())
-    });
+    let problem = editor(&mut ui, |editor| editor.problem.clone());
     assert!(problem.is_some_and(|problem| problem.title.contains("nothing")));
     ui.keys("tab left tab");
     ui.text("sea, work");
@@ -511,17 +512,34 @@ pub fn hidden(_: &mut Ui) {
     go(&mut ui, "lookup");
     ui.keys("enter");
     ui.text("wre");
-    let found = page(&mut ui, |page| {
-        let editor = page.editor.as_ref().expect("the form");
-        editor.fields.suggestions.clone()
-    });
+    let look = |ui: &mut Ui| editor(ui, |editor| editor.fields.suggestions.all.clone());
+    let found = look(&mut ui);
     assert_eq!(found.len(), 1);
     assert_eq!(found[0].about, "the rule is:archived");
     ui.shot("settings-hidden");
     ui.keys("enter");
     assert!(shown(&mut ui, "wreck"), "the word of the user is stronger");
-    ui.keys("escape cmd-z");
+
+    // By now it shows. The answer says so, and Enter goes there.
+    assert!(look(&mut ui)[0].about.starts_with("it shows"));
+    ui.keys("cmd-a backspace");
+    ui.text("moon");
+    assert_eq!(look(&mut ui)[0].about, "it shows, inside tidepool");
+    ui.shot("settings-shown");
+    ui.keys("enter");
+    assert_eq!(ui.above(), "nothing");
+    assert_eq!(ui.selected().trim(), "moon-phase");
+
+    // Nobody brings the last one, so the sources are the place to look.
+    section(&mut ui, Section::Rules);
+    ui.keys("cmd-z");
     assert!(!shown(&mut ui, "wreck"));
+    go(&mut ui, "lookup");
+    ui.keys("enter");
+    ui.text("submarine");
+    assert_eq!(look(&mut ui)[0].label, "No source brings this");
+    ui.keys("enter");
+    assert!(page(&mut ui, |page| page.section == Section::Sources));
 }
 
 pub fn own(_: &mut Ui) {
@@ -535,9 +553,9 @@ pub fn own(_: &mut Ui) {
     ui.text("Run the tests");
     ui.keys("enter");
     assert!(edits(&mut ui), "it has nothing to run");
-    ui.keys("tab");
+    ui.keys("tab tab");
     ui.text("open -a 'My Editor' {path}");
-    ui.keys("tab tab tab");
+    ui.keys("tab tab");
     ui.text("kind:repo");
     ui.shot("settings-action");
     ui.keys("enter");

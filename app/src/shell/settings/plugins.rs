@@ -1,20 +1,15 @@
 //! Section: what each plugin brings, its settings and what is wrong with it.
 
 use super::{
-    editor::{plugin_id, Edit},
-    fields::{plans, Plan, Shape},
+    editor::Edit,
     parts::{sign, title, Control, Part, Row},
+    Page,
+};
+use crate::shell::form::{
+    fields::{plans, Plan, Shape},
     words::count,
-    Page, SettingsEvent,
 };
-use gpui::{Context, Window};
-use navgator_core::{
-    plugin::Info,
-    problem::Problem,
-    starter::{self, FOLDER},
-    user,
-    world::Place,
-};
+use navgator_core::{plugin::Info, starter::FOLDER, user, world::Place};
 use serde_json::{Map, Value};
 
 impl Page {
@@ -125,48 +120,5 @@ impl Page {
         .filter(|(_, all)| !all.is_empty())
         .map(|(name, all)| (name, all.join(", ")))
         .collect()
-    }
-
-    pub(super) fn save_plugin(&self, id: &str, values: Map<String, Value>) -> Result<(), Problem> {
-        self.edits.change(&format!("Settings of {id}"), |all| {
-            let plugins = all
-                .entry("plugins")
-                .or_insert_with(|| Value::Object(Map::new()));
-            let Some(plugins) = plugins.as_object_mut() else {
-                return;
-            };
-            if values.is_empty() {
-                plugins.remove(id);
-            } else {
-                plugins.insert(id.to_string(), Value::Object(values));
-            }
-        })
-    }
-
-    pub(super) fn make_plugin(
-        &mut self,
-        values: &Map<String, Value>,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let world = self.host.world().clone();
-        match starter::create(world.as_ref(), &plugin_id(values)) {
-            Ok(folder) => {
-                self.leave_editor(cx);
-                self.finish(Ok(()));
-                if let Some(path) = world.path(Place::Config, &folder) {
-                    self.open_folder(path, cx);
-                }
-                // The plugins folder is watched, so its row comes by itself.
-                cx.emit(SettingsEvent::Say("The plugin is ready to change".into()));
-                self.refresh(cx);
-            }
-            Err(problem) => {
-                if let Some(editor) = &mut self.editor {
-                    editor.problem = Some(problem);
-                }
-            }
-        }
-        self.focus(window, cx);
     }
 }
