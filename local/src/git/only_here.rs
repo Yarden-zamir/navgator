@@ -101,9 +101,19 @@ pub fn overwritten(
     let added = added
         .into_iter()
         .filter(|file| !gone.contains(&file.to_lowercase()));
-    let mut lost = added
+    let ways = added
         .filter_map(|file| in_the_way(checkout, file))
         .collect::<Vec<_>>();
+    // What git tracks is not only here, also when a folder becomes a file.
+    let git = Git::at(checkout).until(cancel);
+    let mut lost = Vec::new();
+    for part in ways.chunks(500) {
+        let mut args = vec!["--literal-pathspecs", "ls-files", "--others", "-z", "--"];
+        args.extend(part.iter().map(String::as_str));
+        let list = git.read(&args)?;
+        let files = list.split('\0').filter(|file| !file.is_empty());
+        lost.extend(files.map(str::to_string));
+    }
     let hidden = hidden(checkout, gitdir, cancel)?.into_iter();
     lost.extend(hidden.filter(|file| touched.contains(file.as_str())));
     lost.sort();

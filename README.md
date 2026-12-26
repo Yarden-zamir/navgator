@@ -6,7 +6,7 @@
 
 Press Option+Space, type a few letters, press Enter. The list is a tree that you walk with the arrow keys. The right side shows the most useful view of the selected thing, often its running website.
 
-The [website](site/index.html) runs the real app in the browser, on made-up projects.
+The [website](https://navgator.yarden-zamir.com) runs the real app in the browser, on made-up projects.
 
 ## Install
 

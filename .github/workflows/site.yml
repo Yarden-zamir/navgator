@@ -30,7 +30,8 @@ jobs:
           path: site/dist
 
   deploy:
-    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main'
+    # Not when release.yml calls this one: then the name is that of the caller.
+    if: github.workflow == 'site' && github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main'
     needs: build
     permissions:
       contents: read

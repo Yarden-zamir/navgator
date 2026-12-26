@@ -11,6 +11,7 @@ class Navgator < Formula
 
   depends_on "rust" => :build
   depends_on "gh"
+  depends_on :macos
 
   def install
     system "cargo", "install", *std_cargo_args(path: "cli")

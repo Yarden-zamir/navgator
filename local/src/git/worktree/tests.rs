@@ -538,3 +538,34 @@ fn stop_counts_until_the_last_step() {
         assert!(tree.exists(), "{word}");
     }
 }
+
+/// A folder of the repo that becomes a file in the other branch, and back, is
+/// nothing that is only here.
+#[test]
+fn a_folder_can_become_a_file() {
+    let desk = Desk::new();
+    let clone = desk.clone_of("acorn/tidepool");
+    let docs = clone.join("docs");
+    fs::create_dir_all(&docs).expect("a folder");
+    fs::write(docs.join("one.md"), "1").expect("written");
+    desk.git_in(&clone, &["add", "docs"]);
+    desk.git_in(&clone, &["commit", "-q", "-m", "folder"]);
+    desk.git_in(&clone, &["checkout", "-q", "-b", "flat"]);
+    desk.git_in(&clone, &["rm", "-rq", "docs"]);
+    fs::write(&docs, "all").expect("written");
+    desk.git_in(&clone, &["add", "docs"]);
+    desk.git_in(&clone, &["commit", "-q", "-m", "file"]);
+    let go = |to: &str| {
+        let own = repo(&clone).checkouts().expect("readable").remove(0);
+        switch(&repo(&clone), &own, to, &Cancel::default(), &|_| {})
+    };
+    go("main").expect("a file became a folder");
+    assert!(docs.is_dir());
+    // With something of the user in the folder, it stays.
+    fs::write(docs.join("mine.txt"), "mine").expect("written");
+    let problem = go("flat").expect_err("it would go").to_string();
+    assert!(problem.contains("docs/mine.txt"), "{problem}");
+    fs::remove_file(docs.join("mine.txt")).expect("removed");
+    go("flat").expect("a folder became a file");
+    assert!(docs.is_file());
+}
