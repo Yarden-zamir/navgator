@@ -65,6 +65,15 @@ struct Found {
     status: Status,
     /// Stops the scan that runs now.
     cancel: Cancel,
+    /// The snapshot does not have the last changes.
+    unsaved: bool,
+}
+
+/// What one scan told so far.
+#[derive(Default)]
+struct Seen {
+    put: HashSet<ItemId>,
+    unsure: HashSet<ItemId>,
 }
 
 #[derive(Default)]
@@ -99,6 +108,27 @@ struct Snapshot {
     /// The entry that brought them. Another entry must not use them.
     source: Source,
     items: Vec<Item>,
+}
+
+impl Found {
+    /// The items that a complete scan did not find. What sits below something
+    /// that the scan could not look into is not among them.
+    fn gone(&self, seen: &Seen) -> Vec<ItemId> {
+        let unsure = |id: &ItemId| {
+            let mut at = Some(id);
+            // A circle of parents ends too.
+            for _ in 0..32 {
+                let Some(id) = at else { return false };
+                if seen.unsure.contains(id) {
+                    return true;
+                }
+                at = self.items.get(id).and_then(|item| item.parent.as_ref());
+            }
+            false
+        };
+        let missing = self.items.keys().filter(|id| !seen.put.contains(*id));
+        missing.filter(|id| !unsure(id)).cloned().collect()
+    }
 }
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -227,17 +257,22 @@ impl Host {
                     key,
                     ..old.swap_remove(at)
                 },
-                None => Found {
-                    items: self.read_snapshot(&key, source),
-                    status: Status {
-                        source: source.name().to_string(),
-                        plugin: source.plugin.clone(),
-                        ..Status::default()
-                    },
-                    key,
-                    source: source.clone(),
-                    cancel: Cancel::default(),
-                },
+                None => {
+                    let items = self.read_snapshot(&key, source);
+                    Found {
+                        status: Status {
+                            source: source.name().to_string(),
+                            plugin: source.plugin.clone(),
+                            items: items.len(),
+                            ..Status::default()
+                        },
+                        items,
+                        key,
+                        source: source.clone(),
+                        cancel: Cancel::default(),
+                        unsaved: false,
+                    }
+                }
             };
             state.found.push(found);
         }
@@ -295,6 +330,10 @@ impl Host {
         for at in 0..count {
             self.scan(at, changed);
         }
+        if changed.is_empty() {
+            // The list says that it loads.
+            self.later();
+        }
     }
 
     fn scan(self: &Arc<Self>, at: usize, changed: &[String]) {
@@ -305,8 +344,8 @@ impl Host {
             if changed.is_empty() {
                 found.cancel.cancel();
                 found.cancel = Cancel::default();
+                found.status.loading = true;
             }
-            found.status.loading |= changed.is_empty();
             let scan = Scan {
                 source: found.source.name().to_string(),
                 options: Value::Object(found.source.options.clone()),
@@ -317,14 +356,14 @@ impl Host {
             (key, found.source.plugin.clone(), scan, found.cancel.clone())
         };
         let host = Arc::clone(self);
-        let seen = Mutex::new(HashSet::new());
+        let seen = Mutex::new(Seen::default());
         let partial = !changed.is_empty();
         let sink = Sink::new(cancel.clone(), move |event| {
             // A look at a few paths cannot know that the rest is gone.
             if partial && matches!(event, Event::Item(Batch::Complete)) {
                 return;
             }
-            host.scanned(&key, &cancel, &seen, partial, event);
+            host.scanned(&key, partial, &cancel, &seen, event);
         });
         match self.plugin(&plugin) {
             Some(plugin) => {
@@ -340,9 +379,9 @@ impl Host {
     fn scanned(
         self: &Arc<Self>,
         key: &str,
-        cancel: &Cancel,
-        seen: &Mutex<HashSet<ItemId>>,
         partial: bool,
+        cancel: &Cancel,
+        seen: &Mutex<Seen>,
         event: Event<Batch>,
     ) {
         let mut state = lock(&self.state);
@@ -354,39 +393,53 @@ impl Host {
         }
         let found = &mut state.found[at];
         let mut finished = false;
+        // Now it says what this event alone changes.
+        let before = std::mem::take(&mut found.unsaved);
+        // Something to show, or to take away.
+        let mut news = !partial;
         match event {
             Event::Item(Batch::Put(items)) => {
                 let mut seen = lock(seen);
                 for item in items {
-                    seen.insert(item.id.clone());
+                    seen.put.insert(item.id.clone());
+                    found.unsaved |= found.items.get(&item.id) != Some(&item);
                     found.items.insert(item.id.clone(), item);
                 }
             }
             Event::Item(Batch::Gone(ids)) => {
                 for id in ids {
+                    found.unsaved |= found.items.remove(&id).is_some();
+                }
+            }
+            Event::Item(Batch::Unsure(ids)) => lock(seen).unsure.extend(ids),
+            Event::Item(Batch::Complete) => {
+                let gone = found.gone(&lock(seen));
+                found.unsaved |= !gone.is_empty();
+                for id in gone {
                     found.items.remove(&id);
                 }
             }
-            Event::Item(Batch::Complete) => {
-                let seen = lock(seen);
-                found.items.retain(|id, _| seen.contains(id));
-            }
             Event::Done(result) => {
-                // A look at a few paths says nothing about the full one, which
-                // may still run or may have failed.
                 if !partial {
                     found.status.loading = false;
                     found.status.problem = result.err();
                 } else if let Err(problem) = result {
+                    // A good look at one path does not undo what went wrong
+                    // with the whole list, but a bad one counts.
+                    news |= found.status.problem.as_ref() != Some(&problem);
                     found.status.problem = Some(problem);
                 }
-                // Also after a failure: what came before it is good.
-                finished = !lock(seen).is_empty() || found.status.problem.is_none();
+                // What a failed scan did find is true all the same.
+                finished = before;
             }
         }
+        news |= found.unsaved;
+        found.unsaved |= before && !finished;
         found.status.items = found.items.len();
         drop(state);
-        self.later();
+        if news {
+            self.later();
+        }
         if finished {
             self.write_snapshot(at);
         }
@@ -912,12 +965,60 @@ mod tests {
     }
 
     #[test]
+    fn a_small_look_without_news_is_quiet() {
+        let (desk, fake) = (Arc::new(Desk::default()), Arc::new(Fake::default()));
+        *lock(&fake.names) = vec!["reef"];
+        let host = host(&desk, &fake);
+        let version = host.catalog().version;
+        let look = || {
+            host.refresh(&["/one/path".to_string()]);
+            desk.work();
+            host.catalog().version
+        };
+        assert_eq!(look(), version);
+        lock(&fake.names).push("tide");
+        assert!(look() > version);
+        assert_eq!(names(&host), ["reef", "tide"]);
+        let again = Host::start(Arc::clone(&desk) as _, vec![Arc::clone(&fake) as _]);
+        assert_eq!(names(&again), ["reef", "tide"], "it was saved");
+    }
+
+    #[test]
+    fn what_a_scan_could_not_see_stays() {
+        let item = |id: &str, parent: Option<&str>| {
+            let mut item = Item::new(ItemId::new(id), "folder", id);
+            item.parent = parent.map(ItemId::new);
+            (item.id.clone(), item)
+        };
+        let found = Found {
+            key: String::new(),
+            source: Config::default().sources[0].clone(),
+            items: BTreeMap::from([
+                item("a", None),
+                item("a/b", Some("a")),
+                item("a/b/c", Some("a/b")),
+                item("d", None),
+            ]),
+            status: Status::default(),
+            cancel: Cancel::default(),
+            unsaved: false,
+        };
+        let mut seen = Seen::default();
+        seen.put.insert(ItemId::new("a"));
+        seen.unsure.insert(ItemId::new("a"));
+        assert_eq!(found.gone(&seen), [ItemId::new("d")]);
+        seen.unsure.clear();
+        assert_eq!(found.gone(&seen).len(), 3);
+    }
+
+    #[test]
     fn the_last_list_shows_before_any_plugin_ran() {
         let (desk, fake) = (Arc::new(Desk::default()), Arc::new(Fake::default()));
         *lock(&fake.names) = vec!["reef"];
         host(&desk, &fake);
         let again = Host::start(Arc::clone(&desk) as _, vec![Arc::clone(&fake) as _]);
         assert_eq!(names(&again), ["reef"]);
+        assert_eq!(again.catalog().sources[0].items, 1);
     }
 
     #[test]

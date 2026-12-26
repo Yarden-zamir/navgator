@@ -1,6 +1,189 @@
 //! Tells the host when something changed on the disk.
+//!
+//! Agents and builds write all the time. Only what can change an item counts:
+//! the files of git, and folders that come and go.
 
-use navgator_core::host::Host;
-use std::sync::Arc;
+mod events;
 
-pub fn follow(_host: &Arc<Host>) {}
+use crate::{files::paths, folders};
+use events::{Event, Stream};
+use navgator_core::{
+    catalog::Catalog,
+    host::{Change, Host},
+    item::{kind, ItemId},
+};
+use std::{
+    collections::BTreeSet,
+    path::{Component, Path, PathBuf},
+    sync::{
+        mpsc::{self, RecvTimeoutError, Sender},
+        Arc,
+    },
+    thread,
+    time::{Duration, Instant},
+};
+
+/// Seconds in which the system collects changes.
+const LATENCY: f64 = 0.3;
+/// A git command writes many files; look when it is done.
+const SETTLE: Duration = Duration::from_millis(200);
+/// Between two looks, however busy the disk is.
+const GAP: Duration = Duration::from_secs(2);
+
+enum News {
+    Changed(Vec<Event>),
+    /// Another config can have other folders.
+    Config,
+    End,
+}
+
+/// Ends the thread when the host goes and takes its listeners with it.
+struct Bell(Sender<News>);
+
+impl Bell {
+    fn ring(&self, news: News) {
+        // Without the thread nobody watches, and nobody needs the news.
+        let _ = self.0.send(news);
+    }
+}
+
+impl Drop for Bell {
+    fn drop(&mut self) {
+        self.ring(News::End);
+    }
+}
+
+pub fn follow(host: &Arc<Host>) {
+    let (send, news) = mpsc::channel();
+    let bell = Bell(send.clone());
+    host.on_change(move |change| {
+        if *change == Change::Config {
+            bell.ring(News::Config);
+        }
+    });
+    let mut folders = watched(host);
+    let mut stream = watch(&folders, &send);
+    let host = Arc::downgrade(host);
+    let work = move || {
+        let mut waiting = BTreeSet::new();
+        let mut due: Option<Instant> = None;
+        let mut last: Option<Instant> = None;
+        loop {
+            let next = match due {
+                Some(due) => news.recv_timeout(due.saturating_duration_since(Instant::now())),
+                None => news.recv().map_err(|_| RecvTimeoutError::Disconnected),
+            };
+            let Some(host) = host.upgrade() else { return };
+            match next {
+                Ok(News::Changed(events)) => {
+                    let catalog = host.catalog();
+                    waiting.extend(events.into_iter().filter_map(|event| {
+                        if event.lost {
+                            // Look at the whole source again.
+                            let source = folders.iter().find(|one| {
+                                event.path.starts_with(one) || one.starts_with(&event.path)
+                            });
+                            return source.cloned();
+                        }
+                        relevant(&event.path, &catalog)
+                    }));
+                    if !waiting.is_empty() && due.is_none() {
+                        let soon = Instant::now() + SETTLE;
+                        due = Some(last.map_or(soon, |last| soon.max(last + GAP)));
+                    }
+                }
+                Ok(News::Config) => {
+                    let new = watched(&host);
+                    if new != folders {
+                        folders = new;
+                        stream = watch(&folders, &send);
+                    }
+                }
+                Err(RecvTimeoutError::Timeout) => {
+                    let paths = std::mem::take(&mut waiting).into_iter();
+                    let paths = paths.map(|path: PathBuf| path.to_string_lossy().into_owned());
+                    host.refresh(&paths.collect::<Vec<_>>());
+                    (last, due) = (Some(Instant::now()), None);
+                }
+                Ok(News::End) | Err(RecvTimeoutError::Disconnected) => {
+                    drop(stream);
+                    return;
+                }
+            }
+        }
+    };
+    thread::Builder::new()
+        .name("navgator-watch".to_string())
+        .spawn(work)
+        .expect("the system starts a thread");
+}
+
+/// The folders of the sources, without links.
+fn watched(host: &Host) -> Vec<PathBuf> {
+    let config = host.config();
+    let sources = config.sources.iter();
+    let sources = sources.filter(|source| source.plugin == folders::ID && !source.off);
+    let folders = sources
+        .filter_map(|source| paths::full(source.options.get("path")?.as_str()?))
+        .map(|path| paths::real(&path))
+        .filter(|path| path.is_dir());
+    folders.collect()
+}
+
+fn watch(folders: &[PathBuf], send: &Sender<News>) -> Option<Stream> {
+    let send = send.clone();
+    Stream::new(folders, LATENCY, move |events| {
+        // The thread is gone only when nobody needs the news.
+        let _ = send.send(News::Changed(events));
+    })
+}
+
+/// The path that the folders plugin should look at, when a change there can
+/// change an item.
+fn relevant(path: &Path, catalog: &Catalog) -> Option<PathBuf> {
+    let near = |path: &Path| {
+        path.ancestors().find_map(|path| {
+            let entry = catalog.get(&ItemId::path(&path.to_string_lossy()))?;
+            Some((path.to_path_buf(), entry.item.kind.clone()))
+        })
+    };
+    let checkout = |word: &str| word == kind::REPO || word == kind::WORKTREE;
+    let parts = path.components().collect::<Vec<_>>();
+    let git = |part: &Component| part.as_os_str() == ".git" || part.as_os_str() == ".bare";
+    if let Some(at) = parts.iter().position(git) {
+        let inside = parts[at + 1..]
+            .iter()
+            .map(|part| part.as_os_str().to_string_lossy());
+        let inside = inside.collect::<Vec<_>>();
+        let inside = inside.iter().map(AsRef::as_ref).collect::<Vec<&str>>();
+        // Commits, fetched branches and submodules change no item.
+        if matches!(
+            inside[..],
+            [
+                "objects" | "refs" | "lfs" | "modules" | "hooks" | "info" | "rr-cache",
+                ..
+            ] | ["logs", _, ..]
+        ) {
+            return None;
+        }
+        let folder = parts[..at].iter().collect::<PathBuf>();
+        return match near(&folder) {
+            // A repo that a test or a build made inside a project.
+            Some((place, word)) if checkout(&word) && place != folder => None,
+            _ => Some(folder.join(parts[at])),
+        };
+    }
+    match near(path) {
+        Some((place, word)) if word != kind::GROUP => {
+            let inside = path.strip_prefix(&place).ok()?;
+            // A bare repo without a `.git` keeps its worktrees here.
+            let trees = word == kind::REPO && inside.starts_with("worktrees");
+            (trees || inside.as_os_str().is_empty()).then(|| path.to_path_buf())
+        }
+        // Something new in a group or in the source itself.
+        _ => Some(path.to_path_buf()),
+    }
+}
+
+#[cfg(test)]
+mod tests;

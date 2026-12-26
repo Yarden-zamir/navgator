@@ -70,6 +70,9 @@ pub enum Batch {
     Put(Vec<Item>),
     /// These are gone for sure.
     Gone(Vec<ItemId>),
+    /// The scan could not look below these, for example a folder that it may
+    /// not read. `Complete` keeps what was there.
+    Unsure(Vec<ItemId>),
     /// The list is complete: what this scan did not put is gone.
     Complete,
 }
@@ -425,6 +428,7 @@ pub enum Ask {
 pub enum Answer {
     Put(Vec<Item>),
     Gone(Vec<ItemId>),
+    Unsure(Vec<ItemId>),
     Complete,
     Doc(Doc),
     Say(String),
