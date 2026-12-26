@@ -1,0 +1,143 @@
+//! What the user does with a field, by key or by mouse, and what a form makes
+//! of it.
+
+use super::{fields::Fields, plan::Shape};
+use gpui::{App, Context, EntityId, Window};
+use std::rc::Rc;
+
+/// What the user did with a field, by key or by mouse.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Did {
+    /// The text field has the key.
+    Text,
+    Nothing,
+    /// The text of a field changed.
+    Changed,
+    /// A click into this text field.
+    Into(EntityId),
+    /// To the next field, or to the one before.
+    Go(isize),
+    /// Another value of a choice.
+    Turn(usize, isize),
+    /// This one of many goes in or out.
+    Flip(usize, usize),
+    /// Space, on a choice.
+    Next(usize),
+    /// Put this text into the field.
+    Insert(usize, String),
+    /// Take a key out of the field.
+    Drop(usize, usize),
+    /// Take this suggestion.
+    Accept(usize),
+    /// Do what the field is for.
+    Press(usize),
+    Submit,
+}
+
+/// Something with a form. It gets one behavior for keys and mouse.
+pub trait Filled: Sized + 'static {
+    fn fields(&mut self) -> Option<&mut Fields>;
+    /// Ask what the values lead to and what can follow. `changed` is false when
+    /// only the keyboard went to another field.
+    fn ask(&mut self, changed: bool, window: &mut Window, cx: &mut Context<Self>);
+    fn submit(&mut self, window: &mut Window, cx: &mut Context<Self>);
+    /// Give the keyboard to the active field.
+    fn refocus(&mut self, window: &mut Window, cx: &mut Context<Self>);
+    fn press(&mut self, _at: usize, _: &mut Window, _: &mut Context<Self>) {}
+
+    fn accept(&mut self, at: usize, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(fields) = self.fields() {
+            let one = fields.suggestions.all.get(at);
+            if let Some(value) = one.map(|one| one.value.clone()) {
+                fields.set_text(fields.active, &value, window, cx);
+            }
+        }
+        self.ask(true, window, cx);
+        self.refocus(window, cx);
+    }
+
+    /// `false` lets the text field have the key.
+    fn did(&mut self, did: Did, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let Some(fields) = self.fields() else {
+            return false;
+        };
+        let mut changed = true;
+        match did {
+            Did::Text => return false,
+            Did::Nothing => {
+                cx.notify();
+                return true;
+            }
+            Did::Changed => {
+                self.ask(true, window, cx);
+                return true;
+            }
+            Did::Into(input) => {
+                if fields.go_into(input) {
+                    self.ask(false, window, cx);
+                }
+                return true;
+            }
+            Did::Accept(at) => {
+                self.accept(at, window, cx);
+                return true;
+            }
+            Did::Submit => {
+                self.submit(window, cx);
+                return true;
+            }
+            Did::Press(at) => {
+                fields.active = at;
+                self.press(at, window, cx);
+                cx.notify();
+                return true;
+            }
+            Did::Go(by) => {
+                fields.walk(by, cx);
+                changed = false;
+            }
+            Did::Turn(at, by) => {
+                fields.active = at;
+                fields.all[at].turn(by);
+            }
+            Did::Flip(at, index) => {
+                fields.active = at;
+                fields.all[at].flip(index);
+            }
+            Did::Next(at) => fields.all[at].next(),
+            Did::Insert(at, text) => {
+                fields.active = at;
+                let now = fields.all[at].text(cx);
+                let gap = !now.is_empty() && !now.ends_with([' ', '/', '=', '"', '\'']);
+                let gap = if gap && fields.all[at].plan.shape == Shape::Words {
+                    " "
+                } else {
+                    ""
+                };
+                fields.set_text(at, &format!("{now}{gap}{text}"), window, cx);
+            }
+            Did::Drop(at, index) => {
+                fields.active = at;
+                if let Some(keys) = fields.all[at].value.as_array_mut() {
+                    if index < keys.len() {
+                        keys.remove(index);
+                    }
+                }
+            }
+        }
+        self.ask(changed, window, cx);
+        self.refocus(window, cx);
+        true
+    }
+}
+
+pub type Hear = Rc<dyn Fn(Did, &mut Window, &mut App)>;
+
+/// Brings what the mouse does with a field to its form.
+pub fn hear<T: Filled>(cx: &Context<T>) -> Hear {
+    let this = cx.weak_entity();
+    Rc::new(move |did, window, cx| {
+        // Without its form, a field is gone.
+        let _ = this.update(cx, |this, cx| this.did(did, window, cx));
+    })
+}

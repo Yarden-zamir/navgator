@@ -1,0 +1,505 @@
+//! The contract of a plugin. Built-in features, external programs and the demo
+//! page all use it; there is no other way in.
+//!
+//! A plugin has up to four powers: bring items, preview an item, act on an
+//! item and create items. Calls that can take time get a [`Sink`]. On the Mac
+//! they run on a worker thread and may block; in the browser they must return
+//! at once and can send later. A call ends with [`Sink::done`].
+
+use crate::{
+    command::Command,
+    doc::Doc,
+    item::{Icon, Item, ItemId},
+    problem::Problem,
+};
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+use std::{
+    collections::BTreeMap,
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        Arc,
+    },
+};
+
+/// The version of this contract in the JSON protocol.
+pub const PROTOCOL: u32 = 1;
+
+/// The plugin of an action that is a [`Command`] of the app itself.
+pub const APP: &str = "app";
+
+pub type Values = BTreeMap<String, String>;
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct Info {
+    /// Discovery failed. Keep the plugin visible even without a source.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub problem: Option<Problem>,
+    pub id: String,
+    pub name: String,
+    #[serde(default)]
+    pub about: String,
+    #[serde(default)]
+    pub icon: Option<Icon>,
+    /// The JSON schema of `[[sources]]` entries that use this plugin. The
+    /// settings draw a form from it. `None` when it brings no items.
+    #[serde(default)]
+    pub source: Option<Value>,
+    /// The JSON schema of `[plugins.<id>]`.
+    #[serde(default)]
+    pub settings: Option<Value>,
+    /// Listing takes seconds, for example over a network. The command line then
+    /// shows the last known list.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub slow: bool,
+    /// Its items are files, so it wants to hear when some of them change. All
+    /// others look again from time to time.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub paths: bool,
+    /// Where its files are, for a plugin that the user can edit.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub folder: Option<String>,
+}
+
+/// The `action` of [`Plugin::suggest`] for a field of a `[[sources]]` entry.
+/// The settings ask for the fields whose schema says `"suggest": true`.
+pub const SOURCE: &str = "source";
+
+/// One `[[sources]]` entry of the config, or a live search in it.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct Scan {
+    /// Names the entry. Batches replace only what this scan brought before.
+    pub source: String,
+    /// The keys of the entry.
+    pub options: Value,
+    /// Only these paths changed. Empty: look at everything.
+    #[serde(default)]
+    pub changed: Vec<String>,
+    /// Search for this text instead of listing.
+    #[serde(default)]
+    pub search: Option<String>,
+    /// The user asked to look again: what the plugin remembers is too old.
+    #[serde(default)]
+    pub fresh: bool,
+    /// The user has not saved this source yet and wants to see what it would
+    /// bring. Remember nothing of it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub trial: bool,
+}
+
+/// What a scan found. A failed scan sends a [`Problem`] and changes nothing, so
+/// a missing network never deletes an item.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum Batch {
+    /// Add or update.
+    Put(Vec<Item>),
+    /// These are gone for sure.
+    Gone(Vec<ItemId>),
+    /// The scan could not look below these, for example a folder that it may
+    /// not read. `Complete` keeps what was there.
+    Unsure(Vec<ItemId>),
+    /// The list is complete: what this scan did not put is gone.
+    Complete,
+}
+
+/// A tab of the preview.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct Tab {
+    /// Unique in the plugin.
+    pub id: String,
+    pub title: String,
+    #[serde(default)]
+    pub icon: Option<Icon>,
+    /// Higher comes first.
+    #[serde(default)]
+    pub rank: i32,
+    #[serde(default)]
+    pub load: Load,
+    /// Move to first place once it is ready, unless the user already looked at
+    /// another tab.
+    #[serde(default)]
+    pub promote: bool,
+    /// Nobody knows yet whether there is anything to see, such as a website that
+    /// a file may name. Load it without showing the tab, and show the tab once a
+    /// document came.
+    #[serde(default)]
+    pub maybe: bool,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum Load {
+    /// When the selection rests on the item.
+    #[default]
+    Auto,
+    /// Only when the user opens the tab.
+    OnOpen,
+    /// Only when the user confirms, for example a website of a stranger.
+    OnConfirm,
+}
+
+/// Something to do with an item, or on its own.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct Action {
+    /// Unique in the plugin.
+    pub id: String,
+    pub label: String,
+    #[serde(default)]
+    pub icon: Option<Icon>,
+    /// The plugin that runs it. The host fills it in.
+    #[serde(default)]
+    pub plugin: String,
+    /// Higher comes first.
+    #[serde(default)]
+    pub rank: i32,
+    /// Ask this before the action runs, because it cannot be undone.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub confirm: Option<String>,
+    /// Ask for these first.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub fields: Vec<Field>,
+    /// Values that the action already has.
+    #[serde(default, skip_serializing_if = "Values::is_empty")]
+    pub values: Values,
+    /// The panel stays open after it.
+    #[serde(default)]
+    pub stay: bool,
+}
+
+impl Action {
+    /// Tell the app to do something, for example as a way out of a problem.
+    pub fn command(command: Command) -> Self {
+        Self {
+            plugin: APP.to_string(),
+            stay: true,
+            ..Self::new(command.id(), command.title(), command.icon())
+        }
+    }
+
+    pub fn new(id: &str, label: &str, icon: &str) -> Self {
+        Self {
+            id: id.to_string(),
+            label: label.to_string(),
+            icon: Some(Icon::Glyph(icon.to_string())),
+            ..Self::default()
+        }
+    }
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Field {
+    pub id: String,
+    pub label: String,
+    #[serde(default)]
+    pub kind: FieldKind,
+    #[serde(default)]
+    pub value: String,
+    #[serde(default)]
+    pub hint: String,
+    #[serde(default)]
+    pub required: bool,
+    /// Show the field only while another field has this value.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub only: Option<(String, String)>,
+    /// Hints for the create sheet: what kinds of typed or pasted text fit this
+    /// field. Empty means any text.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub takes: Vec<InputKind>,
+}
+
+/// What kind of input a creator's field expects, so the create sheet can rank
+/// creators for what the user typed or pasted without hard-coding names.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum InputKind {
+    /// A short name, such as a new repo or folder name.
+    Name,
+    /// A branch name (`feat/tides`, `main`).
+    Branch,
+    /// A repo address (`owner/name`, `https://github.com/owner/name`, `git@...`).
+    Repo,
+    /// A pull request reference (`#12`, `.../pull/12`).
+    Pull,
+    /// An issue reference (`#12`, `.../issues/12`).
+    Issue,
+    /// Any web address (`https://...`).
+    Url,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum FieldKind {
+    #[default]
+    Text,
+    /// Text with suggestions from [`Plugin::suggest`].
+    Pick,
+    Folder,
+    /// One of a few.
+    Choice(Vec<Suggestion>),
+    Switch,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Suggestion {
+    pub value: String,
+    #[serde(default)]
+    pub label: String,
+    #[serde(default)]
+    pub about: String,
+    #[serde(default)]
+    pub icon: Option<Icon>,
+}
+
+/// What a form will do with the values that it has now.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct Outlook {
+    /// Such as `~/Github/owner/name.branch`.
+    #[serde(default)]
+    pub result: String,
+    /// Field id and what is wrong with it.
+    #[serde(default)]
+    pub wrong: Vec<(String, String)>,
+}
+
+/// News from a running action.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum Step {
+    Say(String),
+    /// The action ended.
+    Finished(Outcome),
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct Outcome {
+    /// One line for the user. Empty when the result speaks for itself.
+    #[serde(default)]
+    pub say: String,
+    /// Select this item, for example a new worktree.
+    #[serde(default)]
+    pub select: Option<ItemId>,
+    /// Paths that changed, so the host looks at them again.
+    #[serde(default)]
+    pub changed: Vec<String>,
+    /// Then do this.
+    #[serde(default)]
+    pub then: Option<Effect>,
+}
+
+/// Things that only the front end or the system can do.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum Effect {
+    OpenUrl(String),
+    Copy(String),
+    /// Run a program without a window. It must end by itself.
+    Launch {
+        program: String,
+        #[serde(default)]
+        args: Vec<String>,
+        #[serde(default)]
+        folder: Option<String>,
+    },
+    /// Run a program in a new terminal window. No program: a shell.
+    Terminal {
+        #[serde(default)]
+        program: Option<String>,
+        #[serde(default)]
+        args: Vec<String>,
+        #[serde(default)]
+        folder: Option<String>,
+    },
+    /// Go on with an action, often of another plugin, such as the clone of git.
+    /// It has a plugin, an id and values; [`crate::host::Host::complete`] adds
+    /// the fields, so the user sees the form with these values in it.
+    Action(Box<Action>),
+}
+
+/// The creators of git that other plugins hand over to, and their fields.
+pub mod git {
+    pub const PLUGIN: &str = "git";
+    /// Needs [`ADDRESS`].
+    pub const CLONE: &str = "clone";
+    /// Near a repo. Needs [`BRANCH`].
+    pub const WORKTREE: &str = "worktree";
+    /// The address of a repo, such as `https://github.com/owner/name`.
+    pub const ADDRESS: &str = "url";
+    /// A branch here or on the remote, a new name, or `#12` for a pull request.
+    pub const BRANCH: &str = "branch";
+}
+
+/// Tells a plugin that nobody waits for the answer any more.
+#[derive(Clone, Debug, Default)]
+pub struct Cancel(Arc<AtomicBool>);
+
+impl Cancel {
+    pub fn cancel(&self) {
+        self.0.store(true, Ordering::SeqCst);
+    }
+
+    pub fn is_cancelled(&self) -> bool {
+        self.0.load(Ordering::SeqCst)
+    }
+}
+
+pub enum Event<T> {
+    Item(T),
+    Done(Result<(), Problem>),
+}
+
+/// Where a plugin sends its answer, from any thread, now or later.
+pub struct Sink<T> {
+    send: Arc<dyn Fn(Event<T>) + Send + Sync>,
+    /// Counts also after a cancel.
+    counts: fn(&T) -> bool,
+    pub cancel: Cancel,
+}
+
+impl<T> Clone for Sink<T> {
+    fn clone(&self) -> Self {
+        Self {
+            send: Arc::clone(&self.send),
+            counts: self.counts,
+            cancel: self.cancel.clone(),
+        }
+    }
+}
+
+impl<T> Sink<T> {
+    pub fn new(cancel: Cancel, send: impl Fn(Event<T>) + Send + Sync + 'static) -> Self {
+        Self {
+            send: Arc::new(send),
+            counts: |_| false,
+            cancel,
+        }
+    }
+
+    /// These get through although nobody waits any more: what was done is done,
+    /// and the user must hear of it.
+    pub fn counting(mut self, counts: fn(&T) -> bool) -> Self {
+        self.counts = counts;
+        self
+    }
+
+    pub fn put(&self, item: T) {
+        if !self.cancel.is_cancelled() || (self.counts)(&item) {
+            (self.send)(Event::Item(item));
+        }
+    }
+
+    /// Call it exactly once, also after a cancel.
+    pub fn done(&self, result: Result<(), Problem>) {
+        (self.send)(Event::Done(result));
+    }
+}
+
+pub trait Plugin: Send + Sync + 'static {
+    fn info(&self) -> Info;
+
+    /// New settings from `[plugins.<id>]`.
+    fn configure(&self, _settings: &Value) -> Result<(), Problem> {
+        Ok(())
+    }
+
+    /// Bring the items of one source.
+    fn scan(&self, _scan: &Scan, sink: Sink<Batch>) {
+        sink.done(Ok(()));
+    }
+
+    /// The tabs for an item. It runs for each selection: no files, no network.
+    fn tabs(&self, _item: &Item) -> Vec<Tab> {
+        Vec::new()
+    }
+
+    fn preview(&self, _item: &Item, _tab: &str, sink: Sink<Doc>) {
+        sink.done(Ok(()));
+    }
+
+    /// What can be done with an item. It runs for each selection: no network.
+    fn actions(&self, _item: &Item) -> Vec<Action> {
+        Vec::new()
+    }
+
+    /// Ways to make something new. `near` is the selected item.
+    fn creators(&self, _near: Option<&Item>) -> Vec<Action> {
+        Vec::new()
+    }
+
+    /// Run an action or a creator with its values.
+    fn run(&self, _item: Option<&Item>, _action: &str, _values: &Values, sink: Sink<Step>) {
+        sink.done(Err(Problem::new("This plugin cannot run actions")));
+    }
+
+    /// Values for a field while the user types.
+    fn suggest(
+        &self,
+        _item: Option<&Item>,
+        _action: &str,
+        _field: &str,
+        _values: &Values,
+        sink: Sink<Vec<Suggestion>>,
+    ) {
+        sink.done(Ok(()));
+    }
+
+    /// What `run` would do now. It runs for each key press: be quick.
+    fn outlook(&self, _item: Option<&Item>, _action: &str, _values: &Values) -> Outlook {
+        Outlook::default()
+    }
+}
+
+/// One line that the host writes to an external plugin.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Request {
+    pub protocol: u32,
+    /// `[plugins.<id>]` of the config.
+    #[serde(default)]
+    pub settings: Value,
+    #[serde(flatten)]
+    pub ask: Ask,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "ask", rename_all = "kebab-case")]
+pub enum Ask {
+    Scan {
+        scan: Scan,
+    },
+    Preview {
+        item: Item,
+        tab: String,
+    },
+    Run {
+        item: Option<Item>,
+        action: String,
+        #[serde(default)]
+        values: Values,
+    },
+    Suggest {
+        item: Option<Item>,
+        action: String,
+        field: String,
+        #[serde(default)]
+        values: Values,
+    },
+}
+
+/// One line that an external plugin writes back. The last one is `done` or
+/// `failed`; a program that ends with code 0 may leave `done` out.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum Answer {
+    Put(Vec<Item>),
+    Gone(Vec<ItemId>),
+    Unsure(Vec<ItemId>),
+    Complete,
+    Doc(Doc),
+    Say(String),
+    Finished(Outcome),
+    Suggestions(Vec<Suggestion>),
+    Done,
+    Failed(Problem),
+}

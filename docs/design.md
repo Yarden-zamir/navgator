@@ -1,0 +1,83 @@
+# Design
+
+One key opens a list of everything you can open: folders, repos, worktrees, GitHub repos you never cloned, servers, and whatever a plugin brings. The right side shows the most useful live view of the selected thing. One more key opens it in the right tool.
+
+## Five ideas
+
+1. **Items in a tree.** The core knows no projects and no worktrees. An item has a parent, at any depth.
+2. **One plugin contract.** A plugin brings items, previews them, acts on them or creates them. The features of navgator, a program in any language and the demo on the website all use the same contract. See [plugins](plugins.md).
+3. **One query language.** The search box, the rules, the `when` of an action or a preview, and the command line share one grammar. A rule is a query with an effect.
+4. **Nothing waits, and nothing fails silently.** The last known state shows at once and refreshes behind the scenes. A failed refresh keeps the old data. A failure is a problem with a cause and, where there is one, a fix.
+5. **Every control knows its key.** Buttons, tooltips, the footer, the hints while you hold a modifier and the `>` search read one table.
+
+## Rules that must stay true
+
+- `core/`, `demo/` and `app/` outside `platform/macos` build for the browser: no files, processes, threads or clocks. The host gets them through `core::world::World`.
+- The app talks to `core::host::Host` only. A plugin knows no other plugin.
+- Tags, notes and names are the user's. They are never treated as cache, and never lost with a source that fails.
+- A website that is not the user's own loads only after a yes.
+- Nothing of a stranger reaches the user's own network. A download looks a name up, checks the addresses and asks exactly those. Known limit: in the website preview, WebKit looks names up itself. There the addresses and names that are private by themselves are blocked, but not a public name that leads to a private address.
+- Nothing is deleted or overwritten that exists only here, such as uncommitted changes, ignored files or another worktree inside a worktree. `git::only_here` lists it, and everything that removes or changes a checkout asks it first.
+- Every form is `app`'s `shell::form::Fields`: the same keys, suggestions, key recorder and drawing for an action, the create sheet and the settings. An editor changes what the user edited in an entry and nothing else.
+
+What the app does in detail, by number:
+
+## Panel
+
+1. The app shows one panel over all other windows, on every Space, without a Dock icon or a menu bar. It fills the screen that has the pointer, below the menu bar and a camera notch.
+2. When the panel hides, the window that had the keyboard before gets it back.
+3. `app.hotkey` shows and hides the panel from every app. The default is `alt+space`; `off` turns it off. When macOS refuses a key, the old one stays and the app says so.
+4. The panel hides when another window takes the keyboard, unless `app.hide_on_blur` is false, or a form, a run or the settings are open.
+5. After Esc or an action, the next session starts at the top, folded, with an empty search. After the hotkey or a lost keyboard, the search stays.
+6. One process runs. `navgator-app show|toggle|actions|create|settings|quit` and `navgator pick|create|open` talk to it over `core::remote::SOCKET` in the cache folder. A pick answers when the user chooses, or with `Cancelled`. A create does the same with the path of what was made: the panel hides and nothing opens, because the shell goes there. Quit stops all runs and waits up to 3 seconds for them, so none ends in the middle of a step.
+
+## List
+
+7. The list is a tree of any depth. Right unfolds, then goes inside. Left folds, else goes to the parent. Option with an arrow goes to the next item of the same level. A key never wraps around the ends.
+8. A folded repo names the worktree that made it recent, or its last worktree when it is bare, with the time of that worktree. Enter, the actions and Copy path are for that worktree. Unfold the repo by hand to act on the repo itself. A search that unfolds it changes nothing.
+9. Enter on a group folds or unfolds it.
+10. Folds during a search belong to that search.
+11. New results never move the selection to another item while the panel shows. An item that a scan has yet to bring gets the selection when it comes; until then Enter opens nothing in its place.
+12. "Add a source" is the last row, only without a search.
+13. Buttons for a row show over its time while the pointer is on it. They take no room. No other row builds them.
+
+## Search
+
+14. A finished filter becomes a chip. Backspace in the empty field removes the last one.
+15. The arrow keys belong to the completions while there are any. A filter that is only begun does not filter yet.
+16. Fewer than 8 results in the lists for 3 or more letters, or for an `@owner`, ask the sources for more, 300 ms after the last key. The sources get the whole search with its filters and quotes. A hidden panel asks nothing; the same search goes on when it shows. The header shows that it runs. The results of the last question stay until the new ones are there. `is:dirty` asks for a look at old checkouts and never searches on GitHub.
+17. `>` finds commands, the actions of the selected item and the values of the settings.
+18. A search without a result says so and offers ways on.
+
+## Keys and controls
+
+19. Every control is bound to a command or an action and shows its key from the keymap. A change in `[keys]` changes all of them.
+20. Holding cmd, ctrl or alt for 250 ms shows the keys that use it, in place and in the footer. Release hides them at once. A pressed key shows nothing. The modifier of the hotkey counts after its release.
+21. The pane with the keyboard has an accent frame, a header in another tone and a selection at full strength.
+22. Esc goes back one step: dialog, preview, search, panel.
+
+## Actions
+
+23. An action that asks for values opens a form. The form shows what would happen, and marks what is wrong. After a failure, it gives the values back.
+24. An action that cannot be undone asks first. A dialog, a fix and a message belong to the item that they started from, whatever is selected by now.
+25. A run shows itself after 180 ms. The user can stop it or let it go on. A stop that came too late says so and shows what was done; a last step that did not start stays undone. Once they typed or selected something else, or hid the panel, its end is only a message: it opens nothing, selects nothing and hides nothing. A click on the message leads to the item, the reason or the next step. A message waits for the panel to show.
+26. After an action the panel hides, unless the action says that it stays or selects something.
+27. A failure shows what did not happen, why, and buttons that fix it.
+
+## Settings
+
+28. The settings lie beside the list and never over it, so each change shows on the real thing at once.
+29. Every change goes through `shell::config::Edits` and can be undone, also after the page closed. Undo leaves alone what another program wrote meanwhile. The config keeps its comments and gets no value that is the default.
+30. A row says what each key does with it, once. The mouse, the keyboard, the search and the hints read it from there.
+31. A source shows what it finds before it is saved. A rule shows how many items it finds, and which.
+32. A key that belongs to something else moves only after the user saw both sides.
+33. The page knows no plugin. Forms come from the JSON schemas in `Info`, suggestions from `Plugin::suggest`.
+34. The config, the themes folder and the plugin manifests are followed while the app runs. A file with a mistake changes nothing and shows its reason.
+
+## Look
+
+35. A theme is data of `core::theme`: `quiet`, `neo-brutalism`, `console`, `catppuccin`, `tokyo-night`, or `themes/<name>.toml` in the config folder.
+36. `look.density` sets the height of rows. Cmd with plus, minus and 0 zooms everything in steps; the app remembers it.
+37. The width of the list can be dragged. Two clicks restore it. Below 48 rem, one pane shows at a time.
+38. With "Reduce motion" on, nothing fades or spins.
+39. A source that loads shows in the footer, and one that failed with its problem. The rest of the list stays usable.

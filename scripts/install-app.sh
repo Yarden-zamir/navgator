@@ -4,6 +4,8 @@
 #   scripts/install-app.sh            install to /Applications and start it
 #   scripts/install-app.sh --login    also start it at every login
 #   scripts/install-app.sh --no-start only install
+#   scripts/install-app.sh --bundle <folder>
+#                                     only build Navgator.app into the folder
 #
 # The app is built and signed on this Mac, so macOS shows no download warning.
 # macOS ties folder permissions to the signature. The default ad-hoc signature
@@ -16,15 +18,21 @@ root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)"
 app_dir="${NAVGATOR_APP_DIR:-/Applications}"
 login=false
 start=true
-for arg in "$@"; do
-    case "$arg" in
+bundle_to=
+while [ $# -gt 0 ]; do
+    case "$1" in
+    --bundle)
+        bundle_to="$(cd "${2:?--bundle needs a folder}" && pwd -P)"
+        shift
+        ;;
     --login) login=true ;;
     --no-start) start=false ;;
     *)
-        echo "unknown option: $arg" >&2
+        echo "unknown option: $1" >&2
         exit 2
         ;;
     esac
+    shift
 done
 
 [ "$(uname -s)" = Darwin ] || {
@@ -35,7 +43,7 @@ done
 cd "$root"
 cargo build --release --package navgator-app
 binary="$(cargo metadata --format-version 1 --no-deps | /usr/bin/plutil -extract target_directory raw -o - -)/release/navgator-app"
-version="$("$binary" --version | awk '{ print $2 }')"
+version="$(awk -F '"' '/^version =/ { print $2; exit }' Cargo.toml)"
 
 stage="$(mktemp -d)"
 trap 'rm -rf "$stage"' EXIT
@@ -55,13 +63,25 @@ cat >"$bundle/Contents/Info.plist" <<PLIST
   <key>CFBundlePackageType</key><string>APPL</string>
   <key>CFBundleShortVersionString</key><string>$version</string>
   <key>CFBundleVersion</key><string>$version</string>
-  <key>LSMinimumSystemVersion</key><string>13.0</string>
+  <key>LSMinimumSystemVersion</key><string>14.0</string>
+  <key>NSAppTransportSecurity</key>
+  <dict>
+    <key>NSAllowsArbitraryLoadsInWebContent</key><true/>
+    <key>NSAllowsLocalNetworking</key><true/>
+  </dict>
   <key>LSUIElement</key><true/>
   <key>NSHighResolutionCapable</key><true/>
 </dict>
 </plist>
 PLIST
 /usr/bin/codesign --force --sign "${NAVGATOR_SIGN_IDENTITY:--}" "$bundle"
+
+if [ -n "$bundle_to" ]; then
+    rm -rf "$bundle_to/Navgator.app"
+    mv "$bundle" "$bundle_to/Navgator.app"
+    echo "Built $bundle_to/Navgator.app ($version)"
+    exit 0
+fi
 
 target="$app_dir/Navgator.app"
 if [ -x "$target/Contents/MacOS/navgator-app" ]; then

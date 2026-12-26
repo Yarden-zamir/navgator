@@ -1,0 +1,59 @@
+id = "quiet"
+name = "Quiet"
+license = "MIT"
+about = "Neutral surfaces, thin lines and one green."
+
+[shape]
+radius = 6.0
+card_radius = 10.0
+edge = 1.0
+row_edge = 3.0
+row_stripe = false
+shadow = "soft"
+focus = "bar"
+chrome = "teeth"
+sans = "Bricolage Grotesque"
+mono = "JetBrainsMono Nerd Font Mono"
+strong_weight = 700
+
+[light]
+canvas = "#FCFDFC"
+stripe = "#FCFDFC"
+shadow = "#000000"
+surface = "#FCFDFC"
+raised = "#F1F5F2"
+ink = "#1F2722"
+muted = "#5A675F"
+hairline = "#DCE4DE"
+line = "#B9C6BD"
+gator = "#E6F0E8"
+gator_ink = "#1F2722"
+select = "#DDEEE1"
+select_ink = "#17211B"
+hit = "#CBE8D2"
+accent = "#2C7549"
+accent_ink = "#FFFFFF"
+error = "#FBEAEA"
+error_ink = "#9A2F36"
+wait = "#F6E7B8"
+
+[dark]
+canvas = "#161A18"
+stripe = "#161A18"
+shadow = "#000000"
+surface = "#161A18"
+raised = "#1F2522"
+ink = "#DDE4DF"
+muted = "#97A49B"
+hairline = "#29312C"
+line = "#455149"
+gator = "#1C2520"
+gator_ink = "#DDE4DF"
+select = "#26372D"
+select_ink = "#F0F5F1"
+hit = "#2F5540"
+accent = "#7CC596"
+accent_ink = "#11201A"
+error = "#38211F"
+error_ink = "#EDA9A3"
+wait = "#E3CF8F"

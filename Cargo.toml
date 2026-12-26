@@ -1,40 +1,18 @@
-[package]
-name = "navgator"
-version = "0.13.1"
-edition = "2021"
-description = "🐊 Rust TUI project navigator with Git worktree and preview support"
-license = "MIT"
-repository = "https://github.com/Yarden-zamir/navgator"
-keywords = ["tui", "ratatui", "git", "worktree", "cli"]
-categories = ["command-line-interface", "development-tools"]
-
-[dependencies]
-ansi-to-tui = "8.0"
-axum = "0.8.9"
-crossterm = "0.29"
-figment = { version = "0.10", features = ["toml"] }
-gator = { git = "https://github.com/Yarden-zamir/gator", branch = "main" }
-libc = "0.2"
-pulldown-cmark = { version = "0.13.4", default-features = false, features = ["html"] }
-ratatui = "0.30"
-rust-embed = { version = "8.13.0", features = ["mime-guess"] }
-schemars = { version = "0.8", features = ["derive"] }
-serde = { version = "1.0", features = ["derive"] }
-serde_json = "1.0"
-tokio = { version = "1.53.2", features = ["macros", "net", "rt-multi-thread", "signal", "sync", "time"] }
-tokio-stream = { version = "0.1.19", features = ["sync"] }
-toml_edit = "0.25.17"
-tui-input = { version = "0.15", features = ["crossterm"] }
-
-[dev-dependencies]
-# `cargo test` writes the web API types to web/ui/src/api/.
-ts-rs = "12.0.1"
-
-# The native app builds only on macOS and pulls in gpui, so the default members
-# keep `cargo build`, `cargo test` and the Homebrew formula free of it.
 [workspace]
-members = ["app"]
-default-members = ["."]
+members = ["app", "cli", "core", "demo", "demo/page", "local"]
+resolver = "2"
+
+# The release script changes this version.
+[workspace.package]
+version = "0.13.1"
+
+# The page with the demo. Every byte is a download.
+[profile.web]
+inherits = "release"
+opt-level = "s"
+lto = "thin"
+codegen-units = 4
+strip = "none"
 
 [profile.release.package.navgator-app]
 strip = true

@@ -1,0 +1,261 @@
+//! Runs git, or a program in its place, without ever waiting forever.
+
+use crate::run::{self, End};
+use navgator_core::{plugin::Cancel, problem::Problem};
+use std::{
+    fmt,
+    path::Path,
+    process::{Command, ExitStatus},
+    time::Duration,
+};
+
+/// A look at a repo on this disk. A huge one can need some seconds.
+const QUICK: Duration = Duration::from_secs(20);
+/// The same with a low priority. A slower one is not worth its work.
+const BEHIND: Duration = Duration::from_secs(30);
+/// Anything that talks to a server or writes many files.
+const LONG: Duration = Duration::from_secs(20 * 60);
+
+/// Why a program gave no result. The text is for the user.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Failed {
+    pub cause: String,
+    pub cancelled: bool,
+}
+
+impl fmt::Display for Failed {
+    fn fmt(&self, out: &mut fmt::Formatter<'_>) -> fmt::Result {
+        out.write_str(&self.cause)
+    }
+}
+
+impl Failed {
+    /// A [`Problem`] with this as the reason.
+    pub fn so(self, title: impl Into<String>) -> Problem {
+        const NETWORK: [&str; 6] = [
+            "Could not resolve host",
+            "Could not connect",
+            "Failed to connect",
+            "Connection",
+            "timed out",
+            "took longer",
+        ];
+        let again = NETWORK.iter().any(|sign| self.cause.contains(sign));
+        let problem = Problem::new(title).because(&self.cause);
+        if again {
+            problem.try_again()
+        } else {
+            problem
+        }
+    }
+}
+
+pub struct Git<'a> {
+    folder: &'a Path,
+    cancel: Option<&'a Cancel>,
+    index: Option<&'a Path>,
+}
+
+impl<'a> Git<'a> {
+    /// `folder` is a checkout or a git folder.
+    pub fn at(folder: &'a Path) -> Self {
+        Self {
+            folder,
+            cancel: None,
+            index: None,
+        }
+    }
+
+    /// Stop the program when nobody waits any more.
+    pub fn until(mut self, cancel: &'a Cancel) -> Self {
+        self.cancel = Some(cancel);
+        self
+    }
+
+    /// Use this index in place of the one of the checkout.
+    pub fn with_index(mut self, index: &'a Path) -> Self {
+        self.index = Some(index);
+        self
+    }
+
+    fn command(&self, args: &[&str]) -> Command {
+        let mut command = Command::new("git");
+        command.env_remove("GIT_INDEX_FILE");
+        if let Some(index) = self.index {
+            command.env("GIT_INDEX_FILE", index);
+        }
+        command.arg("-C").arg(self.folder).args(args);
+        command
+    }
+
+    /// What git prints.
+    pub fn read(&self, args: &[&str]) -> Result<String, Failed> {
+        run(self.command(args), QUICK, self.cancel, &|_| {})
+    }
+
+    /// Whether git prints anything. It ends at the first output, and it lets
+    /// others go first.
+    pub fn says_anything(&self, args: &[&str]) -> Result<bool, Failed> {
+        let task = run::Task {
+            command: self.command(args),
+            limit: BEHIND,
+            cancel: self.cancel,
+            say: &|_| {},
+            enough: &|out| !out.is_empty(),
+            behind: true,
+            input: Vec::new(),
+        };
+        drive(task).map(|out| !out.is_empty())
+    }
+
+    /// Do something that can take long, and tell each line of news.
+    pub fn work(&self, args: &[&str], say: &dyn Fn(&str)) -> Result<String, Failed> {
+        run(self.command(args), LONG, self.cancel, say)
+    }
+}
+
+/// Run a program that takes the place of git.
+pub fn program(
+    program: &Path,
+    args: &[String],
+    folder: &Path,
+    say: &dyn Fn(&str),
+) -> Result<String, Failed> {
+    let mut command = Command::new(program);
+    command
+        .args(args)
+        .current_dir(folder)
+        .env_remove("GIT_INDEX_FILE");
+    run(command, LONG, None, say)
+}
+
+fn run(
+    command: Command,
+    limit: Duration,
+    cancel: Option<&Cancel>,
+    say: &dyn Fn(&str),
+) -> Result<String, Failed> {
+    let out = drive(run::Task {
+        command,
+        limit,
+        cancel,
+        say,
+        enough: &|_| false,
+        behind: false,
+        input: Vec::new(),
+    })?;
+    Ok(String::from_utf8_lossy(&out).into_owned())
+}
+
+fn drive(mut task: run::Task) -> Result<Vec<u8>, Failed> {
+    let program = task.command.get_program().to_string_lossy().into_owned();
+    let limit = task.limit;
+    prepare(&mut task.command);
+    task.run().map_err(|end| Failed {
+        cancelled: matches!(end, End::Cancelled),
+        cause: match end {
+            End::Missing => format!("{program} is not installed, or not in a usual place"),
+            End::NotStarted(error) => format!("Cannot start {program}: {error}"),
+            End::Cancelled => "Stopped".to_string(),
+            End::Slow => {
+                let seconds = limit.as_secs();
+                format!("{program} took longer than {seconds} seconds")
+            }
+            End::Bad { status, said, .. } => cause(&program, status, &said),
+        },
+    })
+}
+
+fn prepare(command: &mut Command) {
+    command
+        .env("NO_COLOR", "1")
+        // Never ask in a terminal that the user does not see.
+        .env("GIT_TERMINAL_PROMPT", "0")
+        // Looking must not lock the repo for someone who works there.
+        .env("GIT_OPTIONAL_LOCKS", "0")
+        .env("GIT_PAGER", "cat")
+        .env_remove("GIT_DIR")
+        .env_remove("GIT_WORK_TREE")
+        .env_remove("GIT_COMMON_DIR");
+    if cfg!(test) {
+        command
+            .env("GIT_CONFIG_GLOBAL", "/dev/null")
+            .env("GIT_CONFIG_NOSYSTEM", "1");
+    }
+}
+
+/// What the messages of a program say about its end.
+fn cause(program: &str, status: ExitStatus, said: &[String]) -> String {
+    let lines = said
+        .iter()
+        .filter(|line| !line.starts_with("hint:"))
+        .map(|line| {
+            let line = line.strip_prefix("fatal: ").unwrap_or(line);
+            line.strip_prefix("error: ").unwrap_or(line)
+        })
+        .collect::<Vec<_>>();
+    if lines.is_empty() {
+        return format!("{program} ended with {status} and said nothing");
+    }
+    // The end says what went wrong; the start can be a long progress.
+    lines[lines.len().saturating_sub(12)..].join("\n")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::{sync::Mutex, time::Instant};
+
+    fn shell(script: &str, limit: Duration, cancel: Option<&Cancel>) -> Result<String, Failed> {
+        let mut command = Command::new("sh");
+        command.args(["-c", script]);
+        run(command, limit, cancel, &|_| {})
+    }
+
+    #[test]
+    fn a_program_cannot_hang_the_app() {
+        let start = Instant::now();
+        let limit = Duration::from_millis(200);
+        for script in ["sleep 20", "exec >&- 2>&-; sleep 20", "sleep 20 | cat"] {
+            let failed = shell(script, limit, None).expect_err(script);
+            assert!(failed.cause.contains("longer"), "{failed}");
+        }
+        // It ended well, but left something behind that holds the output.
+        assert_eq!(
+            shell("sleep 20 & echo hi", QUICK, None).as_deref(),
+            Ok("hi\n")
+        );
+        let cancel = Cancel::default();
+        cancel.cancel();
+        let failed = shell("sleep 20", QUICK, Some(&cancel)).expect_err("cancelled");
+        assert!(failed.cancelled);
+        assert!(start.elapsed() < Duration::from_secs(10));
+    }
+
+    #[test]
+    fn the_cause_is_what_the_program_said() {
+        let failed = shell(
+            "echo 'fatal: no' >&2; echo 'hint: x' >&2; exit 3",
+            QUICK,
+            None,
+        );
+        assert_eq!(failed.expect_err("it failed").cause, "no");
+        let silent = shell("exit 3", QUICK, None).expect_err("it failed");
+        assert!(silent.cause.contains("said nothing"));
+        let missing = run(Command::new("no-such-tool"), QUICK, None, &|_| {});
+        assert!(missing
+            .expect_err("missing")
+            .cause
+            .contains("not installed"));
+    }
+
+    #[test]
+    fn progress_comes_line_by_line() {
+        let said = Mutex::new(Vec::new());
+        let mut command = Command::new("sh");
+        command.args(["-c", "printf '10%%\\r20%%\\rdone\\n' >&2"]);
+        let say = |line: &str| said.lock().expect("no panic").push(line.to_string());
+        run(command, QUICK, None, &say).expect("it works");
+        assert_eq!(*said.lock().expect("no panic"), ["10%", "20%", "done"]);
+    }
+}

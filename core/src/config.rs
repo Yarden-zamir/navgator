@@ -1,0 +1,390 @@
+//! The config file. Each part has a default that works without a file.
+
+use crate::{
+    command::{Command, Keymap},
+    item::Icon,
+    plugin::{Action, Field},
+    problem::Problem,
+    query::Query,
+};
+use schemars::JsonSchema;
+use serde::{Deserialize, Serialize};
+use serde_json::{Map, Value};
+use std::collections::BTreeMap;
+
+pub const FILE: &str = "config.toml";
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(default = "Config::empty", deny_unknown_fields)]
+pub struct Config {
+    #[serde(rename = "$schema", skip_serializing_if = "Option::is_none")]
+    #[schemars(skip)]
+    pub schema: Option<String>,
+    pub look: Look,
+    pub app: App,
+    pub list: List,
+    /// Where items come from. The first source that brings an item owns it.
+    pub sources: Vec<Source>,
+    /// What to hide, move up or mark. Later rules win.
+    pub rules: Vec<Rule>,
+    /// Your own actions, before those of the plugins.
+    pub actions: Vec<UserAction>,
+    pub preview: PreviewSettings,
+    /// Hide or reorder plugin actions, keyed by `plugin:id` or `id`.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub action_overrides: BTreeMap<String, ActionOverride>,
+    /// Your own previews.
+    pub previews: Vec<UserPreview>,
+    /// Your own ways to create something.
+    pub create: Vec<Recipe>,
+    /// Keys, such as "cmd+j" = "actions". "off" turns a key off.
+    pub keys: BTreeMap<String, String>,
+    /// Settings of the plugins, by plugin id.
+    #[schemars(with = "BTreeMap<String, Map<String, Value>>")]
+    pub plugins: BTreeMap<String, Value>,
+}
+
+impl Default for Config {
+    fn default() -> Self {
+        Self::parse("").expect("the default config is valid")
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(default, deny_unknown_fields)]
+pub struct Look {
+    /// The name of a theme: quiet, neo-brutalism, console, catppuccin,
+    /// tokyo-night, or a file in the themes folder.
+    pub theme: String,
+    pub mode: Mode,
+    pub density: Density,
+    /// Text size in points. Everything scales with it.
+    #[schemars(range(min = 8, max = 40))]
+    pub size: f32,
+}
+
+impl Default for Look {
+    fn default() -> Self {
+        Self {
+            theme: "quiet".to_string(),
+            mode: Mode::Auto,
+            density: Density::Normal,
+            size: 14.,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "kebab-case")]
+pub enum Mode {
+    /// Follow the system.
+    #[default]
+    Auto,
+    Light,
+    Dark,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "kebab-case")]
+pub enum Density {
+    Compact,
+    #[default]
+    Normal,
+    Roomy,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(default, deny_unknown_fields)]
+pub struct App {
+    /// The key that shows and hides the app from everywhere. "off" for none.
+    pub hotkey: String,
+    /// Hide when another window takes the keyboard.
+    pub hide_on_blur: bool,
+    /// The program that opens a terminal. {script} is the script to run.
+    pub terminal: Option<Vec<String>>,
+}
+
+impl Default for App {
+    fn default() -> Self {
+        Self {
+            hotkey: "alt+space".to_string(),
+            hide_on_blur: true,
+            terminal: None,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(default, deny_unknown_fields)]
+pub struct List {
+    pub sort: Sort,
+    /// Show the groups, such as owner folders, as the first level.
+    pub group: bool,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "kebab-case")]
+pub enum Sort {
+    /// Opened here or changed last.
+    #[default]
+    Recent,
+    Opened,
+    Changed,
+    Created,
+    Name,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(default, deny_unknown_fields)]
+pub struct PreviewSettings {
+    /// Previews to leave out, by plugin and id, such as "github/issues".
+    pub off: Vec<String>,
+}
+
+/// One place to get items from. The other keys belong to the plugin.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct Source {
+    /// The plugin that knows how to list it, such as folders or github.
+    pub plugin: String,
+    /// A name for `in:`. The default is the plugin id.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub off: bool,
+    #[serde(flatten)]
+    pub options: Map<String, Value>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(default, deny_unknown_fields)]
+pub struct Rule {
+    /// A search, such as "in:github is:archived".
+    pub when: String,
+    /// Leave these out, unless the search asks for them.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub hide: Option<bool>,
+    /// Higher comes first, lower comes last.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub boost: Option<i32>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub tags: Vec<String>,
+    /// A glyph, an emoji, a file, an address or an app.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub icon: Option<String>,
+    /// Load the website preview without asking.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub trust_site: Option<bool>,
+}
+
+/// Hide or raise the rank of a plugin action.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(default, deny_unknown_fields)]
+pub struct ActionOverride {
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub hide: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub rank: Option<i32>,
+}
+
+/// Texts may hold {path}, {name}, {url}, {site}, {id} and any fact.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(default, deny_unknown_fields)]
+pub struct UserAction {
+    pub id: String,
+    pub label: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub icon: Option<String>,
+    /// Only for items that this search finds.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub when: String,
+    /// The program and its arguments.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub run: Vec<String>,
+    /// Open this address instead.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub open: Option<String>,
+    /// Run it in a new terminal window.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub terminal: bool,
+    /// Where it runs. The default is {path}.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub folder: Option<String>,
+    /// Ask this first.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub confirm: Option<String>,
+    /// Higher comes first.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub rank: Option<i32>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(default, deny_unknown_fields)]
+pub struct UserPreview {
+    pub id: String,
+    pub title: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub icon: Option<String>,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub when: String,
+    /// Show this website, such as "https://grafana.local/d/{name}".
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub site: Option<String>,
+    /// Show what this program prints. Markdown works.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub run: Vec<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub rank: Option<i32>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(default, deny_unknown_fields)]
+pub struct Recipe {
+    pub id: String,
+    pub label: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub icon: Option<String>,
+    /// Offer it near items that this search finds.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub when: String,
+    #[schemars(with = "Vec<Map<String, Value>>")]
+    pub fields: Vec<Field>,
+    /// The program and its arguments. Each {field} is one of the fields.
+    pub run: Vec<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub folder: Option<String>,
+    /// The path of the new thing.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub result: Option<String>,
+}
+
+impl Source {
+    pub fn name(&self) -> &str {
+        self.name.as_deref().unwrap_or(&self.plugin)
+    }
+}
+
+impl Config {
+    fn empty() -> Self {
+        Self {
+            schema: None,
+            look: Look::default(),
+            app: App::default(),
+            list: List::default(),
+            sources: Vec::new(),
+            rules: Vec::new(),
+            actions: Vec::new(),
+            preview: PreviewSettings::default(),
+            action_overrides: BTreeMap::new(),
+            previews: Vec::new(),
+            create: Vec::new(),
+            keys: BTreeMap::new(),
+            plugins: BTreeMap::new(),
+        }
+    }
+
+    /// Read and check a config file. A part that it leaves out has its
+    /// default.
+    pub fn parse(text: &str) -> Result<Self, Problem> {
+        let bad = |cause: String| Problem::new("The config has a mistake").because(cause);
+        // From the text, so that a mistake names its line.
+        let given = toml::from_str::<toml::Table>(text).map_err(|error| bad(error.to_string()))?;
+        if is_old(&given) {
+            return Err(Problem::new("This config is from an older navgator")
+                .because("Its format is new. Start with a new one (in a terminal: navgator config fresh). The old file stays beside it.")
+                .fix(Action::command(Command::FreshConfig)));
+        }
+        let mut config = toml::from_str::<Self>(text).map_err(|error| bad(error.to_string()))?;
+        let default = toml::from_str::<Self>(include_str!("default.toml"))
+            .expect("the default config is valid");
+        if !given.contains_key("sources") {
+            config.sources = default.sources;
+        }
+        if !given.contains_key("rules") {
+            config.rules = default.rules;
+        }
+        config.keymap().map_err(bad)?;
+        Ok(config)
+    }
+
+    pub fn keymap(&self) -> Result<Keymap, String> {
+        Keymap::with(&self.keys)
+    }
+
+    /// Look up an override for a plugin action by `plugin:id`, then by `id`.
+    pub fn action_override(&self, plugin: &str, id: &str) -> Option<&ActionOverride> {
+        self.action_overrides
+            .get(&format!("{plugin}:{id}"))
+            .or_else(|| self.action_overrides.get(id))
+    }
+
+    pub fn json_schema() -> Value {
+        serde_json::to_value(schemars::schema_for!(Config)).expect("the schema is JSON")
+    }
+}
+
+/// Up to version 0.13: folders were in `[paths]`, and actions in a table.
+fn is_old(given: &toml::Table) -> bool {
+    let old = |key: &str| given.contains_key(key);
+    old("paths")
+        || old("ui")
+        || old("web")
+        || given.get("actions").is_some_and(toml::Value::is_table)
+}
+
+/// `when` of a rule, action or preview. Empty applies to everything.
+pub fn when(text: &str) -> Query {
+    Query::parse(text)
+}
+
+/// The icon that a text in the config means.
+pub fn icon(text: &str) -> Icon {
+    if text.starts_with("http://") || text.starts_with("https://") {
+        Icon::Url(text.to_string())
+    } else if text.ends_with(".app") || text.starts_with("app:") {
+        Icon::App(text.trim_start_matches("app:").to_string())
+    } else if text.starts_with(['/', '~']) {
+        Icon::File(text.to_string())
+    } else {
+        Icon::Glyph(text.to_string())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_default_and_an_empty_file_work() {
+        let config = Config::default();
+        assert!(!config.sources.is_empty() && !config.rules.is_empty());
+        assert_eq!(Config::parse("").expect("an empty file"), config);
+        for rule in &config.rules {
+            assert_eq!(when(&rule.when).to_string(), rule.when, "no lost term");
+        }
+    }
+
+    #[test]
+    fn mistakes_say_where_they_are() {
+        for (text, part) in [
+            ("[look]\nthem = \"x\"\n", "them"),
+            ("[keys]\n\"cmd+\" = \"open\"\n", "cmd+"),
+            ("[[rules]]\nwen = \"x\"\n", "wen"),
+        ] {
+            let problem = Config::parse(text).expect_err(text);
+            assert!(problem.to_string().contains(part), "{problem}");
+        }
+    }
+
+    #[test]
+    fn a_source_keeps_the_keys_of_its_plugin() {
+        let text = "[[sources]]\nplugin = \"folders\"\npath = \"~/code\"\n";
+        let config = Config::parse(text).expect("valid");
+        assert_eq!(config.sources.len(), 1);
+        assert_eq!(config.sources[0].name(), "folders");
+        assert_eq!(config.sources[0].options["path"], "~/code");
+        assert!(
+            !config.rules.is_empty(),
+            "the other parts keep their default"
+        );
+    }
+}

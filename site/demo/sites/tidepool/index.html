@@ -1,0 +1,27 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Tidepool</title>
+<link rel="icon" href="icon.svg">
+<link rel="stylesheet" href="../base.css">
+<style>:root{--tint:#0e7c86;--paper:light-dark(#f0fbfa,#07282d)}output{font:700 1.4rem system-ui}</style>
+<main>
+<img src="icon.svg" alt="">
+<h1>High tide at <span id="high"></span></h1>
+<p>North Quay, today. Drag to see the water at any hour.</p>
+<svg viewBox="0 0 720 220" role="img" aria-label="The tide over one day"><path id="sea" fill="#7fe3e0"/><path id="line" fill="none" stroke="#0e7c86" stroke-width="5"/><circle id="now" r="11" fill="#ffe14d" stroke="#0e7c86" stroke-width="5"/></svg>
+<label>Hour <input id="hour" type="range" min="0" max="24" step=".25" value="9"></label>
+<p><output id="say"></output></p>
+<script>
+const height = (h) => 1.9 + 1.2 * Math.cos(((h - 14.33) / 12.42) * 2 * Math.PI);
+const x = (h) => h * 30, y = (h) => 200 - height(h) * 55;
+const time = (h) => `${String(Math.floor(h) % 24).padStart(2, 0)}:${String(Math.round((h % 1) * 60)).padStart(2, 0)}`;
+const points = Array.from({ length: 97 }, (_, i) => `${x(i / 4)} ${y(i / 4)}`).join("L");
+line.setAttribute("d", `M${points}`); sea.setAttribute("d", `M0 220L${points}L720 220z`);
+high.textContent = "14:20";
+const move = () => { const h = +hour.value; now.setAttribute("cx", x(h)); now.setAttribute("cy", y(h)); say.textContent = `${time(h)}: ${height(h).toFixed(1)} m`; };
+hour.oninput = move; move();
+</script>
+</main>
+</html>

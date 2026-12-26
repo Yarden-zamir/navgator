@@ -1,0 +1,537 @@
+[
+ {
+  "id": "path:/code/acorn",
+  "kind": "group",
+  "name": "acorn",
+  "path": "/code/acorn",
+  "about": "Six repos",
+  "flags": [
+   "local"
+  ]
+ },
+ {
+  "id": "path:/code/ferry",
+  "kind": "group",
+  "name": "ferry",
+  "path": "/code/ferry",
+  "about": "Four repos",
+  "flags": [
+   "local"
+  ]
+ },
+ {
+  "id": "path:/code/acorn/tidepool",
+  "kind": "repo",
+  "name": "tidepool",
+  "parent": "path:/code/acorn",
+  "prefix": "acorn/",
+  "about": "Realtime tide charts for small harbours",
+  "path": "/code/acorn/tidepool",
+  "url": "https://github.com/acorn/tidepool",
+  "flags": [
+   "local",
+   "mine"
+  ],
+  "tags": [
+   "maps",
+   "lang/rust"
+  ],
+  "facts": {
+   "lang": "Rust",
+   "stars": "1840",
+   "layout": "bare"
+  },
+  "changed": 1798213600,
+  "same_as": [
+   "git:github.com/acorn/tidepool"
+  ],
+  "site": {
+   "url": "https://example.com",
+   "trusted": true
+  }
+ },
+ {
+  "id": "path:/code/acorn/tidepool/main",
+  "kind": "worktree",
+  "name": "main",
+  "parent": "path:/code/acorn/tidepool",
+  "path": "/code/acorn/tidepool/main",
+  "changed": 1798289200,
+  "flags": [
+   "local"
+  ],
+  "facts": {
+   "branch": "main"
+  }
+ },
+ {
+  "id": "path:/code/acorn/tidepool/moon-phase",
+  "kind": "worktree",
+  "name": "moon-phase",
+  "parent": "path:/code/acorn/tidepool",
+  "path": "/code/acorn/tidepool/moon-phase",
+  "changed": 1798296400,
+  "flags": [
+   "local",
+   "dirty"
+  ],
+  "facts": {
+   "branch": "feat/moon-phase"
+  }
+ },
+ {
+  "id": "path:/code/acorn/tidepool/dst-offset",
+  "kind": "worktree",
+  "name": "dst-offset",
+  "parent": "path:/code/acorn/tidepool",
+  "path": "/code/acorn/tidepool/dst-offset",
+  "changed": 1798127200,
+  "flags": [
+   "local"
+  ],
+  "facts": {
+   "branch": "feat/dst-offset"
+  }
+ },
+ {
+  "id": "path:/code/acorn/lantern",
+  "kind": "repo",
+  "name": "lantern",
+  "parent": "path:/code/acorn",
+  "prefix": "acorn/",
+  "about": "A reading list that glows",
+  "path": "/code/acorn/lantern",
+  "url": "https://github.com/acorn/lantern",
+  "flags": [
+   "local",
+   "mine"
+  ],
+  "tags": [
+   "web"
+  ],
+  "facts": {
+   "lang": "TypeScript",
+   "stars": "312",
+   "layout": "bare"
+  },
+  "changed": 1798278400,
+  "same_as": [
+   "git:github.com/acorn/lantern"
+  ],
+  "site": {
+   "url": "https://example.org",
+   "trusted": true
+  }
+ },
+ {
+  "id": "path:/code/acorn/lantern/main",
+  "kind": "worktree",
+  "name": "main",
+  "parent": "path:/code/acorn/lantern",
+  "path": "/code/acorn/lantern/main",
+  "changed": 1798271200,
+  "flags": [
+   "local"
+  ],
+  "facts": {
+   "branch": "main"
+  }
+ },
+ {
+  "id": "path:/code/acorn/lantern/dark-paper",
+  "kind": "worktree",
+  "name": "dark-paper",
+  "parent": "path:/code/acorn/lantern",
+  "path": "/code/acorn/lantern/dark-paper",
+  "changed": 1798274800,
+  "flags": [
+   "local",
+   "dirty"
+  ],
+  "facts": {
+   "branch": "feat/dark-paper"
+  }
+ },
+ {
+  "id": "path:/code/acorn/gravel",
+  "kind": "repo",
+  "name": "gravel",
+  "parent": "path:/code/acorn",
+  "prefix": "acorn/",
+  "about": "Crunch log files into tables",
+  "path": "/code/acorn/gravel",
+  "url": "https://github.com/acorn/gravel",
+  "flags": [
+   "local",
+   "mine"
+  ],
+  "tags": [
+   "cli"
+  ],
+  "facts": {
+   "lang": "Go",
+   "stars": "98",
+   "layout": "clone"
+  },
+  "changed": 1798213600,
+  "same_as": [
+   "git:github.com/acorn/gravel"
+  ]
+ },
+ {
+  "id": "path:/code/acorn/kettle",
+  "kind": "repo",
+  "name": "kettle",
+  "parent": "path:/code/acorn",
+  "prefix": "acorn/",
+  "about": "Menu bar timer",
+  "path": "/code/acorn/kettle",
+  "url": "https://github.com/acorn/kettle",
+  "flags": [
+   "local",
+   "mine"
+  ],
+  "tags": [
+   "mac"
+  ],
+  "facts": {
+   "lang": "Swift",
+   "stars": "57",
+   "layout": "clone"
+  },
+  "changed": 1798127200,
+  "same_as": [
+   "git:github.com/acorn/kettle"
+  ]
+ },
+ {
+  "id": "path:/code/acorn/field-notes",
+  "kind": "repo",
+  "name": "field-notes",
+  "parent": "path:/code/acorn",
+  "prefix": "acorn/",
+  "about": "Docs and drawings",
+  "path": "/code/acorn/field-notes",
+  "url": "https://github.com/acorn/field-notes",
+  "flags": [
+   "local",
+   "mine"
+  ],
+  "tags": [
+   "docs"
+  ],
+  "facts": {
+   "lang": "Markdown",
+   "stars": "4",
+   "layout": "clone"
+  },
+  "changed": 1797868000,
+  "same_as": [
+   "git:github.com/acorn/field-notes"
+  ]
+ },
+ {
+  "id": "path:/code/acorn/dotfiles",
+  "kind": "repo",
+  "name": "dotfiles",
+  "parent": "path:/code/acorn",
+  "prefix": "acorn/",
+  "about": "The home folder, in git",
+  "path": "/code/acorn/dotfiles",
+  "url": "https://github.com/acorn/dotfiles",
+  "flags": [
+   "local",
+   "mine"
+  ],
+  "tags": [
+   "mac"
+  ],
+  "facts": {
+   "lang": "Shell",
+   "stars": "12",
+   "layout": "clone"
+  },
+  "changed": 1797522400,
+  "same_as": [
+   "git:github.com/acorn/dotfiles"
+  ]
+ },
+ {
+  "id": "path:/code/ferry/ferry-times",
+  "kind": "repo",
+  "name": "ferry-times",
+  "parent": "path:/code/ferry",
+  "prefix": "ferry/",
+  "about": "Boat departures on a small screen",
+  "path": "/code/ferry/ferry-times",
+  "url": "https://github.com/ferry/ferry-times",
+  "flags": [
+   "local",
+   "mine"
+  ],
+  "tags": [
+   "lang/rust"
+  ],
+  "facts": {
+   "lang": "Rust",
+   "stars": "220",
+   "layout": "bare"
+  },
+  "changed": 1798040800,
+  "same_as": [
+   "git:github.com/ferry/ferry-times"
+  ]
+ },
+ {
+  "id": "path:/code/ferry/ferry-times/main",
+  "kind": "worktree",
+  "name": "main",
+  "parent": "path:/code/ferry/ferry-times",
+  "path": "/code/ferry/ferry-times/main",
+  "changed": 1797954400,
+  "flags": [
+   "local"
+  ],
+  "facts": {
+   "branch": "main"
+  }
+ },
+ {
+  "id": "path:/code/ferry/ferry-times/islands",
+  "kind": "worktree",
+  "name": "islands",
+  "parent": "path:/code/ferry/ferry-times",
+  "path": "/code/ferry/ferry-times/islands",
+  "changed": 1798040800,
+  "flags": [
+   "local"
+  ],
+  "facts": {
+   "branch": "feat/islands"
+  }
+ },
+ {
+  "id": "path:/code/ferry/postcards",
+  "kind": "repo",
+  "name": "postcards",
+  "parent": "path:/code/ferry",
+  "prefix": "ferry/",
+  "about": "Send a photo as paper",
+  "path": "/code/ferry/postcards",
+  "url": "https://github.com/ferry/postcards",
+  "flags": [
+   "local",
+   "mine"
+  ],
+  "tags": [
+   "web"
+  ],
+  "facts": {
+   "lang": "TypeScript",
+   "stars": "45",
+   "layout": "bare"
+  },
+  "changed": 1797954400,
+  "same_as": [
+   "git:github.com/ferry/postcards"
+  ],
+  "site": {
+   "url": "https://example.net",
+   "trusted": true
+  }
+ },
+ {
+  "id": "path:/code/ferry/postcards/main",
+  "kind": "worktree",
+  "name": "main",
+  "parent": "path:/code/ferry/postcards",
+  "path": "/code/ferry/postcards/main",
+  "changed": 1797954400,
+  "flags": [
+   "local"
+  ],
+  "facts": {
+   "branch": "main"
+  }
+ },
+ {
+  "id": "path:/code/ferry/postcards/uv",
+  "kind": "worktree",
+  "name": "uv",
+  "parent": "path:/code/ferry/postcards",
+  "path": "/code/ferry/postcards/uv",
+  "changed": 1797781600,
+  "flags": [
+   "local"
+  ],
+  "facts": {
+   "branch": "feat/uv"
+  }
+ },
+ {
+  "id": "path:/code/ferry/tiny-synth",
+  "kind": "repo",
+  "name": "tiny-synth",
+  "parent": "path:/code/ferry",
+  "prefix": "ferry/",
+  "about": "A synth in a tab",
+  "path": "/code/ferry/tiny-synth",
+  "url": "https://github.com/ferry/tiny-synth",
+  "flags": [
+   "local",
+   "mine"
+  ],
+  "tags": [
+   "audio"
+  ],
+  "facts": {
+   "lang": "C++",
+   "stars": "610",
+   "layout": "clone"
+  },
+  "changed": 1797176800,
+  "same_as": [
+   "git:github.com/ferry/tiny-synth"
+  ]
+ },
+ {
+  "id": "path:/code/ferry/recipe-box",
+  "kind": "repo",
+  "name": "recipe-box",
+  "parent": "path:/code/ferry",
+  "prefix": "ferry/",
+  "about": "Recipes by what is in the fridge",
+  "path": "/code/ferry/recipe-box",
+  "url": "https://github.com/ferry/recipe-box",
+  "flags": [
+   "local",
+   "mine"
+  ],
+  "tags": [
+   "mobile"
+  ],
+  "facts": {
+   "lang": "Kotlin",
+   "stars": "23",
+   "layout": "clone"
+  },
+  "changed": 1794844000,
+  "same_as": [
+   "git:github.com/ferry/recipe-box"
+  ]
+ },
+ {
+  "id": "github:acorn/barnacle",
+  "kind": "repo",
+  "name": "barnacle",
+  "prefix": "acorn/",
+  "about": "Parser for old sea charts",
+  "url": "https://github.com/acorn/barnacle",
+  "flags": [
+   "remote",
+   "mine"
+  ],
+  "facts": {
+   "lang": "Rust",
+   "stars": "77"
+  },
+  "changed": 1796572000,
+  "tier": "mine",
+  "same_as": [
+   "git:github.com/acorn/barnacle"
+  ]
+ },
+ {
+  "id": "github:acorn/old-site",
+  "kind": "repo",
+  "name": "old-site",
+  "prefix": "acorn/",
+  "about": "The first site",
+  "url": "https://github.com/acorn/old-site",
+  "flags": [
+   "remote",
+   "mine",
+   "archived"
+  ],
+  "facts": {
+   "lang": "PHP",
+   "stars": "1"
+  },
+  "changed": 1720540000,
+  "tier": "mine",
+  "same_as": [
+   "git:github.com/acorn/old-site"
+  ]
+ },
+ {
+  "id": "github:harbor-labs/beacon",
+  "kind": "repo",
+  "name": "beacon",
+  "prefix": "harbor-labs/",
+  "about": "Service status pages",
+  "url": "https://github.com/harbor-labs/beacon",
+  "flags": [
+   "remote"
+  ],
+  "facts": {
+   "lang": "Elixir",
+   "stars": "5400"
+  },
+  "changed": 1798127200,
+  "tier": "ours",
+  "same_as": [
+   "git:github.com/harbor-labs/beacon"
+  ]
+ },
+ {
+  "id": "github:harbor-labs/mooring",
+  "kind": "repo",
+  "name": "mooring",
+  "prefix": "harbor-labs/",
+  "about": "Deploys without tears",
+  "url": "https://github.com/harbor-labs/mooring",
+  "flags": [
+   "remote"
+  ],
+  "facts": {
+   "lang": "Go",
+   "stars": "2100"
+  },
+  "changed": 1797781600,
+  "tier": "ours",
+  "same_as": [
+   "git:github.com/harbor-labs/mooring"
+  ]
+ },
+ {
+  "id": "github:someone/great-lake",
+  "kind": "repo",
+  "name": "great-lake",
+  "prefix": "someone/",
+  "about": "A database that floats",
+  "url": "https://github.com/someone/great-lake",
+  "flags": [
+   "remote",
+   "starred"
+  ],
+  "facts": {
+   "lang": "Zig",
+   "stars": "18200"
+  },
+  "changed": 1798213600,
+  "tier": "others",
+  "same_as": [
+   "git:github.com/someone/great-lake"
+  ]
+ },
+ {
+  "id": "path:/code/downloads",
+  "kind": "folder",
+  "name": "Downloads",
+  "path": "/code/downloads",
+  "flags": [
+   "local"
+  ],
+  "changed": 1798292800
+ }
+]

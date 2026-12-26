@@ -1,15 +1,16 @@
 # AGENTS.md
 
-- This repo owns the `navgator` project navigator binary: the terminal UI and the web app (`navgator web`). `app/` holds the native macOS app (`navgator-app`).
-- The crate is a library (`src/lib.rs`) plus the binary (`src/main.rs`). The web server is `src/web/`; its UI is `web/ui`.
-- Put shared logic in the library. Keep `src/main.rs`, `ui.rs`, `compositor.rs` and `onboarding.rs` for terminal-only behavior, and `src/web/` plus `web/ui` for web-only behavior.
-- `src/engine/` and `src/settings.rs` hold what the graphical front ends share. Keep `app/` for drawing, keys and macOS calls.
-- `app/` is not a default workspace member, so plain `cargo` commands skip it. For app changes, run `cargo clippy -p navgator-app --all-targets -- -D warnings` and `cargo test -p navgator-app` on macOS. Follow `docs/app-spec.md`; look at the screenshots that `NAVGATOR_SHOTS=<folder>` writes.
-- `cargo test` regenerates the web API types in `web/ui/src/api/`. After a change to a type that the API sends, commit those files.
-- For UI changes, run `npm install` once and `npm run typecheck` in `web/ui`.
-- Git, GitHub README, folder/worktree content, config, tags, metadata, search ranking, explanations, compositor, and app UI behavior live here.
-- Generic terminal/tooling helpers should stay in `gator`.
-- Regenerate `config-schema.json` after config struct changes with `cargo run -- config-schema > config-schema.json`.
+- `core/` holds what navgator is about, without the outside world: items in a tree, the query language, ranking, rules, commands with their keys, themes, the plugin contract and the host. It builds for wasm32: no threads, files, processes or clocks.
+- `local/` holds the plugins that touch this Mac, one module each. A plugin knows no other plugin.
+- `app/` is the app: a macOS panel, and the same app in a browser page. It talks to `core::host::Host` only and knows no plugin. Everything outside `app/src/platform/macos` builds for wasm32.
+- `cli/` is `navgator` for the shell and for agents. `demo/` holds made-up projects for the tests, `demo/src/page/` the plugins of the demo page, and `demo/page/` that page. `site/` is the website around it. `plugins/` holds an example plugin, `skills/` the skill for agents.
+- A control in the app is bound to a `Command` or an `Action` and shows its key from the keymap. Never write a key as text.
+- Views ask the `Ui` global for colors and sizes and never for the name of a theme.
+- A failure is a `Problem`: what did not happen, why, and a fix where there is one.
+- Verify with `cargo fmt --all -- --check`, `cargo clippy --workspace --all-targets -- -D warnings` and `cargo test --workspace`. For `core/`, `demo/` and `app/`, also `cargo check -p navgator-page --target wasm32-unknown-unknown`.
+- `cargo test -p navgator-app` drives the real app offscreen and never shows a window. Keep `platform::stay_offscreen()` first. Look at the screenshots that `NAVGATOR_SHOTS=<folder>` writes; `NAVGATOR_GALLERY=<theme>` draws a theme in all sizes and densities, and `NAVGATOR_SPEED=1` with `--release` measures it.
+- Try it on real folders with `NAVGATOR_HOME=<temp folder>`, which keeps config, tags and caches apart. Names in code, tests and docs are made up: acorn, ferry, tidepool, lantern.
+- The website: `scripts/build-site.sh`, then `node scripts/site-check.mjs <folder with playwright-core> [folder for screenshots]`. After a change of the look, make its pictures again with `scripts/site-shots.mjs`. Every claim on it must be true, and it asks no other site for anything.
+- A new built-in feature shows in the demo when a plugin of `demo/src/page/` has data for it.
+- Follow `docs/design.md` and `docs/plugins.md`.
 - When asked to build this repo, default to `cargo build --release` unless a debug build is explicitly requested.
-- After making code or config-schema-affecting changes, always run `cargo build --release` before handing off.
-- Verify with `cargo fmt -- --check`, `cargo clippy --all-targets --all-features -- -D warnings`, and `cargo test`.

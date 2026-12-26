@@ -1,0 +1,231 @@
+//! One thing that the user can find and open.
+
+use serde::{Deserialize, Serialize};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    fmt,
+    sync::Arc,
+};
+
+/// Stable across scans and restarts, for example `path:/x/y` or
+/// `github:owner/name`. The part before the first `:` is free for a plugin.
+#[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(transparent)]
+pub struct ItemId(pub Arc<str>);
+
+impl ItemId {
+    pub fn new(text: impl AsRef<str>) -> Self {
+        Self(text.as_ref().into())
+    }
+
+    /// The id of something on this disk.
+    pub fn path(path: &str) -> Self {
+        Self(format!("path:{path}").into())
+    }
+
+    /// Where it is, when it is something on this disk.
+    pub fn on_disk(&self) -> Option<&str> {
+        self.0.strip_prefix("path:")
+    }
+
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+impl fmt::Display for ItemId {
+    fn fmt(&self, out: &mut fmt::Formatter<'_>) -> fmt::Result {
+        out.write_str(&self.0)
+    }
+}
+
+/// Words that the built-in plugins use. A plugin may bring its own.
+pub mod kind {
+    /// Only holds other items, such as an owner folder.
+    pub const GROUP: &str = "group";
+    pub const REPO: &str = "repo";
+    pub const WORKTREE: &str = "worktree";
+    /// A branch without a checkout.
+    pub const BRANCH: &str = "branch";
+    pub const FOLDER: &str = "folder";
+    pub const FILE: &str = "file";
+}
+
+/// Words for `Item::flags`, which `is:` finds.
+pub mod flag {
+    pub const LOCAL: &str = "local";
+    pub const REMOTE: &str = "remote";
+    pub const DIRTY: &str = "dirty";
+    pub const ARCHIVED: &str = "archived";
+    pub const FORK: &str = "fork";
+    pub const PRIVATE: &str = "private";
+    pub const MINE: &str = "mine";
+    pub const STARRED: &str = "starred";
+    /// The user has a commit or a pull request in it.
+    pub const CONTRIBUTED: &str = "contributed";
+    /// A fork without a push since it was made.
+    pub const UNTOUCHED: &str = "untouched";
+    pub const TEMPLATE: &str = "template";
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum Icon {
+    /// A Nerd Font glyph or an emoji.
+    Glyph(String),
+    /// A picture on the web, such as an avatar or a favicon.
+    Url(String),
+    File(String),
+    /// A macOS app: its bundle id, name or path.
+    App(String),
+}
+
+/// How near an item is. Nearer items win between equal matches.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum Tier {
+    /// Ready to open now, such as a folder on this disk.
+    #[default]
+    Here,
+    Mine,
+    /// Something of a group that the user belongs to.
+    Ours,
+    Others,
+}
+
+/// The website of an item, such as the homepage of a repo.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Site {
+    pub url: String,
+    /// The preview may load it without a click. Loading tells the site the
+    /// address of the user, so only trust the user's own sites.
+    #[serde(default)]
+    pub trusted: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Item {
+    pub id: ItemId,
+    /// The logical parent: a worktree belongs to its repo, wherever its folder
+    /// is. An unknown parent makes the item a root.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub parent: Option<ItemId>,
+    /// One of `kind` or a word of the plugin.
+    pub kind: String,
+    pub name: String,
+    /// A quiet part before the name, such as the owner of a repo.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub prefix: Option<String>,
+    /// One line that says what this is.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub about: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub icon: Option<Icon>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub path: Option<String>,
+    /// Its page, such as the repo on GitHub.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub url: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub site: Option<Site>,
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub flags: BTreeSet<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub tags: Vec<String>,
+    /// Anything else that a query can ask for, such as `lang` or `stars`.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub facts: BTreeMap<String, String>,
+    /// Unix seconds.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub changed: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub created: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub opened: Option<i64>,
+    #[serde(default)]
+    pub tier: Tier,
+    /// Names that this thing has in every source, such as
+    /// `git:github.com/owner/name`. Items that share one become one item; the
+    /// one with the lowest tier keeps its id and the others fill its gaps.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub same_as: Vec<String>,
+    /// The sources that brought it. The host fills this and `above` in.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub sources: Vec<String>,
+    /// The names of everything above it, the nearest last.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub above: Vec<String>,
+}
+
+impl Item {
+    pub fn new(id: ItemId, kind: &str, name: impl Into<String>) -> Self {
+        Self {
+            id,
+            parent: None,
+            kind: kind.to_string(),
+            name: name.into(),
+            prefix: None,
+            about: None,
+            icon: None,
+            path: None,
+            url: None,
+            site: None,
+            flags: BTreeSet::new(),
+            tags: Vec::new(),
+            facts: BTreeMap::new(),
+            changed: None,
+            created: None,
+            opened: None,
+            tier: Tier::Here,
+            same_as: Vec::new(),
+            sources: Vec::new(),
+            above: Vec::new(),
+        }
+    }
+
+    pub fn is(&self, flag: &str) -> bool {
+        self.flags.contains(flag)
+    }
+
+    /// The last time that this thing mattered: opened here or changed.
+    pub fn recent(&self) -> Option<i64> {
+        self.opened.max(self.changed)
+    }
+
+    /// Fill what is missing here from the same thing of another source.
+    pub fn absorb(&mut self, other: &Item) {
+        fn fill<T: Clone>(mine: &mut Option<T>, theirs: &Option<T>) {
+            if mine.is_none() {
+                mine.clone_from(theirs);
+            }
+        }
+        fill(&mut self.prefix, &other.prefix);
+        fill(&mut self.about, &other.about);
+        fill(&mut self.icon, &other.icon);
+        fill(&mut self.path, &other.path);
+        fill(&mut self.url, &other.url);
+        fill(&mut self.site, &other.site);
+        fill(&mut self.created, &other.created);
+        self.changed = self.changed.max(other.changed);
+        self.opened = self.opened.max(other.opened);
+        self.flags.extend(other.flags.iter().cloned());
+        if self.tier == Tier::Here {
+            self.flags.remove(flag::REMOTE);
+        }
+        for tag in &other.tags {
+            if !self.tags.contains(tag) {
+                self.tags.push(tag.clone());
+            }
+        }
+        for (key, value) in &other.facts {
+            self.facts
+                .entry(key.clone())
+                .or_insert_with(|| value.clone());
+        }
+        for name in &other.same_as {
+            if !self.same_as.contains(name) {
+                self.same_as.push(name.clone());
+            }
+        }
+    }
+}

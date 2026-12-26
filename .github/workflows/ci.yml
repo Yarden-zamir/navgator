@@ -4,27 +4,30 @@ on:
   pull_request:
   push:
     branches: [main]
+  workflow_call:
 
 jobs:
   test:
-    runs-on: ubuntu-24.04
-    steps:
-      - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
-      - run: cargo fmt -- --check
-      - run: cargo clippy --all-targets --all-features -- -D warnings
-      - run: cargo test
-
-  app:
     runs-on: macos-15
     steps:
       - uses: actions/checkout@v4
+      # One version for all, so that a new lint never breaks a release.
       - uses: dtolnay/rust-toolchain@stable
         with:
+          toolchain: "1.100.1"
           components: clippy, rustfmt
-      - run: brew install erdtree
       - run: cargo fmt --all -- --check
-      - run: cargo clippy -p navgator-app --all-targets -- -D warnings
-      # The UI test needs a window server and a GPU, which hosted runners do
+      - run: cargo clippy --workspace --all-targets -- -D warnings
+      - run: cargo test --workspace --exclude navgator-app
+      # The UI checks need a window server and a GPU, which hosted runners do
       # not promise. Run `cargo test -p navgator-app` on a Mac before a merge.
       - run: cargo test -p navgator-app --lib
+
+  # The website with the demo. Nothing else notices when the app stops to build
+  # for the browser.
+  web:
+    uses: ./.github/workflows/site.yml
+    permissions:
+      contents: read
+      # The deploy job of site.yml asks for it, and never runs from here.
+      id-token: write

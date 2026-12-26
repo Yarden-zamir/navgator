@@ -1,0 +1,22 @@
+[package]
+name = "navgator-cli"
+version.workspace = true
+edition = "2021"
+description = "navgator for the shell and for agents"
+license = "MIT"
+repository = "https://github.com/Yarden-zamir/navgator"
+publish = false
+
+[dependencies]
+navgator-core = { path = "../core" }
+navgator-local = { path = "../local" }
+serde_json = "1"
+toml_edit = "0.25"
+
+[[bin]]
+name = "navgator"
+path = "src/main.rs"
+
+[dev-dependencies]
+navgator-demo = { path = "../demo" }
+tempfile = "3"

@@ -1,0 +1,338 @@
+//! The tabs of one item: which ones show, in which order, and which one the
+//! user looks at. It draws nothing and loads nothing.
+
+use navgator_core::{
+    doc::{Block, Doc},
+    host::TabOf,
+    item::Site,
+    plugin::Cancel,
+    problem::Problem,
+};
+use std::sync::Arc;
+
+#[derive(Clone, Debug, Default, PartialEq)]
+pub enum Phase {
+    /// Nobody asked for it yet.
+    #[default]
+    Waiting,
+    Loading,
+    Done,
+    Failed(Problem),
+}
+
+pub struct Slot {
+    pub of: TabOf,
+    pub key: String,
+    pub doc: Option<Arc<Doc>>,
+    /// The document is of this load and not from the last time.
+    pub fresh: bool,
+    pub phase: Phase,
+    /// The user looked at it since the item was selected.
+    pub opened: bool,
+    /// It became ready while the user looked at another tab.
+    pub news: bool,
+    /// Its place among those that moved to the front.
+    front: Option<usize>,
+    /// Late answers of an old load have another number.
+    pub turn: u64,
+    pub cancel: Cancel,
+}
+
+impl Slot {
+    fn new(of: TabOf) -> Self {
+        Self {
+            key: of.key(),
+            of,
+            doc: None,
+            fresh: false,
+            phase: Phase::Waiting,
+            opened: false,
+            news: false,
+            front: None,
+            turn: 0,
+            cancel: Cancel::default(),
+        }
+    }
+
+    pub fn site(&self) -> Option<&Site> {
+        let mut blocks = self.doc.as_ref()?.blocks.iter();
+        blocks.find_map(|block| match block {
+            Block::Site(site) => Some(site),
+            _ => None,
+        })
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.doc.as_ref().is_none_or(|doc| doc.blocks.is_empty())
+    }
+
+    /// A tab that may have nothing hides until it has something. A website of
+    /// the last time says nothing about now: its server may be gone.
+    fn shows(&self) -> bool {
+        !self.of.tab.maybe || (!self.is_empty() && (self.fresh || self.site().is_none()))
+    }
+}
+
+#[derive(Default)]
+pub struct Strip {
+    slots: Vec<Slot>,
+    active: Option<String>,
+    /// The user chose a tab, so nothing moves by itself any more.
+    pub touched: bool,
+}
+
+impl Drop for Strip {
+    fn drop(&mut self) {
+        self.stop();
+    }
+}
+
+impl Strip {
+    pub fn new(tabs: Vec<TabOf>) -> Self {
+        let mut strip = Self::default();
+        strip.slots = tabs.into_iter().map(Slot::new).collect();
+        strip
+    }
+
+    /// The same item has other tabs now. What is known about a tab stays.
+    pub fn update(&mut self, tabs: Vec<TabOf>) {
+        self.change(|strip| {
+            let mut old = std::mem::take(&mut strip.slots);
+            strip.slots = tabs
+                .into_iter()
+                .map(
+                    |of| match old.iter().position(|slot| slot.key == of.key()) {
+                        Some(at) => Slot {
+                            of,
+                            ..old.remove(at)
+                        },
+                        None => Slot::new(of),
+                    },
+                )
+                .collect();
+            for gone in old {
+                gone.cancel.cancel();
+            }
+        });
+    }
+
+    pub fn stop(&mut self) {
+        for slot in &self.slots {
+            slot.cancel.cancel();
+        }
+    }
+
+    pub fn slots(&self) -> &[Slot] {
+        &self.slots
+    }
+
+    pub fn slot(&self, key: &str) -> Option<&Slot> {
+        self.slots.iter().find(|slot| slot.key == key)
+    }
+
+    /// What the user sees, in order.
+    pub fn visible(&self) -> Vec<&Slot> {
+        let mut shown = self
+            .slots
+            .iter()
+            .filter(|slot| slot.shows())
+            .collect::<Vec<_>>();
+        // The sort is stable, so the rest keeps the order of the host.
+        shown.sort_by_key(|slot| slot.front.unwrap_or(usize::MAX));
+        shown
+    }
+
+    pub fn active(&self) -> Option<&Slot> {
+        self.slot(self.active.as_deref()?)
+    }
+
+    pub fn at(&self) -> usize {
+        let shown = self.visible();
+        let mut keys = shown.iter().map(|slot| Some(slot.key.as_str()));
+        keys.position(|key| key == self.active.as_deref())
+            .unwrap_or(0)
+    }
+
+    /// Change a tab, then look again at which ones show. The selected tab stays
+    /// selected as long as it is there; then its neighbor follows.
+    pub fn change<T>(&mut self, change: impl FnOnce(&mut Self) -> T) -> T {
+        let at = self.at();
+        let result = change(self);
+        let shown = self.visible();
+        let still = shown
+            .iter()
+            .any(|slot| Some(slot.key.as_str()) == self.active.as_deref());
+        if !still {
+            let next = shown.get(at).or(shown.last());
+            self.active = next.map(|slot| slot.key.clone());
+        }
+        result
+    }
+
+    pub fn change_slot(&mut self, key: &str, change: impl FnOnce(&mut Slot)) {
+        self.change(|strip| {
+            if let Some(slot) = strip.slots.iter_mut().find(|slot| slot.key == key) {
+                change(slot);
+            }
+        });
+    }
+
+    /// The user goes to the tab at this place.
+    pub fn pick(&mut self, at: usize) {
+        self.touched = true;
+        self.active = self.visible().get(at).map(|slot| slot.key.clone());
+        if let Some(key) = self.active.clone() {
+            self.change_slot(&key, |slot| slot.news = false);
+        }
+    }
+
+    /// The user goes to the next or the previous tab.
+    pub fn step(&mut self, by: isize) {
+        let count = self.visible().len() as isize;
+        if count > 0 {
+            self.pick((self.at() as isize + by).rem_euclid(count) as usize);
+        }
+    }
+
+    /// There is something good to see. A tab that asks for it moves to the
+    /// front and shows, unless the user is busy with another one. Only the
+    /// first one takes the place on the screen: a view that changes twice under
+    /// the eyes of the user is worse than a dot on a tab.
+    pub fn ready(&mut self, key: &str) {
+        let first = self.slots.iter().all(|slot| slot.front.is_none());
+        let next = self
+            .slots
+            .iter()
+            .filter(|slot| slot.front.is_some())
+            .count();
+        let (touched, active) = (self.touched, self.active.as_deref() == Some(key));
+        let Some(slot) = self.slots.iter_mut().find(|slot| slot.key == key) else {
+            return;
+        };
+        if !slot.of.tab.promote || slot.front.is_some() || slot.news {
+            return;
+        }
+        if !touched {
+            slot.front = Some(next);
+            if first {
+                self.active = Some(key.to_string());
+                return;
+            }
+        }
+        slot.news = !active;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use navgator_core::plugin::Tab;
+
+    fn tab(id: &str) -> TabOf {
+        TabOf {
+            plugin: "p".to_string(),
+            tab: Tab {
+                id: id.to_string(),
+                maybe: id.starts_with("maybe"),
+                promote: id.contains("site"),
+                ..Tab::default()
+            },
+        }
+    }
+
+    fn strip(ids: &[&str]) -> Strip {
+        let mut strip = Strip::new(ids.iter().map(|id| tab(id)).collect());
+        strip.change(|_| ());
+        strip
+    }
+
+    fn show(strip: &Strip) -> String {
+        let at = strip.at();
+        let shown = strip
+            .visible()
+            .into_iter()
+            .enumerate()
+            .map(|(index, slot)| {
+                let mark = if index == at { "*" } else { "" };
+                let news = if slot.news { "!" } else { "" };
+                format!("{mark}{}{news}", slot.of.tab.id)
+            });
+        shown.collect::<Vec<_>>().join(" ")
+    }
+
+    fn answer(strip: &mut Strip, key: &str, block: Option<Block>, fresh: bool) {
+        strip.change_slot(key, |slot| {
+            slot.doc = block.map(|block| Arc::new(Doc::of([block])));
+            slot.fresh = fresh;
+        });
+    }
+
+    fn note() -> Option<Block> {
+        let text = "x".to_string();
+        Some(Block::Note { text })
+    }
+
+    fn site() -> Option<Block> {
+        let url = "http://localhost:1/".to_string();
+        Some(Block::Site(Site { url, trusted: true }))
+    }
+
+    #[test]
+    fn a_ready_site_comes_to_the_front_once() {
+        let mut strip = strip(&["readme", "git", "site", "site2"]);
+        assert_eq!(show(&strip), "*readme git site site2");
+        strip.ready("p/site");
+        assert_eq!(show(&strip), "*site readme git site2");
+        strip.ready("p/site2");
+        assert_eq!(show(&strip), "*site site2! readme git");
+        strip.ready("p/readme");
+        assert_eq!(show(&strip), "*site site2! readme git", "it never asked");
+        strip.pick(1);
+        assert_eq!(show(&strip), "site *site2 readme git");
+    }
+
+    #[test]
+    fn nothing_moves_once_the_user_chose() {
+        let mut strip = strip(&["readme", "git", "site"]);
+        strip.step(1);
+        strip.ready("p/site");
+        assert_eq!(show(&strip), "readme *git site!");
+        strip.step(1);
+        assert_eq!(show(&strip), "readme git *site");
+        strip.step(1);
+        assert_eq!(show(&strip), "*readme git site");
+    }
+
+    #[test]
+    fn a_tab_with_nothing_comes_and_goes_without_moving_the_user() {
+        let mut strip = strip(&["maybe", "readme", "maybe2"]);
+        assert_eq!(show(&strip), "*readme");
+        answer(&mut strip, "p/maybe", note(), false);
+        assert_eq!(show(&strip), "maybe *readme");
+        answer(&mut strip, "p/maybe2", site(), false);
+        assert_eq!(show(&strip), "maybe *readme", "an old address is no site");
+        answer(&mut strip, "p/maybe2", site(), true);
+        assert_eq!(show(&strip), "maybe *readme maybe2");
+        answer(&mut strip, "p/maybe", None, true);
+        assert_eq!(show(&strip), "*readme maybe2");
+        strip.pick(1);
+        answer(&mut strip, "p/maybe2", None, true);
+        assert_eq!(
+            show(&strip),
+            "*readme",
+            "the neighbor of a tab that is gone"
+        );
+    }
+
+    #[test]
+    fn new_tabs_of_an_item_keep_what_is_known() {
+        let mut strip = strip(&["readme", "git"]);
+        answer(&mut strip, "p/git", note(), true);
+        strip.pick(1);
+        strip.update(vec![tab("issues"), tab("git")]);
+        assert_eq!(show(&strip), "issues *git");
+        assert!(strip.active().is_some_and(|slot| slot.fresh));
+        strip.update(Vec::new());
+        assert!(strip.active().is_none());
+    }
+}
