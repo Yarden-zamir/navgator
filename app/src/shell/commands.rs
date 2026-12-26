@@ -21,12 +21,12 @@ impl Shell {
     pub fn run(&mut self, does: &Does, window: &mut Window, cx: &mut Context<Self>) {
         match does {
             Does::Command(command) => self.command(*command, window, cx),
-            Does::Action(action) => {
+            Does::Action(action, item) => {
                 // A way out of a problem closes the problem.
                 if matches!(self.overlay, Some(Overlay::Problem(..))) {
                     self.close(window, cx);
                 }
-                self.start((**action).clone(), self.target.clone(), window, cx);
+                self.start((**action).clone(), item.clone(), window, cx);
             }
         }
         self.keep_focus(window, cx);

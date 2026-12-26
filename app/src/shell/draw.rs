@@ -223,7 +223,7 @@ impl Shell {
                     .label(problem.title.clone())
                     .title("Read why")
                     .on_click(cx.listener(move |this, _, window, cx| {
-                        let overlay = Overlay::Problem(problem.clone(), Again::Look);
+                        let overlay = Overlay::Problem(problem.clone(), None, Again::Look);
                         this.show_overlay(overlay, window, cx);
                     }))
             })
@@ -347,7 +347,8 @@ impl Shell {
                 Bound::Command(command) => Some((Does::Command(*command), *command as usize)),
                 Bound::Action(id) => {
                     let action = self.actions.iter().find(|action| action.id == *id)?;
-                    Some((action.clone().into(), usize::MAX))
+                    let does = Does::action(action.clone(), self.target.clone());
+                    Some((does, usize::MAX))
                 }
                 Bound::Off => None,
             })
@@ -369,18 +370,8 @@ impl Shell {
 
     fn toast_layer(&self, ui: &Ui, cx: &mut Context<Self>) -> Option<AnyElement> {
         let note = self.toast.as_ref()?;
-        let card = toast(note.text.clone(), note.problem.is_some(), ui).on_click(cx.listener(
-            |this, _, window, cx| {
-                let problem = this.toast.take().and_then(|toast| toast.problem);
-                match problem {
-                    // Nothing that the user works on goes away for it.
-                    Some(problem) if this.overlay.is_none() => {
-                        this.show_overlay(Overlay::Problem(problem, Again::No), window, cx);
-                    }
-                    _ => cx.notify(),
-                }
-            },
-        ));
+        let card = toast(note.text.clone(), note.problem.is_some(), ui)
+            .on_click(cx.listener(|this, _, window, cx| this.read_toast(window, cx)));
         // Above the footer, also that of the settings.
         let above = if matches!(self.overlay, Some(Overlay::Settings(_))) {
             ui.size.footer + 1.4
@@ -432,7 +423,7 @@ impl Shell {
                 )
                 .into_any_element(),
             Overlay::Progress(id) => self.progress_card(*id, ui, cx),
-            Overlay::Problem(problem, again) => {
+            Overlay::Problem(problem, about, again) => {
                 let (this, again) = (cx.weak_entity(), again.clone());
                 let run = (!matches!(again, Again::No)).then(|| {
                     Box::new(move |window: &mut Window, cx: &mut App| {
@@ -449,7 +440,7 @@ impl Shell {
                             .p(rems(0.8))
                             .overflow_y_scroll()
                             .track_scroll(&self.overlay_scroll)
-                            .child(problem_card(problem, run, ui)),
+                            .child(problem_card(problem, about.as_ref(), run, ui)),
                     )
                     .into_any_element()
             }

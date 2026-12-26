@@ -103,7 +103,7 @@ impl Shell {
                     .children(
                         form.problem
                             .as_ref()
-                            .map(|problem| problem_card(problem, None, ui)),
+                            .map(|problem| problem_card(problem, form.item.as_ref(), None, ui)),
                     )
                     .children(running.map(|run| {
                         let last = run.messages.last().cloned().unwrap_or_default();

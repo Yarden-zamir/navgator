@@ -44,6 +44,8 @@ pub const STEPS: &[Step] = &[
     ),
     ("a key of the config runs an action", actions::own_key),
     ("an action hands over to another one", actions::hand_over),
+    ("a yes is for the item that failed", actions::fix_belongs),
+    ("a fix from a message too", actions::fix_from_message),
     ("a failure says why and offers a fix", actions::failure),
     (
         "a long run shows itself and can go on alone",

@@ -2,7 +2,7 @@ use crate::Ui;
 use navgator_app::shell::Request;
 use navgator_core::{
     item::ItemId,
-    plugin::{Effect, Outcome, Step},
+    plugin::{Action, Effect, Outcome, Step},
     problem::Problem,
     remote::Reply,
 };
@@ -313,4 +313,50 @@ pub fn hand_over(ui: &mut Ui) {
     ui.keys("enter");
     let ran = ran(ui);
     assert!(ran[1].contains("branch=feat/steam"), "{ran:?}");
+}
+
+/// "Remove" fails for one worktree while the user already looks at another.
+fn removal_fails_late(ui: &mut Ui, meanwhile: impl FnOnce(&mut Ui)) {
+    ui.text("dark-paper");
+    ui.keys("down");
+    assert_eq!(ui.selected(), "  dark-paper");
+    ui.with(|shell, window, cx| shell.start_named("slow", window, cx));
+    ui.settle();
+    ui.keys("escape");
+    let sink = ui.plugin.waiting.lock().unwrap().pop().expect("it runs");
+    ran(ui);
+    meanwhile(ui);
+    ui.with(|shell, window, cx| shell.set_search("kettle", window, cx));
+    ui.settle();
+    assert_eq!(ui.selected(), "kettle");
+    let fix = Action {
+        plugin: "hands".to_string(),
+        confirm: Some("Delete the ignored files too?".to_string()),
+        ..Action::new("remove", "Delete the ignored files too", "")
+    };
+    sink.done(Err(Problem::new("dark-paper stays").fix(fix)));
+    ui.settle();
+}
+
+pub fn fix_belongs(ui: &mut Ui) {
+    removal_fails_late(ui, |_| {});
+    if ui.above() == "nothing" {
+        ui.with(|shell, window, cx| shell.read_toast(window, cx));
+    }
+    assert_eq!(ui.above(), "problem");
+    ui.keys("enter");
+    assert_eq!(ui.above(), "confirm");
+    ui.shot("fix-confirm");
+    ui.keys("enter");
+    assert_eq!(ran(ui), ["remove dark-paper"]);
+}
+
+pub fn fix_from_message(ui: &mut Ui) {
+    // An open dialog turns the failure into a message.
+    removal_fails_late(ui, |ui| ui.keys("cmd-t"));
+    assert_eq!(ui.toast(), "dark-paper stays");
+    ui.keys("escape");
+    ui.with(|shell, window, cx| shell.read_toast(window, cx));
+    ui.keys("enter enter");
+    assert_eq!(ran(ui), ["remove dark-paper"]);
 }

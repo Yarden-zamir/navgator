@@ -120,7 +120,7 @@ impl PreviewPane {
                     _ => off.retain(|have| have != key),
                 }
                 if let Err(problem) = self.host.set_config("preview.off", &json!(off)) {
-                    cx.emit(PreviewEvent::Trouble(problem));
+                    cx.emit(PreviewEvent::Trouble(problem, None));
                 }
             }
         }

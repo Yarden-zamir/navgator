@@ -125,6 +125,8 @@ pub struct Toast {
     pub text: String,
     /// Click it to read the rest.
     pub problem: Option<Problem>,
+    /// The item that the problem is about.
+    about: Option<Arc<Item>>,
     id: u64,
 }
 
@@ -476,7 +478,9 @@ impl Shell {
                 self.start((**action).clone(), Some(Arc::clone(item)), window, cx);
             }
             PreviewEvent::Say(text) => self.say(text.clone(), window, cx),
-            PreviewEvent::Trouble(problem) => self.trouble(problem.clone(), window, cx),
+            PreviewEvent::Trouble(problem, about) => {
+                self.trouble_with(problem.clone(), about.clone(), window, cx);
+            }
         }
     }
 
@@ -705,24 +709,54 @@ impl Shell {
     }
 
     pub fn say(&mut self, text: impl Into<String>, window: &mut Window, cx: &mut Context<Self>) {
-        self.set_toast(text.into(), None, window, cx);
+        self.set_toast(text.into(), None, None, window, cx);
     }
 
-    /// Something in the background failed.
+    /// Something in the background failed that is about no item.
     pub fn trouble(&mut self, problem: Problem, window: &mut Window, cx: &mut Context<Self>) {
-        self.set_toast(problem.title.clone(), Some(problem), window, cx);
+        self.trouble_with(problem, None, window, cx);
+    }
+
+    /// Something failed for this item.
+    pub(super) fn trouble_with(
+        &mut self,
+        problem: Problem,
+        about: Option<Arc<Item>>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.set_toast(problem.title.clone(), Some(problem), about, window, cx);
+    }
+
+    /// Go to what the message is about.
+    pub fn read_toast(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let toast = self.toast.take();
+        let found = toast.and_then(|toast| Some((toast.problem?, toast.about)));
+        match found {
+            // Nothing that the user works on goes away for it.
+            Some((problem, about)) if self.overlay.is_none() => {
+                self.show_overlay(Overlay::Problem(problem, about, Again::No), window, cx);
+            }
+            _ => cx.notify(),
+        }
     }
 
     fn set_toast(
         &mut self,
         text: String,
         problem: Option<Problem>,
+        about: Option<Arc<Item>>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         let id = self.next_id();
         let seconds = if problem.is_some() { 10 } else { 3 };
-        self.toast = Some(Toast { text, problem, id });
+        self.toast = Some(Toast {
+            text,
+            problem,
+            about,
+            id,
+        });
         cx.notify();
         cx.spawn_in(window, async move |this, cx| {
             cx.background_executor()

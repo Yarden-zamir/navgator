@@ -91,7 +91,7 @@ impl Shell {
         match entry {
             ActionEntry::Action { action, hidden } => {
                 let is_user = action.plugin == user::ID;
-                let does = Does::from(action.clone());
+                let does = Does::action(action.clone(), None);
                 let key = ui.key(&does);
                 let action_id = action.id.clone();
                 let action_move = action.clone();

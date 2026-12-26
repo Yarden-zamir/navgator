@@ -7,7 +7,7 @@ use gpui::{App, Global, SharedString, Window};
 use navgator_core::{
     command::{Bound, Chord, Command, Keymap, Mods},
     config::Density,
-    item::Icon,
+    item::{Icon, Item},
     plugin::Action,
 };
 use std::{rc::Rc, sync::Arc};
@@ -16,8 +16,9 @@ use std::{rc::Rc, sync::Arc};
 #[derive(Clone, Debug, PartialEq)]
 pub enum Does {
     Command(Command),
-    /// An action for the selected item.
-    Action(Arc<Action>),
+    /// An action and the item that it is for. The item was known when the
+    /// control was drawn; what is selected at the click can be another one.
+    Action(Arc<Action>, Option<Arc<Item>>),
 }
 
 impl From<Command> for Does {
@@ -26,24 +27,22 @@ impl From<Command> for Does {
     }
 }
 
-impl From<Action> for Does {
-    fn from(action: Action) -> Self {
-        Self::Action(Arc::new(action))
-    }
-}
-
 impl Does {
+    pub fn action(action: Action, item: Option<Arc<Item>>) -> Self {
+        Self::Action(Arc::new(action), item)
+    }
+
     pub fn title(&self) -> SharedString {
         match self {
             Self::Command(command) => command.title().into(),
-            Self::Action(action) => action.label.clone().into(),
+            Self::Action(action, _) => action.label.clone().into(),
         }
     }
 
     pub fn icon(&self) -> Option<Icon> {
         match self {
             Self::Command(command) => Some(Icon::Glyph(command.icon().to_string())),
-            Self::Action(action) => action.icon.clone(),
+            Self::Action(action, _) => action.icon.clone(),
         }
     }
 
@@ -51,14 +50,14 @@ impl Does {
     pub fn id(&self) -> SharedString {
         match self {
             Self::Command(command) => command.id().into(),
-            Self::Action(action) => format!("{}/{}", action.plugin, action.id).into(),
+            Self::Action(action, _) => format!("{}/{}", action.plugin, action.id).into(),
         }
     }
 
     fn bound(&self) -> Bound {
         match self {
             Self::Command(command) => Bound::Command(*command),
-            Self::Action(action) => Bound::Action(action.id.clone()),
+            Self::Action(action, _) => Bound::Action(action.id.clone()),
         }
     }
 }

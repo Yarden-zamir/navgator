@@ -80,7 +80,7 @@ pub(super) fn draw(page: &Page, editor: &Editor, ui: &Ui, cx: &mut Context<Page>
             editor
                 .problem
                 .as_ref()
-                .map(|problem| problem_card(problem, None, ui)),
+                .map(|problem| problem_card(problem, None, None, ui)),
         )
         .child(buttons(editor, cx))
         .into_any_element()
@@ -162,7 +162,7 @@ fn found(editor: &Editor, ui: &Ui, cx: &mut Context<Page>) -> Option<Div> {
         };
         let problem = trial.problem.as_ref();
         if let (Some(problem), true) = (problem, trial.is_empty()) {
-            return Some(problem_card(problem, None, ui));
+            return Some(problem_card(problem, None, None, ui));
         }
         return Some(
             div()
@@ -170,7 +170,7 @@ fn found(editor: &Editor, ui: &Ui, cx: &mut Context<Page>) -> Option<Div> {
                 .flex_col()
                 .gap(rems(0.4))
                 .child(line(sign, trial.found(), more))
-                .children(problem.map(|problem| problem_card(problem, None, ui))),
+                .children(problem.map(|problem| problem_card(problem, None, None, ui))),
         );
     }
     let matches = editor.matches.as_ref()?;

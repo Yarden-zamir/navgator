@@ -80,7 +80,9 @@ impl PreviewPane {
                 }
             }
             SiteEvent::Outside(url) => cx.emit(PreviewEvent::Url(url.clone())),
-            SiteEvent::Trouble(problem) => cx.emit(PreviewEvent::Trouble(problem.clone())),
+            SiteEvent::Trouble(problem) => {
+                cx.emit(PreviewEvent::Trouble(problem.clone(), self.item.clone()))
+            }
         }
         cx.notify();
     }
@@ -181,7 +183,12 @@ impl PreviewPane {
                 div()
                     .size_full()
                     .p(rems(ui.size.pane + 0.3))
-                    .child(problem_card(&problem, Some(Box::new(again)), ui))
+                    .child(problem_card(
+                        &problem,
+                        self.item.as_ref(),
+                        Some(Box::new(again)),
+                        ui,
+                    ))
                     .into_any_element()
             }
             _ if self.sites.read(cx).is_painted(&url) => {
@@ -190,7 +197,9 @@ impl PreviewPane {
                     .update(cx, |sites, cx| sites.view(&url, window, cx));
                 match view {
                     Some(Ok(page)) => page,
-                    Some(Err(problem)) => problem_card(&problem, None, ui).into_any_element(),
+                    Some(Err(problem)) => {
+                        problem_card(&problem, self.item.as_ref(), None, ui).into_any_element()
+                    }
                     None => waiting(&url, ui, cx).into_any_element(),
                 }
             }

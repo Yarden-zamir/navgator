@@ -47,7 +47,8 @@ pub enum PreviewEvent {
     /// Enter opens.
     Run(Box<Action>, Arc<Item>),
     Say(String),
-    Trouble(Problem),
+    /// With the item that it is about.
+    Trouble(Problem, Option<Arc<Item>>),
 }
 
 enum News {

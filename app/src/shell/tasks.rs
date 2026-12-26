@@ -266,7 +266,7 @@ impl Shell {
             }
         }
         if (self.overlay.is_some() && !self.shows(id)) || self.list.read(cx).editing().is_some() {
-            return self.trouble(problem, window, cx);
+            return self.trouble_with(problem, run.item, window, cx);
         }
         // A form gives its values back, so that nothing has to be typed twice.
         if !run.action.fields.is_empty() {
@@ -278,8 +278,8 @@ impl Shell {
             }
             self.form_changed(window, cx);
         } else {
-            let again = Again::Run(run.action, run.item);
-            self.show_overlay(Overlay::Problem(problem, again), window, cx);
+            let again = Again::Run(run.action, run.item.clone());
+            self.show_overlay(Overlay::Problem(problem, run.item, again), window, cx);
         }
         if !self.visible {
             self.show_panel(window, cx);
