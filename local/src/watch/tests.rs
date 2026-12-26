@@ -65,12 +65,12 @@ fn the_host_follows_the_disk() {
     let desk = Desk::new();
     let bare = desk.container_of("acorn/lantern");
     let place = |name: &str| desk.path("home").join(name);
-    let world = Mac::at(
+    let world = Arc::new(Mac::at(
         desk.path("."),
         place("config"),
         place("user"),
         place("cache"),
-    );
+    ));
     let config = |folder: &str| {
         let path = desk.path(folder);
         format!("[[sources]]\nplugin = \"folders\"\npath = {path:?}\n")
@@ -79,7 +79,7 @@ fn the_host_follows_the_disk() {
         .write(Place::Config, "config.toml", &config("code"))
         .expect("written");
     let plugins = crate::plugins(&world);
-    let host = Host::start(Arc::new(world), plugins);
+    let host = Host::start(world, plugins);
     follow(&host);
     let has = |path: &Path| {
         let id = ItemId::path(&path.to_string_lossy());

@@ -36,6 +36,7 @@ fn main() {
             options: serde_json::json!({ "path": path }),
             changed,
             search,
+            fresh: false,
         };
         let start = Instant::now();
         folders.scan(&scan, sink);

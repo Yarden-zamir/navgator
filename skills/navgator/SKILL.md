@@ -10,7 +10,7 @@ navgator source add folders path="$HOME/code" name=code
 navgator list 'in:code kind:repo acorn' --json
 ```
 
-Use the exact returned `id` as `$id`. A failed list can contain stale results. Check stderr before acting.
+Use the exact returned `id` as `$id`. GitHub and other slow sources show their last known list; add `--fresh` to ask again, which can take half a minute. A failed list can contain stale results. Check stderr before acting.
 
 ```sh
 navgator tag "$id" +focus

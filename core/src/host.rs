@@ -16,7 +16,7 @@ use crate::{
     user::{self, Yours},
     world::{Place, World},
 };
-use serde::{Deserialize, Serialize};
+use serde::{de::DeserializeOwned, Deserialize, Serialize};
 use serde_json::Value;
 use std::{
     collections::{BTreeMap, HashMap, HashSet},
@@ -27,6 +27,7 @@ use std::{
 };
 
 const MARKS: &str = "marks.json";
+const KEPT: &str = "kept.json";
 /// Previews in memory. The rest stays in the cache folder.
 const WARM: usize = 300;
 
@@ -82,6 +83,8 @@ struct State {
     marks: Marks,
     /// Items of the live search. They go with the next search.
     live: BTreeMap<ItemId, (String, Item)>,
+    /// Those of a live search that the user opened or marked.
+    kept: BTreeMap<ItemId, (String, Item)>,
     version: u64,
 }
 
@@ -138,6 +141,30 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 impl Host {
     /// Show the last known state, then look again behind it.
     pub fn start(world: Arc<dyn World>, plugins: Vec<Arc<dyn Plugin>>) -> Arc<Self> {
+        let host = Self::open(world, plugins);
+        // In this order, the first list already says that more is on its way.
+        host.refresh(&[]);
+        host.rebuild();
+        host
+    }
+
+    /// For one short question: look only at what answers fast. A slow source
+    /// shows what it brought last, or gets its first look.
+    pub fn glance(world: Arc<dyn World>, plugins: Vec<Arc<dyn Plugin>>) -> Arc<Self> {
+        let host = Self::open(world, plugins);
+        let due = |found: &Found| {
+            let slow = |(info, _): &(Info, _)| info.slow && info.id == found.source.plugin;
+            found.items.is_empty() || !host.plugins.iter().any(slow)
+        };
+        let due = lock(&host.state).found.iter().map(due).collect::<Vec<_>>();
+        for (at, _) in due.into_iter().enumerate().filter(|(_, due)| *due) {
+            host.scan(at, &[], false);
+        }
+        host.rebuild();
+        host
+    }
+
+    fn open(world: Arc<dyn World>, plugins: Vec<Arc<dyn Plugin>>) -> Arc<Self> {
         let yours = Arc::new(Yours::default());
         let mut all: Vec<Arc<dyn Plugin>> = vec![Arc::clone(&yours) as _];
         all.extend(plugins);
@@ -156,8 +183,12 @@ impl Host {
             building: AtomicBool::new(false),
             search: Mutex::default(),
         });
-        match host.read_marks() {
+        match host.read_user(MARKS) {
             Ok(marks) => lock(&host.state).marks = marks,
+            Err(problem) => host.tell(&Change::Trouble(problem)),
+        }
+        match host.read_user(KEPT) {
+            Ok(kept) => lock(&host.state).kept = kept,
             Err(problem) => host.tell(&Change::Trouble(problem)),
         }
         let config = host
@@ -170,8 +201,6 @@ impl Host {
             Config::default()
         });
         host.use_config(config);
-        host.rebuild();
-        host.refresh(&[]);
         host
     }
 
@@ -326,9 +355,18 @@ impl Host {
 
     /// Look at the sources again. With `changed`, only at these paths.
     pub fn refresh(self: &Arc<Self>, changed: &[String]) {
+        self.look(changed, false);
+    }
+
+    /// Look at everything, also where a plugin thinks that it knows enough.
+    pub fn renew(self: &Arc<Self>) {
+        self.look(&[], true);
+    }
+
+    fn look(self: &Arc<Self>, changed: &[String], fresh: bool) {
         let count = lock(&self.state).found.len();
         for at in 0..count {
-            self.scan(at, changed);
+            self.scan(at, changed, fresh);
         }
         if changed.is_empty() {
             // The list says that it loads.
@@ -336,7 +374,7 @@ impl Host {
         }
     }
 
-    fn scan(self: &Arc<Self>, at: usize, changed: &[String]) {
+    fn scan(self: &Arc<Self>, at: usize, changed: &[String], fresh: bool) {
         let (key, plugin, scan, cancel) = {
             let mut state = lock(&self.state);
             let found = &mut state.found[at];
@@ -351,6 +389,7 @@ impl Host {
                 options: Value::Object(found.source.options.clone()),
                 changed: changed.to_vec(),
                 search: None,
+                fresh,
             };
             let key = found.key.clone();
             (key, found.source.plugin.clone(), scan, found.cancel.clone())
@@ -474,6 +513,7 @@ impl Host {
                 options: Value::Object(source.options),
                 changed: Vec::new(),
                 search: Some(text.to_string()),
+                fresh: false,
             };
             let host = Arc::clone(self);
             let sink = Sink::new(cancel.clone(), move |event| match event {
@@ -513,6 +553,7 @@ impl Host {
         let live = state
             .live
             .values()
+            .chain(state.kept.values())
             .map(|(name, item)| (name.as_str(), item));
         let mut catalog = catalog::build(
             listed.chain(live),
@@ -534,9 +575,9 @@ impl Host {
 
     // -------------------------------------------------------------- marks
 
-    fn read_marks(&self) -> Result<Marks, Problem> {
-        let Some(text) = self.world.read(Place::User, MARKS)? else {
-            return Ok(Marks::new());
+    fn read_user<T: Default + DeserializeOwned>(&self, name: &str) -> Result<T, Problem> {
+        let Some(text) = self.world.read(Place::User, name)? else {
+            return Ok(T::default());
         };
         serde_json::from_str(&text)
             .map_err(|error| Problem::new("Cannot read your tags and notes").because(error))
@@ -555,6 +596,7 @@ impl Host {
             .get(id)
             .map_or_else(|| id.clone(), |entry| entry.item.id.clone());
         let mut state = lock(&self.state);
+        self.keep(&mut state, &id)?;
         let mut marks = state.marks.clone();
         let mark = marks.entry(id.clone()).or_default();
         change(mark);
@@ -567,6 +609,20 @@ impl Host {
         state.marks = marks;
         drop(state);
         self.later();
+        Ok(())
+    }
+
+    /// An item of the live search that the user cared for stays in the list.
+    fn keep(&self, state: &mut State, id: &ItemId) -> Result<(), Problem> {
+        let Some(item) = state.live.get(id).cloned() else {
+            return Ok(());
+        };
+        let mut kept = state.kept.clone();
+        kept.insert(id.clone(), item);
+        let text = serde_json::to_string_pretty(&kept)
+            .map_err(|error| Problem::new("Cannot save your change").because(error))?;
+        self.world.write(Place::User, KEPT, &text)?;
+        state.kept = kept;
         Ok(())
     }
 
@@ -1060,6 +1116,16 @@ mod tests {
         host.search("");
         desk.work();
         assert_eq!(names(&host), ["reef"]);
+
+        // What the user opened stays, also after a restart.
+        host.search("whale");
+        desk.work();
+        host.opened(&ItemId::new("fake:whale")).expect("it saves");
+        host.search("");
+        desk.work();
+        assert_eq!(names(&host), ["reef", "whale"]);
+        let again = Host::start(Arc::clone(&desk) as _, vec![Arc::clone(&fake) as _]);
+        assert_eq!(names(&again), ["reef", "whale"]);
     }
 
     #[test]
@@ -1122,6 +1188,7 @@ mod tests {
         assert!(first.catalog().sources[0].problem.is_some());
         let again = Host::start(Arc::clone(&desk) as _, vec![Arc::clone(&fake) as _]);
         assert_eq!(names(&again), ["half"], "it shows before any plugin ran");
+        assert!(again.catalog().sources[0].loading);
         desk.work();
         *lock(&fake.names) = vec!["reef"];
         again.refresh(&["/one/path".to_string()]);
