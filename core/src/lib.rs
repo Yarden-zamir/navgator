@@ -16,6 +16,7 @@ pub mod list;
 pub mod plugin;
 pub mod problem;
 pub mod query;
+pub mod rank;
 pub mod theme;
 pub mod user;
 pub mod world;
