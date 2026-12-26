@@ -57,6 +57,7 @@ impl TabStrip {
     }
 
     /// A last tab that adds another one.
+    #[allow(clippy::should_implement_trait)] // It builds a strip and adds up nothing.
     pub fn add(mut self, does: impl Into<Does>) -> Self {
         self.add = Some(does.into());
         self

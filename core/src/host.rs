@@ -21,7 +21,7 @@ use serde_json::Value;
 use std::{
     collections::{BTreeMap, HashMap, HashSet},
     sync::{
-        atomic::{AtomicBool, Ordering},
+        atomic::{AtomicBool, AtomicUsize, Ordering},
         Arc, Mutex, MutexGuard, RwLock,
     },
 };
@@ -109,8 +109,8 @@ pub struct Host {
     listeners: RwLock<Vec<Listener>>,
     /// A rebuild is on its way, so more news needs no other one.
     building: AtomicBool,
-    /// Cancels the last live search.
-    search: Mutex<Cancel>,
+    /// The last live search: its cancel, and how many sources still look.
+    search: Mutex<(Cancel, Arc<AtomicUsize>)>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -503,7 +503,9 @@ impl Host {
     /// catalog until the next search. An empty text ends the search.
     pub fn search(self: &Arc<Self>, text: &str) {
         let cancel = Cancel::default();
-        std::mem::replace(&mut *lock(&self.search), cancel.clone()).cancel();
+        let open = Arc::new(AtomicUsize::new(0));
+        let new = (cancel.clone(), Arc::clone(&open));
+        std::mem::replace(&mut *lock(&self.search), new).0.cancel();
         let sources = {
             let mut state = lock(&self.state);
             let had = !state.live.is_empty();
@@ -518,10 +520,12 @@ impl Host {
             let found = state.found.iter();
             found.map(|found| found.source.clone()).collect::<Vec<_>>()
         };
-        for source in sources {
-            let Some(plugin) = self.plugin(&source.plugin) else {
-                continue;
-            };
+        let sources = sources
+            .into_iter()
+            .filter_map(|source| Some((self.plugin(&source.plugin)?, source)))
+            .collect::<Vec<_>>();
+        open.store(sources.len(), Ordering::SeqCst);
+        for (plugin, source) in sources {
             let name = source.name().to_string();
             let scan = Scan {
                 source: name.clone(),
@@ -531,6 +535,7 @@ impl Host {
                 fresh: false,
             };
             let host = Arc::clone(self);
+            let (open, stopped) = (Arc::clone(&open), cancel.clone());
             let sink = Sink::new(cancel.clone(), move |event| match event {
                 Event::Item(Batch::Put(items)) => {
                     let mut state = lock(&host.state);
@@ -540,12 +545,30 @@ impl Host {
                     drop(state);
                     host.later();
                 }
-                Event::Done(Err(problem)) => host.tell(&Change::Trouble(problem)),
-                _ => {}
+                Event::Done(result) => {
+                    let last = open.fetch_sub(1, Ordering::SeqCst) == 1;
+                    // Nobody waits for a search that was replaced.
+                    if stopped.is_cancelled() {
+                        return;
+                    }
+                    if let Err(problem) = result {
+                        host.tell(&Change::Trouble(problem));
+                    }
+                    if last {
+                        // The front end stops to say that it searches.
+                        host.later();
+                    }
+                }
+                Event::Item(_) => {}
             });
             self.world
                 .spawn(true, Box::new(move || plugin.scan(&scan, sink)));
         }
+    }
+
+    /// A live search still runs. A change of the catalog follows its end.
+    pub fn searching(&self) -> bool {
+        lock(&self.search).1.load(Ordering::SeqCst) > 0
     }
 
     /// Build the catalog soon. Many calls in a row build it once.
@@ -1136,7 +1159,9 @@ mod tests {
         let host = host(&desk, &fake);
         host.search("whale");
         host.search("shark");
+        assert!(host.searching());
         desk.work();
+        assert!(!host.searching());
         assert_eq!(
             names(&host),
             ["reef", "shark"],

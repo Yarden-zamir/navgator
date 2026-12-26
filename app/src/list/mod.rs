@@ -70,6 +70,8 @@ pub struct ListPane {
     pub scroll: UniformListScrollHandle,
     pub focused: bool,
     pub busy: bool,
+    /// The sources look for more than their lists hold.
+    pub beyond: bool,
     pub narrow: bool,
     /// The width of the pane in rems.
     pub width: f32,
@@ -101,6 +103,7 @@ impl ListPane {
             scroll: UniformListScrollHandle::new(),
             focused: true,
             busy: false,
+            beyond: false,
             narrow: false,
             width: 40.,
             _changes: changes,
@@ -153,6 +156,7 @@ impl ListPane {
         self.search
             .update(cx, |search, _| search.set_catalog(&catalog));
         self.busy = self.catalog.sources.iter().any(|source| source.loading);
+        self.beyond = self.host.searching();
         self.rebuild(cx);
     }
 
@@ -317,10 +321,12 @@ impl ListPane {
     /// The child that a folded row speaks for: the one that made it recent,
     /// or the last one of a repo that has no files of its own.
     pub fn stands_for(&self, row: &ItemRow) -> Option<usize> {
-        if row.open != Some(false) {
+        let entry = &self.catalog.entries[row.entry];
+        // A search unfolds by itself. That must not change what Enter opens.
+        let by_hand = self.ask.open.get(&entry.item.id) == Some(&true);
+        if row.open.is_none() || by_hand {
             return None;
         }
-        let entry = &self.catalog.entries[row.entry];
         if entry.item.kind == kind::GROUP {
             return None;
         }

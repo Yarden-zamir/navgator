@@ -85,8 +85,17 @@ fn picture(subject: Subject, ui: &Ui) -> Option<Div> {
 pub fn icon(icon: &Icon, name: &str, ui: &Ui) -> Div {
     match icon {
         Icon::Glyph(sign) => glyph(sign.clone(), ui),
-        _ => picture(Subject::Icon(icon), ui).unwrap_or_else(|| tile(name, ui)),
+        _ => picture(Subject::Icon(icon), ui).unwrap_or_else(|| match icon {
+            Icon::App(app) => tile(app_name(app), ui),
+            _ => tile(name, ui),
+        }),
     }
+}
+
+/// `Xcode` for `/Applications/Xcode.app` and for `com.apple.Xcode`.
+fn app_name(app: &str) -> &str {
+    let file = app.trim_end_matches(".app").rsplit('/').next();
+    file.and_then(|name| name.rsplit('.').next()).unwrap_or(app)
 }
 
 /// The icon of an item: its picture, its own glyph, or a sign for what it is.
@@ -152,4 +161,16 @@ pub fn language(name: &str, palette: &Palette) -> Option<(&'static str, Hsla)> {
         _ => return None,
     };
     Some((sign, palette.hue(hue / 360.)))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::app_name;
+
+    #[test]
+    fn an_app_has_a_name_in_every_form() {
+        for app in ["/Applications/Xcode.app", "com.apple.Xcode", "Xcode"] {
+            assert_eq!(app_name(app), "Xcode");
+        }
+    }
 }

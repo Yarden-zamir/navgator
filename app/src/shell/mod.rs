@@ -1,5 +1,6 @@
 //! The whole app: two panes, the footer, and what lies above them.
 
+mod cards;
 mod commands;
 mod config;
 mod draw;
@@ -12,7 +13,7 @@ mod state;
 mod tasks;
 
 pub use form::{Done, Form, FormField};
-pub use overlay::{Menu, Overlay};
+pub use overlay::{Again, Menu, Overlay};
 pub use state::Saved;
 pub use tasks::Run;
 
@@ -495,6 +496,7 @@ impl Shell {
                     String::new()
                 };
                 this.host.search(&text);
+                this.list.update(cx, |list, cx| list.refresh(cx));
             });
         }));
     }

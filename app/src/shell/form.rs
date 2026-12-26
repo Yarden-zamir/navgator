@@ -171,6 +171,7 @@ impl FormField {
 }
 
 impl Shell {
+    #[allow(clippy::too_many_arguments)] // They are the parts of a form.
     fn show_form(
         &mut self,
         title: impl Into<SharedString>,
@@ -241,7 +242,7 @@ impl Shell {
             turn: 0,
             _changes: changes,
         };
-        self.show_overlay(Overlay::Form(form), window, cx);
+        self.show_overlay(Overlay::Form(Box::new(form)), window, cx);
         self.form_changed(window, cx);
     }
 

@@ -7,9 +7,9 @@ pub fn age(now: i64, then: i64) -> String {
     const DAY: i64 = 24 * HOUR;
     let seconds = (now - then).max(0);
     let (unit, name) = match seconds {
-        ..MINUTE => return "now".to_string(),
-        ..HOUR => (MINUTE, "m"),
-        ..DAY => (HOUR, "h"),
+        _ if seconds < MINUTE => return "now".to_string(),
+        _ if seconds < HOUR => (MINUTE, "m"),
+        _ if seconds < DAY => (HOUR, "h"),
         _ if seconds < 14 * DAY => (DAY, "d"),
         _ if seconds < 60 * DAY => (7 * DAY, "w"),
         _ if seconds < 365 * DAY => (30 * DAY, "mo"),

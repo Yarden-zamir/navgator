@@ -1,10 +1,7 @@
 //! The settings that people change often, and where the items come from. The
 //! rest is in the config file.
 
-use super::{
-    draw::{segments, source_sign},
-    Overlay, Shell,
-};
+use super::{cards::segments, draw::source_sign, Again, Overlay, Shell};
 use crate::{
     choice::{self, Choice, Pick},
     components::{glyph, icon, spinner, Button, Dialog, Kind},
@@ -111,7 +108,7 @@ impl Shell {
                 .children(bad.map(|problem| {
                     Button::new(format!("why-{index}"), "Why", Kind::Plain).on_click(cx.listener(
                         move |this, _, window, cx| {
-                            let overlay = Overlay::Problem(problem.clone(), None);
+                            let overlay = Overlay::Problem(problem.clone(), Again::Look);
                             this.show_overlay(overlay, window, cx);
                         },
                     ))

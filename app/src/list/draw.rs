@@ -24,7 +24,7 @@ use std::ops::Range;
 impl Render for ListPane {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let ui = Ui::get(cx).clone();
-        let header = self.header(&ui);
+        let header = self.header(&ui, cx);
         let popover = self
             .search
             .update(cx, |search, cx| search.popover(cx))
@@ -45,7 +45,7 @@ impl Render for ListPane {
 }
 
 impl ListPane {
-    fn header(&self, ui: &Ui) -> Div {
+    fn header(&self, ui: &Ui, cx: &Context<Self>) -> Div {
         let palette = ui.palette;
         let last = self.lines.len().saturating_sub(1).max(1);
         let look = self.at as f32 / last as f32;
@@ -64,6 +64,7 @@ impl ListPane {
                     .w(rems(1.95)),
             )
             .child(div().flex_1().min_w_0().h_full().child(self.search.clone()))
+            .when(self.beyond, |header| header.child(spinner("beyond", cx)))
             .when(searching, |header| {
                 header.child(
                     div()
@@ -119,6 +120,17 @@ impl ListPane {
             .items_start()
             .gap(rems(0.6))
             .text_color(ui.palette.muted);
+        if self.beyond {
+            return page
+                .child(
+                    div()
+                        .flex()
+                        .gap(rems(0.5))
+                        .child(spinner("look-beyond", cx))
+                        .child("Not in your lists. Asking the sources"),
+                )
+                .into_any_element();
+        }
         if text.is_empty() && self.busy {
             return page
                 .child(
@@ -162,6 +174,12 @@ impl ListPane {
             Line::Row(Row::More { hidden, depth, .. }) => self
                 .clicks(at, frame, cx)
                 .child(self.indent(*depth, ui))
+                // Where the names of the others start.
+                .child(
+                    div()
+                        .flex_none()
+                        .w(rems(0.75 + ui.size.gap + ui.size.icon * 1.2)),
+                )
                 .child(
                     div()
                         .text_size(rems(ui.size.small))
@@ -328,7 +346,7 @@ impl ListPane {
                 )
             })
             .children(self.tags(at, entry, strong, ui, cx))
-            .children(self.count(entry, row, ui).map(|count| small(count)))
+            .children(self.count(entry, row, ui).map(small))
             .child(
                 div()
                     .relative()

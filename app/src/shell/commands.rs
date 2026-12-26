@@ -74,7 +74,12 @@ impl Shell {
                 let group = !self.config.list.group;
                 self.set("list.group", &group.into(), window, cx);
             }
-            Command::Remotes => self.start_named("remotes", window, cx),
+            // The preview of git lists them. It takes this command itself when
+            // it can show them at once.
+            Command::Remotes => {
+                self.focus(PaneId::Preview, window, cx);
+                self.say("The Git preview lists the branches", window, cx);
+            }
             Command::Commands => {
                 self.focus(PaneId::List, window, cx);
                 self.set_search(">", window, cx);
@@ -92,7 +97,7 @@ impl Shell {
             Command::NormalSize => self.zoom(|saved| saved.zoom = 1., window, cx),
             Command::Refresh => {
                 self.looked = self.host.world().now();
-                self.host.refresh(&[]);
+                self.host.renew();
             }
             Command::Back => self.back(window, cx),
             Command::Leave => self.dismiss(false, window, cx),
