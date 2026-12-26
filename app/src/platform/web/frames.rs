@@ -18,6 +18,7 @@ struct Frames {
     open: Vec<(String, HtmlIFrameElement)>,
     shown: Option<String>,
     covered: bool,
+    dark: bool,
     /// The app says something at the lower edge.
     says: bool,
 }
@@ -55,6 +56,7 @@ pub fn load(url: &str, loaded: impl FnOnce() + 'static) {
     let inside = frame.clone();
     let done = Closure::once_into_js(move || {
         give_back_the_keyboard(&inside);
+        dress(&inside, FRAMES.with_borrow(|frames| frames.dark));
         loaded();
     });
     frame.set_onload(Some(done.unchecked_ref()));
@@ -122,12 +124,26 @@ pub fn make_room(covered: bool, says: bool) {
 }
 
 pub fn look(dark: bool) {
-    let scheme = if dark { "dark" } else { "light" };
-    FRAMES.with_borrow(|frames| {
-        for (_, frame) in &frames.open {
-            set(frame, "color-scheme", scheme);
+    FRAMES.with_borrow_mut(|frames| {
+        if frames.dark != dark {
+            frames.dark = dark;
+            for (_, frame) in &frames.open {
+                dress(frame, dark);
+            }
         }
     });
+}
+
+/// Tell a site to be light or dark, whatever the system says.
+fn dress(frame: &HtmlIFrameElement, dark: bool) {
+    let page = frame
+        .content_document()
+        .and_then(|page| page.document_element());
+    if let Some(page) = page {
+        let scheme = if dark { "dark" } else { "light" };
+        // It only fails for a name that is not valid.
+        let _ = page.set_attribute("style", &format!("color-scheme:{scheme}"));
+    }
 }
 
 impl Frames {

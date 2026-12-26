@@ -32,10 +32,14 @@ const browser = await chromium.launch({
 async function shoot(name, size, query, steps, clip) {
   const context = await browser.newContext({ viewport: null });
   const page = await context.newPage();
-  // The window has no bars, so its size is that of the page.
+  // Bounds belong to the window, whose bars take a part of them.
   const cdp = await context.newCDPSession(page);
   const { windowId } = await cdp.send("Browser.getWindowForTarget");
-  await cdp.send("Browser.setWindowBounds", { windowId, bounds: { ...size } });
+  const bounds = (width, height) => cdp.send("Browser.setWindowBounds", { windowId, bounds: { width, height } });
+  await bounds(size.width, size.height);
+  const [width, height] = await page.evaluate(() => [innerWidth, innerHeight]);
+  await bounds(2 * size.width - width, 2 * size.height - height);
+  await page.waitForFunction(({ width, height }) => innerWidth === width && innerHeight === height, size);
   await page.goto(at + query);
   await page.waitForFunction(() => performance.getEntriesByName("shown").length, null, { timeout: 30_000 });
   await page.waitForTimeout(1600);
