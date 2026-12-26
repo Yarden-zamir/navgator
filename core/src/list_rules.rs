@@ -15,6 +15,8 @@ pub enum HiddenReason {
     UserMark,
     /// A config rule hid this item.
     Rule { index: usize, when: String },
+    /// Something above it is hidden: its name.
+    Below(String),
 }
 
 /// How many items in `catalog` match `when` at timestamp `now`.
@@ -164,7 +166,11 @@ pub fn why_hidden(
             index,
             when: rules[index].when.clone(),
         }),
-        _ => None,
+        _ => {
+            let parent = &catalog.entries[entry.parent?];
+            let below = entry.hidden && parent.hidden;
+            below.then(|| HiddenReason::Below(parent.item.name.clone()))
+        }
     }
 }
 

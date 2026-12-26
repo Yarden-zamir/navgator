@@ -15,45 +15,68 @@ pub(super) enum Miss {
     Later,
 }
 
+#[derive(Debug)]
 struct Got {
     bytes: Vec<u8>,
     /// Where it came from after all redirects.
     from: Url,
 }
 
-/// `curl` comes with macOS and knows its proxies and certificates.
+const REDIRECTS: usize = 5;
+
+/// Follow the redirects here and not in `curl`, so that each address is
+/// checked before anyone asks there.
 fn get(url: &Url) -> Result<Got, Miss> {
+    follow(url, ask)
+}
+
+fn follow(url: &Url, ask: impl Fn(&Url) -> Result<Answer, Miss>) -> Result<Got, Miss> {
     let private = address::is_private(url);
+    let mut from = url.clone();
+    for _ in 0..=REDIRECTS {
+        let to = match ask(&from)? {
+            Answer::Bytes(bytes) => return Ok(Got { bytes, from }),
+            Answer::Redirect(to) => address::web(&to).ok_or(Miss::Gone)?,
+        };
+        if !private && address::is_private(&to) {
+            return Err(Miss::Gone);
+        }
+        from = to;
+    }
+    Err(Miss::Gone)
+}
+
+enum Answer {
+    Bytes(Vec<u8>),
+    Redirect(String),
+}
+
+/// `curl` comes with macOS and knows its proxies and certificates.
+fn ask(url: &Url) -> Result<Answer, Miss> {
     let output = Command::new("/usr/bin/curl")
         // Not the settings of the user, which can print more than the file.
         .arg("-q")
-        .args(["--silent", "--location", "--max-redirs", "5", "--globoff"])
-        .args(["--proto", "=http,https", "--proto-redir", "=http,https"])
+        .args(["--silent", "--globoff", "--proto", "=http,https"])
         .args(["--connect-timeout", "5", "--max-time", "15"])
         .args(["--max-filesize", LARGEST, "--compressed"])
-        .args(["--write-out", "%{stderr}%{http_code} %{url_effective}"])
+        .args(["--write-out", "%{stderr}%{http_code} %{redirect_url}"])
         .args(["--url", url.as_str()])
         .stdin(Stdio::null())
         .output()
         .map_err(|_| Miss::Later)?;
     let news = String::from_utf8_lossy(&output.stderr);
-    let (code, from) = news.trim().split_once(' ').ok_or(Miss::Later)?;
+    let (code, to) = news.trim_start().split_once(' ').ok_or(Miss::Later)?;
     let code = code.parse::<u16>().map_err(|_| Miss::Later)?;
     match code {
-        200..=299 if output.status.success() => {}
+        200..=299 if output.status.success() => Ok(Answer::Bytes(output.stdout)),
+        301 | 302 | 303 | 307 | 308 if !to.trim().is_empty() => {
+            Ok(Answer::Redirect(to.trim().to_string()))
+        }
         // Too many requests, or a server in trouble.
-        429 | 500.. | 0 => return Err(Miss::Later),
-        200..=299 if output.status.code() != Some(63) => return Err(Miss::Later),
-        _ => return Err(Miss::Gone),
+        429 | 500.. | 0 => Err(Miss::Later),
+        200..=299 if output.status.code() != Some(63) => Err(Miss::Later),
+        _ => Err(Miss::Gone),
     }
-    let from = address::web(from).ok_or(Miss::Gone)?;
-    if !private && address::is_private(&from) {
-        return Err(Miss::Gone);
-    }
-    Ok(Got {
-        bytes: output.stdout,
-        from,
-    })
 }
 
 pub(super) fn picture(url: &str, px: u32) -> Result<Vec<u8>, Miss> {
@@ -227,6 +250,14 @@ fn attributes(tag: &str) -> Vec<(String, String)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::{
+        io::{Read, Write},
+        net::TcpListener,
+        sync::{
+            atomic::{AtomicUsize, Ordering},
+            Arc,
+        },
+    };
 
     #[test]
     fn the_best_icon_of_a_page_comes_first() {
@@ -265,6 +296,59 @@ mod tests {
             let url = Url::parse(url).expect("an address");
             assert_eq!(photo(&url), Err(Miss::Gone), "{url}");
         }
+    }
+
+    /// Answers each request with `answer`, and counts them.
+    fn server(answer: impl Fn(&str) -> String + Send + 'static) -> (String, Arc<AtomicUsize>) {
+        let listener = TcpListener::bind("127.0.0.1:0").expect("a port");
+        let address = format!("http://{}", listener.local_addr().expect("an address"));
+        let asked = Arc::new(AtomicUsize::new(0));
+        let count = Arc::clone(&asked);
+        std::thread::spawn(move || {
+            for stream in listener.incoming() {
+                let mut stream = stream.expect("a request");
+                let mut text = [0; 2_048];
+                let size = stream.read(&mut text).expect("readable");
+                let text = String::from_utf8_lossy(&text[..size]).into_owned();
+                count.fetch_add(1, Ordering::SeqCst);
+                let path = text.split(' ').nth(1).unwrap_or_default();
+                stream.write_all(answer(path).as_bytes()).expect("writable");
+            }
+        });
+        (address, asked)
+    }
+
+    #[test]
+    fn a_redirect_never_leads_into_the_own_network() {
+        let (inside, asked) = server(|_| "HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nhi".into());
+        let public = Url::parse("https://tides.example.com/icon.png").expect("an address");
+        let to = inside.clone();
+        // The first answer comes from outside, the next ones from the network.
+        let got = follow(&public, |url| match url == &public {
+            true => Ok(Answer::Redirect(to.clone())),
+            false => ask(url),
+        });
+        assert_eq!(got.err(), Some(Miss::Gone));
+        assert_eq!(asked.load(Ordering::SeqCst), 0, "nobody asked there");
+        let direct = follow(&Url::parse(&inside).expect("an address"), ask);
+        assert_eq!(direct.map(|got| got.bytes).ok(), Some(b"hi".to_vec()));
+    }
+
+    #[test]
+    fn redirects_lead_on_and_come_to_an_end() {
+        let (start, asked) = server(|path| match path {
+            "/a" => "HTTP/1.1 302 Found\r\nLocation: /b/c\r\nContent-Length: 0\r\n\r\n".into(),
+            "/b/c" => "HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nhi".into(),
+            _ => "HTTP/1.1 301 Moved\r\nLocation: /loop\r\nContent-Length: 0\r\n\r\n".into(),
+        });
+        let url = |path: &str| Url::parse(&format!("{start}{path}")).expect("an address");
+        let got = get(&url("/a")).expect("a picture");
+        assert_eq!(
+            (got.bytes.as_slice(), got.from.path()),
+            (&b"hi"[..], "/b/c")
+        );
+        assert_eq!(get(&url("/loop")).err(), Some(Miss::Gone));
+        assert_eq!(asked.load(Ordering::SeqCst), 2 + REDIRECTS + 1);
     }
 
     #[test]

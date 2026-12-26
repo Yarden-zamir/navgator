@@ -107,6 +107,7 @@ fn item(repo: &Repo, parent: &Item, remote: Option<&str>, branch: &str) -> Item 
             }
         }
         None => {
+            item.url = repo.remote().and_then(|remote| remote.page());
             item.flags.insert(flag::LOCAL.to_string());
         }
     }

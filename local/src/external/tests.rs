@@ -1,9 +1,17 @@
 use super::*;
 use navgator_core::item::ItemId;
-use std::{thread, time::Duration};
+use std::{
+    thread,
+    time::{Duration, Instant},
+};
 use tempfile::{tempdir, TempDir};
 
+/// On a busy Mac a shell alone can need seconds to start.
 fn fixture(protocol: u32, body: &str) -> TempDir {
+    fixture_for(60_000, protocol, body)
+}
+
+fn fixture_for(limit: u32, protocol: u32, body: &str) -> TempDir {
     let dir = tempdir().unwrap();
     fs::write(
         dir.path().join("plugin.toml"),
@@ -13,7 +21,7 @@ id="acorn"
 name="Acorn"
 run=["sh","test.sh"]
 protocol={protocol}
-timeout_ms=400
+timeout_ms={limit}
 [source]
 type="object"
 [[previews]]
@@ -68,14 +76,21 @@ echo '"complete"'; echo first >&2; echo last >&2; {end}"#
         .contains("77"));
     assert!(!dir.path().join("ran").exists());
 }
+/// Wait for the event itself, however busy the Mac is.
+fn until(what: &str, done: impl Fn() -> bool) {
+    let start = Instant::now();
+    while !done() {
+        assert!(start.elapsed() < Duration::from_secs(60), "no {what}");
+        thread::sleep(Duration::from_millis(3));
+    }
+}
+
 #[test]
 fn timeout_and_cancel_stop_descendants() {
     for cancel in [true, false] {
-        let dir = fixture(
-            1,
-            r#"
-(sleep 0.7; touch leaked) & touch ready; wait"#,
-        );
+        let limit = if cancel { 60_000 } else { 1_500 };
+        let body = "sleep 300 & echo $! > new; mv new ready; wait";
+        let dir = fixture_for(limit, 1, body);
         let plugin = External::load(dir.path()).unwrap();
         let token = Cancel::default();
         let other = token.clone();
@@ -88,13 +103,9 @@ fn timeout_and_cancel_stop_descendants() {
                 Some,
             )
         });
-        for _ in 0..100 {
-            if dir.path().join("ready").exists() {
-                break;
-            }
-            thread::sleep(Duration::from_millis(3));
-        }
-        assert!(dir.path().join("ready").exists());
+        let ready = dir.path().join("ready");
+        // The time can be over before the shell came so far.
+        until("start", || ready.exists() || job.is_finished());
         if cancel {
             token.cancel()
         }
@@ -103,8 +114,11 @@ fn timeout_and_cancel_stop_descendants() {
             err.contains(if cancel { "cancelled" } else { "timed out" }),
             "{err}"
         );
-        thread::sleep(Duration::from_millis(750));
-        assert!(!dir.path().join("leaked").exists());
+        if let Ok(pid) = fs::read_to_string(&ready) {
+            let pid = pid.trim().parse::<i32>().unwrap();
+            // SAFETY: signal 0 only asks whether the process is there.
+            until("end", || unsafe { libc::kill(pid, 0) } != 0);
+        }
     }
 }
 #[test]

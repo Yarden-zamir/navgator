@@ -17,6 +17,8 @@ pub struct Event {
     pub path: PathBuf,
     /// The system lost count: anything below can be different.
     pub lost: bool,
+    /// Grows with each event of this Mac, also over a restart.
+    pub id: u64,
 }
 
 type Call = Box<dyn Fn(Vec<Event>) + Send + Sync>;
@@ -40,6 +42,8 @@ const NO_DEFER: u32 = 0x2;
 const WATCH_ROOT: u32 = 0x4;
 /// `MustScanSubDirs`, `UserDropped`, `KernelDropped` and `RootChanged`.
 const LOST: u32 = 0x1 | 0x2 | 0x4 | 0x20;
+/// Not a change: the old events end here.
+const HISTORY_DONE: u32 = 0x10;
 
 #[link(name = "CoreServices", kind = "framework")]
 extern "C" {
@@ -52,6 +56,7 @@ extern "C" {
         latency: f64,
         flags: u32,
     ) -> Ref;
+    fn FSEventsGetCurrentEventId() -> u64;
     fn FSEventStreamSetDispatchQueue(stream: Ref, queue: Ref);
     fn FSEventStreamStart(stream: Ref) -> u8;
     fn FSEventStreamStop(stream: Ref);
@@ -95,19 +100,31 @@ pub struct Stream {
 // `Send` and `Sync`.
 unsafe impl Send for Stream {}
 
+/// The last event of this Mac.
+pub fn last() -> u64 {
+    // SAFETY: a plain question without arguments.
+    unsafe { FSEventsGetCurrentEventId() }
+}
+
 impl Stream {
     /// Call `call` after changes in or below the folders, at most once in
     /// `latency` seconds. `None` when the system cannot watch them.
+    ///
+    /// With `since`, it starts with what happened after that event, also
+    /// while nobody watched.
     ///
     /// `call` runs on a queue of the system and must not drop the stream.
     pub fn new(
         folders: &[PathBuf],
         latency: f64,
+        since: Option<u64>,
         call: impl Fn(Vec<Event>) + Send + Sync + 'static,
     ) -> Option<Self> {
         if folders.is_empty() {
             return None;
         }
+        // The disk of another Mac can have a number from the future.
+        let since = since.filter(|since| *since <= last()).unwrap_or(SINCE_NOW);
         let call: *mut Call = Box::into_raw(Box::new(Box::new(call)));
         // SAFETY: each object that a `Create` gives is released once. The
         // array keeps its strings and the stream keeps the array. `call`
@@ -142,7 +159,7 @@ impl Stream {
                 heard,
                 &context,
                 paths,
-                SINCE_NOW,
+                since,
                 latency,
                 NO_DEFER | WATCH_ROOT,
             );
@@ -186,21 +203,56 @@ extern "C" fn heard(
     count: usize,
     paths: *mut c_void,
     flags: *const u32,
-    _ids: *const u64,
+    ids: *const u64,
 ) {
     // SAFETY: `info` is the `call` of a stream that still exists. Without
-    // `UseCFTypes`, `paths` is an array of `count` C strings, and `flags` has
-    // as many numbers.
+    // `UseCFTypes`, `paths` is an array of `count` C strings, and `flags` and
+    // `ids` have as many numbers.
     let (call, events) = unsafe {
         let paths = paths.cast::<*const c_char>();
-        let events = (0..count).map(|at| {
+        let events = (0..count).filter(|at| *flags.add(*at) & HISTORY_DONE == 0);
+        let events = events.map(|at| {
             let path = CStr::from_ptr(*paths.add(at)).to_bytes();
             Event {
                 path: PathBuf::from(OsStr::from_bytes(path)),
                 lost: *flags.add(at) & LOST != 0,
+                id: *ids.add(at),
             }
         });
         (&*info.cast::<Call>(), events.collect())
     };
     call(events);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::{fs, sync::mpsc, time::Duration};
+
+    #[test]
+    fn a_stream_can_start_in_the_past() {
+        let folder = tempfile::tempdir().expect("a folder");
+        let root = folder.path().canonicalize().expect("a path");
+        fs::create_dir_all(root.join("a/b")).expect("a folder");
+        let before = last();
+        fs::write(root.join("a/b/x"), "").expect("written");
+        // Nobody watched until here.
+        let (send, news) = mpsc::channel();
+        let _stream = Stream::new(
+            std::slice::from_ref(&root),
+            0.1,
+            Some(before),
+            move |events| {
+                // The test ends before the stream does.
+                let _ = send.send(events);
+            },
+        );
+        loop {
+            let events = news.recv_timeout(Duration::from_secs(60)).expect("news");
+            if events.iter().any(|event| event.path == root.join("a/b")) {
+                assert!(events.iter().all(|event| event.id >= before));
+                return;
+            }
+        }
+    }
 }

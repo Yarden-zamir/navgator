@@ -291,16 +291,35 @@ impl Repo {
 
     // --------------------------------------------------------------- refs
 
-    pub fn default_branch(&self) -> Option<String> {
-        if let Some(remote) = self.remote_name() {
-            let file = self.common.join(format!("refs/remotes/{remote}/HEAD"));
-            if let Ok(text) = fs::read_to_string(file) {
-                let name = text.trim().strip_prefix("ref:").map(str::trim);
-                let start = format!("refs/remotes/{remote}/");
-                if let Some(branch) = name.and_then(|name| name.strip_prefix(&start)) {
-                    return Some(branch.to_string());
-                }
+    /// The default branch as the remote says it. The files can be missing.
+    fn remote_default(&self) -> Option<String> {
+        let remote = self.remote_name()?;
+        let file = self.common.join(format!("refs/remotes/{remote}/HEAD"));
+        let text = fs::read_to_string(file).ok()?;
+        let name = text.trim().strip_prefix("ref:")?.trim();
+        let branch = name.strip_prefix(&format!("refs/remotes/{remote}/"))?;
+        Some(branch.to_string())
+    }
+
+    /// `branch` is the default branch for sure, and not only the best guess:
+    /// what is in it, the owner of the repo let in.
+    pub fn is_default(&self, branch: &str) -> bool {
+        let known = match self.remote_default() {
+            Some(default) => default == branch,
+            // HEAD of a clone is what someone works on, such as a pull request.
+            None if self.layout == Layout::Clone => {
+                matches!(branch, "main" | "master" | "trunk")
             }
+            None => self.default_branch().as_deref() == Some(branch),
+        };
+        // The branch of a stranger can have the same name.
+        let followed = self.upstream(branch);
+        known && followed.is_none_or(|it| Some(it) == self.remote_name().zip(Some(branch)))
+    }
+
+    pub fn default_branch(&self) -> Option<String> {
+        if let Some(branch) = self.remote_default() {
+            return Some(branch);
         }
         // HEAD of a repo without files of its own says what a clone checks
         // out. In a clone it is only what the user works on now.

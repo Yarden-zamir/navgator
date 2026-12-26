@@ -2,10 +2,12 @@
 
 use navgator_core::{plugin::Cancel, problem::Problem};
 use std::{
-    io::{ErrorKind, Read},
+    env,
+    io::{self, ErrorKind, Read},
     os::unix::process::CommandExt,
-    path::Path,
-    process::{Command, Stdio},
+    path::{Path, PathBuf},
+    process::{Child, Command, ExitStatus, Stdio},
+    sync::mpsc::{self, RecvTimeoutError},
     thread,
     time::{Duration, Instant},
 };
@@ -13,7 +15,7 @@ use std::{
 /// A preview that takes longer is no preview.
 const PATIENCE: Duration = Duration::from_secs(20);
 /// More than anyone reads.
-const LARGEST: u64 = 1 << 20;
+const LARGEST: usize = 1 << 20;
 
 pub fn output(
     program: &str,
@@ -35,11 +37,6 @@ fn output_for(
     let mut command = Command::new(program);
     command
         .args(args)
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        // What it starts ends with it.
-        .process_group(0)
         // It writes into a pipe, but the preview can show colors.
         .envs([
             ("CLICOLOR_FORCE", "1"),
@@ -57,63 +54,218 @@ fn output_for(
         }
         command.current_dir(folder);
     }
-    let mut child = command.spawn().map_err(|error| match error.kind() {
-        ErrorKind::NotFound => Problem::new(format!("{program} is not installed")),
-        _ => problem().because(error),
-    })?;
-    let read = |pipe: Option<Box<dyn Read + Send>>| {
-        thread::spawn(move || {
-            let mut bytes = Vec::new();
-            // What came before an error of the pipe still counts.
-            if let Some(pipe) = pipe {
-                let _ = pipe.take(LARGEST).read_to_end(&mut bytes);
-            }
-            String::from_utf8_lossy(&bytes).into_owned()
-        })
+    let task = Task {
+        command,
+        limit: patience,
+        cancel: Some(cancel),
+        say: &|_| {},
+        enough: &|out| out.len() >= LARGEST,
     };
-    let out = read(child.stdout.take().map(|pipe| Box::new(pipe) as _));
-    let err = read(child.stderr.take().map(|pipe| Box::new(pipe) as _));
-    let start = Instant::now();
-    // The pipes close when it ends, or when it wrote more than we read.
-    let stopped = loop {
-        if cancel.is_cancelled() {
-            break Some("Stopped".to_string());
-        }
-        if start.elapsed() > patience {
-            break Some(format!("No end after {} seconds", patience.as_secs()));
-        }
-        if out.is_finished() && err.is_finished() {
-            break None;
-        }
-        thread::sleep(Duration::from_millis(5));
+    let text = |mut out: Vec<u8>| {
+        out.truncate(LARGEST);
+        String::from_utf8_lossy(&out).into_owned()
     };
-    if stopped.is_some() {
-        end(&child);
-    }
-    let status = child.wait().map_err(|error| problem().because(error))?;
-    let (out, err) = (
-        out.join().unwrap_or_default(),
-        err.join().unwrap_or_default(),
-    );
-    if let Some(why) = stopped {
-        return Err(problem().because(why).try_again());
-    }
-    // With a full pipe, the end of the program is ours.
-    if status.success() || out.len() as u64 >= LARGEST {
-        return Ok(out);
-    }
-    let said = [err, out].into_iter().find(|text| !text.trim().is_empty());
-    let said = said.unwrap_or_else(|| status.to_string());
-    let last = said.trim().lines().rev().take(8).collect::<Vec<_>>();
-    let last = last.into_iter().rev().collect::<Vec<_>>().join("\n");
-    Err(problem().because(strip(&last)).try_again())
+    task.run().map(text).map_err(|end| match end {
+        End::Missing => Problem::new(format!("{program} is not installed")),
+        End::NotStarted(error) => problem().because(error),
+        End::Cancelled => problem().because("Stopped").try_again(),
+        End::Slow => {
+            let why = format!("No end after {} seconds", patience.as_secs());
+            problem().because(why).try_again()
+        }
+        End::Bad { status, out, said } => {
+            let said = [said.join("\n"), text(out)].into_iter();
+            let mut said = said.map(|text| text.trim().to_string());
+            let said = said.find(|text| !text.is_empty());
+            let said = said.unwrap_or_else(|| status.to_string());
+            let lines = said.lines().collect::<Vec<_>>();
+            let last = lines[lines.len().saturating_sub(8)..].join("\n");
+            problem().because(strip(&last)).try_again()
+        }
+    })
 }
 
-fn end(child: &std::process::Child) {
-    // SAFETY: the child leads a group of its own, and nobody waited for it yet,
-    // so its number cannot belong to someone else.
-    unsafe {
-        libc::kill(-(child.id() as i32), libc::SIGKILL);
+/// A program that cannot outlive its time, whatever it does with its output
+/// or leaves behind.
+pub struct Task<'a> {
+    pub command: Command,
+    pub limit: Duration,
+    pub cancel: Option<&'a Cancel>,
+    /// Hears each line of messages at once.
+    pub say: &'a dyn Fn(&str),
+    /// The program may stop when it printed this.
+    pub enough: &'a dyn Fn(&[u8]) -> bool,
+}
+
+/// Why there is no result.
+#[derive(Debug)]
+pub enum End {
+    Missing,
+    NotStarted(io::Error),
+    Cancelled,
+    Slow,
+    /// It ended by itself and said that it failed.
+    Bad {
+        status: ExitStatus,
+        out: Vec<u8>,
+        /// The lines of its messages.
+        said: Vec<String>,
+    },
+}
+
+enum News {
+    Out(Vec<u8>),
+    Err(Vec<u8>),
+}
+
+impl Task<'_> {
+    pub fn run(mut self) -> Result<Vec<u8>, End> {
+        self.command
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .env("PATH", path());
+        // SAFETY: `setsid` is a plain system call that is safe after a fork. The
+        // program gets its own group, so `stop` reaches all of it, and no
+        // terminal, so ssh cannot wait for a password there.
+        unsafe {
+            self.command.pre_exec(|| {
+                libc::setsid();
+                Ok(())
+            });
+        }
+
+        let child = self.command.spawn();
+        let mut child = child.map_err(|error| match error.kind() {
+            ErrorKind::NotFound => End::Missing,
+            _ => End::NotStarted(error),
+        })?;
+        let (send, news) = mpsc::channel();
+        let out = child.stdout.take().expect("stdout is piped");
+        let err = child.stderr.take().expect("stderr is piped");
+        listen(out, send.clone(), News::Out);
+        listen(err, send, News::Err);
+
+        let end = Instant::now() + self.limit;
+        let (mut out, mut err) = (Vec::new(), Lines::default());
+        // Something that the program left behind can hold its output open. Then
+        // the end of the program itself counts, after a short grace.
+        let mut ended: Option<Instant> = None;
+        loop {
+            match news.recv_timeout(Duration::from_millis(20)) {
+                Ok(News::Out(bytes)) => {
+                    out.extend(bytes);
+                    if (self.enough)(&out) {
+                        if ended.is_none() {
+                            stop(&mut child);
+                        }
+                        return Ok(out);
+                    }
+                }
+                Ok(News::Err(bytes)) => err.add(&bytes, self.say),
+                Err(RecvTimeoutError::Disconnected) => {
+                    // Usually the end, but a program can close its output early.
+                    if ended.is_some() || matches!(child.try_wait(), Ok(Some(_))) {
+                        break;
+                    }
+                    thread::sleep(Duration::from_millis(1));
+                }
+                Err(RecvTimeoutError::Timeout) => {}
+            }
+            if ended.is_none() && matches!(child.try_wait(), Ok(Some(_))) {
+                ended = Some(Instant::now());
+            }
+            if let Some(ended) = ended {
+                if ended.elapsed() > Duration::from_millis(300) {
+                    break;
+                }
+                // Its number can belong to another program now: never stop it.
+                continue;
+            }
+            if self.cancel.is_some_and(Cancel::is_cancelled) {
+                stop(&mut child);
+                return Err(End::Cancelled);
+            }
+            if Instant::now() > end {
+                stop(&mut child);
+                return Err(End::Slow);
+            }
+        }
+        let status = child.wait().map_err(End::NotStarted)?;
+        if status.success() {
+            return Ok(out);
+        }
+        err.add(b"\n", &|_| {});
+        let said = err.all;
+        Err(End::Bad { status, out, said })
+    }
+}
+
+/// An app from the Dock has a short `PATH` without the tools of the user.
+fn path() -> std::ffi::OsString {
+    let mut folders =
+        env::split_paths(&env::var_os("PATH").unwrap_or_default()).collect::<Vec<_>>();
+    let home = PathBuf::from(env::var_os("HOME").unwrap_or_default());
+    for usual in [
+        PathBuf::from("/opt/homebrew/bin"),
+        PathBuf::from("/usr/local/bin"),
+        home.join(".local/bin"),
+        PathBuf::from("/usr/bin"),
+        PathBuf::from("/bin"),
+    ] {
+        if !folders.contains(&usual) {
+            folders.push(usual);
+        }
+    }
+    env::join_paths(folders).unwrap_or_default()
+}
+
+fn listen(mut from: impl Read + Send + 'static, to: mpsc::Sender<News>, wrap: fn(Vec<u8>) -> News) {
+    thread::spawn(move || {
+        let mut buffer = [0; 16 * 1024];
+        while let Ok(count @ 1..) = from.read(&mut buffer) {
+            if to.send(wrap(buffer[..count].to_vec())).is_err() {
+                // Nobody listens any more.
+                return;
+            }
+        }
+    });
+}
+
+fn stop(child: &mut Child) {
+    if let Ok(group) = libc::pid_t::try_from(child.id()) {
+        // SAFETY: a plain system call. The child leads its own group and is
+        // not collected yet, so the number still belongs to it.
+        unsafe { libc::killpg(group, libc::SIGKILL) };
+    }
+    // The kill just ended it; this only collects the process.
+    let _ = child.wait();
+}
+
+/// The messages of a program, line by line.
+#[derive(Default)]
+struct Lines {
+    all: Vec<String>,
+    rest: Vec<u8>,
+}
+
+impl Lines {
+    fn add(&mut self, bytes: &[u8], say: &dyn Fn(&str)) {
+        for &byte in bytes {
+            // Progress goes back to the start of the same line.
+            if byte != b'\n' && byte != b'\r' {
+                self.rest.push(byte);
+                continue;
+            }
+            let line = String::from_utf8_lossy(&self.rest).trim().to_string();
+            self.rest.clear();
+            if !line.is_empty() {
+                say(&line);
+                if byte == b'\n' {
+                    self.all.push(line);
+                }
+            }
+        }
     }
 }
 
@@ -166,11 +318,16 @@ mod tests {
         let start = Instant::now();
         let slow = sh("sleep 30 & sleep 30", None, Duration::from_millis(100));
         assert!(slow.expect_err("too slow").again);
+        // Without its output, only the program itself says when it ends.
+        for script in ["exec >&- 2>&-; sleep 30", "exec >/dev/null 2>&1; sleep 30"] {
+            let slow = sh(script, None, Duration::from_millis(100));
+            assert!(slow.expect_err(script).again);
+        }
         let cancel = Cancel::default();
         cancel.cancel();
         assert!(output("/bin/sleep", &["30".to_string()], None, &cancel).is_err());
         let endless = sh("yes", None, PATIENCE).expect("enough to read");
-        assert_eq!(endless.len() as u64, LARGEST);
+        assert_eq!(endless.len(), LARGEST);
         assert!(start.elapsed() < Duration::from_secs(10));
     }
 }

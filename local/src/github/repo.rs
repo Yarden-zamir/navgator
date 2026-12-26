@@ -324,6 +324,8 @@ pub mod tests {
         let tree = Some("https://github.com/acorn/tidepool/tree/feat/x");
         assert_eq!(spot("repo", None, &["git:github.com/acorn/tidepool"]), repo);
         assert_eq!(spot("worktree", tree, &[]), repo);
+        let unpushed = Some("https://github.com/acorn/tidepool");
+        assert_eq!(spot("worktree", unpushed, &[]), repo);
         let owner = Some("https://github.com/acorn");
         let group = Some(Spot::Owner("acorn".to_string()));
         assert_eq!(spot("group", owner, &[]), group);

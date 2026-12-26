@@ -30,6 +30,11 @@ struct Queue {
     later: VecDeque<Job>,
     /// Workers that run a job which nobody waits for.
     slow: usize,
+    workers: usize,
+    /// Workers that wait for a job.
+    idle: usize,
+    /// The world is gone.
+    ended: bool,
 }
 
 pub struct Mac {
@@ -73,14 +78,7 @@ impl Mac {
     }
 
     pub(crate) fn at(home: PathBuf, config: PathBuf, user: PathBuf, cache: PathBuf) -> Self {
-        let queue = Arc::new((Mutex::new(Queue::default()), Condvar::new()));
-        for number in 0..WORKERS {
-            let queue = Arc::clone(&queue);
-            thread::Builder::new()
-                .name(format!("navgator-{number}"))
-                .spawn(move || work(&queue))
-                .expect("the system starts a thread");
-        }
+        let queue = Arc::default();
         Self {
             home,
             config,
@@ -103,11 +101,23 @@ impl Mac {
     }
 }
 
+impl Drop for Mac {
+    fn drop(&mut self) {
+        let (queue, news) = &*self.queue;
+        // A job of the host keeps the world, so none of them is left here.
+        queue.lock().expect("no job panics with the lock").ended = true;
+        news.notify_all();
+    }
+}
+
 fn work((queue, news): &(Mutex<Queue>, Condvar)) {
     loop {
         let (job, slow) = {
             let mut queue = queue.lock().expect("no job panics with the lock");
             loop {
+                if queue.ended {
+                    return;
+                }
                 if let Some(job) = queue.urgent.pop_front() {
                     break (job, false);
                 }
@@ -117,7 +127,9 @@ fn work((queue, news): &(Mutex<Queue>, Condvar)) {
                         break (job, true);
                     }
                 }
+                queue.idle += 1;
                 queue = news.wait(queue).expect("no job panics with the lock");
+                queue.idle -= 1;
             }
         };
         // A plugin that panics must not take a worker with it.
@@ -147,6 +159,16 @@ impl World for Mac {
         } else {
             queue.later.push_back(job);
         }
+        // The first jobs start the workers; `--help` needs none.
+        let jobs = queue.urgent.len() + queue.later.len();
+        if queue.workers < WORKERS && queue.idle < jobs {
+            queue.workers += 1;
+            let (number, shared) = (queue.workers, Arc::clone(&self.queue));
+            thread::Builder::new()
+                .name(format!("navgator-{number}"))
+                .spawn(move || work(&shared))
+                .expect("the system starts a thread");
+        }
         news.notify_one();
     }
 
@@ -166,6 +188,32 @@ impl World for Mac {
         write(&path, text).map_err(|error| {
             Problem::new(format!("Cannot write {}", path.display())).because(error)
         })
+    }
+
+    fn change(
+        &self,
+        place: Place,
+        name: &str,
+        change: &mut dyn FnMut(Option<String>) -> Result<String, Problem>,
+    ) -> Result<(), Problem> {
+        // The file itself is replaced by each write, so the lock is on one
+        // beside it. The system frees it when a program dies.
+        let path = self.folder(place).join(format!("{name}.lock"));
+        let bad = |error: std::io::Error| {
+            Problem::new(format!("Cannot lock {}", path.display())).because(error)
+        };
+        if let Some(folder) = path.parent() {
+            fs::create_dir_all(folder).map_err(bad)?;
+        }
+        let lock = fs::OpenOptions::new()
+            .create(true)
+            .truncate(false)
+            .write(true)
+            .open(&path)
+            .map_err(bad)?;
+        lock.lock().map_err(bad)?;
+        let text = change(self.read(place, name)?)?;
+        self.write(place, name, &text)
     }
 
     fn list(&self, place: Place, folder: &str) -> Result<Vec<String>, Problem> {
@@ -349,6 +397,55 @@ mod tests {
         assert_eq!(themes(&mac), ["a.toml", "b.toml"]);
         let path = mac.path(Place::Config, "themes").expect("a Mac has paths");
         assert!(Path::new(&path).is_dir());
+    }
+
+    #[test]
+    fn changes_of_two_programs_add_up() {
+        let folder = tempfile::tempdir().expect("a folder");
+        let one = Arc::new(mac(folder.path()));
+        let two = Arc::new(mac(folder.path()));
+        let workers = [one, Arc::clone(&two)].map(|mac| {
+            thread::spawn(move || {
+                for _ in 0..100 {
+                    mac.change(Place::User, "count", &mut |text| {
+                        let count = text.map_or(0, |text| text.parse::<u32>().expect("a number"));
+                        Ok((count + 1).to_string())
+                    })
+                    .expect("it saves");
+                }
+            })
+        });
+        for worker in workers {
+            worker.join().expect("it works");
+        }
+        let read = || two.read(Place::User, "count").expect("readable");
+        assert_eq!(read().as_deref(), Some("200"));
+        two.change(Place::User, "count", &mut |_| Err(Problem::new("no")))
+            .expect_err("it says no");
+        assert_eq!(read().as_deref(), Some("200"));
+    }
+
+    #[test]
+    fn workers_come_with_the_first_job_and_go_with_the_world() {
+        let folder = tempfile::tempdir().expect("a folder");
+        let mac = mac(folder.path());
+        let queue = Arc::clone(&mac.queue);
+        // Each worker has the queue, too.
+        assert_eq!(Arc::strong_count(&queue), 2, "nobody works yet");
+        for _ in 0..WORKERS * 3 {
+            let (done, wait) = mpsc::channel();
+            mac.spawn(
+                true,
+                Box::new(move || done.send(()).expect("the test waits")),
+            );
+            wait.recv().expect("it ran");
+        }
+        assert!(Arc::strong_count(&queue) > 2);
+        assert!(Arc::strong_count(&queue) <= 2 + WORKERS);
+        drop(mac);
+        while Arc::strong_count(&queue) > 1 {
+            thread::sleep(Duration::from_millis(1));
+        }
     }
 
     #[test]

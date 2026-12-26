@@ -1,6 +1,7 @@
 //! Git: what a repo has, and what can be done with it. A plain clone and a
 //! bare repo with worktrees can do the same things.
 
+pub mod dirty;
 #[cfg(test)]
 pub(crate) mod fixture;
 mod new;
@@ -129,7 +130,33 @@ fn worktree_action(base: &str) -> Action {
     }
 }
 
+fn inside_field() -> Field {
+    field(
+        "inside",
+        "Inside",
+        FieldKind::Folder,
+        "Leave it empty for the usual place",
+    )
+}
+
 impl Git {
+    fn clone_action(&self, label: &str, url: String) -> Action {
+        let address = Field {
+            value: url,
+            takes: vec![InputKind::Repo, InputKind::Url],
+            ..field(
+                "url",
+                "Repo",
+                FieldKind::Text,
+                "owner/name on GitHub, or any address",
+            )
+        };
+        Action {
+            fields: vec![required(address), inside_field(), self.layout_field()],
+            ..Action::new("clone", label, "\u{f019}")
+        }
+    }
+
     fn settings(&self) -> Arc<Settings> {
         Arc::clone(&self.settings.read().expect("the lock is fine"))
     }
@@ -195,7 +222,7 @@ impl Git {
                 let path = item
                     .and_then(|item| item.path.as_deref())
                     .unwrap_or_default();
-                worktree::remove(Path::new(path), text("ignored"), &say)
+                worktree::remove(Path::new(path), values, &say)
             }
             "prune" => worktree::prune(&repo),
             other => Err(Problem::new(format!("Git has no action {other:?}"))),
@@ -209,7 +236,21 @@ impl Git {
             return show::branch(&repo, &item.name, remote, sink);
         }
         let whole = item.kind == kind::REPO;
-        show::checkout(&repo, checkout.as_ref(), whole, sink)
+        let began = paths::now();
+        let path = checkout.as_ref().map(|one| one.path.to_string_lossy());
+        // Of a bare repo it shows another checkout, whose time nobody gave.
+        let same = path.filter(|path| item.path.as_deref() == Some(path));
+        if let Some(path) = &same {
+            dirty::flags().begin(path);
+        }
+        let dirty = show::checkout(&repo, checkout.as_ref(), whole, sink);
+        if let Some(path) = &same {
+            match dirty {
+                Ok(Some(dirty)) => dirty::flags().learn(path, dirty, item.changed, began),
+                _ => dirty::flags().still_old(path),
+            }
+        }
+        dirty.map(|_| ())
     }
 }
 
@@ -263,11 +304,10 @@ impl Plugin for Git {
                 .map(|there| {
                     let url = item.url.clone();
                     let url = url.unwrap_or_else(|| format!("https://{there}"));
-                    let values = Values::from([("url".to_string(), url)]);
                     Action {
-                        rank: 60,
-                        values,
-                        ..Action::new("clone", "Clone", "\u{f019}")
+                        rank: 50,
+                        values: Values::from([("url".to_string(), url.clone())]),
+                        ..self.clone_action("Clone", url)
                     }
                 })
                 .into_iter()
@@ -311,6 +351,11 @@ impl Plugin for Git {
                     "Remove the worktree {}? The branch stays, and nothing goes that is only here.",
                     item.name
                 )),
+                values: Values::from_iter(
+                    item.path
+                        .clone()
+                        .map(|path| (worktree::WORKTREE.to_string(), path)),
+                ),
                 stay: true,
                 ..Action::new("remove", "Remove worktree", "\u{f1f8}")
             });
@@ -328,12 +373,6 @@ impl Plugin for Git {
                 ..worktree_action(&base.unwrap_or_default())
             });
         }
-        let inside = field(
-            "inside",
-            "Inside",
-            FieldKind::Folder,
-            "Leave it empty for the usual place",
-        );
         creators.push(Action {
             rank: 50,
             fields: vec![
@@ -341,30 +380,17 @@ impl Plugin for Git {
                     takes: vec![InputKind::Name],
                     ..required(field("name", "Name", FieldKind::Text, ""))
                 },
-                inside.clone(),
+                inside_field(),
                 self.layout_field(),
             ],
             ..Action::new("new", "New repo", "\u{f067}")
         });
         let away = near.filter(|item| item.path.is_none() && item.kind == kind::REPO);
+        let url = away.and_then(|item| item.url.clone()).unwrap_or_default();
         creators.push(Action {
             // A repo that is not here yet asks for exactly this.
             rank: if away.is_some() { 70 } else { 45 },
-            fields: vec![
-                required(Field {
-                    value: away.and_then(|item| item.url.clone()).unwrap_or_default(),
-                    takes: vec![InputKind::Repo, InputKind::Url],
-                    ..field(
-                        "url",
-                        "Repo",
-                        FieldKind::Text,
-                        "owner/name on GitHub, or any address",
-                    )
-                }),
-                inside,
-                self.layout_field(),
-            ],
-            ..Action::new("clone", "Clone a repo", "\u{f019}")
+            ..self.clone_action("Clone a repo", url)
         });
         creators
     }

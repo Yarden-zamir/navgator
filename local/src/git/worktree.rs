@@ -15,6 +15,7 @@ use navgator_core::{
 };
 use std::{
     path::{Path, PathBuf},
+    sync::atomic::{AtomicU64, Ordering},
     thread,
 };
 
@@ -102,6 +103,17 @@ pub fn add(
     let no = |wrong: String| Problem::new("No worktree").because(wrong);
     let mut plan = Plan::new(repo, settings, values).map_err(|(_, wrong)| no(wrong))?;
     let git = Git::at(&repo.common).until(cancel);
+    if let (Some(path), Want::Pull { remote, number }) = (&plan.open, &plan.want) {
+        // It can have new commits since it was opened.
+        let state = fetch_pull(repo, remote, *number, &git, say)
+            .and_then(|pull| bring_forward(repo, &plan.want.branch(), &pull, Some(path)));
+        let what = match state {
+            Ok(state) => state.say(),
+            Err(problem) => problem.to_string(),
+        };
+        let text = format!("{} is already open. {what}", paths::show(path));
+        return Ok(done(repo, path, text));
+    }
     if let Some(path) = &plan.open {
         let text = format!(
             "{} is already open in {}",
@@ -154,7 +166,14 @@ pub fn add(
         }
     };
     follow(repo, &plan.want, &branch, say);
-    let text = format!("{branch} is in {}", paths::show(&path));
+    let mut text = format!("{branch} is in {}", paths::show(&path));
+    if let (Want::Pull { number, .. }, None) = (&plan.want, &start) {
+        // The branch is from before.
+        let new = format!("{PULLS}/{number}");
+        if forward(repo, &branch, &Pull { new, old: None })? == Forward::Differs {
+            text = format!("{text}. {}", Forward::Differs.say());
+        }
+    }
     Ok(done(repo, &path, text))
 }
 
@@ -184,19 +203,14 @@ fn fetch(
             }
         }
         Want::Pull { remote, number } => {
-            say(&format!("Fetching pull request {number}"));
-            let to = format!("{PULLS}/{number}");
-            let from = match repo.remote() {
-                Some(remote) => remote.pull_ref(*number),
-                None => format!("refs/pull/{number}/head"),
-            };
-            let what = format!("+{from}:{to}");
-            git.work(&["fetch", "--progress", remote, &what], say)
-                .map_err(|failed| failed.so(format!("Cannot get pull request {number}")))?;
+            let pull = fetch_pull(repo, remote, *number, git, say)?;
             let branch = plan.want.branch();
-            // It is here from before; keep what the user did there.
-            let known = repo.has_ref(&format!("refs/heads/{branch}"));
-            Ok((!known).then_some(to))
+            if !repo.has_ref(&format!("refs/heads/{branch}")) {
+                return Ok(Some(pull.new));
+            }
+            // It is here from before. Nobody has it open, so it can move.
+            bring_forward(repo, &branch, &pull, None)?;
+            Ok(None)
         }
         Want::New(_) => {
             let there = plan.base.split_once('/').filter(|(remote, branch)| {
@@ -218,6 +232,117 @@ fn fetch(
             Ok(Some(to))
         }
     }
+}
+
+/// The last version of a pull request, and the one that was here before.
+struct Pull {
+    new: String,
+    old: Option<String>,
+}
+
+fn fetch_pull(
+    repo: &Repo,
+    remote: &str,
+    number: u64,
+    git: &Git,
+    say: &dyn Fn(&str),
+) -> Result<Pull, Problem> {
+    say(&format!("Fetching pull request {number}"));
+    let to = format!("{PULLS}/{number}");
+    let old = git.read(&["rev-parse", "--verify", "--quiet", &to]);
+    let from = match repo.remote() {
+        Some(remote) => remote.pull_ref(number),
+        None => format!("refs/pull/{number}/head"),
+    };
+    let what = format!("+{from}:{to}");
+    git.work(&["fetch", "--progress", remote, &what], say)
+        .map_err(|failed| failed.so(format!("Cannot get pull request {number}")))?;
+    Ok(Pull {
+        new: to,
+        old: old.ok().map(|old| old.trim().to_string()),
+    })
+}
+
+/// How a branch here stands to the pull request it came from.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Forward {
+    Same,
+    /// It has nothing of its own, so it can follow.
+    Behind,
+    /// It has commits that the pull request does not have (any more).
+    Differs,
+}
+
+impl Forward {
+    fn say(self) -> String {
+        match self {
+            Self::Same => "It has the last version of the pull request",
+            Self::Behind => "It follows the pull request to its last version",
+            Self::Differs => {
+                "It differs from the pull request, which has another version now. \
+                 Your commits stay as they are"
+            }
+        }
+        .to_string()
+    }
+}
+
+fn forward(repo: &Repo, branch: &str, pull: &Pull) -> Result<Forward, Problem> {
+    let count = |args: &[&str]| {
+        let mut all = vec!["rev-list", "--count"];
+        all.extend(args);
+        let count = Git::at(&repo.common).read(&all);
+        let count = count.map(|count| count.trim() != "0");
+        count.map_err(|failed| failed.so(format!("Cannot compare {branch} with the pull request")))
+    };
+    let head = format!("refs/heads/{branch}");
+    if !count(&[&pull.new, "--not", &head])? {
+        // It has all of it, and maybe more that the user added.
+        return Ok(Forward::Same);
+    }
+    // A pull request can start over with other commits. Those of its last
+    // version are not the work of the user.
+    let mut own = vec![head.as_str(), "--not", &pull.new];
+    own.extend(pull.old.as_deref());
+    Ok(if count(&own)? {
+        Forward::Differs
+    } else {
+        Forward::Behind
+    })
+}
+
+/// Move the branch to the new version when that loses nothing. `open` is its
+/// checkout.
+fn bring_forward(
+    repo: &Repo,
+    branch: &str,
+    pull: &Pull,
+    open: Option<&Path>,
+) -> Result<Forward, Problem> {
+    let state = forward(repo, branch, pull)?;
+    if state != Forward::Behind {
+        return Ok(state);
+    }
+    let title = format!("{branch} is still the old version of the pull request");
+    let Some(path) = open else {
+        let git = Git::at(&repo.common);
+        let name = format!("refs/heads/{branch}");
+        // With the old commit in the command, nothing gets lost in between.
+        let moved = git
+            .read(&["rev-parse", "--verify", &name])
+            .and_then(|old| git.read(&["update-ref", &name, &pull.new, old.trim()]));
+        moved.map_err(|failed| failed.so(title))?;
+        return Ok(state);
+    };
+    let git = Git::at(path);
+    let changes = git.read(&["status", "--porcelain", "-z"]);
+    let changes = changes.map_err(|failed| failed.so(title.clone()))?;
+    if !changes.is_empty() {
+        return Err(Problem::new(title).because("Its files have changes"));
+    }
+    git.work(&["reset", "--keep", "--quiet", &pull.new], &|_| {})
+        .map_err(|failed| failed.so(title))?;
+    Ok(state)
 }
 
 fn make(
@@ -366,11 +491,27 @@ pub fn switch(
     Ok(done(repo, &checkout.path, format!("{name} is on {branch}")))
 }
 
-/// Remove a worktree when nothing in it would be lost. `fine` has the ignored
-/// files, one in each line, that the user agreed to delete.
-pub fn remove(path: &Path, fine: &str, say: &dyn Fn(&str)) -> Result<Outcome, Problem> {
+/// In the values of a removal: the worktree that the user said yes to.
+pub const WORKTREE: &str = "worktree";
+/// The ignored files in it, one in each line, that the user agreed to delete.
+const IGNORED: &str = "ignored";
+
+/// Remove a worktree when nothing in it would be lost.
+pub fn remove(path: &Path, values: &Values, say: &dyn Fn(&str)) -> Result<Outcome, Problem> {
     let name = paths::show(path);
     let keep = |cause: String| Problem::new(format!("{name} stays")).because(cause);
+    // The names of ignored files are the same everywhere, so a yes for one
+    // worktree must never count for another.
+    let meant = values
+        .get(WORKTREE)
+        .map(|meant| paths::real(Path::new(meant)));
+    let fine = values.get(IGNORED).map_or("", String::as_str);
+    let other = meant
+        .as_ref()
+        .is_some_and(|meant| *meant != paths::real(path));
+    if other || meant.is_none() && !fine.is_empty() {
+        return Err(keep("You said yes to another worktree".to_string()));
+    }
     let repo = match look(path) {
         Ok(Found::Worktree(repo)) => repo,
         Ok(Found::Repo(_)) => {
@@ -434,6 +575,19 @@ pub fn remove(path: &Path, fine: &str, say: &dyn Fn(&str)) -> Result<Outcome, Pr
         }
     }
 
+    let hidden = hidden_changes(&real, &checkout.gitdir).map_err(|failed| {
+        failed.so(format!(
+            "{name} stays, because git cannot say if it is safe"
+        ))
+    })?;
+    if !hidden.is_empty() {
+        let files = hidden.iter().map(String::as_str).collect::<Vec<_>>();
+        return Err(keep(format!(
+            "Git was told not to look at some files, and they have changes: {}",
+            some(&files)
+        )));
+    }
+
     say("Looking for commits that are only here");
     let Some(branch) = checkout.branch() else {
         return Err(keep(
@@ -457,7 +611,10 @@ pub fn remove(path: &Path, fine: &str, say: &dyn Fn(&str)) -> Result<Outcome, Pr
         let action = Action {
             plugin: super::ID.to_string(),
             confirm: Some(format!("Delete {name} with these ignored files?\n{all}")),
-            values: Values::from([("ignored".to_string(), all)]),
+            values: Values::from([
+                (WORKTREE.to_string(), real.to_string_lossy().into_owned()),
+                (IGNORED.to_string(), all),
+            ]),
             ..Action::new("remove", "Delete the ignored files too", "\u{f1f8}")
         };
         let cause = format!(
@@ -474,6 +631,62 @@ pub fn remove(path: &Path, fine: &str, say: &dyn Fn(&str)) -> Result<Outcome, Pr
         .map_err(|failed| failed.so(format!("Cannot remove {name}")))?;
     let text = format!("Removed {name}. The branch {branch} is still there.");
     Ok(done(&repo, &repo.root, text))
+}
+
+/// Changed files that `git status` leaves out, because someone marked them
+/// with `--skip-worktree` or `--assume-unchanged`.
+fn hidden_changes(checkout: &Path, gitdir: &Path) -> Result<Vec<String>, Failed> {
+    let list = Git::at(checkout).read(&["ls-files", "-v", "-z"])?;
+    let marked = list
+        .split('\0')
+        .filter_map(|line| line.split_once(' '))
+        // `S` is skipped, and a small letter is assumed to be unchanged.
+        .filter(|(sign, _)| *sign == "S" || sign.chars().all(|ch| ch.is_ascii_lowercase()))
+        .map(|(_, file)| file)
+        // A sparse checkout marks what it does not put on the disk.
+        .filter(|file| checkout.join(file).symlink_metadata().is_ok())
+        .collect::<Vec<_>>();
+    if marked.is_empty() {
+        return Ok(Vec::new());
+    }
+    // Take the marks off in a copy of the index. Then git compares as always.
+    let copy = Copy::of(&gitdir.join("index")).map_err(|error| Failed {
+        cause: format!("Cannot copy the index: {error}"),
+        cancelled: false,
+    })?;
+    let git = Git::at(checkout).with_index(&copy.0);
+    for part in marked.chunks(500) {
+        for mark in ["--no-skip-worktree", "--no-assume-unchanged"] {
+            let mut args = vec!["update-index", mark, "--"];
+            args.extend(part);
+            git.read(&args)?;
+        }
+    }
+    let changed = git.read(&["diff", "--name-only", "-z", "--no-ext-diff"])?;
+    let names = changed.split('\0').filter(|name| !name.is_empty());
+    Ok(names.map(str::to_string).collect())
+}
+
+/// A copy of a file that goes with this value. It stands beside the original,
+/// because an index can name another file next to it.
+struct Copy(PathBuf);
+
+impl Copy {
+    fn of(file: &Path) -> std::io::Result<Self> {
+        static NEXT: AtomicU64 = AtomicU64::new(0);
+        let number = NEXT.fetch_add(1, Ordering::Relaxed);
+        let name = format!("navgator-index-{}-{number}", std::process::id());
+        let copy = Self(file.with_file_name(name));
+        std::fs::copy(file, &copy.0)?;
+        Ok(copy)
+    }
+}
+
+impl Drop for Copy {
+    fn drop(&mut self) {
+        // It is only a copy, so a failure loses nothing.
+        let _ = std::fs::remove_file(&self.0);
+    }
 }
 
 fn some(files: &[&str]) -> String {
