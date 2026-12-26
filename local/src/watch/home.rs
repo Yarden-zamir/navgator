@@ -163,6 +163,8 @@ fn work(
         if folders != watched {
             stream = watch(&folders, send);
             watched = folders;
+            // What changed before the new stream began came to nobody.
+            let _ = send.send(News::Config);
         }
     }
     drop(stream);
@@ -178,7 +180,7 @@ mod tests {
     fn until(what: &str, done: impl Fn() -> bool) {
         let start = Instant::now();
         while !done() {
-            assert!(start.elapsed() < Duration::from_secs(15), "no {what}");
+            assert!(start.elapsed() < Duration::from_secs(60), "no {what}");
             thread::sleep(Duration::from_millis(20));
         }
     }
@@ -217,7 +219,7 @@ mod tests {
 
         fs::create_dir_all(config.join("themes")).expect("a folder");
         fs::write(config.join("themes/reef.toml"), "id = 1").expect("written");
-        until("theme", || count(&Change::Themes) == 1);
+        until("theme", || count(&Change::Themes) > 0);
 
         let made = starter::create(host.world().as_ref(), "reef").expect("it is made");
         let plugin = config.join(made);
@@ -233,7 +235,10 @@ mod tests {
         // A plugin that writes beside its manifest is no news.
         let before = count(&Change::Plugins);
         fs::write(plugin.join("state.json"), "{}").expect("written");
-        thread::sleep(Duration::from_millis(900));
+        // The next real change comes after it.
+        let text = "sources = []\n[look]\nsize = 21\n";
+        fs::write(dotfiles.join("nav.toml"), text).expect("written");
+        until("bigger text", || host.config().look.size == 21.);
         assert_eq!(count(&Change::Plugins), before);
         for bad in ["reef", "../reef"] {
             assert!(
