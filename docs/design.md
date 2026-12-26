@@ -33,10 +33,10 @@ What the app does in detail, by number:
 ## List
 
 7. The list is a tree of any depth. Right unfolds, then goes inside. Left folds, else goes to the parent. Option with an arrow goes to the next item of the same level. A key never wraps around the ends.
-8. A folded repo names the worktree that made it recent, or its last worktree when it is bare. Enter, the actions and Copy path are for that worktree. Unfold the repo by hand to act on the repo itself. A search that unfolds it changes nothing.
+8. A folded repo names the worktree that made it recent, or its last worktree when it is bare, with the time of that worktree. Enter, the actions and Copy path are for that worktree. Unfold the repo by hand to act on the repo itself. A search that unfolds it changes nothing.
 9. Enter on a group folds or unfolds it.
 10. Folds during a search belong to that search.
-11. New results never move the selection to another item while the panel shows.
+11. New results never move the selection to another item while the panel shows. An item that a scan has yet to bring gets the selection when it comes; until then Enter opens nothing in its place.
 12. "Add a source" is the last row, only without a search.
 13. Buttons for a row show over its time while the pointer is on it. They take no room.
 
@@ -44,7 +44,7 @@ What the app does in detail, by number:
 
 14. A finished filter becomes a chip. Backspace in the empty field removes the last one.
 15. The arrow keys belong to the completions while there are any. A filter that is only begun does not filter yet.
-16. Fewer than 8 results for 3 or more letters ask the sources for more, 300 ms after the last key. The header shows that it runs.
+16. Fewer than 8 results in the lists for 3 or more letters ask the sources for more, 300 ms after the last key. The header shows that it runs. The results of the last question stay until the new ones are there. `is:dirty` asks for a look at old checkouts and never searches on GitHub.
 17. `>` finds commands, the actions of the selected item and the values of the settings.
 18. A search without a result says so and offers ways on.
 
@@ -58,8 +58,8 @@ What the app does in detail, by number:
 ## Actions
 
 23. An action that asks for values opens a form. The form shows what would happen, and marks what is wrong. After a failure, it gives the values back.
-24. An action that cannot be undone asks first.
-25. A run shows itself after 180 ms. The user can stop it or let it go on; then its result comes as a message.
+24. An action that cannot be undone asks first. A dialog, a fix and a message belong to the item that they started from, whatever is selected by now.
+25. A run shows itself after 180 ms. The user can stop it or let it go on. Once they typed or selected something else, or hid the panel, its end is only a message: it opens nothing, selects nothing and hides nothing. A click on the message leads to the item, the reason or the next step. A message waits for the panel to show.
 26. After an action the panel hides, unless the action says that it stays or selects something.
 27. A failure shows what did not happen, why, and buttons that fix it.
 
