@@ -41,7 +41,8 @@ impl Plugin for Web {
             id: SITE.to_string(),
             title: title.to_string(),
             icon: Some(Icon::Glyph(GLOBE.to_string())),
-            rank: 30,
+            // Behind all others while it loads. It moves up when it is ready.
+            rank: -10,
             promote: true,
             ..Tab::default()
         };
@@ -140,6 +141,7 @@ mod tests {
             let tab = Web::default().tabs(&item).remove(0);
             assert_eq!((tab.title.as_str(), tab.load), ("tides.example.com", load));
             assert!(tab.promote && !tab.maybe);
+            assert!(tab.rank < Tab::default().rank, "behind all others");
         }
         assert_eq!(docs(&item).len(), 1);
     }
