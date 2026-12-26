@@ -462,13 +462,15 @@ fn contains(word: Word<'_>, field: &str) -> Option<i32> {
 fn close(needle: &str, haystack: &str) -> Option<Match> {
     let found = fuzzy(needle, haystack)?;
     let (first, last) = (found.hits.first()?, found.hits.last()?);
-    let near = last.end - first.start <= 2 * needle.len();
     let starts = |hit: &Range<usize>| {
         let before = haystack[..hit.start].chars().next_back();
         let here = haystack[hit.start..].chars().next();
         before.is_none_or(is_sep_char)
             || before.is_some_and(char::is_lowercase) && here.is_some_and(char::is_uppercase)
     };
+    let long = last.end - first.start;
+    let near = long <= needle.len()
+        || long <= needle.len() + needle.len() / 2 && found.hits.first().is_some_and(starts);
     (near || found.hits.iter().all(starts)).then_some(found)
 }
 
@@ -898,6 +900,9 @@ mod tests {
         for name in ["nightly-average-log", "engine-daily-average-graph"] {
             assert!(fuzzy("navg", name).is_some());
             assert!(close("navg", name).is_none(), "{name}");
+        }
+        for name in ["native-app", "openapi-v1", "allow-inactive"] {
+            assert!(close("nav", name).is_none(), "{name}");
         }
         let prose = "A new app that serves images";
         let word = |text| Word { text, exact: false };
