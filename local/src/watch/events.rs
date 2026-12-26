@@ -100,6 +100,12 @@ pub struct Stream {
 // `Send` and `Sync`.
 unsafe impl Send for Stream {}
 
+/// The last event of this Mac.
+pub fn last() -> u64 {
+    // SAFETY: a plain question without arguments.
+    unsafe { FSEventsGetCurrentEventId() }
+}
+
 impl Stream {
     /// Call `call` after changes in or below the folders, at most once in
     /// `latency` seconds. `None` when the system cannot watch them.
@@ -117,10 +123,8 @@ impl Stream {
         if folders.is_empty() {
             return None;
         }
-        // SAFETY: a plain question without arguments.
-        let last = unsafe { FSEventsGetCurrentEventId() };
         // The disk of another Mac can have a number from the future.
-        let since = since.filter(|since| *since <= last).unwrap_or(SINCE_NOW);
+        let since = since.filter(|since| *since <= last()).unwrap_or(SINCE_NOW);
         let call: *mut Call = Box::into_raw(Box::new(Box::new(call)));
         // SAFETY: each object that a `Create` gives is released once. The
         // array keeps its strings and the stream keeps the array. `call`
@@ -218,4 +222,37 @@ extern "C" fn heard(
         (&*info.cast::<Call>(), events.collect())
     };
     call(events);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::{fs, sync::mpsc, time::Duration};
+
+    #[test]
+    fn a_stream_can_start_in_the_past() {
+        let folder = tempfile::tempdir().expect("a folder");
+        let root = folder.path().canonicalize().expect("a path");
+        fs::create_dir_all(root.join("a/b")).expect("a folder");
+        let before = last();
+        fs::write(root.join("a/b/x"), "").expect("written");
+        // Nobody watched until here.
+        let (send, news) = mpsc::channel();
+        let _stream = Stream::new(
+            std::slice::from_ref(&root),
+            0.1,
+            Some(before),
+            move |events| {
+                // The test ends before the stream does.
+                let _ = send.send(events);
+            },
+        );
+        loop {
+            let events = news.recv_timeout(Duration::from_secs(60)).expect("news");
+            if events.iter().any(|event| event.path == root.join("a/b")) {
+                assert!(events.iter().all(|event| event.id >= before));
+                return;
+            }
+        }
+    }
 }
