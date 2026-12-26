@@ -1,6 +1,6 @@
 //! What the host needs from the place where it runs: a Mac, a test or a page.
 
-use crate::problem::Problem;
+use crate::{plugin::Cancel, problem::Problem};
 
 pub type Job = Box<dyn FnOnce() + Send>;
 
@@ -26,6 +26,19 @@ pub trait World: Send + Sync + 'static {
 
     /// All of it or nothing: a crash never leaves half a file.
     fn write(&self, place: Place, name: &str, text: &str) -> Result<(), Problem>;
+
+    /// Run a program to its end and give what it printed. It blocks, so only
+    /// call it in a job. A page cannot run programs.
+    fn output(
+        &self,
+        program: &str,
+        _args: &[String],
+        _folder: Option<&str>,
+        _cancel: &Cancel,
+    ) -> Result<String, Problem> {
+        Err(Problem::new(format!("Cannot run {program} here"))
+            .because("Programs only run in the app for the Mac"))
+    }
 
     /// Text that people read, such as `~/x` for a path in the home folder.
     fn show_path(&self, path: &str) -> String {

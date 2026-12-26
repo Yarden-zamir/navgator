@@ -47,6 +47,13 @@ pub struct TabOf {
     pub tab: Tab,
 }
 
+impl TabOf {
+    /// Its name in `preview.off`.
+    pub fn key(&self) -> String {
+        format!("{}/{}", self.plugin, self.tab.id)
+    }
+}
+
 pub enum Preview {
     /// `fresh` is false for the last known state, while the new one loads.
     Doc {
@@ -126,6 +133,7 @@ impl Host {
             building: AtomicBool::new(false),
             search: Mutex::default(),
         });
+        host.yours.serve(&host);
         match host.read_marks() {
             Ok(marks) => lock(&host.state).marks = marks,
             Err(problem) => host.tell(&Change::Trouble(problem)),
@@ -191,6 +199,13 @@ impl Host {
         self.later();
         self.refresh(&[]);
         Ok(())
+    }
+
+    /// Change one value of the config, such as `look.theme`. The rest of the
+    /// file stays as the user wrote it.
+    pub fn set_config(self: &Arc<Self>, path: &str, value: &Value) -> Result<(), Problem> {
+        let text = self.world.read(Place::Config, FILE)?.unwrap_or_default();
+        self.write_config(&crate::edit::set_path(&text, path, value)?)
     }
 
     /// Read the file again after another program changed it.
@@ -529,7 +544,16 @@ impl Host {
 
     // ----------------------------------------------------------- previews
 
+    /// The tabs that the user wants to see.
     pub fn tabs(&self, item: &Item) -> Vec<TabOf> {
+        let config = self.config();
+        let mut tabs = self.all_tabs(item);
+        tabs.retain(|tab| !config.preview.off.contains(&tab.key()));
+        tabs
+    }
+
+    /// Also those that the user turned off.
+    pub fn all_tabs(&self, item: &Item) -> Vec<TabOf> {
         let mut tabs = self
             .plugins
             .iter()
@@ -542,6 +566,11 @@ impl Host {
             .collect::<Vec<_>>();
         tabs.sort_by_key(|tab| -tab.tab.rank);
         tabs
+    }
+
+    /// The last known state of a tab, for the moment before [`Self::preview`].
+    pub fn known_preview(&self, item: &Item, tab: &TabOf) -> Option<Arc<Doc>> {
+        self.known_doc(&(item.id.clone(), tab.plugin.clone(), tab.tab.id.clone()))
     }
 
     /// The last known state comes at once, the fresh one follows. Cancel it
@@ -959,6 +988,19 @@ mod tests {
         host.search("");
         desk.work();
         assert_eq!(names(&host), ["reef"]);
+    }
+
+    #[test]
+    fn the_user_turns_a_preview_off() {
+        let (desk, fake) = (Arc::new(Desk::default()), Arc::new(Fake::default()));
+        *lock(&fake.names) = vec!["reef"];
+        let host = host(&desk, &fake);
+        let item = host.catalog().entries[0].item.clone();
+        assert_eq!(host.tabs(&item).len(), 1);
+        let off = serde_json::json!(["fake/about"]);
+        host.set_config("preview.off", &off).expect("valid");
+        assert!(host.tabs(&item).is_empty());
+        assert_eq!(host.all_tabs(&item).len(), 1);
     }
 
     #[test]

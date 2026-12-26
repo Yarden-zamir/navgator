@@ -162,6 +162,8 @@ commands! {
     PreviousTab "previous-tab" "Previous preview" "\u{f060}" Always ["cmd+shift+[", "ctrl+shift+tab"];
     WidePreview "wide-preview" "Widen the preview" "\u{f065}" Always ["cmd+shift+enter"];
     ReloadPreview "reload-preview" "Reload this preview" "\u{f021}" Preview ["cmd+shift+r"];
+    AddPreview "add-preview" "Add a preview" "\u{f067}" Always [];
+    ForgetSites "forget-sites" "Clear website data" "\u{f1f8}" Always [];
     Sort "sort" "Sort" "\u{f0dc}" Always ["cmd+s"];
     Group "group" "Group by folder" "\u{f07c}" Always ["cmd+g"];
     Remotes "remotes" "Remote branches" "\u{f0c2}" Always ["ctrl+o"];

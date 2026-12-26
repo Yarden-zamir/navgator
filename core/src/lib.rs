@@ -5,6 +5,7 @@
 //! [`host::Host`] runs the plugins, merges what they bring and tells the front
 //! end. The outside world comes in through [`world::World`].
 
+mod ansi;
 pub mod catalog;
 pub mod command;
 pub mod config;
@@ -22,4 +23,5 @@ pub mod rank;
 pub mod remote;
 pub mod theme;
 pub mod user;
+mod user_preview;
 pub mod world;
