@@ -4,7 +4,10 @@ use super::{
     parts::{act, sign, Control, Key, Part, Row},
     Page,
 };
-use crate::platform;
+use crate::{
+    platform,
+    shell::form::recorder::{self, name_of, place, Heard, Taken},
+};
 use gpui::{Context, SharedString, Window};
 use navgator_core::{
     command::{Bound, Chord, Command, Keymap, Where},
@@ -26,38 +29,10 @@ pub enum Recording {
     /// Show what a key does.
     Find,
     /// It belongs to something else: take it, or leave it there?
-    Taken {
-        chord: Chord,
-        wanted: Bound,
-        by: Vec<(Where, Bound)>,
-    },
-}
-
-pub(super) fn place(place: Where) -> &'static str {
-    match place {
-        Where::Always => "Everywhere",
-        Where::List => "In the list",
-        Where::Preview => "In the preview",
-        Where::Menu => "In a menu",
-        Where::Form => "In a form",
-        Where::Settings => "In the settings",
-    }
+    Taken { taken: Taken, wanted: Bound },
 }
 
 impl Page {
-    /// The name of a command or an action, as the user knows it.
-    pub(super) fn name_of(&self, bound: &Bound) -> SharedString {
-        match bound {
-            Bound::Command(command) => command.title().into(),
-            Bound::Action(id) => self
-                .known_actions()
-                .remove(id)
-                .unwrap_or_else(|| id.clone())
-                .into(),
-            Bound::Off => "Nothing".into(),
-        }
-    }
-
     /// The names of all actions by their ids: those of the user, those that
     /// have a key, and those of the items that there are.
     fn known_actions(&self) -> BTreeMap<String, String> {
@@ -194,7 +169,7 @@ impl Page {
         row.remove = last;
         if rebind::is_changed(keymap, &bound) && matches!(bound, Bound::Command(_)) {
             row = row.more("Built-in keys", move |page, _, cx| {
-                let what = format!("Built-in keys: {}", page.name_of(&bound));
+                let what = format!("Built-in keys: {}", name_of(&page.host, &bound));
                 page.edit_keys(&what, |keys| rebind::reset(keys, &bound), cx);
             });
         }
@@ -241,14 +216,18 @@ impl Page {
     pub(super) fn recorded(&mut self, chord: Chord, window: &mut Window, cx: &mut Context<Self>) {
         match self.recording.take() {
             Some(Recording::For(wanted)) => {
-                let keymap = self.host.config().keymap().unwrap_or_default();
-                let by = rebind::taken(&keymap, &chord, &wanted);
-                if by.is_empty() {
-                    self.bind(&chord, &wanted, cx);
-                } else {
-                    self.recording = Some(Recording::Taken { chord, wanted, by });
-                    // The question hangs below the row.
-                    self.scroll.scroll_to_item(self.at);
+                let name = name_of(&self.host, &wanted);
+                match recorder::hear(&self.host, &chord, &wanted, &name) {
+                    Heard::Stop => {}
+                    Heard::Refused(problem) => {
+                        self.finish(Err(problem));
+                    }
+                    Heard::Free(chord) => self.bind(&chord, &wanted, cx),
+                    Heard::Taken(taken) => {
+                        self.recording = Some(Recording::Taken { taken, wanted });
+                        // The question hangs below the row.
+                        self.scroll.scroll_to_item(self.at);
+                    }
                 }
             }
             Some(Recording::Hotkey) => self.use_hotkey(&chord, cx),
@@ -264,8 +243,8 @@ impl Page {
 
     /// Yes, take the key from what had it.
     pub(super) fn take_key(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(Recording::Taken { chord, wanted, .. }) = self.recording.take() {
-            self.bind(&chord, &wanted, cx);
+        if let Some(Recording::Taken { taken, wanted }) = self.recording.take() {
+            self.bind(&taken.chord, &wanted, cx);
         }
         self.focus(window, cx);
     }
@@ -309,12 +288,12 @@ impl Page {
     }
 
     fn bind(&mut self, chord: &Chord, wanted: &Bound, cx: &mut Context<Self>) {
-        let what = format!("{} for {}", chord.signs(), self.name_of(wanted));
+        let what = format!("{} for {}", chord.signs(), name_of(&self.host, wanted));
         self.edit_keys(&what, |keys| rebind::bind(keys, chord, wanted), cx);
     }
 
     fn unbind(&mut self, chord: &Chord, from: &Bound, cx: &mut Context<Self>) {
-        let what = format!("No {} for {}", chord.signs(), self.name_of(from));
+        let what = format!("No {} for {}", chord.signs(), name_of(&self.host, from));
         self.edit_keys(&what, |keys| rebind::unbind(keys, chord), cx);
     }
 }

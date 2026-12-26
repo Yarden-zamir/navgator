@@ -14,7 +14,7 @@ mod state;
 mod tasks;
 
 pub use create::{actions::ActionMenu, CreateSheet};
-pub use form::{Form, FormField};
+pub use form::Form;
 pub use overlay::{Again, Menu, Overlay};
 pub use settings::{Page, Section};
 pub use state::Saved;
@@ -290,11 +290,11 @@ impl Shell {
             News::Changed(_) => {}
             News::Step(run, event) => self.on_step(run, event, window, cx),
             News::Performed(run, result) => self.on_performed(run, result, window, cx),
-            News::Suggested(turn, suggestions) => match &mut self.overlay {
-                Some(Overlay::Form(form)) => form.suggested(turn, suggestions),
-                Some(Overlay::Create(sheet)) => sheet.suggested(turn, suggestions),
-                _ => {}
-            },
+            News::Suggested(turn, suggestions) => {
+                if let Some(form) = self.form() {
+                    form.suggested(turn, suggestions);
+                }
+            }
         }
     }
 
@@ -397,12 +397,20 @@ impl Shell {
                     match event.clone() {
                         SettingsEvent::Do(effect) => this.perform(effect, window, cx),
                         SettingsEvent::Say(text) => this.say(text, window, cx),
+                        SettingsEvent::Go(id) => {
+                            this.close(window, cx);
+                            this.go(id, window, cx);
+                        }
                     }
                 }),
             );
             page
         });
-        page.update(cx, |page, cx| page.open(section, window, cx));
+        let target = self.target.clone();
+        page.update(cx, |page, cx| {
+            page.item = target;
+            page.open(section, window, cx);
+        });
         self.show_overlay(Overlay::Settings(page), window, cx);
     }
 
@@ -544,7 +552,7 @@ impl Shell {
         let input = match &self.overlay {
             Some(Overlay::Form(form)) => form.input(),
             Some(Overlay::Create(sheet)) => sheet.input(),
-            Some(Overlay::Actions(menu)) => menu.input(),
+            Some(Overlay::Actions(menu)) => menu.input(cx),
             Some(Overlay::Settings(page)) => {
                 return page.update(cx, |page, cx| page.focus(window, cx));
             }

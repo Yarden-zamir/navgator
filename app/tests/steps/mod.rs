@@ -42,6 +42,18 @@ pub const STEPS: &[Step] = &[
         "the action editor adds, tries, edits, and overrides plugins",
         actions::action_editor_and_plugins,
     ),
+    (
+        "both action editors change one thing and keep the rest",
+        actions::editors_keep_the_rest,
+    ),
+    (
+        "down goes past the suggestions, tab through the kinds",
+        forms::past_the_suggestions,
+    ),
+    (
+        "each kind keeps what the user said",
+        forms::a_kind_remembers,
+    ),
     ("a key of the config runs an action", actions::own_key),
     ("an action hands over to another one", actions::hand_over),
     ("a failure says why and offers a fix", actions::failure),

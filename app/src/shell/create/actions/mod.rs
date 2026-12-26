@@ -1,19 +1,22 @@
-//! The action menu with "+ Add an action", in-place action editor (Cmd+E),
-//! "Try it", and hiding / moving up plugin actions.
+//! The action menu with "+ Add an action", the editor of an action in its
+//! place (Cmd+E), and hiding and moving up what plugins bring.
 
 mod config;
 mod draw;
-mod editor;
 
 use crate::{
     keys,
-    shell::{Overlay, Shell},
+    shell::{
+        settings::{action_editor, Editor, EditorEvent},
+        Overlay, Shell,
+    },
 };
-use gpui::{Context, Entity, Keystroke, SharedString, Subscription, Window};
+use gpui::{
+    prelude::*, App, Context, Entity, Keystroke, ScrollHandle, SharedString, Subscription, Window,
+};
 use gpui_component::input::InputState;
 use navgator_core::{
-    command::{Chord, Command, Mods},
-    config::UserAction,
+    command::{Chord, Command},
     item::Item,
     plugin::Action,
     user,
@@ -27,67 +30,6 @@ pub enum ActionEntry {
     Add,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum EditorFocus {
-    Label,
-    Command,
-    When,
-}
-
-pub struct ActionEditor {
-    /// `Some(id)` when editing an existing user action; `None` for a new one.
-    pub editing_id: Option<String>,
-    pub label: Entity<InputState>,
-    pub icon: String,
-    /// `false` = Program (`run`), `true` = Address (`open`).
-    pub is_url: bool,
-    pub command: Entity<InputState>,
-    pub terminal: bool,
-    pub when: Entity<InputState>,
-    /// Key chord string in `[keys]` (e.g. `"cmd+shift+t"`).
-    pub key: Option<String>,
-    pub recording_key: bool,
-    pub focus: EditorFocus,
-    pub problem: Option<String>,
-    _subs: Vec<Subscription>,
-}
-
-impl ActionEditor {
-    pub fn input(&self) -> Option<Entity<InputState>> {
-        if self.recording_key {
-            return None;
-        }
-        Some(match self.focus {
-            EditorFocus::Label => self.label.clone(),
-            EditorFocus::Command => self.command.clone(),
-            EditorFocus::When => self.when.clone(),
-        })
-    }
-
-    pub fn draft(&self, id: String, cx: &gpui::App) -> UserAction {
-        let label = self.label.read(cx).value().trim().to_string();
-        let raw = self.command.read(cx).value().trim().to_string();
-        let when = self.when.read(cx).value().trim().to_string();
-        let (run, open) = if self.is_url {
-            (Vec::new(), (!raw.is_empty()).then_some(raw))
-        } else {
-            (config::split_args(&raw), None)
-        };
-        UserAction {
-            id,
-            label,
-            icon: (!self.icon.is_empty()).then(|| self.icon.clone()),
-            when,
-            run,
-            open,
-            terminal: !self.is_url && self.terminal,
-            folder: None,
-            confirm: None,
-            rank: None,
-        }
-    }
-}
-
 pub struct ActionMenu {
     pub title: SharedString,
     pub item: Arc<Item>,
@@ -96,12 +38,15 @@ pub struct ActionMenu {
     pub text: String,
     pub shown: Vec<usize>,
     pub at: usize,
-    pub editor: Option<ActionEditor>,
+    pub editor: Option<Entity<Editor>>,
+    /// Of the editor.
+    scroll: ScrollHandle,
+    _editor: Option<Subscription>,
 }
 
 impl ActionMenu {
-    pub fn input(&self) -> Option<Entity<InputState>> {
-        self.editor.as_ref().and_then(ActionEditor::input)
+    pub fn input(&self, cx: &App) -> Option<Entity<InputState>> {
+        self.editor.as_ref()?.read(cx).input()
     }
 
     pub fn filter(&mut self) {
@@ -131,6 +76,16 @@ impl ActionMenu {
         if self.at >= self.shown.len() {
             self.at = self.shown.len().saturating_sub(1);
         }
+    }
+
+    /// The row of an own action.
+    fn select(&mut self, id: &str) {
+        let is = |entry: &ActionEntry| {
+            matches!(entry, ActionEntry::Action { action, .. }
+                if action.plugin == user::ID && action.id == id)
+        };
+        let row = self.shown.iter().position(|&at| is(&self.entries[at]));
+        self.at = row.unwrap_or(self.at);
     }
 
     fn selected_entry(&self) -> Option<&ActionEntry> {
@@ -164,6 +119,8 @@ impl Shell {
             shown: Vec::new(),
             at: 0,
             editor: None,
+            scroll: ScrollHandle::new(),
+            _editor: None,
         };
         menu.filter();
         self.show_overlay(Overlay::Actions(Box::new(menu)), window, cx);
@@ -240,6 +197,59 @@ impl Shell {
         }
     }
 
+    /// The editor in the place of the menu, for the action with this id or for a
+    /// new one.
+    pub(crate) fn open_action_editor(
+        &mut self,
+        id: Option<&str>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let config = self.host.config();
+        let at = id.and_then(|id| config.actions.iter().position(|one| one.id == id));
+        let (host, edits) = (Arc::clone(&self.host), self.edits.clone());
+        let Some(Overlay::Actions(menu)) = &mut self.overlay else {
+            return;
+        };
+        let (item, scroll) = (Some(Arc::clone(&menu.item)), menu.scroll.clone());
+        let editor = cx.new(|cx| action_editor(host, edits, at, item, scroll, false, window, cx));
+        menu._editor = Some(cx.subscribe_in(&editor, window, Self::on_action_editor));
+        menu.editor = Some(editor);
+        self.apply_focus(window, cx);
+        cx.notify();
+    }
+
+    fn on_action_editor(
+        &mut self,
+        _: &Entity<Editor>,
+        event: &EditorEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(Overlay::Actions(menu)) = &mut self.overlay else {
+            return;
+        };
+        match event {
+            EditorEvent::Saved(_) | EditorEvent::Removed => {
+                menu.editor = None;
+                menu.text.clear();
+                self.refresh_action_menu(cx);
+                if let (EditorEvent::Saved(id), Some(Overlay::Actions(menu))) =
+                    (event, &mut self.overlay)
+                {
+                    menu.select(id);
+                }
+            }
+            EditorEvent::Closed => menu.editor = None,
+            EditorEvent::Do(effect) => self.perform(effect.clone(), window, cx),
+            EditorEvent::Say(text) => self.say(text.clone(), window, cx),
+            // An action leads nowhere else.
+            EditorEvent::Focus | EditorEvent::Go(_) | EditorEvent::Sources => {}
+        }
+        self.apply_focus(window, cx);
+        cx.notify();
+    }
+
     /// Handle keys inside `Overlay::Actions`. Returns `true` if handled.
     pub(crate) fn action_menu_key(
         &mut self,
@@ -252,54 +262,6 @@ impl Shell {
         let Some(Overlay::Actions(menu)) = &mut self.overlay else {
             return false;
         };
-        if let Some(editor) = &mut menu.editor {
-            if editor.recording_key {
-                if chord.key == "escape" && chord.mods == Mods::default() {
-                    editor.recording_key = false;
-                } else if !is_modifier_only(&chord.key) {
-                    editor.key = Some(chord.to_string());
-                    editor.recording_key = false;
-                }
-                self.apply_focus(window, cx);
-                cx.notify();
-                return true;
-            }
-            let plain = chord.mods == Mods::default();
-            match (command, chord.key.as_str()) {
-                (Some(Command::Back), _) => {
-                    menu.editor = None;
-                    self.apply_focus(window, cx);
-                    cx.notify();
-                    return true;
-                }
-                (Some(Command::Confirm), _) if plain => {
-                    self.save_editor_action(window, cx);
-                    return true;
-                }
-                (_, "tab") if plain => {
-                    editor.focus = match editor.focus {
-                        EditorFocus::Label => EditorFocus::Command,
-                        EditorFocus::Command => EditorFocus::When,
-                        EditorFocus::When => EditorFocus::Label,
-                    };
-                    self.apply_focus(window, cx);
-                    cx.notify();
-                    return true;
-                }
-                (_, "tab") if chord.mods.shift => {
-                    editor.focus = match editor.focus {
-                        EditorFocus::Label => EditorFocus::When,
-                        EditorFocus::Command => EditorFocus::Label,
-                        EditorFocus::When => EditorFocus::Command,
-                    };
-                    self.apply_focus(window, cx);
-                    cx.notify();
-                    return true;
-                }
-                _ => return false,
-            }
-        }
-
         let by = match (command, chord.key.as_str()) {
             (Some(Command::MenuUp), _) => -1,
             (Some(Command::MenuDown), _) => 1,
@@ -323,7 +285,7 @@ impl Shell {
                 _ => None,
             };
             if let Some(id) = user_id {
-                self.edit_user_action(&id, window, cx);
+                self.open_action_editor(Some(&id), window, cx);
             } else {
                 self.say("Only your own actions can be edited here", window, cx);
             }
@@ -349,11 +311,4 @@ impl Shell {
         cx.notify();
         true
     }
-}
-
-fn is_modifier_only(key: &str) -> bool {
-    matches!(
-        key,
-        "shift" | "control" | "ctrl" | "alt" | "option" | "cmd" | "super" | "meta" | "platform"
-    )
 }

@@ -301,10 +301,11 @@ impl Shell {
     }
 
     pub(super) fn submit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(Overlay::Form(form)) = &mut self.overlay else {
+        let Some(form) = self.form() else {
             return;
         };
-        if form.running.is_some() || !form.check(cx) {
+        if form.running.is_some() || !form.fields.check(cx) {
+            self.apply_focus(window, cx);
             return cx.notify();
         }
         let values = form.values(cx);
@@ -312,7 +313,7 @@ impl Shell {
         let item = form.item.clone();
         let id = self.counter + 1;
         self.start_now(action, item, values, window, cx);
-        if let Some(Overlay::Form(form)) = &mut self.overlay {
+        if let Some(form) = self.form() {
             form.running = Some(id);
             form.problem = None;
         }

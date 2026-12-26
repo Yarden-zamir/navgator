@@ -103,12 +103,10 @@ impl Shell {
                 menu.filter();
                 cx.notify();
             }
-            Some(Overlay::Form(form)) if form.picked.is_some() => {
-                form.picked = None;
-                cx.notify();
-            }
-            Some(Overlay::Create(sheet)) if sheet.picked.is_some() => {
-                sheet.picked = None;
+            Some(Overlay::Form(form) | Overlay::Create(form))
+                if form.fields.suggestions.picked.is_some() =>
+            {
+                form.fields.suggestions.leave();
                 cx.notify();
             }
             // The work goes on; its result comes as a message.

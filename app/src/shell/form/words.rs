@@ -13,58 +13,71 @@ pub fn join_list(all: &[String]) -> String {
 }
 
 pub fn split_list(text: &str) -> Vec<String> {
-    split(text, |ch| ch == ',', true)
+    let mut all = Vec::new();
+    let (mut part, mut open, mut quoted) = (String::new(), false, false);
+    let mut chars = text.chars().chain([',']);
+    while let Some(ch) = chars.next() {
+        match ch {
+            '\\' if open => part.extend(chars.next()),
+            '"' if open => open = false,
+            '"' if part.trim().is_empty() => {
+                part.clear();
+                (open, quoted) = (true, true);
+            }
+            ',' if !open => {
+                let text = std::mem::take(&mut part);
+                if quoted {
+                    all.push(text);
+                } else if !text.trim().is_empty() {
+                    all.push(text.trim().to_string());
+                }
+                quoted = false;
+            }
+            // Between the closing quote and the comma.
+            ch if quoted && !open && ch.is_whitespace() => {}
+            ch => part.push(ch),
+        }
+    }
+    all
 }
 
-/// A program and its arguments, as in a shell but without its magic.
+/// The text that [`split_words`] reads back as the same program and arguments.
 pub fn join_words(all: &[String]) -> String {
     let quoted = all.iter().map(|text| {
-        if text.is_empty() || text.contains([' ', '"', '\'', '\\']) {
-            format!("\"{}\"", text.replace('\\', "\\\\").replace('"', "\\\""))
-        } else {
+        let plain = !text.contains(|ch: char| ch.is_whitespace() || ch == '"' || ch == '\'');
+        if plain && !text.is_empty() {
             text.clone()
+        } else if !text.contains('"') {
+            format!("\"{text}\"")
+        } else {
+            // A single quote inside gets double quotes of its own.
+            format!("'{}'", text.replace('\'', "'\"'\"'"))
         }
     });
     quoted.collect::<Vec<_>>().join(" ")
 }
 
+/// A program and its arguments, with the quotes of a shell but without its
+/// magic: a backslash and a dollar are what they are.
 pub fn split_words(text: &str) -> Vec<String> {
-    split(text, char::is_whitespace, false)
-}
-
-fn split(text: &str, ends: impl Fn(char) -> bool, trim: bool) -> Vec<String> {
-    let mut all = Vec::new();
-    let (mut part, mut quote, mut quoted) = (String::new(), None, false);
-    let mut push = |part: &mut String, quoted: &mut bool| {
-        let text = std::mem::take(part);
-        let text = if trim && !*quoted {
-            text.trim().to_string()
-        } else {
-            text
-        };
-        if !text.is_empty() || *quoted {
-            all.push(text);
-        }
-        *quoted = false;
-    };
-    let mut chars = text.chars();
-    while let Some(ch) = chars.next() {
-        match (ch, quote) {
-            ('\\', Some('"')) => part.extend(chars.next()),
-            (ch, Some(open)) if ch == open => quote = None,
-            (ch, Some(_)) => part.push(ch),
-            ('"' | '\'', None) if part.trim().is_empty() => {
-                part.clear();
-                (quote, quoted) = (Some(ch), true);
+    let mut words = Vec::new();
+    // `Some` once a word began, so that "" counts as an empty one.
+    let mut word: Option<String> = None;
+    let mut quote = None;
+    for ch in text.chars() {
+        match quote {
+            Some(open) if ch == open => quote = None,
+            Some(_) => word.get_or_insert_default().push(ch),
+            None if ch == '"' || ch == '\'' => {
+                quote = Some(ch);
+                word.get_or_insert_default();
             }
-            (ch, None) if ends(ch) => push(&mut part, &mut quoted),
-            // Between the closing quote and the comma.
-            (ch, None) if trim && quoted && ch.is_whitespace() => {}
-            (ch, None) => part.push(ch),
+            None if ch.is_whitespace() => words.extend(word.take()),
+            None => word.get_or_insert_default().push(ch),
         }
     }
-    push(&mut part, &mut quoted);
-    all
+    words.extend(word);
+    words
 }
 
 /// "3 repos", "1 repo", "2 branches".
@@ -106,7 +119,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn lists_and_commands_come_back() {
+    fn every_command_survives_the_editor() {
         for all in [
             vec!["mine", "starred"],
             vec!["a, b", "say \"x\"", " c"],
@@ -118,11 +131,20 @@ mod tests {
         for all in [
             vec!["code", "{path}"],
             vec!["sh", "-c", "echo \"it's\" \\n", ""],
+            vec![
+                "zsh",
+                "-c",
+                r#"exec "$HOME/bin/open" "$1""#,
+                "open",
+                "{path}",
+            ],
+            vec!["say", "it's", r#"both ' and ""#, "", "two\nlines"],
         ] {
             let all = all.into_iter().map(str::to_string).collect::<Vec<_>>();
             assert_eq!(split_words(&join_words(&all)), all);
         }
         assert_eq!(split_list(" a ,, b,"), ["a", "b"]);
+        assert_eq!(split_words(r#"x --name="a b" c"#), ["x", "--name=a b", "c"]);
         assert_eq!(
             split_words("open -a 'Visual Studio Code'  {path}"),
             ["open", "-a", "Visual Studio Code", "{path}"]

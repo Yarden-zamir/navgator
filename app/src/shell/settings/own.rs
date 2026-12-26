@@ -2,60 +2,106 @@
 //! previews show.
 
 use super::{
-    editor::Edit,
-    fields::{on_off, Plan, Shape},
+    editor::{self, Edit},
     parts::{act, sign, title, Control, Key, Part, Row},
-    words::join_words,
     Page,
 };
-use gpui::{Context, Window};
-use navgator_core::{command::Bound, config};
+use crate::shell::form::{
+    fields::{on_off, Plan, Shape},
+    words::join_words,
+};
+use gpui::{prelude::*, Context, Window};
+use navgator_core::{command::Bound, config, host::Host};
 use serde_json::{json, Map, Value};
 
 const WHEN: &str = "As in the search box, such as lang:rust or has:package.json. Empty means all.";
-const VALUES: &str = "{path}, {name}, {url}, {site}, {id} and any fact stand for those of the item";
+/// The keys of an action are in another part of the config.
+const KEYS: &str = "#keys";
+/// Which of two things an entry does. The form asks; the config shows it by the
+/// key that is there.
+const DOES: &str = "#does";
 
-fn action_plans() -> Vec<Plan> {
-    vec![
+fn does(run: &'static str, other: &'static str, name: &'static str) -> Plan {
+    let all = vec![(json!("run"), run.into()), (json!(other), name.into())];
+    Plan::new(DOES, "What it does", Shape::One(all))
+}
+
+fn icon() -> Plan {
+    Plan::new("icon", "Icon", Shape::Icon)
+        .hint("A sign, an emoji, an address of a picture, or an app such as Zed.app")
+}
+
+fn when() -> Plan {
+    let label = "Only for items that this search finds";
+    Plan::new("when", label, Shape::Query).hint(WHEN)
+}
+
+fn program() -> Plan {
+    Plan::new("run", "Program and its arguments", Shape::Words)
+        .only(DOES, "run")
+        .inserts()
+}
+
+/// `tries` when there is an item to try it on.
+pub(super) fn action_plans(tries: bool) -> Vec<Plan> {
+    let mut plans = vec![
         Plan::new("label", "Name", Shape::Text).required(),
-        Plan::new("run", "Program and its arguments", Shape::Words)
-            .hint(format!("Such as open -a Zed {{path}}. {VALUES}.")),
-        Plan::new("terminal", "In a new terminal window", on_off()),
-        Plan::new("open", "Or open an address", Shape::Text).hint("Such as {url}/issues"),
-        Plan::new(
-            "when",
-            "Only for items that this search finds",
-            Shape::Query,
-        )
-        .hint(WHEN),
-        Plan::new("icon", "Icon", Shape::Text)
-            .hint("A sign, an emoji, an address of a picture, or an app such as Zed.app"),
+        does("Runs a program", "open", "Opens an address"),
+        program().hint("Such as open -a Zed {path}. A { offers the values of the item."),
+        Plan::new("open", "Address", Shape::Text)
+            .only(DOES, "open")
+            .inserts()
+            .hint("Such as {url}/issues. A { offers the values of the item."),
+        Plan::new("terminal", "In a new terminal window", on_off()).only(DOES, "run"),
+        when(),
+        Plan::new(KEYS, "Keys", Shape::Keys),
+        icon(),
         Plan::new("confirm", "Ask this first", Shape::Text)
             .hint("For something that cannot be undone"),
-        Plan::new("folder", "Folder to run in", Shape::Text).hint("Empty means {path}"),
+        Plan::new("folder", "Folder to run in", Shape::Text)
+            .only(DOES, "run")
+            .hint("Empty means {path}"),
         Plan::new("rank", "Rank", Shape::Number)
             .hint("Higher comes first. Without it, yours come first in the order of this list."),
-    ]
+    ];
+    if tries {
+        plans.push(Plan::new("#try", "Try it", Shape::Press).hint("On the selected item, unsaved"));
+    }
+    plans
 }
 
 fn preview_plans() -> Vec<Plan> {
     vec![
         Plan::new("title", "Name", Shape::Text).required(),
-        Plan::new("site", "Show this website", Shape::Text).hint(format!(
-            "Such as https://grafana.local/d/{{name}}. {VALUES}."
-        )),
-        Plan::new("run", "Or show what a program prints", Shape::Words)
-            .hint("Such as git -C {path} log --oneline -20. Colors and Markdown work."),
-        Plan::new(
-            "when",
-            "Only for items that this search finds",
-            Shape::Query,
-        )
-        .hint(WHEN),
-        Plan::new("icon", "Icon", Shape::Text)
-            .hint("A sign, an emoji, an address of a picture, or an app"),
+        does("Shows what a program prints", "site", "Shows a website"),
+        program().hint("Such as git -C {path} log --oneline -20. Colors and Markdown work."),
+        Plan::new("site", "Website", Shape::Text)
+            .only(DOES, "site")
+            .inserts()
+            .hint("Such as https://grafana.local/d/{name}. A { offers the values of the item."),
+        when(),
+        icon(),
         Plan::new("rank", "Rank", Shape::Number).hint("Higher comes first. The README has 50."),
     ]
+}
+
+/// The entry of an action, with its keys and what it does.
+pub(super) fn action_values(host: &Host, at: Option<usize>) -> Map<String, Value> {
+    let config = host.config();
+    let action = at.and_then(|at| config.actions.get(at));
+    let mut old = entry(action.map(|one| json!(one)));
+    if let Some(action) = action {
+        let keymap = config.keymap().unwrap_or_default();
+        let chords = keymap.chords(&Bound::Action(action.id.clone()));
+        let keys = chords.into_iter().map(|chord| json!(chord.to_string()));
+        old.insert(KEYS.to_string(), keys.collect());
+        // An address wins, as when it runs.
+        old.insert(
+            DOES.to_string(),
+            json!(if action.open.is_some() { "open" } else { "run" }),
+        );
+    }
+    old
 }
 
 /// `lang:rust · code {path}`
@@ -84,7 +130,7 @@ impl Page {
             "they come before those of the plugins".into(),
         )];
         for (at, action) in config.actions.iter().enumerate() {
-            let what = action.label.clone();
+            let (what, id) = (action.label.clone(), action.id.clone());
             let chords = keymap.chords(&Bound::Action(action.id.clone()));
             let chords = chords.into_iter().cloned();
             let keys = chords.map(|chord| Key {
@@ -98,7 +144,7 @@ impl Page {
                 .words("action program")
                 .control(Control::Keys(keys.collect()))
                 .enter(move |page, window, cx| page.edit_action(Some(at), window, cx))
-                .remove(move |page, _, cx| page.take_out("actions", at, &what, cx));
+                .remove(move |page, _, cx| page.take_out("actions", at, &id, &what, cx));
             row.shift = Some(self.shift("actions", at));
             parts.push(row.into());
         }
@@ -124,10 +170,10 @@ impl Page {
     }
 
     pub fn edit_action(&mut self, at: Option<usize>, window: &mut Window, cx: &mut Context<Self>) {
-        let config = self.host.config();
-        let action = at.and_then(|at| config.actions.get(at));
-        let old = entry(action.map(|one| json!(one)));
-        self.edit(Edit::Action { at }, action_plans(), old, window, cx);
+        let (host, edits) = (self.host.clone(), self.edits.clone());
+        let (item, scroll) = (self.item.clone(), self.scroll.clone());
+        let editor = cx.new(|cx| editor::action(host, edits, at, item, scroll, true, window, cx));
+        self.hold(editor, window, cx);
     }
 
     pub(super) fn previews(&mut self) -> Vec<Part> {
@@ -135,14 +181,14 @@ impl Page {
         let config = self.host.config();
         let mut parts = vec![title("Your previews")];
         for (at, preview) in config.previews.iter().enumerate() {
-            let what = preview.title.clone();
+            let (what, id) = (preview.title.clone(), preview.id.clone());
             let icon = preview.icon.as_deref().map(config::icon);
             let mut row = Row::new(format!("preview:{at}"), preview.title.clone())
                 .icon(icon.or_else(|| sign("\u{f06e}")))
                 .about(told(&preview.run, preview.site.as_ref(), &preview.when))
                 .words("preview tab website")
                 .enter(move |page, window, cx| page.edit_preview(Some(at), window, cx))
-                .remove(move |page, _, cx| page.take_out("previews", at, &what, cx));
+                .remove(move |page, _, cx| page.take_out("previews", at, &id, &what, cx));
             row.shift = Some(self.shift("previews", at));
             parts.push(row.into());
         }
@@ -202,7 +248,17 @@ impl Page {
     pub fn edit_preview(&mut self, at: Option<usize>, window: &mut Window, cx: &mut Context<Self>) {
         let config = self.host.config();
         let preview = at.and_then(|at| config.previews.get(at));
-        let old = entry(preview.map(|one| json!(one)));
+        let mut old = entry(preview.map(|one| json!(one)));
+        if let Some(preview) = preview {
+            old.insert(
+                DOES.to_string(),
+                json!(if preview.site.is_some() {
+                    "site"
+                } else {
+                    "run"
+                }),
+            );
+        }
         self.edit(Edit::Preview { at }, preview_plans(), old, window, cx);
     }
 
@@ -224,7 +280,7 @@ mod tests {
     fn the_forms_know_every_key_of_the_config() {
         let schema = Config::json_schema();
         for (name, plans) in [
-            ("UserAction", action_plans()),
+            ("UserAction", action_plans(true)),
             ("UserPreview", preview_plans()),
         ] {
             let all = schema["definitions"][name]["properties"]

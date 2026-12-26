@@ -17,6 +17,7 @@ One key opens a list of everything you can open: folders, repos, worktrees, GitH
 - Tags, notes and names are the user's. They are never treated as cache, and never lost with a source that fails.
 - A website that is not the user's own loads only after a yes.
 - Nothing is deleted that exists only here, such as uncommitted changes in a worktree.
+- Every form is `app`'s `shell::form::Fields`: the same keys, suggestions, key recorder and drawing for an action, the create sheet and the settings. An editor changes what the user edited in an entry and nothing else.
 
 What the app does in detail, by number:
 

@@ -1,10 +1,12 @@
 use crate::Ui;
-use navgator_app::shell::Request;
+use navgator_app::shell::{settings::Editor, Overlay, Request, Section};
 use navgator_core::{
+    config::FILE,
     item::ItemId,
     plugin::{Effect, Outcome, Step},
     problem::Problem,
     remote::Reply,
+    world::Place,
 };
 use std::sync::mpsc::channel;
 
@@ -49,6 +51,107 @@ pub fn menu(ui: &mut Ui) {
     ran(ui);
 }
 
+fn editor<R>(ui: &mut Ui, read: impl FnOnce(&Editor) -> R) -> R {
+    ui.with(|shell, _, cx| match &shell.overlay {
+        Some(Overlay::Actions(menu)) => {
+            read(menu.editor.as_ref().expect("the editor is open").read(cx))
+        }
+        _ => panic!("the action menu is open"),
+    })
+}
+
+/// The field with the keyboard.
+fn field(ui: &mut Ui) -> String {
+    editor(ui, |editor| {
+        let field = editor.fields.field().expect("a field");
+        field.plan.key.clone()
+    })
+}
+
+fn problem(ui: &mut Ui) -> String {
+    editor(ui, |editor| {
+        let problem = editor.problem.as_ref();
+        problem.map(|one| one.title.clone()).unwrap_or_default()
+    })
+}
+
+fn keys(ui: &mut Ui) -> Vec<String> {
+    editor(ui, |editor| {
+        let mut fields = editor.fields.all.iter();
+        let keys = fields.find(|one| one.plan.key == "#keys").expect("keys");
+        let all = keys.value.as_array().into_iter().flatten();
+        all.filter_map(|key| key.as_str().map(str::to_string))
+            .collect()
+    })
+}
+
+/// The editor of the menu and that of the settings change one thing and leave
+/// the rest, also what no field shows as it stands in the file.
+pub fn editors_keep_the_rest(ui: &mut Ui) {
+    let entry = r#"[[actions]]
+id = "deploy"
+label = "Deploy"
+run = ["sh", "-c", "echo 'a  b' \"$1\"", "{path}"]
+terminal = false
+confirm = "Really?"
+folder = "/tmp"
+rank = 7
+"#;
+    let config = format!("{}\n{entry}", crate::demo::CONFIG);
+    for in_settings in [false, true] {
+        ui.fresh();
+        ui.host.write_config(&config).expect("valid");
+        ui.settle();
+        if in_settings {
+            ui.with(|shell, window, cx| shell.open_settings(Section::Actions, window, cx));
+            ui.settle();
+            ui.keys("enter");
+        } else {
+            ui.keys("cmd-k");
+            ui.text("deploy");
+            ui.keys("cmd-e");
+        }
+        ui.text(" it");
+        ui.keys("enter");
+        let text = ui.host.world().read(Place::Config, FILE);
+        let text = text.expect("readable").expect("a config");
+        assert_eq!(text, config.replace("\"Deploy\"", "\"Deploy it\""));
+
+        // An address in place of the program takes what belonged to it along.
+        ui.keys(if in_settings { "enter" } else { "cmd-e" });
+        ui.keys("tab right tab");
+        ui.text("https://x.dev/{name}");
+        ui.keys("enter");
+        let action = ui.host.config().actions[0].clone();
+        assert_eq!(action.open.as_deref(), Some("https://x.dev/{name}"));
+        assert!(action.run.is_empty() && action.folder.is_none());
+        assert_eq!(action.confirm.as_deref(), Some("Really?"));
+
+        // Without the action, its key does nothing.
+        ui.host
+            .set_config("keys.f5", &"deploy".into())
+            .expect("valid");
+        ui.settle();
+        if in_settings {
+            ui.keys("cmd-backspace");
+        } else {
+            ui.keys("cmd-e");
+            ui.with(|shell, _, cx| match &shell.overlay {
+                Some(Overlay::Actions(menu)) => {
+                    let editor = menu.editor.clone().expect("the editor");
+                    editor.update(cx, |editor, cx| editor.remove(cx));
+                }
+                _ => panic!("the menu is open"),
+            });
+            ui.settle();
+        }
+        let config = ui.host.config();
+        assert!(config.actions.is_empty() && !config.keys.contains_key("f5"));
+    }
+    ui.host.write_config(crate::demo::CONFIG).expect("valid");
+    ui.settle();
+}
+
 pub fn action_editor_and_plugins(ui: &mut Ui) {
     ui.keys("cmd-k");
     assert_eq!(ui.above(), "actions");
@@ -57,39 +160,46 @@ pub fn action_editor_and_plugins(ui: &mut Ui) {
     ui.keys("enter");
     let editing = |ui: &mut Ui| {
         ui.with(|shell, _, _| match &shell.overlay {
-            Some(navgator_app::shell::Overlay::Actions(menu)) => menu.editor.is_some(),
+            Some(Overlay::Actions(menu)) => menu.editor.is_some(),
             _ => false,
         })
     };
     assert!(editing(ui), "editor opens inside the action menu");
     ui.text("Open Docs");
-    ui.keys("tab cmd-a backspace");
-    ui.text("echo {path}");
-    // Record a shortcut in the key recorder.
-    ui.with(|shell, _, _| {
-        if let Some(navgator_app::shell::Overlay::Actions(menu)) = &mut shell.overlay {
-            if let Some(editor) = &mut menu.editor {
-                editor.recording_key = true;
-            }
-        }
-    });
-    ui.keys("cmd-shift-y");
-    let recorded = ui.with(|shell, _, _| match &shell.overlay {
-        Some(navgator_app::shell::Overlay::Actions(menu)) => {
-            menu.editor.as_ref().and_then(|e| e.key.clone())
-        }
-        _ => None,
-    });
-    assert_eq!(recorded.as_deref(), Some("cmd+shift+y"));
+    ui.keys("tab tab");
+    ui.text("echo {pa");
+    ui.shot("action-editor-values");
+    ui.keys("down enter");
+    // Tab reaches everything: past the terminal and the search to the keys.
+    ui.keys("tab tab tab");
+    assert_eq!(field(ui), "#keys");
+    ui.keys("enter t");
+    assert!(problem(ui).contains("types text"), "{}", problem(ui));
+    ui.keys("space enter");
+    assert!(problem(ui).contains("chooses"), "{}", problem(ui));
+    // Of a key that is taken, the user sees both sides first.
+    ui.keys("enter cmd-k");
+    ui.shot("action-editor-taken");
+    ui.keys("escape");
+    assert!(editing(ui), "no to the question is no to nothing else");
+    assert_eq!(keys(ui), Vec::<String>::new());
+    ui.keys("enter cmd-k enter enter cmd-shift-y");
+    assert_eq!(keys(ui), ["cmd+k", "cmd+shift+y"]);
+    ui.keys("backspace enter cmd-shift-y tab");
+    assert_eq!(field(ui), "icon");
     ui.shot("action-editor");
+    // The third sign, by its place.
+    ui.keys("down right right enter");
     // Try it runs once for the selected item without closing the editor.
-    ui.with(|shell, window, cx| shell.try_editor_action(window, cx));
-    ui.settle();
+    ui.keys("shift-tab shift-tab shift-tab shift-tab shift-tab shift-tab shift-tab");
+    assert_eq!(field(ui), "#try");
+    ui.keys("enter");
     assert!(editing(ui), "Try it keeps the editor open");
     assert!(matches!(
         ui.effects().as_slice(),
         [Effect::Launch { program, args, .. }] if program == "echo" && args[0].contains("moon-phase")
     ));
+    ui.keys("tab");
     // Save writes to config (including recorded key) and returns to the action menu.
     ui.keys("enter");
     assert!(!editing(ui));
@@ -149,6 +259,11 @@ pub fn action_editor_and_plugins(ui: &mut Ui) {
             .action_override(&first_plugin.plugin, &first_plugin.id)
             .is_some_and(|ov| ov.hide),
         "hide writes hide override"
+    );
+    assert_eq!(
+        ui.host.config().keys.get("cmd+k").map(String::as_str),
+        Some("open-docs"),
+        "taken after the question"
     );
     ui.shot("actions-customized");
     // Delete the user action we created and restore config for subsequent steps.

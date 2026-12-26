@@ -2,13 +2,18 @@
 
 use super::{
     editor::Edit,
-    fields::{Plan, Shape},
     look::switch,
     parts::{act, sign, title, Control, Part, Row},
-    words::{bytes, join_words},
     News, Page, SettingsEvent,
 };
-use crate::{platform, ui::Ui};
+use crate::{
+    platform,
+    shell::form::{
+        fields::{Plan, Shape},
+        words::{bytes, join_words},
+    },
+    ui::Ui,
+};
 use gpui::{Context, Window};
 use navgator_core::{
     command::{Chord, Command},

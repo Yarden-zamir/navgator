@@ -1,20 +1,14 @@
 //! The cards that lie above the panes.
 
-use super::{Form, Menu, Shell};
+use super::{Menu, Shell};
 use crate::{
     choice,
-    components::{
-        field, glyph, icon, keycap, menu, problem_card, row, spinner, Button, Dialog, Field, Kind,
-        MenuRow,
-    },
+    components::{glyph, keycap, menu, spinner, Button, Dialog, Kind, MenuRow},
     theme::{dots, Palette, Shapes, MONO},
     ui::Ui,
 };
 use gpui::{div, prelude::*, px, rems, AnyElement, App, Context, CursorStyle, Div, Window};
-use navgator_core::{
-    command::{Bound, Command, Where},
-    plugin::FieldKind,
-};
+use navgator_core::command::{Bound, Command, Where};
 
 impl Shell {
     pub(super) fn menu_card(&self, open: &Menu, ui: &Ui, cx: &mut Context<Self>) -> AnyElement {
@@ -61,157 +55,6 @@ impl Shell {
                 }),
             )
             .child(list)
-            .into_any_element()
-    }
-
-    pub(super) fn form_card(&self, form: &Form, ui: &Ui, cx: &mut Context<Self>) -> AnyElement {
-        let palette = ui.palette;
-        let fields = (0..form.fields.len())
-            .filter(|&at| form.shows(at, cx))
-            .collect::<Vec<_>>()
-            .into_iter()
-            .map(|at| self.form_field(form, at, ui, cx))
-            .collect::<Vec<_>>();
-        let running = form.running.and_then(|id| self.running(id));
-        let result = form.outlook.result.clone();
-        Dialog::new(form.title.clone(), 38.)
-            .note(form.note.clone())
-            .child(
-                div()
-                    .id("fields")
-                    .flex_shrink(1.)
-                    .min_h_0()
-                    .overflow_y_scroll()
-                    .p(rems(0.9))
-                    .flex()
-                    .flex_col()
-                    .gap(rems(0.75))
-                    .children(fields)
-                    .when(!result.is_empty(), |page| {
-                        page.child(
-                            div()
-                                .flex()
-                                .items_center()
-                                .gap(rems(0.4))
-                                .font_family(MONO)
-                                .text_size(rems(ui.size.small))
-                                .text_color(palette.muted)
-                                .child("→")
-                                .child(self.host.world().show_path(&result)),
-                        )
-                    })
-                    .children(
-                        form.problem
-                            .as_ref()
-                            .map(|problem| problem_card(problem, None, ui)),
-                    )
-                    .children(running.map(|run| {
-                        let last = run.messages.last().cloned().unwrap_or_default();
-                        div()
-                            .flex()
-                            .gap(rems(0.5))
-                            .child(spinner("form-runs", cx))
-                            .child(last)
-                    })),
-            )
-            .footer(div().flex_1())
-            .footer(
-                Button::of(Command::Back, Kind::Plain)
-                    .label("Cancel")
-                    .icon(None),
-            )
-            .footer(
-                Button::of(Command::Confirm, Kind::Primary)
-                    .label(form.verb.clone())
-                    .icon(None)
-                    .on_click(cx.listener(|this, _, window, cx| this.submit(window, cx))),
-            )
-            .into_any_element()
-    }
-
-    fn form_field(&self, form: &Form, at: usize, ui: &Ui, cx: &mut Context<Self>) -> AnyElement {
-        let own = &form.fields[at];
-        let active = at == form.active;
-        let now = own.text(cx);
-        let control = match (&own.field.kind, own.control()) {
-            (_, Some(input)) => input.into_any_element(),
-            (FieldKind::Choice(all), _) => {
-                let values = all.iter().map(|one| {
-                    let label = if one.label.is_empty() {
-                        one.value.clone()
-                    } else {
-                        one.label.clone()
-                    };
-                    (one.value.clone(), label)
-                });
-                let this = cx.weak_entity();
-                let values = values.collect::<Vec<_>>();
-                segments(at, &values, &now, ui, move |by, window, cx| {
-                    let _ = this.update(cx, |this, cx| this.turn_field(at, by, window, cx));
-                })
-            }
-            _ => {
-                let this = cx.weak_entity();
-                let values = [("true", "On"), ("false", "Off")]
-                    .map(|(value, label)| (value.to_string(), label.to_string()));
-                segments(at, &values, &now, ui, move |by, window, cx| {
-                    let _ = this.update(cx, |this, cx| this.turn_field(at, by, window, cx));
-                })
-            }
-        };
-        let framed = own.input.is_some();
-        // Text fields show their hint inside while they are empty.
-        let hint = if framed && now.is_empty() {
-            String::new()
-        } else {
-            own.field.hint.clone()
-        };
-        let suggestions = form.suggestions.iter().enumerate().filter(|_| active);
-        let suggestions = suggestions
-            .map(|(index, one)| {
-                let label = if one.label.is_empty() {
-                    &one.value
-                } else {
-                    &one.label
-                };
-                row(("suggestion", index), form.picked == Some(index), true, ui)
-                    .children(one.icon.as_ref().map(|own| icon(own, label, ui)))
-                    .child(div().min_w_0().truncate().child(label.clone()))
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .truncate()
-                            .text_right()
-                            .text_size(rems(ui.size.small))
-                            .opacity(0.8)
-                            .child(one.about.clone()),
-                    )
-                    .on_click(cx.listener(move |this, _, window, cx| {
-                        cx.stop_propagation();
-                        this.accept(index, window, cx);
-                    }))
-            })
-            .collect::<Vec<_>>();
-        let frame = Field {
-            label: own.field.label.clone().into(),
-            hint: hint.into(),
-            wrong: form.wrong(at, cx),
-            required: own.field.required,
-            active,
-        };
-        field(frame, control, framed, ui)
-            .when(!suggestions.is_empty(), |field| {
-                field.child(
-                    div()
-                        .id("suggestions")
-                        .max_h(rems(ui.size.row * 6.5))
-                        .overflow_y_scroll()
-                        .outlined(&ui.palette)
-                        .border_color(ui.palette.hairline)
-                        .children(suggestions),
-                )
-            })
             .into_any_element()
     }
 
