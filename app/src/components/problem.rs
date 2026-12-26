@@ -27,6 +27,7 @@ pub fn problem_card(
     let ways_out = !problem.fixes.is_empty() || again.is_some();
     div()
         .flex()
+        .items_start()
         .gap(rems(0.6))
         .p(rems(0.7))
         .bg(palette.error)

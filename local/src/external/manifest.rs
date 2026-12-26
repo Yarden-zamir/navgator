@@ -25,6 +25,8 @@ pub(super) struct Manifest {
     protocol: u32,
     #[serde(default = "timeout")]
     pub timeout_ms: u64,
+    #[serde(default)]
+    slow: bool,
     pub source: Option<Map<String, Value>>,
     settings: Option<Map<String, Value>>,
     #[serde(default)]
@@ -146,6 +148,7 @@ impl Manifest {
             source: self.source.clone().map(Value::Object),
             settings: self.settings.clone().map(Value::Object),
             problem: None,
+            slow: self.slow,
         }
     }
 

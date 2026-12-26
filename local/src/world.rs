@@ -72,7 +72,7 @@ impl Mac {
         Self::at(home, config, user, cache)
     }
 
-    fn at(home: PathBuf, config: PathBuf, user: PathBuf, cache: PathBuf) -> Self {
+    pub(crate) fn at(home: PathBuf, config: PathBuf, user: PathBuf, cache: PathBuf) -> Self {
         let queue = Arc::new((Mutex::new(Queue::default()), Condvar::new()));
         for number in 0..WORKERS {
             let queue = Arc::clone(&queue);

@@ -12,7 +12,7 @@ use navgator_local::world::Mac;
 use std::sync::{mpsc, Arc};
 
 struct Jobs {
-    mac: Mac,
+    mac: Arc<Mac>,
     queue: mpsc::Sender<Job>,
 }
 
@@ -40,16 +40,21 @@ pub struct Session {
 }
 
 impl Session {
-    pub fn start(mac: Mac) -> Result<Self> {
+    /// `fresh` also asks the slow sources, such as GitHub.
+    pub fn start(mac: Mac, fresh: bool) -> Result<Self> {
         Config::parse(&mac.read(Place::Config, FILE)?.unwrap_or_default())?;
         // Never write over unreadable marks when the UI would offer recovery.
         if let Some(text) = mac.read(Place::User, "marks.json")? {
             serde_json::from_str::<Marks>(&text)
                 .map_err(|e| format!("Cannot read tags and notes: {e}"))?;
         }
+        let mac = Arc::new(mac);
         let plugins = navgator_local::plugins(&mac);
         let (queue, jobs) = mpsc::channel();
-        let host = Host::start(Arc::new(Jobs { mac, queue }), plugins);
+        let host = Host::glance(Arc::new(Jobs { mac, queue }), plugins);
+        if fresh {
+            host.renew();
+        }
         host.on_change(|change| {
             if let Change::Trouble(p) = change {
                 eprintln!("{p}")

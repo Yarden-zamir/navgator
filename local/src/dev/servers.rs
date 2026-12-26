@@ -268,7 +268,13 @@ mod tests {
         let mine = Listener { port, folder: here };
         assert!(found.contains(&mine), "{found:?}");
         drop(listener);
-        assert!(!listeners().expect("the kernel answers").contains(&mine));
+        // A program that another test starts now holds a copy for a moment.
+        let gone = || !listeners().expect("the kernel answers").contains(&mine);
+        let end = Instant::now() + std::time::Duration::from_secs(5);
+        while !gone() {
+            assert!(Instant::now() < end, "the closed port is still there");
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
     }
 
     #[test]

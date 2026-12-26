@@ -17,15 +17,18 @@ pub mod watch;
 pub mod web;
 pub mod world;
 
-use navgator_core::{host::Host, plugin::Plugin};
+use navgator_core::{host::Host, plugin::Plugin, world::Place};
 use std::sync::Arc;
 
 /// The built-in plugins, and those that the config names.
-pub fn plugins(world: &world::Mac) -> Vec<Arc<dyn Plugin>> {
+pub fn plugins(world: &Arc<world::Mac>) -> Vec<Arc<dyn Plugin>> {
     let mut plugins: Vec<Arc<dyn Plugin>> = vec![
         Arc::new(folders::Folders::default()),
         Arc::new(git::Git::default()),
-        Arc::new(github::Github::default()),
+        Arc::new(github::Github::new(
+            Arc::clone(world) as _,
+            world.folder(Place::Cache).join("github/pictures"),
+        )),
         Arc::new(files::Files::default()),
         Arc::new(web::Web::default()),
         Arc::new(dev::Dev::default()),

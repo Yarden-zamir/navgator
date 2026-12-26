@@ -79,7 +79,7 @@ pub fn score_entry(entry: &Entry, words: &[Word<'_>], now: i64) -> Option<EntryS
         let name_hit = if word.exact {
             exact(word.text, &item.name)
         } else {
-            fuzzy(word.text, &item.name)
+            close(word.text, &item.name)
         };
         if let Some(found) = name_hit {
             best = Some(found.score + 100);
@@ -110,26 +110,26 @@ pub fn score_entry(entry: &Entry, words: &[Word<'_>], now: i64) -> Option<EntryS
 
         // 5. Ancestor names (`above`).
         for above in &entry.above {
-            if let Some(score) = match_score(word, above) {
+            if let Some(score) = contains(word, above) {
                 best = Some(best.map_or(score + 25, |prev| prev.max(score + 25)));
             }
         }
 
         // 6. Path.
         if let Some(path) = item.path.as_deref() {
-            if let Some(score) = match_score(word, path) {
+            if let Some(score) = contains(word, path) {
                 best = Some(best.map_or(score + 15, |prev| prev.max(score + 15)));
             }
         }
 
         // 7. About & user note.
         if let Some(about) = item.about.as_deref() {
-            if let Some(score) = match_score(word, about) {
+            if let Some(score) = contains(word, about) {
                 best = Some(best.map_or(score, |prev| prev.max(score)));
             }
         }
         if let Some(note) = entry.note.as_deref() {
-            if let Some(score) = match_score(word, note) {
+            if let Some(score) = contains(word, note) {
                 best = Some(best.map_or(score, |prev| prev.max(score)));
             }
         }
@@ -438,36 +438,38 @@ pub fn merge_hits(hits: &mut Vec<Range<usize>>) {
     hits.truncate(write + 1);
 }
 
+/// A name, tag or branch: the letters in order are enough when they are close.
 fn match_score(word: Word<'_>, field: &str) -> Option<i32> {
     if word.exact {
-        exact(word.text, field).map(|found| found.score)
+        contains(word, field)
     } else {
-        fuzzy_score_only(word.text, field)
+        close(word.text, field).map(|found| found.score)
     }
 }
 
-/// Fast path when we only need the score (non-`name` fields don't need `hits`).
-fn fuzzy_score_only(needle: &str, haystack: &str) -> Option<i32> {
-    if needle.is_empty() {
-        return Some(0);
+/// Prose and paths hold every letter in any order, so they must have the word.
+fn contains(word: Word<'_>, field: &str) -> Option<i32> {
+    // Without the positions, which only a name shows.
+    if word.text.is_ascii() && field.is_ascii() {
+        return best_exact_ascii_pos(word.text.as_bytes(), field.as_bytes())
+            .map(|(_, score)| score);
     }
-    if haystack.is_empty() {
-        return None;
-    }
-    if needle.is_ascii() && haystack.is_ascii() {
-        let nb = needle.as_bytes();
-        let hb = haystack.as_bytes();
-        if !is_subseq_ascii(nb, hb) {
-            return None;
-        }
-        // Check contiguous substring first (very fast and covers most real hits).
-        if let Some(score) = best_exact_ascii_score(nb, hb) {
-            return Some(score);
-        }
-        fuzzy_ascii_matched(nb, hb, false).map(|found| found.score)
-    } else {
-        fuzzy_unicode(needle, haystack).map(|found| found.score)
-    }
+    exact(word.text, field).map(|found| found.score)
+}
+
+/// Like [`fuzzy`], but `navg` must not find `nightly-average-log`: the letters
+/// stand close together, or each group of them starts a word.
+fn close(needle: &str, haystack: &str) -> Option<Match> {
+    let found = fuzzy(needle, haystack)?;
+    let (first, last) = (found.hits.first()?, found.hits.last()?);
+    let near = last.end - first.start <= 2 * needle.len();
+    let starts = |hit: &Range<usize>| {
+        let before = haystack[..hit.start].chars().next_back();
+        let here = haystack[hit.start..].chars().next();
+        before.is_none_or(is_sep_char)
+            || before.is_some_and(char::is_lowercase) && here.is_some_and(char::is_uppercase)
+    };
+    (near || found.hits.iter().all(starts)).then_some(found)
 }
 
 fn is_subseq_ascii(needle: &[u8], haystack: &[u8]) -> bool {
@@ -553,10 +555,6 @@ fn best_exact_ascii_pos(needle: &[u8], haystack: &[u8]) -> Option<(usize, i32)> 
         }
     }
     best
-}
-
-fn best_exact_ascii_score(needle: &[u8], haystack: &[u8]) -> Option<i32> {
-    best_exact_ascii_pos(needle, haystack).map(|(_, score)| score)
 }
 
 fn one_hit(start: usize, end: usize) -> Vec<Range<usize>> {
@@ -884,6 +882,27 @@ mod tests {
 
         let camel = fuzzy("tp", "tidePool").expect("camelCase");
         assert_eq!(camel.hits, vec![0..1, 4..5]);
+    }
+
+    #[test]
+    fn scattered_letters_are_no_match() {
+        for (needle, name) in [
+            ("navg", "navgator"),
+            ("navgtr", "navigator"),
+            ("prj", "my-project"),
+            ("fbo", "feat-branch-one"),
+            ("dK", "demoKit"),
+        ] {
+            assert!(close(needle, name).is_some(), "{needle} in {name}");
+        }
+        for name in ["nightly-average-log", "engine-daily-average-graph"] {
+            assert!(fuzzy("navg", name).is_some());
+            assert!(close("navg", name).is_none(), "{name}");
+        }
+        let prose = "A new app that serves images";
+        let word = |text| Word { text, exact: false };
+        assert_eq!(contains(word("navg"), prose), None);
+        assert!(contains(word("serves"), prose).is_some());
     }
 
     #[test]

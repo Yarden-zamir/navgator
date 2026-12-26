@@ -26,11 +26,16 @@ const HELP: &str = "navgator list [QUERY] [--json|--tsv]
          action add ID label=LABEL run='[\"program\",\"{path}\"]'
          source|rule|action list | remove POSITION
          config get [KEY] | set KEY VALUE | path | check | schema
-         plugin list | new ID | check DIR";
+         plugin list | new ID | check DIR
+         --fresh asks slow sources such as GitHub again. Without it you see
+         what they brought last.";
 
 fn main() -> ExitCode {
-    let args = std::env::args().skip(1).collect::<Vec<_>>();
-    match command(&args) {
+    let mut args = std::env::args().skip(1).collect::<Vec<_>>();
+    let count = args.len();
+    args.retain(|arg| arg != "--fresh");
+    let fresh = args.len() < count;
+    match command(&args, fresh) {
         Ok(()) => ExitCode::SUCCESS,
         Err(e) => {
             eprintln!("navgator: {e}");
@@ -39,7 +44,7 @@ fn main() -> ExitCode {
     }
 }
 
-fn command(args: &[String]) -> Result<()> {
+fn command(args: &[String], fresh: bool) -> Result<()> {
     let Some((cmd, args)) = args.split_first() else {
         println!("{HELP}");
         return Ok(());
@@ -68,7 +73,7 @@ fn command(args: &[String]) -> Result<()> {
             )
         }
         ("plugin", [op]) if op == "list" => {
-            let session = Session::start(mac)?;
+            let session = Session::start(mac, false)?;
             println!(
                 "{}",
                 serde_json::to_string(&session.host.plugins().collect::<Vec<_>>())?
@@ -79,7 +84,7 @@ fn command(args: &[String]) -> Result<()> {
         ("list", _) | ("show" | "actions" | "hide" | "tag" | "note" | "run", [_, ..]) => (),
         _ => return Err(HELP.into()),
     }
-    let session = Session::start(mac)?;
+    let session = Session::start(mac, fresh)?;
     session.drain();
     let host = &session.host;
     let catalog = host.catalog();

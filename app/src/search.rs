@@ -74,6 +74,23 @@ impl Search {
         text
     }
 
+    /// What the list looks for. A filter that the user only begins, such as
+    /// `#m`, would find nothing and empty the list below its own options.
+    pub fn asked(&self) -> String {
+        let mut text = self.text();
+        if let Some(option) = self.options.first() {
+            let word = option.range.clone();
+            if !self
+                .options
+                .iter()
+                .any(|one| one.text == text[word.clone()])
+            {
+                text.replace_range(word, "");
+            }
+        }
+        text.trim().to_string()
+    }
+
     fn before(&self) -> String {
         self.chips.iter().map(|chip| format!("{chip} ")).collect()
     }

@@ -395,7 +395,11 @@ impl Shell {
                 .unwrap_or_default();
             self.target = target;
             let actions = self.actions.clone();
-            self.list.update(cx, |list, _| list.actions = actions);
+            let target = self.target.clone();
+            self.list.update(cx, |list, _| {
+                list.actions = actions;
+                list.acting = target;
+            });
         }
         self.preview
             .update(cx, |preview, cx| preview.show(item, window, cx));
@@ -497,6 +501,7 @@ impl Shell {
         self.visible = true;
         cx.set_reduce_motion(platform::reduce_motion());
         platform::bring_up(window, cx);
+        self.list.update(cx, |list, cx| list.resume(cx));
         // The hotkey itself holds a modifier; that one shows no keys.
         self.hold.start(window.modifiers());
         self.apply_focus(window, cx);

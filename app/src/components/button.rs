@@ -5,10 +5,8 @@ use crate::{
     theme::{Palette, Shadow, Shapes},
     ui::{Does, Ui},
 };
-use gpui::{
-    div, prelude::*, px, rems, App, ClickEvent, CursorStyle, FontWeight, SharedString, Window,
-};
-use navgator_core::{command::Chord, item::Icon};
+use gpui::{div, prelude::*, rems, App, ClickEvent, CursorStyle, FontWeight, SharedString, Window};
+use navgator_core::item::Icon;
 use std::rc::Rc;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -102,15 +100,6 @@ impl Button {
     }
 }
 
-/// Over the lower corner of the button, so that nothing moves.
-fn badge(key: &Chord, ui: &Ui) -> impl IntoElement {
-    div()
-        .absolute()
-        .bottom(px(-5.))
-        .right(px(-4.))
-        .child(keycap(key, true, ui))
-}
-
 impl RenderOnce for Button {
     fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
         let ui = Ui::get(cx).clone();
@@ -139,8 +128,10 @@ impl RenderOnce for Button {
         match self.kind {
             Kind::Tool => base
                 .h(rems(1.55))
-                .px(rems(0.25))
-                .gap(rems(0.25))
+                // Room for the key beside the icon, so that nothing moves when
+                // it shows.
+                .min_w(rems(2.6))
+                .justify_center()
                 .rounded(palette.corner())
                 .text_color(palette.muted)
                 .when(self.on, |button| {
@@ -152,7 +143,7 @@ impl RenderOnce for Button {
                 .tooltip(tip(self.title, self.does))
                 .children(sign)
                 .children(self.label)
-                .children(key.filter(|_| lit).map(|key| badge(&key, &ui))),
+                .children(key.filter(|_| lit).map(|key| keycap(&key, true, &ui))),
             Kind::Hint => base
                 .gap(rems(0.3))
                 .rounded(palette.corner())
