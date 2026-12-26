@@ -219,7 +219,8 @@ impl Shell {
             .enumerate()
             .map(|(index, (name, problem))| {
                 Button::new(format!("source-{index}"), name, Kind::Tool)
-                    .label(format!("\u{f071} {}", problem.title))
+                    .icon(sign("\u{f071}"))
+                    .label(problem.title.clone())
                     .title("Read why")
                     .on_click(cx.listener(move |this, _, window, cx| {
                         let overlay = Overlay::Problem(problem.clone(), Again::Look);

@@ -1,6 +1,6 @@
 [package]
 name = "navgator-cli"
-version = "0.0.0"
+version.workspace = true
 edition = "2021"
 description = "navgator for the shell and for agents"
 license = "MIT"
