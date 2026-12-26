@@ -59,7 +59,7 @@ fn a_repo_offers_what_fits_its_place() {
 fn a_clone_is_the_work_of_git() {
     let tape = Tape::default();
     let outcome = go(&tape, Some(&item(false)), CLONE, &Values::new()).expect("it works");
-    let address = values(&[("address", "https://github.com/acorn/tidepool")]);
+    let address = values(&[("url", "https://github.com/acorn/tidepool")]);
     assert_eq!(next(&outcome), ("git", "clone", address));
     assert!(tape.calls().is_empty());
 }
@@ -102,7 +102,7 @@ fn a_pull_request_becomes_the_fields_of_a_worktree() {
         );
         outcome.map(|outcome| next(&outcome).2)
     };
-    let own = values(&[("from", "feat/moon"), ("branch", "feat/moon")]);
+    let own = values(&[("branch", "feat/moon")]);
     for text in [
         "4",
         "#4",
@@ -111,7 +111,7 @@ fn a_pull_request_becomes_the_fields_of_a_worktree() {
     ] {
         assert_eq!(from(text).as_ref(), Ok(&own), "{text}");
     }
-    let fork = values(&[("from", "pull/5/head"), ("branch", "pr-5-feat/moon")]);
+    let fork = values(&[("branch", "#5")]);
     assert_eq!(from("5"), Ok(fork));
     assert!(from("moon").is_err());
     assert!(from("99").is_err_and(|problem| problem.title.contains("#99")));
@@ -216,7 +216,7 @@ fn a_new_repo_is_made_where_the_user_wants_it() {
         (&json!(true), &json!(true))
     );
     assert_eq!(outcome.select, Some(ItemId::new("github:ada/reef")));
-    let address = values(&[("address", "https://github.com/ada/reef")]);
+    let address = values(&[("url", "https://github.com/ada/reef")]);
     assert_eq!(next(&outcome), ("git", "clone", address));
 
     let (outcome, path, body) = make(&[("owner", "ferry"), ("seen", "public"), ("clone", "false")]);

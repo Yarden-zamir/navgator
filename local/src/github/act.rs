@@ -195,7 +195,7 @@ pub fn run(
     let page = format!("https://github.com/{owner}/{name}");
     match action {
         OPEN => then(Effect::OpenUrl(item.url.clone().unwrap_or(page))),
-        CLONE => then(hand_over(git::CLONE, [(git::ADDRESS, page)])),
+        CLONE => then(hand_over(git::CLONE, git::ADDRESS, page)),
         STAR | UNSTAR => {
             let (method, title, say) = match action == STAR {
                 true => ("PUT", format!("{owner}/{name} got no star"), "Starred"),
@@ -222,23 +222,18 @@ pub fn run(
                 Ok(node) => node,
                 Err(fault) => return fault.end(),
             };
-            let (from, branch) = what.start(&node);
-            let values = [(git::FROM, from), (git::BRANCH, branch)];
-            then(hand_over(git::WORKTREE, values))
+            then(hand_over(git::WORKTREE, git::BRANCH, what.branch(&node)))
         }
         other => Err(Problem::new(format!("GitHub knows no action {other:?}"))),
     }
 }
 
 /// Git knows where a clone or a worktree goes, so it shows its own form.
-fn hand_over<const N: usize>(id: &str, values: [(&str, String); N]) -> Effect {
-    let values = values.into_iter().filter(|(_, value)| !value.is_empty());
+fn hand_over(id: &str, field: &str, value: String) -> Effect {
     Effect::Action(Box::new(Action {
         id: id.to_string(),
         plugin: git::PLUGIN.to_string(),
-        values: values
-            .map(|(key, value)| (key.to_string(), value))
-            .collect(),
+        values: [(field.to_string(), value)].into(),
         ..Action::default()
     }))
 }
@@ -312,25 +307,19 @@ impl Numbered {
         api.ask(&format!("Cannot read {word} #{number}"), &path, cancel)
     }
 
-    /// What the worktree starts from and the name of its branch.
-    fn start(self, node: &Value) -> (String, String) {
+    /// The branch of the worktree, in the words of git.
+    fn branch(self, node: &Value) -> String {
         let number = node["number"].as_u64().unwrap_or_default();
         if self == Self::Issue {
-            let title = node["title"].as_str().unwrap_or_default();
-            return (String::new(), branch_name(number, title));
+            return branch_name(number, node["title"].as_str().unwrap_or_default());
         }
         let head = &node["head"];
-        let branch = head["ref"].as_str().unwrap_or_default().to_string();
         let home = &node["base"]["repo"]["full_name"];
-        if head["repo"]["full_name"] == *home {
+        match head["ref"].as_str() {
             // The branch itself, so a push goes to the pull request.
-            return (branch.clone(), branch);
+            Some(branch) if head["repo"]["full_name"] == *home => branch.to_string(),
+            _ => format!("#{number}"),
         }
-        // A fork can call its branch `main`; ours must stay apart from it.
-        (
-            format!("pull/{number}/head"),
-            format!("pr-{number}-{branch}"),
-        )
     }
 }
 
@@ -512,7 +501,7 @@ fn new_repo(api: &Api, values: &Values, sink: &Sink<Step>) -> Result<(), Problem
         say: format!("{owner}/{name} is on GitHub"),
         changed: vec![id.to_string()],
         select: Some(id),
-        then: (value("clone") != "false").then(|| hand_over(git::CLONE, [(git::ADDRESS, page)])),
+        then: (value("clone") != "false").then(|| hand_over(git::CLONE, git::ADDRESS, page)),
     }));
     Ok(())
 }
