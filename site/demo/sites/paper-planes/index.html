@@ -1,0 +1,17 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Paper planes</title>
+<link rel="icon" href="icon.svg">
+<link rel="stylesheet" href="../base.css">
+<style>:root{--tint:#3e8ede;--paper:light-dark(#eef6ff,#0e1d30)}#sky{position:relative;height:200px}#plane{position:absolute;left:0;bottom:0;width:80px;height:80px}.fly{animation:fly 1.8s ease-in-out}@keyframes fly{60%{translate:55vw -120px;rotate:18deg}to{translate:80vw 0;rotate:60deg;opacity:0}}</style>
+<main>
+<img src="icon.svg" alt="">
+<h1>Files, thrown across the room</h1>
+<p>Both laptops on one network. No account, no cloud.</p>
+<div id="sky"><img id="plane" src="icon.svg" alt=""></div>
+<button id="go">Throw it</button>
+<script>go.onclick = () => { plane.className = ""; void plane.offsetWidth; plane.className = "fly"; }; plane.onanimationend = () => { plane.className = ""; };</script>
+</main>
+</html>

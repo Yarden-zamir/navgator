@@ -56,7 +56,7 @@ fn main() {
     for theme in builtin() {
         let id = &theme.id;
         let side = |name: &str, palette| {
-            let shots = format!("--shot:url(shots/{id}-{name}.webp);--shot-phone:url(shots/{id}-{name}-phone.webp);");
+            let shots = format!("--shot:url(shots/{id}-{name}.webp);--shot-phone:url(shots/{id}-{name}-phone.webp);--shot-held:url(shots/held-{name}.webp);--shot-servers:url(shots/servers-{name}.webp);");
             colors(palette) + &shots
         };
         let (light, dark) = (side("light", &theme.light), side("dark", &theme.dark));

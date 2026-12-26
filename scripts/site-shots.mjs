@@ -55,20 +55,22 @@ for (const theme of ["neo-brutalism", "quiet", "console", "catppuccin", "tokyo-n
     jobs.push(() => shoot(`${theme}-${mode}-phone`, { width: 500, height: 718 }, look));
   }
 }
-const first = "?theme=neo-brutalism&mode=light";
-jobs.push(() =>
-  shoot("held", wide, first, async (page) => {
-    await page.keyboard.down("Meta");
-    await page.waitForTimeout(700);
-  }, { x: 0, y: 350, width: 1200, height: 400 }));
-jobs.push(() =>
-  shoot("servers", wide, first, async (page) => {
-    await page.evaluate(() => window.navgator.show("servers"));
-    await page.waitForTimeout(500);
-    await page.keyboard.press("Meta+Shift+ArrowRight");
-    for (const _ of [1, 2]) await page.keyboard.press("ArrowDown");
-    await page.waitForTimeout(900);
-  }));
+for (const mode of ["light", "dark"]) {
+  const look = `?theme=neo-brutalism&mode=${mode}`;
+  jobs.push(() =>
+    shoot(`held-${mode}`, { width: 760, height: 480 }, look, async (page) => {
+      await page.keyboard.down("Meta");
+      await page.waitForTimeout(700);
+    }, { x: 0, y: 150, width: 760, height: 330 }));
+  jobs.push(() =>
+    shoot(`servers-${mode}`, { width: 900, height: 560 }, look, async (page) => {
+      await page.evaluate(() => window.navgator.show("servers"));
+      await page.waitForTimeout(500);
+      await page.keyboard.press("Meta+Shift+ArrowRight");
+      for (const _ of [1, 2]) await page.keyboard.press("ArrowDown");
+      await page.waitForTimeout(900);
+    }));
+}
 
 try {
   const run = async () => {

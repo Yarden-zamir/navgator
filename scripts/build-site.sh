@@ -44,6 +44,10 @@ page() {
     local file name
     mkdir -p "$dist/demo"
     (cd site && tar -cf - --exclude ./dist .) | tar -C "$dist" -xf -
+    # The logos in the app are those of the made-up websites.
+    for file in demo/src/page/logos/*.svg; do
+        cp "$file" "$dist/demo/sites/$(basename "$file" .svg)/icon.svg"
+    done
     # The colors of the page are those of the app.
     cargo run --quiet --package navgator-demo --example theme-css >"$dist/themes.css"
     file="$(cd "$assets" && echo navgator-*.js)"

@@ -1,0 +1,16 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Letterpress</title>
+<link rel="icon" href="icon.svg">
+<link rel="stylesheet" href="../base.css">
+<style>:root{--tint:#111;--paper:light-dark(#f6efdf,#1c1913)}#type{outline:0;font:900 clamp(3rem,14vw,7rem)/.95 Georgia,serif;letter-spacing:-.04em;overflow-wrap:anywhere}</style>
+<main>
+<img src="icon.svg" alt="">
+<p>Set some type. It is made of lead, so take your time.</p>
+<div id="type" contenteditable="plaintext-only" role="textbox" aria-label="Your text" spellcheck="false">Mind your p and q</div>
+<label>Size <input id="size" type="range" min="30" max="180" value="100"></label>
+<script>size.oninput = () => { type.style.fontSize = `${size.value}px`; }; const type = document.getElementById("type");</script>
+</main>
+</html>

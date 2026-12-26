@@ -44,7 +44,7 @@ pub fn host(memory: Memory, later: Later) -> Arc<Host> {
             later: Arc::clone(&later),
         }),
         Arc::new(github::GitHub::new(data, Arc::clone(&later))),
-        Arc::new(github::Web),
+        Arc::new(github::Web(Arc::clone(&later))),
         Arc::new(apps::Apps),
         Arc::new(fleet::Fleet::new(later)),
     ];
@@ -52,6 +52,13 @@ pub fn host(memory: Memory, later: Later) -> Arc<Host> {
         Arc::new(memory.with(Place::Config, FILE, PROJECTS)),
         plugins,
     )
+}
+
+/// The name of a made-up website. Its page is in `site/demo/sites`.
+pub fn site_name(url: &str) -> Option<&str> {
+    let host = url.strip_prefix("https://")?.trim_end_matches('/');
+    host.strip_suffix(".example")
+        .filter(|name| !name.contains(['/', '.']))
 }
 
 fn glyph(sign: &str) -> Option<Icon> {

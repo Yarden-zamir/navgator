@@ -1,0 +1,18 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Postcards</title>
+<link rel="icon" href="icon.svg">
+<link rel="stylesheet" href="../base.css">
+<style>:root{--tint:#b0002a;--paper:light-dark(#ffe9ed,#2b1018)}.card{display:grid;grid-template-columns:1fr 1fr;gap:18px;padding:22px;color:#222;background:#fff;border-radius:6px;box-shadow:0 10px 30px #0003;rotate:-1.5deg}textarea{width:100%;height:130px;font:italic 19px/1.6 Georgia,serif;color:#222;background:none;border:0;resize:none}.to{border-left:1px solid #ccc;padding-left:18px}.to i{display:block;width:46px;height:56px;margin:0 0 18px auto;background:var(--tint)}</style>
+<main>
+<img src="icon.svg" alt="">
+<h1>Three lines are enough</h1>
+<div class="card"><textarea aria-label="Your three lines">The ferry was late.
+Nobody minded.
+Wish you were here.</textarea><div class="to"><i></i>The Lighthouse<br>Lamp Island</div></div>
+<p><button id="send">Send it</button> <span id="say" role="status"></span></p>
+<script>send.onclick = () => { say.textContent = "On its way. It takes four days, as it should."; };</script>
+</main>
+</html>

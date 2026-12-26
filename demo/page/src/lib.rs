@@ -74,6 +74,10 @@ pub fn start(theme: String, mode: String, changed: js_sys::Function, ready: js_s
             let _ = send.send(());
         }
     });
+    navgator_app::platform::frames::offer(|url| {
+        let name = page::site_name(url)?;
+        Some(format!("sites/{name}/"))
+    });
     navgator_app::run_in_page(Arc::clone(&host), move |window, cx: &mut App| {
         let pictures = Arc::new(pictures::Logos::new(cx.svg_renderer()));
         Ui::change(cx, |ui| ui.pictures = pictures);

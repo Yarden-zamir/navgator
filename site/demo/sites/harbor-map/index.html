@@ -1,0 +1,17 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Harbor map</title>
+<link rel="icon" href="icon.svg">
+<link rel="stylesheet" href="../base.css">
+<style>:root{--tint:#e2333b;--paper:light-dark(#eef8f0,#0f2230)}circle{cursor:pointer;transition:r .15s}circle:hover{r:15}</style>
+<main>
+<img src="icon.svg" alt="">
+<h1 id="name">Pick a harbour</h1>
+<p id="say">Every red dot is one of them.</p>
+<svg viewBox="0 0 720 380"><rect width="720" height="380" rx="18" fill="#3e8ede"/><path d="M0 0h280c40 60-30 90 20 150s-60 80-40 230H0zM470 90c60-50 160-10 150 60s-90 120-150 70-60-90 0-130z" fill="#bfe8c6"/>
+<g fill="#e2333b" stroke="#fff" stroke-width="4"><circle cx="296" cy="96" r="11" data-n="North Quay" data-s="6 boats, one of them asleep"/><circle cx="288" cy="214" r="11" data-n="Old Pier" data-s="Closed on windy days"/><circle cx="470" cy="170" r="11" data-n="Lamp Island" data-s="Coffee until 16:00"/><circle cx="604" cy="196" r="11" data-n="Far Side" data-s="Nobody has been there since May"/></g></svg>
+<script>document.querySelector("g").onclick = ({ target }) => { name_.textContent = target.dataset.n; say.textContent = target.dataset.s; }; const name_ = document.getElementById("name");</script>
+</main>
+</html>

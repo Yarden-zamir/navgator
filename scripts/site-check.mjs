@@ -64,9 +64,21 @@ const checks = [
     await page.click("#start");
     await started(page);
     await page.waitForTimeout(1500);
-    await page.keyboard.type("tide");
+    await page.keyboard.type("lantern");
+    const site = page.frameLocator("#demo iframe").locator('iframe[title="https://lantern.example"]');
+    await site.waitFor({ state: "visible" });
     await settle(page);
     await shot("search");
+    await page.keyboard.press("Meta+k");
+    await site.waitFor({ state: "hidden" });
+    await settle(page);
+    await shot("actions");
+    await page.keyboard.press("Escape");
+    await site.waitFor({ state: "visible" });
+    // Esc in the website goes back to the list.
+    await site.contentFrame().locator("li").first().click();
+    assert.match(await site.contentFrame().locator("#left").textContent(), /^3 lanterns/);
+    await page.keyboard.press("Escape");
     // The first Esc empties the search, the second one leaves.
     await page.keyboard.press("Escape");
     await settle(page);

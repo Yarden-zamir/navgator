@@ -31,6 +31,7 @@ function inDemo(then) {
   begin((app) => {
     then(app);
     frame.focus();
+    app.focus();
   });
 }
 

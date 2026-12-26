@@ -114,11 +114,19 @@ fn every_item_has_previews_that_come() {
 }
 
 #[test]
-fn every_website_has_its_logo() {
+fn every_website_has_its_logo_and_its_page() {
     let data = Data::load();
     for item in data.here.iter().chain(&data.away).chain(&data.far) {
         if let Some(Icon::Url(url)) = &item.icon {
             assert!(logo::at(url).is_some(), "{url}");
+        }
+        if let Some(site) = &item.site {
+            let name = site_name(&site.url).expect("a made-up address");
+            let page = format!(
+                "{}/../site/demo/sites/{name}/index.html",
+                env!("CARGO_MANIFEST_DIR")
+            );
+            assert!(std::path::Path::new(&page).exists(), "{page}");
         }
     }
 }

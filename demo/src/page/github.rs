@@ -276,7 +276,7 @@ impl Plugin for GitHub {
 }
 
 /// The website of an item, live beside the list.
-pub struct Web;
+pub struct Web(pub Later);
 
 impl Plugin for Web {
     fn info(&self) -> Info {
@@ -308,7 +308,14 @@ impl Plugin for Web {
     }
 
     fn preview(&self, item: &Item, _: &str, sink: Sink<Doc>) {
-        sink.put(Doc::of(item.site.clone().map(Block::Site)));
-        sink.done(Ok(()));
+        let doc = Doc::of(item.site.clone().map(Block::Site));
+        // Long enough to see that the tab waits and then comes to the front.
+        (self.0)(
+            500,
+            Box::new(move || {
+                sink.put(doc);
+                sink.done(Ok(()));
+            }),
+        );
     }
 }

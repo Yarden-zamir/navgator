@@ -1,0 +1,16 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Charts</title>
+<link rel="icon" href="icon.svg">
+<link rel="stylesheet" href="../base.css">
+<style>:root{--tint:#6c5ce7;--paper:light-dark(#fafaff,#17162b)}.bars{display:flex;align-items:end;gap:10px;height:220px;margin:20px 0}.bars i{flex:1;border-radius:6px 6px 0 0;background:var(--tint);transition:height .4s}.bars i:nth-child(3n){background:#ff9eb0}.bars i:nth-child(3n+1){background:#ffb347}</style>
+<main>
+<img src="icon.svg" alt="">
+<h1>Bars that agree with each other</h1>
+<div class="bars"><i></i><i></i><i></i><i></i><i></i><i></i><i></i></div>
+<button id="mix">Other numbers</button>
+<script>let turn = 1; const draw = () => document.querySelectorAll(".bars i").forEach((bar, at) => { bar.style.height = `${20 + ((at * 37 + turn * 23) % 78)}%`; }); mix.onclick = () => { turn++; draw(); }; draw();</script>
+</main>
+</html>

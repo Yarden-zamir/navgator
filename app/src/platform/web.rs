@@ -1,5 +1,9 @@
 //! A browser page: the app is always there, and nothing can start a program.
 
+pub mod frames;
+
+pub use frames::make_room;
+
 use crate::shell::Request;
 use gpui::{App, ClipboardItem, Window, WindowHandle, WindowOptions};
 use gpui_component::Root;

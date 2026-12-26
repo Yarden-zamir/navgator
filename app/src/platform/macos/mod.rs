@@ -19,6 +19,9 @@ use navgator_core::config::FILE;
 /// The panel comes and goes with its key.
 pub const ALWAYS_THERE: bool = false;
 
+/// The Mac makes this room by itself.
+pub const fn make_room(_covered: bool, _says: bool) {}
+
 /// A Mac has both keys.
 pub const fn control_is_command() -> bool {
     false

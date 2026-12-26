@@ -69,14 +69,17 @@ try {
   addEventListener("navgator:hide", () => tell("hide"));
   window.navgator = {
     look: app.look, show: app.show, search: app.search,
-    config: app.config, setConfig: app.set_config,
+    config: app.config,
+    // gpui listens for keys on a hidden text field.
+    focus: () => document.querySelector("textarea").focus(), setConfig: app.set_config,
   };
-  app.start(ask.get("theme") ?? "neo-brutalism", ask.get("mode") ?? "auto", changed, () => {
+  app.start(ask.get("theme") ?? "neo-brutalism", ask.get("mode") ?? "auto", changed, () => setTimeout(() => {
+    // After the app is done with its start, so that the page may call it.
     wait.hidden = true;
     performance.mark("shown");
     tell("ready");
     changed();
-  });
+  }));
 } catch (error) {
   console.error(error);
   fail(`The demo did not start. ${error.message ?? error}`);
