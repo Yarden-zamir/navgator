@@ -4,9 +4,11 @@
 //! `NAVGATOR_SHOTS=<folder> cargo test -p navgator-app --test ui` also writes
 //! a screenshot of each step. With `NAVGATOR_GALLERY=<theme>` as well, it only
 //! writes that theme in light and dark, at three sizes and three densities.
+//! `NAVGATOR_SPEED=1` with `--release` measures it with 5,000 items instead.
 
 mod demo;
 mod gallery;
+mod speed;
 mod steps;
 
 use gpui::{
@@ -34,6 +36,10 @@ pub struct Ui {
 impl Ui {
     pub fn open(config: &str, page: Size<Pixels>) -> Self {
         let (host, plugin) = demo::host(config);
+        Self::on(host, plugin, page)
+    }
+
+    pub fn on(host: Arc<Host>, plugin: demo::Handle, page: Size<Pixels>) -> Self {
         let mut cx = VisualTestAppContext::new(gpui_platform::current_platform(false));
         let settings = host.config();
         cx.update(|cx| navgator_app::init(&settings, cx));
@@ -175,6 +181,17 @@ impl Ui {
 
     /// Bring the panel back to how it opens.
     pub fn fresh(&mut self) {
+        // What a check opened moved up in the list.
+        let catalog = self.host.catalog();
+        for entry in &catalog.entries {
+            if self.host.marked(&entry.item.id).opened.is_some() {
+                self.host
+                    .mark(&entry.item.id, |mark| mark.opened = None)
+                    .expect("it saves");
+            }
+        }
+        self.plugin.ran.lock().unwrap().clear();
+        self.hold(Modifiers::default());
         self.with(|shell, window, cx| {
             shell.overlay = None;
             shell.dismiss(true, window, cx);
@@ -199,6 +216,9 @@ impl Ui {
         let Some(folder) = self.shots.clone() else {
             return;
         };
+        // Fades follow the real clock.
+        std::thread::sleep(Duration::from_millis(130));
+        self.with(|_, window, _| window.refresh());
         self.cx.run_until_parked();
         let image = self
             .cx
@@ -218,22 +238,38 @@ fn main() {
         // The offscreen platform keeps threads that never end.
         std::process::exit(0);
     }
+    if std::env::var_os("NAVGATOR_SPEED").is_some() {
+        speed::measure();
+        std::process::exit(0);
+    }
     let page = size(px(1280.), px(800.));
     let mut ui = Ui::open(demo::CONFIG, page);
     let wanted = std::env::args().skip(1).find(|arg| !arg.starts_with('-'));
-    let mut count = 0;
+    let (mut count, mut failed) = (0, Vec::new());
     for (name, step) in steps::STEPS {
         if wanted.as_ref().is_some_and(|wanted| !name.contains(wanted)) {
             continue;
         }
-        ui.fresh();
-        step(&mut ui);
-        ui.with(|_, window, _| {
-            assert_eq!(window.viewport_size(), page, "{name}: it stays offscreen");
-        });
-        count += 1;
-        println!("ok   {name}");
+        // One run shows everything that is wrong.
+        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            ui.fresh();
+            step(&mut ui);
+            ui.with(|_, window, _| {
+                assert_eq!(window.viewport_size(), page, "it stays offscreen");
+            });
+        }));
+        if result.is_ok() {
+            count += 1;
+            println!("ok   {name}");
+        } else {
+            println!("FAIL {name}");
+            failed.push(name);
+            ui = Ui::open(demo::CONFIG, page);
+        }
     }
-    println!("\n{count} UI checks passed");
-    std::process::exit(0);
+    println!(
+        "\n{count} UI checks passed, {} failed {failed:?}",
+        failed.len()
+    );
+    std::process::exit(i32::from(!failed.is_empty()));
 }

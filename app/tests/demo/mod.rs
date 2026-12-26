@@ -41,6 +41,32 @@ pub struct Handle {
 
 struct Hands(Handle);
 
+/// Brings as many repos as `NAVGATOR_MANY` says, to measure.
+struct Many(usize);
+
+impl Plugin for Many {
+    fn info(&self) -> Info {
+        Info {
+            id: "many".to_string(),
+            ..Info::default()
+        }
+    }
+
+    fn scan(&self, _: &Scan, sink: Sink<Batch>) {
+        let words = ["tide", "reef", "lamp", "kelp", "dune", "gull", "mast"];
+        let items = (0..self.0).map(|at| {
+            let name = format!("{}-{}-{at}", words[at % 7], words[at / 7 % 7]);
+            let mut item = Item::new(ItemId::new(format!("many:{at}")), "repo", name);
+            item.path = Some(format!("/many/{at}"));
+            item.tags = vec![words[at % 5].to_string()];
+            item.changed = Some(navgator_demo::NOW - at as i64 * 977);
+            item
+        });
+        sink.put(Batch::Put(items.collect()));
+        sink.done(Ok(()));
+    }
+}
+
 fn form(id: &str, label: &str) -> Action {
     Action {
         fields: vec![
@@ -187,6 +213,14 @@ impl Plugin for Hands {
                     ..Action::new("install", "Install it", "\u{f019}")
                 })
                 .try_again())),
+            "test" if name == "kettle" => finish(Outcome {
+                then: Some(Effect::Action(Box::new(Action {
+                    plugin: "hands".to_string(),
+                    values: Values::from([("branch".to_string(), "feat/steam".to_string())]),
+                    ..Action::new("worktree", "New worktree", "")
+                }))),
+                ..Outcome::default()
+            }),
             "worktree" if values.get("branch").is_some_and(|branch| branch == "taken") => {
                 sink.done(Err(Problem::new("The branch taken is in use")));
             }
@@ -238,6 +272,12 @@ impl Plugin for Hands {
                 .collect(),
         }
     }
+}
+
+pub fn many(count: usize) -> Arc<Host> {
+    let config = "[[sources]]\nplugin = \"many\"\n";
+    let world = Memory::new(|job| job()).with(Place::Config, FILE, config);
+    Host::start(Arc::new(world), vec![Arc::new(Many(count))])
 }
 
 pub fn host(config: &str) -> (Arc<Host>, Handle) {

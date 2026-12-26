@@ -174,15 +174,38 @@ impl Shell {
 
     fn footer(&self, ui: &Ui, cx: &mut Context<Self>) -> impl IntoElement {
         let palette = ui.palette;
-        let left = match ui.held {
-            Some(_) if self.overlay.is_none() => self.held_keys(ui),
-            _ => self.hints(cx),
-        };
-        let troubles = self.host.catalog();
-        let troubles = troubles
+        // All keys must show, so this one grows over the panes when it has to.
+        let held = (ui.held.is_some() && self.overlay.is_none()).then(|| {
+            div()
+                .absolute()
+                .bottom_0()
+                .left_0()
+                .right_0()
+                .min_h(rems(ui.size.footer))
+                .px(rems(ui.size.pane + 0.1))
+                .py(rems(0.3))
+                .flex()
+                .flex_wrap()
+                .items_center()
+                .gap_x(rems(0.95))
+                .gap_y(rems(0.35))
+                .bg(palette.bar)
+                .border_t_1()
+                .border_color(palette.hairline)
+                .children(self.held_keys(ui))
+        });
+        let left = self.hints(cx);
+        let catalog = self.host.catalog();
+        let sources = catalog
             .sources
             .iter()
-            .filter_map(|source| Some((source.source.clone(), source.problem.clone()?)))
+            .filter_map(|source| Some((source.source.clone(), source.problem.clone()?)));
+        let plugins = self
+            .host
+            .plugins()
+            .filter_map(|info| Some((info.name.clone(), info.problem.clone()?)));
+        let troubles = sources
+            .chain(plugins)
             .enumerate()
             .map(|(index, (name, problem))| {
                 Button::new(format!("source-{index}"), name, Kind::Tool)
@@ -225,10 +248,16 @@ impl Shell {
             )
             .children(troubles)
             .children(self.busy().then(|| spinner("busy", cx)))
-            .child(Button::of(Command::Commands, Kind::Tool))
-            .child(Button::of(Command::Themes, Kind::Tool))
-            .child(Button::of(Command::Keys, Kind::Tool))
-            .child(Button::of(Command::Settings, Kind::Tool))
+            .child(
+                div()
+                    .flex_none()
+                    .flex()
+                    .child(Button::of(Command::Commands, Kind::Tool))
+                    .child(Button::of(Command::Themes, Kind::Tool))
+                    .child(Button::of(Command::Keys, Kind::Tool))
+                    .child(Button::of(Command::Settings, Kind::Tool)),
+            )
+            .children(held)
     }
 
     fn hints(&self, cx: &Context<Self>) -> Vec<AnyElement> {
@@ -630,12 +659,8 @@ impl Shell {
             )
             .footer(div().flex_1())
             .footer(
-                Button::new("stop", "Stop", Kind::Plain).on_click(cx.listener(
-                    move |this, _, window, cx| {
-                        this.cancel(id);
-                        this.close(window, cx);
-                    },
-                )),
+                Button::new("stop", "Stop", Kind::Plain)
+                    .on_click(cx.listener(|this, _, window, cx| this.stop_shown(window, cx))),
             )
             .footer(
                 Button::of(Command::Back, Kind::Plain)

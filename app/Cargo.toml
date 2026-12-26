@@ -21,23 +21,33 @@ tokio = { version = "1.53.2", features = ["sync"] }
 web-sys = { version = "0.3", features = ["MediaQueryList", "Window"] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
+block2 = "0.6"
 navgator-local = { path = "../local" }
 global-hotkey = "0.11"
 # runtime_shaders: compile the Metal shaders at run time, so a build needs no full Xcode.
 gpui_platform = { version = "=0.3.0", features = ["runtime_shaders", "font-kit"] }
 objc2 = "0.6"
-objc2-app-kit = { version = "0.3", features = ["NSApplication", "NSEvent", "NSResponder", "NSScreen", "NSView", "NSWindow", "NSWorkspace"] }
+objc2-app-kit = { version = "0.3", features = ["NSAppearance", "NSApplication", "NSEvent", "NSResponder", "NSScreen", "NSView", "NSWindow", "NSWorkspace"] }
 objc2-foundation = "0.3"
+objc2-web-kit = "0.3"
 raw-window-handle = "0.6"
+url = "2"
 
 [dev-dependencies]
 gpui = { version = "=0.3.0", features = ["test-support"] }
 gpui_platform = { version = "=0.3.0", features = ["runtime_shaders", "font-kit", "test-support"] }
+futures = "0.3"
 image = "0.25"
 navgator-demo = { path = "../demo" }
+tempfile = "3"
 
 # Drives the real panel offscreen. macOS wants the UI on the main thread, so
 # this target brings its own `main`.
 [[test]]
 name = "ui"
+harness = false
+
+# The live website, in a window that never shows. Same reason.
+[[test]]
+name = "site"
 harness = false

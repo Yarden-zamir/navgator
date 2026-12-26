@@ -74,9 +74,17 @@ impl ListPane {
                         .child(format!("{}/{}", self.view.found, self.view.total)),
                 )
             })
-            .child(Button::of(Command::Sort, Kind::Tool).icon(choice::sort_icon(self.ask.sort)))
-            .child(Button::of(Command::Group, Kind::Tool).on(self.ask.group))
-            .child(Button::of(Command::Create, Kind::Tool))
+            .child(
+                div()
+                    .flex_none()
+                    .flex()
+                    .child(
+                        Button::of(Command::Sort, Kind::Tool)
+                            .icon(choice::sort_icon(self.ask.sort)),
+                    )
+                    .child(Button::of(Command::Group, Kind::Tool).on(self.ask.group))
+                    .child(Button::of(Command::Create, Kind::Tool)),
+            )
     }
 
     fn body(&self, ui: &Ui, cx: &mut Context<Self>) -> AnyElement {
@@ -311,7 +319,11 @@ impl ListPane {
                         .flex_none()
                         .size(rems(0.42))
                         .rounded_full()
-                        .bg(palette.hue(36. / 360.))
+                        .bg(if strong {
+                            quiet
+                        } else {
+                            palette.hue(36. / 360.)
+                        })
                         .tooltip(tip("Has changes that are not committed", None)),
                 )
             })

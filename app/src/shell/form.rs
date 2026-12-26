@@ -188,9 +188,10 @@ impl Shell {
                 let typed = !matches!(field.kind, FieldKind::Choice(_) | FieldKind::Switch);
                 let input = typed.then(|| {
                     let input = cx.new(|cx| {
-                        InputState::new(window, cx)
-                            .placeholder(field.hint.clone())
-                            .default_value(field.value.clone())
+                        let mut input = InputState::new(window, cx).placeholder(field.hint.clone());
+                        // Unlike a default value, this puts the cursor behind it.
+                        input.set_value(field.value.clone(), window, cx);
+                        input
                     });
                     changes.push(cx.subscribe_in(
                         &input,

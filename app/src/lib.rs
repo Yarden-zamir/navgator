@@ -10,6 +10,9 @@ pub mod platform;
 pub mod preview;
 pub mod search;
 pub mod shell;
+#[cfg(target_os = "macos")]
+#[path = "platform/macos/site/mod.rs"]
+pub mod site;
 pub mod theme;
 pub mod time;
 pub mod ui;

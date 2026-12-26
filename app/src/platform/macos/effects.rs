@@ -69,7 +69,8 @@ fn run(effect: &Effect, terminal: Option<Vec<String>>) -> Result<(), Problem> {
             };
             in_terminal(&text, terminal)
         }
-        Effect::OpenUrl(_) | Effect::Copy(_) => Ok(()),
+        // `perform` and the shell did these.
+        Effect::OpenUrl(_) | Effect::Copy(_) | Effect::Action(_) => Ok(()),
     }
 }
 

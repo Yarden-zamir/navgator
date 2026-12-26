@@ -1,7 +1,7 @@
 use crate::{session::Session, Result};
 use navgator_core::{
     item::Item,
-    plugin::{Effect, Event, Step, Values},
+    plugin::{Action, Effect, Event, Step, Values},
 };
 use std::{
     io::Write,
@@ -55,6 +55,7 @@ fn perform(effect: Effect) -> Result<()> {
             }
             c
         }
+        Effect::Action(action) => return Err(format!("{} cannot follow here", action.label).into()),
     };
     let status = command.status()?;
     if !status.success() {
@@ -79,6 +80,18 @@ pub fn run(session: &Session, item: Option<&Item>, id: &str, args: &[String]) ->
         }
         .into());
     };
+    go(session, item, action, args, 0)
+}
+
+/// Run an action with these arguments, and the one it hands over to.
+fn go(
+    session: &Session,
+    item: Option<&Item>,
+    action: &Action,
+    args: &[String],
+    turns: usize,
+) -> Result<()> {
+    let host = &session.host;
     if let Some(question) = &action.confirm {
         if !args.iter().any(|a| a == "--yes") {
             return Err(format!("{question} Pass --yes to confirm.").into());
@@ -127,7 +140,18 @@ pub fn run(session: &Session, item: Option<&Item>, id: &str, args: &[String]) ->
     }
     if let Some(outcome) = result {
         if let Some(effect) = outcome.then {
-            perform(effect)?
+            match effect {
+                Effect::Action(_) if turns == 4 => {
+                    return Err("these actions hand over to each other without an end".into())
+                }
+                Effect::Action(next) => {
+                    let next = host.complete(item, &next).ok_or_else(|| {
+                        format!("no plugin offers {}:{} here", next.plugin, next.id)
+                    })?;
+                    return go(session, item, &next, args, turns + 1);
+                }
+                effect => perform(effect)?,
+            }
         }
         if !outcome.say.is_empty() {
             println!("{}", outcome.say)

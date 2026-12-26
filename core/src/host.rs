@@ -306,7 +306,7 @@ impl Host {
                 found.cancel.cancel();
                 found.cancel = Cancel::default();
             }
-            found.status.loading = true;
+            found.status.loading |= changed.is_empty();
             let scan = Scan {
                 source: found.source.name().to_string(),
                 options: Value::Object(found.source.options.clone()),
@@ -324,7 +324,7 @@ impl Host {
             if partial && matches!(event, Event::Item(Batch::Complete)) {
                 return;
             }
-            host.scanned(&key, &cancel, &seen, event);
+            host.scanned(&key, &cancel, &seen, partial, event);
         });
         match self.plugin(&plugin) {
             Some(plugin) => {
@@ -342,6 +342,7 @@ impl Host {
         key: &str,
         cancel: &Cancel,
         seen: &Mutex<HashSet<ItemId>>,
+        partial: bool,
         event: Event<Batch>,
     ) {
         let mut state = lock(&self.state);
@@ -371,9 +372,16 @@ impl Host {
                 found.items.retain(|id, _| seen.contains(id));
             }
             Event::Done(result) => {
-                found.status.loading = false;
-                found.status.problem = result.err();
-                finished = found.status.problem.is_none();
+                // A look at a few paths says nothing about the full one, which
+                // may still run or may have failed.
+                if !partial {
+                    found.status.loading = false;
+                    found.status.problem = result.err();
+                } else if let Err(problem) = result {
+                    found.status.problem = Some(problem);
+                }
+                // Also after a failure: what came before it is good.
+                finished = !lock(seen).is_empty() || found.status.problem.is_none();
             }
         }
         found.status.items = found.items.len();
@@ -559,8 +567,11 @@ impl Host {
             }
             Event::Done(result) => {
                 // Keep only what came to a good end.
-                if let (Ok(()), Some(doc)) = (&result, lock(&last).take()) {
-                    host.keep_doc(&key, doc);
+                if result.is_ok() {
+                    match lock(&last).take() {
+                        Some(doc) => host.keep_doc(&key, doc),
+                        None => host.forget_doc(&key),
+                    }
                 }
                 answer(Preview::Done(result));
             }
@@ -596,6 +607,17 @@ impl Host {
         Some(doc)
     }
 
+    /// There is nothing to see any more, such as a website that is gone.
+    fn forget_doc(&self, key: &DocKey) {
+        if self.known_doc(key).is_some() {
+            lock(&self.docs).remove(key);
+            // The world has no way to delete, and an empty file is no document.
+            if let Err(problem) = self.world.write(Place::Cache, &Self::doc_name(key), "") {
+                self.tell(&Change::Trouble(problem));
+            }
+        }
+    }
+
     fn keep_doc(&self, key: &DocKey, doc: Arc<Doc>) {
         let mut docs = lock(&self.docs);
         if docs.get(key).is_some_and(|(_, known)| *known == doc) {
@@ -626,6 +648,26 @@ impl Host {
 
     pub fn creators(&self, near: Option<&Item>) -> Vec<Action> {
         self.gather(|plugin| plugin.creators(near))
+    }
+
+    /// The whole action behind one that only names its plugin, its id and some
+    /// values, as in [`crate::plugin::Effect::Action`]. `None` when no plugin
+    /// offers it here.
+    pub fn complete(&self, item: Option<&Item>, short: &Action) -> Option<Action> {
+        let here = item.map(|item| self.actions(item)).unwrap_or_default();
+        let mut action = here
+            .into_iter()
+            .chain(self.creators(item))
+            .find(|action| action.plugin == short.plugin && action.id == short.id)?;
+        for (key, value) in &short.values {
+            match action.fields.iter_mut().find(|field| field.id == *key) {
+                Some(field) => field.value.clone_from(value),
+                None => {
+                    action.values.insert(key.clone(), value.clone());
+                }
+            }
+        }
+        Some(action)
     }
 
     fn gather(&self, ask: impl Fn(&dyn Plugin) -> Vec<Action>) -> Vec<Action> {
@@ -803,12 +845,22 @@ mod tests {
                 title: "About".to_string(),
                 icon: None,
                 rank: 0,
-                load: crate::plugin::Load::Auto,
-                promote: false,
+                ..Tab::default()
             }]
+        }
+        fn creators(&self, _: Option<&Item>) -> Vec<Action> {
+            let mut action = Action::new("clone", "Clone", "x");
+            action.fields = vec![crate::plugin::Field {
+                id: "address".to_string(),
+                ..Default::default()
+            }];
+            vec![action]
         }
         fn preview(&self, item: &Item, _: &str, sink: Sink<Doc>) {
             let count = lock(&self.names).len();
+            if count == 0 {
+                return sink.done(Ok(()));
+            }
             let text = format!("{} {count}", item.name);
             sink.put(Doc::of([Block::Note { text }]));
             sink.done(Ok(()));
@@ -937,6 +989,64 @@ mod tests {
             look(),
             [("reef 1".to_string(), false), ("reef 2".to_string(), true)]
         );
+    }
+
+    #[test]
+    fn a_preview_that_is_gone_does_not_come_back() {
+        let (desk, fake) = (Arc::new(Desk::default()), Arc::new(Fake::default()));
+        *lock(&fake.names) = vec!["reef"];
+        let host = host(&desk, &fake);
+        let item = host.catalog().entries[0].item.clone();
+        let tab = host.tabs(&item).remove(0);
+        let look = || {
+            let count = Arc::new(Mutex::new(0));
+            let seen = Arc::clone(&count);
+            host.preview(&item, &tab, move |answer| {
+                *lock(&seen) += usize::from(matches!(answer, Preview::Doc { .. }));
+            });
+            desk.work();
+            let count = *lock(&count);
+            count
+        };
+        assert_eq!(look(), 1);
+        lock(&fake.names).clear();
+        assert_eq!(look(), 1, "the last known state");
+        assert_eq!(look(), 0);
+    }
+
+    #[test]
+    fn what_came_before_a_failure_is_kept_and_a_small_look_hides_no_problem() {
+        let (desk, fake) = (Arc::new(Desk::default()), Arc::new(Fake::default()));
+        let first = host(&desk, &fake);
+        assert!(first.catalog().sources[0].problem.is_some());
+        let again = Host::start(Arc::clone(&desk) as _, vec![Arc::clone(&fake) as _]);
+        assert_eq!(names(&again), ["half"], "it shows before any plugin ran");
+        desk.work();
+        *lock(&fake.names) = vec!["reef"];
+        again.refresh(&["/one/path".to_string()]);
+        desk.work();
+        assert_eq!(names(&again), ["half", "reef"]);
+        assert!(again.catalog().sources[0].problem.is_some());
+    }
+
+    #[test]
+    fn a_short_action_gets_its_fields() {
+        let (desk, fake) = (Arc::new(Desk::default()), Arc::new(Fake::default()));
+        let host = host(&desk, &fake);
+        let mut short = Action {
+            id: "clone".to_string(),
+            plugin: "fake".to_string(),
+            ..Action::default()
+        };
+        short.values = [("address", "x/y"), ("more", "1")]
+            .map(|(key, value)| (key.to_string(), value.to_string()))
+            .into();
+        let whole = host.complete(None, &short).expect("the plugin offers it");
+        assert_eq!((whole.label.as_str(), whole.fields.len()), ("Clone", 1));
+        assert_eq!(whole.fields[0].value, "x/y");
+        assert_eq!(whole.values.len(), 1, "a field is no fixed value");
+        short.id = "other".to_string();
+        assert!(host.complete(None, &short).is_none());
     }
 
     #[test]

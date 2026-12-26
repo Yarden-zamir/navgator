@@ -62,6 +62,10 @@ pub struct ListPane {
     /// What `>` finds, for the item that was selected before.
     pub choices: Vec<Choice>,
     pub actions: Vec<Action>,
+    /// What `actions` are for.
+    pub acting: Option<Arc<Item>>,
+    /// The user moved the selection since the list started over.
+    touched: bool,
     pub themes: Vec<Theme>,
     pub scroll: UniformListScrollHandle,
     pub focused: bool,
@@ -91,6 +95,8 @@ impl ListPane {
             wanted: None,
             choices: Vec::new(),
             actions: Vec::new(),
+            acting: None,
+            touched: false,
             themes: Vec::new(),
             scroll: UniformListScrollHandle::new(),
             focused: true,
@@ -109,7 +115,7 @@ impl ListPane {
         let text = if commands {
             String::new()
         } else {
-            search.text()
+            search.asked()
         };
         if text != self.ask.text {
             // Folds during a search belong to that search.
@@ -133,6 +139,8 @@ impl ListPane {
             self.at = 0;
         }
         self.wanted = None;
+        // This comes after a reset too, which empties the search.
+        self.touched = !self.search.read(cx).is_empty();
         self.rebuild(cx);
         cx.emit(ListEvent::Searched);
     }
@@ -150,7 +158,7 @@ impl ListPane {
 
     pub fn rebuild(&mut self, cx: &mut Context<Self>) {
         if let Some(text) = self.search.read(cx).command().map(str::to_string) {
-            let item = self.item().map(|item| Arc::new(item.clone()));
+            let item = self.acting.clone();
             self.choices = choice::commands(
                 &self.host.config(),
                 &self.themes,
@@ -344,6 +352,7 @@ impl ListPane {
 
     pub fn select(&mut self, at: usize, cx: &mut Context<Self>) {
         if self.rests(at) && at != self.at {
+            self.touched = true;
             self.at = at;
             self.settled(false, cx);
             self.scroll.scroll_to_item(at, ScrollStrategy::Nearest);
@@ -357,15 +366,28 @@ impl ListPane {
         self.scroll.scroll_to_item(self.at, ScrollStrategy::Center);
     }
 
-    /// Start over at the first row.
+    /// Start over: everything folded, at the first row. Enter then opens the
+    /// same thing each time, whatever was unfolded before.
     pub fn to_top(&mut self, cx: &mut Context<Self>) {
+        self.ask.open.clear();
+        self.resting.clear();
+        self.touched = false;
         self.selected = None;
         self.wanted = None;
         self.at = 0;
         self.rebuild(cx);
     }
 
+    /// The panel shows again. What happened meanwhile may have brought another
+    /// item to the top, and that is where a new session starts.
+    pub fn resume(&mut self, cx: &mut Context<Self>) {
+        if !self.touched {
+            self.to_top(cx);
+        }
+    }
+
     fn fold(&mut self, open: bool, cx: &mut Context<Self>) {
+        self.touched = true;
         if let Some(id) = self.item().map(|item| item.id.clone()) {
             self.ask.open.insert(id, open);
             self.rebuild(cx);

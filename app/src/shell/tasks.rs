@@ -115,9 +115,13 @@ impl Shell {
         !self.runs.is_empty()
     }
 
-    pub(super) fn cancel(&mut self, id: u64) {
-        if let Some(run) = self.runs.get(&id) {
-            run.cancel.cancel();
+    /// Stop the run that the dialog shows.
+    pub fn stop_shown(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(Overlay::Progress(id)) = self.overlay {
+            if let Some(run) = self.runs.get(&id) {
+                run.cancel.cancel();
+            }
+            self.close(window, cx);
         }
     }
 
@@ -137,6 +141,7 @@ impl Shell {
             Event::Done(Ok(())) => {
                 let then = run.outcome.as_mut().and_then(|outcome| outcome.then.take());
                 match then {
+                    Some(Effect::Action(next)) => self.go_on(id, *next, window, cx),
                     Some(effect) => {
                         run.performing = true;
                         self.perform_for(id, effect, window, cx);
@@ -145,6 +150,27 @@ impl Shell {
                 }
             }
             Event::Done(Err(problem)) => self.failed(id, problem, window, cx),
+        }
+    }
+
+    /// One action hands over to another one, such as a clone from GitHub to
+    /// git. The user sees its form with what is known already.
+    fn go_on(&mut self, id: u64, next: Action, window: &mut Window, cx: &mut Context<Self>) {
+        let mine = self.shows(id);
+        let Some(run) = self.runs.remove(&id) else {
+            return;
+        };
+        if mine {
+            self.close(window, cx);
+        }
+        let label = next.label.clone();
+        match self.host.complete(run.item.as_deref(), &next) {
+            Some(next) => self.start(next, run.item, window, cx),
+            None => {
+                let problem = Problem::new(format!("Cannot go on with {label}"))
+                    .because("No plugin offers it for this item.");
+                self.trouble(problem, window, cx);
+            }
         }
     }
 

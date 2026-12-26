@@ -27,7 +27,7 @@ navgator config check
 navgator actions "$id"
 ```
 
-For a new source plugin, run `dir=$(navgator plugin new acorn)`. Edit the generated `main.rb` in that directory. Keep the info reply. On scan, read options from `request["scan"]["options"]`, emit JSON lines with stable item IDs, and emit `"complete"` only after a full listing. Programs run with user permissions. Review code before checking or installing it.
+For a new source plugin, run `dir=$(navgator plugin new acorn)`. Edit the generated `plugin.toml` and `main.rb`. Declare schemas in `[source]` and `[settings]`. Put menus in `[[actions]]`, `[[previews]]` and `[[create]]` with optional `when` queries. Use `load = "on-open"` for server previews. On scan, read options from `request["scan"]["options"]`, emit JSON lines with stable item IDs, and emit `"complete"` only after a full listing. Programs run with user permissions. Review code before installing it. Check validates the manifest without running code. Inspect `navgator plugin list` for discovery problems.
 
 ```sh
 navgator plugin check "$dir"
