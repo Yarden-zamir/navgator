@@ -13,7 +13,7 @@ use crate::{
     catalog::{self, Catalog, Mark, Marks, Status},
     config::{Config, Source, FILE},
     doc::Doc,
-    item::{Item, ItemId},
+    item::{kind, Item, ItemId},
     plugin::{
         Action, Batch, Cancel, Event, Info, Outlook, Plugin, Scan, Sink, Step, Suggestion, Tab,
         Values,
@@ -129,6 +129,30 @@ struct State {
 }
 
 type Kept = BTreeMap<ItemId, (String, Item)>;
+
+impl State {
+    fn listed(&self, id: &ItemId) -> bool {
+        self.found.iter().any(|found| found.items.contains_key(id))
+    }
+
+    /// A branch that the user opened has a checkout from then on, and a search
+    /// finds it for as long as it exists. So it stays in the list only for
+    /// what the user said about it, and only while its repo is there.
+    fn stays(&self, id: &ItemId) -> bool {
+        let Some((_, item)) = self.kept.get(id) else {
+            return false;
+        };
+        let said = self.marks.get(id).is_some_and(|mark| {
+            let only_opened = Mark {
+                opened: mark.opened,
+                ..Mark::default()
+            };
+            *mark != only_opened
+        });
+        item.kind != kind::BRANCH
+            || said && item.parent.as_ref().is_some_and(|repo| self.listed(repo))
+    }
+}
 type Listener = Box<dyn Fn(&Change) + Send + Sync>;
 type PluginOf = (Info, Arc<dyn Plugin>);
 type Plugins = Vec<PluginOf>;
@@ -707,11 +731,8 @@ impl Host {
     /// The items that are only there because of the live search.
     pub fn live(&self) -> HashSet<ItemId> {
         let state = lock(&self.state);
-        let listed = |id: &ItemId| {
-            state.kept.contains_key(id)
-                || state.found.iter().any(|found| found.items.contains_key(id))
-        };
-        let live = state.live.keys().filter(|id| !listed(id));
+        let live = state.live.keys();
+        let live = live.filter(|id| !state.stays(id) && !state.listed(id));
         live.cloned().collect()
     }
 
@@ -743,8 +764,9 @@ impl Host {
             .map(|live| (live.source.as_str(), &live.item));
         let kept = state
             .kept
-            .values()
-            .map(|(name, item)| (name.as_str(), item));
+            .iter()
+            .filter(|(id, _)| state.stays(id))
+            .map(|(_, (name, item))| (name.as_str(), item));
         let mut catalog = catalog::build(
             listed.chain(live).chain(kept),
             &state.marks,
