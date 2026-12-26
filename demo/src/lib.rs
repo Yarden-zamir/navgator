@@ -62,6 +62,41 @@ impl World for Memory {
             .insert((place, name.to_string()), text.to_string());
         Ok(())
     }
+
+    fn list(&self, place: Place, folder: &str) -> Result<Vec<String>, Problem> {
+        let start = format!("{folder}/");
+        let files = self.files.lock().expect("the lock is fine");
+        let mut names = files
+            .keys()
+            .filter(|(at, _)| *at == place)
+            .filter_map(|(_, name)| name.strip_prefix(&start))
+            .filter(|name| !name.contains('/'))
+            .map(str::to_string)
+            .collect::<Vec<_>>();
+        names.sort();
+        Ok(names)
+    }
+
+    fn path(&self, place: Place, name: &str) -> Option<String> {
+        let folder = match place {
+            Place::Config => "config",
+            Place::User => "state",
+            Place::Cache => "cache",
+        };
+        Some(format!("/demo/{folder}/{name}"))
+    }
+
+    fn size(&self, place: Place) -> u64 {
+        let files = self.files.lock().expect("the lock is fine");
+        let ours = files.iter().filter(|((at, _), _)| *at == place);
+        ours.map(|(_, text)| text.len() as u64).sum()
+    }
+
+    fn clear_cache(&self) -> Result<(), Problem> {
+        let mut files = self.files.lock().expect("the lock is fine");
+        files.retain(|(place, _), _| *place != Place::Cache);
+        Ok(())
+    }
 }
 
 pub const CONFIG: &str = include_str!("config.toml");

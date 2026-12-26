@@ -27,6 +27,28 @@ pub trait World: Send + Sync + 'static {
     /// All of it or nothing: a crash never leaves half a file.
     fn write(&self, place: Place, name: &str, text: &str) -> Result<(), Problem>;
 
+    /// The names of the files in a folder of ours, sorted. None when there is no
+    /// such folder.
+    fn list(&self, _place: Place, _folder: &str) -> Result<Vec<String>, Problem> {
+        Ok(Vec::new())
+    }
+
+    /// The full path of a file or folder of ours, there or not. A page has none.
+    fn path(&self, _place: Place, _name: &str) -> Option<String> {
+        None
+    }
+
+    /// How many bytes our files take. It looks at each one, so call it in a job.
+    fn size(&self, _place: Place) -> u64 {
+        0
+    }
+
+    /// Throw away what can be made again. Never what the user made: only
+    /// [`Place::Cache`] can go.
+    fn clear_cache(&self) -> Result<(), Problem> {
+        Ok(())
+    }
+
     /// Run a program to its end and give what it printed. It blocks, so only
     /// call it in a job. A page cannot run programs.
     fn output(
