@@ -131,18 +131,33 @@ impl External {
             }
         }
     }
-    fn send<T>(&self, ask: Ask, sink: Sink<T>, decode: impl Fn(Answer) -> Option<T>) {
-        let result = self.call(ask, &sink.cancel).and_then(|answers| {
-            let values = answers
-                .into_iter()
-                .map(decode)
-                .collect::<Option<Vec<_>>>()
-                .ok_or_else(|| self.unexpected())?;
-            for value in values {
-                sink.put(value)
-            }
-            Ok(())
-        });
+    fn send<T: 'static>(&self, ask: Ask, sink: Sink<T>, decode: fn(Answer) -> Option<T>) {
+        // Only provisional documents and progress are safe before success.
+        let preview = matches!(ask, Ask::Preview { .. });
+        let run = matches!(ask, Ask::Run { .. });
+        let live = sink.clone();
+        let result = self
+            .exchange(ask, &sink.cancel, move |answer| {
+                if (preview && matches!(answer, Answer::Doc(_)))
+                    || (run && matches!(answer, Answer::Say(_)))
+                {
+                    live.put(decode(answer).expect("matching request and answer"));
+                    None
+                } else {
+                    Some(answer)
+                }
+            })
+            .and_then(|answers| {
+                let values = answers
+                    .into_iter()
+                    .map(decode)
+                    .collect::<Option<Vec<_>>>()
+                    .ok_or_else(|| self.unexpected())?;
+                for value in values {
+                    sink.put(value)
+                }
+                Ok(())
+            });
         sink.done(result);
     }
 }

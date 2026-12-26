@@ -132,3 +132,27 @@ esac"#,
     assert_eq!(calls.lines().count(), 6);
     assert!(calls.contains("new"));
 }
+
+#[test]
+fn partial_preview_arrives_before_the_process_finishes() {
+    let dir = fixture(
+        1,
+        r#"
+case "$request" in
+*'"ask":"info"'*) echo '{"info":{"id":"acorn","name":"Acorn"}}';;
+*) echo '{"doc":{"blocks":[]}}'; while ! test -f acknowledged; do sleep 0.02; done;;
+esac"#,
+    );
+    let plugin = External::load(dir.path()).unwrap();
+    let path = dir.path().join("acknowledged");
+    let (tx, rx) = std::sync::mpsc::channel();
+    plugin.preview(
+        &Item::new(ItemId::new("x"), "repo", "x"),
+        "a",
+        Sink::new(Cancel::default(), move |event| match event {
+            Event::Item(_) => fs::write(&path, "").unwrap(),
+            Event::Done(done) => tx.send(done).unwrap(),
+        }),
+    );
+    rx.recv().unwrap().unwrap();
+}

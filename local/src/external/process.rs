@@ -6,7 +6,7 @@ use navgator_core::{
     problem::Problem,
 };
 use std::{
-    io::{self, Read, Write},
+    io::{self, BufRead, BufReader, Read, Write},
     os::unix::process::CommandExt,
     process::{Command, Stdio},
     thread,
@@ -22,9 +22,55 @@ fn read(pipe: impl Read, limit: u64) -> io::Result<Vec<u8>> {
     Ok(data)
 }
 
+fn answers(
+    pipe: impl Read,
+    early: impl Fn(Answer) -> Option<Answer>,
+) -> Result<Vec<Answer>, String> {
+    const LIMIT: u64 = 64 << 20;
+    let mut input = BufReader::new(pipe.take(LIMIT + 1));
+    let mut line = Vec::new();
+    let mut answers = Vec::new();
+    let mut done = false;
+    loop {
+        line.clear();
+        if input
+            .read_until(b'\n', &mut line)
+            .map_err(|e| e.to_string())?
+            == 0
+        {
+            break;
+        }
+        if input.get_ref().limit() == 0 {
+            return Err("plugin output too large".into());
+        }
+        if done {
+            return Err("output after final answer".into());
+        }
+        let answer: Answer =
+            serde_json::from_slice(&line).map_err(|e| format!("invalid JSON answer: {e}"))?;
+        done = matches!(answer, Answer::Done | Answer::Failed(_));
+        if !matches!(answer, Answer::Done) {
+            if let Some(answer) = early(answer) {
+                answers.push(answer)
+            }
+        }
+    }
+    Ok(answers)
+}
+
 impl External {
     pub(super) fn call(&self, ask: Ask, cancel: &Cancel) -> Result<Vec<Answer>, Problem> {
+        self.exchange(ask, cancel, Some)
+    }
+
+    pub(super) fn exchange(
+        &self,
+        ask: Ask,
+        cancel: &Cancel,
+        early: impl Fn(Answer) -> Option<Answer> + Send + 'static,
+    ) -> Result<Vec<Answer>, Problem> {
         let m = &self.manifest;
+
         let problem = |reason: String| {
             Problem::new(format!("{} ({}) could not answer", m.name, m.id)).because(reason)
         };
@@ -51,7 +97,7 @@ impl External {
         let stdout = child.stdout.take().unwrap();
         let stderr = child.stderr.take().unwrap();
         let writer = thread::spawn(move || stdin.write_all(&input));
-        let output = thread::spawn(move || read(stdout, 64 << 20));
+        let output = thread::spawn(move || answers(stdout, early));
         let errors = thread::spawn(move || read(stderr, 1 << 20));
         let start = Instant::now();
         let status = loop {
@@ -86,29 +132,14 @@ impl External {
             None => problem(why),
         };
         let status = status.map_err(&fail)?;
-        let bytes = output.join().unwrap().map_err(|e| fail(e.to_string()))?;
-        let mut answers = Vec::new();
-        let mut done = false;
-        for line in bytes.split_inclusive(|b| *b == 10) {
-            if done {
-                return Err(fail("output after done".into()));
+        let mut answers = output.join().unwrap().map_err(&fail)?;
+        if let Some(Answer::Failed(error)) = answers.last_mut() {
+            error.title = format!("{}: {}", m.name, error.title);
+            if let Some(last) = stderr.lines().last() {
+                let cause = error.cause.take().unwrap_or_default();
+                error.cause = Some(format!("{cause} {last}").trim().to_string());
             }
-            let answer: Answer = serde_json::from_slice(line)
-                .map_err(|e| fail(format!("invalid JSON answer: {e}")))?;
-            match answer {
-                Answer::Failed(mut error) => {
-                    error.title = format!("{}: {}", m.name, error.title);
-                    if let Some(last) = stderr.lines().last() {
-                        error = error.clone().because(format!(
-                            "{} {last}",
-                            error.cause.as_deref().unwrap_or_default()
-                        ));
-                    }
-                    return Err(error);
-                }
-                Answer::Done => done = true,
-                other => answers.push(other),
-            }
+            return Err(error.clone());
         }
         if !status.success() {
             return Err(fail(status.to_string()));
