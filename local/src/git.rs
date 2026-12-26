@@ -195,7 +195,7 @@ impl Git {
                 let path = item
                     .and_then(|item| item.path.as_deref())
                     .unwrap_or_default();
-                worktree::remove(Path::new(path), text("ignored"), &say)
+                worktree::remove(Path::new(path), values, &say)
             }
             "prune" => worktree::prune(&repo),
             other => Err(Problem::new(format!("Git has no action {other:?}"))),
@@ -311,6 +311,11 @@ impl Plugin for Git {
                     "Remove the worktree {}? The branch stays, and nothing goes that is only here.",
                     item.name
                 )),
+                values: Values::from_iter(
+                    item.path
+                        .clone()
+                        .map(|path| (worktree::WORKTREE.to_string(), path)),
+                ),
                 stay: true,
                 ..Action::new("remove", "Remove worktree", "\u{f1f8}")
             });

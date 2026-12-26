@@ -15,6 +15,7 @@ use navgator_core::{
 };
 use std::{
     path::{Path, PathBuf},
+    sync::atomic::{AtomicU64, Ordering},
     thread,
 };
 
@@ -366,11 +367,27 @@ pub fn switch(
     Ok(done(repo, &checkout.path, format!("{name} is on {branch}")))
 }
 
-/// Remove a worktree when nothing in it would be lost. `fine` has the ignored
-/// files, one in each line, that the user agreed to delete.
-pub fn remove(path: &Path, fine: &str, say: &dyn Fn(&str)) -> Result<Outcome, Problem> {
+/// In the values of a removal: the worktree that the user said yes to.
+pub const WORKTREE: &str = "worktree";
+/// The ignored files in it, one in each line, that the user agreed to delete.
+const IGNORED: &str = "ignored";
+
+/// Remove a worktree when nothing in it would be lost.
+pub fn remove(path: &Path, values: &Values, say: &dyn Fn(&str)) -> Result<Outcome, Problem> {
     let name = paths::show(path);
     let keep = |cause: String| Problem::new(format!("{name} stays")).because(cause);
+    // The names of ignored files are the same everywhere, so a yes for one
+    // worktree must never count for another.
+    let meant = values
+        .get(WORKTREE)
+        .map(|meant| paths::real(Path::new(meant)));
+    let fine = values.get(IGNORED).map_or("", String::as_str);
+    let other = meant
+        .as_ref()
+        .is_some_and(|meant| *meant != paths::real(path));
+    if other || meant.is_none() && !fine.is_empty() {
+        return Err(keep("You said yes to another worktree".to_string()));
+    }
     let repo = match look(path) {
         Ok(Found::Worktree(repo)) => repo,
         Ok(Found::Repo(_)) => {
@@ -434,6 +451,19 @@ pub fn remove(path: &Path, fine: &str, say: &dyn Fn(&str)) -> Result<Outcome, Pr
         }
     }
 
+    let hidden = hidden_changes(&real, &checkout.gitdir).map_err(|failed| {
+        failed.so(format!(
+            "{name} stays, because git cannot say if it is safe"
+        ))
+    })?;
+    if !hidden.is_empty() {
+        let files = hidden.iter().map(String::as_str).collect::<Vec<_>>();
+        return Err(keep(format!(
+            "Git was told not to look at some files, and they have changes: {}",
+            some(&files)
+        )));
+    }
+
     say("Looking for commits that are only here");
     let Some(branch) = checkout.branch() else {
         return Err(keep(
@@ -457,7 +487,10 @@ pub fn remove(path: &Path, fine: &str, say: &dyn Fn(&str)) -> Result<Outcome, Pr
         let action = Action {
             plugin: super::ID.to_string(),
             confirm: Some(format!("Delete {name} with these ignored files?\n{all}")),
-            values: Values::from([("ignored".to_string(), all)]),
+            values: Values::from([
+                (WORKTREE.to_string(), real.to_string_lossy().into_owned()),
+                (IGNORED.to_string(), all),
+            ]),
             ..Action::new("remove", "Delete the ignored files too", "\u{f1f8}")
         };
         let cause = format!(
@@ -474,6 +507,62 @@ pub fn remove(path: &Path, fine: &str, say: &dyn Fn(&str)) -> Result<Outcome, Pr
         .map_err(|failed| failed.so(format!("Cannot remove {name}")))?;
     let text = format!("Removed {name}. The branch {branch} is still there.");
     Ok(done(&repo, &repo.root, text))
+}
+
+/// Changed files that `git status` leaves out, because someone marked them
+/// with `--skip-worktree` or `--assume-unchanged`.
+fn hidden_changes(checkout: &Path, gitdir: &Path) -> Result<Vec<String>, Failed> {
+    let list = Git::at(checkout).read(&["ls-files", "-v", "-z"])?;
+    let marked = list
+        .split('\0')
+        .filter_map(|line| line.split_once(' '))
+        // `S` is skipped, and a small letter is assumed to be unchanged.
+        .filter(|(sign, _)| *sign == "S" || sign.chars().all(|ch| ch.is_ascii_lowercase()))
+        .map(|(_, file)| file)
+        // A sparse checkout marks what it does not put on the disk.
+        .filter(|file| checkout.join(file).symlink_metadata().is_ok())
+        .collect::<Vec<_>>();
+    if marked.is_empty() {
+        return Ok(Vec::new());
+    }
+    // Take the marks off in a copy of the index. Then git compares as always.
+    let copy = Copy::of(&gitdir.join("index")).map_err(|error| Failed {
+        cause: format!("Cannot copy the index: {error}"),
+        cancelled: false,
+    })?;
+    let git = Git::at(checkout).with_index(&copy.0);
+    for part in marked.chunks(500) {
+        for mark in ["--no-skip-worktree", "--no-assume-unchanged"] {
+            let mut args = vec!["update-index", mark, "--"];
+            args.extend(part);
+            git.read(&args)?;
+        }
+    }
+    let changed = git.read(&["diff", "--name-only", "-z", "--no-ext-diff"])?;
+    let names = changed.split('\0').filter(|name| !name.is_empty());
+    Ok(names.map(str::to_string).collect())
+}
+
+/// A copy of a file that goes with this value. It stands beside the original,
+/// because an index can name another file next to it.
+struct Copy(PathBuf);
+
+impl Copy {
+    fn of(file: &Path) -> std::io::Result<Self> {
+        static NEXT: AtomicU64 = AtomicU64::new(0);
+        let number = NEXT.fetch_add(1, Ordering::Relaxed);
+        let name = format!("navgator-index-{}-{number}", std::process::id());
+        let copy = Self(file.with_file_name(name));
+        std::fs::copy(file, &copy.0)?;
+        Ok(copy)
+    }
+}
+
+impl Drop for Copy {
+    fn drop(&mut self) {
+        // It is only a copy, so a failure loses nothing.
+        let _ = std::fs::remove_file(&self.0);
+    }
 }
 
 fn some(files: &[&str]) -> String {
