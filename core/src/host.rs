@@ -140,8 +140,9 @@ impl Host {
             Config::default()
         });
         host.use_config(config);
-        host.rebuild();
+        // In this order, the first list already says that more is on its way.
         host.refresh(&[]);
+        host.rebuild();
         host
     }
 
@@ -1021,6 +1022,7 @@ mod tests {
         assert!(first.catalog().sources[0].problem.is_some());
         let again = Host::start(Arc::clone(&desk) as _, vec![Arc::clone(&fake) as _]);
         assert_eq!(names(&again), ["half"], "it shows before any plugin ran");
+        assert!(again.catalog().sources[0].loading);
         desk.work();
         *lock(&fake.names) = vec!["reef"];
         again.refresh(&["/one/path".to_string()]);
