@@ -207,7 +207,13 @@ impl Icons {
     fn make(&self, want: &Want, px: u32) -> Option<Picture> {
         match want {
             Want::File(path) => self.file(path, px),
-            Want::Project(path) => self.file(&project::find(path)?, px),
+            Want::Project(path) => {
+                let logo = project::find(path)?;
+                self.kept(&logo, px, || {
+                    let drawn = picture::from_bytes(&fs::read(&logo).ok()?, px)?;
+                    (!drawn.is_banner).then_some(drawn)
+                })
+            }
             Want::App(app) => self.system_icon(&apps::find(app)?, px),
             Want::Url(_) | Want::Favicon(_) => self.web(want, px),
         }
@@ -521,6 +527,24 @@ mod tests {
         assert_eq!(Want::item(&item), [Want::App("Safari".to_string())]);
         item.icon = Some(Icon::Glyph("x".to_string()));
         assert_eq!(Want::item(&item), []);
+    }
+
+    #[test]
+    fn a_banner_is_no_logo() {
+        let folder = tempfile::tempdir().expect("a folder");
+        fs::write(folder.path().join("logo.svg"), RED).expect("writable");
+        let (desk, icons, _) = icons(folder.path());
+        let want = [Want::Project(folder.path().to_path_buf())];
+        icons.get(&want, 32);
+        desk.work();
+        assert_eq!(icons.get(&want, 32), None);
+        icons.retry();
+        let square = RED.replace("viewBox=\"0 0 40 20\"", "viewBox=\"0 0 20 20\"");
+        let square = square.replace("width=\"40\" height=\"20\" view", "width=\"20\" height=\"20\" view");
+        fs::write(folder.path().join("logo.svg"), square).expect("writable");
+        icons.get(&want, 32);
+        desk.work();
+        assert!(icons.get(&want, 32).is_some());
     }
 
     #[test]

@@ -33,6 +33,8 @@ pub enum Shade {
 
 pub(super) struct Drawn {
     pub picture: Picture,
+    /// A banner: as an icon, it is a line that nobody can read.
+    pub is_banner: bool,
     pub png: Vec<u8>,
 }
 
@@ -92,6 +94,7 @@ pub(super) fn draw(image: &NSImage, px: u32) -> Option<Drawn> {
         bitmap.representationUsingType_properties(NSBitmapImageFileType::PNG, &NSDictionary::new())
     }?;
     Some(Drawn {
+        is_banner: size.width.min(size.height) * 1.7 < full,
         picture: Picture {
             px,
             shade: shade(&rgba),
