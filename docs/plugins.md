@@ -83,7 +83,7 @@ navgator source add ssh-fleet
 navgator list kind:host --json
 ```
 
-The plugin reads literal Host aliases in `~/.ssh/config`. It skips wildcard patterns and does not follow Include directives. The optional inventory groups aliases by environment and lists systemd services. Each line contains an environment, an SSH alias and zero or more services.
+The plugin reads literal Host aliases in `~/.ssh/config`. It skips patterns and names with other characters than letters, digits and `_ . : -`, and does not follow Include directives. The optional inventory groups aliases by environment and lists systemd services. Each line contains an environment, an SSH alias and zero or more services.
 
 ```text
 dev ferry api worker

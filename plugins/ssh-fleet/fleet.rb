@@ -7,8 +7,11 @@ def send_answer(answer)
   puts JSON.generate(answer)
 end
 
+# An IPv6 address is a name too. A dash at the start would be an option of ssh.
+HOST = /\A[a-zA-Z0-9_:][a-zA-Z0-9_.:-]*\z/
+
 def host_name(value)
-  raise "Expected a literal SSH host alias" unless /\A[a-zA-Z0-9_][a-zA-Z0-9_.-]*\z/.match?(value)
+  raise "Expected a literal SSH host alias" unless HOST.match?(value)
   value
 end
 
@@ -30,8 +33,9 @@ def scan(inventory)
       aliases = line.sub(/#.*/, "").match(/^\s*Host(?:\s*=\s*|\s+)(.*)/i)
       next unless aliases
       Shellwords.split(aliases[1]).each do |name|
-        next if name.match?(/[!*?]/)
-        hosts[host_name(name)] = ["ssh", []]
+        # Patterns, and names that nobody can pass to ssh safely.
+        next unless HOST.match?(name)
+        hosts[name] = ["ssh", []]
       end
     end
   end

@@ -102,6 +102,8 @@ fn scaffold_scan_mark_and_run() {
         .ok(&["list", "--tsv"])
         .starts_with("acorn:acorn\tproject\tAcorn"));
     h.ok(&["tag", id, "+green", "+green"]);
+    h.ok(&["note", id, "keep", "--fresh", "words"]);
+    assert_eq!(h.ok(&["note", id]), "keep --fresh words");
     h.ok(&["note", id, "ready"]);
     assert_eq!(
         h.json(&["list", "#green", "--json"])[0]["tags"],
@@ -189,7 +191,7 @@ fn fleet_never_uses_real_ssh() {
     fs::create_dir(h.path().join(".ssh")).unwrap();
     fs::write(
         h.path().join(".ssh/config"),
-        "Host * !skip\nHost acorn ferry\n",
+        "Host * !skip -oProxyCommand=x\nHost acorn ferry\n",
     )
     .unwrap();
     fs::write(h.path().join("hosts"), "prod acorn api").unwrap();

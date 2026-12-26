@@ -33,7 +33,13 @@ const HELP: &str = "navgator list [QUERY] [--json|--tsv]
 fn main() -> ExitCode {
     let mut args = std::env::args().skip(1).collect::<Vec<_>>();
     let count = args.len();
-    args.retain(|arg| arg != "--fresh");
+    // In a note it is only a word.
+    let mut at = 0;
+    let note = args.first().is_some_and(|first| first == "note");
+    args.retain(|arg| {
+        at += 1;
+        arg != "--fresh" || note && at > 1
+    });
     let fresh = args.len() < count;
     match command(&args, fresh) {
         Ok(()) => ExitCode::SUCCESS,
