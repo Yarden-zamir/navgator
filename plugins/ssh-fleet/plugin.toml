@@ -1,6 +1,48 @@
 id = "ssh-fleet"
 name = "SSH Fleet"
+about = "SSH aliases, services and port forwarding"
+icon = "🖥"
 protocol = 1
-powers = ["source", "preview", "action", "create"]
 run = ["ruby", "fleet.rb"]
 timeout_ms = 10000
+
+[source]
+type = "object"
+
+[settings]
+type = "object"
+properties.inventory = { type = "string" }
+
+[[previews]]
+id = "status"
+title = "SSH status"
+when = "kind:host|service"
+load = "on-open"
+
+[[actions]]
+id = "ssh"
+label = "Connect with SSH"
+when = "kind:host|service"
+
+[[actions]]
+id = "copy"
+label = "Copy host"
+when = "kind:host|service"
+
+[[actions]]
+id = "tunnel"
+label = "Forward a port"
+when = "kind:host|service"
+fields = [
+  { id = "local", label = "Local port", value = "8080", required = true },
+  { id = "remote", label = "Remote port", value = "80", required = true },
+]
+
+[[create]]
+id = "add"
+label = "Add SSH host"
+result = "{environment} / {host}"
+fields = [
+  { id = "environment", label = "Environment", required = true },
+  { id = "host", label = "SSH alias", required = true },
+]

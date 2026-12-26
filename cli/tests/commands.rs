@@ -242,9 +242,7 @@ fn source_options_reach_a_real_repo_and_a_crash_retains_it() {
         &script,
         r#"require "json"
 request = JSON.parse(STDIN.readline)
-if request["ask"] == "info"
-  puts JSON.generate(info: {id: "fixture", name: "Fixture"})
-else
+if request["ask"] == "scan"
   path = request.fetch("scan").fetch("options").fetch("path")
   raise "No repository" unless File.exist?(File.join(path, ".git", "HEAD"))
   puts JSON.generate(put: [{id: "fixture:acorn", name: "Acorn", kind: "repo", path: path}])
@@ -284,4 +282,36 @@ end
     fs::write(&marks, "broken").unwrap();
     h.fails(&["tag", "fixture:acorn", "new"]);
     assert_eq!(fs::read_to_string(marks).unwrap(), "broken");
+}
+
+#[test]
+fn checking_and_listing_read_only_the_manifest() {
+    let home = Home::new();
+    let dir = home.ok(&["plugin", "new", "acorn"]);
+    let dir = Path::new(&dir);
+    fs::write(dir.join("main.rb"), "File.write('ran', 'yes')").unwrap();
+    let manifest = dir.join("plugin.toml");
+    fs::write(
+        &manifest,
+        "id='acorn'\nname='Acorn'\nprotocol=1\nrun=['ruby','main.rb']\n",
+    )
+    .unwrap();
+    assert_eq!(home.json(&["plugin", "check", "acorn"])["name"], "Acorn");
+    home.ok(&["plugin", "list"]);
+    assert!(!dir.join("ran").exists());
+    let mut text = fs::read_to_string(&manifest).unwrap();
+    text.push_str("timout_ms=1000\n");
+    fs::write(&manifest, text).unwrap();
+    home.fails(&["plugin", "check", "acorn"]);
+    let list = home.json(&["plugin", "list"]);
+    let plugin = list
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|p| p["id"] == "acorn")
+        .unwrap();
+    assert!(plugin["problem"]["cause"]
+        .as_str()
+        .unwrap()
+        .contains("timout_ms"));
 }

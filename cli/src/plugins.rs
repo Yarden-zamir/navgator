@@ -39,8 +39,10 @@ pub fn command(mac: &Mac, args: &[String]) -> Result<()> {
 name = "{id}"
 protocol = {PROTOCOL}
 run = ["ruby", "main.rb"]
-powers = ["source"]
 timeout_ms = 5000
+
+[source]
+type = "object"
 "#
                 ),
             )?;
