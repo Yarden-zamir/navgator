@@ -56,6 +56,11 @@ pub mod flag {
     pub const PRIVATE: &str = "private";
     pub const MINE: &str = "mine";
     pub const STARRED: &str = "starred";
+    /// The user has a commit or a pull request in it.
+    pub const CONTRIBUTED: &str = "contributed";
+    /// A fork without a push since it was made.
+    pub const UNTOUCHED: &str = "untouched";
+    pub const TEMPLATE: &str = "template";
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]

@@ -14,5 +14,5 @@ when = "is:archived"
 hide = true
 
 [[rules]]
-when = "in:github is:fork !is:local"
+when = "in:github is:untouched !is:local"
 hide = true

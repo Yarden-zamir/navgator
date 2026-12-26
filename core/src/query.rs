@@ -185,7 +185,7 @@ fn fact(item: &Item, key: &str, op: Op, values: &[String], now: i64) -> bool {
 }
 
 /// `90d`, `2w`, `12h`, `6mo` or `1y`.
-fn seconds(text: &str) -> Option<i64> {
+pub fn seconds(text: &str) -> Option<i64> {
     let digits = text.trim_end_matches(|ch: char| ch.is_ascii_alphabetic());
     let unit = match &text[digits.len()..] {
         "m" | "min" => 60,
