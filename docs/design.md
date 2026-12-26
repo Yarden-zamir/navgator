@@ -29,7 +29,7 @@ What the app does in detail, by number:
 3. `app.hotkey` shows and hides the panel from every app. The default is `alt+space`; `off` turns it off. When macOS refuses a key, the old one stays and the app says so.
 4. The panel hides when another window takes the keyboard, unless `app.hide_on_blur` is false, or a form, a run or the settings are open.
 5. After Esc or an action, the next session starts at the top, folded, with an empty search. After the hotkey or a lost keyboard, the search stays.
-6. One process runs. `navgator-app show|toggle|actions|create|settings|quit` and `navgator pick|open` talk to it over `core::remote::SOCKET` in the cache folder. A pick answers when the user chooses, or with `Cancelled`. Quit stops all runs and waits up to 3 seconds for them, so none ends in the middle of a step.
+6. One process runs. `navgator-app show|toggle|actions|create|settings|quit` and `navgator pick|create|open` talk to it over `core::remote::SOCKET` in the cache folder. A pick answers when the user chooses, or with `Cancelled`. A create does the same with the path of what was made: the panel hides and nothing opens, because the shell goes there. Quit stops all runs and waits up to 3 seconds for them, so none ends in the middle of a step.
 
 ## List
 
@@ -39,13 +39,13 @@ What the app does in detail, by number:
 10. Folds during a search belong to that search.
 11. New results never move the selection to another item while the panel shows. An item that a scan has yet to bring gets the selection when it comes; until then Enter opens nothing in its place.
 12. "Add a source" is the last row, only without a search.
-13. Buttons for a row show over its time while the pointer is on it. They take no room.
+13. Buttons for a row show over its time while the pointer is on it. They take no room. No other row builds them.
 
 ## Search
 
 14. A finished filter becomes a chip. Backspace in the empty field removes the last one.
 15. The arrow keys belong to the completions while there are any. A filter that is only begun does not filter yet.
-16. Fewer than 8 results in the lists for 3 or more letters ask the sources for more, 300 ms after the last key. The header shows that it runs. The results of the last question stay until the new ones are there. `is:dirty` asks for a look at old checkouts and never searches on GitHub.
+16. Fewer than 8 results in the lists for 3 or more letters, or for an `@owner`, ask the sources for more, 300 ms after the last key. The sources get the whole search with its filters and quotes. A hidden panel asks nothing; the same search goes on when it shows. The header shows that it runs. The results of the last question stay until the new ones are there. `is:dirty` asks for a look at old checkouts and never searches on GitHub.
 17. `>` finds commands, the actions of the selected item and the values of the settings.
 18. A search without a result says so and offers ways on.
 

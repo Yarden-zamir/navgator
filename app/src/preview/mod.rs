@@ -28,7 +28,7 @@ use navgator_core::{
 };
 use pieces::{Folds, Piece};
 use std::{cell::Cell, collections::BTreeSet, rc::Rc, sync::Arc, time::Duration};
-use strip::{Phase, Strip};
+use strip::{Phase, Slot, Strip};
 use tokio::sync::mpsc::{unbounded_channel, UnboundedReceiver, UnboundedSender};
 
 /// A held arrow key passes many items. Load when the selection rests.
@@ -73,6 +73,7 @@ enum News {
 pub struct PreviewPane {
     host: Arc<Host>,
     focus: FocusHandle,
+    /// Change it with [`Self::set_focused`].
     pub focused: bool,
     pub item: Option<Arc<Item>>,
     strip: Strip,
@@ -320,6 +321,21 @@ impl PreviewPane {
         self.sites.update(cx, |sites, _| sites.warm_up());
     }
 
+    /// The keyboard comes or goes. With it, the user looks at the tab.
+    pub fn set_focused(&mut self, focused: bool, cx: &mut Context<Self>) {
+        if self.focused == focused {
+            return;
+        }
+        let waits = |slot: &&Slot| self.waits_for_look(slot);
+        let waits = self.strip.active().filter(waits);
+        let key = waits.map(|slot| slot.key.clone());
+        self.focused = focused;
+        if let Some(key) = key.filter(|_| self.visible) {
+            self.load(&key, cx);
+        }
+        cx.notify();
+    }
+
     /// Commands for the preview. `false` when it is none of them.
     pub fn command(&mut self, command: Command, _: &mut Window, cx: &mut Context<Self>) -> bool {
         match command {
@@ -407,7 +423,10 @@ impl PreviewPane {
                 let here = Some(&slot.key) == active.as_ref();
                 match slot.of.tab.load {
                     Load::Auto => true,
-                    Load::OnOpen => here || slot.phase != Phase::Waiting,
+                    Load::OnOpen => {
+                        let opened = here && !self.waits_for_look(slot);
+                        opened || slot.phase != Phase::Waiting
+                    }
                     Load::OnConfirm => slot.phase != Phase::Waiting,
                 }
             })
@@ -431,6 +450,7 @@ impl PreviewPane {
         self.strip.change_slot(key, |slot| {
             slot.phase = Phase::Loading;
             slot.turn = turn;
+            slot.opened = true;
         });
         let (send, name) = (self.news.clone(), key.to_string());
         let cancel = self.host.preview(&item, &of, move |answer| {
@@ -498,6 +518,9 @@ impl PreviewPane {
         if let Some(slot) = active {
             if let Phase::Failed(problem) = &slot.phase {
                 pieces.push(Piece::Problem(problem.clone()));
+            }
+            if self.waits_for_look(slot) {
+                pieces.push(Piece::Look);
             }
             match &slot.doc {
                 Some(doc) => pieces.extend(pieces::pieces(doc, &self.folds)),
@@ -670,6 +693,9 @@ impl PreviewPane {
     pub fn describe_body(&self, _: &gpui::App) -> String {
         if let Some(url) = self.asks() {
             return format!("asks {url}");
+        }
+        if self.pieces.contains(&Piece::Look) {
+            return "look".to_string();
         }
         match self.cursor.and_then(|at| self.pieces.get(at)) {
             Some(Piece::Row(row)) => format!("row {}", row.text),

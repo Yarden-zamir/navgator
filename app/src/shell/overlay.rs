@@ -112,7 +112,10 @@ impl Shell {
                 cx.notify();
             }
             // The work goes on; its result comes as a message.
-            _ => self.close(window, cx),
+            _ => {
+                self.close(window, cx);
+                self.stop_making(window, cx);
+            }
         }
     }
 

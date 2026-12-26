@@ -172,7 +172,7 @@ impl ListPane {
     pub(super) fn line(&self, at: usize, ui: &Ui, cx: &mut Context<Self>) -> AnyElement {
         // While an item is on its way, no other one is selected.
         let selected = at == self.at && self.waiting().is_none();
-        let frame = row(("row", at), selected, self.focused, ui).group("row");
+        let frame = row(("row", at), selected, self.focused, ui);
         match (self.lines[at], self.row(at)) {
             (_, Some(Row::Item(row))) => self.item_row(at, row, frame, ui, cx),
             (_, Some(Row::More { hidden, depth, .. })) => self
@@ -210,6 +210,15 @@ impl ListPane {
                 .child(glyph("\u{f067}", ui))
                 .child(Command::Sources.title())
                 .into_any_element(),
+        }
+    }
+
+    fn hover(&mut self, at: usize, on: bool, cx: &mut Context<Self>) {
+        // The next row can say that it has the pointer before this one says
+        // that it lost it.
+        if on || self.hovered == Some(at) {
+            self.hovered = on.then_some(at);
+            cx.notify();
         }
     }
 
@@ -311,6 +320,8 @@ impl ListPane {
             .stands_for(row)
             .map(|at| self.catalog.entries[at].item.name.clone());
         let archived = entry.item.is("archived");
+        // Buttons for each row would take a third of the time of a letter.
+        let hovered = self.hovered == Some(at);
 
         let editing_name = selected
             && self
@@ -325,6 +336,8 @@ impl ListPane {
         };
 
         self.clicks(at, frame, cx)
+            .when(hovered, |row| row.group("row"))
+            .on_hover(cx.listener(move |this, on: &bool, _, cx| this.hover(at, *on, cx)))
             .when(
                 at % 2 == 1 && !selected && palette.stripe != palette.surface,
                 |row| row.bg(palette.stripe),
@@ -373,10 +386,12 @@ impl ListPane {
                             .w_full()
                             .text_right()
                             .font_family(MONO)
-                            .group_hover("row", |style| style.opacity(0.))
+                            .when(hovered, |time| {
+                                time.group_hover("row", |style| style.opacity(0.))
+                            })
                             .child(self.when(entry, row)),
                     )
-                    .child(self.hover_actions(at, selected, strong, ui, cx)),
+                    .children(hovered.then(|| self.hover_actions(at, selected, strong, ui, cx))),
             )
             .into_any_element()
     }
@@ -577,7 +592,8 @@ impl ListPane {
     }
 
     /// Buttons over the time while the pointer is on the row, so that they
-    /// take no room from the others.
+    /// take no room from the others. A row that scrolled away does not say
+    /// that it lost the pointer, so the style of the group has the last word.
     fn hover_actions(
         &self,
         at: usize,

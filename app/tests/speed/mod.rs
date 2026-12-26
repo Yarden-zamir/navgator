@@ -4,7 +4,11 @@ use crate::{demo, Ui};
 use gpui::{px, size};
 use navgator_app::shell::Section;
 use navgator_core::list::{Ask, View};
-use std::time::{Duration, Instant};
+use std::{
+    cell::Cell,
+    rc::Rc,
+    time::{Duration, Instant},
+};
 
 fn report(what: &str, mut times: Vec<Duration>) {
     times.sort();
@@ -12,13 +16,27 @@ fn report(what: &str, mut times: Vec<Duration>) {
     println!("{what}: median {:.2} ms, p95 {:.2} ms", at(0.5), at(0.95));
 }
 
-/// One key, until its frame is ready for the GPU.
-fn key(ui: &mut Ui, key: &str) -> Duration {
+/// Counts how often the list asked for a frame.
+fn frames(ui: &mut Ui) -> Rc<Cell<usize>> {
+    let frames = Rc::new(Cell::new(0));
+    let list = ui.with(|shell, _, _| shell.list.clone());
+    let count = Rc::clone(&frames);
+    ui.cx.update(|cx| {
+        cx.observe(&list, move |_, _| count.set(count.get() + 1))
+            .detach();
+    });
+    frames
+}
+
+/// One key, until its frame is ready for the GPU. The key itself has to bring
+/// that frame: a window that changed draws before the call returns.
+fn key(ui: &mut Ui, frames: &Cell<usize>, key: &str) -> Duration {
+    let before = frames.get();
     let start = Instant::now();
     ui.cx.simulate_keystrokes(ui.window, key);
-    ui.with(|_, window, _| window.refresh());
-    ui.cx.run_until_parked();
-    start.elapsed()
+    let took = start.elapsed();
+    assert!(frames.get() > before, "{key} changed nothing on the screen");
+    took
 }
 
 /// The same with the real host, once its lists are complete or 40 s went by.
@@ -70,6 +88,7 @@ pub fn real() {
 
 pub fn measure(host: std::sync::Arc<navgator_core::host::Host>) {
     let mut ui = Ui::on(host, demo::Handle::default(), size(px(1728.), px(1080.)));
+    let frames = frames(&mut ui);
     let mut typed = Vec::new();
     let mut moved = Vec::new();
     let mut shown = Vec::new();
@@ -83,11 +102,11 @@ pub fn measure(host: std::sync::Arc<navgator_core::host::Host>) {
     ui.keys("escape");
     for _ in 0..20 {
         for letter in ["t", "i", "d", "e", "space", "l", "a"] {
-            typed.push(key(&mut ui, letter));
+            typed.push(key(&mut ui, &frames, letter));
         }
         ui.keys("cmd-a backspace");
         for _ in 0..10 {
-            moved.push(key(&mut ui, "down"));
+            moved.push(key(&mut ui, &frames, "down"));
         }
         ui.with(|shell, window, cx| shell.dismiss(true, window, cx));
         ui.settle();

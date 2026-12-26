@@ -8,6 +8,7 @@ mod draw;
 mod form;
 mod hold;
 mod keys;
+mod make;
 mod overlay;
 pub mod settings;
 mod state;
@@ -39,7 +40,7 @@ use navgator_core::{
     item::{flag, Item, ItemId},
     plugin::{Action, Effect, Event, Step, Suggestion},
     problem::Problem,
-    query::{Query, Test},
+    query::{Query, Term, Test},
     remote::{self, Reply},
     theme as core_theme,
     world::Place,
@@ -80,6 +81,12 @@ pub enum Request {
         text: String,
         answer: Answer,
     },
+    /// Create something, starting with this text, and answer with its path.
+    Make {
+        text: String,
+        near: Option<String>,
+        answer: Answer,
+    },
     /// Open an item as Enter does.
     Open {
         id: ItemId,
@@ -97,6 +104,13 @@ impl Request {
             Remote::Pick { query } => {
                 return Self::Pick {
                     text: query,
+                    answer,
+                }
+            }
+            Remote::Make { text, path } => {
+                return Self::Make {
+                    text,
+                    near: path,
                     answer,
                 }
             }
@@ -164,6 +178,7 @@ pub struct Shell {
     hold: Hold,
     runs: BTreeMap<u64, Run>,
     picking: Option<Answer>,
+    making: Option<make::Making>,
     /// The app ends as soon as its runs have.
     quitting: bool,
     counter: u64,
@@ -173,6 +188,8 @@ pub struct Shell {
     /// The chosen theme that is not there, as the user knows by now.
     lost_theme: Option<String>,
     _live: Option<Task<()>>,
+    /// The live search goes on when the panel shows.
+    live_later: bool,
     _settings: Option<Subscription>,
     _subscriptions: Vec<Subscription>,
 }
@@ -232,12 +249,14 @@ impl Shell {
             hold: Hold::default(),
             runs: BTreeMap::new(),
             picking: None,
+            making: None,
             quitting: false,
             counter: 0,
             page: gpui::px(0.),
             overlay_scroll: ScrollHandle::new(),
             lost_theme: None,
             _live: None,
+            live_later: false,
             _settings: None,
             _subscriptions: subscriptions,
             host,
@@ -574,10 +593,7 @@ impl Shell {
             }
         });
         self.preview.update(cx, |view, cx| {
-            if view.focused != preview {
-                view.focused = preview;
-                cx.notify();
-            }
+            view.set_focused(preview, cx);
         });
     }
 
@@ -635,10 +651,22 @@ impl Shell {
     fn search_beyond(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         const ENOUGH: usize = 8;
         const SHORTEST: usize = 3;
-        let query = Query::parse(&self.list.read(cx).ask.text);
-        let words = query.words().collect::<Vec<_>>().join(" ");
+        let text = self.list.read(cx).ask.text.clone();
+        if !self.visible {
+            // What was found goes with the search. The rest waits for the user.
+            if text.is_empty() {
+                self.host.search("");
+            }
+            self.live_later = !text.is_empty();
+            return;
+        }
+        let query = Query::parse(&text);
+        let letters = query.words().collect::<Vec<_>>().join(" ").chars().count();
+        // An owner is enough: the sources know what else they have.
+        let owner = |term: &Term| !term.not && matches!(term.test, Test::Below(_));
+        let asks = letters >= SHORTEST || query.terms.iter().any(owner);
         // Checkouts that nobody used for long get their look when the user asks
-        // for changes. Nothing on GitHub has any, so the words stay out of it.
+        // for changes. Nothing on GitHub has any, so the rest stays out of it.
         let changes = query.terms.into_iter().find(
             |term| matches!(&term.test, Test::Is(flag) if flag.eq_ignore_ascii_case(flag::DIRTY)),
         );
@@ -651,8 +679,8 @@ impl Shell {
                 let few = this.list.read(cx).found_here() < ENOUGH;
                 let text = if let Some(changes) = changes {
                     changes
-                } else if few && words.chars().count() >= SHORTEST {
-                    words
+                } else if few && asks {
+                    text
                 } else {
                     String::new()
                 };
@@ -660,6 +688,18 @@ impl Shell {
                 this.list.update(cx, |list, cx| list.refresh(cx));
             });
         }));
+    }
+
+    /// Nobody waits for a search while the panel is away. The same one starts
+    /// again when it shows.
+    fn stop_search(&mut self, cx: &mut Context<Self>) {
+        let planned = self._live.take().is_some_and(|live| !live.is_ready());
+        let runs = self.host.searching();
+        if runs {
+            self.host.search("");
+            self.list.update(cx, |list, cx| list.refresh(cx));
+        }
+        self.live_later = planned || runs;
     }
 
     // --------------------------------------------------- show, hide, toast
@@ -675,6 +715,9 @@ impl Shell {
         self.apply_focus(window, cx);
         self.preview
             .update(cx, |preview, cx| preview.visible(true, cx));
+        if std::mem::take(&mut self.live_later) {
+            self.search_beyond(window, cx);
+        }
         // The watcher tells of changes on the disk.
         self.host.due();
         if !was_visible {
@@ -690,9 +733,11 @@ impl Shell {
             return;
         }
         self.visible = false;
+        self.stop_search(cx);
         self.stop_recording(cx);
         // Without a choice, the shell that waits gets no path.
         self.picking = None;
+        self.making = None;
         self.unhold(cx);
         let wait = if cx.reduce_motion() {
             Duration::ZERO

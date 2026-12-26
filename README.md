@@ -115,11 +115,12 @@ navgator rule add 'is:archived' hide=true
 
 ## Shell
 
-With the app running, `navgator pick` shows the panel and prints the path that you choose. To go there with a key:
+With the app running, `navgator pick` shows the panel and prints the path that you choose. `navgator create` opens the dialog for something new and prints the path of what you made. To go there with a key:
 
 ```sh
 source "$(brew --prefix)/share/navgator/navgator.zsh"
 bindkey '^T' navigate
+bindkey '^N' navgator-create
 ```
 
 ## Development

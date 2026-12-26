@@ -154,6 +154,10 @@ mod tests {
                     }
                     // Dropping the answer is what a dismissed panel does.
                     Request::Pick { .. } => {}
+                    Request::Make { text, near, answer } if text == "tide" => {
+                        answer(Reply::Made(format!("{}/tide", near.unwrap_or_default())));
+                    }
+                    Request::Make { .. } => {}
                     Request::Quit => return seen,
                     _ => {}
                 }
@@ -169,6 +173,18 @@ mod tests {
             Ok(Some(Reply::Picked("/code/tidepool".to_string())))
         );
         assert_eq!(pick("reef"), Ok(Some(Reply::Cancelled)));
+        let make = |text: &str| {
+            let request = remote::Request::Make {
+                text: text.to_string(),
+                path: Some("/code".to_string()),
+            };
+            send(&path, &request)
+        };
+        assert_eq!(
+            make("tide"),
+            Ok(Some(Reply::Made("/code/tide".to_string())))
+        );
+        assert_eq!(make("reef"), Ok(Some(Reply::Cancelled)));
         assert_eq!(send(&path, &remote::Request::Show), Ok(Some(Reply::Opened)));
         // One that hangs up without waiting still arrives.
         let mut rude = UnixStream::connect(&path).expect("the app listens");
@@ -182,7 +198,7 @@ mod tests {
         // Give the rude one time to arrive before the end.
         std::thread::sleep(Duration::from_millis(100));
         assert_eq!(send(&path, &remote::Request::Quit), Ok(Some(Reply::Opened)));
-        assert_eq!(app.join().expect("the app ends"), 5);
+        assert_eq!(app.join().expect("the app ends"), 7);
         fs::remove_file(&path).expect("clean up");
     }
 

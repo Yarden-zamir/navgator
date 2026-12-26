@@ -19,9 +19,10 @@ class Navgator < Formula
 
   def caveats
     <<~EOS
-      To go to what you pick in the navgator app, add this to your .zshrc:
+      To go to what you pick or create in the navgator app, add this to your .zshrc:
         source #{opt_pkgshare}/navgator.zsh
         bindkey '^T' navigate
+        bindkey '^N' navgator-create
     EOS
   end
 

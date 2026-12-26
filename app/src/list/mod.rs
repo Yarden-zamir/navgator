@@ -60,6 +60,8 @@ pub struct ListPane {
     pub view: View,
     pub lines: Vec<Line>,
     pub at: usize,
+    /// The row under the pointer. Only this one has buttons.
+    pub hovered: Option<usize>,
     selected: Option<ItemId>,
     /// Select this item as soon as it is there.
     wanted: Option<ItemId>,
@@ -109,6 +111,7 @@ impl ListPane {
             choices: Vec::new(),
             actions: Vec::new(),
             acting: None,
+            hovered: None,
             touched: false,
             deeds: 0,
             themes: Vec::new(),

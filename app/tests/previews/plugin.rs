@@ -166,6 +166,16 @@ impl Plugin for Looks {
     }
 
     fn tabs(&self, item: &Item) -> Vec<Tab> {
+        if item.name == "kettle" {
+            // The first one, so it is on the screen without a choice.
+            return vec![Tab {
+                id: "wait".to_string(),
+                title: "Servers".to_string(),
+                rank: 5,
+                load: Load::OnOpen,
+                ..Tab::default()
+            }];
+        }
         if item.name != "tidepool" {
             return Vec::new();
         }

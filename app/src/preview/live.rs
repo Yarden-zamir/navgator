@@ -92,6 +92,15 @@ impl PreviewPane {
         slot.of.tab.load != Load::OnConfirm || self.agreed.contains(&self.name_of(slot))
     }
 
+    /// Such a tab can ask a server. Being the first one is no choice of the
+    /// user, who may only walk past the item.
+    pub(super) fn waits_for_look(&self, slot: &Slot) -> bool {
+        slot.of.tab.load == Load::OnOpen
+            && slot.phase == Phase::Waiting
+            && !slot.opened
+            && !self.focused
+    }
+
     /// Names a tab of this item among the things that the user agreed to.
     fn name_of(&self, slot: &Slot) -> String {
         let id = self.item.as_ref().map(|item| item.id.to_string());
@@ -161,6 +170,9 @@ impl PreviewPane {
             return Some(self.asking(&url, ui, cx).into_any_element());
         }
         let slot = self.strip.active()?;
+        if self.waits_for_look(slot) {
+            return None;
+        }
         let url = slot.site()?.url.clone();
         // It fades with the panel, but the page cannot.
         if !self.visible {

@@ -142,11 +142,17 @@ fn app_protocol() {
     fs::create_dir(&dir).unwrap();
     h.fails(&["pick"]);
     let server = UnixListener::bind(dir.join("app.sock")).unwrap();
+    let here = std::env::current_dir().unwrap();
     let job = thread::spawn(move || {
         for (expected, reply) in [
             (json!({"pick":{"query":"a b"}}), json!({"picked":"/a b"})),
             (json!({"open":{"id":"x"}}), json!("opened")),
             (json!({"pick":{"query":""}}), json!("cancelled")),
+            (
+                json!({"make":{"text":"new tide","path":here}}),
+                json!({"made":"/new tide"}),
+            ),
+            (json!({"make":{"text":"","path":here}}), json!("cancelled")),
             (
                 json!({"open":{"id":"y"}}),
                 json!({"failed":{"title":"missing"}}),
@@ -162,6 +168,10 @@ fn app_protocol() {
     assert_eq!(h.ok(&["pick", "a", "b"]), "/a b");
     h.ok(&["open", "x"]);
     assert_eq!(h.exec(&["pick"]).status.code(), Some(130));
+    assert_eq!(h.ok(&["create", "new", "tide"]), "/new tide");
+    let cancelled = h.exec(&["create"]);
+    assert_eq!(cancelled.status.code(), Some(130));
+    assert!(cancelled.stdout.is_empty());
     h.fails(&["open", "y"]);
     job.join().unwrap();
 }
