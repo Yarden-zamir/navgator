@@ -73,6 +73,7 @@ impl Shell {
     }
 
     pub(super) fn close(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.stop_recording(cx);
         // Back to the settings, when they opened this.
         self.overlay = self.behind.take().map(Overlay::Settings);
         self.mark_panes(cx);

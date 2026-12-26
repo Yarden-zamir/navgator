@@ -374,6 +374,17 @@ impl Shell {
         }
     }
 
+    /// Nobody presses the new key any more. The key from everywhere sleeps
+    /// while it is recorded, and must not sleep on.
+    pub(super) fn stop_recording(&self, cx: &mut Context<Self>) {
+        if let Some(page) = self.settings() {
+            page.update(cx, |page, cx| {
+                page.stop_recording();
+                cx.notify();
+            });
+        }
+    }
+
     pub fn open_settings(&mut self, section: Section, window: &mut Window, cx: &mut Context<Self>) {
         let page = self.settings().unwrap_or_else(|| {
             let (host, edits) = (Arc::clone(&self.host), self.edits.clone());
@@ -619,6 +630,7 @@ impl Shell {
             return;
         }
         self.visible = false;
+        self.stop_recording(cx);
         // Without a choice, the shell that waits gets no path.
         self.picking = None;
         self.unhold(cx);
@@ -664,6 +676,7 @@ impl Shell {
     /// that would be lost from sight.
     fn blurred(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.unhold(cx);
+        self.stop_recording(cx);
         let work = matches!(
             self.overlay,
             Some(Overlay::Form(_) | Overlay::Progress(_) | Overlay::Settings(_))

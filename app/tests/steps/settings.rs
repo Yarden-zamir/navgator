@@ -638,6 +638,18 @@ pub fn hotkey(_: &mut Ui) {
     assert_eq!(ui.host.config().app.hotkey, "alt+n");
     ui.keys("cmd-z");
     assert_eq!(ui.host.config().app.hotkey, "alt+space");
+    // It sleeps while it is recorded, and only then.
+    let asked = navgator_app::platform::asked_hotkey;
+    ui.keys("enter");
+    assert_eq!(asked(), "off");
+    ui.click(200., 300.);
+    assert_eq!((ui.above(), asked().as_str()), ("nothing", "alt+space"));
+    section(&mut ui, Section::App);
+    go(&mut ui, "app.hotkey");
+    ui.keys("enter");
+    ui.with(|shell, window, cx| shell.dismiss(false, window, cx));
+    ui.settle();
+    assert_eq!(asked(), "alt+space");
 }
 
 pub fn theme_files(_: &mut Ui) {
