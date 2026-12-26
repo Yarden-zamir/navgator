@@ -540,7 +540,10 @@ mod tests {
         assert_eq!(icons.get(&want, 32), None);
         icons.retry();
         let square = RED.replace("viewBox=\"0 0 40 20\"", "viewBox=\"0 0 20 20\"");
-        let square = square.replace("width=\"40\" height=\"20\" view", "width=\"20\" height=\"20\" view");
+        let square = square.replace(
+            "width=\"40\" height=\"20\" view",
+            "width=\"20\" height=\"20\" view",
+        );
         fs::write(folder.path().join("logo.svg"), square).expect("writable");
         icons.get(&want, 32);
         desk.work();

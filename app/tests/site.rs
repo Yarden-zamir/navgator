@@ -180,11 +180,7 @@ impl Bench {
     fn until(&mut self, what: &str, done: impl Fn(&mut Self) -> bool) {
         let start = Instant::now();
         while !done(self) {
-            assert!(
-                start.elapsed() < PATIENCE,
-                "no {what}: {:?}",
-                self.events
-            );
+            assert!(start.elapsed() < PATIENCE, "no {what}: {:?}", self.events);
             self.pump();
         }
     }
