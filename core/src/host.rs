@@ -257,18 +257,22 @@ impl Host {
                     key,
                     ..old.swap_remove(at)
                 },
-                None => Found {
-                    items: self.read_snapshot(&key, source),
-                    status: Status {
-                        source: source.name().to_string(),
-                        plugin: source.plugin.clone(),
-                        ..Status::default()
-                    },
-                    key,
-                    source: source.clone(),
-                    cancel: Cancel::default(),
-                    unsaved: false,
-                },
+                None => {
+                    let items = self.read_snapshot(&key, source);
+                    Found {
+                        status: Status {
+                            source: source.name().to_string(),
+                            plugin: source.plugin.clone(),
+                            items: items.len(),
+                            ..Status::default()
+                        },
+                        items,
+                        key,
+                        source: source.clone(),
+                        cancel: Cancel::default(),
+                        unsaved: false,
+                    }
+                }
             };
             state.found.push(found);
         }
@@ -325,6 +329,10 @@ impl Host {
         let count = lock(&self.state).found.len();
         for at in 0..count {
             self.scan(at, changed);
+        }
+        if changed.is_empty() {
+            // The list says that it loads.
+            self.later();
         }
     }
 
@@ -966,6 +974,7 @@ mod tests {
         host(&desk, &fake);
         let again = Host::start(Arc::clone(&desk) as _, vec![Arc::clone(&fake) as _]);
         assert_eq!(names(&again), ["reef"]);
+        assert_eq!(again.catalog().sources[0].items, 1);
     }
 
     #[test]
