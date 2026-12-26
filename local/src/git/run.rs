@@ -12,6 +12,9 @@ use std::{
 
 /// A look at a repo on this disk. A huge one can need some seconds.
 const QUICK: Duration = Duration::from_secs(20);
+/// Only nice. The background class of macOS slows the disk down so much that a
+/// status of half a second needs more than 40 on a busy Mac.
+const NICE: i32 = 10;
 /// The same with a low priority. A slower one is not worth its work.
 const BEHIND: Duration = Duration::from_secs(30);
 /// Anything that talks to a server or writes many files.
@@ -94,15 +97,15 @@ impl<'a> Git<'a> {
         run(self.command(args), QUICK, self.cancel, &|_| {})
     }
 
-    /// Whether git prints anything. It ends at the first output, and it runs
-    /// behind everything else on this Mac.
+    /// Whether git prints anything. It ends at the first output, and it lets
+    /// others go first.
     pub fn says_anything(&self, args: &[&str]) -> Result<bool, Failed> {
         let mut command = self.command(args);
         // SAFETY: `setpriority` is a plain system call that is safe after a
         // fork. It only changes the new process.
         unsafe {
             command.pre_exec(|| {
-                libc::setpriority(libc::PRIO_DARWIN_PROCESS, 0, libc::PRIO_DARWIN_BG);
+                libc::setpriority(libc::PRIO_PROCESS, 0, NICE);
                 Ok(())
             });
         }
