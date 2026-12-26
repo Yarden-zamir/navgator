@@ -8,12 +8,10 @@ use crate::{
 use gpui::{div, prelude::*, rems, App, Div, Window};
 use navgator_core::problem::Problem;
 
+type Again = Box<dyn Fn(&mut Window, &mut App)>;
+
 /// `again` runs what failed once more. It shows when that can help.
-pub fn problem_card(
-    problem: &Problem,
-    again: Option<Box<dyn Fn(&mut Window, &mut App)>>,
-    ui: &Ui,
-) -> Div {
+pub fn problem_card(problem: &Problem, again: Option<Again>, ui: &Ui) -> Div {
     let palette = &ui.palette;
     let fixes = problem.fixes.iter().enumerate().map(|(index, fix)| {
         let kind = if index == 0 {

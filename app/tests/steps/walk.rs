@@ -101,6 +101,10 @@ pub fn stands_for(ui: &mut Ui) {
         Some("tidepool"),
         "unfolded, it is itself"
     );
+    ui.fresh();
+    ui.text("lantern");
+    assert!(ui.rows().len() > 1, "the search unfolds it");
+    assert_eq!(target(ui).as_deref(), Some("dark-paper"), "Enter opens the same");
 }
 
 pub fn news(ui: &mut Ui) {

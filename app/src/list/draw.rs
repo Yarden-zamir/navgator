@@ -175,7 +175,11 @@ impl ListPane {
                 .clicks(at, frame, cx)
                 .child(self.indent(*depth, ui))
                 // Where the names of the others start.
-                .child(div().flex_none().w(rems(0.75)))
+                .child(
+                    div()
+                        .flex_none()
+                        .w(rems(0.75 + ui.size.gap + ui.size.icon * 1.2)),
+                )
                 .child(
                     div()
                         .text_size(rems(ui.size.small))
@@ -342,7 +346,7 @@ impl ListPane {
                 )
             })
             .children(self.tags(at, entry, strong, ui, cx))
-            .children(self.count(entry, row, ui).map(|count| small(count)))
+            .children(self.count(entry, row, ui).map(small))
             .child(
                 div()
                     .relative()

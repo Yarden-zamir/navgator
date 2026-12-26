@@ -34,7 +34,7 @@ pub enum Overlay {
     Menu(Menu),
     /// The theme at this place in `Shell::themes` shows on the whole app.
     Themes(usize),
-    Form(Form),
+    Form(Box<Form>),
     /// Ask before something that cannot be undone.
     Confirm(Action, Option<Arc<Item>>, Values),
     Progress(u64),
