@@ -449,6 +449,7 @@ impl Plugin for Apps {
                     "hide": names("Apps to leave out, by name."),
                 },
             })),
+            ..Info::default()
         }
     }
 
