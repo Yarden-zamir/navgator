@@ -1,6 +1,7 @@
 //! Git: what a repo has, and what can be done with it. A plain clone and a
 //! bare repo with worktrees can do the same things.
 
+pub mod dirty;
 #[cfg(test)]
 pub(crate) mod fixture;
 mod new;
@@ -209,7 +210,21 @@ impl Git {
             return show::branch(&repo, &item.name, remote, sink);
         }
         let whole = item.kind == kind::REPO;
-        show::checkout(&repo, checkout.as_ref(), whole, sink)
+        let began = paths::now();
+        let path = checkout.as_ref().map(|one| one.path.to_string_lossy());
+        // Of a bare repo it shows another checkout, whose time nobody gave.
+        let same = path.filter(|path| item.path.as_deref() == Some(path));
+        if let Some(path) = &same {
+            dirty::flags().begin(path);
+        }
+        let dirty = show::checkout(&repo, checkout.as_ref(), whole, sink);
+        if let Some(path) = &same {
+            match dirty {
+                Ok(Some(dirty)) => dirty::flags().learn(path, dirty, item.changed, began),
+                _ => dirty::flags().still_old(path),
+            }
+        }
+        dirty.map(|_| ())
     }
 }
 

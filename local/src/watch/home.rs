@@ -108,7 +108,7 @@ pub fn follow_config(host: &Arc<Host>, config: &Path) {
 
 fn watch(folders: &[PathBuf], send: &Sender<News>) -> Option<Stream> {
     let send = send.clone();
-    Stream::new(folders, LATENCY, move |events| {
+    Stream::new(folders, LATENCY, None, move |events| {
         // The thread is gone only when nobody needs the news.
         let _ = send.send(News::Changed(events));
     })

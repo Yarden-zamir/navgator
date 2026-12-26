@@ -34,13 +34,14 @@ fn fact(icon: &str, text: impl Into<String>) -> Fact {
     }
 }
 
-/// A repo or a worktree. `whole` also shows what belongs to the repo.
+/// A repo or a worktree. `whole` also shows what belongs to the repo. The
+/// result says whether the checkout has changes.
 pub fn checkout(
     repo: &Repo,
     checkout: Option<&Checkout>,
     whole: bool,
     sink: &Sink<Doc>,
-) -> Result<(), Problem> {
+) -> Result<Option<bool>, Problem> {
     let facts = match checkout.map(|one| &one.head) {
         Some(Head::Branch(branch)) => vec![fact(BRANCH, branch)],
         Some(Head::Detached(id)) => {
@@ -95,14 +96,16 @@ pub fn checkout(
     let status = status
         .transpose()
         .map_err(|failed| failed.so("Cannot say what changed here"));
+    let mut dirty = None;
     if let Ok(Some(status)) = &status {
         let status = Status::read(status);
+        dirty = Some(!status.files.is_empty());
         page.facts
             .extend(status.facts(checkout.and_then(Checkout::branch)));
         page.changes = status.lines(&line_counts(sizes.as_deref().unwrap_or_default()));
     }
     sink.put(page.doc());
-    status.map(|_| ())
+    status.map(|_| dirty)
 }
 
 /// A branch without a checkout.
@@ -527,7 +530,7 @@ mod tests {
         desk.git_in(&path, &["worktree", "add", "-q", "-b", "fix", "../fix"]);
         let repo = repo(&path);
         let own = repo.own().expect("a checkout");
-        let docs = docs(|sink| checkout(&repo, Some(&own), true, sink));
+        let docs = docs(|sink| checkout(&repo, Some(&own), true, sink).map(|_| ()));
         assert_eq!(docs.len(), 2, "the files of git first");
         assert!(docs[0].contains("\"main\"") && docs[0].contains("Worktrees"));
         for part in [
@@ -552,7 +555,7 @@ mod tests {
         desk.git(".", &["init", "-q", "--bare", "naked.git"]);
         for name in ["empty", "naked.git"] {
             let repo = repo(&desk.path(name));
-            let docs = docs(|sink| checkout(&repo, repo.own().as_ref(), true, sink));
+            let docs = docs(|sink| checkout(&repo, repo.own().as_ref(), true, sink).map(|_| ()));
             assert!(docs[1].contains("No commits yet"), "{}", docs[1]);
         }
     }

@@ -5,8 +5,9 @@
 
 mod events;
 mod home;
+mod status;
 
-use crate::{files::paths, folders};
+use crate::{files::paths, folders, git::dirty};
 use events::{Event, Stream};
 pub use home::follow_config;
 use navgator_core::{
@@ -31,6 +32,10 @@ const LATENCY: f64 = 0.3;
 const SETTLE: Duration = Duration::from_millis(200);
 /// Between two looks, however busy the disk is.
 const GAP: Duration = Duration::from_secs(2);
+
+/// Between two looks for a folder that is not there. A question for one name
+/// costs nothing, and a whole home folder would have a lot to tell.
+const LATER: Duration = Duration::from_secs(5);
 
 enum News {
     Changed(Vec<Event>),
@@ -63,54 +68,77 @@ pub fn follow(host: &Arc<Host>) {
             bell.ring(News::Config);
         }
     });
-    let mut folders = watched(host);
-    let mut stream = watch(&folders, &send);
+    status::follow(host);
+    let mut roots = Roots::of(host);
+    let mut stream = watch(&roots.there, &send);
     let host = Arc::downgrade(host);
     let work = move || {
         let mut waiting = BTreeSet::new();
         let mut due: Option<Instant> = None;
         let mut last: Option<Instant> = None;
+        let mut look = Instant::now() + LATER;
         loop {
-            let next = match due {
-                Some(due) => news.recv_timeout(due.saturating_duration_since(Instant::now())),
+            let missing = !roots.missing.is_empty();
+            let until = due.into_iter().chain(missing.then_some(look)).min();
+            let next = match until {
+                Some(until) => news.recv_timeout(until.saturating_duration_since(Instant::now())),
                 None => news.recv().map_err(|_| RecvTimeoutError::Disconnected),
             };
             let Some(host) = host.upgrade() else { return };
+            // Watch other folders, or the same ones that are new on the disk.
+            let mut again = false;
             match next {
                 Ok(News::Changed(events)) => {
                     let catalog = host.catalog();
-                    waiting.extend(events.into_iter().filter_map(|event| {
+                    for event in &events {
                         if event.lost {
+                            dirty::flags().edited_below(&event.path);
                             // Look at the whole source again.
-                            let source = folders.iter().find(|one| {
+                            let source = roots.there.iter().find(|one| {
                                 event.path.starts_with(one) || one.starts_with(&event.path)
                             });
-                            return source.cloned();
+                            again |= source.is_some_and(|one| one.starts_with(&event.path));
+                            waiting.extend(source.cloned());
+                            continue;
                         }
-                        relevant(&event.path, &catalog)
-                    }));
+                        if let Some(checkout) = edited(&event.path, &catalog) {
+                            dirty::flags().edited(&checkout);
+                        }
+                        waiting.extend(relevant(&event.path, &catalog));
+                    }
+                    if let Some(id) = events.iter().map(|event| event.id).max() {
+                        dirty::flags().heard(id);
+                    }
                     if !waiting.is_empty() && due.is_none() {
                         let soon = Instant::now() + SETTLE;
                         due = Some(last.map_or(soon, |last| soon.max(last + GAP)));
                     }
                 }
-                Ok(News::Config) => {
-                    let new = watched(&host);
-                    if new != folders {
-                        folders = new;
-                        stream = watch(&folders, &send);
-                    }
-                }
-                Err(RecvTimeoutError::Timeout) => {
-                    let paths = std::mem::take(&mut waiting).into_iter();
-                    let paths = paths.map(|path: PathBuf| path.to_string_lossy().into_owned());
-                    host.refresh(&paths.collect::<Vec<_>>());
-                    (last, due) = (Some(Instant::now()), None);
-                }
+                Ok(News::Config) => again = Roots::of(&host) != roots,
+                Err(RecvTimeoutError::Timeout) => {}
                 Ok(News::End) | Err(RecvTimeoutError::Disconnected) => {
                     drop(stream);
                     return;
                 }
+            }
+            if due.is_some_and(|due| due <= Instant::now()) {
+                let paths = std::mem::take(&mut waiting).into_iter();
+                let paths = paths.map(|path: PathBuf| path.to_string_lossy().into_owned());
+                host.refresh(&paths.collect::<Vec<_>>());
+                (last, due) = (Some(Instant::now()), None);
+            }
+            let mut back = false;
+            if missing && look <= Instant::now() {
+                look = Instant::now() + LATER;
+                back = roots.missing.iter().any(|path| path.exists());
+            }
+            if again || back {
+                roots = Roots::of(&host);
+                stream = watch(&roots.there, &send);
+            }
+            if back {
+                // Only a look at everything takes back that it was not there.
+                host.refresh(&[]);
             }
         }
     };
@@ -121,34 +149,75 @@ pub fn follow(host: &Arc<Host>) {
 }
 
 /// The folders of the sources, without links.
-fn watched(host: &Host) -> Vec<PathBuf> {
-    let config = host.config();
-    let sources = config.sources.iter();
-    let sources = sources.filter(|source| source.plugin == folders::ID && !source.off);
-    let folders = sources
-        .filter_map(|source| paths::full(source.options.get("path")?.as_str()?))
-        .map(|path| paths::real(&path))
-        .filter(|path| path.is_dir());
-    folders.collect()
+#[derive(Debug, Default, PartialEq)]
+struct Roots {
+    there: Vec<PathBuf>,
+    /// On a disk that is not here, or nobody made them yet.
+    missing: Vec<PathBuf>,
+}
+
+impl Roots {
+    fn of(host: &Host) -> Self {
+        let config = host.config();
+        let sources = config.sources.iter();
+        let sources = sources.filter(|source| source.plugin == folders::ID && !source.off);
+        let paths = sources
+            .filter_map(|source| paths::full(source.options.get("path")?.as_str()?))
+            .map(|path| paths::real(&path));
+        let mut roots = Self::default();
+        for path in paths {
+            if path.is_dir() {
+                roots.there.push(path);
+            } else if !path.exists() {
+                roots.missing.push(path);
+            }
+        }
+        roots
+    }
 }
 
 fn watch(folders: &[PathBuf], send: &Sender<News>) -> Option<Stream> {
     let send = send.clone();
-    Stream::new(folders, LATENCY, move |events| {
+    // Also what someone edited since the app ran last.
+    let since = dirty::flags().event();
+    Stream::new(folders, LATENCY, since, move |events| {
         // The thread is gone only when nobody needs the news.
         let _ = send.send(News::Changed(events));
     })
 }
 
+/// The nearest thing in the list that has `path`.
+fn near(path: &Path, catalog: &Catalog) -> Option<(PathBuf, String)> {
+    path.ancestors().find_map(|path| {
+        let entry = catalog.get(&ItemId::path(&path.to_string_lossy()))?;
+        Some((path.to_path_buf(), entry.item.kind.clone()))
+    })
+}
+
+/// The checkout that has other files now. What git or a build writes for
+/// itself is no edit; what git does shows in the time of its files.
+fn edited(path: &Path, catalog: &Catalog) -> Option<String> {
+    const NOISE: [&str; 7] = [
+        ".git",
+        ".bare",
+        "node_modules",
+        "target",
+        "__pycache__",
+        "venv",
+        ".venv",
+    ];
+    let noise = |part: Component| NOISE.iter().any(|name| part.as_os_str() == *name);
+    if path.components().any(noise) {
+        return None;
+    }
+    let (place, word) = near(path, catalog)?;
+    let checkout = word == kind::REPO || word == kind::WORKTREE;
+    checkout.then(|| place.to_string_lossy().into_owned())
+}
+
 /// The path that the folders plugin should look at, when a change there can
 /// change an item.
 fn relevant(path: &Path, catalog: &Catalog) -> Option<PathBuf> {
-    let near = |path: &Path| {
-        path.ancestors().find_map(|path| {
-            let entry = catalog.get(&ItemId::path(&path.to_string_lossy()))?;
-            Some((path.to_path_buf(), entry.item.kind.clone()))
-        })
-    };
     let checkout = |word: &str| word == kind::REPO || word == kind::WORKTREE;
     let parts = path.components().collect::<Vec<_>>();
     let git = |part: &Component| part.as_os_str() == ".git" || part.as_os_str() == ".bare";
@@ -169,13 +238,13 @@ fn relevant(path: &Path, catalog: &Catalog) -> Option<PathBuf> {
             return None;
         }
         let folder = parts[..at].iter().collect::<PathBuf>();
-        return match near(&folder) {
+        return match near(&folder, catalog) {
             // A repo that a test or a build made inside a project.
             Some((place, word)) if checkout(&word) && place != folder => None,
             _ => Some(folder.join(parts[at])),
         };
     }
-    match near(path) {
+    match near(path, catalog) {
         Some((place, word)) if word != kind::GROUP => {
             let inside = path.strip_prefix(&place).ok()?;
             // A bare repo without a `.git` keeps its worktrees here.
