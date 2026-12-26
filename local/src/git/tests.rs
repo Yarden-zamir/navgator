@@ -64,6 +64,13 @@ fn each_item_offers_what_fits() {
     let actions = git.actions(&away);
     assert_eq!(ids(&actions), ["clone"]);
     assert_eq!(actions[0].values["url"], "https://github.com/acorn/kettle");
+    let form = &git.creators(Some(&away))[1].fields;
+    assert_eq!(form.len(), 3);
+    assert_eq!(actions[0].fields[1..], form[1..], "the same form");
+    assert_eq!(
+        actions[0].fields[0].value,
+        "https://github.com/acorn/kettle"
+    );
     assert!(git.tabs(&away).is_empty());
 
     assert_eq!(ids(&git.creators(None)), ["new", "clone"]);

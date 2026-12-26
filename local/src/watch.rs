@@ -91,7 +91,7 @@ pub fn follow(host: &Arc<Host>) {
                 Ok(News::Changed(events)) => {
                     let catalog = host.catalog();
                     for event in &events {
-                        if event.lost {
+                        if event.lost && !is_inside(&event.path, &catalog) {
                             dirty::flags().edited_below(&event.path);
                             // Look at the whole source again.
                             let source = roots.there.iter().find(|one| {
@@ -192,6 +192,17 @@ fn near(path: &Path, catalog: &Catalog) -> Option<(PathBuf, String)> {
         let entry = catalog.get(&ItemId::path(&path.to_string_lossy()))?;
         Some((path.to_path_buf(), entry.item.kind.clone()))
     })
+}
+
+/// Below the folder of a checkout. When the system loses count there, as in
+/// the first `npm install`, nothing outside of it is in question. It names the
+/// folder that has everything it lost.
+fn is_inside(path: &Path, catalog: &Catalog) -> bool {
+    let checkout = |word: &str| word == kind::REPO || word == kind::WORKTREE;
+    // The git folder of a repo knows about worktrees elsewhere.
+    let git = |part: Component| part.as_os_str() == ".git" || part.as_os_str() == ".bare";
+    !path.components().any(git)
+        && near(path, catalog).is_some_and(|(place, word)| checkout(&word) && place != path)
 }
 
 /// The checkout that has other files now. What git or a build writes for

@@ -130,7 +130,33 @@ fn worktree_action(base: &str) -> Action {
     }
 }
 
+fn inside_field() -> Field {
+    field(
+        "inside",
+        "Inside",
+        FieldKind::Folder,
+        "Leave it empty for the usual place",
+    )
+}
+
 impl Git {
+    fn clone_action(&self, label: &str, url: String) -> Action {
+        let address = Field {
+            value: url,
+            takes: vec![InputKind::Repo, InputKind::Url],
+            ..field(
+                "url",
+                "Repo",
+                FieldKind::Text,
+                "owner/name on GitHub, or any address",
+            )
+        };
+        Action {
+            fields: vec![required(address), inside_field(), self.layout_field()],
+            ..Action::new("clone", label, "\u{f019}")
+        }
+    }
+
     fn settings(&self) -> Arc<Settings> {
         Arc::clone(&self.settings.read().expect("the lock is fine"))
     }
@@ -278,11 +304,10 @@ impl Plugin for Git {
                 .map(|there| {
                     let url = item.url.clone();
                     let url = url.unwrap_or_else(|| format!("https://{there}"));
-                    let values = Values::from([("url".to_string(), url)]);
                     Action {
-                        rank: 60,
-                        values,
-                        ..Action::new("clone", "Clone", "\u{f019}")
+                        rank: 50,
+                        values: Values::from([("url".to_string(), url.clone())]),
+                        ..self.clone_action("Clone", url)
                     }
                 })
                 .into_iter()
@@ -348,12 +373,6 @@ impl Plugin for Git {
                 ..worktree_action(&base.unwrap_or_default())
             });
         }
-        let inside = field(
-            "inside",
-            "Inside",
-            FieldKind::Folder,
-            "Leave it empty for the usual place",
-        );
         creators.push(Action {
             rank: 50,
             fields: vec![
@@ -361,30 +380,17 @@ impl Plugin for Git {
                     takes: vec![InputKind::Name],
                     ..required(field("name", "Name", FieldKind::Text, ""))
                 },
-                inside.clone(),
+                inside_field(),
                 self.layout_field(),
             ],
             ..Action::new("new", "New repo", "\u{f067}")
         });
         let away = near.filter(|item| item.path.is_none() && item.kind == kind::REPO);
+        let url = away.and_then(|item| item.url.clone()).unwrap_or_default();
         creators.push(Action {
             // A repo that is not here yet asks for exactly this.
             rank: if away.is_some() { 70 } else { 45 },
-            fields: vec![
-                required(Field {
-                    value: away.and_then(|item| item.url.clone()).unwrap_or_default(),
-                    takes: vec![InputKind::Repo, InputKind::Url],
-                    ..field(
-                        "url",
-                        "Repo",
-                        FieldKind::Text,
-                        "owner/name on GitHub, or any address",
-                    )
-                }),
-                inside,
-                self.layout_field(),
-            ],
-            ..Action::new("clone", "Clone a repo", "\u{f019}")
+            ..self.clone_action("Clone a repo", url)
         });
         creators
     }

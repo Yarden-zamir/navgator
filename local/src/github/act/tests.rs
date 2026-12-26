@@ -45,7 +45,7 @@ fn a_repo_offers_what_fits_its_place() {
         let actions = actions(item).into_iter();
         actions.map(|action| action.id).collect::<Vec<_>>()
     };
-    assert_eq!(ids(&item(false)), [OPEN, CLONE, STAR]);
+    assert_eq!(ids(&item(false)), [OPEN, STAR]);
     let mut here = item(true);
     here.flags.insert("starred".to_string());
     assert_eq!(ids(&here), [OPEN, FROM_PULL, FROM_ISSUE, UNSTAR]);
@@ -53,15 +53,6 @@ fn a_repo_offers_what_fits_its_place() {
     assert_eq!(ids(&here), [OPEN, FROM_PULL, FROM_ISSUE]);
     here.same_as.clear();
     assert!(ids(&here).is_empty());
-}
-
-#[test]
-fn a_clone_is_the_work_of_git() {
-    let tape = Tape::default();
-    let outcome = go(&tape, Some(&item(false)), CLONE, &Values::new()).expect("it works");
-    let address = values(&[("url", "https://github.com/acorn/tidepool")]);
-    assert_eq!(next(&outcome), ("git", "clone", address));
-    assert!(tape.calls().is_empty());
 }
 
 #[test]

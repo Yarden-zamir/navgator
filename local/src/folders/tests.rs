@@ -159,11 +159,13 @@ fn owners_are_groups_and_worktrees_belong_to_their_repo() {
         main.url.as_deref(),
         Some("https://github.com/acorn/lantern/tree/main")
     );
+    let repo_page = host.get(&clone).url.clone();
     for path in [&beside, &far] {
         let tree = host.get(path);
         assert_eq!(tree.parent, Some(items::id(&clone)));
         assert!(tree.same_as.is_empty(), "only the repo is the repo");
-        assert_eq!(tree.url, None, "nobody pushed it");
+        // Nobody pushed the branch, but the repo is there.
+        assert_eq!(tree.url, repo_page);
     }
 }
 
@@ -253,6 +255,7 @@ fn a_folder_that_cannot_be_read_keeps_what_it_had() {
     let mut host = Host::new(json!({ "path": desk.path("nowhere") }));
     let problem = host.look().problem.expect("no folder");
     assert!(problem.title.starts_with("There is no"), "{problem}");
+    assert_eq!(problem.fixes, [Action::command(Command::Sources)]);
 }
 
 #[test]
