@@ -79,15 +79,15 @@ pub fn suggest_rules(catalog: &Catalog, rules: &[Rule], now: i64) -> Vec<Suggest
     const OWNERS: usize = 3;
     let mut ideas = [
         ("Hide archived repos", "is:archived"),
-        (
-            "Hide forks that nobody touched",
-            "is:remote is:untouched",
-        ),
+        ("Hide forks that nobody touched", "is:remote is:untouched"),
         (
             "Hide repos of others without a push in 90 days",
             "is:remote kind:repo !is:mine !is:starred changed:>90d",
         ),
-        ("Hide templates that are not cloned", "is:remote is:template"),
+        (
+            "Hide templates that are not cloned",
+            "is:remote is:template",
+        ),
     ]
     .map(|(label, when)| (label.to_string(), when.to_string()))
     .to_vec();
@@ -207,10 +207,7 @@ mod tests {
             told,
             [
                 ("is:archived", 1),
-                (
-                    "is:remote kind:repo !is:mine !is:starred changed:>90d",
-                    1
-                ),
+                ("is:remote kind:repo !is:mine !is:starred changed:>90d", 1),
                 ("@harbor is:remote", 5),
             ],
             "nothing for what finds nothing"

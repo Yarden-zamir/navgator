@@ -50,7 +50,8 @@ fn forget(keys: &mut Keys, chord: &Chord) {
 /// Give a key to a command or an action. Who had it before loses it.
 pub fn bind(keys: &mut Keys, chord: &Chord, wanted: &Bound) {
     forget(keys, chord);
-    let known = matches!(wanted, Bound::Command(command) if Keymap::built_in(*command).contains(chord));
+    let known =
+        matches!(wanted, Bound::Command(command) if Keymap::built_in(*command).contains(chord));
     if !known {
         keys.insert(chord.to_string(), name(wanted).to_string());
     }
@@ -91,7 +92,11 @@ pub fn reset(keys: &mut Keys, bound: &Bound) {
 
 /// It has other keys than the built-in ones.
 pub fn is_changed(keymap: &Keymap, bound: &Bound) -> bool {
-    let mut now = keymap.chords(bound).into_iter().cloned().collect::<Vec<_>>();
+    let mut now = keymap
+        .chords(bound)
+        .into_iter()
+        .cloned()
+        .collect::<Vec<_>>();
     let mut before = match bound {
         Bound::Command(command) => Keymap::built_in(*command),
         _ => Vec::new(),

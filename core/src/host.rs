@@ -1418,9 +1418,8 @@ mod tests {
         lock(&desk.files).retain(|(place, _), _| *place != Place::Cache);
         host.clear_cache().expect("it clears");
         desk.work();
-        let saved = |(place, name): &(Place, String)| {
-            *place == Place::Cache && name.starts_with("items/")
-        };
+        let saved =
+            |(place, name): &(Place, String)| *place == Place::Cache && name.starts_with("items/");
         assert!(lock(&desk.files).keys().any(saved));
     }
 
