@@ -179,7 +179,13 @@ impl Roots {
 fn watch(folders: &[PathBuf], send: &Sender<News>) -> Option<Stream> {
     let send = send.clone();
     // Also what someone edited since the app ran last.
-    let since = dirty::flags().event();
+    let flags = dirty::flags();
+    if flags.event().is_none() {
+        // So the next start knows where this one began, also when nothing
+        // happens until then.
+        flags.heard(events::last());
+    }
+    let since = flags.event();
     Stream::new(folders, LATENCY, since, move |events| {
         // The thread is gone only when nobody needs the news.
         let _ = send.send(News::Changed(events));
