@@ -4007,22 +4007,22 @@ dependencies = [
 name = "navgator-app"
 version = "0.0.0"
 dependencies = [
- "crossterm",
- "gator",
  "global-hotkey",
  "gpui",
  "gpui-component",
  "gpui_platform",
  "image",
- "navgator",
+ "navgator-core",
+ "navgator-demo",
+ "navgator-local",
  "objc2 0.6.5",
  "objc2-app-kit 0.3.2",
  "objc2-foundation 0.3.2",
- "pulldown-cmark",
  "raw-window-handle",
  "serde",
  "serde_json",
  "tokio",
+ "web-sys",
 ]
 
 [[package]]

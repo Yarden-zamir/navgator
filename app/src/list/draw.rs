@@ -1,0 +1,585 @@
+//! Draw the left pane.
+
+use super::{Line, ListEvent, ListPane};
+use crate::{
+    choice,
+    components::{glyph, icon, item_icon, keycap, row, spinner, tag, tip, Button, Kind, Pane},
+    theme::{eyes, hue_of, MONO},
+    time::age,
+    ui::{Does, Ui},
+};
+use gpui::{
+    deferred, div, prelude::*, px, rems, uniform_list, AnyElement, ClickEvent, Context,
+    CursorStyle, Div, FontWeight, HighlightStyle, MouseButton, Stateful, StyledText, Window,
+};
+use navgator_core::{
+    catalog::Entry,
+    command::Command,
+    config::Sort,
+    item::kind,
+    list::{ItemRow, Row},
+};
+use std::ops::Range;
+
+impl Render for ListPane {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let ui = Ui::get(cx).clone();
+        let header = self.header(&ui);
+        let popover = self
+            .search
+            .update(cx, |search, cx| search.popover(cx))
+            .map(|options| deferred(div().absolute().top(px(2.)).left(rems(3.4)).child(options)));
+        let body = div()
+            .size_full()
+            .child(self.body(&ui, cx))
+            .children(popover);
+        div()
+            .id("list")
+            .size_full()
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|_, _, _, cx| cx.emit(ListEvent::Focus)),
+            )
+            .child(Pane::new("list-pane", self.focused, header, body))
+    }
+}
+
+impl ListPane {
+    fn header(&self, ui: &Ui) -> Div {
+        let palette = ui.palette;
+        let last = self.lines.len().saturating_sub(1).max(1);
+        let look = self.at as f32 / last as f32;
+        let searching = !self.ask.text.is_empty();
+        div()
+            .size_full()
+            .flex()
+            .items_center()
+            .gap(rems(0.5))
+            .pl(rems(ui.size.pane + 0.1))
+            .pr(rems(ui.size.pane * 0.7))
+            .child(
+                eyes(palette, look, self.busy)
+                    .flex_none()
+                    .h(rems(0.85))
+                    .w(rems(1.95)),
+            )
+            .child(div().flex_1().min_w_0().h_full().child(self.search.clone()))
+            .when(searching, |header| {
+                header.child(
+                    div()
+                        .flex_none()
+                        .font_family(MONO)
+                        .text_size(rems(ui.size.small))
+                        .text_color(palette.muted)
+                        .child(format!("{}/{}", self.view.found, self.view.total)),
+                )
+            })
+            .child(Button::of(Command::Sort, Kind::Tool).icon(choice::sort_icon(self.ask.sort)))
+            .child(Button::of(Command::Group, Kind::Tool).on(self.ask.group))
+            .child(Button::of(Command::Create, Kind::Tool))
+    }
+
+    fn body(&self, ui: &Ui, cx: &mut Context<Self>) -> AnyElement {
+        if self.lines.is_empty() {
+            return self.empty(ui, cx);
+        }
+        uniform_list(
+            "rows",
+            self.lines.len(),
+            cx.processor(|this, range: Range<usize>, _, cx| {
+                let ui = Ui::get(cx).clone();
+                range.map(|at| this.line(at, &ui, cx)).collect::<Vec<_>>()
+            }),
+        )
+        .track_scroll(&self.scroll)
+        .size_full()
+        .pt(rems(0.3))
+        .pb(rems(0.3))
+        .into_any_element()
+    }
+
+    /// Never a blank list: say why, and offer the ways on.
+    fn empty(&self, ui: &Ui, cx: &mut Context<Self>) -> AnyElement {
+        let search = self.search.read(cx);
+        let command = search.command().is_some();
+        let text = search.text();
+        let chips = search.chips.clone();
+        let page = div()
+            .p(rems(ui.size.pane + 0.5))
+            .flex()
+            .flex_col()
+            .items_start()
+            .gap(rems(0.6))
+            .text_color(ui.palette.muted);
+        if text.is_empty() && self.busy {
+            return page
+                .child(
+                    div()
+                        .flex()
+                        .gap(rems(0.5))
+                        .child(spinner("first-look", cx))
+                        .child("Looking for your things"),
+                )
+                .into_any_element();
+        }
+        if text.is_empty() {
+            return page
+                .child("Nothing here yet. Tell navgator where to look.")
+                .child(Button::of(Command::Sources, Kind::Primary))
+                .into_any_element();
+        }
+        page.child(format!("Nothing matches {text}"))
+            .children(chips.into_iter().enumerate().map(|(index, chip)| {
+                Button::new(
+                    format!("drop-{index}"),
+                    format!("Without {chip}"),
+                    Kind::Plain,
+                )
+                .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                    this.search
+                        .update(cx, |search, cx| search.toggle(&chip, window, cx));
+                }))
+            }))
+            .when(!command, |page| {
+                page.child(Button::of(Command::Create, Kind::Plain).label("Make something new"))
+            })
+            .into_any_element()
+    }
+
+    fn line(&self, at: usize, ui: &Ui, cx: &mut Context<Self>) -> AnyElement {
+        let selected = at == self.at;
+        let frame = row(("row", at), selected, self.focused, ui).group("row");
+        match &self.lines[at] {
+            Line::Row(Row::Item(row)) => self.item_row(at, row, frame, ui, cx),
+            Line::Row(Row::More { hidden, depth, .. }) => self
+                .clicks(at, frame, cx)
+                .child(self.indent(*depth, ui))
+                .child(
+                    div()
+                        .text_size(rems(ui.size.small))
+                        .opacity(0.8)
+                        .child(format!("Show {hidden} more")),
+                )
+                .into_any_element(),
+            Line::Row(Row::Title(title)) => div()
+                .h(rems(ui.size.row))
+                .px(rems(ui.size.side + 0.3))
+                .flex()
+                .items_end()
+                .pb(rems(0.2))
+                .text_size(rems(ui.size.small))
+                .font_weight(FontWeight::BOLD)
+                .text_color(ui.palette.muted)
+                .child(title.clone())
+                .into_any_element(),
+            Line::Choice(index) => self.choice_row(at, *index, frame, ui, cx),
+            Line::Add => self
+                .clicks(at, frame, cx)
+                .when(!selected, |row| row.text_color(ui.palette.muted))
+                .child(self.indent(0, ui))
+                .child(glyph("\u{f067}", ui))
+                .child(Command::Sources.title())
+                .into_any_element(),
+        }
+    }
+
+    /// One click selects, two open, the right button shows the actions.
+    fn clicks(&self, at: usize, row: Stateful<Div>, cx: &mut Context<Self>) -> Stateful<Div> {
+        row.on_click(cx.listener(move |this, event: &ClickEvent, _, cx| {
+            cx.emit(ListEvent::Focus);
+            this.select(at, cx);
+            // One click is enough where there is nothing to look at.
+            let single = !matches!(this.lines.get(at), Some(Line::Row(Row::Item(_))));
+            if event.click_count() == 2 || single {
+                cx.emit(ListEvent::Open);
+            }
+        }))
+        .on_mouse_down(
+            MouseButton::Right,
+            cx.listener(move |this, _, _, cx| {
+                cx.emit(ListEvent::Focus);
+                this.select(at, cx);
+                cx.emit(ListEvent::Actions);
+            }),
+        )
+    }
+
+    /// The room of the levels above, with a thin line for each.
+    fn indent(&self, depth: usize, ui: &Ui) -> Div {
+        div()
+            .flex_none()
+            .h_full()
+            .flex()
+            .children((0..depth).map(|_| {
+                div()
+                    .h_full()
+                    .w(rems(ui.size.indent))
+                    .pl(rems(0.38))
+                    .child(div().h_full().w(px(1.)).bg(ui.palette.line.opacity(0.45)))
+            }))
+    }
+
+    fn choice_row(
+        &self,
+        at: usize,
+        index: usize,
+        frame: Stateful<Div>,
+        ui: &Ui,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let entry = &self.choices[index].row;
+        self.clicks(at, frame, cx)
+            .child(match &entry.icon {
+                Some(own) => icon(own, &entry.label, ui).opacity(0.8),
+                None => glyph("", ui),
+            })
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .truncate()
+                    .child(entry.label.clone()),
+            )
+            .child(
+                div()
+                    .flex_none()
+                    .max_w(rems(14.))
+                    .truncate()
+                    .text_size(rems(ui.size.small))
+                    .opacity(0.8)
+                    .child(entry.about.clone()),
+            )
+            .when(entry.on, |row| row.child(glyph("\u{f00c}", ui)))
+            .children(entry.key.as_ref().map(|key| keycap(key, ui.lit(key), ui)))
+            .into_any_element()
+    }
+
+    fn item_row(
+        &self,
+        at: usize,
+        row: &ItemRow,
+        frame: Stateful<Div>,
+        ui: &Ui,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let palette = ui.palette;
+        let entry = &self.catalog.entries[row.entry];
+        let selected = at == self.at;
+        let strong = selected && self.focused;
+        let quiet = if strong {
+            palette.select_ink.opacity(0.85)
+        } else {
+            palette.muted
+        };
+        let small = |text: Div| {
+            text.flex_none()
+                .whitespace_nowrap()
+                .text_size(rems(ui.size.small))
+                .text_color(quiet)
+        };
+        let named = self
+            .stands_for(row)
+            .map(|at| self.catalog.entries[at].item.name.clone());
+        let archived = entry.item.is("archived");
+
+        self.clicks(at, frame, cx)
+            .when(
+                at % 2 == 1 && !selected && palette.stripe != palette.surface,
+                |row| row.bg(palette.stripe),
+            )
+            .when(entry.hidden || archived, |row| row.opacity(0.7))
+            .child(self.indent(row.depth, ui))
+            .child(self.chevron(at, row, ui, cx).text_color(quiet))
+            .child(item_icon(&entry.item, strong.then_some(quiet), ui))
+            .child(self.name(at, entry, row, strong, ui))
+            .children(named.map(|name| {
+                small(div())
+                    .flex_shrink(1.)
+                    .min_w(rems(2.))
+                    .max_w(rems(13.))
+                    .flex()
+                    .items_center()
+                    .gap(rems(0.25))
+                    .child(div().font_family(MONO).child("\u{e725}"))
+                    .child(div().min_w_0().truncate().child(name))
+            }))
+            .child(div().flex_1())
+            .when(entry.item.is("dirty"), |row| {
+                row.child(
+                    div()
+                        .id(("dirty", at))
+                        .flex_none()
+                        .size(rems(0.42))
+                        .rounded_full()
+                        .bg(palette.hue(36. / 360.))
+                        .tooltip(tip("Has changes that are not committed", None)),
+                )
+            })
+            .children(self.tags(at, entry, strong, ui, cx))
+            .children(self.count(entry, row, ui).map(|count| small(count)))
+            .child(
+                div()
+                    .relative()
+                    .flex_none()
+                    .w(rems(2.5))
+                    .child(
+                        small(div())
+                            .w_full()
+                            .text_right()
+                            .font_family(MONO)
+                            .group_hover("row", |style| style.opacity(0.))
+                            .child(self.when(entry, row)),
+                    )
+                    .child(self.hover_actions(at, selected, strong, ui, cx)),
+            )
+            .into_any_element()
+    }
+
+    fn chevron(&self, at: usize, row: &ItemRow, ui: &Ui, cx: &mut Context<Self>) -> Stateful<Div> {
+        let sign = match row.open {
+            None => "",
+            Some(true) => "\u{f0d7}",
+            Some(false) => "\u{f0da}",
+        };
+        div()
+            .id(("fold", at))
+            .flex_none()
+            .w(rems(0.75))
+            .flex()
+            .justify_center()
+            .font_family(MONO)
+            .text_size(rems(ui.size.icon * 0.85))
+            .child(sign)
+            .when(row.open.is_some(), |chevron| {
+                chevron.on_click(cx.listener(move |this, _, _, cx| {
+                    cx.stop_propagation();
+                    cx.emit(ListEvent::Focus);
+                    this.toggle(at, cx);
+                }))
+            })
+    }
+
+    fn name(
+        &self,
+        at: usize,
+        entry: &Entry,
+        row: &ItemRow,
+        strong: bool,
+        ui: &Ui,
+    ) -> Stateful<Div> {
+        let palette = ui.palette;
+        let item = &entry.item;
+        // Below its group, the prefix would only repeat it.
+        let above = entry.parent.map(|at| &self.catalog.entries[at].item);
+        let below_group = row.depth > 0 && above.is_some_and(|item| item.kind == kind::GROUP);
+        let prefix = item
+            .prefix
+            .as_deref()
+            .filter(|_| !below_group)
+            .unwrap_or("");
+        let text = format!("{prefix}{}", item.name);
+        let quiet = if strong {
+            palette.select_ink.opacity(0.8)
+        } else {
+            palette.muted
+        };
+        let hit = HighlightStyle {
+            background_color: Some(if strong {
+                palette.accent.opacity(0.3)
+            } else {
+                palette.hit
+            }),
+            font_weight: Some(FontWeight::BOLD),
+            ..HighlightStyle::default()
+        };
+        let start = prefix.len();
+        let mut marks = Vec::new();
+        if start > 0 {
+            marks.push((
+                0..start,
+                HighlightStyle {
+                    color: Some(quiet),
+                    font_weight: Some(FontWeight::NORMAL),
+                    ..HighlightStyle::default()
+                },
+            ));
+        }
+        marks.extend(
+            row.hits
+                .iter()
+                .map(|range| (range.start + start..range.end + start, hit)),
+        );
+        let place = item
+            .path
+            .as_deref()
+            .map(|path| self.host.world().show_path(path))
+            .or_else(|| item.url.clone());
+        let about = [item.about.clone(), place]
+            .into_iter()
+            .flatten()
+            .collect::<Vec<_>>()
+            .join("  ·  ");
+        div()
+            .id(("name", at))
+            .min_w_0()
+            .truncate()
+            .child(StyledText::new(text).with_highlights(marks))
+            .when(!about.is_empty(), |name| name.tooltip(tip(about, None)))
+    }
+
+    /// A dot in the hue of the tag and its last part. A narrow list needs its
+    /// room for the names.
+    fn tags(
+        &self,
+        at: usize,
+        entry: &Entry,
+        strong: bool,
+        ui: &Ui,
+        cx: &mut Context<Self>,
+    ) -> Vec<AnyElement> {
+        let room = match self.width {
+            width if width < 30. => 0,
+            width if width < 40. => 1,
+            _ => 2,
+        };
+        let chips = &self.search.read(cx).chips;
+        let asked = |name: &str| {
+            chips
+                .iter()
+                .any(|chip| chip.strip_prefix('#') == Some(name))
+        };
+        let mut tags = entry.item.tags.iter().collect::<Vec<_>>();
+        tags.sort_by_key(|name| !asked(name));
+        tags.truncate(room);
+        let palette = ui.palette;
+        tags.into_iter()
+            .enumerate()
+            .map(|(index, name)| {
+                let on = asked(name);
+                let term = format!("#{name}");
+                let short = name.rsplit('/').next().unwrap_or(name).to_string();
+                div()
+                    .id(("tag", at * 4 + index))
+                    .flex_none()
+                    .cursor(CursorStyle::PointingHand)
+                    .tooltip(tip(format!("Only {term}"), None))
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        cx.stop_propagation();
+                        this.search
+                            .update(cx, |search, cx| search.toggle(&term, window, cx));
+                    }))
+                    .child(if on {
+                        tag(&short, true, ui)
+                    } else {
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(rems(0.25))
+                            .text_size(rems(ui.size.small))
+                            .text_color(if strong {
+                                palette.select_ink.opacity(0.85)
+                            } else {
+                                palette.muted
+                            })
+                            .child(
+                                div()
+                                    .size(rems(0.4))
+                                    .rounded(if palette.mono { px(0.) } else { px(99.) })
+                                    .bg(gpui::hsla(hue_of(name), 0.45, 0.58, 1.)),
+                            )
+                            .child(short)
+                    })
+                    .into_any_element()
+            })
+            .collect()
+    }
+
+    /// How many it holds: `10`, or `3/10` during a search.
+    fn count(&self, entry: &Entry, row: &ItemRow, _: &Ui) -> Option<Div> {
+        let (fit, all) = row.children;
+        let worktrees = entry
+            .children
+            .iter()
+            .any(|&at| self.catalog.entries[at].item.kind == kind::WORKTREE);
+        (all > 0).then(|| {
+            let text = if fit < all {
+                format!("{fit}/{all}")
+            } else {
+                all.to_string()
+            };
+            div()
+                .font_family(MONO)
+                .flex()
+                .gap(rems(0.2))
+                .children(worktrees.then_some("\u{e725}"))
+                .child(text)
+        })
+    }
+
+    /// The time that the list is sorted by.
+    fn when(&self, entry: &Entry, row: &ItemRow) -> String {
+        let time = |entry: &Entry| match self.ask.sort {
+            Sort::Recent | Sort::Name => entry.item.recent(),
+            Sort::Opened => entry.item.opened,
+            Sort::Changed => entry.item.changed,
+            Sort::Created => entry.item.created,
+        };
+        let because = row.because.map(|at| &self.catalog.entries[at]);
+        because
+            .and_then(time)
+            .max(time(entry))
+            .map_or_else(String::new, |then| age(self.ask.now, then))
+    }
+
+    /// Buttons over the time while the pointer is on the row, so that they
+    /// take no room from the others.
+    fn hover_actions(
+        &self,
+        at: usize,
+        selected: bool,
+        strong: bool,
+        ui: &Ui,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let palette = ui.palette;
+        let fill = match (selected, strong) {
+            (true, true) => palette.select,
+            _ => palette.raised,
+        };
+        let button = |id: &'static str, sign: &'static str, does: Command, event: ListEvent| {
+            div()
+                .id((id, at))
+                .px(rems(0.3))
+                .rounded(palette.corner())
+                .font_family(MONO)
+                .cursor(CursorStyle::PointingHand)
+                .hover(move |style| style.bg(palette.accent).text_color(palette.accent_ink))
+                .child(sign)
+                .tooltip(tip(does.title(), Some(Does::from(does))))
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    cx.stop_propagation();
+                    cx.emit(ListEvent::Focus);
+                    this.select(at, cx);
+                    cx.emit(event);
+                }))
+        };
+        div()
+            .absolute()
+            .right_0()
+            .top_0()
+            .bottom_0()
+            .flex()
+            .items_center()
+            .pl(rems(0.4))
+            .bg(fill)
+            .invisible()
+            .group_hover("row", |style| style.visible())
+            .child(button("open", "\u{f08e}", Command::Open, ListEvent::Open))
+            .child(button(
+                "more",
+                "\u{f141}",
+                Command::Actions,
+                ListEvent::Actions,
+            ))
+    }
+}

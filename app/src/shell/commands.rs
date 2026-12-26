@@ -1,0 +1,383 @@
+//! What each command does.
+
+use super::{Done, Overlay, PaneId, Request, Shell};
+use crate::{
+    choice::{self, Choice, Pick},
+    platform,
+    ui::{Does, Ui},
+};
+use gpui::{Context, Window};
+use navgator_core::{
+    command::Command,
+    item::{kind, Item, ItemId},
+    plugin::Effect,
+    problem::Problem,
+    remote::Reply,
+};
+use std::sync::Arc;
+
+impl Shell {
+    pub fn run(&mut self, does: &Does, window: &mut Window, cx: &mut Context<Self>) {
+        match does {
+            Does::Command(command) => self.command(*command, window, cx),
+            Does::Action(action) => {
+                // A way out of a problem closes the problem.
+                if matches!(self.overlay, Some(Overlay::Problem(..))) {
+                    self.close(window, cx);
+                }
+                self.start((**action).clone(), self.target.clone(), window, cx);
+            }
+        }
+        self.keep_focus(window, cx);
+    }
+
+    pub fn command(&mut self, command: Command, window: &mut Window, cx: &mut Context<Self>) {
+        let moved = self.list.update(cx, |list, cx| list.command(command, cx));
+        if moved {
+            return;
+        }
+        let shown = self
+            .preview
+            .update(cx, |preview, cx| preview.command(command, window, cx));
+        if shown {
+            return;
+        }
+        match command {
+            Command::Open => self.open(window, cx),
+            Command::Actions => self.show_actions(window, cx),
+            Command::Create => self.show_creators(None, window, cx),
+            Command::CopyPath => self.copy_path(window, cx),
+            Command::OpenPage => self.open_page(window, cx),
+            Command::EditTags => self.with_item(Self::edit_tags, window, cx),
+            Command::EditNote => self.with_item(Self::edit_note, window, cx),
+            Command::Rename => self.with_item(Self::edit_name, window, cx),
+            Command::Hide => self.with_item(Self::toggle_hidden, window, cx),
+            Command::NextPane | Command::PreviousPane => {
+                let other = match self.pane {
+                    PaneId::List => PaneId::Preview,
+                    PaneId::Preview => PaneId::List,
+                };
+                self.focus(other, window, cx);
+            }
+            Command::FocusList => self.focus(PaneId::List, window, cx),
+            Command::FocusPreview => self.focus(PaneId::Preview, window, cx),
+            Command::WidePreview => {
+                let wide = !self.wide;
+                self.focus(PaneId::Preview, window, cx);
+                self.wide = wide;
+            }
+            Command::Sort => {
+                let choices = choice::sorts(self.config.list.sort);
+                self.show_menu("Sort", choices, window, cx);
+            }
+            Command::Group => {
+                let group = !self.config.list.group;
+                self.set("list.group", &group.into(), window, cx);
+            }
+            Command::Remotes => self.start_named("remotes", window, cx),
+            Command::Commands => {
+                self.focus(PaneId::List, window, cx);
+                self.set_search(">", window, cx);
+            }
+            Command::Themes => self.show_themes(window, cx),
+            Command::Settings => self.show_overlay(Overlay::Settings, window, cx),
+            Command::Sources => self.show_sources(window, cx),
+            Command::Keys => self.show_overlay(Overlay::Keys, window, cx),
+            Command::Density => {
+                let choices = choice::densities(self.config.look.density);
+                self.show_menu("Row height", choices, window, cx);
+            }
+            Command::Bigger => self.zoom(super::Saved::bigger, window, cx),
+            Command::Smaller => self.zoom(super::Saved::smaller, window, cx),
+            Command::NormalSize => self.zoom(|saved| saved.zoom = 1., window, cx),
+            Command::Refresh => {
+                self.looked = self.host.world().now();
+                self.host.refresh(&[]);
+            }
+            Command::Back => self.back(window, cx),
+            Command::Leave => self.dismiss(false, window, cx),
+            // The list, the preview, a menu or a form does these.
+            _ => {}
+        }
+        cx.notify();
+    }
+
+    /// One step back: from a dialog to the panes, from the preview to the
+    /// list, from a search to everything, and then away.
+    pub(super) fn back(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.overlay.is_some() {
+            return self.go_back(window, cx);
+        }
+        if self.pane == PaneId::Preview {
+            return self.focus(PaneId::List, window, cx);
+        }
+        if self.list.read(cx).search.read(cx).is_empty() {
+            self.dismiss(true, window, cx);
+        } else {
+            self.set_search("", window, cx);
+        }
+    }
+
+    fn zoom(
+        &mut self,
+        change: impl FnOnce(&mut super::Saved),
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        change(&mut self.saved);
+        if let Err(problem) = self.saved.save(&self.host) {
+            self.trouble(problem, window, cx);
+        }
+        self.say(format!("{:.0} %", self.saved.zoom * 100.), window, cx);
+        self.apply_look(cx);
+    }
+
+    // ---------------------------------------------------------------- open
+
+    /// Enter: a command, a group that unfolds, or the first action.
+    pub(super) fn open(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let list = self.list.read(cx);
+        if let Some(choice) = list.choice() {
+            let pick = choice.pick.clone();
+            self.set_search("", window, cx);
+            return self.pick(pick, window, cx);
+        }
+        if list.lines.get(list.at) == Some(&crate::list::Line::Add) {
+            return self.show_sources(window, cx);
+        }
+        let at = list.at;
+        let Some(target) = self.target.clone() else {
+            self.list.update(cx, |list, cx| list.show_more(cx));
+            return;
+        };
+        if let Some(answer) = self.picking.take_if(|_| target.path.is_some()) {
+            answer(Reply::Picked(target.path.clone().unwrap_or_default()));
+            return self.dismiss(true, window, cx);
+        }
+        if target.kind == kind::GROUP {
+            return self.list.update(cx, |list, cx| list.toggle(at, cx));
+        }
+        match self.actions.first().cloned() {
+            Some(action) => self.start(action, Some(target), window, cx),
+            None => {
+                let problem = Problem::new(format!("Nothing can open {}", target.name))
+                    .because("No plugin and none of your actions fits it.");
+                self.trouble(problem, window, cx);
+            }
+        }
+    }
+
+    pub(super) fn pick(&mut self, pick: Pick, window: &mut Window, cx: &mut Context<Self>) {
+        match pick {
+            Pick::Does(does) => self.run(&does, window, cx),
+            Pick::Run(action, item) => self.start((*action).clone(), item, window, cx),
+            Pick::Set(key, value) => self.set(key, &value, window, cx),
+            Pick::Source(plugin) => self.add_source(&plugin, window, cx),
+        }
+    }
+
+    pub(super) fn show_actions(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(target) = self.target.clone() else {
+            return self.say("Nothing is selected", window, cx);
+        };
+        let ui = Ui::get(cx);
+        let choices = self
+            .actions
+            .iter()
+            .map(|action| Choice::action(action.clone(), Some(Arc::clone(&target)), ui))
+            .collect();
+        let above = self
+            .host
+            .catalog()
+            .get(&target.id)
+            .and_then(|entry| entry.above.last().cloned());
+        let title = match above {
+            Some(above) => format!("{above} / {}", target.name),
+            None => target.name.clone(),
+        };
+        self.show_menu(&title, choices, window, cx);
+    }
+
+    /// The ways to create something. One way opens its form at once.
+    pub(super) fn show_creators(
+        &mut self,
+        recipe: Option<&str>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let near = self.list.read(cx).item().map(|item| Arc::new(item.clone()));
+        let creators = self.host.creators(near.as_deref());
+        if let Some(id) = recipe {
+            return match creators.into_iter().find(|action| action.id == id) {
+                Some(action) => self.start(action, near, window, cx),
+                None => {
+                    let problem = Problem::new(format!("There is no way to create {id:?} here"));
+                    self.trouble(problem, window, cx);
+                }
+            };
+        }
+        let ui = Ui::get(cx);
+        let choices = creators
+            .into_iter()
+            .map(|action| Choice::action(action, near.clone(), ui))
+            .collect();
+        self.show_menu("New", choices, window, cx);
+    }
+
+    fn copy_path(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let text = self
+            .target
+            .as_ref()
+            .and_then(|item| item.path.clone().or_else(|| item.url.clone()));
+        match text {
+            Some(text) => {
+                let shown = self.host.world().show_path(&text);
+                self.perform(Effect::Copy(text), window, cx);
+                self.say(format!("Copied {shown}"), window, cx);
+            }
+            None => self.say("There is no path to copy", window, cx),
+        }
+    }
+
+    fn open_page(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        // A worktree has the page of its repo.
+        let catalog = self.host.catalog();
+        let mut at = self
+            .list
+            .read(cx)
+            .item()
+            .and_then(|item| catalog.at(&item.id));
+        while let Some(entry) = at.map(|at| &catalog.entries[at]) {
+            if let Some(url) = &entry.item.url {
+                return self.perform(Effect::OpenUrl(url.clone()), window, cx);
+            }
+            at = entry.parent;
+        }
+        self.say("It has no page", window, cx);
+    }
+
+    // --------------------------------------------------------------- marks
+
+    fn with_item(
+        &mut self,
+        work: fn(&mut Self, &Item, &mut Window, &mut Context<Self>),
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match self.list.read(cx).item().cloned() {
+            Some(item) => work(self, &item, window, cx),
+            None => self.say("Nothing is selected", window, cx),
+        }
+    }
+
+    fn toggle_hidden(&mut self, item: &Item, window: &mut Window, cx: &mut Context<Self>) {
+        let hidden = self
+            .host
+            .catalog()
+            .get(&item.id)
+            .is_some_and(|entry| entry.hidden);
+        match self.host.mark(&item.id, |mark| mark.hidden = Some(!hidden)) {
+            Ok(()) if hidden => self.say(format!("{} shows again", item.name), window, cx),
+            Ok(()) => self.say(
+                format!("{} is hidden. A search still finds it.", item.name),
+                window,
+                cx,
+            ),
+            Err(problem) => self.trouble(problem, window, cx),
+        }
+    }
+
+    pub(super) fn mark(&mut self, id: &ItemId, done: &Done, text: &str) -> Result<(), Problem> {
+        let text = text.trim();
+        let some = (!text.is_empty()).then(|| text.to_string());
+        self.host.mark(id, |mark| match done {
+            Done::Tags(_) => {
+                let mut tags = Vec::new();
+                for tag in text.split([',', ' ']) {
+                    let tag = tag.trim().trim_start_matches('#').to_string();
+                    if !tag.is_empty() && !tags.contains(&tag) {
+                        tags.push(tag);
+                    }
+                }
+                mark.tags = Some(tags);
+            }
+            Done::Note(_) => mark.note = some,
+            _ => mark.name = some,
+        })
+    }
+
+    // ------------------------------------------------------------ requests
+
+    pub fn request(&mut self, request: Request, window: &mut Window, cx: &mut Context<Self>) {
+        match request {
+            Request::Show => self.show(window, cx),
+            Request::Toggle if self.visible => self.dismiss(false, window, cx),
+            Request::Toggle => self.show(window, cx),
+            Request::Settings => {
+                self.show(window, cx);
+                self.command(Command::Settings, window, cx);
+            }
+            Request::Actions(path) => {
+                self.show(window, cx);
+                self.near(path, window, cx);
+                self.show_actions(window, cx);
+            }
+            Request::Create { recipe, near } => {
+                self.show(window, cx);
+                self.near(near, window, cx);
+                self.show_creators(recipe.as_deref(), window, cx);
+            }
+            Request::Pick { text, answer } => {
+                self.show(window, cx);
+                self.focus(PaneId::List, window, cx);
+                self.set_search(&text, window, cx);
+                self.picking = Some(answer);
+            }
+            Request::Open { id, answer } => {
+                let catalog = self.host.catalog();
+                let item = catalog.get(&id).map(|entry| Arc::new(entry.item.clone()));
+                let Some(item) = item else {
+                    let problem = Problem::new(format!("There is no item {id}"));
+                    return answer(Reply::Failed(problem));
+                };
+                match self.host.actions(&item).into_iter().next() {
+                    Some(action) => {
+                        // It has something to ask, so the user must see it.
+                        if action.confirm.is_some() || !action.fields.is_empty() {
+                            self.show(window, cx);
+                        }
+                        self.start(action, Some(item), window, cx);
+                        answer(Reply::Opened);
+                    }
+                    None => {
+                        let problem = Problem::new(format!("Nothing can open {}", item.name));
+                        answer(Reply::Failed(problem));
+                    }
+                }
+            }
+            Request::Quit => {
+                self.dismiss(true, window, cx);
+                platform::quit(cx);
+            }
+        }
+    }
+
+    /// Select the item of a path from outside.
+    fn near(&mut self, path: Option<String>, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(path) = path else { return };
+        let catalog = self.host.catalog();
+        // The nearest folder that is an item.
+        let found = std::iter::successors(Some(path.as_str()), |path| {
+            path.rsplit_once('/').map(|(above, _)| above)
+        })
+        .map(ItemId::path)
+        .find(|id| catalog.at(id).is_some());
+        match found {
+            Some(id) => {
+                self.go(id, window, cx);
+                self.selected(window, cx);
+            }
+            None => self.say(format!("{path} is not in the list"), window, cx),
+        }
+    }
+}
