@@ -7,6 +7,7 @@
 //! at once and can send later. A call ends with [`Sink::done`].
 
 use crate::{
+    command::Command,
     doc::Doc,
     item::{Icon, Item, ItemId},
     problem::Problem,
@@ -23,6 +24,9 @@ use std::{
 
 /// The version of this contract in the JSON protocol.
 pub const PROTOCOL: u32 = 1;
+
+/// The plugin of an action that is a [`Command`] of the app itself.
+pub const APP: &str = "app";
 
 pub type Values = BTreeMap<String, String>;
 
@@ -48,6 +52,10 @@ pub struct Info {
     /// shows the last known list.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub slow: bool,
+    /// Its items are files, so it wants to hear when some of them change. All
+    /// others look again from time to time.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub paths: bool,
     /// Where its files are, for a plugin that the user can edit.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub folder: Option<String>,
@@ -160,6 +168,15 @@ pub struct Action {
 }
 
 impl Action {
+    /// Tell the app to do something, for example as a way out of a problem.
+    pub fn command(command: Command) -> Self {
+        Self {
+            plugin: APP.to_string(),
+            stay: true,
+            ..Self::new(command.id(), command.title(), command.icon())
+        }
+    }
+
     pub fn new(id: &str, label: &str, icon: &str) -> Self {
         Self {
             id: id.to_string(),

@@ -70,6 +70,7 @@ impl Plugin for Folders {
     fn info(&self) -> Info {
         Info {
             id: "folders".to_string(),
+            paths: true,
             name: "Folders".to_string(),
             about: "Folders, repos and worktrees on this Mac".to_string(),
             icon: super::glyph("\u{f07c}"),

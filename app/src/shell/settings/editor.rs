@@ -449,6 +449,7 @@ impl Page {
                 label: name,
                 about: match self.host.why_hidden(&entry.item.id) {
                     Some(HiddenReason::Rule { when, .. }) => format!("the rule {when}"),
+                    Some(HiddenReason::Below(name)) => format!("{name} is hidden"),
                     Some(HiddenReason::UserMark) => "you hid it".to_string(),
                     None => String::new(),
                 },

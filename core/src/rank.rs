@@ -26,6 +26,8 @@ pub struct EntryScore {
     pub score: i32,
     /// Matched byte ranges in `entry.item.name`, sorted and merged.
     pub hits: Vec<Range<usize>>,
+    /// A word is in the item itself, not only in what is above it.
+    pub own: bool,
 }
 
 /// Case-insensitive fuzzy match with byte positions in `haystack`.
@@ -70,6 +72,9 @@ pub fn score_entry(entry: &Entry, words: &[Word<'_>], now: i64) -> Option<EntryS
     let mut total = 0_i32;
     let mut hits = Vec::new();
     let item = &entry.item;
+    let mut own = false;
+    let owner = item.prefix.as_deref().unwrap_or_default();
+    let owner = owner.trim_end_matches('/');
     let branch = item.facts.get("branch").map(String::as_str);
 
     for &word in words {
@@ -84,62 +89,43 @@ pub fn score_entry(entry: &Entry, words: &[Word<'_>], now: i64) -> Option<EntryS
         if let Some(found) = name_hit {
             best = Some(found.score + 100);
             hits.extend(found.hits);
+            own = true;
         }
 
-        // 2. Prefix (owner / namespace).
-        if let Some(prefix) = item.prefix.as_deref() {
-            let trimmed = prefix.trim_end_matches('/');
-            if let Some(score) = match_score(word, trimmed) {
-                best = Some(best.map_or(score + 45, |prev| prev.max(score + 45)));
-            }
-        }
+        let mut better = |score: Option<i32>, bonus: i32| {
+            best = best.max(score.map(|score| score + bonus));
+            score.is_some()
+        };
 
-        // 3. Tags.
+        // 2. What the item says about itself, the nearest to a name first.
+        own |= better(match_score(word, owner), 45);
         for tag in &item.tags {
-            if let Some(score) = match_score(word, tag) {
-                best = Some(best.map_or(score + 35, |prev| prev.max(score + 35)));
-            }
+            own |= better(match_score(word, tag), 35);
+        }
+        own |= better(branch.and_then(|branch| match_score(word, branch)), 30);
+        for text in [item.about.as_deref(), entry.note.as_deref()] {
+            own |= better(text.and_then(|text| contains(word, text)), 0);
         }
 
-        // 4. Branch fact.
-        if let Some(branch) = branch {
-            if let Some(score) = match_score(word, branch) {
-                best = Some(best.map_or(score + 30, |prev| prev.max(score + 30)));
-            }
-        }
-
-        // 5. Ancestor names (`above`).
+        // 3. Where it is.
         for above in &entry.above {
-            if let Some(score) = contains(word, above) {
-                best = Some(best.map_or(score + 25, |prev| prev.max(score + 25)));
-            }
+            better(contains(word, above), 25);
         }
-
-        // 6. Path.
-        if let Some(path) = item.path.as_deref() {
-            if let Some(score) = contains(word, path) {
-                best = Some(best.map_or(score + 15, |prev| prev.max(score + 15)));
-            }
-        }
-
-        // 7. About & user note.
-        if let Some(about) = item.about.as_deref() {
-            if let Some(score) = contains(word, about) {
-                best = Some(best.map_or(score, |prev| prev.max(score)));
-            }
-        }
-        if let Some(note) = entry.note.as_deref() {
-            if let Some(score) = contains(word, note) {
-                best = Some(best.map_or(score, |prev| prev.max(score)));
-            }
-        }
+        better(
+            item.path.as_deref().and_then(|path| contains(word, path)),
+            15,
+        );
 
         total += best?;
     }
 
     merge_hits(&mut hits);
     total += base_signals(entry, now);
-    Some(EntryScore { score: total, hits })
+    Some(EntryScore {
+        score: total,
+        hits,
+        own,
+    })
 }
 
 /// Typo-tolerant fallback score when the primary fuzzy pass finds zero items.
