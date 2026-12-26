@@ -65,10 +65,14 @@ impl Plugin for Web {
     fn preview(&self, item: &Item, _tab: &str, sink: Sink<Doc>) {
         let site = item.site.clone().or_else(|| {
             let path = item.path.as_deref().filter(|_| may_name_one(item))?;
+            let (url, checkout) = files::website(Path::new(path))?;
             Some(Site {
-                url: files::website(Path::new(path))?,
-                // The files of a stranger or of a fork can name any site.
-                trusted: item.is(flag::MINE) && !item.is(flag::FORK),
+                url,
+                // The files of a stranger or of a fork can name any site, and
+                // so can the branch of a pull request.
+                trusted: item.is(flag::MINE)
+                    && !item.is(flag::FORK)
+                    && files::on_default_branch(&checkout),
             })
         });
         if let Some(site) = site {
@@ -148,12 +152,34 @@ mod tests {
         assert!(Web::default().tabs(&item)[0].maybe);
         assert!(docs(&item).is_empty(), "nothing to see");
         fs::write(folder.path().join("CNAME"), "tides.example.com\n").expect("writable");
+        let git = folder.path().join(".git");
+        fs::create_dir_all(git.join("refs/heads")).expect("a folder");
+        fs::write(git.join("refs/heads/main"), "").expect("writable");
+        let on = |branch: &str| {
+            let head = format!("ref: refs/heads/{branch}\n");
+            fs::write(git.join("HEAD"), head).expect("writable");
+        };
+        on("main");
         let trusted = |item: &Item| match docs(item).remove(0).blocks.remove(0) {
             Block::Site(site) => site.trusted,
             other => panic!("a site: {other:?}"),
         };
         assert!(!trusted(&item));
         item.flags.insert(flag::MINE.to_string());
+        assert!(trusted(&item));
+        on("pr-7");
+        assert!(!trusted(&item), "a stranger can have written this branch");
+        fs::write(git.join("HEAD"), "1f2e3d\n").expect("writable");
+        assert!(!trusted(&item), "or this commit");
+        fs::remove_file(git.join("refs/heads/main")).expect("removed");
+        on("develop");
+        assert!(!trusted(&item), "nobody says that this is the default");
+        let config = "[branch \"main\"]\nremote = stranger\nmerge = refs/heads/main\n";
+        fs::write(git.join("config"), config).expect("writable");
+        on("main");
+        assert!(!trusted(&item), "it follows someone else");
+        fs::write(git.join("config"), "").expect("writable");
+        on("main");
         assert!(trusted(&item));
         item.flags.insert(flag::FORK.to_string());
         assert!(!trusted(&item));

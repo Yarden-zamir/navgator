@@ -3,6 +3,7 @@
 use super::walk::{Kind, Node, Walk};
 use crate::{
     files::paths,
+    git::dirty,
     git::read::{Checkout, Head, Layout, Repo},
 };
 use navgator_core::{
@@ -170,6 +171,9 @@ fn of_worktree(repo: &Repo, checkout: &Checkout) -> Item {
 
 fn on_checkout(item: &mut Item, checkout: &Checkout) {
     item.changed = checkout.changed();
+    if dirty::flags().is_dirty(&checkout.path.to_string_lossy()) {
+        item.flags.insert(flag::DIRTY.to_string());
+    }
     match &checkout.head {
         Head::Branch(branch) => fact(item, "branch", branch),
         Head::Detached(_) => {

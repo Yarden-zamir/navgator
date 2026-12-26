@@ -14,6 +14,8 @@ use std::{
 
 /// A look at a repo on this disk. A huge one can need some seconds.
 const QUICK: Duration = Duration::from_secs(20);
+/// The same with a low priority. A slower one is not worth its work.
+const BEHIND: Duration = Duration::from_secs(30);
 /// Anything that talks to a server or writes many files.
 const LONG: Duration = Duration::from_secs(20 * 60);
 
@@ -94,6 +96,22 @@ impl<'a> Git<'a> {
         run(self.command(args), QUICK, self.cancel, &|_| {})
     }
 
+    /// Whether git prints anything. It ends at the first output, and it runs
+    /// behind everything else on this Mac.
+    pub fn says_anything(&self, args: &[&str]) -> Result<bool, Failed> {
+        let mut command = self.command(args);
+        // SAFETY: `setpriority` is a plain system call that is safe after a
+        // fork. It only changes the new process.
+        unsafe {
+            command.pre_exec(|| {
+                libc::setpriority(libc::PRIO_DARWIN_PROCESS, 0, libc::PRIO_DARWIN_BG);
+                Ok(())
+            });
+        }
+        let first = |out: &[u8]| !out.is_empty();
+        drive(command, BEHIND, self.cancel, &|_| {}, &first).map(|out| !out.is_empty())
+    }
+
     /// Do something that can take long, and tell each line of news.
     pub fn work(&self, args: &[&str], say: &dyn Fn(&str)) -> Result<String, Failed> {
         run(self.command(args), LONG, self.cancel, say)
@@ -121,11 +139,23 @@ enum News {
 }
 
 fn run(
-    mut command: Command,
+    command: Command,
     limit: Duration,
     cancel: Option<&Cancel>,
     say: &dyn Fn(&str),
 ) -> Result<String, Failed> {
+    let out = drive(command, limit, cancel, say, &|_| false)?;
+    Ok(String::from_utf8_lossy(&out).into_owned())
+}
+
+/// Until the program ends, or until it printed `enough`.
+fn drive(
+    mut command: Command,
+    limit: Duration,
+    cancel: Option<&Cancel>,
+    say: &dyn Fn(&str),
+    enough: &dyn Fn(&[u8]) -> bool,
+) -> Result<Vec<u8>, Failed> {
     let program = command.get_program().to_string_lossy().into_owned();
     let failed = |cause: String| Failed {
         cause,
@@ -152,7 +182,15 @@ fn run(
     let mut ended: Option<Instant> = None;
     loop {
         match news.recv_timeout(Duration::from_millis(20)) {
-            Ok(News::Out(bytes)) => out.extend(bytes),
+            Ok(News::Out(bytes)) => {
+                out.extend(bytes);
+                if enough(&out) {
+                    if ended.is_none() {
+                        stop(&mut child);
+                    }
+                    return Ok(out);
+                }
+            }
             Ok(News::Err(bytes)) => err.add(&bytes, say),
             Err(RecvTimeoutError::Disconnected) => {
                 // Usually the end, but a program can close its output early.
@@ -190,7 +228,7 @@ fn run(
     }
     let status = child.wait().map_err(|error| failed(error.to_string()))?;
     if status.success() {
-        return Ok(String::from_utf8_lossy(&out).into_owned());
+        return Ok(out);
     }
     Err(failed(err.cause(&program, status)))
 }

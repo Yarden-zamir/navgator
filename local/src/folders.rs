@@ -9,17 +9,21 @@ mod walk;
 
 use crate::{
     files::paths,
-    git::read::{self, Found, Repo},
+    git::{
+        dirty,
+        read::{self, Found, Repo},
+    },
 };
 use items::Place;
 use navgator_core::{
     doc::Doc,
-    item::{kind, Icon, Item, ItemId},
+    item::{flag, kind, Icon, Item, ItemId},
     plugin::{
         Action, Batch, Cancel, Effect, Info, Outcome, Plugin, Scan, Sink, Step, Suggestion, Tab,
         Values, SOURCE,
     },
     problem::Problem,
+    query::{Query, Test},
 };
 use options::Options;
 use std::{
@@ -73,6 +77,9 @@ impl Folders {
         let shelf = self.shelf(scan);
         let mut known = lock(&shelf);
         if let Some(text) = &scan.search {
+            if asks_for_changes(text) {
+                dirty::flags().want_all();
+            }
             let source = scan.source.as_str();
             let found = branches::search(&known.items, &known.repos, text, source, &sink.cancel);
             sink.put(Batch::Put(found));
@@ -94,6 +101,13 @@ impl Folders {
             Touched::Tree => known.look_at_all(&options, sink),
         }
     }
+}
+
+/// `is:dirty`, also turned around.
+fn asks_for_changes(text: &str) -> bool {
+    let query = Query::parse(text);
+    let mut terms = query.terms.iter();
+    terms.any(|term| matches!(&term.test, Test::Is(word) if word.eq_ignore_ascii_case(flag::DIRTY)))
 }
 
 enum Touched {
