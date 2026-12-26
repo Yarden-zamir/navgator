@@ -312,3 +312,57 @@ fn a_change_that_git_was_told_to_ignore_stays() {
     fs::remove_file(tree.join("README.md")).expect("removed");
     remove(&tree, &Values::new(), &|_| {}).expect("nothing is lost");
 }
+
+#[test]
+fn a_pull_request_opens_in_its_last_version() {
+    let desk = Desk::new();
+    let clone = desk.clone_of("acorn/tidepool");
+    let origin = desk.origin("acorn/tidepool");
+    let work = desk.path("work");
+    let (from, to) = (origin.to_str().expect("text"), work.to_str().expect("text"));
+    desk.git(".", &["clone", "-q", from, to]);
+    desk.git_in(&work, &["fetch", "-q", "origin", "refs/pull/7/head"]);
+    desk.git_in(&work, &["checkout", "-q", "-b", "p", "FETCH_HEAD"]);
+    let push = |text: &str| {
+        desk.commit(&work, text);
+        desk.git_in(&work, &["push", "-q", "-f", "origin", "p:refs/pull/7/head"]);
+    };
+    let open = || {
+        let ask = values(&[("branch", "#7")]);
+        let usual = Settings::default();
+        add(&repo(&clone), &usual, &ask, &Cancel::default(), &|_| {}).expect("it opens")
+    };
+    let tree = plain(&clone, "#7").expect("a pull request");
+    let text = || fs::read_to_string(tree.join("file.txt")).expect("a file");
+    push("second");
+    open();
+    assert_eq!(text(), "second", "while it is open");
+    remove(&tree, &Values::new(), &|_| {}).expect("removed");
+    push("third");
+    open();
+    assert_eq!(text(), "third", "a branch from before");
+
+    // It starts over with other commits.
+    desk.git_in(&work, &["reset", "-q", "--hard", "HEAD~2"]);
+    push("rebased");
+    open();
+    assert_eq!(text(), "rebased");
+
+    // A change in the files stays.
+    push("fourth");
+    fs::write(tree.join("file.txt"), "edited").expect("written");
+    let say = open().say;
+    assert!(say.contains("still the old version"), "{say}");
+    assert_eq!(text(), "edited");
+    desk.git_in(&tree, &["checkout", "-q", "file.txt"]);
+
+    // So does a commit.
+    desk.commit(&tree, "mine");
+    let path = tree.to_str().expect("text");
+    for _ in ["open", "closed"] {
+        let say = open().say;
+        assert!(say.contains("differs"), "{say}");
+        assert_eq!(text(), "mine");
+        desk.git_in(&clone, &["worktree", "remove", path]);
+    }
+}
