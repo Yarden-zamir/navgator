@@ -695,3 +695,56 @@ fn commits_stay_in_a_repo_with_reftable() {
     let say = super::super::kept::keep(&repo(&table), &[gitdir]).expect("kept");
     assert!(say.is_some_and(|say| say.contains(&only)));
 }
+
+fn say(path: &Path, branch: &str) -> String {
+    let ask = values(&[("branch", branch)]);
+    let usual = Settings::default();
+    let outcome = add(&repo(path), &usual, &ask, &Cancel::default(), &|_| {});
+    outcome.expect("a worktree").say
+}
+
+#[test]
+fn a_branch_in_a_rebase_does_not_move() {
+    let desk = Desk::new();
+    let clone = desk.clone_of("acorn/tidepool");
+    let origin = desk.origin("acorn/tidepool");
+    let tree = plain(&clone, "#7").expect("a pull request");
+    // It stops at a conflict: main has another text in the same file.
+    desk.commit(&clone, "other");
+    let output = std::process::Command::new("git")
+        .args(["-c", "user.name=T", "-c", "user.email=t@example.invalid"])
+        .args(["rebase", "main"])
+        .current_dir(&tree)
+        .env("GIT_CONFIG_GLOBAL", "/dev/null")
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .output();
+    assert!(!output.expect("git runs").status.success(), "a conflict");
+    let before = desk.git_in(&clone, &["rev-parse", "pr-7"]);
+    desk.git_in(&origin, &["update-ref", "-d", "refs/heads/feat/reef"]);
+    let work = desk.path("work");
+    let (from, to) = (origin.to_str().expect("text"), work.to_str().expect("text"));
+    desk.git(".", &["clone", "-q", from, to]);
+    desk.git_in(&work, &["fetch", "-q", "origin", "refs/pull/7/head"]);
+    desk.git_in(&work, &["checkout", "-q", "-b", "p", "FETCH_HEAD"]);
+    desk.commit(&work, "newer");
+    desk.git_in(&work, &["push", "-q", "origin", "p:refs/pull/7/head"]);
+
+    let own = repo(&clone).own().expect("a checkout");
+    let outcome = switch(&repo(&clone), &own, "#7", &Cancel::default(), &|_| {});
+    assert!(outcome
+        .expect("it leads there")
+        .say
+        .contains("already open"));
+    let open = say(&clone, "#7");
+    assert!(open.contains("still the old version"), "{open}");
+    // Also when no file has changes right now.
+    fs::write(tree.join("file.txt"), "both").expect("written");
+    desk.git_in(&tree, &["add", "file.txt"]);
+    desk.git_in(&tree, &["commit", "-q", "-m", "both"]);
+    let open = say(&clone, "#7");
+    assert!(open.contains("still the old version"), "{open}");
+    assert_eq!(desk.git_in(&clone, &["rev-parse", "pr-7"]), before);
+    desk.git_in(&tree, &["rebase", "--continue"]);
+    let branch = desk.git_in(&tree, &["branch", "--show-current"]);
+    assert_eq!(branch, "pr-7");
+}

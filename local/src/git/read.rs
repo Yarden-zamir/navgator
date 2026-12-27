@@ -435,6 +435,28 @@ impl Checkout {
         }
     }
 
+    /// The branches that a rebase or a bisect in here goes back to or moves at
+    /// its end. HEAD does not name them meanwhile.
+    pub fn waiting(&self) -> Vec<String> {
+        let read = |file: &str| fs::read_to_string(self.gitdir.join(file)).unwrap_or_default();
+        let mut names = Vec::new();
+        for file in [
+            "rebase-merge/head-name",
+            "rebase-apply/head-name",
+            "rebase-merge/update-refs",
+        ] {
+            let text = read(file);
+            let refs = text
+                .lines()
+                .filter_map(|line| line.strip_prefix("refs/heads/"));
+            names.extend(refs.map(str::to_string));
+        }
+        // It has the short name, or the id of a commit.
+        let start = read("BISECT_START");
+        names.extend(Some(short(start.trim()).to_string()).filter(|name| !name.is_empty()));
+        names
+    }
+
     /// The last time that someone committed, switched, or changed files. Git
     /// writes its index after edits as soon as anything asks for the status.
     pub fn changed(&self) -> Option<i64> {

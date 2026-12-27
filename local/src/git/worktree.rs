@@ -69,10 +69,11 @@ impl Plan {
 
 fn open(repo: &Repo, branch: &str) -> Result<Option<Checkout>, String> {
     let checkouts = repo.checkouts().map_err(|error| error.to_string())?;
-    let mut open = checkouts
-        .into_iter()
-        .filter(|one| one.branch().is_some_and(|have| repo.is_same(have, branch)));
-    Ok(open.next())
+    let is_on = |one: &Checkout| one.branch().is_some_and(|have| repo.is_same(have, branch));
+    // Git gives a branch to nobody else in the middle of a rebase either.
+    let waits = |one: &Checkout| one.waiting().iter().any(|have| repo.is_same(have, branch));
+    let mut open = checkouts.into_iter();
+    Ok(open.find(|one| is_on(one) || waits(one)))
 }
 
 /// What a new branch starts from: the default branch as the remote has it.
@@ -356,6 +357,9 @@ fn bring_forward(
         moved.map_err(|failed| failed.so(title))?;
         return Ok(state);
     };
+    if checkout.branch().is_none_or(|on| !repo.is_same(on, branch)) {
+        return Err(Problem::new(title).because("A rebase or a bisect goes on there"));
+    }
     let git = Git::at(&checkout.path);
     let changes = git.read(&["status", "--porcelain", "-z"]);
     let changes = changes.map_err(|failed| failed.so(title.clone()))?;
