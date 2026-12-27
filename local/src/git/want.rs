@@ -24,7 +24,15 @@ impl Want {
             return Err("Name a branch, or a pull request such as #12".to_string());
         }
         let remote = || repo.remote_name().map(str::to_string);
-        if let Some(number) = pull_number(text) {
+        // Someone can call a branch `pr/12` too.
+        let is_branch = || {
+            repo.has_ref(&format!("refs/heads/{text}"))
+                || repo
+                    .remote_names()
+                    .any(|remote| repo.has_ref(&format!("refs/remotes/{remote}/{text}")))
+        };
+        let number = pull_number(text).filter(|_| !text.starts_with("pr/") || !is_branch());
+        if let Some(number) = number {
             let remote = remote().ok_or("This repo has no remote, so it has no pull requests")?;
             if let Some((theirs, ours)) = Remote::parse(text).zip(repo.remote()) {
                 let theirs = theirs.same_as();
@@ -42,32 +50,32 @@ impl Want {
         // People write a title, git wants a name.
         let branch = text.split_whitespace().collect::<Vec<_>>().join("-");
         check(&branch)?;
-        if repo.has_ref(&format!("refs/heads/{branch}")) {
+        let here = |branch: &str| repo.find_branch("refs/heads/", branch);
+        let there = |remote: &str, branch: &str| {
+            repo.find_branch(&format!("refs/remotes/{remote}/"), branch)
+        };
+        if let Some(branch) = here(&branch) {
             return Ok(Self::Local(branch));
         }
         if let Some((remote, rest)) = branch.split_once('/') {
             if repo.remote_names().any(|name| name == remote) {
                 // `origin/x` always means the one there.
-                return Ok(if repo.has_ref(&format!("refs/heads/{rest}")) {
-                    Self::Local(rest.to_string())
-                } else {
-                    Self::Remote {
+                return Ok(match here(rest) {
+                    Some(branch) => Self::Local(branch),
+                    None => Self::Remote {
                         remote: remote.to_string(),
-                        branch: rest.to_string(),
-                    }
+                        branch: there(remote, rest).unwrap_or_else(|| rest.to_string()),
+                    },
                 });
             }
         }
         let mut names = Vec::from_iter(repo.remote_name());
         names.extend(repo.remote_names());
-        let there = names
+        let found = names
             .iter()
-            .find(|remote| repo.has_ref(&format!("refs/remotes/{remote}/{branch}")));
-        Ok(match there {
-            Some(remote) => Self::Remote {
-                remote: (*remote).to_string(),
-                branch,
-            },
+            .find_map(|remote| Some((remote.to_string(), there(remote, &branch)?)));
+        Ok(match found {
+            Some((remote, branch)) => Self::Remote { remote, branch },
             None => Self::New(branch),
         })
     }

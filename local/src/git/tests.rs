@@ -180,3 +180,97 @@ fn a_preview_works_for_every_kind() {
         assert_eq!((docs.len(), problem), (2, None), "{}", item.id);
     }
 }
+
+/// An agent can remove a worktree while its row is still in the list.
+#[test]
+fn a_worktree_that_is_gone_stands_for_no_other() {
+    let desk = Desk::new();
+    let git = Git::default();
+    let bare = desk.container_of("acorn/lantern");
+    let clone = desk.clone_of("acorn/tidepool");
+    for (repo, main, tree) in [
+        (&bare, bare.join("main"), bare.join("fix")),
+        (&clone, clone.clone(), clone.join(".claude/worktrees/agent")),
+    ] {
+        let path = tree.to_str().expect("text");
+        desk.git_in(repo, &["worktree", "add", "-q", "-b", "fix", path]);
+        let gone = item(&tree, kind::WORKTREE);
+        desk.git_in(repo, &["worktree", "remove", path]);
+        let ask = values(&[("branch", "feat/reef")]);
+        let (_, problem) = answers(|sink| git.run(Some(&gone), "switch", &ask, sink));
+        let problem = problem.expect("it is gone").to_string();
+        assert!(problem.contains("is gone"), "{problem}");
+        assert_eq!(desk.git_in(&main, &["branch", "--show-current"]), "main");
+        let (docs, problem) = answers(|sink| git.preview(&gone, "git", sink));
+        assert!(docs.is_empty() && problem.is_some(), "no state of another");
+        // The repo itself still has its best checkout.
+        let (_, problem) = answers(|sink| git.preview(&item(repo, kind::REPO), "git", sink));
+        assert_eq!(problem, None);
+    }
+}
+
+fn fetch(path: &Path) -> Result<String, Problem> {
+    let git = Git::default();
+    let item = item(path, kind::REPO);
+    let (steps, problem) = answers(|sink| git.run(Some(&item), "fetch", &Values::new(), sink));
+    match (steps.into_iter().last(), problem) {
+        (_, Some(problem)) => Err(problem),
+        (Some(Step::Finished(outcome)), None) => Ok(outcome.say),
+        _ => panic!("it ends"),
+    }
+}
+
+#[test]
+fn a_fetch_never_writes_over_commits_that_are_only_here() {
+    let desk = Desk::new();
+    let origin = desk.origin("acorn/lantern");
+    let mirror = desk.path("mirror.git");
+    let from = origin.to_str().expect("text");
+    desk.git(".", &["clone", "-q", "--mirror", from, "mirror.git"]);
+    let tree = desk.path("tree");
+    let path = tree.to_str().expect("text");
+    desk.git_in(&mirror, &["worktree", "add", "-q", path, "feat/reef"]);
+    desk.commit(&tree, "mine");
+    let mine = desk.git_in(&tree, &["rev-parse", "HEAD"]);
+    desk.git_in(&tree, &["checkout", "-q", "--detach"]);
+    let tip = |name: &str| desk.git_in(&mirror, &["rev-parse", name]);
+    let problem = fetch(&mirror).expect_err("it would go").to_string();
+    assert!(
+        problem.contains("feat/reef") && !problem.contains("main"),
+        "{problem}"
+    );
+    assert_eq!(tip("feat/reef"), mine);
+    // The same for a new worktree that asks for the branch there.
+    let mut ask = values(&[("branch", "new"), ("base", "origin/feat/reef")]);
+    ask.insert("folder".to_string(), desk.path("new").display().to_string());
+    let git = Git::default();
+    let repo = item(&mirror, kind::REPO);
+    let (_, problem) = answers(|sink| git.run(Some(&repo), "worktree", &ask, sink));
+    assert_eq!(problem, None);
+    assert_eq!(tip("feat/reef"), mine);
+
+    // The remote has it now, under another name.
+    desk.git_in(&tree, &["push", "-q", from, "HEAD:refs/heads/other"]);
+    fetch(&mirror).expect("nothing is lost");
+    assert_ne!(tip("feat/reef"), mine);
+    assert_eq!(tip("other"), mine);
+
+    // With `prune`, a branch that is only here would go too.
+    desk.git_in(&tree, &["checkout", "-q", "-b", "here"]);
+    desk.commit(&tree, "more");
+    desk.git_in(&tree, &["checkout", "-q", "--detach", "main"]);
+    fetch(&mirror).expect("it stays");
+    desk.git_in(&mirror, &["config", "fetch.prune", "true"]);
+    let problem = fetch(&mirror).expect_err("it would go").to_string();
+    assert!(problem.contains("here"), "{problem}");
+    tip("here");
+}
+
+#[test]
+fn a_fetch_without_a_remote_says_so() {
+    let desk = Desk::new();
+    desk.git(".", &["init", "-q", "alone"]);
+    let problem = fetch(&desk.path("alone")).expect_err("nobody to ask");
+    assert!(problem.to_string().contains("has no remote"), "{problem}");
+    assert!(fetch(&desk.clone_of("acorn/tidepool")).is_ok());
+}

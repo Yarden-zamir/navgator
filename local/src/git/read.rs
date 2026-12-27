@@ -50,6 +50,14 @@ pub struct Checkout {
     pub locked: Option<String>,
 }
 
+/// A worktree whose folder was deleted. Git still has its HEAD, its log and
+/// what was staged.
+#[derive(Debug)]
+pub struct Lost {
+    pub folder: PathBuf,
+    pub gitdir: PathBuf,
+}
+
 #[derive(Debug)]
 pub enum Found {
     Repo(Repo),
@@ -186,9 +194,10 @@ impl Repo {
         })
     }
 
-    /// The worktrees, wherever they are on this disk, and the names of those
-    /// whose folder is gone.
-    pub fn linked(&self) -> io::Result<(Vec<Checkout>, Vec<String>)> {
+    /// The worktrees, wherever they are on this disk, and those that can be
+    /// forgotten. One whose disk is away, that someone locked, or that nobody
+    /// lets us read is in neither: it can come back.
+    pub fn linked(&self) -> io::Result<(Vec<Checkout>, Vec<Lost>)> {
         let entries = match fs::read_dir(self.common.join("worktrees")) {
             Ok(entries) => entries,
             Err(error) if error.kind() == ErrorKind::NotFound => return Ok(Default::default()),
@@ -202,18 +211,27 @@ impl Repo {
             };
             // It names the `.git` file of the worktree.
             let dot = gitdir.join(text.trim_end_matches('\n'));
+            let Some(folder) = dot.parent() else {
+                continue;
+            };
             // Another worktree can have taken the folder since.
-            let points_back = fs::read_to_string(&dot).is_ok_and(|text| {
-                let target = text.strip_prefix("gitdir:").map(str::trim);
-                target.is_some_and(|target| {
-                    Path::new(target) == gitdir
-                        || dot.parent().and_then(|folder| pointer(folder, &text))
-                            == gitdir.canonicalize().ok()
-                })
-            });
-            let folder = dot.parent().and_then(|folder| folder.canonicalize().ok());
-            let (true, Some(path)) = (points_back, folder) else {
-                lost.push(name(&gitdir));
+            let points_back = match fs::read_to_string(&dot) {
+                Ok(text) => {
+                    let target = text.strip_prefix("gitdir:").map(str::trim);
+                    target.is_some_and(|target| {
+                        Path::new(target) == gitdir
+                            || pointer(folder, &text) == gitdir.canonicalize().ok()
+                    })
+                }
+                Err(error) if error.kind() == ErrorKind::PermissionDenied => continue,
+                Err(_) => false,
+            };
+            let (true, Ok(path)) = (points_back, folder.canonicalize()) else {
+                let locked = gitdir.join("locked").exists();
+                if !locked && folder.parent().is_some_and(Path::exists) {
+                    let folder = folder.to_path_buf();
+                    lost.push(Lost { folder, gitdir });
+                }
                 continue;
             };
             found.push(Checkout {
@@ -244,7 +262,7 @@ impl Repo {
             .or_else(|| checkouts.first())
     }
 
-    fn head(&self, gitdir: &Path, folder: &Path) -> Head {
+    pub(super) fn head(&self, gitdir: &Path, folder: &Path) -> Head {
         let text = fs::read_to_string(gitdir.join("HEAD")).unwrap_or_default();
         let text = text.trim();
         match text.strip_prefix("ref:").map(str::trim) {
@@ -354,6 +372,23 @@ impl Repo {
                 .any(|line| line.split_once(' ').is_some_and(|(_, have)| have == name))
     }
 
+    /// Two names that git keeps in one file are one branch. Then a commit in
+    /// one checkout would change what the other one is on.
+    pub fn is_same(&self, one: &str, other: &str) -> bool {
+        let ignores = self.config.get("core", "", "ignorecase") == Some("true");
+        one == other || ignores && one.to_lowercase() == other.to_lowercase()
+    }
+
+    /// The branch below `start`, such as `refs/heads/`, as it is written there.
+    pub fn find_branch(&self, start: &str, branch: &str) -> Option<String> {
+        let names = self.refs(start);
+        let mut names = names.iter().filter_map(|name| name.strip_prefix(start));
+        let exact = names.clone().find(|name| *name == branch);
+        exact
+            .or_else(|| names.find(|name| self.is_same(name, branch)))
+            .map(str::to_string)
+    }
+
     /// All refs that start with `start`, sorted, such as `refs/remotes/`.
     pub fn refs(&self, start: &str) -> Vec<String> {
         if self.uses_reftable() {
@@ -386,7 +421,7 @@ impl Repo {
             .unwrap_or_default()
     }
 
-    fn uses_reftable(&self) -> bool {
+    pub(super) fn uses_reftable(&self) -> bool {
         let storage = self.config.get("extensions", "", "refstorage");
         storage.is_some_and(|storage| storage.starts_with("reftable"))
     }
@@ -398,6 +433,28 @@ impl Checkout {
             Head::Branch(branch) => Some(branch),
             Head::Detached(_) => None,
         }
+    }
+
+    /// The branches that a rebase or a bisect in here goes back to or moves at
+    /// its end. HEAD does not name them meanwhile.
+    pub fn waiting(&self) -> Vec<String> {
+        let read = |file: &str| fs::read_to_string(self.gitdir.join(file)).unwrap_or_default();
+        let mut names = Vec::new();
+        for file in [
+            "rebase-merge/head-name",
+            "rebase-apply/head-name",
+            "rebase-merge/update-refs",
+        ] {
+            let text = read(file);
+            let refs = text
+                .lines()
+                .filter_map(|line| line.strip_prefix("refs/heads/"));
+            names.extend(refs.map(str::to_string));
+        }
+        // It has the short name, or the id of a commit.
+        let start = read("BISECT_START");
+        names.extend(Some(short(start.trim()).to_string()).filter(|name| !name.is_empty()));
+        names
     }
 
     /// The last time that someone committed, switched, or changed files. Git
@@ -604,7 +661,8 @@ mod tests {
         fs::remove_dir_all(&near).expect("removed");
         fs::create_dir_all(&near).expect("a folder");
         let (found, lost) = repo.linked().expect("readable");
-        assert_eq!((found.len(), lost), (1, vec!["tidepool.near".to_string()]));
+        let lost = lost.iter().map(|one| &one.folder).collect::<Vec<_>>();
+        assert_eq!((found.len(), lost), (1, vec![&near]));
     }
 
     #[test]

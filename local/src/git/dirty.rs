@@ -73,7 +73,14 @@ fn cache() -> PathBuf {
 
 /// Ask git. It stops at the first change, and it runs with a low priority.
 pub fn look(checkout: &Path, cancel: &Cancel) -> Result<bool, Failed> {
-    let args = ["status", "--porcelain", "-z", "--no-renames"];
+    // The config can hide new files, and those are only here too.
+    let args = [
+        "status",
+        "--porcelain",
+        "-z",
+        "--no-renames",
+        "--untracked-files=normal",
+    ];
     Git::at(checkout).until(cancel).says_anything(&args)
 }
 
@@ -262,6 +269,12 @@ mod tests {
         fs::write(clone.join("file.txt"), "mine").expect("written");
         assert!(look());
         assert!(super::look(&desk.path("nowhere"), &Cancel::default()).is_err());
+        // Someone does not want to see new files, but they are only here.
+        desk.git_in(&clone, &["checkout", "-q", "file.txt"]);
+        desk.git_in(&clone, &["config", "status.showUntrackedFiles", "no"]);
+        assert!(!look());
+        fs::write(clone.join("new"), "").expect("written");
+        assert!(look());
     }
 
     #[test]

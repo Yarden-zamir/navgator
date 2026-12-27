@@ -2,8 +2,10 @@
 //! bare repo with worktrees can do the same things.
 
 pub mod dirty;
+mod fetch;
 #[cfg(test)]
 pub(crate) mod fixture;
+mod kept;
 mod new;
 mod only_here;
 mod place;
@@ -69,6 +71,19 @@ impl At {
         let real = paths::real(path);
         let checkouts = repo.checkouts().map_err(|error| no(error.to_string()))?;
         let exact = checkouts.iter().find(|one| one.path == real);
+        // The best checkout stands for the repo as a whole, and for nothing
+        // that was removed inside or beside it since the list was made.
+        let whole = [&repo.root, &repo.common]
+            .iter()
+            .any(|folder| paths::real(folder) == real);
+        if exact.is_none() && !whole && is_git(item) {
+            let state = if path.exists() {
+                "no repo and no worktree any more"
+            } else {
+                "gone"
+            };
+            return Err(no(format!("{} is {state}", paths::show(path))));
+        }
         let checkout = exact.or_else(|| repo.best(&checkouts)).cloned();
         Ok(Self { repo, checkout })
     }
@@ -210,10 +225,7 @@ impl Git {
                 worktree::switch(&repo, &checkout, text("branch"), &sink.cancel, &say)
             }
             "fetch" => {
-                Run::at(&repo.common)
-                    .until(&sink.cancel)
-                    .work(&["fetch", "--all", "--progress"], &say)
-                    .map_err(|failed| failed.so(format!("Cannot fetch {}", repo.name())))?;
+                fetch::all(&repo, &sink.cancel, &say)?;
                 Ok(Outcome {
                     say: format!("{} is up to date with its remotes", repo.name()),
                     changed: vec![repo.root.to_string_lossy().into_owned()],
