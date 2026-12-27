@@ -21,6 +21,14 @@ pub const STEPS: &[Step] = &[
     ),
     ("left and right walk the tree", walk::tree),
     ("option jumps over what is inside", walk::siblings),
+    (
+        "right goes into the preview and left comes back",
+        walk::into_the_preview,
+    ),
+    (
+        "the right button has a menu for what is under it",
+        walk::menus,
+    ),
     ("fold all keeps the place", walk::fold_all),
     ("owners are groups that unfold", walk::groups),
     ("a folded repo opens its last worktree", walk::stands_for),

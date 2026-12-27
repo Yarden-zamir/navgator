@@ -154,8 +154,9 @@ commands! {
     Hide "hide" "Hide from the list" "\u{f070}" Always [];
     Up "up" "Up" "\u{f062}" List ["up"];
     Down "down" "Down" "\u{f063}" List ["down"];
-    Fold "fold" "Fold, or go to the parent" "\u{f104}" List ["left"];
-    Unfold "unfold" "Unfold, or go inside" "\u{f105}" List ["right"];
+    Fold "fold" "Fold, or go to the parent" "\u{f104}" List ["left", "alt+left"];
+    Unfold "unfold" "Unfold, or go inside" "\u{f105}" List ["alt+right"];
+    LookInside "look-inside" "Go into the preview" "\u{f061}" List ["right"];
     PreviousSibling "previous-sibling" "Previous on this level" "\u{f102}" List ["alt+up"];
     NextSibling "next-sibling" "Next on this level" "\u{f103}" List ["alt+down"];
     FoldAll "fold-all" "Fold everything" "\u{f066}" List ["cmd+shift+left"];
@@ -172,7 +173,8 @@ commands! {
     PreviousTab "previous-tab" "Previous preview" "\u{f060}" Always ["cmd+shift+[", "ctrl+shift+tab"];
     WidePreview "wide-preview" "Widen the preview" "\u{f065}" Always ["cmd+shift+enter"];
     ReloadPreview "reload-preview" "Reload this preview" "\u{f021}" Preview ["cmd+shift+r"];
-    AddPreview "add-preview" "Add a preview" "\u{f067}" Always [];
+    AddPreview "add-preview" "Add and arrange previews" "\u{f067}" Always ["cmd+p"];
+    ContextMenu "context-menu" "Menu for this" "\u{f0c9}" Always ["shift+f10"];
     ForgetSites "forget-sites" "Clear website data" "\u{f1f8}" Always [];
     Sort "sort" "Sort" "\u{f0dc}" Always ["cmd+s"];
     Group "group" "Group by folder" "\u{f07c}" Always ["cmd+g"];

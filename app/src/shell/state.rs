@@ -1,4 +1,4 @@
-//! What the app remembers by itself: the zoom and the width of the list.
+//! What the app remembers by itself: the zoom and the sizes of the panes.
 
 use navgator_core::{host::Host, problem::Problem, world::Place};
 use serde::{Deserialize, Serialize};
@@ -12,6 +12,8 @@ pub struct Saved {
     pub zoom: f32,
     /// The share of the list in the width. `None` until the user drags it.
     pub list: Option<f32>,
+    /// The share of the upper row of previews in the height.
+    pub rows: Option<f32>,
 }
 
 impl Default for Saved {
@@ -19,6 +21,7 @@ impl Default for Saved {
         Self {
             zoom: 1.,
             list: None,
+            rows: None,
         }
     }
 }
@@ -49,6 +52,7 @@ impl Saved {
         Self {
             zoom: zoom.clamp(ZOOMS[0], ZOOMS[ZOOMS.len() - 1]),
             list: self.list.filter(|share| (0.1..=0.8).contains(share)),
+            rows: self.rows.filter(|share| (0.1..=0.9).contains(share)),
         }
     }
 
@@ -87,12 +91,14 @@ mod tests {
         let odd = Saved {
             zoom: 90.,
             list: Some(4.),
+            rows: Some(f32::NAN),
         };
         assert_eq!(
             odd.checked(),
             Saved {
                 zoom: 2.,
-                list: None
+                list: None,
+                rows: None
             }
         );
     }

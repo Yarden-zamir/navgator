@@ -56,8 +56,10 @@ impl Shell {
         match self.bound(place, &chords, cx) {
             Some(Bound::Command(command)) => {
                 // Commands have no tree; there the arrows move in the text.
-                let text = matches!(command, Command::Fold | Command::Unfold)
-                    && self.list.read(cx).choice().is_some();
+                let text = matches!(
+                    command,
+                    Command::Fold | Command::Unfold | Command::LookInside
+                ) && self.list.read(cx).choice().is_some();
                 if !text {
                     self.command(command, window, cx);
                 }
@@ -68,7 +70,7 @@ impl Shell {
                 true
             }
             Some(Bound::Off) => false,
-            None if !list && self.preview.read(cx).takes_keys(window, cx) => false,
+            None if !list && self.preview_of(self.pane).read(cx).takes_keys(window, cx) => false,
             None if !list => self.preview_key(&chords[0], window, cx),
             None => false,
         }
@@ -96,15 +98,16 @@ impl Shell {
             "pagedown" => 20.,
             "cmd+up" => -1e6,
             "cmd+down" => 1e6,
-            // Left goes back to where the user came from.
-            "left" => {
-                self.focus(PaneId::List, window, cx);
+            "left" | "right" => {
+                let by = if chord.key == "left" { -1 } else { 1 };
+                let preview = self.preview_of(self.pane).clone();
+                preview.update(cx, |preview, cx| preview.turn(by, cx));
                 return true;
             }
             _ => return false,
         };
-        self.preview
-            .update(cx, |preview, cx| preview.scroll_by(lines, window, cx));
+        let preview = self.preview_of(self.pane).clone();
+        preview.update(cx, |preview, cx| preview.scroll_by(lines, window, cx));
         true
     }
 

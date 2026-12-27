@@ -8,7 +8,10 @@ use crate::{
     theme::{dots, Palette, Shapes, MONO},
     ui::Ui,
 };
-use gpui::{div, prelude::*, px, rems, AnyElement, App, Context, CursorStyle, Div, Window};
+use gpui::{
+    anchored, div, prelude::*, px, rems, AnyElement, App, Context, CursorStyle, Div, MouseButton,
+    Window,
+};
 use navgator_core::command::{Bound, Chord, Command, Where};
 use std::collections::BTreeMap;
 
@@ -60,6 +63,66 @@ impl Shell {
                 }),
             )
             .child(list)
+            .into_any_element()
+    }
+
+    /// A menu at the pointer. Nothing gets dark, and a click beside it closes it.
+    pub(super) fn context_card(&self, open: &Menu, ui: &Ui, cx: &mut Context<Self>) -> AnyElement {
+        let rows = open
+            .shown
+            .iter()
+            .map(|&at| open.choices[at].row.clone())
+            .collect::<Vec<MenuRow>>();
+        let this = cx.weak_entity();
+        let list = menu(
+            &rows,
+            open.at,
+            format!("Nothing matches {}", open.text),
+            &self.overlay_scroll,
+            ui,
+            move |at, window, cx| {
+                let _ = this.update(cx, |this, cx| this.pick_at(at, window, cx));
+            },
+        );
+        let head = match open.text.as_str() {
+            "" => open.title.clone(),
+            text => format!("{text}▏").into(),
+        };
+        let card = div()
+            .id("context")
+            .occlude()
+            .card(&ui.palette)
+            .w(rems(19.))
+            .flex()
+            .flex_col()
+            .on_click(|_, _, cx| cx.stop_propagation())
+            .child(
+                div()
+                    .flex_none()
+                    .px(rems(0.8))
+                    .pt(rems(0.35))
+                    .truncate()
+                    .text_size(rems(ui.size.small))
+                    .text_color(ui.palette.muted)
+                    .child(head),
+            )
+            .child(list);
+        let away = |window: &mut Window, cx: &mut App| {
+            Ui::run(&Command::Back.into(), window, cx);
+        };
+        div()
+            .id("context-scrim")
+            .absolute()
+            .inset_0()
+            .occlude()
+            .on_click(move |_, window, cx| away(window, cx))
+            .on_mouse_down(MouseButton::Right, move |_, window, cx| away(window, cx))
+            .child(
+                anchored()
+                    .position(open.place.unwrap_or_default())
+                    .snap_to_window_with_margin(px(6.))
+                    .child(card),
+            )
             .into_any_element()
     }
 

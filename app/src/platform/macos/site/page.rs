@@ -450,6 +450,14 @@ impl Page {
         Some(title).filter(|title| !title.is_empty())
     }
 
+    pub fn scroll(&self, by: f32) {
+        let script = NSString::from_str(&format!("window.scrollBy(0, {by})"));
+        // SAFETY: nobody waits for an answer.
+        unsafe {
+            self.web.evaluateJavaScript_completionHandler(&script, None);
+        }
+    }
+
     pub fn edit(&self, edit: Edit) {
         let web = &*self.web;
         let nobody = None::<&NSObject>;

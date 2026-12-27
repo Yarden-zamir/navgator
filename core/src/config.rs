@@ -139,6 +139,51 @@ pub enum Sort {
 pub struct PreviewSettings {
     /// Previews to leave out, by plugin and id, such as "github/issues".
     pub off: Vec<String>,
+    /// These come first in the upper row, in this order.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub top: Vec<String>,
+    /// These have a row of their own below the others, in this order.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub bottom: Vec<String>,
+}
+
+impl PreviewSettings {
+    /// In the lower row.
+    pub fn is_below(&self, key: &str) -> bool {
+        self.bottom.iter().any(|have| have == key)
+    }
+
+    /// Its place among those that the user put in order.
+    pub fn place(&self, key: &str) -> Option<usize> {
+        let row = match self.is_below(key) {
+            true => &self.bottom,
+            false => &self.top,
+        };
+        row.iter().position(|have| have == key)
+    }
+
+    /// Put the previews of one item in these rows. Those that only other items
+    /// have keep their place. The order of the upper row is written down only
+    /// when `order` says that the user chose it.
+    pub fn arrange(&mut self, top: &[String], bottom: &[String], order: bool) {
+        let mine = |key: &String| top.contains(key) || bottom.contains(key);
+        let merge = |old: &[String], new: &[String]| {
+            let mut new = new.iter().cloned();
+            let mut row = Vec::new();
+            for key in old {
+                match mine(key) {
+                    true => row.extend(new.next()),
+                    false => row.push(key.clone()),
+                }
+            }
+            row.extend(new);
+            row
+        };
+        self.bottom = merge(&self.bottom, bottom);
+        if order || !self.top.is_empty() {
+            self.top = merge(&self.top, top);
+        }
+    }
 }
 
 /// One place to get items from. The other keys belong to the plugin.
@@ -352,6 +397,32 @@ pub fn icon(text: &str) -> Icon {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn previews_have_two_rows_and_an_order() {
+        let list = |text: &str| {
+            text.split_whitespace()
+                .map(str::to_string)
+                .collect::<Vec<_>>()
+        };
+        let mut rows = PreviewSettings::default();
+        rows.arrange(&list("readme files"), &list("git"), false);
+        assert_eq!(
+            (rows.top.join(" "), rows.bottom.join(" ")),
+            (String::new(), "git".into())
+        );
+        assert!(rows.is_below("git") && !rows.is_below("readme"));
+        assert_eq!((rows.place("git"), rows.place("readme")), (Some(0), None));
+        rows.arrange(&list("files readme"), &list("git"), true);
+        assert_eq!(rows.place("readme"), Some(1));
+        // An item without files changes nothing for those that have some.
+        rows.arrange(&list("cargo readme"), &list("hub git"), true);
+        assert_eq!(rows.top, list("files cargo readme"));
+        assert_eq!(rows.bottom, list("hub git"));
+        rows.arrange(&list("readme git"), &list("hub"), true);
+        assert_eq!(rows.top, list("files cargo readme git"));
+        assert_eq!(rows.bottom, list("hub"));
+    }
 
     #[test]
     fn the_default_and_an_empty_file_work() {

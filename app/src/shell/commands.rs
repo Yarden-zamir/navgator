@@ -36,9 +36,21 @@ impl Shell {
         if moved {
             return;
         }
-        let shown = self
-            .preview
-            .update(cx, |preview, cx| preview.command(command, window, cx));
+        // The page that arranges both rows is in the upper one.
+        let pane = match command {
+            Command::AddPreview => PaneId::Preview,
+            _ => self.pane,
+        };
+        let preview = self.preview_of(pane).clone();
+        let shown = preview.update(cx, |preview, cx| preview.command(command, window, cx));
+        if command == Command::ForgetSites {
+            let other = match pane {
+                PaneId::Below => &self.preview,
+                _ => &self.below,
+            };
+            let other = other.clone();
+            other.update(cx, |other, cx| other.command(command, window, cx));
+        }
         if shown {
             return;
         }
@@ -53,17 +65,28 @@ impl Shell {
             Command::Rename => self.with_item(Self::inline_edit_name, window, cx),
             Command::Hide => self.with_item(Self::toggle_hidden, window, cx),
             Command::NextPane | Command::PreviousPane => {
-                let other = match self.pane {
-                    PaneId::List => PaneId::Preview,
-                    PaneId::Preview => PaneId::List,
+                let mut panes = vec![PaneId::List, PaneId::Preview];
+                panes.extend(self.has_below(cx).then_some(PaneId::Below));
+                let at = panes.iter().position(|pane| *pane == self.pane);
+                let by = if command == Command::NextPane {
+                    1
+                } else {
+                    panes.len() - 1
                 };
-                self.focus(other, window, cx);
+                let next = (at.unwrap_or(0) + by) % panes.len();
+                self.focus(panes[next], window, cx);
             }
             Command::FocusList => self.focus(PaneId::List, window, cx),
             Command::FocusPreview => self.focus(PaneId::Preview, window, cx),
+            // There is nothing to see beside a row that is no item.
+            Command::LookInside if self.preview.read(cx).item.is_none() => {}
+            Command::LookInside => self.focus(PaneId::Preview, window, cx),
+            Command::ContextMenu => self.context_here(window, cx),
             Command::WidePreview => {
                 let wide = !self.wide;
-                self.focus(PaneId::Preview, window, cx);
+                if self.pane == PaneId::List {
+                    self.focus(PaneId::Preview, window, cx);
+                }
                 self.wide = wide;
             }
             Command::Sort => {
@@ -135,7 +158,11 @@ impl Shell {
                 .list
                 .update(cx, |list, cx| list.cancel_edit(window, cx));
         }
-        if self.pane == PaneId::Preview {
+        if self.pane != PaneId::List {
+            let preview = self.preview_of(self.pane).clone();
+            if preview.update(cx, |preview, cx| preview.leave_page(window, cx)) {
+                return;
+            }
             return self.focus(PaneId::List, window, cx);
         }
         if self.list.read(cx).search.read(cx).is_empty() {
@@ -234,6 +261,20 @@ impl Shell {
                 self.set(&what, key, &value, window, cx);
             }
             Pick::Settings(section) => self.open_settings(section, window, cx),
+            Pick::Copy(text) => {
+                self.say(format!("Copied {text}"), window, cx);
+                self.perform(Effect::Copy(text), window, cx);
+            }
+            Pick::Effect(effect) => self.perform(effect, window, cx),
+            Pick::Go(id) => {
+                self.focus(PaneId::List, window, cx);
+                self.go(id, window, cx);
+            }
+            Pick::Filter { off, on } => {
+                let search = self.list.read(cx).search.clone();
+                search.update(cx, |search, cx| search.swap(off, on, window, cx));
+            }
+            Pick::Tab(pane, key, what) => self.do_tab(pane, &key, &what, window, cx),
         }
     }
 

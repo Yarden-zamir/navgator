@@ -263,9 +263,16 @@ fn a_site_comes_to_the_front_when_it_is_there(ui: &mut Ui) {
         let pane = shell.preview.read(cx);
         pane.focus_handle(cx).is_focused(window) && pane.takes_keys(window, cx)
     }));
-    let page = ui.pane(|pane, cx| pane.has_page_focus(cx));
-    assert!(page, "the page itself has the keyboard");
-    ui.keys("cmd-shift-]");
+    let inside = |ui: &mut Ui| ui.pane(|pane, cx| pane.has_page_focus(cx));
+    assert!(!inside(ui), "the arrows still go over the tabs");
+    ui.keys("right");
+    assert!(ui.tabs().contains("*Overview"), "{}", ui.tabs());
+    ui.keys("left down enter");
+    assert!(inside(ui), "Enter gives the page the keyboard");
+    ui.keys("escape");
+    assert!(!inside(ui), "Esc takes it back");
+    assert!(ui.with(|shell, _, _| shell.pane == PaneId::Preview));
+    ui.keys("enter cmd-shift-]");
     assert!(ui.tabs().contains("*Overview"));
     ui.keys("down");
     assert_eq!(
@@ -363,6 +370,102 @@ fn the_plus_tab_turns_previews_on_and_off(ui: &mut Ui) {
     assert!(ui.tabs().contains("Log"), "{}", ui.tabs());
 }
 
+fn shot(ui: &mut Ui, name: &str) {
+    if let Some(folder) = std::env::var_os("NAVGATOR_SHOTS") {
+        ui.picture(Path::new(&folder), name);
+    }
+}
+
+fn below(ui: &mut Ui) -> String {
+    ui.with(|shell, _, cx| shell.below.read(cx).describe_tabs(cx))
+}
+
+fn pane(ui: &mut Ui) -> PaneId {
+    ui.with(|shell, _, _| shell.pane)
+}
+
+fn previews_have_two_rows(ui: &mut Ui) {
+    assert_eq!(below(ui), "", "one row until the user wants two");
+    ui.keys("cmd-p down");
+    ui.keys("alt-up");
+    let first = ui.tabs();
+    assert!(first.starts_with("README *Overview "), "{first}");
+    let config = ui.host.config().preview.clone();
+    assert_eq!(config.top[..2], ["looks/readme", "looks/all"]);
+    ui.keys("alt-down");
+    // Past the end of the upper row is the lower one.
+    for _ in 0..12 {
+        ui.keys("alt-down");
+    }
+    assert_eq!(below(ui), "*README");
+    assert_eq!(ui.host.config().preview.bottom, ["looks/readme"]);
+    assert!(!ui.tabs().contains("README"), "{}", ui.tabs());
+    shot(ui, "arrange");
+    // Both rows show, and the arrows go through them as one path.
+    ui.keys("cmd-p cmd-1 right");
+    assert_eq!(pane(ui), PaneId::Preview);
+    let count = ui.tabs().split(' ').count();
+    for _ in 1..count {
+        ui.keys("right");
+    }
+    assert_eq!(pane(ui), PaneId::Preview, "{}", ui.tabs());
+    ui.keys("right");
+    assert_eq!(pane(ui), PaneId::Below);
+    shot(ui, "two-rows");
+    ui.keys("right");
+    assert_eq!(pane(ui), PaneId::Below, "it has an end");
+    ui.keys("left");
+    assert_eq!(pane(ui), PaneId::Preview);
+    // Tab visits each pane once.
+    ui.keys("tab");
+    assert_eq!(pane(ui), PaneId::Below);
+    ui.keys("tab");
+    assert_eq!(pane(ui), PaneId::List);
+    ui.keys("shift-tab");
+    assert_eq!(pane(ui), PaneId::Below);
+    ui.keys("cmd-shift-enter");
+    assert_eq!(pane(ui), PaneId::Below, "wide shows both rows");
+    ui.keys("cmd-shift-enter");
+    // Its tab has a menu, and going up leaves no empty row.
+    ui.keys("shift-f10");
+    shot(ui, "tab-menu");
+    ui.text("upper");
+    ui.keys("enter");
+    assert_eq!(below(ui), "");
+    assert_eq!(
+        pane(ui),
+        PaneId::Preview,
+        "nobody is left without the keyboard"
+    );
+    assert!(ui.tabs().contains("README"), "{}", ui.tabs());
+    // An item without such a preview has one row.
+    let two = format!("{SOURCES}[preview]\nbottom = [\"looks/readme\"]\n");
+    ui.host.write_config(&two).expect("valid");
+    ui.settle();
+    assert_eq!(below(ui), "*README");
+    ui.keys("cmd-1 cmd-a backspace");
+    ui.text("lantern");
+    assert_eq!(below(ui), "");
+}
+
+fn a_tab_can_be_hidden_from_its_menu(ui: &mut Ui) {
+    ui.keys("right right shift-f10");
+    ui.text("hide");
+    ui.keys("enter");
+    assert_eq!(ui.host.config().preview.off, ["looks/readme"]);
+    assert!(!ui.tabs().contains("README"), "{}", ui.tabs());
+    // A row of a preview has a menu of its own.
+    ui.keys("cmd-1 right");
+    ui.tab("Overview");
+    ui.keys("down down shift-f10");
+    platform::performed();
+    ui.text("address");
+    ui.keys("enter");
+    let copied = platform::performed();
+    let page = "https://github.com/acorn/tidepool/pull/12".to_string();
+    assert_eq!(copied, [Effect::Copy(page)]);
+}
+
 /// Go away from the item and come back.
 fn fresh(ui: &mut Ui) {
     fresh_then(ui, |_| {});
@@ -452,6 +555,11 @@ const CHECKS: &[Check] = &[
     (
         "a server waits until the user looks",
         a_server_waits_until_the_user_looks,
+    ),
+    ("previews have two rows", previews_have_two_rows),
+    (
+        "a tab can be hidden from its menu",
+        a_tab_can_be_hidden_from_its_menu,
     ),
     (
         "the plus tab turns previews on and off",

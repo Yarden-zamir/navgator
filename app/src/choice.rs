@@ -2,14 +2,15 @@
 
 use crate::{
     components::MenuRow,
-    shell::Section,
+    preview::rows::To,
+    shell::{PaneId, Section},
     ui::{Does, Ui},
 };
 use navgator_core::{
     command::{Command, Where},
     config::{Config, Density, Mode, Sort},
-    item::{Icon, Item},
-    plugin::Action,
+    item::{Icon, Item, ItemId},
+    plugin::{Action, Effect},
     theme::Theme,
 };
 use serde_json::Value;
@@ -24,6 +25,25 @@ pub enum Pick {
     Set(&'static str, Value),
     /// Open the settings at this section.
     Settings(Section),
+    Copy(String),
+    Effect(Effect),
+    /// Select this item in the list.
+    Go(ItemId),
+    /// Take a filter out of the search and put another one in.
+    Filter {
+        off: Option<String>,
+        on: Option<String>,
+    },
+    /// Something with a tab of the preview, by its key.
+    Tab(PaneId, String, TabDo),
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum TabDo {
+    Reload,
+    Move(To),
+    /// Leave it out for every item.
+    Hide,
 }
 
 #[derive(Clone, Debug)]
@@ -159,7 +179,15 @@ pub fn commands(
     ui: &Ui,
 ) -> Vec<Choice> {
     // Moving around needs no search.
-    let hidden = [Command::Back, Command::Commands, Command::Up, Command::Down];
+    let hidden = [
+        Command::Back,
+        Command::Commands,
+        Command::ContextMenu,
+        Command::Up,
+        Command::Down,
+        // The one for every place says the same.
+        Command::LookInside,
+    ];
     let mut choices = Command::ALL
         .iter()
         .filter(|command| matches!(command.place(), Where::Always | Where::List))

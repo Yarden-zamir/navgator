@@ -1,28 +1,40 @@
-//! The page behind the "+" tab: the previews that this item can have, each with
-//! a switch, and the way to a new one.
+//! The page behind the "+" tab: the previews that this item can have, in the
+//! row and the order where they show, each with a switch, and the way to a new
+//! one.
 
-use super::{PreviewEvent, PreviewPane};
+use super::{
+    rows::{self, Rows, To},
+    PreviewEvent, PreviewPane,
+};
 use crate::{
-    components::{glyph, icon, row},
+    choice::sign,
+    components::{glyph, icon, keycap, row, Button, Kind},
     ui::Ui,
 };
-use gpui::{div, prelude::*, rems, AnyElement, Context, SharedString};
+use gpui::{div, prelude::*, rems, AnyElement, Context, KeyDownEvent, SharedString};
 use navgator_core::{
+    command::{Bound, Command, Where},
     host::TabOf,
     item::Icon,
     plugin::Load,
     user::{self, new_preview},
 };
-use serde_json::json;
 use std::sync::Arc;
 
 struct Offer {
     icon: Option<Icon>,
     title: SharedString,
     about: SharedString,
-    /// `None` for a new one.
-    on: Option<bool>,
+    place: Place,
     does: Does,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Place {
+    Top,
+    Bottom,
+    Off,
+    New,
 }
 
 enum Does {
@@ -32,38 +44,41 @@ enum Does {
 }
 
 impl PreviewPane {
+    fn offer(&self, tab: &TabOf, place: Place) -> Offer {
+        let from = match tab.plugin.as_str() {
+            user::ID => "Yours".to_string(),
+            id => {
+                let info = self.host.plugins().find(|info| info.id == id);
+                info.map(|info| info.name.clone()).unwrap_or_default()
+            }
+        };
+        let when = match tab.tab.load {
+            _ if tab.tab.maybe => ", when there is something to show",
+            Load::OnConfirm => ", asks before it loads",
+            _ => "",
+        };
+        Offer {
+            icon: tab.tab.icon.clone(),
+            title: tab.tab.title.clone().into(),
+            about: format!("{from}{when}").into(),
+            place,
+            does: Does::Switch(tab.key()),
+        }
+    }
+
     fn offers(&self) -> Vec<Offer> {
         let Some(item) = &self.item else {
             return Vec::new();
         };
-        let config = self.host.config();
-        let plugin = |tab: &TabOf| {
-            let info = self.host.plugins().find(|info| info.id == tab.plugin);
-            info.map(|info| info.name.clone()).unwrap_or_default()
-        };
-        let mut offers = self
-            .host
-            .all_tabs(item)
-            .into_iter()
-            .map(|tab| {
-                let from = match tab.plugin.as_str() {
-                    user::ID => "Yours".to_string(),
-                    _ => plugin(&tab),
-                };
-                let when = match tab.tab.load {
-                    _ if tab.tab.maybe => ", when there is something to show",
-                    Load::OnConfirm => ", asks before it loads",
-                    _ => "",
-                };
-                Offer {
-                    icon: tab.tab.icon.clone(),
-                    title: tab.tab.title.clone().into(),
-                    about: format!("{from}{when}").into(),
-                    on: Some(!config.preview.off.contains(&tab.key())),
-                    does: Does::Switch(tab.key()),
-                }
-            })
-            .collect::<Vec<_>>();
+        let rows = Rows::of(&self.host, item);
+        let mut offers = Vec::new();
+        for (tabs, place) in [
+            (&rows.top, Place::Top),
+            (&rows.bottom, Place::Bottom),
+            (&rows.off, Place::Off),
+        ] {
+            offers.extend(tabs.iter().map(|tab| self.offer(tab, place)));
+        }
         let new = [
             (
                 "\u{f0ac}",
@@ -78,11 +93,11 @@ impl PreviewPane {
                 true,
             ),
         ];
-        offers.extend(new.map(|(sign, title, about, program)| Offer {
-            icon: crate::choice::sign(sign),
+        offers.extend(new.map(|(glyph, title, about, program)| Offer {
+            icon: sign(glyph),
             title: title.into(),
             about: about.into(),
-            on: None,
+            place: Place::New,
             does: Does::New(program),
         }));
         offers
@@ -102,6 +117,57 @@ impl PreviewPane {
         true
     }
 
+    /// The keys that move an entry of the settings move a preview too.
+    pub(super) fn offers_move(&mut self, event: &KeyDownEvent, cx: &mut Context<Self>) -> bool {
+        let Some(at) = self.offers else { return false };
+        let keymap = Arc::clone(&Ui::get(cx).keymap);
+        let chords = crate::keys::chords(&event.keystroke);
+        let mut found = chords
+            .iter()
+            .filter_map(|chord| keymap.find(Where::Settings, chord));
+        match found.next() {
+            Some(Bound::Command(Command::MoveUp)) => self.move_offer(at, false, cx),
+            Some(Bound::Command(Command::MoveDown)) => self.move_offer(at, true, cx),
+            _ => return false,
+        }
+        true
+    }
+
+    fn move_offer(&mut self, at: usize, down: bool, cx: &mut Context<Self>) {
+        self.offers = Some(at);
+        let offers = self.offers();
+        let Some(Does::Switch(key)) = offers.get(at).map(|offer| &offer.does) else {
+            return;
+        };
+        let to = self
+            .item
+            .as_ref()
+            .and_then(|item| Rows::of(&self.host, item).step(key, down));
+        if let Some(to) = to {
+            self.shift_tab(key, &to, cx);
+            self.stay_on(key);
+        }
+    }
+
+    /// The selection goes with the preview.
+    fn stay_on(&mut self, key: &str) {
+        let is = |offer: &Offer| matches!(&offer.does, Does::Switch(have) if have == key);
+        if self.offers.is_some() {
+            self.offers = self.offers().iter().position(is).or(self.offers);
+        }
+    }
+
+    /// Put a tab in another place, and remember it for all items.
+    pub fn shift_tab(&mut self, key: &str, to: &To, cx: &mut Context<Self>) {
+        let Some(item) = self.item.clone() else {
+            return;
+        };
+        if let Err(problem) = rows::shift(&self.host, &item, key, to) {
+            cx.emit(PreviewEvent::Trouble(problem, None));
+        }
+        cx.notify();
+    }
+
     fn take_offer(&mut self, at: usize, cx: &mut Context<Self>) {
         self.offers = Some(at);
         let offers = self.offers();
@@ -114,14 +180,10 @@ impl PreviewPane {
                 cx.emit(PreviewEvent::Run(action, Arc::clone(item)));
             }
             Does::Switch(key) => {
-                let mut off = self.host.config().preview.off.clone();
-                match offer.on {
-                    Some(true) => off.push(key.clone()),
-                    _ => off.retain(|have| have != key),
-                }
-                if let Err(problem) = self.host.set_config("preview.off", &json!(off)) {
+                if let Err(problem) = rows::switch(&self.host, key, offer.place == Place::Off) {
                     cx.emit(PreviewEvent::Trouble(problem, None));
                 }
+                self.stay_on(key);
             }
         }
         cx.notify();
@@ -130,15 +192,23 @@ impl PreviewPane {
     pub(super) fn offers_view(&self, ui: &Ui, cx: &mut Context<Self>) -> Option<AnyElement> {
         let at = self.offers?;
         let palette = ui.palette;
-        let heading = |text: String| {
+        let heading = |text: &str| {
             div()
                 .px(rems(ui.size.side))
                 .pt(rems(0.7))
                 .pb(rems(0.25))
                 .font_weight(palette.strong())
+                .child(text.to_string())
+        };
+        let quiet = |text: &'static str| {
+            div()
+                .px(rems(ui.size.side))
+                .py(rems(0.2))
+                .text_size(rems(ui.size.small))
+                .text_color(palette.muted)
                 .child(text)
         };
-        let name = self.item.as_ref().map(|item| item.name.clone());
+        let offers = self.offers();
         let mut page = div()
             .id("offers")
             .size_full()
@@ -146,58 +216,105 @@ impl PreviewPane {
             .p(rems(ui.size.pane))
             .flex()
             .flex_col();
-        let mut new = false;
-        for (index, offer) in self.offers().into_iter().enumerate() {
-            if index == 0 && offer.on.is_some() {
-                let name = name.clone().unwrap_or_default();
-                page = page.child(heading(format!("Previews of {name}")));
+        for (place, title, empty) in [
+            (Place::Top, "Upper row", Some("Nothing is left up here")),
+            (
+                Place::Bottom,
+                "Lower row",
+                Some("Move a preview down here, and you see two at once"),
+            ),
+            (Place::Off, "Off", None),
+            (Place::New, "Add your own", None),
+        ] {
+            let here = offers
+                .iter()
+                .enumerate()
+                .filter(|(_, offer)| offer.place == place)
+                .map(|(index, offer)| self.offer_row(index, offer, index == at, ui, cx))
+                .collect::<Vec<_>>();
+            if here.is_empty() && empty.is_none() {
+                continue;
             }
-            if offer.on.is_none() && !new {
-                new = true;
-                page = page.child(heading("Add your own".to_string()));
-            }
-            let selected = index == at;
-            let quiet = match selected && self.focused {
-                true => palette.select_ink.opacity(0.85),
-                false => palette.muted,
-            };
-            let (sign, color) = match offer.on {
-                Some(true) => ("\u{f205}", palette.accent),
-                Some(false) => ("\u{f204}", palette.muted),
-                None => ("\u{f067}", palette.muted),
-            };
-            let color = if selected && self.focused {
-                quiet
-            } else {
-                color
-            };
-            page = page.child(
-                row(("offer", index), selected, self.focused, ui)
-                    .rounded(palette.corner())
-                    .when(offer.on == Some(false), |row| row.opacity(0.75))
-                    .child(match &offer.icon {
-                        Some(own) => icon(own, &offer.title, ui).text_color(quiet),
-                        None => glyph("\u{f06e}", ui).text_color(quiet),
-                    })
-                    .child(div().flex_none().child(offer.title.clone()))
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .truncate()
-                            .text_size(rems(ui.size.small))
-                            .text_color(quiet)
-                            .child(offer.about.clone()),
-                    )
-                    .child(
-                        glyph(sign, ui)
-                            .w(rems(ui.size.icon * 1.6))
-                            .text_size(rems(ui.size.icon * 1.4))
-                            .text_color(color),
-                    )
-                    .on_click(cx.listener(move |this, _, _, cx| this.take_offer(index, cx))),
-            );
+            let none = here.is_empty().then_some(empty).flatten();
+            page = page
+                .child(heading(title))
+                .children(none.map(quiet))
+                .children(here);
         }
+        let key = |command: Command| {
+            let key = ui.keymap.chord(command);
+            key.map(|key| keycap(key, ui.lit(key), ui))
+        };
+        page = page.child(
+            quiet("Move, also between the rows. It holds for every item.")
+                .pt(rems(0.9))
+                .flex()
+                .items_center()
+                .gap(rems(0.35))
+                .children(key(Command::MoveUp))
+                .children(key(Command::MoveDown)),
+        );
         Some(page.into_any_element())
+    }
+
+    fn offer_row(
+        &self,
+        index: usize,
+        offer: &Offer,
+        selected: bool,
+        ui: &Ui,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let palette = ui.palette;
+        let strong = selected && self.focused;
+        let quiet = match strong {
+            true => palette.select_ink.opacity(0.85),
+            false => palette.muted,
+        };
+        let (switch, color) = match offer.place {
+            Place::Top | Place::Bottom => ("\u{f205}", palette.accent),
+            Place::Off => ("\u{f204}", palette.muted),
+            Place::New => ("\u{f067}", palette.muted),
+        };
+        let moves = selected && matches!(offer.place, Place::Top | Place::Bottom);
+        let step = |id: &'static str, command: Command, down: bool| {
+            Button::new(id, "", Kind::Tool)
+                .title(command.title())
+                .icon(sign(command.icon()))
+                .on_click(cx.listener(move |this, _, _, cx| this.move_offer(index, down, cx)))
+        };
+        let steps = moves.then(|| {
+            div()
+                .flex_none()
+                .flex()
+                .child(step("offer-up", Command::MoveUp, false))
+                .child(step("offer-down", Command::MoveDown, true))
+        });
+        row(("offer", index), selected, self.focused, ui)
+            .rounded(palette.corner())
+            .when(offer.place == Place::Off, |row| row.opacity(0.75))
+            .child(match &offer.icon {
+                Some(own) => icon(own, &offer.title, ui).text_color(quiet),
+                None => glyph("\u{f06e}", ui).text_color(quiet),
+            })
+            .child(div().flex_none().child(offer.title.clone()))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .truncate()
+                    .text_size(rems(ui.size.small))
+                    .text_color(quiet)
+                    .child(offer.about.clone()),
+            )
+            .children(steps)
+            .child(
+                glyph(switch, ui)
+                    .w(rems(ui.size.icon * 1.6))
+                    .text_size(rems(ui.size.icon * 1.4))
+                    .text_color(if strong { quiet } else { color }),
+            )
+            .on_click(cx.listener(move |this, _, _, cx| this.take_offer(index, cx)))
+            .into_any_element()
     }
 }

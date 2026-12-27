@@ -10,6 +10,7 @@ use crate::{
         glyph, icon, item_icon, language, problem_card, row, spinner, tag, tip, Button, Kind, Pane,
         TabState, TabStrip, TabView,
     },
+    context::Spot,
     pictures::Subject,
     preview::live::State,
     theme::MONO,
@@ -17,7 +18,8 @@ use crate::{
 };
 use gpui::{
     div, img, list, prelude::*, rems, AnyElement, Context, Div, FontWeight, HighlightStyle,
-    ImageSource, MouseButton, SharedString, Stateful, StyleRefinement, StyledText, Window,
+    ImageSource, MouseButton, MouseDownEvent, SharedString, Stateful, StyleRefinement, StyledText,
+    Window,
 };
 use gpui_component::{scroll::ScrollableElement as _, text::TextView};
 use navgator_core::{
@@ -57,7 +59,7 @@ impl PreviewPane {
             .items_center()
             .gap(rems(0.6));
         let Some(item) = &self.item else {
-            return row.child("Nothing selected");
+            return row.child(if self.below { "" } else { "Nothing selected" });
         };
         let shown = self.strip.visible();
         let tabs = shown.iter().map(|slot| TabView {
@@ -75,41 +77,60 @@ impl PreviewPane {
             cx.emit(PreviewEvent::Focus);
             this.pick(*at, cx);
         });
-        let strip = TabStrip::new("tabs", tabs.collect(), at, move |at, window, cx| {
-            pick(&at, window, cx);
+        let keys = self.shown();
+        let menu = cx.listener(move |_: &mut Self, (at, place): &(usize, _), _, cx| {
+            if let Some(key) = keys.get(*at) {
+                cx.emit(PreviewEvent::Menu(Spot::Tab(key.clone()), *place));
+            }
         });
-        row.child(item_icon(item, None, ui))
-            .child(
-                div()
-                    .flex_shrink(1.)
-                    .min_w(rems(3.))
-                    .truncate()
-                    .text_size(rems(ui.size.text + 0.1))
-                    .font_weight(ui.palette.strong())
-                    .child(item.name.clone()),
-            )
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .flex()
-                    .items_center()
-                    .gap(rems(0.2))
-                    .child(div().min_w_0().child(strip.track_scroll(&self.tabs_scroll)))
-                    .child(Button::of(Command::AddPreview, Kind::Tool).on(self.offers.is_some())),
-            )
-            .child(
-                div()
-                    .flex_none()
-                    .flex()
-                    .items_center()
-                    .child(Button::of(Command::CopyPath, Kind::Tool))
-                    .when(item.url.is_some(), |tools| {
-                        tools.child(Button::of(Command::OpenPage, Kind::Tool))
-                    })
-                    .child(Button::of(Command::Actions, Kind::Tool))
-                    .child(Button::of(Command::WidePreview, Kind::Tool)),
-            )
+        let id = if self.below { "tabs-below" } else { "tabs" };
+        let strip = TabStrip::new(id, tabs.collect(), at, move |at, window, cx| {
+            pick(&at, window, cx);
+        })
+        .on_menu(move |at, place, window, cx| menu(&(at, place), window, cx))
+        .track_scroll(&self.tabs_scroll);
+        // What is about the item stands in the upper row.
+        if self.below {
+            return row.child(div().flex_1().min_w_0().child(strip));
+        }
+        row.on_mouse_down(
+            MouseButton::Right,
+            cx.listener(|_, event: &MouseDownEvent, _, cx| {
+                cx.emit(PreviewEvent::Menu(Spot::Item, event.position));
+            }),
+        )
+        .child(item_icon(item, None, ui))
+        .child(
+            div()
+                .flex_shrink(1.)
+                .min_w(rems(3.))
+                .truncate()
+                .text_size(rems(ui.size.text + 0.1))
+                .font_weight(ui.palette.strong())
+                .child(item.name.clone()),
+        )
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .flex()
+                .items_center()
+                .gap(rems(0.2))
+                .child(div().min_w_0().child(strip))
+                .child(Button::of(Command::AddPreview, Kind::Tool).on(self.offers.is_some())),
+        )
+        .child(
+            div()
+                .flex_none()
+                .flex()
+                .items_center()
+                .child(Button::of(Command::CopyPath, Kind::Tool))
+                .when(item.url.is_some(), |tools| {
+                    tools.child(Button::of(Command::OpenPage, Kind::Tool))
+                })
+                .child(Button::of(Command::Actions, Kind::Tool))
+                .child(Button::of(Command::WidePreview, Kind::Tool)),
+        )
     }
 
     fn body(&mut self, ui: &Ui, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
@@ -177,7 +198,7 @@ impl PreviewPane {
                 .text_size(rems(ui.size.text))
         };
         match piece {
-            Piece::Place => match &self.item {
+            Piece::Place => match self.item.as_ref().filter(|_| !self.below) {
                 Some(item) => block().child(self.place(item, ui)).into_any_element(),
                 None => div().into_any_element(),
             },
@@ -197,7 +218,11 @@ impl PreviewPane {
                 .items_center()
                 .gap(rems(0.7))
                 .text_color(palette.muted)
-                .child(Button::of(Command::FocusPreview, Kind::Primary).label("Look"))
+                .child(
+                    Button::of(Command::FocusPreview, Kind::Primary)
+                        .label("Look")
+                        .on_click(cx.listener(|_, _, _, cx| cx.emit(PreviewEvent::Focus))),
+                )
                 .child("This preview waits until you look at it")
                 .into_any_element(),
             Piece::Title(text) => block()
@@ -329,7 +354,12 @@ impl PreviewPane {
             Link::Url(_) => "\u{f08e}",
             Link::Action(_) => "\u{f0e7}",
         });
-        let view = frame(("link", at), goes.is_some(), selected, self.focused, ui)
+        let view = self
+            .with_menu(
+                at,
+                frame(("link", at), goes.is_some(), selected, self.focused, ui),
+                cx,
+            )
             .w_full()
             .rounded(palette.corner())
             .group("link")
@@ -375,6 +405,18 @@ impl PreviewPane {
         }
     }
 
+    fn with_menu(&self, at: usize, row: Stateful<Div>, cx: &mut Context<Self>) -> Stateful<Div> {
+        row.on_mouse_down(
+            MouseButton::Right,
+            cx.listener(move |this, event: &MouseDownEvent, _, cx| {
+                cx.stop_propagation();
+                if let Some(spot) = this.spot_at(at) {
+                    cx.emit(PreviewEvent::Menu(spot, event.position));
+                }
+            }),
+        )
+    }
+
     fn branch(&self, at: usize, branch: &Branch, ui: &Ui, cx: &mut Context<Self>) -> AnyElement {
         let palette = &ui.palette;
         let selected = self.cursor == Some(at);
@@ -403,7 +445,12 @@ impl PreviewPane {
             None => "",
         };
         let folds = branch.open.is_some();
-        let view = frame(("branch", at), folds, selected, self.focused, ui)
+        let view = self
+            .with_menu(
+                at,
+                frame(("branch", at), folds, selected, self.focused, ui),
+                cx,
+            )
             .w_full()
             .h(rems(ui.size.row * 0.86))
             .rounded(palette.corner())
@@ -602,7 +649,11 @@ impl Render for PreviewPane {
         self.hand_over(window, cx);
         let header = self.header(&ui, cx);
         div()
-            .id("preview")
+            .id(if self.below {
+                "preview-below"
+            } else {
+                "preview"
+            })
             .size_full()
             .track_focus(&self.focus)
             .on_key_down(cx.listener(Self::on_key))
@@ -610,7 +661,16 @@ impl Render for PreviewPane {
                 MouseButton::Left,
                 cx.listener(|_, _, _, cx| cx.emit(PreviewEvent::Focus)),
             )
-            .child(Pane::new("preview-pane", self.focused, header, body))
+            .child(Pane::new(
+                if self.below {
+                    "preview-pane-below"
+                } else {
+                    "preview-pane"
+                },
+                self.focused,
+                header,
+                body,
+            ))
     }
 }
 
@@ -618,6 +678,8 @@ impl PreviewPane {
     /// The keyboard goes from the pane to a page that appears, and back when
     /// it leaves. Nobody else loses it.
     fn hand_over(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        // A click into a page goes in, as Enter does.
+        self.inside |= self.sites.read(cx).is_focused(window, cx);
         let wanted = gpui::Focusable::focus_handle(self, cx);
         let had = self.held.replace(wanted.clone());
         let moves = had.is_some_and(|had| had != wanted && had.is_focused(window));

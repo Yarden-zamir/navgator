@@ -7,12 +7,13 @@ pub use edit::{EditKind, InlineEdit};
 
 use crate::{
     choice::{self, Choice},
-    search::{Changed, Search},
+    context::Spot,
+    search::{Changed, ChipMenu, Search},
     ui::Ui,
 };
 use gpui::{
-    prelude::*, Context, Entity, EventEmitter, ScrollHandle, ScrollStrategy, Subscription,
-    UniformListScrollHandle, Window,
+    prelude::*, Context, Entity, EventEmitter, Pixels, Point, ScrollHandle, ScrollStrategy,
+    Subscription, UniformListScrollHandle, Window,
 };
 use navgator_core::{
     catalog::{Catalog, Entry},
@@ -36,7 +37,7 @@ pub enum Line {
     Add,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq)]
 pub enum ListEvent {
     /// Another item is selected, or the same one has news.
     Selected,
@@ -46,6 +47,8 @@ pub enum ListEvent {
     Open,
     /// Show the actions.
     Actions,
+    /// The right button was pressed on this.
+    Menu(Spot, Point<Pixels>),
     /// The user clicked in here.
     Focus,
 }
@@ -93,6 +96,11 @@ impl EventEmitter<ListEvent> for ListPane {}
 impl ListPane {
     pub fn new(host: Arc<Host>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let search = cx.new(|cx| Search::new(window, cx));
+        cx.subscribe(&search, |_, _, ChipMenu(term, place): &ChipMenu, cx| {
+            cx.emit(ListEvent::Focus);
+            cx.emit(ListEvent::Menu(Spot::Chip(term.clone()), *place));
+        })
+        .detach();
         let changes = cx.subscribe(&search, |this, _, _: &Changed, cx| {
             this.deeds += 1;
             this.searched(cx);

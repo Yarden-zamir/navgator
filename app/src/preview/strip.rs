@@ -194,6 +194,16 @@ impl Strip {
         }
     }
 
+    /// The same without going around the ends. `false` when there is no tab.
+    pub fn turn(&mut self, by: isize) -> bool {
+        let to = self.at().checked_add_signed(by);
+        let to = to.filter(|to| *to < self.visible().len());
+        if let Some(to) = to {
+            self.pick(to);
+        }
+        to.is_some()
+    }
+
     /// There is something good to see. A tab that asks for it moves to the
     /// front and shows, unless the user is busy with another one. Only the
     /// first one takes the place on the screen: a view that changes twice under
@@ -206,10 +216,24 @@ impl Strip {
             .filter(|slot| slot.front.is_some())
             .count();
         let (touched, active) = (self.touched, self.active.as_deref() == Some(key));
+        let earlier = self
+            .visible()
+            .iter()
+            .position(|slot| slot.key == key)
+            .is_some_and(|at| at < self.at());
         let Some(slot) = self.slots.iter_mut().find(|slot| slot.key == key) else {
             return;
         };
         if !slot.of.tab.promote || slot.front.is_some() || slot.news {
+            return;
+        }
+        if slot.of.fixed {
+            // The user put the tabs in order, and the first one matters most.
+            if earlier && !touched {
+                self.active = Some(key.to_string());
+            } else {
+                slot.news = !active;
+            }
             return;
         }
         if !touched {
@@ -237,6 +261,7 @@ mod tests {
                 promote: id.contains("site"),
                 ..Tab::default()
             },
+            fixed: id.ends_with("fixed"),
         }
     }
 
@@ -301,6 +326,20 @@ mod tests {
         assert_eq!(show(&strip), "readme git *site");
         strip.step(1);
         assert_eq!(show(&strip), "*readme git site");
+    }
+
+    #[test]
+    fn the_order_of_the_user_holds() {
+        let mut first = strip(&["maybe-site-fixed", "readme"]);
+        assert_eq!(show(&first), "*readme");
+        answer(&mut first, "p/maybe-site-fixed", site(), true);
+        first.ready("p/maybe-site-fixed");
+        assert_eq!(show(&first), "*maybe-site-fixed readme");
+        let mut last = strip(&["readme", "site-fixed"]);
+        last.ready("p/site-fixed");
+        assert_eq!(show(&last), "*readme site-fixed!");
+        assert!(last.turn(1) && !last.turn(1), "it has an end");
+        assert!(last.turn(-1) && !last.turn(-1));
     }
 
     #[test]

@@ -25,6 +25,13 @@ const SETTINGS: f32 = 64.;
 #[derive(Clone)]
 struct Line;
 
+/// The drag of the line between the two rows of previews.
+#[derive(Clone)]
+struct RowLine;
+
+/// The share of the upper row, until the user drags the line.
+const UPPER: f32 = 0.6;
+
 struct Nothing;
 
 impl Render for Nothing {
@@ -100,7 +107,7 @@ impl Shell {
             list.width = list_width / rem;
             list.narrow = narrow;
         });
-        let shows = |pane: PaneId| !alone || self.pane == pane;
+        let shows = |list: bool| !alone || (self.pane == PaneId::List) == list;
         div()
             .id("panes")
             .relative()
@@ -114,12 +121,8 @@ impl Shell {
                 this.saved.list = Some(share.clamp(0.12, 0.75));
                 cx.notify();
             }))
-            .on_drop::<Line>(cx.listener(|this, _, window, cx| {
-                if let Err(problem) = this.saved.save(&this.host) {
-                    this.trouble(problem, window, cx);
-                }
-            }))
-            .when(shows(PaneId::List), |panes| {
+            .on_drop::<Line>(cx.listener(|this, _, window, cx| this.save_sizes(window, cx)))
+            .when(shows(true), |panes| {
                 panes.child(
                     div()
                         .flex_none()
@@ -130,15 +133,76 @@ impl Shell {
                 )
             })
             .when(!alone, |panes| panes.child(self.line(palette, cx)))
-            .when(shows(PaneId::Preview), |panes| {
-                panes.child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .h_full()
-                        .child(self.preview.clone().cached(full())),
-                )
+            .when(shows(false), |panes| {
+                panes.child(self.previews(palette, cx))
             })
+    }
+
+    /// The upper row, and the lower one when it has something.
+    fn previews(&self, palette: Palette, cx: &mut Context<Self>) -> impl IntoElement {
+        let two = self.has_below(cx);
+        let share = self.saved.rows.unwrap_or(UPPER);
+        let pane = |preview: &Entity<crate::preview::PreviewPane>, share: f32| {
+            div()
+                .flex_basis(relative(share))
+                .flex_grow(share)
+                .flex_shrink(1.)
+                .min_h_0()
+                .w_full()
+                .child(preview.clone().cached(full()))
+        };
+        div()
+            .id("previews")
+            .flex_1()
+            .min_w_0()
+            .h_full()
+            .flex()
+            .flex_col()
+            .on_drag_move::<RowLine>(cx.listener(|this, event: &DragMoveEvent<RowLine>, _, cx| {
+                let share =
+                    (event.event.position.y - event.bounds.top()) / event.bounds.size.height;
+                this.saved.rows = Some(share.clamp(0.15, 0.85));
+                cx.notify();
+            }))
+            .on_drop::<RowLine>(cx.listener(|this, _, window, cx| this.save_sizes(window, cx)))
+            .child(pane(&self.preview, if two { share } else { 1. }))
+            .when(two, |rows| {
+                rows.child(self.row_line(palette, cx))
+                    .child(pane(&self.below, 1. - share))
+            })
+    }
+
+    fn save_sizes(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Err(problem) = self.saved.save(&self.host) {
+            self.trouble(problem, window, cx);
+        }
+    }
+
+    /// As [`Self::line`], between the rows.
+    fn row_line(&self, palette: Palette, cx: &mut Context<Self>) -> impl IntoElement {
+        div()
+            .relative()
+            .flex_none()
+            .w_full()
+            .when(!palette.cards, |line| line.h(px(1.)).bg(palette.hairline))
+            .child(
+                div()
+                    .id("row-line")
+                    .absolute()
+                    .left_0()
+                    .right_0()
+                    .top(px(-4.))
+                    .h(px(9.))
+                    .cursor(CursorStyle::ResizeUpDown)
+                    .on_drag(RowLine, |_, _, _, cx| cx.new(|_| Nothing))
+                    .on_click(cx.listener(|this, event: &gpui::ClickEvent, window, cx| {
+                        if event.click_count() == 2 {
+                            this.saved.rows = None;
+                            this.save_sizes(window, cx);
+                            cx.notify();
+                        }
+                    })),
+            )
     }
 
     /// A thin line with a wider area to grab. Two clicks restore it.
@@ -161,9 +225,7 @@ impl Shell {
                     .on_click(cx.listener(|this, event: &gpui::ClickEvent, window, cx| {
                         if event.click_count() == 2 {
                             this.saved.list = None;
-                            if let Err(problem) = this.saved.save(&this.host) {
-                                this.trouble(problem, window, cx);
-                            }
+                            this.save_sizes(window, cx);
                             cx.notify();
                         }
                     })),
@@ -312,7 +374,7 @@ impl Shell {
         }
         let mut hints = Vec::new();
         let target = self.target.as_ref();
-        if self.pane == PaneId::Preview {
+        if self.pane != PaneId::List {
             hints.push(named(Command::Back, "Back to the list"));
         } else if list.choice().is_some() {
             hints.push(named(Command::Open, "Do it"));
@@ -340,7 +402,7 @@ impl Shell {
         }
         if target.is_some() {
             if self.pane == PaneId::List {
-                hints.push(named(Command::NextPane, "Preview"));
+                hints.push(named(Command::LookInside, "Preview"));
             } else {
                 hints.push(own(Command::NextTab));
             }
@@ -356,7 +418,7 @@ impl Shell {
     fn held_keys(&self, ui: &Ui) -> Vec<AnyElement> {
         let place = match self.pane {
             PaneId::List => Where::List,
-            PaneId::Preview => Where::Preview,
+            _ => Where::Preview,
         };
         let mut seen = std::collections::HashSet::new();
         let mut keys = ui
@@ -430,6 +492,9 @@ impl Shell {
 
     fn above(&self, ui: &Ui, cx: &mut Context<Self>) -> Option<AnyElement> {
         let card = match self.overlay.as_ref()? {
+            Overlay::Menu(menu) if menu.place.is_some() => {
+                return Some(self.context_card(menu, ui, cx));
+            }
             Overlay::Menu(menu) => self.menu_card(menu, ui, cx),
             Overlay::Actions(menu) => self.action_menu_card(menu, ui, cx),
             Overlay::Themes(at) => self.themes_card(*at, ui, cx),

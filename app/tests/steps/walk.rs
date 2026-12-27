@@ -33,12 +33,12 @@ pub fn fold_and_go_on(ui: &mut Ui) {
 }
 
 pub fn tree(ui: &mut Ui) {
-    ui.keys("right");
+    ui.keys("alt-right");
     assert_eq!(ui.selected(), "tidepool", "unfolding stays on the repo");
-    ui.keys("right");
+    ui.keys("alt-right");
     let child = ui.selected();
     assert!(child.starts_with("  "), "{child}");
-    ui.keys("down right");
+    ui.keys("down alt-right");
     assert!(ui.selected().starts_with("  "), "a leaf has nothing inside");
     ui.shot("tree");
     ui.keys("left");
@@ -51,12 +51,12 @@ pub fn tree(ui: &mut Ui) {
 
 pub fn siblings(ui: &mut Ui) {
     let second = ui.rows()[1].clone();
-    ui.keys("right alt-down");
+    ui.keys("alt-right alt-down");
     assert_eq!(ui.selected(), second);
     ui.keys("alt-up");
     assert_eq!(ui.selected(), "tidepool");
     // From the last child, go on outside instead of getting stuck.
-    ui.keys("right alt-down alt-down alt-down");
+    ui.keys("alt-right alt-down alt-down alt-down");
     assert_eq!(ui.selected(), second);
 }
 
@@ -98,7 +98,7 @@ pub fn stands_for(ui: &mut Ui) {
         Some("moon-phase"),
         "what the row names"
     );
-    ui.keys("right");
+    ui.keys("alt-right");
     assert_eq!(
         target(ui).as_deref(),
         Some("tidepool"),
@@ -288,7 +288,64 @@ pub fn clicks(ui: &mut Ui) {
     ui.cx
         .simulate_mouse_down(window, at, MouseButton::Right, Modifiers::default());
     ui.settle();
-    assert_eq!(ui.above(), "actions");
+    assert_eq!(ui.above(), "menu");
     ui.keys("escape");
     ui.shot("hover");
+}
+
+/// Take the row at the pointer of a menu by its label.
+fn choose(ui: &mut Ui, label: &str) {
+    assert_eq!(ui.above(), "menu");
+    ui.text(label);
+    ui.keys("enter");
+}
+
+pub fn menus(ui: &mut Ui) {
+    let press = |ui: &mut Ui, x: f32, y: f32| {
+        let at = point(px(x), px(y));
+        let window = ui.window;
+        ui.cx
+            .simulate_mouse_down(window, at, MouseButton::Right, Modifiers::default());
+        ui.settle();
+    };
+    press(ui, 200., 36. + 4. + 24.5 * 1.5);
+    let second = ui.rows()[1].clone();
+    assert_eq!(ui.selected(), second, "the menu is for the row under it");
+    ui.shot("context");
+    ui.click(1000., 700.);
+    assert_eq!(ui.above(), "nothing", "a click beside it closes it");
+    ui.keys("shift-f10");
+    choose(ui, "copy path");
+    assert!(ui.toast().starts_with("Copied"), "{}", ui.toast());
+    // Where no item is, it is about the list.
+    press(ui, 200., 700.);
+    choose(ui, "unfold everything");
+    assert!(ui.rows().iter().any(|row| row.starts_with(' ')));
+    ui.keys("cmd-shift-left");
+    // A filter turns around and goes.
+    ui.text("is:dirty ");
+    let some = ui.rows();
+    press(ui, 90., 18.);
+    choose(ui, "leave out");
+    assert_eq!(ui.query().trim(), "!is:dirty");
+    assert_ne!(ui.rows(), some);
+    press(ui, 90., 18.);
+    choose(ui, "remove");
+    assert_eq!(ui.query(), "");
+}
+
+pub fn into_the_preview(ui: &mut Ui) {
+    use navgator_app::shell::PaneId;
+    let pane = |ui: &mut Ui| ui.with(|shell, _, _| shell.pane);
+    ui.keys("right");
+    assert_eq!(pane(ui), PaneId::Preview);
+    ui.keys("left");
+    assert_eq!(pane(ui), PaneId::List, "the first tab is beside the list");
+    assert!(
+        !ui.rows().iter().any(|row| row.starts_with(' ')),
+        "it folds nothing"
+    );
+    ui.text(">row comp");
+    ui.keys("right");
+    assert_eq!(pane(ui), PaneId::List, "a command has no preview");
 }

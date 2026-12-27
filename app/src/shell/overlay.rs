@@ -2,7 +2,7 @@
 
 use super::{ActionMenu, CreateSheet, Form, Page, Shell};
 use crate::choice::{self, Choice};
-use gpui::{px, Context, Entity, Keystroke, SharedString, Window};
+use gpui::{px, Context, Entity, Keystroke, Pixels, Point, SharedString, Window};
 use navgator_core::{
     command::{Chord, Command},
     item::Item,
@@ -19,6 +19,8 @@ pub struct Menu {
     /// The choices that fit the text.
     pub shown: Vec<usize>,
     pub at: usize,
+    /// At the pointer. Without it, it is a dialog.
+    pub place: Option<Point<Pixels>>,
 }
 
 /// What failed, to try it again.
@@ -134,6 +136,7 @@ impl Shell {
             choices,
             text: String::new(),
             at: on.unwrap_or(0),
+            place: None,
         };
         self.show_overlay(Overlay::Menu(menu), window, cx);
     }

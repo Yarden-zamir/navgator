@@ -3,8 +3,8 @@
 use super::{icon, spinner, tip, Button, Kind};
 use crate::ui::{Does, Ui};
 use gpui::{
-    div, prelude::*, px, rems, App, CursorStyle, FontWeight, IntoElement, ScrollHandle,
-    SharedString, Window,
+    div, prelude::*, px, rems, App, CursorStyle, FontWeight, IntoElement, MouseButton, Pixels,
+    Point, ScrollHandle, SharedString, Window,
 };
 use navgator_core::item::Icon;
 use std::rc::Rc;
@@ -28,6 +28,7 @@ pub struct TabView {
 }
 
 type Pick = Rc<dyn Fn(usize, &mut Window, &mut App)>;
+type Menu = Rc<dyn Fn(usize, Point<Pixels>, &mut Window, &mut App)>;
 
 #[derive(IntoElement)]
 pub struct TabStrip {
@@ -35,6 +36,7 @@ pub struct TabStrip {
     tabs: Vec<TabView>,
     active: usize,
     pick: Pick,
+    menu: Option<Menu>,
     add: Option<Does>,
     scroll: Option<ScrollHandle>,
 }
@@ -51,6 +53,7 @@ impl TabStrip {
             tabs,
             active,
             pick: Rc::new(pick),
+            menu: None,
             add: None,
             scroll: None,
         }
@@ -60,6 +63,15 @@ impl TabStrip {
     #[allow(clippy::should_implement_trait)] // It builds a strip and adds up nothing.
     pub fn add(mut self, does: impl Into<Does>) -> Self {
         self.add = Some(does.into());
+        self
+    }
+
+    /// The right button on a tab.
+    pub fn on_menu(
+        mut self,
+        menu: impl Fn(usize, Point<Pixels>, &mut Window, &mut App) + 'static,
+    ) -> Self {
+        self.menu = Some(Rc::new(menu));
         self
     }
 
@@ -77,6 +89,7 @@ impl RenderOnce for TabStrip {
         let tabs = self.tabs.into_iter().enumerate().map(|(index, tab)| {
             let active = index == self.active;
             let pick = Rc::clone(&self.pick);
+            let menu = self.menu.clone();
             let sign = match tab.state {
                 TabState::Loading => Some(spinner(format!("{id}-{index}"), cx).into_any_element()),
                 TabState::Failed => Some(
@@ -126,6 +139,12 @@ impl RenderOnce for TabStrip {
                 .on_click(move |_, window, cx| {
                     cx.stop_propagation();
                     pick(index, window, cx);
+                })
+                .when_some(menu, |view, menu| {
+                    view.on_mouse_down(MouseButton::Right, move |event, window, cx| {
+                        cx.stop_propagation();
+                        menu(index, event.position, window, cx);
+                    })
                 })
         });
         let tabs = tabs.collect::<Vec<_>>();

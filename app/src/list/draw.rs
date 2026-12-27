@@ -4,13 +4,15 @@ use super::{Line, ListEvent, ListPane};
 use crate::{
     choice,
     components::{glyph, icon, item_icon, keycap, row, spinner, tag, tip, Button, Kind, Pane},
+    context::Spot,
     theme::{eyes, hue_of, MONO},
     time::age,
     ui::{Does, Ui},
 };
 use gpui::{
     deferred, div, prelude::*, px, rems, uniform_list, AnyElement, ClickEvent, Context,
-    CursorStyle, Div, FontWeight, HighlightStyle, MouseButton, Stateful, StyledText, Window,
+    CursorStyle, Div, FontWeight, HighlightStyle, MouseButton, MouseDownEvent, Stateful,
+    StyledText, Window,
 };
 use navgator_core::{
     catalog::Entry,
@@ -39,6 +41,12 @@ impl Render for ListPane {
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(|_, _, _, cx| cx.emit(ListEvent::Focus)),
+            )
+            .on_mouse_down(
+                MouseButton::Right,
+                cx.listener(|_, event: &MouseDownEvent, _, cx| {
+                    cx.emit(ListEvent::Menu(Spot::List, event.position));
+                }),
             )
             .child(Pane::new("list-pane", self.focused, header, body))
     }
@@ -222,7 +230,7 @@ impl ListPane {
         }
     }
 
-    /// One click selects, two open, the right button shows the actions.
+    /// One click selects, two open, the right button shows a menu.
     fn clicks(&self, at: usize, row: Stateful<Div>, cx: &mut Context<Self>) -> Stateful<Div> {
         row.on_click(cx.listener(move |this, event: &ClickEvent, _, cx| {
             cx.emit(ListEvent::Focus);
@@ -235,10 +243,17 @@ impl ListPane {
         }))
         .on_mouse_down(
             MouseButton::Right,
-            cx.listener(move |this, _, _, cx| {
+            cx.listener(move |this, event: &MouseDownEvent, _, cx| {
+                cx.stop_propagation();
                 cx.emit(ListEvent::Focus);
-                this.select(at, cx);
-                cx.emit(ListEvent::Actions);
+                let spot = match this.row_at(at) {
+                    Some(_) => {
+                        this.select(at, cx);
+                        Spot::Item
+                    }
+                    None => Spot::List,
+                };
+                cx.emit(ListEvent::Menu(spot, event.position));
             }),
         )
     }
@@ -521,12 +536,23 @@ impl ListPane {
             .map(|(index, name)| {
                 let on = asked(name);
                 let term = format!("#{name}");
+                let own = name.clone();
                 let short = name.rsplit('/').next().unwrap_or(name).to_string();
                 div()
                     .id(("tag", at * 4 + index))
                     .flex_none()
                     .cursor(CursorStyle::PointingHand)
                     .tooltip(tip(format!("Only {term}"), None))
+                    .on_mouse_down(
+                        MouseButton::Right,
+                        cx.listener(move |this, event: &MouseDownEvent, _, cx| {
+                            cx.stop_propagation();
+                            cx.emit(ListEvent::Focus);
+                            // "Edit tags" is for the selected item.
+                            this.select(at, cx);
+                            cx.emit(ListEvent::Menu(Spot::Tag(own.clone()), event.position));
+                        }),
+                    )
                     .on_click(cx.listener(move |this, _, window, cx| {
                         cx.stop_propagation();
                         this.search
@@ -624,7 +650,7 @@ impl ListPane {
                     cx.stop_propagation();
                     cx.emit(ListEvent::Focus);
                     this.select(at, cx);
-                    cx.emit(event);
+                    cx.emit(event.clone());
                 }))
         };
         div()
