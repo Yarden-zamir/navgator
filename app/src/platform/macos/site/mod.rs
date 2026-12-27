@@ -334,6 +334,13 @@ impl Sites {
         }
     }
 
+    /// Scroll a page that does not have the keyboard, by lines of text.
+    pub fn scroll(&self, url: &str, lines: f32) {
+        if let Some(at) = self.at(url) {
+            self.pages[at].page.scroll(lines * 20.);
+        }
+    }
+
     /// Whether [`Self::step`] leads somewhere: back, and forward.
     pub fn steps(&self, url: &str) -> (bool, bool) {
         self.at(url)

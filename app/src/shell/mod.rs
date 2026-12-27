@@ -3,6 +3,7 @@
 mod cards;
 mod commands;
 mod config;
+mod context;
 mod create;
 mod draw;
 mod form;
@@ -59,6 +60,8 @@ const PATIENCE: Duration = Duration::from_secs(4);
 pub enum PaneId {
     List,
     Preview,
+    /// The lower row of previews.
+    Below,
 }
 
 /// Who asked waits for this. Dropping it means that the user did not choose.
@@ -156,6 +159,8 @@ pub struct Shell {
     config: Arc<Config>,
     pub list: Entity<ListPane>,
     pub preview: Entity<PreviewPane>,
+    /// The lower row of previews. It shows only when it has some.
+    pub below: Entity<PreviewPane>,
     pub pane: PaneId,
     pub overlay: Option<Overlay>,
     pub toast: Option<Toast>,
@@ -203,7 +208,8 @@ impl Shell {
             let _ = send.send(News::Changed(change.clone()));
         });
         let list = cx.new(|cx| ListPane::new(Arc::clone(&host), window, cx));
-        let preview = cx.new(|cx| PreviewPane::new(Arc::clone(&host), window, cx));
+        let preview = cx.new(|cx| PreviewPane::new(Arc::clone(&host), false, window, cx));
+        let below = cx.new(|cx| PreviewPane::new(Arc::clone(&host), true, window, cx));
         let this = cx.weak_entity();
         Ui::on_run(cx, move |does, window, cx| {
             // Without the shell, nobody can do anything.
@@ -212,6 +218,14 @@ impl Shell {
         let subscriptions = vec![
             cx.subscribe_in(&list, window, Self::on_list),
             cx.subscribe_in(&preview, window, Self::on_preview),
+            cx.subscribe_in(&below, window, Self::on_preview),
+            // It comes and goes with what it has to show.
+            cx.observe_in(&below, window, |this, _, window, cx| {
+                if this.pane == PaneId::Below && !this.has_below(cx) {
+                    this.focus(PaneId::Preview, window, cx);
+                }
+                cx.notify();
+            }),
             cx.observe_window_activation(window, |this, window, cx| {
                 if !window.is_window_active() && this.visible {
                     this.blurred(window, cx);
@@ -232,6 +246,7 @@ impl Shell {
             config: host.config(),
             list,
             preview,
+            below,
             pane: PaneId::List,
             overlay: None,
             toast: None,
@@ -452,8 +467,9 @@ impl Shell {
     /// Another plugin may do other things with the selected item.
     fn ask_plugins_again(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.target = None;
-        self.preview
-            .update(cx, |preview, cx| preview.show(None, window, cx));
+        for preview in [self.preview.clone(), self.below.clone()] {
+            preview.update(cx, |preview, cx| preview.show(None, window, cx));
+        }
         self.selected(window, cx);
     }
 
@@ -498,18 +514,28 @@ impl Shell {
             ListEvent::Open => self.open(window, cx),
             ListEvent::Actions => self.show_actions(window, cx),
             ListEvent::Focus => self.focus(PaneId::List, window, cx),
+            ListEvent::Menu(spot, place) => self.show_context(spot, Some(*place), window, cx),
         }
     }
 
     fn on_preview(
         &mut self,
-        _: &Entity<PreviewPane>,
+        from: &Entity<PreviewPane>,
         event: &PreviewEvent,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         match event {
+            PreviewEvent::Focus if *from == self.below => self.focus(PaneId::Below, window, cx),
             PreviewEvent::Focus => self.focus(PaneId::Preview, window, cx),
+            // The rows are one path: the list, the upper row, the lower row.
+            PreviewEvent::Beyond(by) => match (*from == self.below, *by > 0) {
+                (false, true) if self.has_below(cx) => self.focus(PaneId::Below, window, cx),
+                (false, false) => self.focus(PaneId::List, window, cx),
+                (true, false) => self.focus(PaneId::Preview, window, cx),
+                _ => {}
+            },
+            PreviewEvent::Menu(spot, place) => self.show_context(spot, Some(*place), window, cx),
             PreviewEvent::Go(id) => {
                 let id = id.clone();
                 self.go(id, window, cx);
@@ -565,8 +591,9 @@ impl Shell {
                 list.acting = target;
             });
         }
-        self.preview
-            .update(cx, |preview, cx| preview.show(item, window, cx));
+        for preview in [self.preview.clone(), self.below.clone()] {
+            preview.update(cx, |preview, cx| preview.show(item.clone(), window, cx));
+        }
         cx.notify();
     }
 
@@ -585,16 +612,32 @@ impl Shell {
     fn mark_panes(&self, cx: &mut Context<Self>) {
         let free = !matches!(self.overlay, Some(Overlay::Settings(_)));
         let list = free && self.pane == PaneId::List;
-        let preview = free && self.pane == PaneId::Preview;
         self.list.update(cx, |view, cx| {
             if view.focused != list {
                 view.focused = list;
                 cx.notify();
             }
         });
-        self.preview.update(cx, |view, cx| {
-            view.set_focused(preview, cx);
-        });
+        for (id, preview) in [
+            (PaneId::Preview, &self.preview),
+            (PaneId::Below, &self.below),
+        ] {
+            let focused = free && self.pane == id;
+            preview.update(cx, |view, cx| view.set_focused(focused, cx));
+        }
+    }
+
+    /// The row of previews with this name, else the upper one.
+    pub(super) fn preview_of(&self, pane: PaneId) -> &Entity<PreviewPane> {
+        match pane {
+            PaneId::Below => &self.below,
+            _ => &self.preview,
+        }
+    }
+
+    /// The lower row is on the screen.
+    pub(super) fn has_below(&self, cx: &gpui::App) -> bool {
+        self.below.read(cx).has_tabs()
     }
 
     /// Give the keyboard to the widget that the current state needs.
@@ -615,7 +658,7 @@ impl Shell {
                 })
             }
             None => {
-                let handle = self.preview.focus_handle(cx);
+                let handle = self.preview_of(self.pane).focus_handle(cx);
                 // It may be on something inside, such as a website.
                 if !handle.contains_focused(window, cx) {
                     window.focus(&handle, cx);
@@ -713,8 +756,9 @@ impl Shell {
         // The hotkey itself holds a modifier; that one shows no keys.
         self.hold.start(window.modifiers());
         self.apply_focus(window, cx);
-        self.preview
-            .update(cx, |preview, cx| preview.visible(true, cx));
+        for preview in [self.preview.clone(), self.below.clone()] {
+            preview.update(cx, |preview, cx| preview.visible(true, cx));
+        }
         if std::mem::take(&mut self.live_later) {
             self.search_beyond(window, cx);
         }
@@ -745,8 +789,9 @@ impl Shell {
             self.closing = true;
             FADE
         };
-        self.preview
-            .update(cx, |preview, cx| preview.visible(false, cx));
+        for preview in [self.preview.clone(), self.below.clone()] {
+            preview.update(cx, |preview, cx| preview.visible(false, cx));
+        }
         cx.notify();
         cx.spawn_in(window, async move |this, cx| {
             cx.background_executor().timer(wait).await;

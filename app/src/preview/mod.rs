@@ -1,27 +1,29 @@
 //! The right pane: the tabs of the selected item and what they show.
 //!
 //! `strip` knows which tab comes first, `pieces` turns a document into lines,
-//! `draw` draws them, `live` shows websites and `offers` turns previews on and
-//! off. This file loads documents and takes the keys.
+//! `draw` draws them, `live` shows websites, `rows` puts previews in the upper
+//! or the lower row and `offers` is the page where the user does it. Each row is
+//! a pane of its own. This file loads documents and takes the keys.
 
 mod draw;
 mod live;
 mod offers;
 mod pieces;
+pub mod rows;
 mod strip;
 #[cfg(target_family = "wasm")]
 mod web;
 
-use crate::ui::{Does, Ui};
+use crate::{context::Spot, ui::Ui};
 use gpui::{
     prelude::*, px, Context, EventEmitter, FocusHandle, Focusable, KeyDownEvent, ListOffset,
-    ListState, Pixels, ScrollHandle, Size, Subscription, Task, Window,
+    ListState, Pixels, Point, ScrollHandle, Size, Subscription, Task, Window,
 };
 use live::Sites;
 use navgator_core::{
     command::Command,
     doc::Link,
-    host::{Change, Host, Preview},
+    host::{Change, Host, Preview, TabOf},
     item::{Item, ItemId},
     plugin::{Action, Load},
     problem::Problem,
@@ -40,9 +42,12 @@ pub const KEYS: &[(&str, &[&str])] = &[
     ("Next or last row, or scroll", &["up", "down"]),
     ("Scroll by a page", &["pageup", "pagedown", "space"]),
     ("Go to the start or the end", &["cmd+up", "cmd+down"]),
-    ("Open the row", &["enter"]),
-    ("Unfold", &["right"]),
-    ("Fold, or go back to the list", &["left"]),
+    ("Open the row, or use the website", &["enter"]),
+    ("Unfold, or go to the next preview", &["right"]),
+    (
+        "Fold, or go to the previous preview and the list",
+        &["left"],
+    ),
     ("Back and forward in a website", &["cmd+[", "cmd+]"]),
 ];
 
@@ -51,6 +56,10 @@ pub const KEYS: &[(&str, &[&str])] = &[
 pub enum PreviewEvent {
     /// The user clicked in here.
     Focus,
+    /// The arrows left the row of tabs, to the right or to the left.
+    Beyond(isize),
+    /// The right button was pressed on this.
+    Menu(Spot, Point<Pixels>),
     /// Select this item in the list.
     Go(ItemId),
     /// Open this address in the browser.
@@ -72,6 +81,8 @@ enum News {
 
 pub struct PreviewPane {
     host: Arc<Host>,
+    /// The lower row.
+    below: bool,
     focus: FocusHandle,
     /// Change it with [`Self::set_focused`].
     pub focused: bool,
@@ -90,6 +101,8 @@ pub struct PreviewPane {
     sites: gpui::Entity<Sites>,
     /// Websites of strangers that the user agreed to load.
     agreed: BTreeSet<String>,
+    /// The website has the keyboard, not only the pane around it.
+    inside: bool,
     /// The panel is on the screen.
     visible: bool,
     /// What was selected while the panel was away.
@@ -109,17 +122,19 @@ pub struct PreviewPane {
 impl EventEmitter<PreviewEvent> for PreviewPane {}
 
 impl Focusable for PreviewPane {
-    /// The page takes the keyboard itself.
+    /// Once the user goes into a page, it takes the keyboard itself.
     fn focus_handle(&self, cx: &gpui::App) -> FocusHandle {
         let page = self
             .page()
+            .filter(|_| self.inside)
             .and_then(|_| self.sites.read(cx).focus_handle(cx));
         page.unwrap_or_else(|| self.focus.clone())
     }
 }
 
 impl PreviewPane {
-    pub fn new(host: Arc<Host>, window: &mut Window, cx: &mut Context<Self>) -> Self {
+    /// `below` makes the lower row.
+    pub fn new(host: Arc<Host>, below: bool, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let (news, incoming) = unbounded_channel();
         let send = news.clone();
         host.on_change(move |change| {
@@ -131,9 +146,8 @@ impl PreviewPane {
         Self::listen(incoming, cx);
         let sites = cx.new(live::open);
         let keymap = Arc::clone(&Ui::get(cx).keymap);
-        live::reserve_keys(&keymap, cx);
         let focus = cx.focus_handle();
-        let subscriptions = vec![
+        let mut subscriptions = vec![
             cx.subscribe(&sites, Self::on_site),
             // A click into a page gives it the keyboard behind our back.
             cx.on_focus_in(&focus, window, |this, _, cx| {
@@ -141,11 +155,16 @@ impl PreviewPane {
                     cx.emit(PreviewEvent::Focus);
                 }
             }),
-            Self::follow_keymap(cx),
             Self::intercept_page_keys(window, cx),
         ];
+        // The keys are the same for the pages of both rows.
+        if !below {
+            live::reserve_keys(&keymap, cx);
+            subscriptions.push(Self::follow_keymap(cx));
+        }
         Self {
             host,
+            below,
             focus,
             focused: false,
             item: None,
@@ -159,6 +178,7 @@ impl PreviewPane {
             offers: None,
             sites,
             agreed: BTreeSet::new(),
+            inside: false,
             visible: false,
             next: None,
             stopped: false,
@@ -241,10 +261,11 @@ impl PreviewPane {
             return self.refresh_tabs(cx);
         }
         self.offers = None;
+        self.inside = false;
         self.folds.clear();
         self.from = None;
         let item = self.item.clone();
-        let tabs = item.as_ref().map(|item| self.host.tabs(item));
+        let tabs = item.as_ref().map(|item| self.tabs(item));
         // The old one stops its loads when it goes.
         self.strip = Strip::new(tabs.unwrap_or_default());
         self.strip.change(|strip| {
@@ -263,10 +284,23 @@ impl PreviewPane {
         cx.notify();
     }
 
+    /// Those of this row.
+    fn tabs(&self, item: &Item) -> Vec<TabOf> {
+        let config = self.host.config();
+        let mut tabs = self.host.tabs(item);
+        tabs.retain(|tab| config.preview.is_below(&tab.key()) == self.below);
+        tabs
+    }
+
+    /// There is something in this row.
+    pub fn has_tabs(&self) -> bool {
+        !self.strip.visible().is_empty()
+    }
+
     /// The same item can have other tabs now, and other things in them.
     fn refresh_tabs(&mut self, cx: &mut Context<Self>) {
         let Some(item) = &self.item else { return };
-        self.strip.update(self.host.tabs(item));
+        self.strip.update(self.tabs(item));
         self.layout();
         if self.visible {
             self.load_soon(cx);
@@ -330,6 +364,7 @@ impl PreviewPane {
         let waits = self.strip.active().filter(waits);
         let key = waits.map(|slot| slot.key.clone());
         self.focused = focused;
+        self.inside &= focused;
         if let Some(key) = key.filter(|_| self.visible) {
             self.load(&key, cx);
         }
@@ -360,6 +395,83 @@ impl PreviewPane {
         true
     }
 
+    /// The user goes from the page back to the pane around it. `false` when
+    /// they were not in one.
+    pub fn leave_page(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let was = std::mem::take(&mut self.inside) || self.sites.read(cx).is_focused(window, cx);
+        if was {
+            window.focus(&self.focus, cx);
+            cx.notify();
+        }
+        was
+    }
+
+    /// To the next or the previous tab, and on to what is beside the tabs.
+    pub fn turn(&mut self, by: isize, cx: &mut Context<Self>) {
+        if self.offers.take().is_some() {
+            return cx.notify();
+        }
+        if self.strip.turn(by) {
+            self.picked(cx);
+        } else {
+            cx.emit(PreviewEvent::Beyond(by));
+        }
+    }
+
+    /// The keys of the tabs that the user sees, in order.
+    pub fn shown(&self) -> Vec<String> {
+        let shown = self.strip.visible().into_iter();
+        shown.map(|slot| slot.key.clone()).collect()
+    }
+
+    pub fn title_of(&self, key: &str) -> gpui::SharedString {
+        let slot = self.strip.slot(key);
+        slot.map(|slot| slot.of.tab.title.clone().into())
+            .unwrap_or_default()
+    }
+
+    /// The menu for what the keyboard is on: the row, else the tab.
+    pub fn spot(&self) -> Option<Spot> {
+        let row = self.cursor.and_then(|at| self.spot_at(at));
+        row.or_else(|| Some(Spot::Tab(self.strip.active()?.key.clone())))
+    }
+
+    /// What the right button can do with a piece.
+    fn spot_at(&self, at: usize) -> Option<Spot> {
+        match self.pieces.get(at)? {
+            Piece::Row(row) => Some(match (&row.to, &self.item) {
+                (Some(to), Some(item)) => {
+                    Spot::Link(self.whole(to), row.text.clone(), Arc::clone(item))
+                }
+                _ => Spot::Text(row.text.clone(), "text"),
+            }),
+            Piece::Node(branch) => {
+                let path = branch.key.trim_start_matches('/').to_string();
+                Some(Spot::Text(path, "path"))
+            }
+            _ => None,
+        }
+    }
+
+    /// A plugin speaks of its own actions without saying so.
+    fn whole(&self, link: &Link) -> Link {
+        let mut link = link.clone();
+        if let (Link::Action(action), Some(slot)) = (&mut link, self.strip.active()) {
+            if action.plugin.is_empty() {
+                action.plugin.clone_from(&slot.of.plugin);
+            }
+        }
+        link
+    }
+
+    /// Look again for this tab.
+    pub fn reload_tab(&mut self, key: &str, cx: &mut Context<Self>) {
+        if let Some(at) = self.shown().iter().position(|have| have == key) {
+            self.pick(at, cx);
+            self.reload(cx);
+        }
+    }
+
     /// The pane has the keyboard and does something with arrows and letters, or
     /// a page in it does.
     pub fn takes_keys(&self, window: &Window, cx: &gpui::App) -> bool {
@@ -369,7 +481,9 @@ impl PreviewPane {
     /// Scroll by lines while the preview has the keyboard.
     pub fn scroll_by(&mut self, lines: f32, window: &Window, cx: &mut Context<Self>) {
         self.strip.touched = true;
-        if lines.abs() > 1e5 {
+        if let Some(url) = self.page().map(|site| site.url.clone()) {
+            self.sites.read(cx).scroll(&url, lines);
+        } else if lines.abs() > 1e5 {
             // The end is far away, and nothing on the way is measured yet.
             match lines > 0. {
                 true => self.list.scroll_to_end(),
@@ -391,6 +505,7 @@ impl PreviewPane {
 
     /// Another tab is on the screen.
     fn picked(&mut self, cx: &mut Context<Self>) {
+        self.inside = false;
         self.layout();
         let load = self.strip.active().and_then(|slot| {
             let wanted = slot.phase == Phase::Waiting && self.may_ask(slot);
@@ -561,7 +676,9 @@ impl PreviewPane {
         if held.platform && matches!(key, "up" | "down") {
             self.scroll_by(if key == "up" { -1e6 } else { 1e6 }, window, cx);
         } else if held.modified() {
-            return;
+            if !self.offers_move(event, cx) {
+                return;
+            }
         } else if !self.offers_key(key, cx) {
             match key {
                 "up" => self.walk(-1, window, cx),
@@ -569,13 +686,9 @@ impl PreviewPane {
                 "pageup" => self.scroll_by(-20., window, cx),
                 "pagedown" | "space" => self.scroll_by(20., window, cx),
                 "enter" => self.enter(cx),
-                "right" => drop(self.fold(true)),
-                "left" if self.fold(false) => {}
-                // Back to where the user came from.
-                // The shell changes this pane, so it has to wait for its turn.
-                "left" => window.defer(cx, |window, cx| {
-                    Ui::run(&Does::Command(Command::FocusList), window, cx);
-                }),
+                "right" if !self.fold(true) => self.turn(1, cx),
+                "left" if !self.fold(false) => self.turn(-1, cx),
+                "right" | "left" => {}
                 _ => return,
             }
         }
@@ -621,6 +734,9 @@ impl PreviewPane {
         }
         if let Some(at) = self.cursor {
             self.follow(at, cx);
+        } else if self.page().is_some() {
+            // `hand_over` gives it the keyboard.
+            self.inside = self.sites.read(cx).focus_handle(cx).is_some();
         }
     }
 
@@ -638,15 +754,10 @@ impl PreviewPane {
             Some(piece) => match (piece.link(), &self.item) {
                 (Some(Link::Item(id)), _) => cx.emit(PreviewEvent::Go(id.clone())),
                 (Some(Link::Url(url)), _) => cx.emit(PreviewEvent::Url(url.clone())),
-                (Some(Link::Action(action)), Some(item)) => {
-                    let mut action = action.clone();
-                    if action.plugin.is_empty() {
-                        // A plugin speaks of its own actions.
-                        if let Some(slot) = self.strip.active() {
-                            action.plugin.clone_from(&slot.of.plugin);
-                        }
+                (Some(link @ Link::Action(_)), Some(item)) => {
+                    if let Link::Action(action) = self.whole(link) {
+                        cx.emit(PreviewEvent::Run(action, Arc::clone(item)));
                     }
-                    cx.emit(PreviewEvent::Run(action, Arc::clone(item)));
                 }
                 _ => {}
             },

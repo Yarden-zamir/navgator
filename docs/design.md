@@ -33,7 +33,7 @@ What the app does in detail, by number:
 
 ## List
 
-7. The list is a tree of any depth. Right unfolds, then goes inside. Left folds, else goes to the parent. Option with an arrow goes to the next item of the same level. A key never wraps around the ends.
+7. The list is a tree of any depth. Option+Right unfolds, then goes inside. Left folds, else goes to the parent. Right goes into the preview. Option with an arrow goes to the next item of the same level. A key never wraps around the ends.
 8. A folded repo names the worktree that made it recent, or its last worktree when it is bare, with the time of that worktree. Enter, the actions and Copy path are for that worktree. Unfold the repo by hand to act on the repo itself. A search that unfolds it changes nothing.
 9. Enter on a group folds or unfolds it.
 10. Folds during a search belong to that search.
@@ -54,7 +54,15 @@ What the app does in detail, by number:
 19. Every control is bound to a command or an action and shows its key from the keymap. A change in `[keys]` changes all of them.
 20. Holding cmd, ctrl or alt for 250 ms shows the keys that use it, in place and in the footer. Release hides them at once. A pressed key shows nothing. The modifier of the hotkey counts after its release.
 21. The pane with the keyboard has an accent frame, a header in another tone and a selection at full strength.
-22. Esc goes back one step: dialog, preview, search, panel.
+22. Esc goes back one step: dialog, website, preview, search, panel.
+
+## Preview
+
+- The list, the upper row of tabs and the lower one are one path for Left and Right. They fold and unfold first when the cursor is on a folder. Tab visits each pane.
+- `preview.top` and `preview.bottom` name previews by plugin and id. `bottom` makes the lower row, and both give the order. What they do not name follows in the order of the plugins. The lower row shows only while it has something, and the line above it can be dragged.
+- A website that becomes ready comes to the front by itself, unless the user gave it a place. Then it shows only in place of a later tab.
+- The arrows scroll a website and go on to the next tab. It gets the keyboard itself after Enter or a click, and Esc takes it back.
+- The right button, or `context-menu` for what the keyboard is on, shows what can be done with a row, a tab, a filter, a tag, a link, a website or the list. The menu holds nothing that has no other way.
 
 ## Actions
 

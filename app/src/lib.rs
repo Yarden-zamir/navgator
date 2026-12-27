@@ -3,6 +3,7 @@
 
 pub mod choice;
 pub mod components;
+pub mod context;
 pub mod keys;
 pub mod list;
 pub mod pictures;

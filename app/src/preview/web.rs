@@ -41,6 +41,8 @@ pub enum SiteEvent {
 #[derive(Default)]
 pub struct Sites {
     urls: BTreeMap<String, State>,
+    /// What is on the screen.
+    shown: Option<String>,
 }
 
 impl EventEmitter<SiteEvent> for Sites {}
@@ -95,6 +97,10 @@ impl Sites {
     ) -> Option<Result<AnyElement, Problem>> {
         if self.state(url) == Some(&State::Ready) {
             let url = url.to_string();
+            if self.shown.as_ref() != Some(&url) {
+                self.hide();
+                self.shown = Some(url.clone());
+            }
             let place = canvas(
                 |_, _, _| {},
                 move |bounds, (), _, _| frames::place(&url, bounds),
@@ -141,8 +147,15 @@ impl Sites {
         None
     }
 
+    /// The other row can still show one of its own.
     pub fn hide(&mut self) {
-        frames::hide();
+        if let Some(url) = self.shown.take() {
+            frames::hide(&url);
+        }
+    }
+
+    pub fn scroll(&self, url: &str, lines: f32) {
+        frames::scroll(url, lines);
     }
 
     pub fn look(&mut self, dark: bool, _: f32) {

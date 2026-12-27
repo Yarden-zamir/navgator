@@ -355,7 +355,7 @@ pub fn inline_under_row_positions(ui: &mut Ui) {
     ui.keys("escape");
 
     // 4. Nested worktree: expand first repo, move to child worktree, open tags.
-    ui.keys("cmd-up right down ctrl-t");
+    ui.keys("cmd-up alt-right down ctrl-t");
     assert!(ui.selected().starts_with("  "), "on nested worktree");
     ui.shot("inline-nested-tags");
     ui.keys("escape");
@@ -381,7 +381,7 @@ pub fn inline_under_row_positions(ui: &mut Ui) {
         let mut alt = Ui::open(&cfg, size(px(1280.), px(560.)));
         alt.keys("cmd-n");
         alt.picture(&format!("round2-{label}-create"));
-        alt.keys("escape right down ctrl-t");
+        alt.keys("escape alt-right down ctrl-t");
         alt.picture(&format!("round2-{label}-nested-tags"));
         alt.keys("escape cmd-down ctrl-t");
         alt.picture(&format!("round2-{label}-last-tags"));

@@ -11,11 +11,15 @@ use super::{
     PreviewEvent, PreviewPane,
 };
 use crate::{
-    components::{glyph, problem_card, spinner, Button, Kind},
+    components::{glyph, keycap, problem_card, spinner, Button, Kind},
+    context::Spot,
     theme::MONO,
     ui::Ui,
 };
-use gpui::{canvas, div, prelude::*, rems, AnyElement, Context, Div, Entity, Window};
+use gpui::{
+    canvas, div, prelude::*, rems, AnyElement, Context, Div, Entity, MouseButton, MouseDownEvent,
+    Window,
+};
 use navgator_core::{command::Command, item::Site, plugin::Load};
 use std::rc::Rc;
 
@@ -295,6 +299,31 @@ impl PreviewPane {
                     .text_color(palette.muted)
                     .child(shown),
             )
+            .when(self.focused, |bar| {
+                // Enter goes in, and the key for back comes out.
+                let (key, label) = match self.inside {
+                    true => (ui.key(&Command::Back.into()), "Leave the page"),
+                    false => ("enter".parse().ok(), "Use the page"),
+                };
+                bar.child(
+                    div()
+                        .flex_none()
+                        .flex()
+                        .items_center()
+                        .gap(rems(0.3))
+                        .text_size(rems(ui.size.small))
+                        .text_color(palette.muted)
+                        .children(key.map(|key| keycap(&key, false, ui)))
+                        .child(label),
+                )
+            })
+            .on_mouse_down(MouseButton::Right, {
+                let here = here.clone();
+                cx.listener(move |_, event: &MouseDownEvent, _, cx| {
+                    cx.stop_propagation();
+                    cx.emit(PreviewEvent::Menu(Spot::Site(here.clone()), event.position));
+                })
+            })
             .child(
                 Button::new("site-open", "", Kind::Tool)
                     .title("Open in the browser")

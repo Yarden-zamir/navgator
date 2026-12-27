@@ -203,7 +203,8 @@ impl Page {
         );
         parts.push(Part::Title(
             "Show these".into(),
-            "where an item has them".into(),
+            "where an item has them. The + beside the tabs puts them in two rows and in order"
+                .into(),
         ));
         for info in self.host.plugins() {
             let brings = self.brings.get(&info.id);
@@ -220,6 +221,10 @@ impl Page {
                     info.about.clone()
                 } else {
                     info.name.clone()
+                };
+                let about = match config.preview.is_below(&key) {
+                    true => format!("{about}, in the lower row"),
+                    false => about,
                 };
                 let mut row = Row::new(format!("tab:{key}"), name.clone())
                     .icon(info.icon.clone().or_else(|| sign("\u{f06e}")))

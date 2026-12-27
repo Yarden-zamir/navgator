@@ -61,10 +61,12 @@ pub enum Change {
 pub struct TabOf {
     pub plugin: String,
     pub tab: Tab,
+    /// The user gave it its place, so it does not move by itself.
+    pub fixed: bool,
 }
 
 impl TabOf {
-    /// Its name in `preview.off`.
+    /// Its name in the `[preview]` of the config.
     pub fn key(&self) -> String {
         format!("{}/{}", self.plugin, self.tab.id)
     }
@@ -906,6 +908,7 @@ impl Host {
 
     /// Also those that the user turned off.
     pub fn all_tabs(&self, item: &Item) -> Vec<TabOf> {
+        let rows = &self.config().preview;
         let mut tabs = self
             .all_plugins()
             .iter()
@@ -913,10 +916,17 @@ impl Host {
                 plugin.tabs(item).into_iter().map(|tab| TabOf {
                     plugin: info.id.clone(),
                     tab,
+                    fixed: false,
                 })
             })
             .collect::<Vec<_>>();
-        tabs.sort_by_key(|tab| -tab.tab.rank);
+        tabs.sort_by_cached_key(|tab| {
+            let place = rows.place(&tab.key()).unwrap_or(usize::MAX);
+            (place, -tab.tab.rank)
+        });
+        for tab in &mut tabs {
+            tab.fixed = rows.place(&tab.key()).is_some();
+        }
         tabs
     }
 

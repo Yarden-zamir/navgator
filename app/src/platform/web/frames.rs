@@ -16,7 +16,8 @@ struct Frames {
     find: Option<Find>,
     /// The address of the site and its frame, the last one used at the end.
     open: Vec<(String, HtmlIFrameElement)>,
-    shown: Option<String>,
+    /// One for each row of previews at most.
+    shown: Vec<String>,
     covered: bool,
     dark: bool,
     /// The app says something at the lower edge.
@@ -86,7 +87,7 @@ pub fn forget() {
     });
 }
 
-/// Put a site at its place in the window, and take the others away.
+/// Put a site at its place in the window.
 pub fn place(url: &str, bounds: Bounds<Pixels>) {
     FRAMES.with_borrow_mut(|frames| {
         if let Some((_, frame)) = frames.open.iter().find(|(open, _)| open == url) {
@@ -100,15 +101,28 @@ pub fn place(url: &str, bounds: Bounds<Pixels>) {
                 set(frame, name, &format!("{}px", f32::from(value)));
             }
         }
-        frames.shown = Some(url.to_string());
+        if !frames.shown.iter().any(|have| have == url) {
+            frames.shown.push(url.to_string());
+        }
         frames.draw();
     });
 }
 
-pub fn hide() {
+pub fn hide(url: &str) {
     FRAMES.with_borrow_mut(|frames| {
-        frames.shown = None;
+        frames.shown.retain(|have| have != url);
         frames.draw();
+    });
+}
+
+/// Scroll a site from outside, by lines of text.
+pub fn scroll(url: &str, lines: f32) {
+    FRAMES.with_borrow(|frames| {
+        let frame = frames.open.iter().find(|(open, _)| open == url);
+        if let Some(inside) = frame.and_then(|(_, frame)| frame.content_window()) {
+            // A site from elsewhere does not let us, and then nothing moves.
+            let _ = inside.scroll_by_with_x_and_y(0., f64::from(lines) * 20.);
+        }
     });
 }
 
@@ -149,7 +163,7 @@ fn dress(frame: &HtmlIFrameElement, dark: bool) {
 impl Frames {
     fn draw(&self) {
         for (url, frame) in &self.open {
-            let shows = !self.covered && self.shown.as_ref() == Some(url);
+            let shows = !self.covered && self.shown.contains(url);
             set(
                 frame,
                 "visibility",

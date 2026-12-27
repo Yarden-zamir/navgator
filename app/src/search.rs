@@ -7,8 +7,8 @@ use crate::{
     ui::Ui,
 };
 use gpui::{
-    div, prelude::*, px, rems, AnyElement, Context, CursorStyle, Entity, EventEmitter,
-    SharedString, Subscription, Window,
+    div, prelude::*, px, rems, AnyElement, Context, CursorStyle, Entity, EventEmitter, MouseButton,
+    MouseDownEvent, Pixels, Point, SharedString, Subscription, Window,
 };
 use gpui_component::input::{InputEvent, InputState};
 use navgator_core::{
@@ -23,6 +23,9 @@ const SHOWN: usize = 7;
 /// The user changed the text.
 pub struct Changed;
 
+/// The right button was pressed on this filter.
+pub struct ChipMenu(pub String, pub Point<Pixels>);
+
 pub struct Search {
     pub input: Entity<InputState>,
     /// Finished filters, such as `#maps`.
@@ -35,6 +38,7 @@ pub struct Search {
 }
 
 impl EventEmitter<Changed> for Search {}
+impl EventEmitter<ChipMenu> for Search {}
 
 impl Search {
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
@@ -135,6 +139,24 @@ impl Search {
         let _ = window;
         cx.emit(Changed);
         cx.notify();
+    }
+
+    /// Take a filter away and add another one, unless it is there.
+    pub fn swap(
+        &mut self,
+        off: Option<String>,
+        on: Option<String>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.chips.retain(|chip| Some(chip) != off.as_ref());
+        if let Some(on) = on.filter(|on| !self.chips.contains(on)) {
+            self.toggle(&on, window, cx);
+        } else {
+            self.options.clear();
+            cx.emit(Changed);
+            cx.notify();
+        }
     }
 
     /// Finished filters leave the text and become chips.
@@ -287,6 +309,15 @@ impl Search {
             .id(SharedString::from(format!("chip-{index}")))
             .cursor(CursorStyle::PointingHand)
             .hover(|style| style.opacity(0.75))
+            .on_mouse_down(
+                MouseButton::Right,
+                cx.listener(move |this, event: &MouseDownEvent, _, cx| {
+                    cx.stop_propagation();
+                    if let Some(term) = this.chips.get(index).cloned() {
+                        cx.emit(ChipMenu(term, event.position));
+                    }
+                }),
+            )
             .on_click(cx.listener(move |this, _, window, cx| {
                 cx.stop_propagation();
                 if let Some(term) = this.chips.get(index).cloned() {
