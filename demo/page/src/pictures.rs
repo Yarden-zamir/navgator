@@ -26,7 +26,7 @@ impl Pictures for Logos {
             Subject::Item(item) => item.icon.as_ref(),
             Subject::Icon(icon) => Some(icon),
             // The texts of the demo have no pictures.
-            Subject::Photo(_) => None,
+            Subject::Photo(_) | Subject::InText(..) => None,
         };
         let Some(Icon::Url(url)) = icon else {
             return None;

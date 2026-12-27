@@ -24,6 +24,7 @@ pub enum Piece {
     Markdown {
         text: SharedString,
         base: Option<String>,
+        pictures: Option<String>,
     },
     /// `first` and `last` round the corners of the block.
     Line {
@@ -79,9 +80,14 @@ pub fn pieces(doc: &Doc, folds: &Folds) -> Vec<Piece> {
         match block {
             Block::Title { text } => pieces.push(Piece::Title(text.clone().into())),
             Block::Note { text } => pieces.push(Piece::Note(text.clone().into())),
-            Block::Markdown { text, base } => pieces.push(Piece::Markdown {
+            Block::Markdown {
+                text,
+                base,
+                pictures,
+            } => pieces.push(Piece::Markdown {
                 text: text.clone().into(),
                 base: base.clone(),
+                pictures: pictures.clone(),
             }),
             Block::Facts { facts } if facts.is_empty() => {}
             Block::Facts { facts } => pieces.push(Piece::Facts(facts.clone())),
@@ -156,7 +162,8 @@ pub fn target(link: &str, base: Option<&str>, page: Option<&str>) -> Option<Stri
     Some(format!("{}/blob/HEAD/{path}", page?.trim_end_matches('/')))
 }
 
-/// The address of a picture in a text.
+/// The address of a picture in a text. Whether the text may show a file is up
+/// to who loads it, because a link can lead anywhere.
 pub fn picture(address: &str, base: Option<&str>) -> String {
     let is_whole = address.contains("://") || address.starts_with("data:");
     match base {

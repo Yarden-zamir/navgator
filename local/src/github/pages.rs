@@ -284,6 +284,8 @@ impl Of<'_> {
                     Block::Markdown {
                         text: readme.complete(local),
                         base: Some(readme.page),
+                        // What we got from GitHub, and nothing else of this disk.
+                        pictures: Some(pictures.to_string_lossy().into_owned()),
                     }
                 }
                 None => note("The README is too large to show here"),

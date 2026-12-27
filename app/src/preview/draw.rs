@@ -297,8 +297,12 @@ impl PreviewPane {
                 .child(div().max_w(rems(COLUMN)).child(text.clone()))
                 .into_any_element(),
             Piece::Facts(facts) => block().child(facts_row(facts, ui)).into_any_element(),
-            Piece::Markdown { text, base } => block()
-                .child(self.markdown(at, text, base.as_deref(), ui, cx))
+            Piece::Markdown {
+                text,
+                base,
+                pictures,
+            } => block()
+                .child(self.markdown(at, text, (base.as_deref(), pictures.as_deref()), ui, cx))
                 .into_any_element(),
             Piece::Line { spans, first, last } => line(spans, *first, *last, ui),
             Piece::Heading(text) => block()
@@ -360,7 +364,7 @@ impl PreviewPane {
         &self,
         at: usize,
         text: &SharedString,
-        base: Option<&str>,
+        (base, shows): (Option<&str>, Option<&str>),
         ui: &Ui,
         cx: &mut Context<Self>,
     ) -> Div {
@@ -370,7 +374,7 @@ impl PreviewPane {
             self.item.as_ref().and_then(|item| item.url.clone()),
         );
         let this = cx.weak_entity();
-        let folder = base.clone();
+        let (folder, shows) = (base.clone(), shows.map(str::to_string));
         let pictures = Arc::clone(&ui.pictures);
         let wide = (COLUMN * ui.rem * 2.) as u32;
         // Another text must not start with the state of this one.
@@ -384,7 +388,7 @@ impl PreviewPane {
             )
             .image_source(move |address| {
                 let address = pieces::picture(address, folder.as_deref());
-                match pictures.get(Subject::Photo(&address), wide) {
+                match pictures.get(Subject::InText(&address, shows.as_deref()), wide) {
                     Some(picture) => ImageSource::Render(picture.image),
                     // It is on its way, or its server has no business here.
                     None => ImageSource::Custom(Arc::new(|_, _| None)),

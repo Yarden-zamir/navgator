@@ -14,6 +14,8 @@ One key opens a list of everything you can open: folders, repos, worktrees, GitH
 
 - `core/`, `demo/` and `app/` outside `platform/macos` build for the browser: no files, processes, threads or clocks. The host gets them through `core::world::World`.
 - The app talks to `core::host::Host` only. A plugin knows no other plugin.
+- Nothing that reads the folders of the user, asks macOS or starts a program runs on the main thread: macOS can hold up each of these until the user answers a question. `Plugin::actions` says what is known, and `Plugin::look` finds out the rest on a worker.
+- A picture in a text comes from the web or from the folder that `Block::Markdown` names: the checkout or folder of a file on this Mac, or the pictures that navgator got from GitHub. Links count by where they lead. Only a normal file up to a limit is read, here and in every preview.
 - Tags, notes and names are the user's. They are never treated as cache, and never lost with a source that fails.
 - A website that is not the user's own loads only after a yes.
 - Nothing of a stranger reaches the user's own network. A download looks a name up, checks the addresses and asks exactly those. Known limit: in the website preview, WebKit looks names up itself. There the addresses and names that are private by themselves are blocked, but not a public name that leads to a private address.

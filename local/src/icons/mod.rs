@@ -11,7 +11,7 @@ mod project;
 
 pub use picture::{Picture, Shade};
 
-use crate::{address, apps};
+use crate::{address, apps, files::paths};
 use fetch::Miss;
 use navgator_core::{
     item::{kind, Icon, Item},
@@ -39,6 +39,11 @@ const GONE: Duration = Duration::from_secs(DAY);
 const OLD: Duration = Duration::from_secs(90 * DAY);
 /// Seconds until the next try after a miss while the app runs.
 const RETRY: i64 = 5 * 60;
+/// More is no picture for a preview.
+const LARGEST: u64 = 32 << 20;
+/// Pictures in memory. What nobody asked for the longest goes first, and comes
+/// back from the disk.
+const MOST_BYTES: usize = 64 << 20;
 
 /// Something that has a picture.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
@@ -53,9 +58,12 @@ pub enum Want {
     App(String),
     /// The logo in the folder of a project.
     Project(PathBuf),
-    /// A picture in a text, by its address or path. It keeps its shape, and
-    /// `px` is the most that it may be wide.
+    /// A picture that the user looks at, by its address or path. It keeps its
+    /// shape, and `px` is the most that it may be wide.
     Photo(String),
+    /// The same in a text, which a stranger can have written: of the files on
+    /// this disk, it may only show those in this folder.
+    InText(String, Option<PathBuf>),
 }
 
 impl Want {
@@ -94,6 +102,11 @@ impl Want {
         wants
     }
 
+    /// It keeps its shape, and can be large.
+    pub fn is_photo(&self) -> bool {
+        matches!(self, Self::Photo(_) | Self::InText(..))
+    }
+
     /// Comes from this Mac, so it is here in a moment.
     fn is_near(&self) -> bool {
         !matches!(self, Self::Url(_) | Self::Favicon(_))
@@ -103,15 +116,65 @@ impl Want {
 enum Known {
     /// Someone works on it.
     Busy,
-    Here(Arc<Picture>),
+    Here {
+        picture: Arc<Picture>,
+        /// The turn of the last question for it.
+        used: u64,
+    },
     /// There was none at this time.
     Missing(i64),
+}
+
+#[derive(Default)]
+struct Memory {
+    all: HashMap<Want, BTreeMap<u32, Known>>,
+    turn: u64,
+    /// Of all pictures.
+    bytes: usize,
+}
+
+impl Memory {
+    fn put(&mut self, want: Want, px: u32, known: Known) {
+        self.remove(&want, px);
+        if let Known::Here { picture, .. } = &known {
+            self.bytes += picture.rgba.len();
+        }
+        self.all.entry(want).or_default().insert(px, known);
+        while self.bytes > MOST_BYTES && self.forget_oldest() {}
+    }
+
+    fn remove(&mut self, want: &Want, px: u32) {
+        let Some(sizes) = self.all.get_mut(want) else {
+            return;
+        };
+        if let Some(Known::Here { picture, .. }) = sizes.remove(&px) {
+            self.bytes -= picture.rgba.len();
+        }
+        if sizes.is_empty() {
+            self.all.remove(want);
+        }
+    }
+
+    fn forget_oldest(&mut self) -> bool {
+        let sizes = self.all.iter();
+        let all = sizes.flat_map(|(want, sizes)| sizes.iter().map(move |(px, at)| (want, *px, at)));
+        let here = all.filter_map(|(want, px, known)| match known {
+            Known::Here { used, .. } => Some((*used, want, px)),
+            _ => None,
+        });
+        let oldest = here.min_by_key(|(used, ..)| *used);
+        let oldest = oldest.map(|(_, want, px)| (want.clone(), px));
+        if let Some((want, px)) = &oldest {
+            self.remove(want, *px);
+        }
+        oldest.is_some()
+    }
 }
 
 pub struct Icons {
     world: Arc<dyn World>,
     folder: PathBuf,
-    known: Mutex<HashMap<Want, BTreeMap<u32, Known>>>,
+    known: Mutex<Memory>,
     /// A picture arrived: draw again.
     news: Box<dyn Fn() + Send + Sync>,
 }
@@ -135,7 +198,7 @@ impl Icons {
         })
     }
 
-    fn known(&self) -> MutexGuard<'_, HashMap<Want, BTreeMap<u32, Known>>> {
+    fn known(&self) -> MutexGuard<'_, Memory> {
         self.known.lock().expect("no thread panics with the lock")
     }
 
@@ -151,14 +214,17 @@ impl Icons {
         let mut start = Vec::new();
         let mut found = None;
         let mut known = self.known();
+        known.turn += 1;
+        let turn = known.turn;
         for (at, want) in wants.iter().enumerate() {
-            let sizes = known.entry(want.clone()).or_default();
-            let ask = match sizes.get(&px) {
-                Some(Known::Here(picture)) => {
+            let sizes = known.all.entry(want.clone()).or_default();
+            let ask = match sizes.get_mut(&px) {
+                Some(Known::Here { picture, used }) => {
+                    *used = turn;
                     found = Some((at, Arc::clone(picture)));
                     break;
                 }
-                Some(Known::Missing(at)) if now - at < RETRY => continue,
+                Some(Known::Missing(at)) if now - *at < RETRY => continue,
                 Some(Known::Busy) => false,
                 Some(Known::Missing(_)) | None => true,
             };
@@ -168,7 +234,7 @@ impl Icons {
             }
             // After a zoom, the old size is better than nothing.
             let other = sizes.values().find_map(|known| match known {
-                Known::Here(picture) => Some(Arc::clone(picture)),
+                Known::Here { picture, .. } => Some(Arc::clone(picture)),
                 _ => None,
             });
             // Do not show the second best for the blink until this one is here.
@@ -189,14 +255,12 @@ impl Icons {
     /// The caller keeps the picture itself from now on. The next question reads
     /// it from the disk.
     pub fn release(&self, want: &Want, px: u32) {
-        if let Some(sizes) = self.known().get_mut(want) {
-            sizes.remove(&px);
-        }
+        self.known().remove(want, px);
     }
 
     /// Look again for everything that had no picture.
     pub fn retry(&self) {
-        for sizes in self.known().values_mut() {
+        for sizes in self.known().all.values_mut() {
             sizes.retain(|_, known| !matches!(known, Known::Missing(_)));
         }
     }
@@ -211,11 +275,16 @@ impl Icons {
     }
 
     fn learn(&self, want: Want, px: u32, picture: Option<Picture>) {
+        let mut memory = self.known();
         let known = match picture {
-            Some(picture) => Known::Here(Arc::new(picture)),
+            Some(picture) => Known::Here {
+                picture: Arc::new(picture),
+                used: memory.turn,
+            },
             None => Known::Missing(self.world.now()),
         };
-        self.known().entry(want).or_default().insert(px, known);
+        memory.put(want, px, known);
+        drop(memory);
         // A miss is news too: the next best can show now.
         (self.news)();
     }
@@ -226,17 +295,28 @@ impl Icons {
             Want::Project(path) => {
                 let logo = project::find(path)?;
                 self.kept(&logo, px, || {
-                    let drawn = picture::from_bytes(&fs::read(&logo).ok()?, px)?;
+                    let drawn =
+                        picture::from_bytes(&paths::read(&logo, project::LARGEST).ok()?, px)?;
                     (!drawn.is_banner).then_some(drawn)
                 })
             }
             Want::App(app) => self.system_icon(&apps::find(app)?, px),
             Want::Url(_) | Want::Favicon(_) => self.web(want, px),
             Want::Photo(address) => match photo_file(address) {
-                Some(path) => self.kept(&path, px, || picture::photo(&fs::read(&path).ok()?, px)),
+                Some(path) => self.photo(&path, px),
+                None => self.web(want, px),
+            },
+            Want::InText(address, folder) => match photo_file(address) {
+                Some(path) => self.photo(&paths::inside(folder.as_ref()?, &path)?, px),
                 None => self.web(want, px),
             },
         }
+    }
+
+    fn photo(&self, path: &Path, px: u32) -> Option<Picture> {
+        self.kept(path, px, || {
+            picture::photo(&paths::read(path, LARGEST).ok()?, px)
+        })
     }
 
     fn file(&self, path: &Path, px: u32) -> Option<Picture> {
@@ -245,7 +325,9 @@ impl Icons {
         if !picture.contains(&ending.as_str()) {
             return self.system_icon(path, px);
         }
-        self.kept(path, px, || picture::from_bytes(&fs::read(path).ok()?, px))
+        self.kept(path, px, || {
+            picture::from_bytes(&paths::read(path, LARGEST).ok()?, px)
+        })
     }
 
     fn system_icon(&self, path: &Path, px: u32) -> Option<Picture> {
@@ -288,7 +370,7 @@ impl Icons {
             Want::Url(url) => {
                 fetch::picture(url, px).and_then(|bytes| draw(&bytes).ok_or(Miss::Gone))
             }
-            Want::Photo(address) => address::web(address)
+            Want::Photo(address) | Want::InText(address, _) => address::web(address)
                 .ok_or(Miss::Gone)
                 .and_then(|url| fetch::photo(&url))
                 .and_then(|bytes| picture::photo(&bytes, px).ok_or(Miss::Gone)),
@@ -618,5 +700,81 @@ mod tests {
             desk.work();
             assert_eq!(icons.get(&want, 32).expect("a picture").shade, shade);
         }
+    }
+
+    #[test]
+    fn a_text_shows_only_files_of_its_own_folder() {
+        let all = tempfile::tempdir().expect("a folder");
+        let mine = all.path().join("acorn");
+        fs::create_dir(&mine).expect("a folder");
+        for file in [mine.join("in.svg"), all.path().join("out.svg")] {
+            fs::write(file, RED).expect("writable");
+        }
+        let shows = |address: String, folder: Option<&Path>| {
+            let (desk, icons, _) = icons(&all.path().join("cache"));
+            let want = [Want::InText(address, folder.map(Path::to_path_buf))];
+            icons.get(&want, 60);
+            desk.work();
+            icons.get(&want, 60).is_some()
+        };
+        let url = |path: PathBuf| url::Url::from_file_path(path).expect("a path").to_string();
+        let path = |path: PathBuf| path.to_string_lossy().into_owned();
+        assert!(shows(path(mine.join("in.svg")), Some(&mine)));
+        assert!(shows(url(mine.join("in.svg")), Some(&mine)));
+        assert!(!shows(path(mine.join("../out.svg")), Some(&mine)));
+        assert!(!shows(url(all.path().join("out.svg")), Some(&mine)));
+        assert!(!shows(url(mine.join("in.svg")), None), "a README of GitHub");
+        assert!(!shows(path(mine.join("in.svg")), None));
+    }
+
+    #[test]
+    fn a_pipe_or_a_huge_file_is_no_picture() {
+        let folder = tempfile::tempdir().expect("a folder");
+        let (pipe, huge) = (folder.path().join("a.png"), folder.path().join("b.svg"));
+        paths::pipe(&pipe);
+        fs::write(&huge, RED).expect("writable");
+        let file = fs::OpenOptions::new().write(true).open(&huge);
+        // It has no blocks on the disk.
+        file.and_then(|file| file.set_len(LARGEST + 1))
+            .expect("it grows");
+        let (desk, icons, _) = icons(&folder.path().join("cache"));
+        for path in [pipe, huge] {
+            let photo = Want::Photo(path.to_string_lossy().into_owned());
+            for want in [photo, Want::File(path)] {
+                icons.get(std::slice::from_ref(&want), 32);
+                let (send, done) = std::sync::mpsc::channel();
+                let desk = Arc::clone(&desk);
+                std::thread::spawn(move || {
+                    desk.work();
+                    send.send(())
+                });
+                let done = done.recv_timeout(Duration::from_secs(20));
+                done.unwrap_or_else(|_| panic!("{want:?} ends"));
+                assert_eq!(icons.get(&[want], 32), None);
+            }
+        }
+    }
+
+    #[test]
+    fn the_memory_for_pictures_has_an_end() {
+        let folder = tempfile::tempdir().expect("a folder");
+        let (_, icons, _) = icons(folder.path());
+        let want = |n: usize| Want::App(n.to_string());
+        let one = Picture {
+            width: 512,
+            height: 512,
+            rgba: vec![0; 512 * 512 * 4],
+            shade: Shade::Any,
+        };
+        let room = MOST_BYTES / one.rgba.len();
+        for n in 0..room + 10 {
+            icons.learn(want(n), 512, Some(one.clone()));
+            // Someone looks at the first one all the time.
+            assert!(icons.get(&[want(0)], 512).is_some(), "{n}");
+        }
+        let known = icons.known();
+        assert_eq!((known.all.len(), known.bytes), (room, MOST_BYTES));
+        assert!(!known.all.contains_key(&want(1)));
+        assert!(known.all.contains_key(&want(room + 9)));
     }
 }

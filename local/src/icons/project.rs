@@ -54,7 +54,7 @@ const NAMES: &[&str] = &[
 const ENDINGS: &[&str] = &["svg", "icns", "png", "ico", "webp", "jpg"];
 
 /// Large pictures are banners or photos.
-const LARGEST: u64 = 4_000_000;
+pub(super) const LARGEST: u64 = 4_000_000;
 
 /// It reads some folders and no file. A container of worktrees has the picture
 /// of its main worktree.

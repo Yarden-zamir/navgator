@@ -4,12 +4,11 @@ use super::address;
 use crate::{files::paths, git::read::Repo};
 use serde_json::Value;
 use std::{
-    fs::File,
     io::Read,
     path::{Path, PathBuf},
 };
 
-/// No manifest is larger. It also stops at a device or a wrong file.
+/// No manifest is larger.
 const LARGEST: u64 = 1 << 20;
 
 /// The website, and the checkout whose files name it.
@@ -49,11 +48,8 @@ pub fn on_default_branch(checkout: &Path) -> bool {
 }
 
 fn read(file: &Path) -> Option<String> {
-    let file = File::open(file).ok()?;
-    if !file.metadata().ok()?.is_file() {
-        return None;
-    }
     let mut text = String::new();
+    let file = paths::open(file).ok()?;
     file.take(LARGEST).read_to_string(&mut text).ok()?;
     Some(text)
 }
@@ -143,5 +139,15 @@ mod tests {
             ]);
             assert_eq!(site.as_deref(), Some("https://trunk.example.com"));
         }
+    }
+
+    #[test]
+    fn a_pipe_names_no_website_and_holds_up_nobody() {
+        let folder = tempfile::tempdir().expect("a folder");
+        paths::pipe(&folder.path().join("CNAME"));
+        let (send, answer) = std::sync::mpsc::channel();
+        std::thread::spawn(move || send.send(website(folder.path())));
+        let answer = answer.recv_timeout(std::time::Duration::from_secs(20));
+        assert_eq!(answer.expect("an answer"), None);
     }
 }

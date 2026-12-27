@@ -222,7 +222,11 @@ impl Plugin for Looks {
             "all" => handle.blocks(),
             "readme" => {
                 let picture = handle.picture.lock().unwrap().clone();
+                let folder = picture
+                    .rsplit_once('/')
+                    .map(|(folder, _)| folder.to_string());
                 vec![Block::Markdown {
+                    pictures: folder,
                     text: README.replace("PICTURE", &picture),
                     base: Some("https://github.com/acorn/tidepool/blob/main/README.md".into()),
                 }]

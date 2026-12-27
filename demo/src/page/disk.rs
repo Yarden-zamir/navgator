@@ -174,6 +174,7 @@ impl Plugin for Files {
             Block::Markdown {
                 text: self.0.story(item).readme,
                 base: None,
+                pictures: None,
             }
         } else {
             Block::Tree {
