@@ -886,6 +886,33 @@ pub fn narrow(_: &mut Ui) {
     assert_eq!(ui.above(), "nothing");
 }
 
+/// The names of the sections scroll, and the one that is open is in sight.
+pub fn low_sidebar(_: &mut Ui) {
+    for (width, height) in [(480., 350.), (980., 360.)] {
+        let (mut ui, _) = open_with(CONFIG, size(px(width), px(height)));
+        ui.keys("cmd-,");
+        ui.keys(&["cmd-="; 12].join(" "));
+        for _ in Section::ALL {
+            ui.keys("tab");
+            let (at, list, one) = page(&mut ui, |page| {
+                let at = Section::ALL.iter().position(|one| *one == page.section);
+                let one = page.sidebar.bounds_for_item(at.expect("a section"));
+                let one = one.expect("it is drawn") + page.sidebar.offset();
+                (page.section, page.sidebar.bounds(), one)
+            });
+            assert!(
+                list.bottom() < px(height - 30.),
+                "above the footer: {list:?}"
+            );
+            let inside = one.top() >= list.top() && one.bottom() <= list.bottom();
+            assert!(inside, "{at:?}: {one:?} in {list:?}");
+            if at == Section::Actions {
+                ui.shot(&format!("settings-low-{width}"));
+            }
+        }
+    }
+}
+
 // ---------------------------------------------------------------- pictures
 
 /// Every section, for the gallery of a theme.

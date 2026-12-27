@@ -10,7 +10,7 @@ use crate::{
     theme::{Shapes, MONO},
     ui::Ui,
 };
-use gpui::{div, prelude::*, px, rems, AnyElement, Context, CursorStyle, Div, Window};
+use gpui::{div, prelude::*, px, rems, AnyElement, Context, CursorStyle, Div, Stateful, Window};
 use navgator_core::command::Command;
 
 /// Below this width in rems the sections are icons.
@@ -113,7 +113,7 @@ impl Page {
             )
     }
 
-    fn sections(&self, narrow: bool, ui: &Ui, cx: &mut Context<Self>) -> Div {
+    fn sections(&self, narrow: bool, ui: &Ui, cx: &mut Context<Self>) -> Stateful<Div> {
         let palette = ui.palette;
         let catalog = self.host.catalog();
         let trouble = |section: Section| match section {
@@ -148,11 +148,14 @@ impl Page {
                 }))
         });
         div()
+            .id("setting-sections")
+            .overflow_y_scroll()
+            .track_scroll(&self.sidebar)
             .flex_none()
             .w(rems(if narrow { 3.6 } else { 9.6 }))
             .h_full()
             .px(rems(0.4))
-            .pt(rems(ui.size.pane * 0.8))
+            .py(rems(ui.size.pane * 0.8))
             .flex()
             .flex_col()
             .gap(rems(0.08))
@@ -172,8 +175,9 @@ impl Page {
                 .pt(rems(if at == 0 { 0.2 } else { 0.95 }))
                 .pb(rems(0.25))
                 .flex()
+                .flex_wrap()
                 .items_center()
-                .gap(rems(0.6))
+                .gap_x(rems(0.6))
                 .child(
                     div()
                         .font_weight(palette.strong())
@@ -182,6 +186,8 @@ impl Page {
                 )
                 .child(
                     div()
+                        // Below the title when it does not fit beside it.
+                        .max_w_full()
                         .text_size(rems(ui.size.small))
                         .text_color(palette.muted)
                         .child(note.clone()),

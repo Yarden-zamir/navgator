@@ -155,6 +155,7 @@ pub struct Page {
     sure: Option<SharedString>,
     news: UnboundedSender<News>,
     scroll: ScrollHandle,
+    pub sidebar: ScrollHandle,
     /// Has the keyboard while no text field needs it.
     root: FocusHandle,
     _changes: Subscription,
@@ -216,6 +217,7 @@ impl Page {
             sure: None,
             news,
             scroll: ScrollHandle::new(),
+            sidebar: ScrollHandle::new(),
             root: cx.focus_handle(),
             _changes: changes,
         };
@@ -264,6 +266,7 @@ impl Page {
     pub fn zoomed(&mut self, zoom: f32, cx: &mut Context<Self>) {
         self.zoom = zoom;
         self.refresh(cx);
+        self.show_section();
     }
 
     // --------------------------------------------------------------- parts
@@ -280,7 +283,14 @@ impl Page {
         self.at = 0;
         self.refresh(cx);
         self.scroll.scroll_to_item(0);
+        self.show_section();
         self.focus(window, cx);
+    }
+
+    /// Its name can be out of sight in a low window.
+    fn show_section(&self) {
+        let at = Section::ALL.iter().position(|one| *one == self.section);
+        self.sidebar.scroll_to_item(at.unwrap_or(0));
     }
 
     fn clear_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
