@@ -111,6 +111,8 @@ if [ -f "$objects/info/alternates" ]; then objects="$(cd "$(head -1 "$objects/in
 # addresses is open. Port 4783 is the mesh of the real kitshn (`local_only` below allows the rest of this Mac).
 # The `git` of /usr/bin is a starter that keeps a cache in the closed folder, so PATH begins with the real tools.
 developer="$(xcode-select -p)/usr/bin"
+# Ruby and Python of macOS ask it for the tools too, and need half a minute without its cache. Nobody may write there, or
+# a build could give the owner other tools. WebKit compiles the rules for websites in the same folder.
 user_tmp="$(cd "$(getconf DARWIN_USER_TEMP_DIR)" && pwd -P)"
 profile='(version 1)
 (allow default)
@@ -122,6 +124,8 @@ profile='(version 1)
 (allow file-write* (subpath "/dev") (subpath "/private/var/folders") (subpath (param "WORK"))
   (subpath (param "CHECKOUT")) (subpath (param "CARGO")) (subpath (param "TARGET")))
 (deny file-read-data file-write* (subpath (param "USER_TMP")))
+(allow file-read-data (literal (string-append (param "USER_TMP") "/xcrun_db")))
+(allow file-read-data file-write* (regex (string-append "^" (param "USER_TMP") "/(ContentRuleList|SerializedNFA)[^/]*$")))
 (allow signal (target same-sandbox))
 (deny process-info*)
 (allow process-info* (target same-sandbox))
@@ -174,6 +178,7 @@ must_fail ls "$home/.ssh"
 must_fail touch "$secret"
 must_fail cat "$outside"
 must_fail touch "$outside"
+must_fail touch "$user_tmp/xcrun_db"
 must_fail touch "$tools/hole"
 must_fail /usr/bin/security list-keychains
 must_fail curl -q -s --max-time 5 https://github.com
