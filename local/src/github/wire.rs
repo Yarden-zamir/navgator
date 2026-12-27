@@ -1,19 +1,11 @@
 //! One request to GitHub through `gh`, which knows the login and the proxy.
 
+use crate::run::{End, Task};
 use navgator_core::plugin::Cancel;
 use serde_json::Value;
-use std::{
-    env,
-    ffi::OsString,
-    io::{ErrorKind, Read, Write},
-    path::PathBuf,
-    process::{Command, Output, Stdio},
-    thread,
-    time::{Duration, Instant},
-};
+use std::{env, ffi::OsString, path::PathBuf, process::Command, time::Duration};
 
 const LIMIT: Duration = Duration::from_secs(40);
-const LOOK_AGAIN: Duration = Duration::from_millis(8);
 
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Call {
@@ -100,10 +92,7 @@ impl Wire for Gh {
             .env_remove("GH_FORCE_TTY")
             .env_remove("CLICOLOR_FORCE")
             // A repo in the current folder must not matter.
-            .current_dir("/")
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped());
+            .current_dir("/");
         if let Some(etag) = &call.etag {
             command.args(["--header", &format!("If-None-Match: {etag}")]);
         }
@@ -114,83 +103,35 @@ impl Wire for Gh {
             command.args(["--input", "-"]);
         }
         let body = call.body.as_ref().map(Value::to_string);
-        let Output {
-            status,
-            stdout,
-            stderr,
-        } = self.finish(command, body, cancel)?;
-        if let Some(reply) = parse(&stdout) {
+        let task = Task {
+            command,
+            limit: self.limit,
+            cancel: Some(cancel),
+            say: &|_| {},
+            enough: &|_| false,
+            behind: false,
+            input: body.unwrap_or_default().into_bytes(),
+        };
+        // An answer such as 304 or 404 is a failure for `gh`.
+        let (code, out, said) = match task.run() {
+            Ok(out) => (Some(0), out, Vec::new()),
+            Err(End::Bad { status, out, said }) => (status.code(), out, said),
+            Err(End::Missing) => {
+                let program = self.program.to_string_lossy().into_owned();
+                return Err(Broken::NoProgram(program));
+            }
+            Err(End::NotStarted(error)) => return Err(Broken::Network(error.to_string())),
+            Err(End::Cancelled) => return Err(Broken::Cancelled),
+            Err(End::Slow) => return Err(Broken::TooSlow),
+        };
+        if let Some(reply) = parse(&out) {
             return Ok(reply);
         }
-        let message = String::from_utf8_lossy(&stderr).trim().to_string();
-        if status.code() == Some(4) || message.contains("gh auth login") {
+        let message = said.join("\n");
+        if code == Some(4) || message.contains("gh auth login") {
             return Err(Broken::SignedOut);
         }
         Err(Broken::Network(message))
-    }
-}
-
-impl Gh {
-    fn finish(
-        &self,
-        mut command: Command,
-        body: Option<String>,
-        cancel: &Cancel,
-    ) -> Result<Output, Broken> {
-        let mut child = command.spawn().map_err(|error| match error.kind() {
-            ErrorKind::NotFound => Broken::NoProgram(self.program.to_string_lossy().into_owned()),
-            _ => Broken::Network(error.to_string()),
-        })?;
-        let started = Instant::now();
-        let mut input = child.stdin.take().expect("stdin is a pipe");
-        let mut out = child.stdout.take().expect("stdout is a pipe");
-        let mut err = child.stderr.take().expect("stderr is a pipe");
-        // Threads, so that a full pipe never stops the program.
-        thread::spawn(move || {
-            if let Some(body) = body {
-                // A program that ended early says why itself.
-                let _ = input.write_all(body.as_bytes());
-            }
-        });
-        let out = thread::spawn(move || {
-            let mut bytes = Vec::new();
-            out.read_to_end(&mut bytes).map(|_| bytes)
-        });
-        let err = thread::spawn(move || {
-            let mut bytes = Vec::new();
-            err.read_to_end(&mut bytes).map(|_| bytes)
-        });
-        let status = loop {
-            let stop = if cancel.is_cancelled() {
-                Some(Broken::Cancelled)
-            } else if started.elapsed() > self.limit {
-                Some(Broken::TooSlow)
-            } else {
-                None
-            };
-            if let Some(stop) = stop {
-                // It may have ended by itself in this moment.
-                let _ = child.kill();
-                let _ = child.wait();
-                return Err(stop);
-            }
-            match child.try_wait() {
-                Ok(Some(status)) => break status,
-                Ok(None) => thread::sleep(LOOK_AGAIN),
-                Err(error) => return Err(Broken::Network(error.to_string())),
-            }
-        };
-        let read = |thread: thread::JoinHandle<std::io::Result<Vec<u8>>>| {
-            thread
-                .join()
-                .expect("reading does not panic")
-                .map_err(|error| Broken::Network(error.to_string()))
-        };
-        Ok(Output {
-            status,
-            stdout: read(out)?,
-            stderr: read(err)?,
-        })
     }
 }
 
@@ -213,7 +154,7 @@ fn parse(out: &[u8]) -> Option<Reply> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::{fs, os::unix::fs::PermissionsExt};
+    use std::{fs, os::unix::fs::PermissionsExt, thread, time::Instant};
 
     fn fake(script: &str) -> (tempfile::TempDir, Gh) {
         let folder = tempfile::tempdir().expect("a folder");
@@ -260,6 +201,15 @@ mod tests {
         let (_folder, mut gh) = fake("exec sleep 20");
         gh.limit = Duration::from_millis(50);
         assert_eq!(send(&gh), Broken::TooSlow);
+    }
+
+    #[test]
+    fn a_helper_that_stays_holds_up_nobody() {
+        let (_folder, gh) = fake("printf 'HTTP/2.0 200 OK\\r\\n\\r\\nhi'; sleep 20 &");
+        let started = Instant::now();
+        let reply = gh.send(&call(), &Cancel::default()).expect("an answer");
+        assert_eq!(reply.body, b"hi");
+        assert!(started.elapsed() < Duration::from_secs(10));
     }
 
     #[test]
