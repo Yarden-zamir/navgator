@@ -2,6 +2,7 @@
 //! bare repo with worktrees can do the same things.
 
 pub mod dirty;
+mod fetch;
 #[cfg(test)]
 pub(crate) mod fixture;
 mod kept;
@@ -224,10 +225,7 @@ impl Git {
                 worktree::switch(&repo, &checkout, text("branch"), &sink.cancel, &say)
             }
             "fetch" => {
-                Run::at(&repo.common)
-                    .until(&sink.cancel)
-                    .work(&["fetch", "--all", "--progress"], &say)
-                    .map_err(|failed| failed.so(format!("Cannot fetch {}", repo.name())))?;
+                fetch::all(&repo, &sink.cancel, &say)?;
                 Ok(Outcome {
                     say: format!("{} is up to date with its remotes", repo.name()),
                     changed: vec![repo.root.to_string_lossy().into_owned()],

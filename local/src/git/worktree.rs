@@ -2,7 +2,7 @@
 //! without force, and a removal first proves that all of it is elsewhere.
 
 use super::{
-    kept, only_here,
+    fetch, kept, only_here,
     place::Settings,
     read::{look, Checkout, Found, Lost, Repo},
     run::{self, Failed, Git},
@@ -137,13 +137,13 @@ pub fn add(
     // Both ask the remote, so they go together.
     let (want, mut start) = thread::scope(|scope| {
         let want = scope.spawn(|| plan.want.clone().ask_the_remote(repo, &git));
-        let start = fetch(repo, &plan, &git, cancel, say);
+        let start = get(repo, &plan, &git, cancel, say);
         (want.join().expect("no question panics"), start)
     });
     if want != plan.want {
         say("The remote has a branch with this name");
         plan.want = want;
-        start = fetch(repo, &plan, &git, cancel, say);
+        start = get(repo, &plan, &git, cancel, say);
     }
     let start = start?;
     let branch = plan.want.branch();
@@ -197,7 +197,7 @@ pub fn add(
 
 /// Get the commits. The result is where a new local branch starts; `None`
 /// when the branch is here.
-fn fetch(
+fn get(
     repo: &Repo,
     plan: &Plan,
     git: &Git,
@@ -210,7 +210,7 @@ fn fetch(
             say(&format!("Fetching {branch}"));
             let to = format!("refs/remotes/{remote}/{branch}");
             let what = format!("+refs/heads/{branch}:{to}");
-            match git.work(&["fetch", "--progress", remote, &what], say) {
+            match fetch::one(git, remote, &what, say) {
                 Err(failed) if failed.cancelled || !repo.has_ref(&to) => {
                     Err(failed.so(format!("Cannot get {branch} from {remote}")))
                 }
@@ -242,7 +242,7 @@ fn fetch(
             say(&format!("Fetching {branch}"));
             let to = format!("refs/remotes/{remote}/{branch}");
             let what = format!("+refs/heads/{branch}:{to}");
-            if let Err(failed) = git.work(&["fetch", "--progress", remote, &what], say) {
+            if let Err(failed) = fetch::one(git, remote, &what, say) {
                 if failed.cancelled || !repo.has_ref(&to) {
                     return Err(failed.so(format!("Cannot get {branch} from {remote}")));
                 }
@@ -275,7 +275,7 @@ fn fetch_pull(
         None => format!("refs/pull/{number}/head"),
     };
     let what = format!("+{from}:{to}");
-    git.work(&["fetch", "--progress", remote, &what], say)
+    fetch::one(git, remote, &what, say)
         .map_err(|failed| failed.so(format!("Cannot get pull request {number}")))?;
     Ok(Pull {
         new: to,
@@ -534,7 +534,7 @@ pub fn switch(
         path: checkout.path.clone(),
         open: None,
     };
-    let start = fetch(repo, &plan, &git, cancel, say)?;
+    let start = get(repo, &plan, &git, cancel, say)?;
     say(&format!("Switching to {branch}"));
     let title = format!("Cannot switch to {branch}");
     let to = start.clone();
