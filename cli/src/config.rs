@@ -103,20 +103,21 @@ pub fn command(mac: &Mac, cmd: &str, args: &[String]) -> Result<()> {
     let (op, args) = args.split_first().ok_or("missing subcommand")?;
     match (cmd, op.as_str(), args) {
         ("config", "path", []) => {
-            println!("{}", mac.folder(Place::Config).join(FILE).display());
+            say!("{}", mac.folder(Place::Config).join(FILE).display());
             return Ok(());
         }
         // Works also when the old one cannot be read.
         ("config", "fresh", []) => {
             let new = mac.first_config()?;
-            if let Some(name) = put_aside(mac)? {
-                println!("The old config is in {name}");
-            }
+            let old = put_aside(mac)?;
             mac.write(Place::Config, FILE, &new)?;
+            if let Some(name) = old {
+                say!("The old config is in {name}");
+            }
             return Ok(());
         }
         ("config", "schema", []) => {
-            println!("{}", Config::json_schema());
+            say!("{}", Config::json_schema());
             return Ok(());
         }
         _ => (),
@@ -128,7 +129,7 @@ pub fn command(mac: &Mac, cmd: &str, args: &[String]) -> Result<()> {
     let mut doc = text.parse::<DocumentMut>()?;
     match (cmd, op.as_str(), args) {
         ("config", "check", []) => {
-            println!("OK");
+            say!("OK");
             return Ok(());
         }
         ("config", "get", [] | [_]) => {
@@ -143,7 +144,7 @@ pub fn command(mac: &Mac, cmd: &str, args: &[String]) -> Result<()> {
                     .ok_or_else(|| format!("no config key {path}"))?;
                 }
             }
-            println!("{node}");
+            say!("{node}");
             return Ok(());
         }
         ("config", "set", [path, v]) => set(&mut doc, path, value(v))?,
@@ -151,7 +152,7 @@ pub fn command(mac: &Mac, cmd: &str, args: &[String]) -> Result<()> {
             return Err("use config path|check|schema|get [KEY]|set KEY VALUE".into())
         }
         (_, "list", []) => {
-            println!("{}", serde_json::to_value(config)?[&key]);
+            say!("{}", serde_json::to_value(config)?[&key]);
             return Ok(());
         }
         _ => edit(&mut doc, &key, op, args)?,

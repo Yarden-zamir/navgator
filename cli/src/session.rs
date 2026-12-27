@@ -58,7 +58,7 @@ impl Session {
         }
         host.on_change(|change| {
             if let Change::Trouble(p) = change {
-                eprintln!("{p}")
+                tell!("{p}")
             }
         });
         Ok(Self { host, jobs })

@@ -1,3 +1,17 @@
+/// `println!`, which fails and never panics when the reader left.
+macro_rules! say {
+    ($($text:tt)*) => { crate::say(format_args!($($text)*))? };
+}
+/// `eprintln!`. Nobody is left to hear that this one failed.
+macro_rules! tell {
+    ($($text:tt)*) => {{
+        let _ = std::io::Write::write_fmt(
+            &mut std::io::stderr(),
+            format_args!("{}\n", format_args!($($text)*)),
+        );
+    }};
+}
+
 mod action;
 mod config;
 mod plugins;
@@ -13,9 +27,33 @@ use navgator_core::{
 use navgator_local::world::Mac;
 use serde_json::{json, Value};
 use session::Session;
-use std::process::ExitCode;
+use std::{
+    fmt,
+    io::{ErrorKind, Write},
+    process::ExitCode,
+};
 
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
+
+/// The program that reads the output ended, as `head` does. It is an error for
+/// a script, and nobody has to read about it.
+#[derive(Debug)]
+struct NoReader;
+
+impl fmt::Display for NoReader {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("nobody reads the output")
+    }
+}
+
+impl std::error::Error for NoReader {}
+
+fn say(text: fmt::Arguments) -> Result<()> {
+    match writeln!(std::io::stdout(), "{text}") {
+        Err(e) if e.kind() == ErrorKind::BrokenPipe => Err(NoReader.into()),
+        done => Ok(done?),
+    }
+}
 
 const HELP: &str = "Usage: navgator list [QUERY] [--json|--tsv]
          show ID | actions ID | run ID [PLUGIN:]ACTION [key=value ...] [--yes]
@@ -44,7 +82,9 @@ fn main() -> ExitCode {
     match command(&args, fresh) {
         Ok(()) => ExitCode::SUCCESS,
         Err(e) => {
-            eprintln!("navgator: {e}");
+            if !e.is::<NoReader>() {
+                tell!("navgator: {e}");
+            }
             ExitCode::FAILURE
         }
     }
@@ -52,13 +92,13 @@ fn main() -> ExitCode {
 
 fn command(args: &[String], fresh: bool) -> Result<()> {
     let Some((cmd, args)) = args.split_first() else {
-        println!("{HELP}");
+        say!("{HELP}");
         return Ok(());
     };
     let mac = Mac::new();
     match (cmd.as_str(), args) {
         ("--help" | "-h" | "help", _) => {
-            println!("{HELP}");
+            say!("{HELP}");
             return Ok(());
         }
         ("config" | "source" | "rule" | "action", _) => return config::command(&mac, cmd, args),
@@ -91,7 +131,7 @@ fn command(args: &[String], fresh: bool) -> Result<()> {
         }
         ("plugin", [op]) if op == "list" => {
             let session = Session::start(mac, false)?;
-            println!(
+            say!(
                 "{}",
                 serde_json::to_string(&session.host.plugins().collect::<Vec<_>>())?
             );
@@ -109,7 +149,7 @@ fn command(args: &[String], fresh: bool) -> Result<()> {
     for source in &catalog.sources {
         if let Some(e) = &source.problem {
             failed = true;
-            eprintln!("{}: {e}", source.source)
+            tell!("{}: {e}", source.source)
         }
     }
     if cmd == "list" {
@@ -122,7 +162,7 @@ fn command(args: &[String], fresh: bool) -> Result<()> {
     if args[0] == "-" {
         match (cmd.as_str(), &args[1..]) {
             ("actions", []) => {
-                println!("{}", serde_json::to_string(&host.creators(None))?);
+                say!("{}", serde_json::to_string(&host.creators(None))?);
                 return Ok(());
             }
             ("run", [name, rest @ ..]) => return action::run(&session, None, name, rest),
@@ -140,14 +180,14 @@ fn command(args: &[String], fresh: bool) -> Result<()> {
             data["note"] = json!(entry.note);
             data["hidden"] = json!(entry.hidden);
             data["sources"] = json!(entry.sources);
-            println!("{data}")
+            say!("{data}")
         }
         ("actions", []) => {
             let actions = action::all(host, Some(item));
-            println!("{}", serde_json::to_string(&actions)?)
+            say!("{}", serde_json::to_string(&actions)?)
         }
         ("run", [name, rest @ ..]) => action::run(&session, Some(item), name, rest)?,
-        ("tag", []) => println!("{}", json!(item.tags)),
+        ("tag", []) => say!("{}", json!(item.tags)),
         ("tag", changes) => {
             let name = |change: &str| change.trim_start_matches(['+', '-', '#']).to_string();
             if changes.iter().any(|change| name(change).is_empty()) {
@@ -166,7 +206,7 @@ fn command(args: &[String], fresh: bool) -> Result<()> {
                 }
             })?;
         }
-        ("note", []) => println!("{}", entry.note.as_deref().unwrap_or_default()),
+        ("note", []) => say!("{}", entry.note.as_deref().unwrap_or_default()),
         ("note", text) => {
             let text = text.join(" ");
             host.mark(id, |m| m.note = (!text.is_empty()).then_some(text))?
@@ -221,7 +261,7 @@ fn list(host: &Host, args: &[String]) -> Result<()> {
     }
     let rows = rows(host, words.join(" "));
     if format == "--json" {
-        println!("{}", Value::Array(rows));
+        say!("{}", Value::Array(rows));
         return Ok(());
     }
     for row in rows {
@@ -240,7 +280,7 @@ fn list(host: &Host, args: &[String]) -> Result<()> {
             })
             .collect::<Vec<_>>()
             .join("\t");
-        println!("{line}");
+        say!("{line}");
     }
     Ok(())
 }

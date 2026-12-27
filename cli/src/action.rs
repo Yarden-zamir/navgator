@@ -135,7 +135,7 @@ fn go(
     let (tx, rx) = mpsc::channel();
     host.run(item, action, &values, move |e| {
         if let Event::Item(Step::Say(text)) = &e {
-            eprintln!("{text}");
+            tell!("{text}");
         }
         let _ = tx.send(e);
     });
@@ -167,7 +167,7 @@ fn go(
             }
         }
         if !outcome.say.is_empty() {
-            println!("{}", outcome.say)
+            say!("{}", outcome.say)
         }
     }
     Ok(())

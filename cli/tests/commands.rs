@@ -392,3 +392,29 @@ fn a_new_user_makes_a_worktree_of_a_plain_clone() {
     assert!(made.status.success(), "{said}");
     assert!(h.path().join("Github/acorn/reef.tide").is_dir());
 }
+
+fn said(out: &Output) -> String {
+    String::from_utf8_lossy(&out.stderr).into_owned()
+}
+
+#[test]
+fn a_reader_that_left_is_no_crash() {
+    let h = Home::new();
+    for (args, both) in [
+        (&["config", "schema"][..], false),
+        (&["config", "schema"], true),
+        (&["--help"], false),
+        (&["show", "missing"], true),
+    ] {
+        let (reader, writer) = std::io::pipe().unwrap();
+        drop(reader);
+        let mut command = Command::new(env!("CARGO_BIN_EXE_navgator"));
+        command.env("NAVGATOR_HOME", h.path()).env("HOME", h.path());
+        if both {
+            command.stderr(writer.try_clone().unwrap());
+        }
+        let out = command.stdout(writer).args(args).output().unwrap();
+        assert_eq!(out.status.code(), Some(1), "{args:?}");
+        assert_eq!(said(&out), "", "{args:?}");
+    }
+}
