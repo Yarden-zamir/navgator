@@ -175,6 +175,7 @@ pub const STEPS: &[Step] = &[
         "plugins say what they bring and what is wrong",
         settings::plugins,
     ),
+    ("Enter adds the first source", settings::first_source),
     ("cache and login", settings::app),
     ("the mouse does what the keys do", settings::mouse),
     ("a narrow window shows the settings alone", settings::narrow),
