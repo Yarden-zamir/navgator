@@ -49,6 +49,8 @@ pub fn drag(ui: &mut Ui) {
     let edge = 1280. * 0.38;
     let window = ui.window;
     let at = |x: f32| point(px(x), px(400.));
+    // The pointer can be anywhere by the end, such as over the footer.
+    let end = point(px(640.), px(790.));
     let none = Modifiers::default();
     ui.cx.simulate_mouse_move(window, at(edge), None, none);
     ui.cx
@@ -58,8 +60,12 @@ pub fn drag(ui: &mut Ui) {
             .simulate_mouse_move(window, at(x), MouseButton::Left, none);
     }
     ui.cx
-        .simulate_mouse_up(window, at(640.), MouseButton::Left, none);
+        .simulate_mouse_move(window, end, MouseButton::Left, none);
+    ui.cx
+        .simulate_mouse_up(window, end, MouseButton::Left, none);
     ui.settle();
+    let (kept, _) = navgator_app::shell::Saved::load(&ui.host);
+    assert_eq!(kept.list, share(ui), "it is saved");
     assert!(
         share(ui).is_some_and(|share| (share - 0.5).abs() < 0.01),
         "{:?}",

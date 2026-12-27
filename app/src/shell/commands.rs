@@ -69,7 +69,8 @@ impl Shell {
             Command::Hide if !self.many.is_empty() => self.hide_many(window, cx),
             Command::Hide => self.with_item(Self::toggle_hidden, window, cx),
             Command::NextPane | Command::PreviousPane => {
-                let mut panes = vec![PaneId::List, PaneId::Preview];
+                let mut panes = vec![PaneId::List];
+                panes.extend((!self.skips_upper(cx)).then_some(PaneId::Preview));
                 panes.extend(self.has_below(cx).then_some(PaneId::Below));
                 let at = panes.iter().position(|pane| *pane == self.pane);
                 let by = if command == Command::NextPane {
@@ -176,10 +177,24 @@ impl Shell {
         if self.below.read(cx).pinned().is_some() {
             return self.unpin(window, cx);
         }
-        let preview = self.preview_of(self.pane).read(cx);
+        let pane = match self.skips_upper(cx) {
+            true => PaneId::Below,
+            false => self.pane,
+        };
+        let preview = self.preview_of(pane).read(cx);
         let (Some(item), Some(key)) = (preview.item.clone(), preview.tab()) else {
             return self.say("There is no preview to keep", window, cx);
         };
+        self.keep(item, key, window, cx);
+    }
+
+    pub(super) fn keep(
+        &mut self,
+        item: Arc<Item>,
+        key: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         self.below
             .update(cx, |below, cx| below.pin(Some((item, key)), cx));
         self.preview
@@ -200,7 +215,7 @@ impl Shell {
         });
         self.preview
             .update(cx, |preview, cx| preview.set_whole(false, cx));
-        cx.notify();
+        self.selected(window, cx);
     }
 
     /// One step back: from a dialog to the panes, from the preview to the
@@ -359,7 +374,7 @@ impl Shell {
                 let search = self.list.read(cx).search.clone();
                 search.update(cx, |search, cx| search.swap(off, on, window, cx));
             }
-            Pick::Tab(pane, key, what) => self.do_tab(pane, &key, &what, cx),
+            Pick::Tab(pane, key, what) => self.do_tab(pane, &key, &what, window, cx),
         }
     }
 
@@ -389,6 +404,13 @@ impl Shell {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        // The field stands in the row of the item.
+        if self
+            .about_pinned(cx)
+            .is_some_and(|pinned| pinned.id == item.id)
+        {
+            self.go(item.id.clone(), window, cx);
+        }
         self.focus(PaneId::List, window, cx);
         let item = item.clone();
         self.list
@@ -435,11 +457,8 @@ impl Shell {
     fn open_page(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         // A worktree has the page of its repo.
         let catalog = self.host.catalog();
-        let mut at = self
-            .list
-            .read(cx)
-            .item()
-            .and_then(|item| catalog.at(&item.id));
+        let item = self.about(cx);
+        let mut at = item.and_then(|item| catalog.at(&item.id));
         while let Some(entry) = at.map(|at| &catalog.entries[at]) {
             if let Some(url) = &entry.item.url {
                 return self.perform(Effect::OpenUrl(url.clone()), window, cx);
@@ -457,7 +476,7 @@ impl Shell {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        match self.list.read(cx).item().cloned() {
+        match self.about(cx) {
             Some(item) => work(self, &item, window, cx),
             None => self.say("Nothing is selected", window, cx),
         }

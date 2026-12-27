@@ -133,25 +133,19 @@ impl Host {
         level: &Level,
         rows: Option<Arrangement>,
     ) -> Result<(), Problem> {
-        for (closer, _) in self.levels(item) {
-            if closer < *level && self.has_level(item, &closer) {
-                self.set_layout(item, &closer, None)?;
+        if *level > Level::Item && self.marked(&item.id).previews.is_some() {
+            self.set_layout(item, &Level::Item, None)?;
+        }
+        if *level == Level::All {
+            // Several can fit, and each of them would hide the change.
+            let config = self.config();
+            for layout in config.preview.layouts.iter().filter(|one| fits(one, item)) {
+                self.set_layout(item, &Level::Like(layout.when.clone()), None)?;
             }
         }
         match rows {
             Some(rows) => self.set_layout(item, level, Some(rows)),
             None => Ok(()),
-        }
-    }
-
-    fn has_level(&self, item: &Item, level: &Level) -> bool {
-        match level {
-            Level::Item => self.marked(&item.id).previews.is_some(),
-            Level::Like(when) => {
-                let config = self.config();
-                config.preview.layouts.iter().any(|one| one.when == *when)
-            }
-            Level::All => true,
         }
     }
 }

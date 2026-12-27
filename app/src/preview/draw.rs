@@ -85,9 +85,9 @@ impl PreviewPane {
             this.pick(*at, cx);
         });
         let keys = self.shown();
-        let menu = cx.listener(move |_: &mut Self, (at, place): &(usize, _), _, cx| {
+        let menu = cx.listener(move |this: &mut Self, (at, place): &(usize, _), _, cx| {
             if let Some(key) = keys.get(*at) {
-                cx.emit(PreviewEvent::Menu(Spot::Tab(key.clone()), *place));
+                cx.emit(PreviewEvent::Menu(this.tab_spot(key), *place));
             }
         });
         let id = if self.below { "tabs-below" } else { "tabs" };
@@ -281,9 +281,12 @@ impl PreviewPane {
                 .gap(rems(0.7))
                 .text_color(palette.muted)
                 .child(
-                    Button::of(Command::FocusPreview, Kind::Primary)
-                        .label("Look")
-                        .on_click(cx.listener(|_, _, _, cx| cx.emit(PreviewEvent::Focus))),
+                    match self.below {
+                        // The key goes to the upper row.
+                        true => Button::new("look", "Look", Kind::Primary),
+                        false => Button::of(Command::FocusPreview, Kind::Primary).label("Look"),
+                    }
+                    .on_click(cx.listener(|_, _, _, cx| cx.emit(PreviewEvent::Focus))),
                 )
                 .child("This preview waits until you look at it")
                 .into_any_element(),

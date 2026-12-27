@@ -48,6 +48,8 @@ pub enum TabDo {
     Move(To),
     /// Leave it out for every item.
     Hide,
+    /// Keep it in the lower row, or let it go.
+    Pin,
 }
 
 #[derive(Clone, Debug)]

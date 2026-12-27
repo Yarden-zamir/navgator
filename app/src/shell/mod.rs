@@ -28,7 +28,7 @@ use crate::{
     platform,
     preview::{
         rows::{instead, Moved},
-        PreviewEvent, PreviewPane,
+        Agreed, PreviewEvent, PreviewPane,
     },
     theme::{self, Palette},
     ui::{Metrics, Ui},
@@ -51,7 +51,7 @@ use navgator_core::{
     world::Place,
 };
 use settings::SettingsEvent;
-use std::{collections::BTreeMap, sync::Arc, time::Duration};
+use std::{collections::BTreeMap, rc::Rc, sync::Arc, time::Duration};
 use tokio::sync::mpsc::{unbounded_channel, UnboundedReceiver, UnboundedSender};
 
 const FADE: Duration = Duration::from_millis(90);
@@ -175,6 +175,8 @@ pub struct Shell {
     pub closing: bool,
     /// The preview takes the whole width.
     pub wide: bool,
+    /// The user drags a line between two panes.
+    sizing: bool,
     /// The actions of what Enter opens, best first.
     pub actions: Vec<Action>,
     /// All selected items, when they are more than one, and what each of them
@@ -222,8 +224,11 @@ impl Shell {
             let _ = send.send(News::Changed(change.clone()));
         });
         let list = cx.new(|cx| ListPane::new(Arc::clone(&host), window, cx));
-        let preview = cx.new(|cx| PreviewPane::new(Arc::clone(&host), false, window, cx));
-        let below = cx.new(|cx| PreviewPane::new(Arc::clone(&host), true, window, cx));
+        let agreed = Agreed::default();
+        let [preview, below] = [false, true].map(|below| {
+            let (host, agreed) = (Arc::clone(&host), Rc::clone(&agreed));
+            cx.new(|cx| PreviewPane::new(host, below, agreed, window, cx))
+        });
         let this = cx.weak_entity();
         Ui::on_run(cx, move |does, window, cx| {
             // Without the shell, nobody can do anything.
@@ -279,6 +284,7 @@ impl Shell {
             visible: false,
             closing: false,
             wide: false,
+            sizing: false,
             actions: Vec::new(),
             many: Vec::new(),
             common: Vec::new(),
@@ -573,6 +579,7 @@ impl Shell {
             PreviewEvent::Beyond(by) => match (*from == self.below, *by > 0) {
                 (false, true) if self.has_below(cx) => self.focus(PaneId::Below, window, cx),
                 (false, false) => self.focus(PaneId::List, window, cx),
+                (true, false) if self.skips_upper(cx) => self.focus(PaneId::List, window, cx),
                 (true, false) => self.focus(PaneId::Preview, window, cx),
                 _ => {}
             },
@@ -581,6 +588,18 @@ impl Shell {
                     let lead = Lead::Moved(moved.clone(), item);
                     self.set_toast(format!("{said} for"), lead, window, cx);
                 }
+            }
+            PreviewEvent::Rows => {
+                // What it offers is about the rows from before.
+                let old =
+                    matches!(&self.toast, Some(toast) if matches!(toast.lead, Lead::Moved(..)));
+                self.toast.take_if(|_| old);
+                let other = match *from == self.below {
+                    true => self.preview.clone(),
+                    false => self.below.clone(),
+                };
+                other.update(cx, |other, cx| other.refresh_tabs(cx));
+                cx.notify();
             }
             PreviewEvent::Menu(spot, place) => self.show_context(spot, Some(*place), window, cx),
             PreviewEvent::Go(id) => {
@@ -625,8 +644,14 @@ impl Shell {
     fn selected(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let list = self.list.read(cx);
         let item = list.item().map(|item| Arc::new(item.clone()));
-        let target = list.target().map(|item| Arc::new(item.clone()));
-        let many = list.targets().into_iter().map(Arc::new).collect::<Vec<_>>();
+        let pinned = self.about_pinned(cx);
+        let (target, many) = match pinned {
+            Some(pinned) => (Some(pinned), Vec::new()),
+            None => (
+                list.target().map(|item| Arc::new(item.clone())),
+                list.targets().into_iter().map(Arc::new).collect::<Vec<_>>(),
+            ),
+        };
         if many != self.many {
             self.common = self.common_actions(&many);
             self.many = many;
@@ -650,11 +675,40 @@ impl Shell {
         cx.notify();
     }
 
+    fn pinned<'a>(&self, cx: &'a gpui::App) -> Option<&'a Arc<Item>> {
+        self.below.read(cx).pinned()
+    }
+
+    /// The pinned item, while the keyboard is in its preview. Commands are for
+    /// it then and not for the selected one.
+    fn about_pinned(&self, cx: &gpui::App) -> Option<Arc<Item>> {
+        let pinned = self.pinned(cx).filter(|_| self.pane == PaneId::Below);
+        pinned.cloned()
+    }
+
+    /// The item that a command is for.
+    fn about(&self, cx: &gpui::App) -> Option<Arc<Item>> {
+        let selected = || self.list.read(cx).item().map(|item| Arc::new(item.clone()));
+        self.about_pinned(cx).or_else(selected)
+    }
+
+    /// All previews of the item are in the lower row.
+    fn skips_upper(&self, cx: &gpui::App) -> bool {
+        self.has_below(cx) && self.preview.read(cx).is_bare()
+    }
+
     pub fn focus(&mut self, pane: PaneId, window: &mut Window, cx: &mut Context<Self>) {
         if pane == PaneId::List {
             self.wide = false;
         }
-        self.pane = pane;
+        let before = self.about_pinned(cx);
+        self.pane = match pane {
+            PaneId::Preview if self.skips_upper(cx) => PaneId::Below,
+            pane => pane,
+        };
+        if self.about_pinned(cx) != before {
+            self.selected(window, cx);
+        }
         self.mark_panes(cx);
         self.apply_focus(window, cx);
         cx.notify();

@@ -47,7 +47,7 @@ impl Shell {
                 None => self.say("It does not fit all selected items", window, cx),
             };
         }
-        let item = self.list.read(cx).item().map(|item| Arc::new(item.clone()));
+        let item = self.about(cx);
         let mut found = self
             .actions
             .iter()

@@ -183,14 +183,22 @@ impl PreviewPane {
             return;
         };
         let said = format!("{} moved", self.title_of(key));
-        match rows::shift(&self.host, &item, key, to) {
+        // The page shows the order of the config, the tabs that of the screen.
+        let seen = if ask { self.shown() } else { Vec::new() };
+        let moved = rows::shift(&self.host, &item, key, to, &seen);
+        self.rows_changed(cx);
+        match moved {
             Ok(moved) if ask && moved.now != moved.before => {
                 cx.emit(PreviewEvent::Moved(moved, said));
             }
             Ok(_) => {}
             Err(problem) => cx.emit(PreviewEvent::Trouble(problem, None)),
         }
+    }
+
+    fn rows_changed(&mut self, cx: &mut Context<Self>) {
         self.refresh_tabs(cx);
+        cx.emit(PreviewEvent::Rows);
     }
 
     /// Leave a tab out, and let the user say for which items.
@@ -199,11 +207,12 @@ impl PreviewPane {
             return;
         };
         let said = format!("{} is off", self.title_of(key));
-        match rows::switch(&self.host, &item, key, false) {
+        let moved = rows::switch(&self.host, &item, key, false);
+        self.rows_changed(cx);
+        match moved {
             Ok(moved) => cx.emit(PreviewEvent::Moved(moved, said)),
             Err(problem) => cx.emit(PreviewEvent::Trouble(problem, None)),
         }
-        self.refresh_tabs(cx);
     }
 
     fn take_offer(&mut self, at: usize, cx: &mut Context<Self>) {
@@ -223,7 +232,7 @@ impl PreviewPane {
                     cx.emit(PreviewEvent::Trouble(problem, None));
                 }
                 self.stay_on(key);
-                self.refresh_tabs(cx);
+                self.rows_changed(cx);
             }
             Does::Level(_, true) => {}
             Does::Level(level, _) => {
@@ -233,7 +242,7 @@ impl PreviewPane {
                 if let Err(problem) = self.host.use_level(item, level, rows) {
                     cx.emit(PreviewEvent::Trouble(problem, None));
                 }
-                self.refresh_tabs(cx);
+                self.rows_changed(cx);
             }
         }
         cx.notify();

@@ -48,6 +48,10 @@ impl Shell {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        // The pointer is on the selected item, not on the pinned one.
+        if *spot == Spot::Item && place.is_some() && self.about_pinned(cx).is_some() {
+            self.focus(PaneId::List, window, cx);
+        }
         if *spot == Spot::Item && !self.many.is_empty() {
             return self.show_many(place, window, cx);
         }
@@ -179,7 +183,14 @@ impl Shell {
                     ]),
                 )
             }
-            Spot::Tab(key) => self.tab_context(key, cx),
+            Spot::Tab { below, key } => {
+                let pane = if *below {
+                    PaneId::Below
+                } else {
+                    PaneId::Preview
+                };
+                self.tab_context(pane, key, cx)
+            }
             Spot::Link(link, text, item) => {
                 let mut choices = Vec::new();
                 match link {
@@ -220,14 +231,13 @@ impl Shell {
         }
     }
 
-    fn tab_context(&self, key: &str, cx: &Context<Self>) -> (SharedString, Vec<Choice>) {
+    fn tab_context(
+        &self,
+        pane: PaneId,
+        key: &str,
+        cx: &Context<Self>,
+    ) -> (SharedString, Vec<Choice>) {
         let ui = Ui::get(cx);
-        let pane = match self.below.read(cx).shown().iter().any(|have| have == key) {
-            true if self.pane == PaneId::Below || self.below.read(cx).pinned().is_none() => {
-                PaneId::Below
-            }
-            _ => PaneId::Preview,
-        };
         let below = pane == PaneId::Below;
         // While something is pinned, the rows are not those of the config.
         let free = self.below.read(cx).pinned().is_none();
@@ -256,11 +266,19 @@ impl Shell {
         let title = self.preview_of(pane).read(cx).title_of(key);
         let reload = choice("\u{f021}", "Reload", does(TabDo::Reload));
         let hide = choice("\u{f070}", "Hide this preview", does(TabDo::Hide));
+        let mut pin = Choice::command(Command::Pin, ui);
+        pin.pick = does(TabDo::Pin);
+        if below && !free {
+            pin.row.label = "Let it go".into();
+        } else if self.preview_of(pane).read(cx).tab().as_deref() != Some(key) || !free {
+            // The key is for the open tab.
+            pin.row.key = None;
+        }
         let choices = parts([
             vec![reload],
             moves,
             vec![
-                Choice::command(Command::Pin, ui),
+                pin,
                 hide,
                 Choice::command(Command::AddPreview, ui),
                 Choice::command(Command::WidePreview, ui),
@@ -269,8 +287,23 @@ impl Shell {
         (title, choices)
     }
 
-    pub(super) fn do_tab(&mut self, pane: PaneId, key: &str, what: &TabDo, cx: &mut Context<Self>) {
+    pub(super) fn do_tab(
+        &mut self,
+        pane: PaneId,
+        key: &str,
+        what: &TabDo,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         match what {
+            TabDo::Pin if pane == PaneId::Below && self.pinned(cx).is_some() => {
+                self.unpin(window, cx);
+            }
+            TabDo::Pin => {
+                if let Some(item) = self.preview_of(pane).read(cx).item.clone() {
+                    self.keep(item, key.to_string(), window, cx);
+                }
+            }
             TabDo::Reload => self
                 .preview_of(pane)
                 .clone()

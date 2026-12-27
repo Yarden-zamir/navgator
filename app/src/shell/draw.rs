@@ -54,6 +54,11 @@ impl Render for Shell {
         self.page = window.viewport_size().width;
         let alone = self.wide || self.page < rem * NARROW;
         let covered = self.overlay.is_some() || (alone && self.pane == PaneId::List);
+        // It can end anywhere, also outside of the panes.
+        if self.sizing && !cx.has_active_drag() {
+            self.sizing = false;
+            cx.defer_in(window, |this, window, cx| this.save_sizes(window, cx));
+        }
         platform::make_room(covered, self.toast.is_some() || ui.held.is_some());
         let page = div()
             .size_full()
@@ -120,9 +125,9 @@ impl Shell {
                 let share =
                     (event.event.position.x - event.bounds.left()) / event.bounds.size.width;
                 this.saved.list = Some(share.clamp(0.12, 0.75));
+                this.sizing = true;
                 cx.notify();
             }))
-            .on_drop::<Line>(cx.listener(|this, _, window, cx| this.save_sizes(window, cx)))
             .when(shows(true), |panes| {
                 panes.child(
                     div()
@@ -142,6 +147,7 @@ impl Shell {
     /// The upper row, and the lower one when it has something.
     fn previews(&self, palette: Palette, cx: &mut Context<Self>) -> impl IntoElement {
         let two = self.has_below(cx);
+        let bare = self.skips_upper(cx);
         let target = !two && self.preview.read(cx).dragging && cx.has_active_drag();
         let share = self.saved.rows.unwrap_or(UPPER);
         let pane = |preview: &Entity<crate::preview::PreviewPane>, share: f32| {
@@ -164,10 +170,20 @@ impl Shell {
                 let share =
                     (event.event.position.y - event.bounds.top()) / event.bounds.size.height;
                 this.saved.rows = Some(share.clamp(0.15, 0.85));
+                this.sizing = true;
                 cx.notify();
             }))
-            .on_drop::<RowLine>(cx.listener(|this, _, window, cx| this.save_sizes(window, cx)))
-            .child(pane(&self.preview, if two { share } else { 1. }))
+            .map(|rows| match bare {
+                // Its header still has the name of the item and the tools.
+                true => rows.child(
+                    div()
+                        .flex_none()
+                        .w_full()
+                        .h(rems(Ui::get(cx).size.header + 0.6))
+                        .child(self.preview.clone().cached(full())),
+                ),
+                false => rows.child(pane(&self.preview, if two { share } else { 1. })),
+            })
             // Where a second row would be.
             .when(target, |rows| {
                 rows.child(
@@ -196,8 +212,8 @@ impl Shell {
                 )
             })
             .when(two, |rows| {
-                rows.child(self.row_line(palette, cx))
-                    .child(pane(&self.below, 1. - share))
+                rows.children((!bare).then(|| self.row_line(palette, cx)))
+                    .child(pane(&self.below, if bare { 1. } else { 1. - share }))
             })
     }
 
