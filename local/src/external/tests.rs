@@ -316,3 +316,74 @@ fn ssh_status_waits_until_tab_open() {
         assert_eq!(p.tabs(&item)[0].load, Load::OnOpen);
     }
 }
+
+/// The program itself, with a home folder and an inventory of its own.
+fn fleet(home: &Path, request: &serde_json::Value) -> String {
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../plugins/ssh-fleet");
+    let mut child = std::process::Command::new("ruby")
+        .arg("fleet.rb")
+        .current_dir(dir)
+        .env("HOME", home)
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut input = child.stdin.take().unwrap();
+    std::io::Write::write_all(&mut input, format!("{request}\n").as_bytes()).unwrap();
+    drop(input);
+    String::from_utf8(child.wait_with_output().unwrap().stdout).unwrap()
+}
+
+#[test]
+fn fleet_reads_odd_files() {
+    let home = tempdir().unwrap();
+    fs::create_dir(home.path().join(".ssh")).unwrap();
+    let config = "Host acorn\nHost bob's-box ferry\nHost tidepool # 'the big one\n";
+    fs::write(home.path().join(".ssh/config"), config).unwrap();
+    let scan = |inventory: &str| {
+        let settings = serde_json::json!({ "inventory": inventory });
+        let ask = serde_json::json!({"protocol": 1, "ask": "scan", "settings": settings});
+        fleet(home.path(), &ask)
+    };
+    for empty in ["", "  "] {
+        let said = scan(empty);
+        assert!(!said.contains("failed"), "{said}");
+        for host in ["ssh:acorn", "ssh:ferry", "ssh:tidepool"] {
+            assert!(said.contains(host), "{host}: {said}");
+        }
+        assert!(!said.contains("bob"), "{said}");
+    }
+}
+
+#[test]
+fn fleet_adds_a_host_that_only_a_comment_names() {
+    let home = tempdir().unwrap();
+    let inventory = home.path().join("fleet.txt");
+    fs::write(&inventory, "# lantern\nprod ferry#note\n").unwrap();
+    let add = |host: &str| {
+        let ask = serde_json::json!({
+            "protocol": 1, "ask": "run", "action": "add",
+            "settings": { "inventory": inventory },
+            "values": { "environment": "prod", "host": host },
+        });
+        fleet(home.path(), &ask)
+    };
+    assert!(add("lantern").contains("finished"));
+    assert!(add("lantern").contains("already"));
+    assert!(add("ferry").contains("already"));
+    let text = fs::read_to_string(&inventory).unwrap();
+    assert_eq!(text, "# lantern\nprod ferry#note\nprod lantern\n");
+}
+
+#[test]
+fn long_messages_of_a_program_make_a_short_problem() {
+    let body = "head -c 3000000 /dev/zero | tr '\\0' a >&2; exit 1";
+    let dir = fixture(1, body);
+    let plugin = External::load(dir.path()).unwrap();
+    let ask = Ask::Scan {
+        scan: Scan::default(),
+    };
+    let problem = plugin.exchange(ask, &Cancel::default(), Some).unwrap_err();
+    let size = problem.to_string().len();
+    assert!(size > 100 && size < 10_000, "{size} bytes");
+}

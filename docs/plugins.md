@@ -68,7 +68,7 @@ A successful response ends at exit code zero. The final `"done"` line is optiona
 
 Use `{"failed":{"title":"Could not read inventory","cause":"Choose an existing file"}}` to report failure. Keep item ids stable and use `parent` for a hierarchy. Send `"complete"` only after a full listing. A partial update can send `{"gone":["acorn:ferry"]}` for known removals. When a listing could not look below an item, send `{"unsure":["acorn"]}` before `"complete"`: what was there stays. The host commits scan batches after a successful exit. Preview documents and progress stream immediately.
 
-On timeout or cancellation the host kills the process group. Keep stdout within 64 MiB and stderr within 1 MiB. The last stderr line can appear in an error, so keep credentials out of diagnostics. See [the protocol](../core/src/plugin.rs), [items](../core/src/item.rs) and [preview blocks](../core/src/doc.rs) for full JSON shapes.
+On timeout or cancellation the host kills the process group. A helper that the program leaves behind after a normal exit goes on, but nobody reads its output any more: start it with its output closed. Keep stdout within 64 MiB. Of stderr, navgator keeps the last 1 MiB and the first 4 KiB of each line. The last stderr line can appear in an error, so keep credentials out of diagnostics. A `markdown` block shows files of this disk as pictures only from the folder in its `pictures` key, and none without it. See [the protocol](../core/src/plugin.rs), [items](../core/src/item.rs) and [preview blocks](../core/src/doc.rs) for full JSON shapes.
 
 ## SSH Fleet
 
