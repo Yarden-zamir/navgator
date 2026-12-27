@@ -14,7 +14,7 @@ use crate::{
 use gpui::{div, prelude::*, rems, AnyElement, Context, KeyDownEvent, SharedString};
 use navgator_core::{
     command::{Bound, Command, Where},
-    host::TabOf,
+    host::{layout::Level, TabOf},
     item::Icon,
     plugin::Load,
     user::{self, new_preview},
@@ -31,6 +31,8 @@ struct Offer {
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Place {
+    /// Which items the rest of the page is about.
+    Level,
     Top,
     Bottom,
     Off,
@@ -38,6 +40,8 @@ enum Place {
 }
 
 enum Does {
+    /// Let this level decide, and whether it does already.
+    Level(Level, bool),
     Switch(String),
     /// Whether it shows what a program prints, or else a website.
     New(bool),
@@ -71,7 +75,22 @@ impl PreviewPane {
             return Vec::new();
         };
         let rows = Rows::of(&self.host, item);
-        let mut offers = Vec::new();
+        let (now, _) = self.host.layout(item);
+        let levels = self.host.levels(item).into_iter().map(|(level, name)| {
+            let about = match (level == now, level < now) {
+                (true, _) => "What you change here holds for these",
+                (_, true) => "Give these rows of their own",
+                _ => "Go back to what holds for these",
+            };
+            Offer {
+                icon: sign(if level == now { "\u{f192}" } else { "\u{f10c}" }),
+                title: name.into(),
+                about: about.into(),
+                place: Place::Level,
+                does: Does::Level(level.clone(), level == now),
+            }
+        });
+        let mut offers = levels.collect::<Vec<_>>();
         for (tabs, place) in [
             (&rows.top, Place::Top),
             (&rows.bottom, Place::Bottom),
@@ -144,7 +163,8 @@ impl PreviewPane {
             .as_ref()
             .and_then(|item| Rows::of(&self.host, item).step(key, down));
         if let Some(to) = to {
-            self.shift_tab(key, &to, cx);
+            // The page itself says for which items.
+            self.shift_tab(key, &to, false, cx);
             self.stay_on(key);
         }
     }
@@ -157,15 +177,33 @@ impl PreviewPane {
         }
     }
 
-    /// Put a tab in another place, and remember it for all items.
-    pub fn shift_tab(&mut self, key: &str, to: &To, cx: &mut Context<Self>) {
+    /// Put a tab in another place. `ask` lets the user say for which items.
+    pub fn shift_tab(&mut self, key: &str, to: &To, ask: bool, cx: &mut Context<Self>) {
         let Some(item) = self.item.clone() else {
             return;
         };
-        if let Err(problem) = rows::shift(&self.host, &item, key, to) {
-            cx.emit(PreviewEvent::Trouble(problem, None));
+        let said = format!("{} moved", self.title_of(key));
+        match rows::shift(&self.host, &item, key, to) {
+            Ok(moved) if ask && moved.now != moved.before => {
+                cx.emit(PreviewEvent::Moved(moved, said));
+            }
+            Ok(_) => {}
+            Err(problem) => cx.emit(PreviewEvent::Trouble(problem, None)),
         }
-        cx.notify();
+        self.refresh_tabs(cx);
+    }
+
+    /// Leave a tab out, and let the user say for which items.
+    pub fn hide_tab(&mut self, key: &str, cx: &mut Context<Self>) {
+        let Some(item) = self.item.clone() else {
+            return;
+        };
+        let said = format!("{} is off", self.title_of(key));
+        match rows::switch(&self.host, &item, key, false) {
+            Ok(moved) => cx.emit(PreviewEvent::Moved(moved, said)),
+            Err(problem) => cx.emit(PreviewEvent::Trouble(problem, None)),
+        }
+        self.refresh_tabs(cx);
     }
 
     fn take_offer(&mut self, at: usize, cx: &mut Context<Self>) {
@@ -180,10 +218,22 @@ impl PreviewPane {
                 cx.emit(PreviewEvent::Run(action, Arc::clone(item)));
             }
             Does::Switch(key) => {
-                if let Err(problem) = rows::switch(&self.host, key, offer.place == Place::Off) {
+                let on = offer.place == Place::Off;
+                if let Err(problem) = rows::switch(&self.host, item, key, on) {
                     cx.emit(PreviewEvent::Trouble(problem, None));
                 }
                 self.stay_on(key);
+                self.refresh_tabs(cx);
+            }
+            Does::Level(_, true) => {}
+            Does::Level(level, _) => {
+                let (now, rows) = self.host.layout(item);
+                // A closer level starts with what shows now.
+                let rows = (*level < now).then_some(rows);
+                if let Err(problem) = self.host.use_level(item, level, rows) {
+                    cx.emit(PreviewEvent::Trouble(problem, None));
+                }
+                self.refresh_tabs(cx);
             }
         }
         cx.notify();
@@ -217,6 +267,7 @@ impl PreviewPane {
             .flex()
             .flex_col();
         for (place, title, empty) in [
+            (Place::Level, "These rows are for", None),
             (Place::Top, "Upper row", Some("Nothing is left up here")),
             (
                 Place::Bottom,
@@ -246,7 +297,7 @@ impl PreviewPane {
             key.map(|key| keycap(key, ui.lit(key), ui))
         };
         page = page.child(
-            quiet("Move, also between the rows. It holds for every item.")
+            quiet("Move, also between the rows. Tabs can be dragged too.")
                 .pt(rems(0.9))
                 .flex()
                 .items_center()
@@ -275,6 +326,7 @@ impl PreviewPane {
             Place::Top | Place::Bottom => ("\u{f205}", palette.accent),
             Place::Off => ("\u{f204}", palette.muted),
             Place::New => ("\u{f067}", palette.muted),
+            Place::Level => ("", palette.muted),
         };
         let moves = selected && matches!(offer.place, Place::Top | Place::Bottom);
         let step = |id: &'static str, command: Command, down: bool| {

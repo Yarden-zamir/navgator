@@ -119,6 +119,23 @@ pub fn measure(host: std::sync::Arc<navgator_core::host::Host>) {
         shown.push(start.elapsed());
         ui.settle();
     }
+    // What comes after the wait for a held modifier.
+    let mut held = Vec::new();
+    for _ in 0..40 {
+        for mods in [
+            Some(navgator_core::command::Mods {
+                cmd: true,
+                ..Default::default()
+            }),
+            None,
+        ] {
+            let start = Instant::now();
+            ui.with(|_, _, cx| navgator_app::ui::Ui::change(cx, |ui| ui.held = mods));
+            ui.cx.run_until_parked();
+            held.push(start.elapsed());
+        }
+    }
+    report("show or hide the keys", held);
     // The same letters without the app: what the ranking takes of them.
     let (catalog, now) = (ui.host.catalog(), ui.host.world().now());
     let mut ranked = Vec::new();

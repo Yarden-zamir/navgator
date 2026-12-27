@@ -134,7 +134,7 @@ pub enum Sort {
     Name,
 }
 
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(default, deny_unknown_fields)]
 pub struct PreviewSettings {
     /// Previews to leave out, by plugin and id, such as "github/issues".
@@ -145,9 +145,94 @@ pub struct PreviewSettings {
     /// These have a row of their own below the others, in this order.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub bottom: Vec<String>,
+    /// How long an item shows the tab that you chose last, such as 1h or 7d, or
+    /// off.
+    #[serde(skip_serializing_if = "is_an_hour")]
+    pub remember: String,
+    /// Other rows for some items. The last one that fits counts.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub layouts: Vec<Layout>,
+}
+
+const HOUR: &str = "1h";
+
+fn is_an_hour(text: &str) -> bool {
+    text == HOUR
+}
+
+impl Default for PreviewSettings {
+    fn default() -> Self {
+        Self {
+            off: Vec::new(),
+            top: Vec::new(),
+            bottom: Vec::new(),
+            remember: HOUR.to_string(),
+            layouts: Vec::new(),
+        }
+    }
 }
 
 impl PreviewSettings {
+    pub fn rows(&self) -> Arrangement {
+        Arrangement {
+            off: self.off.clone(),
+            top: self.top.clone(),
+            bottom: self.bottom.clone(),
+        }
+    }
+
+    pub fn set(&mut self, rows: Arrangement) {
+        (self.off, self.top, self.bottom) = (rows.off, rows.top, rows.bottom);
+    }
+
+    /// The seconds of `remember`. `None` when it is off.
+    pub fn remembers(&self) -> Option<i64> {
+        crate::query::seconds(&self.remember)
+    }
+}
+
+/// The previews of some items, in place of those for all items.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(default, deny_unknown_fields)]
+pub struct Layout {
+    /// A search, such as "is:worktree" or "kind:repo !is:local".
+    pub when: String,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub off: Vec<String>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub top: Vec<String>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub bottom: Vec<String>,
+}
+
+impl Layout {
+    pub fn rows(&self) -> Arrangement {
+        Arrangement {
+            off: self.off.clone(),
+            top: self.top.clone(),
+            bottom: self.bottom.clone(),
+        }
+    }
+
+    pub fn set(&mut self, rows: Arrangement) {
+        (self.off, self.top, self.bottom) = (rows.off, rows.top, rows.bottom);
+    }
+}
+
+/// Which previews show, in two rows and in order. The names are those of
+/// [`PreviewSettings::off`].
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Arrangement {
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub off: Vec<String>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub top: Vec<String>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub bottom: Vec<String>,
+}
+
+impl Arrangement {
     /// In the lower row.
     pub fn is_below(&self, key: &str) -> bool {
         self.bottom.iter().any(|have| have == key)
@@ -347,6 +432,12 @@ impl Config {
         if !given.contains_key("rules") {
             config.rules = default.rules;
         }
+        let remember = &config.preview.remember;
+        if remember != "off" && config.preview.remembers().is_none() {
+            return Err(bad(format!(
+                "preview.remember is {remember:?}, but it needs a time such as 30m, 1h or 7d, or off"
+            )));
+        }
         config.keymap().map_err(bad)?;
         Ok(config)
     }
@@ -405,7 +496,7 @@ mod tests {
                 .map(str::to_string)
                 .collect::<Vec<_>>()
         };
-        let mut rows = PreviewSettings::default();
+        let mut rows = Arrangement::default();
         rows.arrange(&list("readme files"), &list("git"), false);
         assert_eq!(
             (rows.top.join(" "), rows.bottom.join(" ")),

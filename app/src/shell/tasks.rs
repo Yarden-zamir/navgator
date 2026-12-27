@@ -33,11 +33,20 @@ pub struct Run {
     performing: bool,
     /// What the user had done when it began, and whether they saw the panel.
     began: (u64, bool),
+    /// It is one of several, which end together.
+    pub(super) batch: Option<u64>,
 }
 
 impl Shell {
     /// Run the action with this id, for a key of the config.
     pub fn start_named(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.many.is_empty() {
+            let action = self.common.iter().find(|action| action.id == id);
+            return match action.map(|action| action.plugin.clone()) {
+                Some(plugin) => self.start_many(&plugin, id, window, cx),
+                None => self.say("It does not fit all selected items", window, cx),
+            };
+        }
         let item = self.list.read(cx).item().map(|item| Arc::new(item.clone()));
         let mut found = self
             .actions
@@ -122,6 +131,7 @@ impl Shell {
                 for_shell,
                 performing: false,
                 began,
+                batch: None,
             },
         );
         cx.spawn_in(window, async move |this, cx| {
@@ -131,7 +141,7 @@ impl Shell {
                 if this
                     .runs
                     .get(&id)
-                    .is_some_and(|run| this.is_awaited(id, run, cx))
+                    .is_some_and(|run| run.batch.is_none() && this.is_awaited(id, run, cx))
                 {
                     this.show_overlay(Overlay::Progress(id), window, cx);
                 }
@@ -196,6 +206,13 @@ impl Shell {
         let Some(run) = self.runs.remove(&id) else {
             return;
         };
+        if let Some(batch) = run.batch {
+            let name = run.item.as_ref().map(|item| item.name.clone());
+            let problem = Problem::new(format!("It asks for more: {}", next.label))
+                .because("Run it for this one alone.");
+            let failed = Some((name.unwrap_or_default(), problem));
+            return self.job_done(batch, failed, window, cx);
+        }
         let awaited = self.is_awaited(id, &run, cx);
         if mine {
             self.close(window, cx);
@@ -269,6 +286,9 @@ impl Shell {
             if let Err(problem) = self.host.opened(&item.id) {
                 self.trouble(problem, window, cx);
             }
+        }
+        if let Some(batch) = run.batch {
+            return self.job_done(batch, None, window, cx);
         }
         let mine = self.shows(id);
         let awaited = self.is_awaited(id, &run, cx);
@@ -380,6 +400,11 @@ impl Shell {
         let Some(run) = self.runs.remove(&id) else {
             return;
         };
+        if let Some(batch) = run.batch {
+            let name = run.item.as_ref().map(|item| item.name.clone());
+            let failed = Some((name.unwrap_or_default(), problem));
+            return self.job_done(batch, failed, window, cx);
+        }
         // The user stopped it and knows.
         if run.cancel.is_cancelled() {
             return;

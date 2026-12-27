@@ -5,6 +5,7 @@ mod forms;
 mod keys;
 mod late;
 mod look;
+mod many;
 pub mod settings;
 mod walk;
 
@@ -29,6 +30,15 @@ pub const STEPS: &[Step] = &[
         "the right button has a menu for what is under it",
         walk::menus,
     ),
+    (
+        "shift selects several, and Enter is for all",
+        many::open_all,
+    ),
+    ("a click selects a range or one more", many::clicks),
+    ("tags of several keep what each one has", many::tags),
+    ("an action that needs a yes asks once for all", many::asks),
+    ("what failed for some says for which", many::fails),
+    ("a tab can be dragged with the mouse", many::drag_a_tab),
     ("fold all keeps the place", walk::fold_all),
     ("owners are groups that unfold", walk::groups),
     ("a folded repo opens its last worktree", walk::stands_for),

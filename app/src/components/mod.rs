@@ -25,6 +25,6 @@ pub use pane::Pane;
 pub use problem::problem_card;
 pub use row::row;
 pub use spinner::spinner;
-pub use tabs::{TabState, TabStrip, TabView};
+pub use tabs::{Drop, TabDrag, TabState, TabStrip, TabView};
 pub use tag::tag;
 pub use toast::toast;

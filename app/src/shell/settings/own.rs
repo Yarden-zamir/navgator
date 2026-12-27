@@ -201,6 +201,58 @@ impl Page {
                 .enter(|page, window, cx| page.edit_preview(None, window, cx))
                 .into(),
         );
+        let times = [
+            ("Never", "off"),
+            ("An hour", "1h"),
+            ("A day", "1d"),
+            ("A week", "7d"),
+        ];
+        let now = config.preview.remember.as_str();
+        // Another time of the config has a place of its own.
+        let own = !times.iter().any(|(_, time)| *time == now);
+        let times = times.into_iter().chain(own.then_some((now, now)));
+        let times = times.map(|(name, time)| (name.to_string(), time.to_string()));
+        let times = times.collect::<Vec<_>>();
+        let on = times.iter().position(|(_, time)| time == now).unwrap_or(0);
+        let all = times.into_iter().map(|(name, time)| {
+            let what = format!("Come back to the same tab: {name}");
+            let set = act(move |page, _, cx| page.set(&what, "preview.remember", json!(time), cx));
+            (name.into(), set)
+        });
+        parts.push(
+            Row::new("preview.remember", "Come back to the same tab")
+                .icon(sign("\u{f1da}"))
+                .about("For how long an item shows the preview that you chose last")
+                .words("remember preview tab time")
+                .control(Control::Choice {
+                    all: all.collect(),
+                    on,
+                })
+                .into(),
+        );
+        for (at, layout) in config.preview.layouts.iter().enumerate() {
+            let what = format!("Rows for {}", layout.when);
+            let rows = layout.rows();
+            let about = format!(
+                "{} in order, {} in the lower row, {} off",
+                rows.top.len(),
+                rows.bottom.len(),
+                rows.off.len()
+            );
+            parts.push(
+                Row::new(format!("layout:{at}"), what.clone())
+                    .icon(sign("\u{f0c9}"))
+                    .about(about)
+                    .words("preview rows layout")
+                    .remove(move |page, _, cx| {
+                        let mut layouts = page.host.config().preview.layouts.clone();
+                        layouts.remove(at);
+                        let what = format!("{what}: gone");
+                        page.set(&what, "preview.layouts", json!(layouts), cx);
+                    })
+                    .into(),
+            );
+        }
         parts.push(Part::Title(
             "Show these".into(),
             "where an item has them. The + beside the tabs puts them in two rows and in order"
@@ -222,7 +274,7 @@ impl Page {
                 } else {
                     info.name.clone()
                 };
-                let about = match config.preview.is_below(&key) {
+                let about = match config.preview.rows().is_below(&key) {
                     true => format!("{about}, in the lower row"),
                     false => about,
                 };

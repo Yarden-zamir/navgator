@@ -24,7 +24,10 @@ use navgator_core::{
     plugin::Action,
     theme::Theme,
 };
-use std::{collections::HashMap, sync::Arc};
+use std::{
+    collections::{BTreeSet, HashMap},
+    sync::Arc,
+};
 
 /// What one line of the list shows.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -66,6 +69,10 @@ pub struct ListPane {
     /// The row under the pointer. Only this one has buttons.
     pub hovered: Option<usize>,
     selected: Option<ItemId>,
+    /// All selected items, when they are more than one.
+    chosen: BTreeSet<ItemId>,
+    /// Where the selection of several began.
+    anchor: Option<ItemId>,
     /// Select this item as soon as it is there.
     wanted: Option<ItemId>,
     /// What `>` finds, for the item that was selected before.
@@ -115,6 +122,8 @@ impl ListPane {
             lines: Vec::new(),
             at: 0,
             selected: None,
+            chosen: BTreeSet::new(),
+            anchor: None,
             wanted: None,
             choices: Vec::new(),
             actions: Vec::new(),
@@ -175,6 +184,7 @@ impl ListPane {
             self.at = 0;
         }
         self.wanted = None;
+        self.chosen.clear();
         // This comes after a reset too, which empties the search.
         self.touched = !self.search.read(cx).is_empty();
         self.rebuild(cx);
@@ -406,8 +416,89 @@ impl ListPane {
         }
     }
 
-    /// The user goes to this line.
+    /// The user goes to this line, and only this one is selected.
     pub fn select(&mut self, at: usize, cx: &mut Context<Self>) {
+        self.choose_one(cx);
+        self.go_to(at, cx);
+    }
+
+    /// Select one item again. `false` when no more were.
+    pub fn choose_one(&mut self, cx: &mut Context<Self>) -> bool {
+        self.anchor = None;
+        let many = !std::mem::take(&mut self.chosen).is_empty();
+        if many {
+            cx.emit(ListEvent::Selected);
+            cx.notify();
+        }
+        many
+    }
+
+    fn id_at(&self, at: usize) -> Option<ItemId> {
+        let row = self.row_at(at)?;
+        Some(self.catalog.entries[row.entry].item.id.clone())
+    }
+
+    /// Everything from where the selection began to this line.
+    pub fn select_to(&mut self, at: usize, cx: &mut Context<Self>) {
+        let anchor = self.anchor.clone().or_else(|| self.id_at(self.at));
+        let from = anchor
+            .as_ref()
+            .and_then(|id| self.lines.iter().position(|line| self.is(line, id)));
+        let from = from.unwrap_or(self.at);
+        self.anchor = anchor;
+        self.go_to(at, cx);
+        let (first, last) = (from.min(self.at), from.max(self.at));
+        self.chosen = (first..=last).filter_map(|at| self.id_at(at)).collect();
+        cx.emit(ListEvent::Selected);
+        cx.notify();
+    }
+
+    /// Take this line into the selection, or out of it.
+    pub fn select_too(&mut self, at: usize, cx: &mut Context<Self>) {
+        let Some(id) = self.id_at(at) else { return };
+        if self.chosen.is_empty() {
+            self.chosen.extend(self.id_at(self.at));
+        }
+        if !self.chosen.remove(&id) {
+            self.chosen.insert(id.clone());
+            self.go_to(at, cx);
+        }
+        self.anchor = Some(id);
+        cx.emit(ListEvent::Selected);
+        cx.notify();
+    }
+
+    pub fn is_chosen(&self, at: usize) -> bool {
+        !self.chosen.is_empty() && self.id_at(at).is_some_and(|id| self.chosen.contains(&id))
+    }
+
+    /// The rows of the selected items, from the top, when there are several.
+    fn chosen_rows(&self) -> Vec<&ItemRow> {
+        if self.chosen.len() < 2 {
+            return Vec::new();
+        }
+        let rows = (0..self.lines.len()).filter(|&at| self.is_chosen(at));
+        rows.filter_map(|at| self.row_at(at)).collect()
+    }
+
+    pub fn chosen_ids(&self) -> Vec<ItemId> {
+        let rows = self.chosen_rows().into_iter();
+        rows.map(|row| self.catalog.entries[row.entry].item.id.clone())
+            .collect()
+    }
+
+    /// What an action for all selected items is for.
+    pub fn targets(&self) -> Vec<Item> {
+        let rows = self.chosen_rows().into_iter();
+        let mut seen = BTreeSet::new();
+        // A repo can stand for a worktree that is selected itself.
+        rows.map(|row| self.stands_for(row).unwrap_or(row.entry))
+            .filter(|at| seen.insert(*at))
+            .map(|at| self.catalog.entries[at].item.clone())
+            .collect()
+    }
+
+    fn go_to(&mut self, at: usize, cx: &mut Context<Self>) {
         self.deeds += 1;
         let waited = self.wanted.take().is_some();
         if self.rests(at) && (at != self.at || waited) {
@@ -453,6 +544,8 @@ impl ListPane {
         self.resting.clear();
         self.touched = false;
         self.selected = None;
+        self.chosen.clear();
+        self.anchor = None;
         self.wanted = None;
         self.at = 0;
         self.rebuild(cx);
@@ -545,6 +638,11 @@ impl ListPane {
                 self.lines.len().saturating_sub(2)
             }
             Command::Last => self.step(count),
+            Command::SelectUp | Command::SelectDown => {
+                let by = if command == Command::SelectUp { -1 } else { 1 };
+                self.select_to(self.step(by), cx);
+                return true;
+            }
             Command::PreviousSibling => self.sibling(false),
             Command::NextSibling => self.sibling(true),
             Command::Fold => match self.row_at(self.at).and_then(|row| row.open) {

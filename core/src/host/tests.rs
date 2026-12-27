@@ -304,6 +304,43 @@ fn an_opened_branch_does_not_outlive_its_use() {
 }
 
 #[test]
+fn the_closest_level_says_which_previews_show() {
+    use crate::{config::Arrangement, host::layout::Level};
+    let (desk, fake) = (Arc::new(Desk::default()), Arc::new(Fake::default()));
+    *lock(&fake.names) = vec!["reef", "tide"];
+    let host = host(&desk, &fake);
+    let item = |name: &str| Item::new(ItemId::new(format!("fake:{name}")), "repo", name);
+    let (reef, tide) = (item("reef"), item("tide"));
+    let off = |key: &str| Arrangement {
+        off: vec![key.to_string()],
+        ..Arrangement::default()
+    };
+    let level = |item: &Item| host.layout(item).0;
+    assert_eq!(level(&reef), Level::All);
+    host.set_layout(&reef, &Level::Item, Some(off("fake/about")))
+        .expect("it saves");
+    desk.work();
+    assert!(host.tabs(&reef).is_empty() && host.tabs(&tide).len() == 1);
+    let [_, (like, name), _] = host.levels(&reef);
+    assert_eq!(name, "Repos elsewhere");
+    // A wider level takes over: the item says nothing any more.
+    host.use_level(&reef, &like, Some(off("fake/about")))
+        .expect("it saves");
+    desk.work();
+    assert_eq!((level(&reef), level(&tide)), (like.clone(), like.clone()));
+    assert!(host.tabs(&tide).is_empty());
+    let config = lock(&desk.files)[&(Place::Config, FILE.to_string())].clone();
+    assert!(config.contains("[[preview.layouts]]"), "{config}");
+    let mut folder = tide.clone();
+    folder.kind = "folder".to_string();
+    assert_eq!(level(&folder), Level::All);
+    host.use_level(&reef, &Level::All, None).expect("it saves");
+    desk.work();
+    assert_eq!(level(&tide), Level::All);
+    assert_eq!(host.tabs(&tide).len(), 1);
+}
+
+#[test]
 fn the_user_turns_a_preview_off() {
     let (desk, fake) = (Arc::new(Desk::default()), Arc::new(Fake::default()));
     *lock(&fake.names) = vec!["reef"];

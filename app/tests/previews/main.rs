@@ -293,6 +293,9 @@ fn a_site_does_not_take_the_place_of_a_choice(ui: &mut Ui) {
     fresh_then(ui, |ui| ui.tab("README"));
     ui.until("news", |ui| ui.tabs().contains("Website!"));
     assert!(ui.tabs().contains("*README"), "{}", ui.tabs());
+    // Without the choice from before, only news could move the tabs.
+    let off = format!("{SOURCES}[preview]\nremember = \"off\"\n");
+    ui.host.write_config(&off).expect("valid");
     // A page that is missing is no news.
     let missing = format!("{}/missing", server());
     *ui.handle.site.lock().unwrap() = Some(missing);
@@ -342,13 +345,13 @@ fn the_plus_tab_turns_previews_on_and_off(ui: &mut Ui) {
         shell.command(navgator_core::command::Command::AddPreview, window, cx);
     });
     ui.settle();
-    ui.keys("down enter");
+    ui.keys("down down down down enter");
     assert!(!ui.tabs().contains("README"), "{}", ui.tabs());
     assert_eq!(ui.host.config().preview.off, ["looks/readme"]);
     ui.keys("enter");
     assert!(ui.tabs().contains("README"), "{}", ui.tabs());
     // The last row asks for a program.
-    ui.keys("up up enter");
+    ui.keys("up up up up up enter");
     ui.keys("tab");
     ui.text("Log");
     ui.keys("tab");
@@ -386,7 +389,8 @@ fn pane(ui: &mut Ui) -> PaneId {
 
 fn previews_have_two_rows(ui: &mut Ui) {
     assert_eq!(below(ui), "", "one row until the user wants two");
-    ui.keys("cmd-p down");
+    // Below the three levels: Overview, README.
+    ui.keys("cmd-p down down down down");
     ui.keys("alt-up");
     let first = ui.tabs();
     assert!(first.starts_with("README *Overview "), "{first}");
@@ -446,6 +450,104 @@ fn previews_have_two_rows(ui: &mut Ui) {
     ui.keys("cmd-1 cmd-a backspace");
     ui.text("lantern");
     assert_eq!(below(ui), "");
+}
+
+fn a_change_holds_for_one_for_some_or_for_all(ui: &mut Ui) {
+    use navgator_app::components::Drop;
+    use navgator_core::host::layout::Level;
+    let item = |ui: &mut Ui| ui.pane(|pane, _| pane.item.clone()).expect("an item");
+    let drop = |ui: &mut Ui, key: &str, on: Drop| {
+        ui.with(|shell, _, cx| {
+            let preview = shell.preview.clone();
+            preview.update(cx, |preview, cx| preview.dropped(key, on, cx));
+        });
+        ui.settle();
+    };
+    drop(ui, "looks/readme", Drop::Before(0));
+    assert!(ui.tabs().starts_with("README "), "{}", ui.tabs());
+    let tidepool = item(ui);
+    assert_eq!(ui.host.layout(&tidepool).0, Level::All, "as before");
+    shot(ui, "level");
+    // Only for this one: the others go back.
+    let [_, (like, name), _] = ui.host.levels(&tidepool);
+    ui.with(|shell, window, cx| shell.move_for(&Level::Item, "", window, cx));
+    ui.settle();
+    assert_eq!(ui.host.layout(&tidepool).0, Level::Item);
+    assert!(ui.host.config().preview.top.is_empty());
+    assert!(ui.tabs().starts_with("README "), "{}", ui.tabs());
+    // The next one starts there, and goes wider.
+    drop(ui, "looks/code", Drop::Before(0));
+    assert_eq!(ui.host.layout(&tidepool).0, Level::Item);
+    ui.with(|shell, window, cx| shell.move_for(&like, &name, window, cx));
+    ui.settle();
+    assert_eq!(ui.host.layout(&tidepool).0, like);
+    assert!(ui.tabs().starts_with("Code README "), "{}", ui.tabs());
+    assert_eq!(ui.host.config().preview.layouts.len(), 1);
+    // The page behind the + says it too. The third row is for all items.
+    ui.keys("cmd-p down down enter");
+    assert_eq!(ui.host.layout(&tidepool).0, Level::All);
+    assert!(ui.tabs().contains("Overview README Code"), "{}", ui.tabs());
+}
+
+fn a_pinned_preview_stays(ui: &mut Ui) {
+    ui.keys("right right cmd-d");
+    assert_eq!(pane(ui), PaneId::List, "the user goes on in the list");
+    assert!(below(ui).contains("*README"), "{}", below(ui));
+    ui.keys("cmd-a backspace");
+    ui.text("lantern");
+    assert!(below(ui).contains("*README"), "{}", below(ui));
+    let names = ui.with(|shell, _, cx| {
+        let name =
+            |pane: &Entity<PreviewPane>| pane.read(cx).item.clone().map(|one| one.name.clone());
+        (name(&shell.preview), name(&shell.below))
+    });
+    assert_eq!(names, (Some("lantern".into()), Some("tidepool".into())));
+    shot(ui, "pinned");
+    ui.keys("cmd-d");
+    assert_eq!(below(ui), "");
+}
+
+fn numbers_go_to_tabs(ui: &mut Ui) {
+    let two = format!("{SOURCES}[preview]\nbottom = [\"looks/readme\", \"looks/code\"]\n");
+    ui.host.write_config(&two).expect("valid");
+    ui.settle();
+    let upper = ui.tabs().split(' ').count();
+    ui.keys("alt-2");
+    assert!(ui.tabs().contains("*Picture"), "{}", ui.tabs());
+    ui.keys(&format!("alt-{}", upper + 2));
+    assert_eq!(below(ui), "README *Code", "the lower row goes on counting");
+    assert_eq!(pane(ui), PaneId::List, "the keyboard stays");
+    ui.keys("alt-9");
+    let event = gpui::ModifiersChangedEvent {
+        modifiers: gpui::Modifiers::alt(),
+        capslock: gpui::Capslock::default(),
+    };
+    let place = |ui: &mut Ui| ui.pane(|pane, _| pane.tab_place(3));
+    let before = place(ui);
+    ui.cx.simulate_event(ui.window, event);
+    ui.settle();
+    shot(ui, "numbers");
+    assert_eq!(place(ui), before, "the tabs stay where they are");
+}
+
+fn an_item_comes_back_with_its_tab(ui: &mut Ui) {
+    let to = |ui: &mut Ui, name: &str| {
+        ui.keys("cmd-1 cmd-a backspace");
+        ui.text(name);
+    };
+    ui.keys("alt-3");
+    assert!(ui.tabs().contains("*Code"), "{}", ui.tabs());
+    to(ui, "lantern");
+    to(ui, "tidepool");
+    assert!(ui.tabs().contains("*Code"), "{}", ui.tabs());
+    let off = format!("{SOURCES}[preview]\nremember = \"off\"\n");
+    ui.host.write_config(&off).expect("valid");
+    ui.settle();
+    to(ui, "lantern");
+    to(ui, "tidepool");
+    assert!(ui.tabs().starts_with("*Overview"), "{}", ui.tabs());
+    let bad = format!("{SOURCES}[preview]\nremember = \"soon\"\n");
+    assert!(ui.host.write_config(&bad).is_err());
 }
 
 fn a_tab_can_be_hidden_from_its_menu(ui: &mut Ui) {
@@ -557,6 +659,16 @@ const CHECKS: &[Check] = &[
         a_server_waits_until_the_user_looks,
     ),
     ("previews have two rows", previews_have_two_rows),
+    (
+        "a change holds for one, for some or for all",
+        a_change_holds_for_one_for_some_or_for_all,
+    ),
+    ("a pinned preview stays", a_pinned_preview_stays),
+    ("numbers go to tabs", numbers_go_to_tabs),
+    (
+        "an item comes back with its tab",
+        an_item_comes_back_with_its_tab,
+    ),
     (
         "a tab can be hidden from its menu",
         a_tab_can_be_hidden_from_its_menu,

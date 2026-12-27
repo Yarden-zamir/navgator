@@ -718,7 +718,15 @@ pub fn theme_files(_: &mut Ui) {
     let file = "themes/quiet-copy.toml";
     let theme = world.read(Place::Config, file).expect("readable");
     let theme = theme.expect("it is there");
-    let red = theme.replace("canvas = \"#FCFDFC\"", "canvas = \"#FF0000\"");
+    // Light and dark: the app follows this Mac.
+    let red = theme
+        .lines()
+        .map(|line| match line.trim_start().starts_with("canvas = ") {
+            true => "canvas = \"#FF0000\"",
+            false => line,
+        })
+        .collect::<Vec<_>>()
+        .join("\n");
     assert_ne!(red, theme);
     let save = |ui: &mut Ui, text: &str| {
         world.write(Place::Config, file, text).expect("it writes");

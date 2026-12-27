@@ -162,6 +162,7 @@ impl Ui {
             Some(Overlay::Themes(_)) => "themes",
             Some(Overlay::Form(_)) => "form",
             Some(Overlay::Confirm(..)) => "confirm",
+            Some(Overlay::Many(_)) => "many",
             Some(Overlay::Progress(_)) => "progress",
             Some(Overlay::Problem(..)) => "problem",
             Some(Overlay::Keys(_)) => "keys",

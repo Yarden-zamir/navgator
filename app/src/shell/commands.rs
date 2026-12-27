@@ -60,9 +60,13 @@ impl Shell {
             Command::Create => self.show_create_sheet(None, window, cx),
             Command::CopyPath => self.copy_path(window, cx),
             Command::OpenPage => self.open_page(window, cx),
+            Command::Rename | Command::EditNote if !self.many.is_empty() => {
+                self.say("This is for one item at a time", window, cx);
+            }
             Command::EditTags => self.with_item(Self::inline_edit_tags, window, cx),
             Command::EditNote => self.with_item(Self::inline_edit_note, window, cx),
             Command::Rename => self.with_item(Self::inline_edit_name, window, cx),
+            Command::Hide if !self.many.is_empty() => self.hide_many(window, cx),
             Command::Hide => self.with_item(Self::toggle_hidden, window, cx),
             Command::NextPane | Command::PreviousPane => {
                 let mut panes = vec![PaneId::List, PaneId::Preview];
@@ -81,6 +85,11 @@ impl Shell {
             // There is nothing to see beside a row that is no item.
             Command::LookInside if self.preview.read(cx).item.is_none() => {}
             Command::LookInside => self.focus(PaneId::Preview, window, cx),
+            Command::Pin => self.pin(window, cx),
+            tab if Command::TABS.contains(&tab) => {
+                let at = Command::TABS.iter().position(|one| *one == tab);
+                self.go_to_tab(at.unwrap_or(0), cx);
+            }
             Command::ContextMenu => self.context_here(window, cx),
             Command::WidePreview => {
                 let wide = !self.wide;
@@ -147,6 +156,53 @@ impl Shell {
         cx.notify();
     }
 
+    /// The tabs of both rows count as one line.
+    fn go_to_tab(&mut self, at: usize, cx: &mut Context<Self>) {
+        let upper = self.preview.read(cx).shown().len();
+        let (preview, at) = match at.checked_sub(upper) {
+            Some(at) => (self.below.clone(), at),
+            None => (self.preview.clone(), at),
+        };
+        preview.update(cx, |preview, cx| {
+            if at < preview.shown().len() {
+                preview.pick(at, cx);
+            }
+        });
+    }
+
+    /// Keep the preview in the lower row while the user looks at other items.
+    /// The upper row then has all previews, or some could not be compared.
+    fn pin(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.below.read(cx).pinned().is_some() {
+            return self.unpin(window, cx);
+        }
+        let preview = self.preview_of(self.pane).read(cx);
+        let (Some(item), Some(key)) = (preview.item.clone(), preview.tab()) else {
+            return self.say("There is no preview to keep", window, cx);
+        };
+        self.below
+            .update(cx, |below, cx| below.pin(Some((item, key)), cx));
+        self.preview
+            .update(cx, |preview, cx| preview.set_whole(true, cx));
+        self.focus(PaneId::List, window, cx);
+    }
+
+    pub(super) fn unpin(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.below.read(cx).pinned().is_none() {
+            return;
+        }
+        let item = self.preview.read(cx).item.clone();
+        self.below.update(cx, |below, cx| {
+            below.pin(None, cx);
+            // Its row starts over with the selected item.
+            below.show(None, window, cx);
+            below.show(item, window, cx);
+        });
+        self.preview
+            .update(cx, |preview, cx| preview.set_whole(false, cx));
+        cx.notify();
+    }
+
     /// One step back: from a dialog to the panes, from the preview to the
     /// list, from a search to everything, and then away.
     pub(super) fn back(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -164,6 +220,9 @@ impl Shell {
                 return;
             }
             return self.focus(PaneId::List, window, cx);
+        }
+        if self.list.update(cx, |list, cx| list.choose_one(cx)) {
+            return;
         }
         if self.list.read(cx).search.read(cx).is_empty() {
             self.dismiss(true, window, cx);
@@ -226,6 +285,13 @@ impl Shell {
         if list.waiting().is_some() {
             return self.say("It is not in the list yet", window, cx);
         }
+        if !self.many.is_empty() && self.picking.is_none() {
+            let first = self.common.first();
+            return match first.map(|one| (one.plugin.clone(), one.id.clone())) {
+                Some((plugin, id)) => self.start_many(&plugin, &id, window, cx),
+                None => self.say("Nothing opens all of them", window, cx),
+            };
+        }
         let at = list.at;
         let Some(target) = self.target.clone() else {
             self.list.update(cx, |list, cx| list.show_more(cx));
@@ -266,6 +332,10 @@ impl Shell {
                 self.perform(Effect::Copy(text), window, cx);
             }
             Pick::Effect(effect) => self.perform(effect, window, cx),
+            Pick::Many(plugin, id) => self.start_many(&plugin, &id, window, cx),
+            Pick::One => {
+                self.list.update(cx, |list, cx| list.choose_one(cx));
+            }
             Pick::Go(id) => {
                 self.focus(PaneId::List, window, cx);
                 self.go(id, window, cx);
@@ -274,11 +344,14 @@ impl Shell {
                 let search = self.list.read(cx).search.clone();
                 search.update(cx, |search, cx| search.swap(off, on, window, cx));
             }
-            Pick::Tab(pane, key, what) => self.do_tab(pane, &key, &what, window, cx),
+            Pick::Tab(pane, key, what) => self.do_tab(pane, &key, &what, cx),
         }
     }
 
     pub(super) fn show_actions(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.many.is_empty() {
+            return self.show_many(None, window, cx);
+        }
         self.show_action_menu(window, cx);
     }
 
@@ -320,6 +393,13 @@ impl Shell {
     }
 
     fn copy_path(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.many.is_empty() {
+            let paths = self.many.iter();
+            let paths = paths.filter_map(|item| item.path.clone().or_else(|| item.url.clone()));
+            let paths = paths.collect::<Vec<_>>();
+            self.say(format!("Copied {} paths", paths.len()), window, cx);
+            return self.perform(Effect::Copy(paths.join("\n")), window, cx);
+        }
         let text = self
             .target
             .as_ref()

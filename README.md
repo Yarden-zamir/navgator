@@ -38,7 +38,7 @@ brew install yarden-zamir/tap/navgator
 
 ## Keys
 
-Hold Cmd, Option or Control to see the keys that use it. F1 lists all of them. The usual ones: Right goes into the preview and on through its tabs, Left comes back, Option+Right unfolds and Left folds, Option+Down goes to the next item of the same level, Shift+F10 or the right button shows a menu, Cmd+K shows the actions, Cmd+N makes something new.
+Hold Cmd, Option or Control to see the keys that use it. F1 lists all of them. The usual ones: Right goes into the preview and on through its tabs, Left comes back, Option+Right unfolds and Left folds, Option+Down goes to the next item of the same level, Shift+F10 or the right button shows a menu, Shift with an arrow selects several, Option+1 to 9 goes to a preview, Cmd+D keeps one in sight, Cmd+K shows the actions, Cmd+N makes something new.
 
 ## Config
 

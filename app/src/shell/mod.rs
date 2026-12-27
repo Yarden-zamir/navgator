@@ -10,6 +10,7 @@ mod form;
 mod hold;
 mod keys;
 mod make;
+mod many;
 mod overlay;
 pub mod settings;
 mod state;
@@ -25,7 +26,10 @@ pub use tasks::Run;
 use crate::{
     list::{ListEvent, ListPane},
     platform,
-    preview::{PreviewEvent, PreviewPane},
+    preview::{
+        rows::{instead, Moved},
+        PreviewEvent, PreviewPane,
+    },
     theme::{self, Palette},
     ui::{Metrics, Ui},
 };
@@ -37,7 +41,7 @@ use gpui::{
 use hold::Hold;
 use navgator_core::{
     config::Config,
-    host::{Change, Host},
+    host::{layout::Level, Change, Host},
     item::{flag, Item, ItemId},
     plugin::{Action, Effect, Event, Step, Suggestion},
     problem::Problem,
@@ -144,6 +148,9 @@ pub enum Lead {
     /// To the reason and the ways out. The item is what it is about.
     Problem(Problem, Option<Arc<Item>>, Again),
     Item(ItemId),
+    /// The rows of previews changed for some items, and these are the other
+    /// choices.
+    Moved(Moved, Arc<Item>),
     /// To the next step of an action that ended while the user was busy.
     Start(Action, Option<Arc<Item>>),
 }
@@ -170,6 +177,11 @@ pub struct Shell {
     pub wide: bool,
     /// The actions of what Enter opens, best first.
     pub actions: Vec<Action>,
+    /// All selected items, when they are more than one, and what each of them
+    /// can do.
+    pub many: Vec<Arc<Item>>,
+    pub common: Vec<Action>,
+    batches: BTreeMap<u64, many::Batch>,
     /// What Enter opens.
     pub target: Option<Arc<Item>>,
     pub saved: Saved,
@@ -219,6 +231,18 @@ impl Shell {
             cx.subscribe_in(&list, window, Self::on_list),
             cx.subscribe_in(&preview, window, Self::on_preview),
             cx.subscribe_in(&below, window, Self::on_preview),
+            // The numbers of the lower tabs go on where the upper ones end.
+            cx.observe(&preview, |this, preview, cx| {
+                let first = preview.read(cx).shown().len();
+                this.below.update(cx, |below, cx| {
+                    if std::mem::replace(&mut below.first, first) != first {
+                        cx.notify();
+                    }
+                });
+                if preview.read(cx).dragging {
+                    cx.notify();
+                }
+            }),
             // It comes and goes with what it has to show.
             cx.observe_in(&below, window, |this, _, window, cx| {
                 if this.pane == PaneId::Below && !this.has_below(cx) {
@@ -254,6 +278,9 @@ impl Shell {
             closing: false,
             wide: false,
             actions: Vec::new(),
+            many: Vec::new(),
+            common: Vec::new(),
+            batches: BTreeMap::new(),
             target: None,
             saved,
             themes: settings::Themes::default(),
@@ -535,6 +562,12 @@ impl Shell {
                 (true, false) => self.focus(PaneId::Preview, window, cx),
                 _ => {}
             },
+            PreviewEvent::Moved(moved, said) => {
+                if let Some(item) = from.read(cx).item.clone() {
+                    let lead = Lead::Moved(moved.clone(), item);
+                    self.set_toast(format!("{said} for"), lead, window, cx);
+                }
+            }
             PreviewEvent::Menu(spot, place) => self.show_context(spot, Some(*place), window, cx),
             PreviewEvent::Go(id) => {
                 let id = id.clone();
@@ -578,6 +611,11 @@ impl Shell {
         let list = self.list.read(cx);
         let item = list.item().map(|item| Arc::new(item.clone()));
         let target = list.target().map(|item| Arc::new(item.clone()));
+        let many = list.targets().into_iter().map(Arc::new).collect::<Vec<_>>();
+        if many != self.many {
+            self.common = self.common_actions(&many);
+            self.many = many;
+        }
         if target != self.target {
             self.actions = target
                 .as_ref()
@@ -755,6 +793,7 @@ impl Shell {
         self.list.update(cx, |list, cx| list.resume(cx));
         // The hotkey itself holds a modifier; that one shows no keys.
         self.hold.start(window.modifiers());
+        self.unhold(cx);
         self.apply_focus(window, cx);
         for preview in [self.preview.clone(), self.below.clone()] {
             preview.update(cx, |preview, cx| preview.visible(true, cx));
@@ -816,6 +855,7 @@ impl Shell {
 
     fn reset(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.toast = None;
+        self.unpin(window, cx);
         self.wide = false;
         self.set_search("", window, cx);
         self.list.update(cx, |list, cx| list.to_top(cx));
@@ -880,7 +920,7 @@ impl Shell {
                 self.go(id, window, cx);
             }
             Some(Lead::Start(action, item)) => self.start(action, item, window, cx),
-            Some(Lead::Nowhere) | None => {}
+            Some(Lead::Moved(..) | Lead::Nowhere) | None => {}
         }
         cx.notify();
     }
@@ -892,6 +932,28 @@ impl Shell {
         // Nobody reads it while the panel is away. `show` starts its time.
         if self.visible {
             self.end_toast(window, cx);
+        }
+    }
+
+    /// The user says for which items the change of the rows is.
+    pub fn move_for(
+        &mut self,
+        level: &Level,
+        name: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(Lead::Moved(moved, item)) = self.toast.take().map(|toast| toast.lead) else {
+            return;
+        };
+        if *level != moved.level {
+            if let Err(problem) = instead(&self.host, &item, &moved, level) {
+                return self.trouble(problem, window, cx);
+            }
+        }
+        self.say(format!("It holds for: {name}"), window, cx);
+        for preview in [self.preview.clone(), self.below.clone()] {
+            preview.update(cx, |preview, cx| preview.refresh_tabs(cx));
         }
     }
 
