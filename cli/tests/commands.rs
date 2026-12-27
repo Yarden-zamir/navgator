@@ -392,3 +392,255 @@ fn a_new_user_makes_a_worktree_of_a_plain_clone() {
     assert!(made.status.success(), "{said}");
     assert!(h.path().join("Github/acorn/reef.tide").is_dir());
 }
+
+/// Two actions, of which the first hands over to the second. `one` and `two`
+/// are their lines in the manifest.
+fn chain(h: &Home, one: &str, two: &str) {
+    let dir = h.ok(&["plugin", "new", "acorn"]);
+    let file = |name: &str| Path::new(&dir).join(name);
+    let mut manifest = fs::read_to_string(file("plugin.toml")).unwrap();
+    for (id, more) in [("one", one), ("two", two)] {
+        manifest += &format!("\n[[actions]]\nid = \"{id}\"\nlabel = \"Do {id}\"\n{more}\n");
+    }
+    fs::write(file("plugin.toml"), manifest).unwrap();
+    let script = fs::read_to_string(file("main.rb")).unwrap();
+    let head = r#"require "json"
+line = STDIN.readline
+request = JSON.parse(line)
+if request["ask"] == "run"
+  if request["action"] == "one"
+    File.write(File.join(ENV["HOME"], "ones"), "1", mode: "a")
+    puts JSON.generate(finished: {say: "Did one", then: {action: {plugin: "acorn", id: "two", label: "Do two", values: {target: "the ferry's"}}}})
+  else
+    puts JSON.generate(finished: {say: JSON.generate(request["values"])})
+  end
+  exit
+end
+STDIN.reopen(IO.popen(["printf", "%s", line]))
+"#;
+    fs::write(file("main.rb"), format!("{head}{script}")).unwrap();
+    h.ok(&["source", "add", "acorn"]);
+}
+
+fn said(out: &Output) -> String {
+    String::from_utf8_lossy(&out.stderr).into_owned()
+}
+
+const TARGET: &str = "fields = [{ id = \"target\", label = \"Target\" }]";
+
+#[test]
+fn a_yes_answers_only_the_question_of_the_action_that_was_started() {
+    let h = Home::new();
+    let one = format!("confirm = \"Do one?\"\n{TARGET}");
+    let two = format!("confirm = \"Do two?\"\n{TARGET}");
+    chain(&h, &one, &two);
+    let out = h.exec(&["run", "acorn:acorn", "one"]);
+    assert!(said(&out).contains("Do one?"), "{}", said(&out));
+    let out = h.exec(&["run", "acorn:acorn", "one", "target=acorn", "--yes"]);
+    let text = said(&out);
+    assert_eq!(out.status.code(), Some(1), "{text}");
+    assert!(out.stdout.is_empty(), "two never ran");
+    assert!(
+        text.contains("Did one") && text.contains("Do two?"),
+        "{text}"
+    );
+    // The command is ready for a shell, and does not repeat the first step.
+    let next = text.lines().find_map(|line| {
+        let at = line.find("navgator run ")?;
+        Some(line[at..].to_owned())
+    });
+    let next = next.expect("it says how to go on");
+    let bin = Path::new(env!("CARGO_BIN_EXE_navgator")).parent().unwrap();
+    let out = Command::new("/bin/sh")
+        .args(["-c", &next])
+        .env("NAVGATOR_HOME", h.path())
+        .env("HOME", h.path())
+        .env("PATH", format!("{}:/usr/bin:/bin", bin.display()))
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{next}: {}", said(&out));
+    let values: Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(values, json!({"target": "the ferry's"}));
+    assert_eq!(fs::read_to_string(h.path().join("ones")).unwrap(), "1");
+}
+
+#[test]
+fn the_next_action_gets_only_what_was_handed_over() {
+    let h = Home::new();
+    chain(&h, TARGET, TARGET);
+    let values = h.json(&["run", "acorn:acorn", "one", "target=acorn", "more=1"]);
+    assert_eq!(values, json!({"target": "the ferry's"}));
+}
+
+#[test]
+fn a_next_action_that_needs_more_says_how_to_go_on() {
+    let h = Home::new();
+    let two = "fields = [{ id = \"depth\", label = \"Depth\", required = true }]";
+    chain(&h, "", two);
+    let out = h.exec(&["run", "acorn:acorn", "one", "depth=1"]);
+    let text = said(&out);
+    assert_eq!(out.status.code(), Some(1), "{text}");
+    assert!(text.contains("Did one"), "{text}");
+    assert!(
+        text.contains("navgator run acorn:acorn acorn:two"),
+        "{text}"
+    );
+    assert!(text.contains("depth=..."), "{text}");
+}
+
+#[test]
+fn config_edits_of_two_programs_add_up() {
+    let h = Home::new();
+    let path = h.ok(&["config", "path"]);
+    for args in [
+        &["rule", "add", "#mine", "boost=1"][..],
+        &["config", "set", "look.size", "14"],
+        &["rule", "remove", "1"],
+        &["config", "fresh"],
+    ] {
+        let before = "sources = []\n[[rules]]\nwhen = \"#old\"\nhide = true\n";
+        fs::write(&path, before).unwrap();
+        // Another program is in the middle of its edit.
+        let lock = fs::File::create(format!("{path}.lock")).unwrap();
+        lock.lock().unwrap();
+        thread::scope(|scope| {
+            let edit = scope.spawn(|| h.ok(args));
+            thread::sleep(std::time::Duration::from_millis(700));
+            assert!(!edit.is_finished(), "{args:?} waits");
+            let theirs = "[[rules]]\nwhen = \"#theirs\"\nhide = true\n";
+            fs::write(&path, format!("{before}{theirs}")).unwrap();
+            lock.unlock().unwrap();
+            edit.join().unwrap();
+        });
+        let kept = if args[1] == "fresh" {
+            path.replace("config.toml", "config.old.toml")
+        } else {
+            path.clone()
+        };
+        let text = fs::read_to_string(kept).unwrap();
+        assert!(text.contains("#theirs"), "{args:?}: {text}");
+    }
+}
+
+#[test]
+fn text_never_shows_the_id_of_something_else() {
+    let h = Home::new();
+    let dir = h.ok(&["plugin", "new", "acorn"]);
+    h.ok(&["source", "add", "acorn"]);
+    let script = |item: Value| {
+        let put = json!({"put": [{"id": "acorn:a b", "name": "Plain", "kind": "repo"}, item]});
+        let text = format!("puts <<'END'\n{put}\n\"complete\"\nEND\n");
+        fs::write(Path::new(&dir).join("main.rb"), text).unwrap();
+    };
+    for id in ["acorn:a\tb", "acorn:a\nb", "acorn:a\rb"] {
+        script(json!({"id": id, "name": "Odd", "kind": "repo"}));
+        for args in [&["list"][..], &["list", "--tsv"]] {
+            let out = h.exec(args);
+            assert_eq!(out.status.code(), Some(1), "{id:?}");
+            assert!(out.stdout.is_empty(), "{id:?}");
+            assert!(said(&out).contains("--json"), "{}", said(&out));
+        }
+        let rows = h.json(&["list", "--json"]);
+        assert!(rows.as_array().unwrap().iter().any(|row| row["id"] == id));
+    }
+    // A path is something to act on, too, and a name is not.
+    script(json!({"id": "acorn:c", "name": "Odd", "kind": "repo", "path": "/a\tb"}));
+    h.fails(&["list", "--tsv"]);
+    h.ok(&["list"]);
+    script(json!({"id": "acorn:c", "name": "Odd\tone", "kind": "repo"}));
+    assert!(h.ok(&["list", "--tsv"]).contains("acorn:c\trepo\tOdd one"));
+}
+
+#[test]
+fn words_that_look_like_options_stay_words() {
+    let h = Home::new();
+    let dir = h.path().join("cache");
+    fs::create_dir(&dir).unwrap();
+    let server = UnixListener::bind(dir.join("app.sock")).unwrap();
+    let job = thread::spawn(move || {
+        let asked = |(socket, _): (std::os::unix::net::UnixStream, _)| {
+            let mut line = String::new();
+            BufReader::new(&socket).read_line(&mut line).unwrap();
+            writeln!(&socket, "{}", json!("cancelled")).unwrap();
+            let ask = serde_json::from_str::<Value>(&line).unwrap();
+            let text = ask.pointer("/pick/query").or(ask.pointer("/make/text"));
+            text.unwrap().as_str().unwrap().to_owned()
+        };
+        (0..5)
+            .map(|_| asked(server.accept().unwrap()))
+            .collect::<Vec<_>>()
+    });
+    for args in [
+        &["pick", "--fresh"][..],
+        &["create", "--fresh"],
+        &["pick", "--", "--fresh"],
+        &["create", "--", "--"],
+        &["--fresh", "pick", "a", "--fresh"],
+    ] {
+        assert_eq!(h.exec(args).status.code(), Some(130), "{args:?}");
+    }
+    assert_eq!(
+        job.join().unwrap(),
+        ["--fresh", "--fresh", "--fresh", "--", "a --fresh"]
+    );
+    h.ok(&["plugin", "new", "acorn"]);
+    h.ok(&["source", "add", "acorn"]);
+    let id = "acorn:acorn";
+    let note = |args: &[&str]| {
+        h.ok(args);
+        h.ok(&["note", id])
+    };
+    assert_eq!(
+        note(&["--fresh", "note", id, "keep", "--fresh"]),
+        "keep --fresh"
+    );
+    assert_eq!(note(&["note", id, "--fresh"]), "--fresh");
+    assert_eq!(note(&["note", "--fresh", id, "--", "--fresh"]), "--fresh");
+    // Where it is an option, it may come anywhere before the marker.
+    assert_eq!(h.json(&["list", "--fresh", "--json"])[0]["id"], id);
+    assert_eq!(h.ok(&["list", "--", "--json"]), "acorn:acorn\tAcorn");
+    assert_eq!(h.json(&["show", id, "--fresh"])["id"], id);
+    h.fails(&["list", "--unknown"]);
+}
+
+#[test]
+fn a_reader_that_left_is_no_crash() {
+    let h = Home::new();
+    for (args, both) in [
+        (&["config", "schema"][..], false),
+        (&["config", "schema"], true),
+        (&["--help"], false),
+        (&["show", "missing"], true),
+    ] {
+        let (reader, writer) = std::io::pipe().unwrap();
+        drop(reader);
+        let mut command = Command::new(env!("CARGO_BIN_EXE_navgator"));
+        command.env("NAVGATOR_HOME", h.path()).env("HOME", h.path());
+        if both {
+            command.stderr(writer.try_clone().unwrap());
+        }
+        let out = command.stdout(writer).args(args).output().unwrap();
+        assert_eq!(out.status.code(), Some(1), "{args:?}");
+        assert_eq!(said(&out), "", "{args:?}");
+    }
+}
+
+#[test]
+fn config_set_changes_an_inline_table() {
+    let h = Home::new();
+    let path = h.ok(&["config", "path"]);
+    let text = "sources = []\nlook = { theme = \"quiet\", size = 12 } # keep\n";
+    fs::write(&path, text).unwrap();
+    h.ok(&["config", "set", "look.theme", "console"]);
+    h.ok(&["config", "set", "look.mode", "dark"]);
+    assert_eq!(h.json(&["config", "get", "look.theme"]), "console");
+    assert_eq!(h.json(&["config", "get", "look.mode"]), "dark");
+    let text = fs::read_to_string(&path).unwrap();
+    assert!(
+        text.contains("size = 12") && text.contains("# keep"),
+        "{text}"
+    );
+    fs::write(&path, "sources = []\nplugins = {}\n").unwrap();
+    h.ok(&["config", "set", "plugins.acorn.depth", "2"]);
+    assert_eq!(h.json(&["config", "get", "plugins.acorn.depth"]), 2);
+}

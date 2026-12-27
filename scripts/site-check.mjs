@@ -111,6 +111,21 @@ const checks = [
     assert.match(await page.textContent("#wrong"), /mistake/);
     await shot("mistake");
   }],
+  ["look while it loads", {}, async (page) => {
+    let load;
+    const chosen = new Promise((then) => (load = then));
+    await page.route("**/*.wasm.gz", async (route) => (await chosen, route.continue()));
+    await page.click("label[for=theme-quiet]");
+    await page.click("#start");
+    await page.waitForSelector("#demo iframe");
+    await page.click("label[for=theme-console]");
+    await page.click("label[for=mode-dark]");
+    load();
+    await started(page);
+    await settle(page);
+    assert.match(await config(page), /theme = "console"[^[]*mode = "dark"/);
+    assert(await page.isChecked("#theme-console") && await page.isChecked("#mode-dark"));
+  }],
   ["examples", { colorScheme: "dark" }, async (page, shot) => {
     await page.click("#servers .needs");
     await started(page);

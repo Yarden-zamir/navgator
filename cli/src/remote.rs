@@ -21,8 +21,8 @@ pub fn send(mac: &Mac, request: Request) -> Result<()> {
     let mut line = String::new();
     BufReader::new(stream).read_line(&mut line)?;
     match (request, serde_json::from_str::<Reply>(&line)?) {
-        (Request::Pick { .. }, Reply::Picked(path)) => println!("{path}"),
-        (Request::Make { .. }, Reply::Made(path)) => println!("{path}"),
+        (Request::Pick { .. }, Reply::Picked(path)) => say!("{path}"),
+        (Request::Make { .. }, Reply::Made(path)) => say!("{path}"),
         (Request::Open { .. }, Reply::Opened) => (),
         (_, Reply::Cancelled) => std::process::exit(130),
         (_, Reply::Failed(e)) => return Err(e.into()),

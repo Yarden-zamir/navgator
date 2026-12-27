@@ -12,10 +12,8 @@
 # Set BUMP_SELF_TEST=1 to load the helpers without running anything.
 set -euo pipefail
 
-# Highest semver tag, or empty when the repo has never been tagged.
-previous_tag() {
-    git tag --list 'v*' --sort=-v:refname | head -n1
-}
+# shellcheck source=release-tags.sh
+. "$(dirname "${BASH_SOURCE[0]}")/release-tags.sh"
 
 # Semver level implied by the commits in $1 ("none" when the range is empty).
 bump_level_from_range() {
@@ -30,7 +28,7 @@ bump_level_from_range() {
         [ -n "$commit" ] || continue
         subject="$(git log -1 --format=%s "$commit")"
         body="$(git log -1 --format=%b "$commit")"
-        if [[ "$subject" == *"!:"* ]] || printf '%s\n' "$body" | grep -q '^BREAKING CHANGE'; then
+        if [[ "$subject" == *"!:"* ]] || grep -q '^BREAKING CHANGE' <<<"$body"; then
             echo "major"
             return 0
         fi
@@ -97,10 +95,6 @@ set_lock_version() {
     mv "${file}.tmp" "$file"
 }
 
-manifest_version() {
-    awk -F '"' '/^version =/ { print $2; exit }' "${1:-Cargo.toml}"
-}
-
 emit() {
     if [ -n "${GITHUB_OUTPUT:-}" ]; then
         printf '%s\n' "$1" >>"$GITHUB_OUTPUT"
@@ -116,7 +110,7 @@ fi
 
 package="${1:?package name required}"
 
-tag_before="$(previous_tag)"
+tag_before="$(newest_release_tag)"
 if [ -n "$tag_before" ]; then
     range="${tag_before}..HEAD"
 else
@@ -166,10 +160,10 @@ if git diff --cached --quiet; then
     echo "Manifest already at ${next}; tagging without a release commit."
 else
     git commit -m "chore: release ${package} ${next}"
-    git push origin HEAD:main
 fi
 git tag "$tag"
-git push origin "$tag"
+# Both or none: a version on main without its tag would never be released.
+git push --atomic origin HEAD:main "refs/tags/${tag}"
 
 emit "released=true"
 emit "tag=${tag}"

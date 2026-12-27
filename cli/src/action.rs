@@ -79,7 +79,13 @@ pub fn all(host: &Host, item: Option<&Item>) -> Vec<Action> {
     all
 }
 
-pub fn run(session: &Session, item: Option<&Item>, id: &str, args: &[String]) -> Result<()> {
+pub fn run(
+    session: &Session,
+    item: Option<&Item>,
+    id: &str,
+    args: &[String],
+    yes: bool,
+) -> Result<()> {
     let actions = all(&session.host, item);
     let matches = actions
         .iter()
@@ -93,23 +99,45 @@ pub fn run(session: &Session, item: Option<&Item>, id: &str, args: &[String]) ->
         }
         .into());
     };
-    go(session, item, action, args, 0)
+    let mut given = Values::new();
+    for arg in args {
+        let (key, value) = arg.split_once('=').ok_or("expected key=value")?;
+        given.insert(key.into(), value.into());
+    }
+    go(session, item, action, &given, yes, 0)
 }
 
-/// Run an action with these arguments, and the one it hands over to.
+/// The command that starts an action with these values, for a shell.
+fn command_for(item: Option<&Item>, action: &Action, given: &Values) -> String {
+    let id = item.map_or("-", |item| item.id.as_str());
+    let name = format!("{}:{}", action.plugin, action.id);
+    let mut words = vec![quoted(id), quoted(&name)];
+    words.extend(given.iter().map(|(k, v)| quoted(&format!("{k}={v}"))));
+    // Only what looks like an option needs the marker.
+    let end = if id.starts_with("--") { "-- " } else { "" };
+    format!("{end}{}", words.join(" "))
+}
+
+fn quoted(word: &str) -> String {
+    let plain = |c: char| c.is_ascii_alphanumeric() || "-_./:=@,+".contains(c);
+    if !word.is_empty() && word.chars().all(plain) {
+        return word.to_owned();
+    }
+    format!("'{}'", word.replace('\'', r"'\''"))
+}
+
+/// Run an action with the values that were given for it, and the one it hands
+/// over to. That one gets what the action before it handed over and nothing
+/// else, and `yes` is no answer to a question that nobody saw yet.
 fn go(
     session: &Session,
     item: Option<&Item>,
     action: &Action,
-    args: &[String],
+    given: &Values,
+    yes: bool,
     turns: usize,
 ) -> Result<()> {
     let host = &session.host;
-    if let Some(question) = &action.confirm {
-        if !args.iter().any(|a| a == "--yes") {
-            return Err(format!("{question} Pass --yes to confirm.").into());
-        }
-    }
     let mut values = Values::new();
     for field in &action.fields {
         if !field.value.is_empty() {
@@ -117,10 +145,7 @@ fn go(
         }
     }
     values.extend(action.values.clone());
-    for arg in args.iter().filter(|a| *a != "--yes") {
-        let (k, v) = arg.split_once('=').ok_or("expected key=value")?;
-        values.insert(k.into(), v.into());
-    }
+    values.extend(given.clone());
     for field in &action.fields {
         if field.required
             && field
@@ -129,13 +154,29 @@ fn go(
                 .is_none_or(|(k, v)| values.get(k) == Some(v))
             && values.get(&field.id).is_none_or(|v| v.trim().is_empty())
         {
-            return Err(format!("missing {}=... ({})", field.id, field.label).into());
+            let mut text = format!("missing {}=... ({})", field.id, field.label);
+            if turns > 0 {
+                let mut given = given.clone();
+                given.remove(&field.id);
+                let command = command_for(item, action, &given);
+                text += &format!("\nGo on with: navgator run {command} {}=...", field.id);
+            }
+            return Err(text.into());
         }
+    }
+    if let Some(question) = action.confirm.as_ref().filter(|_| !yes) {
+        return Err(if turns == 0 {
+            format!("{question} Pass --yes to confirm.")
+        } else {
+            let command = command_for(item, action, given);
+            format!("{question}\nTo confirm: navgator run --yes {command}")
+        }
+        .into());
     }
     let (tx, rx) = mpsc::channel();
     host.run(item, action, &values, move |e| {
         if let Event::Item(Step::Say(text)) = &e {
-            eprintln!("{text}");
+            tell!("{text}");
         }
         let _ = tx.send(e);
     });
@@ -158,16 +199,23 @@ fn go(
                     return Err("these actions hand over to each other without an end".into())
                 }
                 Effect::Action(next) => {
+                    // The next one can stop with a question or fail.
+                    if outcome.say.is_empty() {
+                        tell!("{}: done", action.label)
+                    } else {
+                        tell!("{}", outcome.say)
+                    }
+                    let given = next.values.clone();
                     let next = host.complete(item, &next).ok_or_else(|| {
                         format!("no plugin offers {}:{} here", next.plugin, next.id)
                     })?;
-                    return go(session, item, &next, args, turns + 1);
+                    return go(session, item, &next, &given, false, turns + 1);
                 }
                 effect => perform(effect)?,
             }
         }
         if !outcome.say.is_empty() {
-            println!("{}", outcome.say)
+            say!("{}", outcome.say)
         }
     }
     Ok(())

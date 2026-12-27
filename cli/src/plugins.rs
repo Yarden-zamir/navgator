@@ -20,10 +20,10 @@ pub fn command(mac: &Mac, args: &[String]) -> Result<()> {
             } else {
                 config.join(starter::FOLDER).join(id)
             };
-            println!("{}", serde_json::to_string(&External::load(&dir)?.info())?);
+            say!("{}", serde_json::to_string(&External::load(&dir)?.info())?);
         }
         "new" if valid_id(id) => {
-            println!("{}", config.join(starter::create(mac, id)?).display());
+            say!("{}", config.join(starter::create(mac, id)?).display());
         }
         _ => return Err("use plugin new ID (letters, digits, - or _) or plugin check DIR".into()),
     }

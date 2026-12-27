@@ -28,6 +28,11 @@ jobs:
         with:
           ref: ${{ inputs.sha }}
           persist-credentials: false
+      - env:
+          TAG: ${{ inputs.tag }}
+        run: |
+          . .github/scripts/release-tags.sh
+          check_release_tag "$TAG"
       - uses: dtolnay/rust-toolchain@stable
         with:
           toolchain: "1.100.1"
@@ -73,9 +78,4 @@ jobs:
             echo "$TAG is another commit now." >&2
             exit 1
           fi
-          if gh release view "$TAG" >/dev/null 2>&1; then
-            echo "Release $TAG already exists"
-            exit 0
-          fi
-          bash .github/scripts/release-notes.sh "$TAG" > release-notes.md
-          gh release create "$TAG" dist/*.tar.gz dist/*.zip --title "$TAG" --notes-file release-notes.md
+          bash .github/scripts/publish-release.sh "$TAG" dist/*.tar.gz dist/*.zip
