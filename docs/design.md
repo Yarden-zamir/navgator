@@ -54,7 +54,7 @@ What the app does in detail, by number:
 ## Keys and controls
 
 19. Every control is bound to a command or an action and shows its key from the keymap. A change in `[keys]` changes all of them.
-20. Holding cmd, ctrl or alt for 100 ms shows the keys that use it, in place and in the footer. Release hides them at once. A pressed key shows nothing. The modifier of the hotkey counts after its release.
+20. Pressing cmd, ctrl or alt at once shows the keys that use it, in place and in the footer. Release hides them at once. A pressed key shows nothing. The modifier of the hotkey counts after its release.
 21. The pane with the keyboard has an accent frame, a header in another tone and a selection at full strength.
 22. Esc goes back one step: dialog, website, preview, search, panel.
 

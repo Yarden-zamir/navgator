@@ -793,6 +793,7 @@ impl Shell {
         self.list.update(cx, |list, cx| list.resume(cx));
         // The hotkey itself holds a modifier; that one shows no keys.
         self.hold.start(window.modifiers());
+        self.unhold(cx);
         self.apply_focus(window, cx);
         for preview in [self.preview.clone(), self.below.clone()] {
             preview.update(cx, |preview, cx| preview.visible(true, cx));

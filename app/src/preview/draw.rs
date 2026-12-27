@@ -66,7 +66,12 @@ impl PreviewPane {
         let tabs = shown.iter().map(|slot| TabView {
             key: slot.key.clone().into(),
             title: slot.of.tab.title.clone().into(),
-            icon: slot.of.tab.icon.clone(),
+            icon: slot
+                .of
+                .tab
+                .icon
+                .clone()
+                .or_else(|| crate::choice::sign("\u{f06e}")),
             state: self.tab_state(slot, cx),
             tip: None,
         });

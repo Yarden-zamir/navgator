@@ -522,9 +522,12 @@ fn numbers_go_to_tabs(ui: &mut Ui) {
         modifiers: gpui::Modifiers::alt(),
         capslock: gpui::Capslock::default(),
     };
+    let place = |ui: &mut Ui| ui.pane(|pane, _| pane.tab_place(3));
+    let before = place(ui);
     ui.cx.simulate_event(ui.window, event);
     ui.settle();
     shot(ui, "numbers");
+    assert_eq!(place(ui), before, "the tabs stay where they are");
 }
 
 fn an_item_comes_back_with_its_tab(ui: &mut Ui) {

@@ -197,10 +197,31 @@ impl RenderOnce for TabStrip {
                             .hover(move |style| style.bg(palette.raised).text_color(palette.ink))
                     }
                 })
-                // The key takes the place of the icon, so that little moves.
-                .map(|view| match number {
-                    Some(key) => view.child(keycap(&key, true, &ui)),
-                    None => view.children(sign),
+                // The key lies over the icon, so that nothing moves for it.
+                .map(|view| match (number, sign) {
+                    (Some(key), Some(sign)) => view.child(
+                        div()
+                            .relative()
+                            .flex_none()
+                            .child(div().opacity(0.).child(sign))
+                            .child(
+                                div()
+                                    .absolute()
+                                    .inset_0()
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .child(keycap(&key, true, &ui)),
+                            ),
+                    ),
+                    (Some(key), None) => view.child(
+                        div()
+                            .absolute()
+                            .top(rems(-0.1))
+                            .left(rems(-0.1))
+                            .child(keycap(&key, true, &ui)),
+                    ),
+                    (None, sign) => view.children(sign),
                 })
                 .child(div().min_w_0().truncate().child(tab.title.clone()))
                 .when(tab.state == TabState::News, |view| {
