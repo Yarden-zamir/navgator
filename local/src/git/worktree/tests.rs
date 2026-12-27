@@ -780,3 +780,19 @@ fn a_hook_that_fails_comes_after_the_switch() {
     assert!(outcome.expect("it is there").say.contains("no links"));
     assert_eq!(repo(&clone).upstream("fresh"), Some(("origin", "fresh")));
 }
+
+#[test]
+fn a_branch_that_someone_else_made_meanwhile_stays() {
+    let desk = Desk::new();
+    let clone = desk.clone_of("acorn/tidepool");
+    let meanwhile = |text: &str| {
+        if text.starts_with("Making") {
+            desk.git_in(&clone, &["branch", "--no-track", "tide", "origin/main"]);
+        }
+    };
+    let ask = values(&[("branch", "tide")]);
+    let usual = Settings::default();
+    let outcome = add(&repo(&clone), &usual, &ask, &Cancel::default(), &meanwhile);
+    outcome.expect_err("it is theirs");
+    assert!(repo(&clone).has_ref("refs/heads/tide"));
+}

@@ -153,6 +153,8 @@ pub fn add(
     if cancel.is_cancelled() {
         return Err(no("Stopped".to_string()));
     }
+    let name = format!("refs/heads/{branch}");
+    let had = repo.has_ref(&name);
     let made = make(repo, settings, &plan, start.as_deref(), say);
     // A hook can fail after git made the worktree, and a program can choose
     // another place. What is there now is what counts.
@@ -167,7 +169,9 @@ pub fn add(
             (path, text)
         }
         (None, Err(failed)) => {
-            if let Some(start) = &start {
+            // Someone else can make the same branch in this moment.
+            let theirs = had || failed.cause.contains("already exists");
+            if let Some(start) = start.as_ref().filter(|_| !theirs) {
                 forget_branch(repo, &branch, start);
             }
             return Err(explain(repo, failed, &plan));
