@@ -1,6 +1,7 @@
 //! The checks, one for each thing that the user does.
 
 mod actions;
+mod aim;
 mod forms;
 mod keys;
 mod late;
@@ -39,6 +40,29 @@ pub const STEPS: &[Step] = &[
     ("an action that needs a yes asks once for all", many::asks),
     ("what failed for some says for which", many::fails),
     ("a tab can be dragged with the mouse", many::drag_a_tab),
+    (
+        "a request for a hidden item is not for the first row",
+        aim::no_row,
+    ),
+    (
+        "a command of the search is for the item from before",
+        aim::found_command,
+    ),
+    ("the one that is left is the selected one", aim::one_is_left),
+    ("a click elsewhere ends an edit", aim::edit_ends),
+    ("a range leaves out the groups", aim::no_groups),
+    ("a range ends at the last item", aim::past_the_end),
+    ("a search does not change what opens", aim::search_keeps),
+    ("many runs can be stopped", aim::stop),
+    (
+        "the end of many runs leaves work alone",
+        aim::batch_leaves_work_alone,
+    ),
+    ("the end of a run leaves a pick alone", aim::pick_is_safe),
+    (
+        "a changed config changes the actions",
+        aim::config_changes_them,
+    ),
     ("fold all keeps the place", walk::fold_all),
     ("owners are groups that unfold", walk::groups),
     ("a folded repo opens its last worktree", walk::stands_for),
