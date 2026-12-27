@@ -74,8 +74,15 @@ pub fn checkout(
     // Each start of git takes a while on a busy Mac, so they run together.
     let (status, sizes, commits, branches) = thread::scope(|scope| {
         let status = scope.spawn(|| {
-            checkout
-                .map(|_| git.read(&["status", "--porcelain=v2", "--branch", "-z", "--no-renames"]))
+            let args = [
+                "status",
+                "--porcelain=v2",
+                "--branch",
+                "-z",
+                "--no-renames",
+                "--untracked-files=normal",
+            ];
+            checkout.map(|_| git.read(&args))
         });
         let sizes = scope.spawn(|| {
             let args = ["diff", "--numstat", "-z", "--no-renames", "HEAD"];
@@ -529,6 +536,7 @@ mod tests {
         fs::write(path.join("ein neuer name.txt"), "").expect("written");
         fs::remove_file(path.join("README.md")).expect("removed");
         desk.git_in(&path, &["worktree", "add", "-q", "-b", "fix", "../fix"]);
+        desk.git_in(&path, &["config", "status.showUntrackedFiles", "no"]);
         let repo = repo(&path);
         let own = repo.own().expect("a checkout");
         let docs = docs(|sink| checkout(&repo, Some(&own), true, sink).map(|_| ()));
