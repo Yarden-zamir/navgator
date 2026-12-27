@@ -2,7 +2,7 @@
 //! worktree, so they get a name of their own first.
 
 use super::{
-    read::{Head, Repo},
+    read::{is_id, Head, Repo},
     run::{Failed, Git},
 };
 use std::{
@@ -131,13 +131,6 @@ fn read_log(file: &Path, ids: &mut HashSet<String>) -> Result<(), Failed> {
         ids.extend(two.map(str::to_string));
     }
     Ok(())
-}
-
-/// Zeros stand for no commit.
-fn is_id(text: &str) -> bool {
-    text.len() >= 40
-        && text.chars().all(|ch| ch.is_ascii_hexdigit())
-        && text.chars().any(|ch| ch != '0')
 }
 
 fn entries(folder: &Path) -> Result<Vec<PathBuf>, Failed> {

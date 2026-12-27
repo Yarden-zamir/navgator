@@ -921,3 +921,58 @@ fn a_commit_after_the_comparison_stays_on_its_branch() {
     go(None).expect_err("the branch is another one now");
     assert_eq!(desk.git_in(&clone, &["rev-parse", "old"]), mine);
 }
+
+/// Its index is for the old commit, so with a moved branch the new files would
+/// look like staged deletions.
+#[test]
+fn a_branch_of_a_worktree_that_is_away_does_not_move() {
+    let desk = Desk::new();
+    let clone = desk.clone_of("acorn/tidepool");
+    let origin = desk.origin("acorn/tidepool");
+    let (disk, away) = (desk.path("disk"), desk.path("away"));
+    fs::create_dir_all(&disk).expect("a folder");
+    let usual = Settings::default();
+    let put = |branch: &str, name: &str| {
+        let folder = disk.join(name);
+        let ask = [
+            ("branch", branch),
+            ("folder", folder.to_str().expect("text")),
+        ];
+        make(&clone, &usual, &ask).expect("a worktree")
+    };
+    let reef = put("feat/reef", "reef");
+    let pull = put("#7", "pull");
+    // This one is in the middle of a rebase, so its HEAD has no branch.
+    desk.commit(&clone, "other");
+    let output = std::process::Command::new("git")
+        .args(["-c", "user.name=T", "-c", "user.email=t@example.invalid"])
+        .args(["rebase", "main"])
+        .current_dir(&pull)
+        .env("GIT_CONFIG_GLOBAL", "/dev/null")
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .output();
+    assert!(!output.expect("git runs").status.success(), "a conflict");
+    // Both get a new version.
+    let work = desk.path("work");
+    let (from, to) = (origin.to_str().expect("text"), work.to_str().expect("text"));
+    desk.git(".", &["clone", "-q", from, to]);
+    for name in ["refs/heads/feat/reef", "refs/pull/7/head"] {
+        desk.git_in(&work, &["fetch", "-q", "origin", name]);
+        desk.git_in(&work, &["checkout", "-q", "--detach", "FETCH_HEAD"]);
+        desk.commit(&work, "newer");
+        desk.git_in(&work, &["push", "-q", "origin", &format!("HEAD:{name}")]);
+    }
+    let tips = || desk.git_in(&clone, &["rev-parse", "feat/reef", "pr-7"]);
+    let before = tips();
+
+    fs::rename(&disk, &away).expect("moved");
+    let own = repo(&clone).own().expect("a checkout");
+    for branch in ["feat/reef", "#7"] {
+        let outcome = switch(&repo(&clone), &own, branch, &Cancel::default(), &|_| {});
+        outcome.expect_err("another worktree has it");
+        make(&clone, &usual, &[("branch", branch)]).expect_err("the same");
+        assert_eq!(tips(), before, "{branch}");
+    }
+    fs::rename(&away, &disk).expect("back");
+    assert_eq!(desk.git_in(&reef, &["status", "--porcelain"]), "");
+}

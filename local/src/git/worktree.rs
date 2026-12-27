@@ -472,6 +472,12 @@ fn replace(
     let Some(checkout) = open else {
         let git = Git::at(&repo.common);
         let name = format!("refs/heads/{branch}");
+        let holder = repo.holder(branch);
+        let holder = holder.map_err(|error| Problem::new(title.clone()).because(error))?;
+        if let Some(folder) = holder {
+            let cause = format!("The worktree {} has it", paths::show(&folder));
+            return Err(Problem::new(title).because(cause));
+        }
         // With the old commit in the command, nothing gets lost in between.
         let moved = git.read(&["update-ref", &name, new, &compared.here]);
         return moved.map(|_| ()).map_err(|failed| failed.so(title));
