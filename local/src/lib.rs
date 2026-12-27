@@ -37,7 +37,7 @@ pub fn plugins(world: &Arc<world::Mac>) -> Vec<Arc<dyn Plugin>> {
         Arc::new(files::Files::default()),
         Arc::new(web::Web::default()),
         Arc::new(dev::Dev::default()),
-        Arc::new(apps::Apps::default()),
+        Arc::new(apps::Apps::new(Arc::clone(world) as _)),
     ];
     plugins.extend(external::find(world));
     plugins

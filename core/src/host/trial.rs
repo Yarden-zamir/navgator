@@ -3,6 +3,7 @@
 
 use super::{lock, Host};
 use crate::{
+    catalog::Catalog,
     config::Source,
     item::{Item, ItemId},
     list::{self, HiddenReason},
@@ -10,7 +11,10 @@ use crate::{
     problem::Problem,
 };
 use serde_json::Value;
-use std::collections::{BTreeMap, BTreeSet};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    sync::Arc,
+};
 
 /// What a plugin adds, by the names that the user sees.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -20,6 +24,17 @@ pub struct Brings {
     /// The names by the ids.
     pub actions: BTreeMap<String, String>,
     pub creators: BTreeMap<String, String>,
+}
+
+/// One item of each kind in the list.
+fn samples(catalog: &Catalog) -> impl Iterator<Item = &Item> {
+    let mut kinds = BTreeSet::new();
+    let items = catalog.entries.iter().map(|entry| &entry.item);
+    let new = items.filter(move |item| {
+        let place = (item.path.is_some(), item.url.is_some(), item.site.is_some());
+        kinds.insert((item.kind.clone(), place, item.facts.get("lang").cloned()))
+    });
+    new.take(40)
 }
 
 impl Host {
@@ -78,20 +93,20 @@ impl Host {
         list::why_hidden(&catalog, id, &marks, &config.rules, self.world.now())
     }
 
+    /// [`Host::learn`] for the items that [`Self::brings`] asks for.
+    pub fn learn_samples(self: &Arc<Self>) {
+        for item in samples(&self.catalog()) {
+            self.learn(item);
+        }
+    }
+
     /// What each plugin brings, by its id. It asks for one item of each kind
     /// in the list, so it knows what the user can meet and not all there is.
+    /// Some plugins say more after [`Self::learn_samples`].
     pub fn brings(&self) -> BTreeMap<String, Brings> {
         let catalog = self.catalog();
-        let mut kinds = BTreeSet::new();
-        let samples = catalog.entries.iter().map(|entry| &entry.item);
-        let samples = samples
-            .filter(|item| {
-                let place = (item.path.is_some(), item.url.is_some(), item.site.is_some());
-                kinds.insert((item.kind.clone(), place, item.facts.get("lang").cloned()))
-            })
-            .take(40);
         let mut all = BTreeMap::<String, Brings>::new();
-        for item in samples {
+        for item in samples(&catalog) {
             for tab in self.all_tabs(item) {
                 let key = tab.key();
                 let brings = all.entry(tab.plugin).or_default();

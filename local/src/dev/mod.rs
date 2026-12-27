@@ -7,18 +7,37 @@ mod servers;
 use navgator_core::{
     doc::{Block, Doc, Link, Row, Tone},
     item::{kind, Icon, Item, Site},
-    plugin::{Action, Effect, Info, Load, Outcome, Plugin, Sink, Step, Tab, Values},
+    plugin::{Action, Effect, Info, Load, Look, Outcome, Plugin, Sink, Step, Tab, Values},
     problem::Problem,
 };
-use std::path::Path;
+use scripts::Script;
+use std::{
+    collections::{HashMap, HashSet},
+    path::{Path, PathBuf},
+    sync::{Arc, Mutex, MutexGuard},
+};
 
 const SERVER: &str = "server";
 /// Below the apps, above what only shows with a search.
 const RANK: i32 = 200;
 
+/// The scripts of the projects that someone looked at.
+#[derive(Default)]
+struct Known {
+    scripts: HashMap<PathBuf, Vec<Script>>,
+    /// Someone reads the files of these now. macOS can hold that up until the
+    /// user allows it, and one reader who waits is enough.
+    busy: HashSet<PathBuf>,
+}
+
 #[derive(Default)]
 pub struct Dev {
     servers: servers::Servers,
+    known: Arc<Mutex<Known>>,
+}
+
+fn lock(known: &Mutex<Known>) -> MutexGuard<'_, Known> {
+    known.lock().expect("no thread panics with the lock")
 }
 
 /// A group holds many projects and has no scripts or server of its own.
@@ -71,15 +90,32 @@ impl Plugin for Dev {
         let Some(folder) = folder_of(item) else {
             return Vec::new();
         };
-        let scripts = scripts::find(folder);
+        let known = lock(&self.known);
+        let scripts = known.scripts.get(folder).into_iter().flatten();
         scripts
-            .iter()
             .enumerate()
             .map(|(at, script)| Action {
                 rank: RANK - at as i32,
                 ..Action::new(&script.id(), &script.label, "\u{f04b}")
             })
             .collect()
+    }
+
+    fn look(&self, item: &Item) -> Option<Look> {
+        let folder = folder_of(item)?.to_path_buf();
+        if !lock(&self.known).busy.insert(folder.clone()) {
+            return None;
+        }
+        let known = Arc::clone(&self.known);
+        Some(Box::new(move || {
+            let found = scripts::find(&folder);
+            let mut known = lock(&known);
+            known.busy.remove(&folder);
+            let before = known.scripts.get(&folder);
+            let news = before.map_or(!found.is_empty(), |before| *before != found);
+            known.scripts.insert(folder, found);
+            news
+        }))
     }
 
     fn run(&self, item: Option<&Item>, action: &str, _: &Values, sink: Sink<Step>) {
@@ -170,6 +206,11 @@ mod tests {
         let folder = tempfile::tempdir().expect("a folder");
         fs::write(folder.path().join("justfile"), "build:\n  true\n").expect("writable");
         let (dev, item) = (Dev::default(), item(folder.path(), kind::REPO));
+        assert!(dev.actions(&item).is_empty(), "nobody read the files yet");
+        let look = dev.look(&item).expect("there is something to read");
+        assert!(dev.look(&item).is_none(), "one reader is enough");
+        assert!(look(), "there is news");
+        assert!(!dev.look(&item).expect("the files can change")());
         let action = dev.actions(&item).remove(0);
         assert_eq!(action.label, "just build");
         let steps = Arc::new(Mutex::new(Vec::new()));
@@ -195,6 +236,7 @@ mod tests {
         drop(steps);
         let group = self::item(folder.path(), kind::GROUP);
         assert!(dev.actions(&group).is_empty() && dev.tabs(&group).is_empty());
+        assert!(dev.look(&group).is_none());
     }
 
     /// This test program, started again in another folder, is the server.

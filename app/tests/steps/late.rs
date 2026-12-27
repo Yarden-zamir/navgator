@@ -534,3 +534,68 @@ pub fn quit_anyway(ui: &mut Ui) {
     assert!(platform::has_quit());
     *ui = Ui::open(crate::demo::CONFIG, size(px(1280.), px(800.)));
 }
+
+fn menu(ui: &mut Ui) -> (Vec<String>, usize) {
+    ui.with(|shell, _, _| {
+        let Some(Overlay::Actions(menu)) = &shell.overlay else {
+            panic!("the action menu is open");
+        };
+        (menu.describe(), menu.at)
+    })
+}
+
+pub fn more_actions(ui: &mut Ui) {
+    let scripts = |ui: &Ui, now: &[&'static str]| {
+        *ui.plugin.scripts.lock().unwrap() = now.to_vec();
+    };
+    // Someone reads the files of a project when it gets selected.
+    scripts(ui, &["just dev"]);
+    ui.keys("down cmd-k");
+    let (rows, _) = menu(ui);
+    assert_eq!(rows[..2], ["Open in the editor", "just dev"]);
+    assert_eq!(rows.last().map(String::as_str), Some("-"));
+
+    // The menu is open for a while, and then there is one more.
+    ui.keys("down down down");
+    let before = menu(ui);
+    scripts(ui, &["just dev", "just test"]);
+    let host = std::sync::Arc::clone(&ui.host);
+    let item = ui.with(|shell, _, _| shell.target.clone().expect("it is selected"));
+    host.learn(&item);
+    ui.settle();
+    let (rows, at) = menu(ui);
+    assert_eq!(rows[..before.0.len()], before.0, "nothing moved");
+    assert_eq!(at, before.1);
+    assert_eq!(rows.last().map(String::as_str), Some("just test"));
+    ui.keys("escape");
+    ui.keys("cmd-k");
+    assert_eq!(menu(ui).0[2], "just test", "now it has its own place");
+    ui.keys("escape");
+    scripts(ui, &[]);
+    host.learn(&item);
+    ui.settle();
+}
+
+pub fn open_editor(ui: &mut Ui) {
+    platform::stay_open(true);
+    ui.keys("enter");
+    assert_eq!(ui.above(), "progress", "the program still runs");
+    // Its window comes and takes the keyboard.
+    ui.with(|shell, window, cx| shell.blurred(window, cx));
+    ui.settle();
+    assert!(!ui.visible() && ui.above() == "nothing");
+    ask_to_quit(ui);
+    assert!(platform::has_quit(), "it goes on without the app");
+    *ui = Ui::open(crate::demo::CONFIG, size(px(1280.), px(800.)));
+
+    // Four at a time, and none of them ends.
+    ui.effects();
+    ui.keys("cmd-shift-right cmd-up");
+    ui.keys("shift-down shift-down shift-down shift-down shift-down enter");
+    assert_eq!(ui.effects().len(), 4);
+    ui.wait(Duration::from_secs(4));
+    ui.settle();
+    assert_eq!(ui.effects().len(), 2, "the others do not wait");
+    platform::stay_open(false);
+    *ui = Ui::open(crate::demo::CONFIG, size(px(1280.), px(800.)));
+}

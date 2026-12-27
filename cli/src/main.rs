@@ -134,6 +134,9 @@ fn command(args: &[String], fresh: bool) -> Result<()> {
         .ok_or_else(|| format!("no item with id {}", args[0]))?;
     let item = &entry.item;
     let id = &item.id;
+    // Such as the scripts in its files.
+    host.learn(item);
+    session.drain();
     match (cmd.as_str(), &args[1..]) {
         ("show", []) => {
             let mut data = json!(item);

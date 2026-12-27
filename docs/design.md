@@ -81,6 +81,8 @@ What the app does in detail, by number:
 26. After an action the panel hides, unless the action says that it stays or selects something.
 27. A failure shows what did not happen, why, and buttons that fix it.
 
+- An action that a plugin finds after the selection takes its place at once. When the user had time to read the others, it goes to the end, so that no key and no row changes its meaning.
+
 ## Settings
 
 28. The settings lie beside the list and never over it, so each change shows on the real thing at once.

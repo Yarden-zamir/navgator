@@ -51,6 +51,8 @@ pub enum Change {
     Config,
     /// Read [`Host::plugins`] again, and ask again for actions and tabs.
     Plugins,
+    /// A plugin knows more about an item: ask again for its actions.
+    Actions,
     /// A file in the themes folder changed.
     Themes,
     /// Something in the background failed that no other place shows.
@@ -1031,6 +1033,23 @@ impl Host {
             .into_iter()
             .filter_map(|(action, hidden)| (!hidden).then_some(action))
             .collect()
+    }
+
+    /// Let the plugins look up what they do not know about the actions of this
+    /// item. [`Change::Actions`] follows when that makes a difference.
+    pub fn learn(self: &Arc<Self>, item: &Item) {
+        for (_, plugin) in self.all_plugins().iter() {
+            let Some(look) = plugin.look(item) else {
+                continue;
+            };
+            let host = Arc::clone(self);
+            let job = move || {
+                if look() {
+                    host.tell(&Change::Actions);
+                }
+            };
+            self.world.spawn(true, Box::new(job));
+        }
     }
 
     /// All actions for an item, with whether the user hid each plugin action.

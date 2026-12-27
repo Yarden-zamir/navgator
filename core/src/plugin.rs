@@ -397,6 +397,10 @@ impl<T> Sink<T> {
     }
 }
 
+/// Finds out what [`Plugin::actions`] has to know. It says whether the plugin
+/// offers something else now.
+pub type Look = Box<dyn FnOnce() -> bool + Send>;
+
 pub trait Plugin: Send + Sync + 'static {
     fn info(&self) -> Info;
 
@@ -419,9 +423,19 @@ pub trait Plugin: Send + Sync + 'static {
         sink.done(Ok(()));
     }
 
-    /// What can be done with an item. It runs for each selection: no network.
+    /// What can be done with an item, as far as the plugin knows. It runs for
+    /// each selection and holds up the window: no files, no network and no
+    /// question to the system, which can wait until the user allows something.
+    /// [`Self::look`] is the place for these.
     fn actions(&self, _item: &Item) -> Vec<Action> {
         Vec::new()
+    }
+
+    /// What [`Self::actions`] should know about this item and has to look up. It
+    /// is asked where `actions` is, and the answer runs on a worker. `None` when
+    /// there is nothing to look up, or someone does it already.
+    fn look(&self, _item: &Item) -> Option<Look> {
+        None
     }
 
     /// Ways to make something new. `near` is the selected item.

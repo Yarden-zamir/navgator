@@ -1,8 +1,9 @@
 //! What a project can run, from the files that say so. No program starts for
-//! it, because this runs for each selection.
+//! it, because someone reads them for each selection.
 
+use crate::files::paths;
 use serde_json::Value;
-use std::{fs, path::Path};
+use std::path::Path;
 
 /// Enough for any project that a person still overlooks.
 const MOST: usize = 60;
@@ -48,11 +49,8 @@ impl Script {
 
 pub(super) fn find(folder: &Path) -> Vec<Script> {
     let read = |name: &str| {
-        let path = folder.join(name);
-        fs::metadata(&path)
-            .ok()
-            .filter(|about| about.is_file() && about.len() < LARGEST)?;
-        fs::read_to_string(path).ok()
+        let bytes = paths::read(&folder.join(name), LARGEST).ok()?;
+        String::from_utf8(bytes).ok()
     };
     let has = |name: &str| folder.join(name).exists();
     let mut scripts = Vec::new();
@@ -264,6 +262,7 @@ fn targets(text: &str) -> Vec<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::fs;
 
     fn labels(files: &[(&str, &str)]) -> Vec<String> {
         let folder = tempfile::tempdir().expect("a folder");
