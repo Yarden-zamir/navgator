@@ -894,3 +894,124 @@ fn an_ignored_file_can_have_a_line_break_in_its_name() {
     gone(&tree, &ask.fixes[0].values).expect("agreed");
     assert!(!tree.exists());
 }
+
+/// An agent can commit while navgator compares.
+#[test]
+fn a_commit_after_the_comparison_stays_on_its_branch() {
+    let desk = Desk::new();
+    let clone = desk.clone_of("acorn/tidepool");
+    let tree = plain(&clone, "old").expect("a worktree");
+    let head = || desk.git_in(&tree, &["rev-parse", "HEAD"]);
+    let new = Pull {
+        new: "refs/remotes/origin/feat/reef".to_string(),
+        old: None,
+    };
+    let compared = compare(&repo(&clone), "old", &new).expect("compared");
+    assert_eq!(compared.state, Forward::Behind);
+    desk.commit(&tree, "mine");
+    let mine = head();
+    let open = open(&repo(&clone), "old").expect("readable");
+    let go = |open: Option<&Checkout>| {
+        replace(&repo(&clone), "old", &compared, open, &Cancel::default())
+    };
+    go(open.as_ref()).expect_err("the branch is another one now");
+    assert_eq!(desk.git_in(&clone, &["rev-parse", "old"]), mine);
+    // The same when nobody has it open.
+    desk.git_in(&tree, &["checkout", "-q", "--detach"]);
+    go(None).expect_err("the branch is another one now");
+    assert_eq!(desk.git_in(&clone, &["rev-parse", "old"]), mine);
+}
+
+/// Its index is for the old commit, so with a moved branch the new files would
+/// look like staged deletions.
+#[test]
+fn a_branch_of_a_worktree_that_is_away_does_not_move() {
+    let desk = Desk::new();
+    let clone = desk.clone_of("acorn/tidepool");
+    let origin = desk.origin("acorn/tidepool");
+    let (disk, away) = (desk.path("disk"), desk.path("away"));
+    fs::create_dir_all(&disk).expect("a folder");
+    let usual = Settings::default();
+    let put = |branch: &str, name: &str| {
+        let folder = disk.join(name);
+        let ask = [
+            ("branch", branch),
+            ("folder", folder.to_str().expect("text")),
+        ];
+        make(&clone, &usual, &ask).expect("a worktree")
+    };
+    let reef = put("feat/reef", "reef");
+    let pull = put("#7", "pull");
+    // This one is in the middle of a rebase, so its HEAD has no branch.
+    desk.commit(&clone, "other");
+    let output = std::process::Command::new("git")
+        .args(["-c", "user.name=T", "-c", "user.email=t@example.invalid"])
+        .args(["rebase", "main"])
+        .current_dir(&pull)
+        .env("GIT_CONFIG_GLOBAL", "/dev/null")
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .output();
+    assert!(!output.expect("git runs").status.success(), "a conflict");
+    // Both get a new version.
+    let work = desk.path("work");
+    let (from, to) = (origin.to_str().expect("text"), work.to_str().expect("text"));
+    desk.git(".", &["clone", "-q", from, to]);
+    for name in ["refs/heads/feat/reef", "refs/pull/7/head"] {
+        desk.git_in(&work, &["fetch", "-q", "origin", name]);
+        desk.git_in(&work, &["checkout", "-q", "--detach", "FETCH_HEAD"]);
+        desk.commit(&work, "newer");
+        desk.git_in(&work, &["push", "-q", "origin", &format!("HEAD:{name}")]);
+    }
+    let tips = || desk.git_in(&clone, &["rev-parse", "feat/reef", "pr-7"]);
+    let before = tips();
+
+    fs::rename(&disk, &away).expect("moved");
+    let own = repo(&clone).own().expect("a checkout");
+    for branch in ["feat/reef", "#7"] {
+        let outcome = switch(&repo(&clone), &own, branch, &Cancel::default(), &|_| {});
+        outcome.expect_err("another worktree has it");
+        make(&clone, &usual, &[("branch", branch)]).expect_err("the same");
+        assert_eq!(tips(), before, "{branch}");
+    }
+    fs::rename(&away, &disk).expect("back");
+    assert_eq!(desk.git_in(&reef, &["status", "--porcelain"]), "");
+}
+
+/// Git does not write a log when the config says so.
+#[test]
+fn a_head_without_a_log_stays_with_reftable_too() {
+    let desk = Desk::new();
+    let format = "--ref-format=reftable";
+    desk.git(".", &["init", "-q", "-b", "main", format, "table"]);
+    let table = desk.path("table");
+    desk.git_in(&table, &["config", "core.logAllRefUpdates", "false"]);
+    desk.commit(&table, "start");
+    let tree = desk.path("tree");
+    let path = tree.to_str().expect("text");
+    desk.git_in(&table, &["worktree", "add", "-q", "--detach", path]);
+    desk.commit(&tree, "only here");
+    let only = desk.git_in(&tree, &["rev-parse", "HEAD"]);
+    fs::remove_dir_all(&tree).expect("removed");
+    let say = prune(&repo(&table)).expect("pruned").say;
+    assert!(say.contains(&only), "{say}");
+    let kept = format!("{}/{only}", super::super::kept::KEPT);
+    assert_eq!(desk.git_in(&table, &["rev-parse", &kept]), only);
+}
+
+#[test]
+fn a_worktree_whose_head_nobody_can_read_is_not_forgotten() {
+    let desk = Desk::new();
+    let clone = desk.clone_of("acorn/tidepool");
+    let bad = plain(&clone, "bad").expect("a worktree");
+    let fine = plain(&clone, "fine").expect("a worktree");
+    let (linked, _) = repo(&clone).linked().expect("readable");
+    let bad_one = linked.iter().find(|one| one.path == bad);
+    let gitdir = bad_one.expect("it is there").gitdir.clone();
+    fs::write(gitdir.join("HEAD"), "").expect("written");
+    for tree in [&bad, &fine] {
+        fs::remove_dir_all(tree).expect("removed");
+    }
+    let say = prune(&repo(&clone)).expect("pruned").say;
+    assert_eq!(say, "Forgot 1 worktree.");
+    assert!(gitdir.exists());
+}

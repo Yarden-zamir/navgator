@@ -37,6 +37,23 @@ pub enum Head {
     Detached(String),
 }
 
+impl Head {
+    /// `false` when nobody could read it.
+    pub fn is_known(&self) -> bool {
+        match self {
+            Self::Branch(_) => true,
+            Self::Detached(id) => is_id(id),
+        }
+    }
+}
+
+/// The full id of a commit. Zeros stand for none.
+pub fn is_id(text: &str) -> bool {
+    text.len() >= 40
+        && text.chars().all(|ch| ch.is_ascii_hexdigit())
+        && text.chars().any(|ch| ch != '0')
+}
+
 /// A folder with files of a repo.
 #[derive(Clone, Debug)]
 pub struct Checkout {
@@ -195,8 +212,9 @@ impl Repo {
     }
 
     /// The worktrees, wherever they are on this disk, and those that can be
-    /// forgotten. One whose disk is away, that someone locked, or that nobody
-    /// lets us read is in neither: it can come back.
+    /// forgotten. One whose disk is away, that someone locked, that nobody lets
+    /// us read, or whose HEAD says nothing is in neither: it can come back, or
+    /// would take commits with it.
     pub fn linked(&self) -> io::Result<(Vec<Checkout>, Vec<Lost>)> {
         let entries = match fs::read_dir(self.common.join("worktrees")) {
             Ok(entries) => entries,
@@ -228,7 +246,9 @@ impl Repo {
             };
             let (true, Ok(path)) = (points_back, folder.canonicalize()) else {
                 let locked = gitdir.join("locked").exists();
-                if !locked && folder.parent().is_some_and(Path::exists) {
+                // What it was on can be nowhere else.
+                let known = || self.head(&gitdir, &gitdir).is_known();
+                if !locked && folder.parent().is_some_and(Path::exists) && known() {
                     let folder = folder.to_path_buf();
                     lost.push(Lost { folder, gitdir });
                 }
@@ -244,6 +264,40 @@ impl Repo {
         }
         found.sort_by(|left, right| left.path.cmp(&right.path));
         Ok((found, lost))
+    }
+
+    /// The folder of a checkout that has the branch, or goes back to it after
+    /// a rebase or a bisect. It can be away with its disk: what git keeps about
+    /// it here still counts on the branch as it is.
+    pub fn holder(&self, branch: &str) -> io::Result<Option<PathBuf>> {
+        let mut all = Vec::from_iter(self.own().map(|own| (own.gitdir, own.path)));
+        match fs::read_dir(self.common.join("worktrees")) {
+            Ok(entries) => {
+                for entry in entries {
+                    let gitdir = entry?.path();
+                    // Without this file, git knows no worktree here either.
+                    if let Ok(text) = fs::read_to_string(gitdir.join("gitdir")) {
+                        let dot = gitdir.join(text.trim_end_matches('\n'));
+                        let folder = dot.parent().unwrap_or(&dot).to_path_buf();
+                        all.push((gitdir, folder));
+                    }
+                }
+            }
+            Err(error) if error.kind() == ErrorKind::NotFound => {}
+            Err(error) => return Err(error),
+        }
+        for (gitdir, folder) in all {
+            let head = self.head(&gitdir, &gitdir);
+            if !head.is_known() {
+                let cause = format!("Cannot read which branch {} has", folder.display());
+                return Err(io::Error::other(cause));
+            }
+            let on = matches!(&head, Head::Branch(on) if self.is_same(on, branch));
+            if on || waiting(&gitdir).iter().any(|on| self.is_same(on, branch)) {
+                return Ok(Some(folder));
+            }
+        }
+        Ok(None)
     }
 
     pub fn checkouts(&self) -> io::Result<Vec<Checkout>> {
@@ -270,7 +324,11 @@ impl Repo {
                 let args = ["symbolic-ref", "--short", "HEAD"];
                 match super::run::Git::at(folder).read(&args) {
                     Ok(branch) => Head::Branch(branch.trim().to_string()),
-                    Err(_) => Head::Detached(String::new()),
+                    Err(_) => {
+                        let id =
+                            super::run::Git::at(folder).read(&["rev-parse", "--verify", "HEAD"]);
+                        Head::Detached(id.unwrap_or_default().trim().to_string())
+                    }
                 }
             }
             Some(name) => Head::Branch(short(name).to_string()),
@@ -438,23 +496,7 @@ impl Checkout {
     /// The branches that a rebase or a bisect in here goes back to or moves at
     /// its end. HEAD does not name them meanwhile.
     pub fn waiting(&self) -> Vec<String> {
-        let read = |file: &str| fs::read_to_string(self.gitdir.join(file)).unwrap_or_default();
-        let mut names = Vec::new();
-        for file in [
-            "rebase-merge/head-name",
-            "rebase-apply/head-name",
-            "rebase-merge/update-refs",
-        ] {
-            let text = read(file);
-            let refs = text
-                .lines()
-                .filter_map(|line| line.strip_prefix("refs/heads/"));
-            names.extend(refs.map(str::to_string));
-        }
-        // It has the short name, or the id of a commit.
-        let start = read("BISECT_START");
-        names.extend(Some(short(start.trim()).to_string()).filter(|name| !name.is_empty()));
-        names
+        waiting(&self.gitdir)
     }
 
     /// The last time that someone committed, switched, or changed files. Git
@@ -479,6 +521,26 @@ pub fn modified(path: &Path) -> Option<i64> {
 pub fn name(path: &Path) -> String {
     let name = path.file_name().unwrap_or(path.as_os_str());
     name.to_string_lossy().into_owned()
+}
+
+fn waiting(gitdir: &Path) -> Vec<String> {
+    let read = |file: &str| fs::read_to_string(gitdir.join(file)).unwrap_or_default();
+    let mut names = Vec::new();
+    for file in [
+        "rebase-merge/head-name",
+        "rebase-apply/head-name",
+        "rebase-merge/update-refs",
+    ] {
+        let text = read(file);
+        let refs = text
+            .lines()
+            .filter_map(|line| line.strip_prefix("refs/heads/"));
+        names.extend(refs.map(str::to_string));
+    }
+    // It has the short name, or the id of a commit.
+    let start = read("BISECT_START");
+    names.extend(Some(short(start.trim()).to_string()).filter(|name| !name.is_empty()));
+    names
 }
 
 /// `main` for `refs/heads/main`.

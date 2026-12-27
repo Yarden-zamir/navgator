@@ -2,7 +2,7 @@
 //! worktree, so they get a name of their own first.
 
 use super::{
-    read::{Head, Repo},
+    read::{is_id, Head, Repo},
     run::{Failed, Git},
 };
 use std::{
@@ -22,6 +22,12 @@ const PART: usize = 500;
 pub fn keep(repo: &Repo, going: &[PathBuf]) -> Result<Option<String>, Failed> {
     let mut mine = BTreeSet::new();
     for gitdir in going {
+        if !repo.head(gitdir, gitdir).is_known() {
+            return Err(Failed {
+                cause: format!("Cannot read the HEAD in {}", gitdir.display()),
+                cancelled: false,
+            });
+        }
         mine.extend(ids_of(repo, gitdir)?);
     }
     let mut others = HashSet::new();
@@ -131,13 +137,6 @@ fn read_log(file: &Path, ids: &mut HashSet<String>) -> Result<(), Failed> {
         ids.extend(two.map(str::to_string));
     }
     Ok(())
-}
-
-/// Zeros stand for no commit.
-fn is_id(text: &str) -> bool {
-    text.len() >= 40
-        && text.chars().all(|ch| ch.is_ascii_hexdigit())
-        && text.chars().any(|ch| ch != '0')
 }
 
 fn entries(folder: &Path) -> Result<Vec<PathBuf>, Failed> {
