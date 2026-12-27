@@ -624,3 +624,23 @@ fn a_reader_that_left_is_no_crash() {
         assert_eq!(said(&out), "", "{args:?}");
     }
 }
+
+#[test]
+fn config_set_changes_an_inline_table() {
+    let h = Home::new();
+    let path = h.ok(&["config", "path"]);
+    let text = "sources = []\nlook = { theme = \"quiet\", size = 12 } # keep\n";
+    fs::write(&path, text).unwrap();
+    h.ok(&["config", "set", "look.theme", "console"]);
+    h.ok(&["config", "set", "look.mode", "dark"]);
+    assert_eq!(h.json(&["config", "get", "look.theme"]), "console");
+    assert_eq!(h.json(&["config", "get", "look.mode"]), "dark");
+    let text = fs::read_to_string(&path).unwrap();
+    assert!(
+        text.contains("size = 12") && text.contains("# keep"),
+        "{text}"
+    );
+    fs::write(&path, "sources = []\nplugins = {}\n").unwrap();
+    h.ok(&["config", "set", "plugins.acorn.depth", "2"]);
+    assert_eq!(h.json(&["config", "get", "plugins.acorn.depth"]), 2);
+}

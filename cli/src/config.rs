@@ -7,7 +7,7 @@ use navgator_core::{
 };
 use navgator_local::world::Mac;
 use serde_json::Value as Json;
-use toml_edit::{ArrayOfTables, DocumentMut, Item, Table, Value};
+use toml_edit::{ArrayOfTables, DocumentMut, Item, Table, TableLike, Value};
 
 fn value(s: &str) -> Value {
     s.parse::<Value>().unwrap_or_else(|_| Value::from(s))
@@ -15,7 +15,7 @@ fn value(s: &str) -> Value {
 
 fn set(doc: &mut DocumentMut, key: &str, v: Value) -> Result<()> {
     let mut path = key.split('.').peekable();
-    let mut table = doc.as_table_mut();
+    let mut table: &mut dyn TableLike = doc.as_table_mut();
     while let Some(part) = path.next() {
         if part.is_empty() {
             return Err("empty key".into());
@@ -32,7 +32,7 @@ fn set(doc: &mut DocumentMut, key: &str, v: Value) -> Result<()> {
         table = table
             .entry(part)
             .or_insert(Item::Table(Table::new()))
-            .as_table_mut()
+            .as_table_like_mut()
             .ok_or("expected a table in key path")?;
     }
     Ok(())
