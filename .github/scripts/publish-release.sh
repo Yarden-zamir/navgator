@@ -22,7 +22,8 @@ if [ -n "$latest" ] && [ "$(printf '%s\n%s\n' "${latest#v}" "${tag#v}" | sort -V
     is_latest=false
 fi
 
-notes="$(mktemp)"
+# macOS ignores TMPDIR without a name.
+notes="$(mktemp "${TMPDIR:-/tmp}/notes.XXXXXX")"
 trap 'rm -f "$notes"' EXIT
 bash "$here/release-notes.sh" "$tag" >"$notes"
 
