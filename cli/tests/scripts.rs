@@ -228,3 +228,116 @@ fn nothing_new_makes_no_version() {
     desk.ok(&format!("{VERSION} {AFTER_WEB}"));
     assert_eq!(desk.ok("git -C remote.git tag"), "v1.2.0");
 }
+
+/// `gh` for releases, with a folder for each one: its files, and `state`.
+const GH: &str = r#"#!/bin/bash
+set -eu
+[ "$1" = release ]
+what="$2" all="$HOME/releases"
+shift 2
+echo "$what $*" >>"$HOME/log"
+mkdir -p "$all"
+case "$what" in
+list)
+    for one in "$all"/*; do
+        [ -d "$one" ] || continue
+        . "$one/state"
+        echo "{\"tagName\":\"${one##*/}\",\"isDraft\":$draft,\"isPrerelease\":$pre,\"isLatest\":$latest}"
+    done | jq -sc .
+    ;;
+view)
+    for file in "$all/$1/files"/*; do
+        [ -f "$file" ] || continue
+        state=uploaded
+        [ -s "$file" ] || state=starter
+        echo "{\"name\":\"${file##*/}\",\"state\":\"$state\"}"
+    done | jq -sc '{assets: .}' | jq -r "${@: -1}"
+    ;;
+create | upload | edit)
+    tag="$1"
+    shift
+    [ "$what" != create ] || mkdir "$all/$tag" "$all/$tag/files"
+    draft=false pre=false latest=false
+    [ "$what" = create ] || . "$all/$tag/state"
+    while [ $# -gt 0 ]; do
+        case "$1" in
+        --title | --notes-file) shift ;;
+        --latest | --latest=true) latest=true ;;
+        --latest=false) latest=false ;;
+        --draft=false) draft=false ;;
+        --prerelease=false) pre=false ;;
+        --clobber) ;;
+        -*) exit 9 ;;
+        *)
+            [ ! -e "$HOME/refuse" ] || exit 1
+            cp "$1" "$all/$tag/files/"
+            ;;
+        esac
+        shift
+    done
+    echo "draft=$draft pre=$pre latest=$latest" >"$all/$tag/state"
+    ;;
+esac
+"#;
+
+const PUBLISH: &str =
+    "cd work && bash $S/publish-release.sh v1.2.0 ../dist/one.tar.gz ../dist/two.zip";
+
+fn shop() -> Desk {
+    let desk = Desk::released();
+    program(&desk.path("bin/gh"), GH);
+    desk.ok("mkdir dist && echo one > dist/one.tar.gz && echo two > dist/two.zip");
+    desk
+}
+
+#[test]
+fn a_release_that_stopped_half_way_is_finished() {
+    let whole = "one.tar.gz\ntwo.zip";
+    let files = "ls releases/v1.2.0/files";
+    let state = "cat releases/v1.2.0/state";
+    let public = "draft=false pre=false latest=true";
+    let begun = "mkdir -p releases/v1.2.0/files && echo draft=false pre=true latest=false > releases/v1.2.0/state";
+    let cases = [
+        "true".to_owned(),
+        begun.to_owned(),
+        // One file is whole, and the other one has no content yet.
+        format!("{begun} && echo mac > releases/v1.2.0/files/one.tar.gz && : > releases/v1.2.0/files/two.zip"),
+        format!("{begun} && cp dist/* releases/v1.2.0/files"),
+    ];
+    let finish = |before: &str| {
+        let desk = shop();
+        desk.ok(before);
+        desk.ok(PUBLISH);
+        assert_eq!(desk.ok(files), whole, "{before}");
+        assert_eq!(desk.ok(state), public, "{before}");
+        assert_eq!(desk.ok("cat releases/v1.2.0/files/two.zip"), "two");
+        // Once more changes nothing, and what somebody may have stays.
+        desk.ok("rm log");
+        desk.ok(PUBLISH);
+        let log = desk.ok("cat log");
+        let reads = |line: &str| line.starts_with("list ") || line.starts_with("view ");
+        assert!(log.lines().all(reads), "{log}");
+    };
+    std::thread::scope(|scope| {
+        for before in cases {
+            scope.spawn(move || finish(&before));
+        }
+    });
+    let desk = shop();
+    desk.ok(&format!(
+        "{begun} && echo mac > releases/v1.2.0/files/one.tar.gz && touch refuse"
+    ));
+    desk.fails(PUBLISH);
+    assert!(desk.ok(state).contains("pre=true"), "it is not whole");
+}
+
+#[test]
+fn an_older_release_never_becomes_the_latest() {
+    let desk = shop();
+    desk.ok("mkdir -p releases/v1.10.0/files && echo draft=false pre=false latest=true > releases/v1.10.0/state");
+    desk.ok(PUBLISH);
+    assert_eq!(
+        desk.ok("cat releases/v1.2.0/state"),
+        "draft=false pre=false latest=false"
+    );
+}
