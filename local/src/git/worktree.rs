@@ -145,7 +145,7 @@ pub fn add(
         plan.want = want;
         start = get(repo, &plan, &git, cancel, say);
     }
-    let start = start?;
+    let Got { start, note } = start?;
     let branch = plan.want.branch();
     let folder = paths::show(&plan.path);
     say(&format!("Making {folder}"));
@@ -192,20 +192,47 @@ pub fn add(
             Forward::Same | Forward::Behind => followed(repo, *number),
         }
     }
-    Ok(done(repo, &path, text))
+    Ok(done(repo, &path, with(text, note)))
 }
 
-/// Get the commits. The result is where a new local branch starts; `None`
-/// when the branch is here.
+fn with(text: String, note: Option<String>) -> String {
+    match note {
+        Some(note) => format!("{text}. {note}"),
+        None => text,
+    }
+}
+
+/// What a fetch brought.
+#[derive(Default)]
+struct Got {
+    /// Where a new local branch starts. `None` when the branch is here.
+    start: Option<String>,
+    /// What the user should know about a branch that is here.
+    note: Option<String>,
+}
+
+impl Got {
+    fn start(from: String) -> Self {
+        Self {
+            start: Some(from),
+            note: None,
+        }
+    }
+}
+
+/// Get the commits.
 fn get(
     repo: &Repo,
     plan: &Plan,
     git: &Git,
     cancel: &Cancel,
     say: &dyn Fn(&str),
-) -> Result<Option<String>, Problem> {
+) -> Result<Got, Problem> {
     match &plan.want {
-        Want::Local(_) => Ok(None),
+        Want::Local(branch) => {
+            let note = catch_up(repo, branch, git, cancel, say)?;
+            Ok(Got { start: None, note })
+        }
         Want::Remote { remote, branch } => {
             say(&format!("Fetching {branch}"));
             let to = format!("refs/remotes/{remote}/{branch}");
@@ -216,20 +243,20 @@ fn get(
                 }
                 Err(_) => {
                     say("The remote does not answer. Using the last known state.");
-                    Ok(Some(to))
+                    Ok(Got::start(to))
                 }
-                Ok(_) => Ok(Some(to)),
+                Ok(()) => Ok(Got::start(to)),
             }
         }
         Want::Pull { remote, number } => {
             let pull = fetch_pull(repo, remote, *number, git, say)?;
             let branch = plan.want.branch();
             if !repo.has_ref(&format!("refs/heads/{branch}")) {
-                return Ok(Some(pull.new));
+                return Ok(Got::start(pull.new));
             }
             // It is here from before. Nobody has it open, so it can move.
             bring_forward(repo, &branch, &pull, None, cancel)?;
-            Ok(None)
+            Ok(Got::default())
         }
         Want::New(_) => {
             let there = plan.base.split_once('/').filter(|(remote, branch)| {
@@ -237,7 +264,7 @@ fn get(
                     && !repo.has_ref(&format!("refs/heads/{remote}/{branch}"))
             });
             let Some((remote, branch)) = there else {
-                return Ok(Some(plan.base.clone()));
+                return Ok(Got::start(plan.base.clone()));
             };
             say(&format!("Fetching {branch}"));
             let to = format!("refs/remotes/{remote}/{branch}");
@@ -248,9 +275,66 @@ fn get(
                 }
                 say("The remote does not answer. Using the last known state.");
             }
-            Ok(Some(to))
+            Ok(Got::start(to))
         }
     }
+}
+
+/// Bring a branch that nobody has open to where its remote has it now, when it
+/// has nothing of its own. The result says what is worth to know.
+fn catch_up(
+    repo: &Repo,
+    branch: &str,
+    git: &Git,
+    cancel: &Cancel,
+    say: &dyn Fn(&str),
+) -> Result<Option<String>, Problem> {
+    // A branch that follows one with another name was only made from it.
+    let Some((remote, _)) = repo.upstream(branch).filter(|(remote, there)| {
+        *there == branch && repo.remote_names().any(|name| name == *remote)
+    }) else {
+        return Ok(None);
+    };
+    say(&format!("Fetching {branch}"));
+    let name = format!("{remote}/{branch}");
+    let to = format!("refs/remotes/{name}");
+    let what = format!("+refs/heads/{branch}:{to}");
+    let mut notes = Vec::new();
+    match fetch::one(git, remote, &what, say) {
+        Err(failed) if failed.cancelled => {
+            return Err(failed.so(format!("Cannot get {branch} from {remote}")));
+        }
+        Err(failed) if failed.cause.contains("couldn't find remote ref") => {
+            return Ok(Some(format!("{remote} has no {branch} any more")));
+        }
+        Err(_) => notes.push("The remote does not answer, so it can be old".to_string()),
+        Ok(()) => {}
+    }
+    if repo.has_ref(&to) {
+        // Without an old version: when the remote started over, the commits
+        // from before can be nowhere but here.
+        let new = Pull {
+            new: to.clone(),
+            old: None,
+        };
+        match bring_forward(repo, branch, &new, None, cancel) {
+            Ok(Forward::Same) => {}
+            Ok(Forward::Behind) => notes.push(format!("It follows {name} to its last version")),
+            Ok(Forward::Differs) => {
+                let range = format!("refs/heads/{branch}..{to}");
+                let count = git.read(&["rev-list", "--count", &range]);
+                let count = count.ok().and_then(|count| count.trim().parse().ok());
+                let far = count.map_or("behind".to_string(), |count| {
+                    format!("{} behind", paths::count(count, "commit"))
+                });
+                notes.push(format!(
+                    "It is {far} {name} and stays there, because it has commits of its own"
+                ));
+            }
+            Err(problem) => notes.push(problem.to_string()),
+        }
+    }
+    Ok(Some(notes.join(". ")).filter(|notes| !notes.is_empty()))
 }
 
 /// The last version of a pull request, and the one that was here before.
@@ -321,7 +405,7 @@ fn forward(repo: &Repo, branch: &str, pull: &Pull) -> Result<Forward, Problem> {
         all.extend(args);
         let count = Git::at(&repo.common).read(&all);
         let count = count.map(|count| count.trim() != "0");
-        count.map_err(|failed| failed.so(format!("Cannot compare {branch} with the pull request")))
+        count.map_err(|failed| failed.so(format!("Cannot compare {branch} with its new version")))
     };
     let head = format!("refs/heads/{branch}");
     if !count(&[&pull.new, "--not", &head])? {
@@ -352,7 +436,7 @@ fn bring_forward(
     if state != Forward::Behind {
         return Ok(state);
     }
-    let title = format!("{branch} is still the old version of the pull request");
+    let title = format!("{branch} is still the old version");
     let Some(checkout) = open else {
         let git = Git::at(&repo.common);
         let name = format!("refs/heads/{branch}");
@@ -534,7 +618,7 @@ pub fn switch(
         path: checkout.path.clone(),
         open: None,
     };
-    let start = get(repo, &plan, &git, cancel, say)?;
+    let Got { start, note } = get(repo, &plan, &git, cancel, say)?;
     say(&format!("Switching to {branch}"));
     let title = format!("Cannot switch to {branch}");
     let to = start.clone();
@@ -559,7 +643,7 @@ pub fn switch(
         text = format!("{text}, but: {failed}");
     }
     follow(repo, &plan.want, &branch, say);
-    Ok(done(repo, &checkout.path, text))
+    Ok(done(repo, &checkout.path, with(text, note)))
 }
 
 /// In the values of a removal: the worktree that the user said yes to.

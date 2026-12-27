@@ -629,7 +629,7 @@ fn commits_without_a_branch_stay_after_the_worktree() {
     let say = gone(&tree, &Values::new()).expect("nothing is lost").say;
     let name = format!("{kept}/{}", last[0]);
     assert!(say.contains(&name), "{say}");
-    assert_eq!(refs(kept), [name.clone()], "one leads to both");
+    assert_eq!(refs(kept).join(" "), name, "one leads to both");
     assert_eq!(desk.git_in(&clone, &["rev-parse", &name]), last[0]);
     assert!(!tree.exists());
 }
@@ -701,6 +701,68 @@ fn say(path: &Path, branch: &str) -> String {
     let usual = Settings::default();
     let outcome = add(&repo(path), &usual, &ask, &Cancel::default(), &|_| {});
     outcome.expect("a worktree").say
+}
+
+/// A pull request of the same repo comes with the name of its branch.
+#[test]
+fn a_branch_from_last_week_follows_its_remote() {
+    let desk = Desk::new();
+    let clone = desk.clone_of("acorn/tidepool");
+    let origin = desk.origin("acorn/tidepool");
+    let work = desk.path("work");
+    let (from, to) = (origin.to_str().expect("text"), work.to_str().expect("text"));
+    desk.git(".", &["clone", "-q", "-b", "feat/reef", from, to]);
+    desk.git_in(&clone, &["branch", "-q", "feat/reef", "origin/feat/reef"]);
+    let push = |text: &str| {
+        desk.commit(&work, text);
+        desk.git_in(&work, &["push", "-q", "-f", "origin", "feat/reef"]);
+    };
+    let tree = desk.path("code/acorn/tidepool.reef");
+    let text = || fs::read_to_string(tree.join("file.txt")).expect("a file");
+    let close = || {
+        let path = tree.to_str().expect("text");
+        desk.git_in(&clone, &["worktree", "remove", path]);
+    };
+    push("second");
+    assert!(say(&clone, "feat/reef").contains("follows origin/feat/reef"));
+    assert_eq!(text(), "second");
+    close();
+    let nothing_new = say(&clone, "feat/reef");
+    assert!(!nothing_new.contains("origin"), "{nothing_new}");
+    close();
+
+    // The same for a switch.
+    push("third");
+    let own = repo(&clone).own().expect("a checkout");
+    let to = "feat/reef";
+    let outcome = switch(&repo(&clone), &own, to, &Cancel::default(), &|_| {});
+    assert!(outcome.expect("switched").say.contains("follows"));
+    let here = fs::read_to_string(clone.join("file.txt")).expect("a file");
+    assert_eq!(here, "third");
+    desk.git_in(&clone, &["checkout", "-q", "main"]);
+
+    // The remote starts over, so its old commits are only here now.
+    desk.git_in(&work, &["reset", "-q", "--hard", "HEAD~1"]);
+    push("fourth");
+    let differs = say(&clone, "feat/reef");
+    let far = "1 commit behind origin/feat/reef";
+    assert!(differs.contains(far), "{differs}");
+    assert_eq!(text(), "third");
+    close();
+
+    // Nobody answers.
+    fs::rename(&origin, desk.path("offline")).expect("moved");
+    let offline = say(&clone, "feat/reef");
+    assert!(offline.contains("does not answer"), "{offline}");
+    close();
+    fs::rename(desk.path("offline"), &origin).expect("back");
+    desk.git_in(&origin, &["branch", "-D", "feat/reef"]);
+    let deleted = say(&clone, "feat/reef");
+    assert!(
+        deleted.contains("origin has no feat/reef any more"),
+        "{deleted}"
+    );
+    assert_eq!(text(), "third");
 }
 
 #[test]
