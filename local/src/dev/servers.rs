@@ -19,6 +19,8 @@ const FRESH: Duration = Duration::from_secs(2);
 /// A server that compiles its first page is slow; a dead one must not hold the
 /// tab for long.
 const PATIENCE: Duration = Duration::from_secs(4);
+/// How soon it notices that nobody waits any more.
+const BLINK: Duration = Duration::from_millis(100);
 
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
 struct Listener {
@@ -49,7 +51,7 @@ impl Servers {
             if cancel.is_cancelled() {
                 break;
             }
-            if shows_a_page(port) {
+            if shows_a_page(port, cancel) {
                 sites.push(format!("http://localhost:{port}/"));
             }
         }
@@ -74,7 +76,8 @@ impl Servers {
 }
 
 /// Ask for the start page, as the preview will do a moment later.
-fn shows_a_page(port: u16) -> bool {
+fn shows_a_page(port: u16, cancel: &Cancel) -> bool {
+    let end = Instant::now() + PATIENCE;
     let address = [
         SocketAddr::from((Ipv4Addr::LOCALHOST, port)),
         SocketAddr::from((Ipv6Addr::LOCALHOST, port)),
@@ -82,21 +85,33 @@ fn shows_a_page(port: u16) -> bool {
     address.iter().any(|address| {
         let ask = || -> std::io::Result<bool> {
             let mut stream = TcpStream::connect_timeout(address, Duration::from_millis(300))?;
-            stream.set_read_timeout(Some(PATIENCE))?;
+            stream.set_read_timeout(Some(BLINK))?;
             stream.set_write_timeout(Some(PATIENCE))?;
-            write!(
-                stream,
+            // In one piece: a small server answers and hangs up after the first.
+            let ask = format!(
                 "GET / HTTP/1.1\r\nHost: localhost:{port}\r\nAccept: text/html\r\nConnection: close\r\n\r\n"
-            )?;
-            let (start, mut head) = (Instant::now(), Vec::new());
+            );
+            stream.write_all(ask.as_bytes())?;
+            let mut head = Vec::new();
             let mut bytes = [0; 4096];
             while !head.windows(4).any(|end| end == b"\r\n\r\n") {
+                // A server of another kind waits for more, and says nothing.
+                if cancel.is_cancelled() || Instant::now() > end {
+                    break;
+                }
                 let count = match stream.read(&mut bytes) {
-                    Err(error) if error.kind() == ErrorKind::Interrupted => continue,
+                    Err(error)
+                        if matches!(
+                            error.kind(),
+                            ErrorKind::Interrupted | ErrorKind::WouldBlock | ErrorKind::TimedOut
+                        ) =>
+                    {
+                        continue
+                    }
                     count => count?,
                 };
                 head.extend_from_slice(&bytes[..count]);
-                if count == 0 || head.len() > 64 * 1024 || start.elapsed() > PATIENCE {
+                if count == 0 || head.len() > 64 * 1024 {
                     break;
                 }
             }
@@ -299,5 +314,21 @@ mod tests {
         ] {
             assert_eq!(is_page(head), page, "{head:?}");
         }
+    }
+
+    #[test]
+    fn a_server_that_says_nothing_lets_go_after_a_cancel() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("a port");
+        let port = listener.local_addr().expect("an address").port();
+        let cancel = Cancel::default();
+        let (send, answer) = std::sync::mpsc::channel();
+        let other = cancel.clone();
+        std::thread::spawn(move || send.send(shows_a_page(port, &other)));
+        // It asked, so it waits for the answer now.
+        let (_caller, _) = listener.accept().expect("a caller");
+        let start = Instant::now();
+        cancel.cancel();
+        assert_eq!(answer.recv_timeout(PATIENCE * 5), Ok(false));
+        assert!(start.elapsed() < PATIENCE / 2, "{:?}", start.elapsed());
     }
 }
