@@ -10,6 +10,7 @@ mod form;
 mod hold;
 mod keys;
 mod make;
+mod many;
 mod overlay;
 pub mod settings;
 mod state;
@@ -176,6 +177,11 @@ pub struct Shell {
     pub wide: bool,
     /// The actions of what Enter opens, best first.
     pub actions: Vec<Action>,
+    /// All selected items, when they are more than one, and what each of them
+    /// can do.
+    pub many: Vec<Arc<Item>>,
+    pub common: Vec<Action>,
+    batches: BTreeMap<u64, many::Batch>,
     /// What Enter opens.
     pub target: Option<Arc<Item>>,
     pub saved: Saved,
@@ -272,6 +278,9 @@ impl Shell {
             closing: false,
             wide: false,
             actions: Vec::new(),
+            many: Vec::new(),
+            common: Vec::new(),
+            batches: BTreeMap::new(),
             target: None,
             saved,
             themes: settings::Themes::default(),
@@ -602,6 +611,11 @@ impl Shell {
         let list = self.list.read(cx);
         let item = list.item().map(|item| Arc::new(item.clone()));
         let target = list.target().map(|item| Arc::new(item.clone()));
+        let many = list.targets().into_iter().map(Arc::new).collect::<Vec<_>>();
+        if many != self.many {
+            self.common = self.common_actions(&many);
+            self.many = many;
+        }
         if target != self.target {
             self.actions = target
                 .as_ref()

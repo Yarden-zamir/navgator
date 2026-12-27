@@ -34,6 +34,10 @@ pub enum Pick {
         off: Option<String>,
         on: Option<String>,
     },
+    /// An action, by its plugin and id, for every selected item.
+    Many(String, String),
+    /// Select only the item that the keyboard is on.
+    One,
     /// Something with a tab of the preview, by its key.
     Tab(PaneId, String, TabDo),
 }

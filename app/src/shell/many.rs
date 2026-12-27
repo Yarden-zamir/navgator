@@ -1,0 +1,229 @@
+//! One action for several items. It runs for a few of them at a time, and one
+//! message says how it went.
+
+use super::{Again, Lead, Overlay, Shell};
+use crate::{
+    choice::{sign, Choice, Pick},
+    components::MenuRow,
+    platform,
+    ui::Ui,
+};
+use gpui::{Context, Pixels, Point, Window};
+use navgator_core::{
+    command::Command,
+    item::Item,
+    plugin::{Action, Values},
+    problem::Problem,
+};
+use std::{collections::VecDeque, sync::Arc};
+
+/// More at once would keep this Mac or a server busy.
+const AT_ONCE: usize = 4;
+/// Nobody wants more windows than this without a question.
+const SURE: usize = 6;
+/// So many names fit in a message.
+const NAMED: usize = 12;
+
+pub type Job = (Action, Arc<Item>);
+
+pub struct Batch {
+    label: String,
+    all: usize,
+    done: usize,
+    waits: VecDeque<Job>,
+    failed: Vec<(String, Problem)>,
+    stay: bool,
+    /// What the user had done when it began.
+    deeds: u64,
+}
+
+impl Shell {
+    /// The actions that every selected item has. Those that ask for values are
+    /// for one item.
+    pub(super) fn common_actions(&self, items: &[Arc<Item>]) -> Vec<Action> {
+        let mut all = items.iter().map(|item| self.host.actions(item));
+        let mut common = all.next().unwrap_or_default();
+        common.retain(|action| action.fields.is_empty());
+        for others in all {
+            common.retain(|action| {
+                others.iter().any(|other| {
+                    other.fields.is_empty()
+                        && (&other.plugin, &other.id) == (&action.plugin, &action.id)
+                })
+            });
+        }
+        common
+    }
+
+    /// Start one of the common actions, or ask first.
+    pub(super) fn start_many(
+        &mut self,
+        plugin: &str,
+        id: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        // Each item has its own values for the same action.
+        let jobs = self.many.iter().filter_map(|item| {
+            let mut actions = self.host.actions(item).into_iter();
+            let action = actions.find(|one| one.plugin == plugin && one.id == id)?;
+            Some((action, Arc::clone(item)))
+        });
+        let jobs = jobs.collect::<Vec<_>>();
+        let asks = jobs.iter().any(|(action, _)| action.confirm.is_some());
+        // Work in the background needs no question.
+        let opens = jobs.len() > SURE && jobs.iter().any(|(action, _)| !action.stay);
+        if asks || opens {
+            return self.show_overlay(Overlay::Many(jobs), window, cx);
+        }
+        self.run_many(jobs, window, cx);
+    }
+
+    pub(super) fn run_many(&mut self, jobs: Vec<Job>, window: &mut Window, cx: &mut Context<Self>) {
+        let Some((first, _)) = jobs.first() else {
+            return;
+        };
+        let batch = Batch {
+            label: first.label.clone(),
+            stay: first.stay,
+            all: jobs.len(),
+            done: 0,
+            failed: Vec::new(),
+            waits: jobs.into(),
+            deeds: self.list.read(cx).deeds,
+        };
+        let id = self.next_id();
+        self.batches.insert(id, batch);
+        for _ in 0..AT_ONCE {
+            self.next_job(id, window, cx);
+        }
+    }
+
+    fn next_job(&mut self, id: u64, window: &mut Window, cx: &mut Context<Self>) {
+        let batch = self.batches.get_mut(&id).filter(|_| !self.quitting);
+        let Some((action, item)) = batch.and_then(|batch| batch.waits.pop_front()) else {
+            return;
+        };
+        self.start_now(action, Some(item), Values::new(), window, cx);
+        let run = self.counter;
+        if let Some(run) = self.runs.get_mut(&run) {
+            run.batch = Some(id);
+        }
+    }
+
+    /// One of them ended.
+    pub(super) fn job_done(
+        &mut self,
+        id: u64,
+        failed: Option<(String, Problem)>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(batch) = self.batches.get_mut(&id) else {
+            return;
+        };
+        batch.done += 1;
+        batch.failed.extend(failed);
+        if batch.done < batch.all {
+            return self.next_job(id, window, cx);
+        }
+        let Some(batch) = self.batches.remove(&id) else {
+            return;
+        };
+        let (label, all) = (batch.label, batch.all);
+        if !batch.failed.is_empty() {
+            let lines = batch.failed.iter().take(NAMED).map(|(name, problem)| {
+                let why = problem.cause.as_deref().unwrap_or_default();
+                format!("{name}: {} {why}", problem.title)
+                    .trim()
+                    .to_string()
+            });
+            let lines = lines.collect::<Vec<_>>().join("\n");
+            let count = batch.failed.len();
+            let problem =
+                Problem::new(format!("{label} failed for {count} of {all}")).because(lines);
+            let lead = Lead::Problem(problem.clone(), None, Again::No);
+            return self.set_toast(problem.title, lead, window, cx);
+        }
+        self.say(format!("{label}: {all} done"), window, cx);
+        let idle = self.overlay.is_none() && self.list.read(cx).deeds == batch.deeds;
+        if !batch.stay && idle && self.visible && !platform::ALWAYS_THERE {
+            self.dismiss(true, window, cx);
+        }
+    }
+
+    /// The menu for all selected items.
+    pub(super) fn many_choices(&self, cx: &Context<Self>) -> Vec<Choice> {
+        let ui = Ui::get(cx);
+        let mut choices = self
+            .common
+            .iter()
+            .map(|action| {
+                let mut choice = Choice::action(action.clone(), None, ui);
+                choice.pick = Pick::Many(action.plugin.clone(), action.id.clone());
+                choice
+            })
+            .collect::<Vec<_>>();
+        let own = [Command::CopyPath, Command::EditTags, Command::Hide];
+        let mut own = own.map(|command| Choice::command(command, ui)).to_vec();
+        own.push(Choice {
+            row: MenuRow {
+                icon: sign("\u{f00d}"),
+                label: "Select only one".into(),
+                ..MenuRow::default()
+            },
+            pick: Pick::One,
+        });
+        if let Some(first) = own.first_mut() {
+            first.row.line = !choices.is_empty();
+        }
+        choices.append(&mut own);
+        choices
+    }
+
+    pub(super) fn show_many(
+        &mut self,
+        place: Option<Point<Pixels>>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let title = format!("{} items", self.many.len());
+        let choices = self.many_choices(cx);
+        self.show_menu(&title, choices, window, cx);
+        if let Some(Overlay::Menu(menu)) = &mut self.overlay {
+            menu.place = place;
+        }
+    }
+
+    /// Hide all of them, or show them again when they are all hidden.
+    pub(super) fn hide_many(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let ids = self.list.read(cx).chosen_ids();
+        let catalog = self.host.catalog();
+        let hidden = |id| catalog.get(id).is_some_and(|entry| entry.hidden);
+        let hide = !ids.iter().all(hidden);
+        for id in &ids {
+            if let Err(problem) = self.host.mark(id, |mark| mark.hidden = Some(hide)) {
+                return self.trouble(problem, window, cx);
+            }
+        }
+        let what = if hide {
+            "hidden. A search still finds them."
+        } else {
+            "back in the list."
+        };
+        self.say(format!("{} items are {what}", ids.len()), window, cx);
+    }
+}
+
+/// What happens to each of them, for the question.
+pub fn told(jobs: &[Job]) -> Vec<String> {
+    let mut lines = jobs
+        .iter()
+        .take(NAMED)
+        .map(|(action, item)| action.confirm.clone().unwrap_or_else(|| item.name.clone()))
+        .collect::<Vec<_>>();
+    if jobs.len() > NAMED {
+        lines.push(format!("and {} more", jobs.len() - NAMED));
+    }
+    lines
+}

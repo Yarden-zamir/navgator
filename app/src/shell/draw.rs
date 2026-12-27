@@ -401,6 +401,20 @@ impl Shell {
                 named(Command::Back, "Cancel"),
             ];
         }
+        if !self.many.is_empty() && self.pane == PaneId::List {
+            let count = self.many.len();
+            let first = self.common.first();
+            let first = first.map(|one| named(Command::Open, &format!("{} · {count}", one.label)));
+            return first
+                .into_iter()
+                .chain([
+                    named(Command::Actions, "For all of them"),
+                    named(Command::EditTags, "Tags"),
+                    named(Command::CopyPath, "Copy paths"),
+                    named(Command::Back, "Select only one"),
+                ])
+                .collect();
+        }
         let mut hints = Vec::new();
         let target = self.target.as_ref();
         if self.pane != PaneId::List {
@@ -572,6 +586,36 @@ impl Shell {
                         .on_click(cx.listener(|this, _, window, cx| this.confirm(window, cx))),
                 )
                 .into_any_element(),
+            Overlay::Many(jobs) => {
+                let label = jobs.first().map(|(action, _)| action.label.clone());
+                let label = label.unwrap_or_default();
+                Dialog::new(label.clone(), 34.)
+                    .note(format!("{} items", jobs.len()))
+                    .child(
+                        div()
+                            .id("many")
+                            .p(rems(0.9))
+                            .overflow_y_scroll()
+                            .track_scroll(&self.overlay_scroll)
+                            .flex()
+                            .flex_col()
+                            .gap(rems(0.25))
+                            .children(super::many::told(jobs)),
+                    )
+                    .footer(div().flex_1())
+                    .footer(
+                        Button::of(Command::Back, Kind::Plain)
+                            .label("Cancel")
+                            .icon(None),
+                    )
+                    .footer(
+                        Button::of(Command::Confirm, Kind::Danger)
+                            .label(format!("{label}: all {}", jobs.len()))
+                            .icon(None)
+                            .on_click(cx.listener(|this, _, window, cx| this.confirm(window, cx))),
+                    )
+                    .into_any_element()
+            }
             Overlay::Progress(id) => self.progress_card(*id, ui, cx),
             Overlay::Problem(problem, about, again) => {
                 let (this, again) = (cx.weak_entity(), again.clone());

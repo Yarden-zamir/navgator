@@ -73,7 +73,19 @@ impl ListPane {
             )
             .child(div().flex_1().min_w_0().h_full().child(self.search.clone()))
             .when(self.beyond, |header| header.child(spinner("beyond", cx)))
-            .when(searching, |header| {
+            .when(self.chosen.len() > 1, |header| {
+                header.child(
+                    div()
+                        .flex_none()
+                        .px(rems(0.4))
+                        .rounded(palette.corner())
+                        .bg(palette.accent)
+                        .text_color(palette.accent_ink)
+                        .text_size(rems(ui.size.small))
+                        .child(format!("{} selected", self.chosen.len())),
+                )
+            })
+            .when(searching && self.chosen.len() < 2, |header| {
                 header.child(
                     div()
                         .flex_none()
@@ -234,6 +246,13 @@ impl ListPane {
     fn clicks(&self, at: usize, row: Stateful<Div>, cx: &mut Context<Self>) -> Stateful<Div> {
         row.on_click(cx.listener(move |this, event: &ClickEvent, _, cx| {
             cx.emit(ListEvent::Focus);
+            let held = event.modifiers();
+            if held.shift {
+                return this.select_to(at, cx);
+            }
+            if held.platform {
+                return this.select_too(at, cx);
+            }
             this.select(at, cx);
             // One click is enough where there is nothing to look at.
             let single = this.row_at(at).is_none();
@@ -247,6 +266,8 @@ impl ListPane {
                 cx.stop_propagation();
                 cx.emit(ListEvent::Focus);
                 let spot = match this.row_at(at) {
+                    // The menu is for all of them.
+                    Some(_) if this.is_chosen(at) => Spot::Item,
                     Some(_) => {
                         this.select(at, cx);
                         Spot::Item
@@ -361,6 +382,9 @@ impl ListPane {
                 |row| row.bg(palette.stripe),
             )
             .when(entry.hidden || archived, |row| row.opacity(0.7))
+            .when(self.is_chosen(at) && !selected, |row| {
+                row.bg(palette.select.opacity(0.7))
+            })
             .child(self.indent(row.depth, ui))
             .child(self.chevron(at, row, ui, cx).text_color(quiet))
             .child(item_icon(&entry.item, strong.then_some(quiet), ui))

@@ -60,9 +60,13 @@ impl Shell {
             Command::Create => self.show_create_sheet(None, window, cx),
             Command::CopyPath => self.copy_path(window, cx),
             Command::OpenPage => self.open_page(window, cx),
+            Command::Rename | Command::EditNote if !self.many.is_empty() => {
+                self.say("This is for one item at a time", window, cx);
+            }
             Command::EditTags => self.with_item(Self::inline_edit_tags, window, cx),
             Command::EditNote => self.with_item(Self::inline_edit_note, window, cx),
             Command::Rename => self.with_item(Self::inline_edit_name, window, cx),
+            Command::Hide if !self.many.is_empty() => self.hide_many(window, cx),
             Command::Hide => self.with_item(Self::toggle_hidden, window, cx),
             Command::NextPane | Command::PreviousPane => {
                 let mut panes = vec![PaneId::List, PaneId::Preview];
@@ -217,6 +221,9 @@ impl Shell {
             }
             return self.focus(PaneId::List, window, cx);
         }
+        if self.list.update(cx, |list, cx| list.choose_one(cx)) {
+            return;
+        }
         if self.list.read(cx).search.read(cx).is_empty() {
             self.dismiss(true, window, cx);
         } else {
@@ -278,6 +285,13 @@ impl Shell {
         if list.waiting().is_some() {
             return self.say("It is not in the list yet", window, cx);
         }
+        if !self.many.is_empty() && self.picking.is_none() {
+            let first = self.common.first();
+            return match first.map(|one| (one.plugin.clone(), one.id.clone())) {
+                Some((plugin, id)) => self.start_many(&plugin, &id, window, cx),
+                None => self.say("Nothing opens all of them", window, cx),
+            };
+        }
         let at = list.at;
         let Some(target) = self.target.clone() else {
             self.list.update(cx, |list, cx| list.show_more(cx));
@@ -318,6 +332,10 @@ impl Shell {
                 self.perform(Effect::Copy(text), window, cx);
             }
             Pick::Effect(effect) => self.perform(effect, window, cx),
+            Pick::Many(plugin, id) => self.start_many(&plugin, &id, window, cx),
+            Pick::One => {
+                self.list.update(cx, |list, cx| list.choose_one(cx));
+            }
             Pick::Go(id) => {
                 self.focus(PaneId::List, window, cx);
                 self.go(id, window, cx);
@@ -331,6 +349,9 @@ impl Shell {
     }
 
     pub(super) fn show_actions(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.many.is_empty() {
+            return self.show_many(None, window, cx);
+        }
         self.show_action_menu(window, cx);
     }
 
@@ -372,6 +393,13 @@ impl Shell {
     }
 
     fn copy_path(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.many.is_empty() {
+            let paths = self.many.iter();
+            let paths = paths.filter_map(|item| item.path.clone().or_else(|| item.url.clone()));
+            let paths = paths.collect::<Vec<_>>();
+            self.say(format!("Copied {} paths", paths.len()), window, cx);
+            return self.perform(Effect::Copy(paths.join("\n")), window, cx);
+        }
         let text = self
             .target
             .as_ref()

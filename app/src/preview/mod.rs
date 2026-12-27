@@ -899,6 +899,11 @@ impl PreviewPane {
         }
     }
 
+    /// The middle of a tab on the screen.
+    pub fn tab_place(&self, at: usize) -> Option<Point<Pixels>> {
+        Some(self.tabs_scroll.bounds_for_item(at)?.center())
+    }
+
     pub fn is_at_end(&self) -> bool {
         let end = self.list.viewport_bounds().bottom();
         let last = self.pieces.len().saturating_sub(1);

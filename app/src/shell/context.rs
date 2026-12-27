@@ -48,6 +48,9 @@ impl Shell {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if *spot == Spot::Item && !self.many.is_empty() {
+            return self.show_many(place, window, cx);
+        }
         let (title, choices) = self.context(spot, cx);
         if choices.is_empty() {
             return;

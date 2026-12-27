@@ -157,6 +157,8 @@ commands! {
     Fold "fold" "Fold, or go to the parent" "\u{f104}" List ["left", "alt+left"];
     Unfold "unfold" "Unfold, or go inside" "\u{f105}" List ["alt+right"];
     LookInside "look-inside" "Go into the preview" "\u{f061}" List ["right"];
+    SelectUp "select-up" "Select the one above too" "\u{f062}" List ["shift+up"];
+    SelectDown "select-down" "Select the one below too" "\u{f063}" List ["shift+down"];
     PreviousSibling "previous-sibling" "Previous on this level" "\u{f102}" List ["alt+up"];
     NextSibling "next-sibling" "Next on this level" "\u{f103}" List ["alt+down"];
     FoldAll "fold-all" "Fold everything" "\u{f066}" List ["cmd+shift+left"];

@@ -1,6 +1,6 @@
 //! What can lie above the panes, and how it opens, closes and takes keys.
 
-use super::{ActionMenu, CreateSheet, Form, Page, Shell};
+use super::{many::Job, ActionMenu, CreateSheet, Form, Page, Shell};
 use crate::choice::{self, Choice};
 use gpui::{px, Context, Entity, Keystroke, Pixels, Point, SharedString, Window};
 use navgator_core::{
@@ -41,6 +41,8 @@ pub enum Overlay {
     Form(Box<Form>),
     /// Ask before something that cannot be undone.
     Confirm(Action, Option<Arc<Item>>, Values),
+    /// The same before an action for several items.
+    Many(Vec<Job>),
     Progress(u64),
     /// With the item that it is about. The fixes are for that one.
     Problem(Problem, Option<Arc<Item>>, Again),
@@ -217,7 +219,7 @@ impl Shell {
                     return self.use_theme(at, window, cx);
                 }
             }
-            Some(Overlay::Confirm(..)) if pick => self.confirm(window, cx),
+            Some(Overlay::Confirm(..) | Overlay::Many(_)) if pick => self.confirm(window, cx),
             Some(Overlay::Problem(problem, about, again)) if pick => {
                 let fix = problem.fixes.first().cloned();
                 let about = about.clone();
@@ -254,6 +256,11 @@ impl Shell {
 
     /// The user said yes.
     pub(super) fn confirm(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(Overlay::Many(jobs)) = &mut self.overlay {
+            let jobs = std::mem::take(jobs);
+            self.close(window, cx);
+            return self.run_many(jobs, window, cx);
+        }
         if let Some(Overlay::Confirm(action, item, values)) = self.overlay.take() {
             self.close(window, cx);
             self.start_now(action, item, values, window, cx);

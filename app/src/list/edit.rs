@@ -38,6 +38,10 @@ pub struct InlineEdit {
     pub input: Entity<InputState>,
     /// Current tags while editing tags.
     pub tags: Vec<String>,
+    /// All items that it is for, when they are several, with their tags.
+    pub others: Vec<(ItemId, Vec<String>)>,
+    /// The tags that all of them had.
+    common: Vec<String>,
     /// Known tag completions `(tag, item_count)` matching the typed prefix.
     pub suggestions: Vec<(String, usize)>,
     pub picked: Option<usize>,
@@ -84,6 +88,21 @@ impl ListPane {
                 Vec::new(),
             ),
         };
+        let mut others = Vec::new();
+        let (mut tags, mut placeholder) = (tags, placeholder.to_string());
+        if kind == EditKind::Tags {
+            let had = self.chosen_ids().into_iter().filter_map(|id| {
+                let tags = self.catalog.get(&id)?.item.tags.clone();
+                Some((id, tags))
+            });
+            others = had.collect();
+        }
+        if let Some((_, first)) = others.first() {
+            // Tags that only some of them have stay as they are.
+            tags.clone_from(first);
+            tags.retain(|tag| others.iter().all(|(_, have)| have.contains(tag)));
+            placeholder = format!("Add a tag to {} items…", others.len());
+        }
         let input = cx.new(|cx| {
             let mut state = InputState::new(window, cx).placeholder(placeholder);
             if !initial.is_empty() {
@@ -101,6 +120,8 @@ impl ListPane {
             id: item.id.clone(),
             kind,
             input,
+            common: tags.clone(),
+            others,
             tags,
             suggestions: Vec::new(),
             picked: None,
@@ -243,7 +264,21 @@ impl ListPane {
             EditKind::Tags => {
                 let mut tags = edit.tags.clone();
                 commit_tag_tokens(&raw, &mut tags);
-                let saved = self.host.mark(&id, |mark| mark.tags = Some(tags.clone()));
+                let saved = if edit.others.is_empty() {
+                    self.host.mark(&id, |mark| mark.tags = Some(tags.clone()))
+                } else {
+                    let gone = |tag: &String| edit.common.contains(tag) && !tags.contains(tag);
+                    edit.others.iter().try_for_each(|(id, had)| {
+                        let mut all = had.clone();
+                        all.retain(|tag| !gone(tag));
+                        for tag in &tags {
+                            if !all.contains(tag) {
+                                all.push(tag.clone());
+                            }
+                        }
+                        self.host.mark(id, |mark| mark.tags = Some(all))
+                    })
+                };
                 if saved.is_ok() {
                     edit.tags = tags;
                 }
