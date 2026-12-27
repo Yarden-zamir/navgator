@@ -13,7 +13,7 @@ pub use home::follow_config;
 use navgator_core::{
     catalog::Catalog,
     host::{Change, Host},
-    item::{kind, ItemId},
+    item::{flag, kind, ItemId},
 };
 use std::{
     collections::BTreeSet,
@@ -41,7 +41,7 @@ const LATER: Duration = Duration::from_secs(5);
 
 enum News {
     Changed(Vec<Event>),
-    /// Another config can have other folders.
+    /// Another config or another list can have other folders.
     Config,
     End,
 }
@@ -66,7 +66,7 @@ pub fn follow(host: &Arc<Host>) {
     let (send, news) = mpsc::channel();
     let bell = Bell(send.clone());
     host.on_change(move |change| {
-        if *change == Change::Config {
+        if matches!(change, Change::Config | Change::Catalog) {
             bell.ring(News::Config);
         }
     });
@@ -143,7 +143,7 @@ pub fn follow(host: &Arc<Host>) {
                 (last, due) = (Some(Instant::now()), None);
             }
             let mut back = false;
-            if missing && look <= Instant::now() {
+            if missing && (again || look <= Instant::now()) {
                 look = Instant::now() + LATER;
                 back = roots.missing.iter().any(|path| path.exists());
             }
@@ -163,7 +163,8 @@ pub fn follow(host: &Arc<Host>) {
         .expect("the system starts a thread");
 }
 
-/// The folders of the sources, without links.
+/// The folders of the sources, without links, and the worktrees that are
+/// somewhere else.
 #[derive(Debug, Default, PartialEq)]
 struct Roots {
     there: Vec<PathBuf>,
@@ -187,6 +188,21 @@ impl Roots {
                 roots.missing.push(path);
             }
         }
+        let catalog = host.catalog();
+        let items = catalog.entries.iter().map(|entry| &entry.item);
+        let trees = items.filter(|item| item.kind == kind::WORKTREE && item.is(flag::LOCAL));
+        let trees = trees.filter_map(|item| item.path.as_ref()).map(Path::new);
+        let sources = roots.there.iter().chain(&roots.missing);
+        let sources = sources.cloned().collect::<Vec<_>>();
+        let mut trees = trees
+            .filter(|path| !sources.iter().any(|source| path.starts_with(source)))
+            .filter(|path| path.is_dir())
+            .map(Path::to_path_buf)
+            .collect::<Vec<_>>();
+        // The list has another order after each use.
+        trees.sort();
+        trees.dedup();
+        roots.there.extend(trees);
         roots
     }
 }

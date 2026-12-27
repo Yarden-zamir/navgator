@@ -180,3 +180,44 @@ fn the_host_follows_the_disk() {
     desk.git(".", &["init", "-q", later.to_str().expect("text")]);
     wait("it is watched again", || has(&later));
 }
+
+/// `worktrees = "~/trees/{name}/{branch}"` puts them outside of every source.
+#[test]
+fn a_worktree_outside_of_the_source_is_followed_too() {
+    let desk = Desk::new();
+    let clone = desk.clone_of("acorn/tidepool");
+    let place = |name: &str| desk.path("home").join(name);
+    let (config, user, cache) = (place("config"), place("user"), place("cache"));
+    let world = Arc::new(Mac::at(desk.path("."), config, user, cache));
+    let path = desk.path("code");
+    let config = format!("[[sources]]\nplugin = \"folders\"\npath = {path:?}\n");
+    world
+        .write(Place::Config, "config.toml", &config)
+        .expect("written");
+    let plugins = crate::plugins(&world);
+    let host = Host::start(world, plugins);
+    follow(&host);
+    let is = |path: &Path, flag: Option<&str>| {
+        let id = ItemId::path(&path.to_string_lossy());
+        let catalog = host.catalog();
+        let entry = catalog.get(&id);
+        entry.is_some_and(|entry| flag.is_none_or(|flag| entry.item.is(flag)))
+    };
+    wait("the first look", || is(&clone, None));
+    let tree = desk.path("trees/tidepool/fix");
+    let path = tree.to_str().expect("text");
+    desk.git_in(&clone, &["worktree", "add", "-q", "-b", "fix", path]);
+    wait("the worktree", || is(&tree, None));
+    // Let the first look at it end, so that only the edit can tell.
+    let known = || {
+        dirty::flags()
+            .get(path)
+            .is_some_and(|known| known.changed.is_some())
+    };
+    wait("a first answer", known);
+    fs::create_dir_all(tree.join("src/deep")).expect("a folder");
+    fs::write(tree.join("src/deep/new.rs"), "").expect("written");
+    wait("an edit", || is(&tree, Some("dirty")));
+    fs::remove_dir_all(&tree).expect("removed");
+    wait("it went", || !is(&tree, None));
+}
