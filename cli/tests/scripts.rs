@@ -341,3 +341,31 @@ fn an_older_release_never_becomes_the_latest() {
         "draft=false pre=false latest=false"
     );
 }
+
+#[test]
+fn the_app_starts_at_login_from_any_folder() {
+    let desk = Desk::new();
+    program(
+        &desk.path("bin/cargo"),
+        "#!/bin/sh\n[ \"$1\" != metadata ] || echo \"{\\\"target_directory\\\":\\\"$HOME/target\\\"}\"\n",
+    );
+    desk.ok("mkdir -p target/release && cp /usr/bin/true target/release/navgator-app");
+    let agent = "Library/LaunchAgents/com.yarden-zamir.navgator.plist";
+    let install = |folder: &str| {
+        desk.ok(&format!(
+            "NAVGATOR_APP_DIR=\"$HOME/{folder}\" \"$ROOT/scripts/install-app.sh\" --login --no-start"
+        ))
+    };
+    for folder in ["R&D <new>", "Apps"] {
+        install(folder);
+        desk.ok(&format!("plutil -lint {agent}"));
+        let read = |key: &str| desk.ok(&format!("plutil -extract {key} raw {agent}"));
+        let app = desk.path(folder).join("Navgator.app");
+        assert_eq!(read("ProgramArguments"), "5");
+        assert_eq!(read("ProgramArguments.0"), "/usr/bin/open");
+        assert_eq!(read("ProgramArguments.2"), app.to_str().unwrap());
+        assert_eq!(read("ProgramArguments.4"), "start");
+        assert_eq!(read("RunAtLoad"), "true");
+        assert!(app.join("Contents/MacOS/navgator-app").exists());
+    }
+}
