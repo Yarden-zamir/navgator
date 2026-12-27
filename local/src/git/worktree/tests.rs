@@ -894,3 +894,30 @@ fn an_ignored_file_can_have_a_line_break_in_its_name() {
     gone(&tree, &ask.fixes[0].values).expect("agreed");
     assert!(!tree.exists());
 }
+
+/// An agent can commit while navgator compares.
+#[test]
+fn a_commit_after_the_comparison_stays_on_its_branch() {
+    let desk = Desk::new();
+    let clone = desk.clone_of("acorn/tidepool");
+    let tree = plain(&clone, "old").expect("a worktree");
+    let head = || desk.git_in(&tree, &["rev-parse", "HEAD"]);
+    let new = Pull {
+        new: "refs/remotes/origin/feat/reef".to_string(),
+        old: None,
+    };
+    let compared = compare(&repo(&clone), "old", &new).expect("compared");
+    assert_eq!(compared.state, Forward::Behind);
+    desk.commit(&tree, "mine");
+    let mine = head();
+    let open = open(&repo(&clone), "old").expect("readable");
+    let go = |open: Option<&Checkout>| {
+        replace(&repo(&clone), "old", &compared, open, &Cancel::default())
+    };
+    go(open.as_ref()).expect_err("the branch is another one now");
+    assert_eq!(desk.git_in(&clone, &["rev-parse", "old"]), mine);
+    // The same when nobody has it open.
+    desk.git_in(&tree, &["checkout", "-q", "--detach"]);
+    go(None).expect_err("the branch is another one now");
+    assert_eq!(desk.git_in(&clone, &["rev-parse", "old"]), mine);
+}

@@ -187,7 +187,7 @@ pub fn add(
     if let Want::Pull { number, .. } = &plan.want {
         let new = format!("{PULLS}/{number}");
         // A branch from before can have commits of the user.
-        match forward(repo, &branch, &Pull { new, old: None })? {
+        match compare(repo, &branch, &Pull { new, old: None })?.state {
             Forward::Differs => text = format!("{text}. {}", Forward::Differs.say()),
             Forward::Same | Forward::Behind => followed(repo, *number),
         }
@@ -399,28 +399,48 @@ fn followed(repo: &Repo, number: u64) {
     let _ = Git::at(&repo.common).read(&["update-ref", &name, &new]);
 }
 
-fn forward(repo: &Repo, branch: &str, pull: &Pull) -> Result<Forward, Problem> {
+/// How two commits stand to each other. The names can lead somewhere else a
+/// moment later, and only what was compared may be replaced.
+struct Compared {
+    state: Forward,
+    /// The commit of the branch here.
+    here: String,
+    /// The commit of the new version.
+    new: String,
+}
+
+fn compare(repo: &Repo, branch: &str, pull: &Pull) -> Result<Compared, Problem> {
+    let cannot =
+        |failed: Failed| failed.so(format!("Cannot compare {branch} with its new version"));
+    let id = |name: &str| {
+        let name = format!("{name}^{{commit}}");
+        let id = Git::at(&repo.common).read(&["rev-parse", "--verify", &name]);
+        id.map(|id| id.trim().to_string()).map_err(cannot)
+    };
+    let here = id(&format!("refs/heads/{branch}"))?;
+    let new = id(&pull.new)?;
     let count = |args: &[&str]| {
         let mut all = vec!["rev-list", "--count"];
         all.extend(args);
         let count = Git::at(&repo.common).read(&all);
         let count = count.map(|count| count.trim() != "0");
-        count.map_err(|failed| failed.so(format!("Cannot compare {branch} with its new version")))
+        count.map_err(cannot)
     };
-    let head = format!("refs/heads/{branch}");
-    if !count(&[&pull.new, "--not", &head])? {
+    if !count(&[&new, "--not", &here])? {
         // It has all of it, and maybe more that the user added.
-        return Ok(Forward::Same);
+        let state = Forward::Same;
+        return Ok(Compared { state, here, new });
     }
     // A pull request can start over with other commits. Those of its last
     // version are not the work of the user.
-    let mut own = vec![head.as_str(), "--not", &pull.new];
+    let mut own = vec![here.as_str(), "--not", &new];
     own.extend(pull.old.as_deref());
-    Ok(if count(&own)? {
+    let state = if count(&own)? {
         Forward::Differs
     } else {
         Forward::Behind
-    })
+    };
+    Ok(Compared { state, here, new })
 }
 
 /// Move the branch to the new version when that loses nothing. `open` is its
@@ -432,20 +452,29 @@ fn bring_forward(
     open: Option<&Checkout>,
     cancel: &Cancel,
 ) -> Result<Forward, Problem> {
-    let state = forward(repo, branch, pull)?;
-    if state != Forward::Behind {
-        return Ok(state);
+    let compared = compare(repo, branch, pull)?;
+    if compared.state == Forward::Behind {
+        replace(repo, branch, &compared, open, cancel)?;
     }
+    Ok(compared.state)
+}
+
+/// Move the branch from the commit that was compared to the new one.
+fn replace(
+    repo: &Repo,
+    branch: &str,
+    compared: &Compared,
+    open: Option<&Checkout>,
+    cancel: &Cancel,
+) -> Result<(), Problem> {
+    let new = compared.new.as_str();
     let title = format!("{branch} is still the old version");
     let Some(checkout) = open else {
         let git = Git::at(&repo.common);
         let name = format!("refs/heads/{branch}");
         // With the old commit in the command, nothing gets lost in between.
-        let moved = git
-            .read(&["rev-parse", "--verify", &name])
-            .and_then(|old| git.read(&["update-ref", &name, &pull.new, old.trim()]));
-        moved.map_err(|failed| failed.so(title))?;
-        return Ok(state);
+        let moved = git.read(&["update-ref", &name, new, &compared.here]);
+        return moved.map(|_| ()).map_err(|failed| failed.so(title));
     };
     if checkout.branch().is_none_or(|on| !repo.is_same(on, branch)) {
         return Err(Problem::new(title).because("A rebase or a bisect goes on there"));
@@ -456,9 +485,15 @@ fn bring_forward(
     if !changes.is_empty() {
         return Err(Problem::new(title).because("Its files have changes"));
     }
-    keep_files(checkout, &pull.new, cancel, &title)?;
+    keep_files(checkout, new, cancel, &title)?;
     if cancel.is_cancelled() {
         return Err(Problem::new(title).because("Stopped"));
+    }
+    // `-B` has no such guard, so look right before it.
+    let head = git.read(&["rev-parse", "--verify", "HEAD"]);
+    let head = head.map_err(|failed| failed.so(title.clone()))?;
+    if head.trim() != compared.here {
+        return Err(Problem::new(title).because("Someone committed there just now"));
     }
     let args = [
         "checkout",
@@ -467,11 +502,11 @@ fn bring_forward(
         "--no-track",
         "-B",
         branch,
-        &pull.new,
+        new,
     ];
     git.work(&args, &|_| {})
-        .map_err(|failed| failed.so(title))?;
-    Ok(state)
+        .map(|_| ())
+        .map_err(|failed| failed.so(title))
 }
 
 fn make(
