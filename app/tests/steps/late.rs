@@ -266,6 +266,32 @@ pub fn badge(ui: &mut Ui) {
         )
     });
     assert_eq!(badge, time);
+
+    // What the user hid is nothing that Enter opens.
+    let stands = |ui: &mut Ui| {
+        ui.with(|shell, _, cx| {
+            let list = shell.list.read(cx);
+            let at = list.catalog.at(&id).expect("it is there");
+            let row = (0..list.lines.len())
+                .filter_map(|line| list.row_at(line))
+                .find(|row| row.entry == at)
+                .expect("its row");
+            let child = list.stands_for(row)?;
+            Some(list.catalog.entries[child].item.id.clone())
+        })
+    };
+    let last = stands(ui).expect("a worktree");
+    ui.host
+        .mark(&last, |mark| mark.hidden = Some(true))
+        .expect("it saves");
+    ui.settle();
+    let next = stands(ui);
+    ui.host
+        .mark(&last, |mark| mark.hidden = None)
+        .expect("it saves");
+    ui.settle();
+    assert!(next.is_some_and(|next| next != last), "the next one shows");
+    assert_eq!(stands(ui), Some(last));
 }
 
 pub fn footer(ui: &mut Ui) {

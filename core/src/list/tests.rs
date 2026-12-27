@@ -523,3 +523,42 @@ fn without_groups_every_repo_is_on_the_first_level() {
     ask.group = true;
     assert_eq!(first(&ask), ("company".to_string(), 0));
 }
+
+#[test]
+fn a_hidden_child_never_stands_for_its_repo() {
+    let mut repo = Item::new(ItemId::new("x:repo"), "repo", "reef");
+    repo.changed = Some(100);
+    let tree = |name: &str, changed| {
+        let mut tree = Item::new(ItemId::new(format!("x:{name}")), "worktree", name);
+        tree.parent = Some(repo.id.clone());
+        tree.changed = Some(changed);
+        tree
+    };
+    let (main, fix) = (tree("main", 200), tree("fix", 500));
+    let hide = |item: &Item| {
+        let mark = crate::catalog::Mark {
+            hidden: Some(true),
+            ..Default::default()
+        };
+        (item.id.clone(), mark)
+    };
+    let found = [("x", &repo), ("x", &main), ("x", &fix)];
+    let row = |marks: Marks, text: &str| {
+        let catalog = build(found, &marks, &[], NOW);
+        let view = View::of(&catalog, &asking(text));
+        let Row::Item(row) = &view.rows[0] else {
+            panic!("no item: {view:?}");
+        };
+        let because = row.because.map(|at| catalog.entries[at].item.name.clone());
+        (row.open, because)
+    };
+    let because = |name: &str| Some(name.to_string());
+    let folded = Some(false);
+    assert_eq!(row(Marks::new(), ""), (folded, because("fix")));
+    assert_eq!(
+        row(Marks::from([hide(&fix)]), ""),
+        (folded, because("main"))
+    );
+    let all = || Marks::from([hide(&fix), hide(&main)]);
+    assert_eq!(row(all(), ""), (None, None), "nothing to unfold");
+}

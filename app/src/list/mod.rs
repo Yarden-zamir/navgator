@@ -394,7 +394,8 @@ impl ListPane {
             .children
             .iter()
             .copied()
-            .filter(|&at| self.catalog.entries[at].item.kind == kind::WORKTREE);
+            .filter(|&at| self.catalog.entries[at].item.kind == kind::WORKTREE)
+            .filter(|&at| entry.hidden || !self.catalog.entries[at].hidden);
         row.because
             .filter(|&at| self.catalog.entries[at].item.kind == kind::WORKTREE)
             .or_else(|| {
