@@ -111,10 +111,16 @@ pub fn command(mac: &Mac, cmd: &str, args: &[String]) -> Result<()> {
         ("config", "fresh", []) => {
             let new = mac.first_config()?;
             let mut old = None;
-            mac.change(Place::Config, FILE, &mut |_| {
+            if mac.read(Place::Config, FILE).is_err() {
+                // Nobody can be in the middle of an edit of it.
                 old = put_aside(mac)?;
-                Ok(new.clone())
-            })?;
+                mac.write(Place::Config, FILE, &new)?;
+            } else {
+                mac.change(Place::Config, FILE, &mut |_| {
+                    old = put_aside(mac)?;
+                    Ok(new.clone())
+                })?;
+            }
             if let Some(name) = old {
                 say!("The old config is in {name}");
             }

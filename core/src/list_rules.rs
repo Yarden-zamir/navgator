@@ -2,7 +2,7 @@
 //! hidden.
 
 use crate::{
-    catalog::{Catalog, Entry, Marks},
+    catalog::{Catalog, Entry, Mark, Marks},
     config::Rule,
     item::ItemId,
     query::Query,
@@ -148,7 +148,7 @@ pub fn why_hidden(
     rules: &[Rule],
     now: i64,
 ) -> Option<HiddenReason> {
-    if let Some(hidden) = marks.get(id).and_then(|mark| mark.hidden) {
+    if let Some(hidden) = Mark::of(&catalog.names(id), marks).hidden {
         return hidden.then_some(HiddenReason::UserMark);
     }
     let entry = catalog.get(id)?;
@@ -178,7 +178,7 @@ pub fn why_hidden(
 mod tests {
     use super::*;
     use crate::{
-        catalog::{build, Mark},
+        catalog::build,
         item::{kind, Item},
     };
 
@@ -286,6 +286,26 @@ mod tests {
         assert_eq!(why_hidden(&catalog, &archived.id, &marks, &rules, 0), None);
         assert_eq!(
             why_hidden(&catalog, &active.id, &marks, &rules, 0),
+            Some(HiddenReason::UserMark)
+        );
+    }
+
+    #[test]
+    fn a_mark_under_another_name_is_a_reason_too() {
+        let mut clone = Item::new(ItemId::path("/c/tide"), kind::REPO, "tide");
+        clone.same_as = vec!["git:x/tide".to_string()];
+        let mut page = Item::new(ItemId::new("github:x/tide"), kind::REPO, "tide");
+        page.same_as.clone_from(&clone.same_as);
+        page.tier = crate::item::Tier::Mine;
+        let hide = Mark {
+            hidden: Some(true),
+            ..Mark::default()
+        };
+        let marks = Marks::from([(page.id.clone(), hide)]);
+        let catalog = build([("code", &clone), ("github", &page)], &marks, &[], 0);
+        assert!(catalog.get(&clone.id).is_some_and(|entry| entry.hidden));
+        assert_eq!(
+            why_hidden(&catalog, &clone.id, &marks, &[], 0),
             Some(HiddenReason::UserMark)
         );
     }

@@ -1191,18 +1191,18 @@ fn file_name(text: &str) -> String {
     format!("{name}-{hash:016x}")
 }
 
-/// Copy the config to a file of its own. Gives its name, `None` without one.
+/// Copy the config to a file of its own, also one that nobody can read. Gives
+/// its name, `None` without one.
 pub fn put_aside(world: &dyn World) -> Result<Option<String>, Problem> {
-    let Some(old) = world.read(Place::Config, FILE)? else {
+    if matches!(world.read(Place::Config, FILE), Ok(None)) {
         return Ok(None);
-    };
+    }
     let mut name = "config.old.toml".to_string();
     let mut at = 1;
-    while world.read(Place::Config, &name)?.is_some() {
+    while !world.copy(Place::Config, FILE, &name)? {
         at += 1;
         name = format!("config.old-{at}.toml");
     }
-    world.write(Place::Config, &name, &old)?;
     Ok(Some(name))
 }
 

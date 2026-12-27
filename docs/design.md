@@ -34,7 +34,7 @@ What the app does in detail, by number:
 ## List
 
 7. The list is a tree of any depth. Option+Right unfolds, then goes inside. Left folds, else goes to the parent. Right goes into the preview. Option with an arrow goes to the next item of the same level. A key never wraps around the ends.
-8. A folded repo names the worktree that made it recent, or its last worktree when it is bare, with the time of that worktree. Enter, the actions and Copy path are for that worktree. Unfold the repo by hand to act on the repo itself. A search that unfolds it changes nothing.
+8. A folded repo names the worktree that made it recent, or its last worktree when it is bare, with the time of that worktree. Enter, the actions and Copy path are for that worktree. One that the user or a rule hides is never that worktree. Unfold the repo by hand to act on the repo itself. A search that unfolds it changes nothing.
 9. Enter on a group folds or unfolds it.
 10. Folds during a search belong to that search.
 11. New results never move the selection to another item while the panel shows. An item that a scan has yet to bring gets the selection when it comes; until then Enter opens nothing in its place.

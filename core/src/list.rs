@@ -314,6 +314,10 @@ impl Build<'_> {
         let mut best: Option<(i64, usize)> = None;
         for i in 0..len {
             let child = self.catalog.entries[at].children[i];
+            // Nobody expects Enter to open what they hid.
+            if self.catalog.entries[child].hidden && !self.catalog.entries[at].hidden {
+                continue;
+            }
             let child_time = self.time(child).0;
             if best.is_none_or(|(prev, _)| child_time > prev) {
                 best = Some((child_time, child));
@@ -402,7 +406,8 @@ impl Build<'_> {
             }
         }
         let fit = matching_children.len();
-        let has_children = total_children > 0;
+        // Without a search, the hidden ones do not come when it unfolds.
+        let has_children = fit > 0 || self.searching && total_children > 0;
         let default_open = self.searching && (fit > 0 || self.fits[at]);
         let open = has_children.then(|| {
             let id = &self.catalog.entries[at].item.id;

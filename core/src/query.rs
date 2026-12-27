@@ -280,7 +280,7 @@ fn term(word: &str) -> Option<Term> {
 }
 
 /// Quote what would fall apart at a space.
-fn quoted(text: &str) -> String {
+pub(crate) fn quoted(text: &str) -> String {
     if text.contains(char::is_whitespace) {
         format!("\"{text}\"")
     } else {
@@ -298,9 +298,9 @@ impl fmt::Display for Term {
             Test::Text { text, .. } => out.write_str(text),
             Test::Below(name) => write!(out, "@{}", quoted(name)),
             Test::Tag(tag) => write!(out, "#{}", quoted(tag)),
-            Test::Is(flag) => write!(out, "is:{flag}"),
-            Test::Kind(kinds) => write!(out, "kind:{}", kinds.join("|")),
-            Test::In(sources) => write!(out, "in:{}", sources.join("|")),
+            Test::Is(flag) => write!(out, "is:{}", quoted(flag)),
+            Test::Kind(kinds) => write!(out, "kind:{}", quoted(&kinds.join("|"))),
+            Test::In(sources) => write!(out, "in:{}", quoted(&sources.join("|"))),
             Test::Has(file) => write!(out, "has:{}", quoted(file)),
             Test::Fact { key, op, values } => {
                 let op = match op {

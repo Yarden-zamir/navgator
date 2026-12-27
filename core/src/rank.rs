@@ -184,7 +184,9 @@ pub fn score_entry_typo(entry: &Entry, words: &[Word<'_>], now: i64) -> Option<i
 pub fn base_signals(entry: &Entry, now: i64) -> i32 {
     let item = &entry.item;
     let recency = frecency(item.opened, item.changed, now);
-    let boost = entry.boost.saturating_mul(40);
+    // Far above and below everything else, with room for the rest of the sum.
+    const FAR: i32 = i32::MAX / 8;
+    let boost = entry.boost.saturating_mul(40).clamp(-FAR, FAR);
     let tier = match item.tier {
         Tier::Here => 60,
         Tier::Mine => 30,
@@ -778,16 +780,19 @@ fn greedy_ascii(needle: &[u8], haystack: &[u8], want_hits: bool) -> Match {
     Match { score, hits }
 }
 
+/// One letter for each letter, so that places in the name stay right. Only the
+/// dot of `İ` gets lost, and `istanbul` finds it too.
+fn low(ch: char) -> char {
+    ch.to_lowercase().next().unwrap_or(ch)
+}
+
 fn exact_unicode(needle: &str, haystack: &str) -> Option<Match> {
-    let needle_low: Vec<char> = needle.chars().flat_map(char::to_lowercase).collect();
+    let needle_low: Vec<char> = needle.chars().map(low).collect();
     let hay_chars: Vec<(usize, usize, char)> = haystack
         .char_indices()
         .map(|(start, ch)| (start, start + ch.len_utf8(), ch))
         .collect();
-    let hay_low: Vec<char> = hay_chars
-        .iter()
-        .map(|&(_, _, ch)| ch.to_lowercase().next().unwrap_or(ch))
-        .collect();
+    let hay_low: Vec<char> = hay_chars.iter().map(|&(_, _, ch)| low(ch)).collect();
     let nlen = needle_low.len();
     let hlen = hay_low.len();
     if nlen > hlen {
@@ -817,15 +822,14 @@ fn fuzzy_unicode(needle: &str, haystack: &str) -> Option<Match> {
     if let Some(exact_hit) = exact_unicode(needle, haystack) {
         return Some(exact_hit);
     }
-    let needle_low: Vec<char> = needle.chars().flat_map(char::to_lowercase).collect();
+    let needle_low: Vec<char> = needle.chars().map(low).collect();
     let mut hits = Vec::new();
     let mut ni = 0;
     let mut score = 0_i32;
     let mut prev_char: Option<char> = None;
 
     for (byte_idx, ch) in haystack.char_indices() {
-        let low = ch.to_lowercase().next().unwrap_or(ch);
-        if low == needle_low[ni] {
+        if low(ch) == needle_low[ni] {
             score += 16;
             if prev_char.is_none_or(is_sep_char) {
                 score += 24;
@@ -964,5 +968,35 @@ mod tests {
         .expect("all words match");
         // "tide" (0..4) and "pool" (4..8) merge into 0..8.
         assert_eq!(found.hits, vec![0..8]);
+    }
+
+    #[test]
+    fn a_huge_boost_stays_a_boost() {
+        let entry = |boost| {
+            let item = Item::new(ItemId::new("x:reef"), "repo", "reef");
+            let mut catalog = crate::catalog::build([("x", &item)], &Default::default(), &[], 0);
+            let mut entry = catalog.entries.remove(0);
+            entry.boost = boost;
+            entry.item.opened = Some(0);
+            entry
+        };
+        let word = [Word {
+            text: "reef",
+            exact: false,
+        }];
+        let score = |boost| score_entry(&entry(boost), &word, 0).expect("it fits").score;
+        assert!(score(i32::MAX) > score(9));
+        assert!(score(i32::MIN) < score(-9));
+    }
+
+    #[test]
+    fn a_dotted_capital_i_is_an_i() {
+        for needle in ["\u{130}", "\u{130}st", "\u{130}stanbul", "istanbul", "ist"] {
+            for find in [fuzzy, exact] {
+                let found = find(needle, "\u{130}stanbul").expect(needle);
+                assert_eq!(found.hits[0].start, 0, "{needle}");
+            }
+        }
+        assert!(fuzzy("\u{130}bul", "\u{130}stanbul").is_some());
     }
 }
