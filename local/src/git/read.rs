@@ -354,6 +354,23 @@ impl Repo {
                 .any(|line| line.split_once(' ').is_some_and(|(_, have)| have == name))
     }
 
+    /// Two names that git keeps in one file are one branch. Then a commit in
+    /// one checkout would change what the other one is on.
+    pub fn is_same(&self, one: &str, other: &str) -> bool {
+        let ignores = self.config.get("core", "", "ignorecase") == Some("true");
+        one == other || ignores && one.to_lowercase() == other.to_lowercase()
+    }
+
+    /// The branch below `start`, such as `refs/heads/`, as it is written there.
+    pub fn find_branch(&self, start: &str, branch: &str) -> Option<String> {
+        let names = self.refs(start);
+        let mut names = names.iter().filter_map(|name| name.strip_prefix(start));
+        let exact = names.clone().find(|name| *name == branch);
+        exact
+            .or_else(|| names.find(|name| self.is_same(name, branch)))
+            .map(str::to_string)
+    }
+
     /// All refs that start with `start`, sorted, such as `refs/remotes/`.
     pub fn refs(&self, start: &str) -> Vec<String> {
         if self.uses_reftable() {

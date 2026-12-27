@@ -569,3 +569,32 @@ fn a_folder_can_become_a_file() {
     go("flat").expect("a folder became a file");
     assert!(docs.is_file());
 }
+
+/// Most disks of a Mac keep both names in one file.
+#[test]
+fn a_name_in_another_case_is_the_same_branch() {
+    let desk = Desk::new();
+    let clone = desk.clone_of("acorn/tidepool");
+    let ignores = desk.git_in(&clone, &["config", "--default", "false", "core.ignorecase"]);
+    if ignores != "true" {
+        return;
+    }
+    let tree = plain(&clone, "fix/tide").expect("a worktree");
+    assert_eq!(plain(&clone, "Fix/Tide").expect("open"), tree);
+    let own = repo(&clone).own().expect("a checkout");
+    let to = "FIX/tide";
+    switch(&repo(&clone), &own, to, &Cancel::default(), &|_| {}).expect("it leads there");
+    assert_eq!(desk.git_in(&clone, &["branch", "--show-current"]), "main");
+
+    // Here git makes a file in the folder `fix`, but HEAD has the new name.
+    let mixed = plain(&clone, "Fix/other").expect("a worktree");
+    for name in ["Fix/other", "fix/other"] {
+        assert_eq!(plain(&clone, name).expect("open"), mixed, "{name}");
+    }
+    // The branch of the remote keeps its name.
+    let reef = plain(&clone, "Feat/Reef").expect("a worktree");
+    assert_eq!(
+        desk.git_in(&reef, &["branch", "--show-current"]),
+        "feat/reef"
+    );
+}

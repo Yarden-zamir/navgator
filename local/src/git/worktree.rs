@@ -70,7 +70,7 @@ fn open(repo: &Repo, branch: &str) -> Result<Option<Checkout>, String> {
     let checkouts = repo.checkouts().map_err(|error| error.to_string())?;
     let mut open = checkouts
         .into_iter()
-        .filter(|one| one.branch() == Some(branch));
+        .filter(|one| one.branch().is_some_and(|have| repo.is_same(have, branch)));
     Ok(open.next())
 }
 
