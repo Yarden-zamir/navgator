@@ -34,7 +34,8 @@ export default defineApp(
         fallback: "ci.yml",
         notify: "on-fail",
       }),
-      // A commit that passed becomes a version with its tag, also when GitHub did the checks.
+      // A commit that passed becomes a version with its tag, also when GitHub did the checks. release.yml also needs
+      // the browser build of ci.yml, which starts it again when it ends later than this.
       release: subscribe({
         on: "job.ended",
         where: { match: { state: "succeeded", name: "main" } },

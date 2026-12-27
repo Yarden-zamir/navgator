@@ -144,3 +144,87 @@ fn only_the_tag_of_its_own_version_is_built() {
         assert!(!desk.fails(&check(tag)).is_empty(), "{tag}");
     }
 }
+
+/// `gh` for the checks of one commit. `web` and `main` are what the browser
+/// build and the Mac say.
+fn checks(desk: &Desk, web: &str, main: &str) {
+    let run = |id: u32, name: &str, state: &str| {
+        let (status, end) = match state {
+            "running" => ("in_progress", "null".to_string()),
+            end => ("completed", format!("\"{end}\"")),
+        };
+        format!("{{\"id\":{id},\"name\":\"{name}\",\"status\":\"{status}\",\"conclusion\":{end}}}")
+    };
+    let mut runs = vec![
+        run(1, "web / build", "cancelled"),
+        run(2, "test at GitHub", "skipped"),
+    ];
+    for (id, name, state) in [(3, "web / build", web), (4, "kitshn / main", main)] {
+        if !state.is_empty() {
+            runs.push(run(id, name, state));
+        }
+    }
+    if web.is_empty() {
+        runs.remove(0);
+    }
+    fs::write(
+        desk.path("checks.json"),
+        format!("{{\"check_runs\":[{}]}}", runs.join(",")),
+    )
+    .unwrap();
+    // It understands `gh api [--paginate] ADDRESS --jq PROGRAM`.
+    program(
+        &desk.path("bin/gh"),
+        "#!/bin/bash\nwhile [ $# -gt 1 ]; do [ \"$1\" != --jq ] || exec /usr/bin/jq -r \"$2\" \"$HOME/checks.json\"; shift; done\nexit 9\n",
+    );
+}
+
+/// What the end of the Mac starts, and what the end of the browser build does.
+const AFTER_MAC: &str = "\"web / build\"";
+const AFTER_WEB: &str = "\"web / build\" \"kitshn / main\"";
+const VERSION: &str = "cd work && GITHUB_REPOSITORY=acorn/ferry SHA=${SHA:-$(git rev-parse HEAD)} bash $S/make-version.sh";
+
+#[test]
+fn a_version_needs_the_mac_and_the_browser_build() {
+    let cases = [
+        (AFTER_MAC, "success", "success", Some(true)),
+        (AFTER_WEB, "success", "success", Some(true)),
+        // GitHub can show the end of the Mac a moment after kitshn knows it.
+        (AFTER_MAC, "success", "running", Some(true)),
+        // The one that ends last starts it again.
+        (AFTER_MAC, "running", "success", Some(false)),
+        (AFTER_MAC, "", "success", Some(false)),
+        (AFTER_WEB, "success", "running", Some(false)),
+        (AFTER_WEB, "success", "", Some(false)),
+        (AFTER_MAC, "failure", "success", None),
+        (AFTER_MAC, "cancelled", "success", None),
+        (AFTER_WEB, "success", "failure", None),
+    ];
+    let try_one = |(after, web, main, made): (&str, &str, &str, Option<bool>)| {
+        let desk = Desk::released();
+        checks(&desk, web, main);
+        let out = desk.run(&format!("{VERSION} {after}"));
+        let said = format!("{web} {main}: {}{}", text(&out.stdout), text(&out.stderr));
+        assert_eq!(out.status.success(), made.is_some(), "{said}");
+        let tags = desk.ok("git -C remote.git tag");
+        assert_eq!(tags.contains("v1.2.1"), made == Some(true), "{said}");
+    };
+    std::thread::scope(|scope| {
+        for case in cases {
+            scope.spawn(move || try_one(case));
+        }
+    });
+}
+
+#[test]
+fn nothing_new_makes_no_version() {
+    // No check would let it pass, so it has to stop before it asks.
+    let desk = Desk::released();
+    checks(&desk, "failure", "failure");
+    desk.ok(&format!("SHA=older; {VERSION} {AFTER_WEB}"));
+    desk.ok("cd work && git tag -d v1.2.0 && git tag v1.2.0 && git tag version-test");
+    desk.ok(&format!("{VERSION} {AFTER_WEB}"));
+    desk.ok("cd work && mkdir site && echo tide > site/page.js && git add . && git commit -qm 'docs: page'");
+    desk.ok(&format!("{VERSION} {AFTER_WEB}"));
+    assert_eq!(desk.ok("git -C remote.git tag"), "v1.2.0");
+}
