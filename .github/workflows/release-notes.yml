@@ -1,10 +1,14 @@
 name: release notes
 
-# kitshn publishes a release without notes. They follow once all files are
-# there. A release of release-mac.yml has them already and does not start this.
+# kitshn publishes a release without notes, and starts this once all files are
+# there (`notes` in kitshn.recipe.ts).
 on:
-  release:
-    types: [released]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: The tag of the release
+        type: string
+        required: true
 
 permissions: {}
 
@@ -17,10 +21,10 @@ jobs:
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0
-          ref: ${{ github.event.release.tag_name }}
+          ref: ${{ inputs.tag }}
       - env:
           GH_TOKEN: ${{ github.token }}
-          TAG: ${{ github.event.release.tag_name }}
+          TAG: ${{ inputs.tag }}
         run: |
           set -euo pipefail
           bash .github/scripts/release-notes.sh "$TAG" > release-notes.md

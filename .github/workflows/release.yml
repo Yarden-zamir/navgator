@@ -1,25 +1,27 @@
 name: release
 
-# A commit on main that passed "kitshn / main" becomes a version, unless only
-# the website changed since the last one. This makes the version commit and its
-# tag. The tag then starts the build of the app and the command on the Mac of
-# the owner (kitshn.recipe.ts), or release-mac.yml when it cannot.
+# A commit on main that passed its checks becomes a version, unless only the
+# website changed since the last one. kitshn starts this (`release` in
+# kitshn.recipe.ts). It makes the version commit and its tag, and the tag starts
+# the build of the app and the command (`mac_app`).
 #
 # The pushes of the token of a run start no other workflow, but kitshn hears
 # them. The same tag starts sync-formula.yml in the Homebrew tap, so this repo
 # holds no token of the tap:
 # https://github.com/Yarden-zamir/homebrew-tap/blob/main/docs/formula-sync.md
 on:
-  check_run:
-    types: [completed]
-  # By hand, for a commit that passed but became no version.
   workflow_dispatch:
+    inputs:
+      sha:
+        description: The commit on main that passed its checks
+        type: string
+        required: true
 
 permissions: {}
 
 # Never let two releases race: each pushes a version commit to main.
 concurrency:
-  group: release-${{ github.event.check_run.name == 'kitshn / main' && 'main' || github.event_name == 'workflow_dispatch' && 'main' || github.run_id }}
+  group: release
   cancel-in-progress: false
 
 jobs:
@@ -27,28 +29,21 @@ jobs:
   # bump, and tags it. Releases nothing when there are no new commits, which
   # is what keeps its own release commit from triggering another release.
   version:
-    if: >-
-      github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' ||
-      github.event.check_run.name == 'kitshn / main' && github.event.check_run.conclusion == 'success'
+    if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-24.04
     permissions:
       contents: write
-      checks: read
     steps:
       - uses: actions/checkout@v4
         with:
           ref: main
           fetch-depth: 0
       - env:
-          GH_TOKEN: ${{ github.token }}
+          SHA: ${{ inputs.sha }}
         run: |
           set -euo pipefail
-          sha="$(git rev-parse HEAD)"
-          # A newer commit has a check of its own, which starts this again.
-          passed="$(gh api "repos/$GITHUB_REPOSITORY/commits/$sha/check-runs?check_name=kitshn%20%2F%20main&filter=latest" \
-            --jq '[.check_runs[] | select(.conclusion == "success")] | length')"
-          if [ "$passed" = 0 ]; then
-            echo "$sha did not pass \"kitshn / main\" yet."
+          if [ "$(git rev-parse HEAD)" != "$SHA" ]; then
+            echo "main has a newer commit, which starts this again once it passed."
             exit 0
           fi
           # The website has its own way out: site.yml.

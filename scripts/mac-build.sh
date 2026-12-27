@@ -6,8 +6,8 @@
 #   scripts/mac-build.sh release   the command and the app, into dist/ of the checkout
 #
 # People work on the same Mac. So the build gets an empty home, a Rust of its own, and a fence of macOS (`profile`
-# below): it cannot read the home of the owner, their keychain or what other programs do, and only the step that gets the
-# packages reaches the internet. That stops code that goes
+# below): it cannot read the home of the owner or their keychain, or talk to other programs, and only the step that gets
+# the packages reaches the internet. That stops code that goes
 # wrong, such as a bad dependency, and not a person: whoever can push a branch here can also change this script.
 # The bash 3.2 of macOS runs it.
 set -euo pipefail
@@ -45,6 +45,15 @@ case "$battery" in
     ;;
 esac
 xcrun --find metal >/dev/null 2>&1 || xcode-select -p >/dev/null 2>&1 || not_here "The tools of Xcode are missing."
+
+# Its owner goes first. The last build leaves a high load for up to a minute.
+processors="$(sysctl -n hw.logicalcpu)"
+for wait in 10 10 10 10 10 10 0; do
+    load="$(LC_ALL=C sysctl -n vm.loadavg | awk '{ print int($2) }')"
+    [ "$load" -ge "$((processors * 2))" ] || break
+    sleep "$wait"
+done
+[ "$load" -lt "$((processors * 2))" ] || not_here "It is too busy (load $load, $processors processors)."
 
 # One build at a time on this Mac. The kernel drops the lock with this process.
 exec 9>"$shared/lock"
@@ -97,7 +106,12 @@ fi
 git="$(git rev-parse --path-format=absolute --git-common-dir)"
 objects="$git/objects"
 if [ -f "$objects/info/alternates" ]; then objects="$(cd "$(head -1 "$objects/info/alternates")" && pwd -P)"; fi
-# The last rule that matches decides. Sockets need a short path, so some tests make their folders in /tmp.
+# The last rule that matches decides. macOS and its tools write to other folders in /private/var/folders than the
+# temporary one of the user. An SSH agent, Docker and an editor listen on Unix sockets, and only the one that finds
+# addresses is open. Port 4783 is the mesh of the real kitshn (`local_only` below allows the rest of this Mac).
+# The `git` of /usr/bin is a starter that keeps a cache in the closed folder, so PATH begins with the real tools.
+developer="$(xcode-select -p)/usr/bin"
+user_tmp="$(cd "$(getconf DARWIN_USER_TEMP_DIR)" && pwd -P)"
 profile='(version 1)
 (allow default)
 (deny file-write* user-preference-write signal lsopen appleevent-send)
@@ -105,31 +119,34 @@ profile='(version 1)
 (allow file-read-data process-exec* (subpath (param "CACHE")) (subpath (param "TOOLS"))
   (subpath (param "GIT")) (subpath (param "CHECKOUT")))
 (allow file-read-data (subpath (param "OBJECTS")) (subpath (string-append (param "HOME") "/Library/Fonts")))
-(allow file-write* (regex #"^/private/tmp/\.tmp") (subpath "/dev") (subpath "/private/var/folders") (subpath (param "WORK"))
+(allow file-write* (subpath "/dev") (subpath "/private/var/folders") (subpath (param "WORK"))
   (subpath (param "CHECKOUT")) (subpath (param "CARGO")) (subpath (param "TARGET")))
+(deny file-read-data file-write* (subpath (param "USER_TMP")))
 (allow signal (target same-sandbox))
 (deny process-info*)
 (allow process-info* (target same-sandbox))
 (allow process-info-listpids)
 (deny sysctl-read (sysctl-name-prefix "kern.procargs"))
+(deny network-outbound (remote unix-socket) (remote tcp "localhost:4783"))
+(allow network-outbound (subpath (param "WORK")) (subpath (param "CHECKOUT")) (literal "/private/var/run/mDNSResponder"))
 (deny process-exec* (literal "/usr/bin/security") (literal "/bin/launchctl"))
 (deny mach-lookup (global-name "com.apple.SecurityServer") (global-name "com.apple.securityd.xpc")
   (global-name "com.apple.pasteboard.1"))'
 
 # The code itself talks to this Mac only. A test that asks a server elsewhere would also wait for it.
 # It can still look up names, because WebKit opens no page without that.
-offline='
+local_only='
 (deny network-outbound (remote tcp "*:*") (remote udp "*:*"))
-(allow network-outbound (remote tcp "localhost:*") (remote udp "localhost:*"))'
+(allow network-outbound (remote tcp "localhost:*") (remote udp "localhost:*"))
+(deny network-outbound (remote tcp "localhost:4783"))'
 
 # Runs a command in the fence. `env -i` drops all variables of the service of kitshn. It gives way to all other work.
-processors="$(sysctl -n hw.logicalcpu)"
 fenced() {
     nice -n 10 sandbox-exec -p "$fence" \
-        -D HOME="$home" -D CACHE="$cache" -D TOOLS="$tools" -D CARGO="$cache/cargo" -D TARGET="$cache/target" \
+        -D HOME="$home" -D CACHE="$cache" -D TOOLS="$tools" -D USER_TMP="$user_tmp" -D CARGO="$cache/cargo" -D TARGET="$cache/target" \
         -D CHECKOUT="$checkout" -D WORK="$work" -D GIT="$git" -D OBJECTS="$objects" \
         env -i HOME="$work/home" TMPDIR="$work/tmp" LANG=en_US.UTF-8 \
-        PATH="$tools/launcher/bin:/usr/bin:/bin:/usr/sbin:/sbin" RUSTUP_HOME="$tools" \
+        PATH="$tools/launcher/bin:$developer:/usr/bin:/bin:/usr/sbin:/sbin" RUSTUP_HOME="$tools" \
         CARGO_HOME="$cache/cargo" CARGO_TARGET_DIR="$cache/target" CARGO_BUILD_JOBS="$((processors / 2))" \
         CARGO_NET_OFFLINE="$([ "$fence" = "$profile" ] && echo false || echo true)" \
         CARGO_TERM_COLOR=never GIT_CONFIG_NOSYSTEM=1 \
@@ -138,19 +155,43 @@ fenced() {
 
 fence="$profile"
 fenced cargo fetch --locked --target aarch64-apple-darwin
-fence="$profile$offline"
+fence="$profile$local_only"
+
+# A hole in the fence must stop the build, and not wait until somebody uses it. Each of these has to fail.
+must_fail() {
+    if fenced "$@" >/dev/null 2>&1; then
+        echo "The fence has a hole: $*" >&2
+        exit 1
+    fi
+}
+secret="$(mktemp "$shared/fence.XXXXXX")"
+outside="$(mktemp "$user_tmp/navgator-fence.XXXXXX")"
+trap 'remove "$work"; rm -f "$secret" "$outside"' EXIT
+fenced true
+must_fail cat "$secret"
+must_fail ls "$home/.ssh"
+must_fail touch "$secret"
+must_fail cat "$outside"
+must_fail touch "$outside"
+must_fail touch "$tools/hole"
+must_fail /usr/bin/security list-keychains
+must_fail curl -q -s --max-time 5 https://github.com
+must_fail curl -q -s --max-time 5 http://localhost:4783
+if [ -S "${SSH_AUTH_SOCK:-}" ]; then must_fail nc -U -w 1 "$SSH_AUTH_SOCK"; fi
+
 if [ "$mode" = checks ]; then
     fenced cargo fmt --all -- --check
     fenced cargo clippy --locked --workspace --all-targets -- -D warnings
     fenced cargo test --locked --workspace --no-fail-fast
 else
     fenced cargo build --locked --release --package navgator-cli
-    mkdir -p dist
-    cp "$cache/target/release/navgator" dist/navgator
-    tar -C dist -czf dist/navgator-macos-aarch64.tar.gz navgator
+    # Also what only packs. The build could leave a link to a file of the owner, and this ends in a public release.
+    fenced mkdir -p dist
+    fenced cp "$cache/target/release/navgator" dist/navgator
+    fenced tar -C dist -czf dist/navgator-macos-aarch64.tar.gz navgator
     # The cask in .homebrew/ installs this one.
     fenced scripts/install-app.sh --bundle dist
-    ditto -c -k --keepParent dist/Navgator.app dist/Navgator-macos-aarch64.zip
+    fenced ditto -c -k --keepParent dist/Navgator.app dist/Navgator-macos-aarch64.zip
 fi
 exit
 }

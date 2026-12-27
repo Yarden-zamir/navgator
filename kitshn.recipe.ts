@@ -1,5 +1,8 @@
 import { defineApp, site, subscribe } from "kitshn";
 
+/** The card of this app. */
+const CARD = "app-navgator-1287426166-prod";
+
 /** bigMac. GitHub often has no free Mac, so the builds run here, in the fence of scripts/mac-build.sh. */
 const MAC = "16df8b55-565f-4078-b55a-fc626dbade30";
 
@@ -20,7 +23,7 @@ export default defineApp(
         concurrency: { mode: "cancel-previous", key: "pr" },
         fallback: "ci.yml",
       }),
-      // Its check "kitshn / main" starts release.yml, which makes the version and its tag.
+      // `release` goes on from here.
       main: subscribe({
         on: "github.pushed",
         where: { match: { branch: "main" } },
@@ -30,6 +33,15 @@ export default defineApp(
         concurrency: { mode: "cancel-previous", key: "branch" },
         fallback: "ci.yml",
         notify: "on-fail",
+      }),
+      // A commit that passed becomes a version with its tag, also when GitHub did the checks.
+      release: subscribe({
+        on: "job.ended",
+        where: { match: { state: "succeeded", name: "main" } },
+        run: {
+          op: "github.dispatch",
+          input: { cardId: CARD, workflow: "release.yml", inputs: { sha: "{event.sha}" } },
+        },
       }),
       // kitshn makes the release of the tag. It becomes the latest one once both files are there.
       mac_app: subscribe({
@@ -42,6 +54,14 @@ export default defineApp(
         timeout: "45m",
         fallback: "release-mac.yml",
         notify: "on-fail",
+      }),
+      notes: subscribe({
+        on: "job.ended",
+        where: { match: { state: "succeeded", name: "mac_app" } },
+        run: {
+          op: "github.dispatch",
+          input: { cardId: CARD, workflow: "release-notes.yml", inputs: { tag: "{event.tag}" } },
+        },
       }),
     },
   }),
