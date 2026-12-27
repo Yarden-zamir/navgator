@@ -1,0 +1,27 @@
+name: release notes
+
+# kitshn publishes a release without notes. They follow once all files are
+# there. A release of release-mac.yml has them already and does not start this.
+on:
+  release:
+    types: [released]
+
+permissions: {}
+
+jobs:
+  notes:
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          ref: ${{ github.event.release.tag_name }}
+      - env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.event.release.tag_name }}
+        run: |
+          set -euo pipefail
+          bash .github/scripts/release-notes.sh "$TAG" > release-notes.md
+          gh release edit "$TAG" --notes-file release-notes.md

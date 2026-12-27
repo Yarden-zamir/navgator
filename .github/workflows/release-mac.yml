@@ -1,0 +1,81 @@
+name: release at GitHub
+
+# Builds and publishes the release of a tag. kitshn starts it when the Mac of
+# the owner cannot (`mac_app` in kitshn.recipe.ts), or you do it by hand.
+on:
+  workflow_dispatch:
+    inputs:
+      sha:
+        description: The commit of the tag
+        type: string
+        required: true
+      tag:
+        description: The tag, such as v1.2.0
+        type: string
+        required: true
+
+permissions:
+  contents: read
+
+concurrency: ${{ github.workflow }}-${{ inputs.tag }}
+
+jobs:
+  # Built from the tag so the binary carries the released version.
+  build:
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.sha }}
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          toolchain: "1.100.1"
+      - run: |
+          cargo build --locked --release --package navgator-cli
+          mkdir -p dist
+          cp target/release/navgator dist/navgator
+          tar -C dist -czf navgator-macos-aarch64.tar.gz navgator
+      # The cask in .homebrew/ installs this one.
+      - run: |
+          scripts/install-app.sh --bundle dist
+          ditto -c -k --keepParent dist/Navgator.app Navgator-macos-aarch64.zip
+      - uses: actions/upload-artifact@v4
+        with:
+          name: navgator-macos-aarch64
+          path: |
+            navgator-macos-aarch64.tar.gz
+            Navgator-macos-aarch64.zip
+
+  # The last job, because kitshn starts the whole workflow again when GitHub had
+  # no free Mac.
+  release:
+    needs: build
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          ref: ${{ inputs.tag }}
+      - uses: actions/download-artifact@v4
+        with:
+          name: navgator-macos-aarch64
+          path: dist
+      - env:
+          GH_TOKEN: ${{ github.token }}
+          SHA: ${{ inputs.sha }}
+          TAG: ${{ inputs.tag }}
+        run: |
+          set -euo pipefail
+          if [ "$(git rev-parse HEAD)" != "$SHA" ]; then
+            echo "$TAG is another commit now." >&2
+            exit 1
+          fi
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            echo "Release $TAG already exists"
+            exit 0
+          fi
+          bash .github/scripts/release-notes.sh "$TAG" > release-notes.md
+          gh release create "$TAG" dist/*.tar.gz dist/*.zip --title "$TAG" --notes-file release-notes.md
