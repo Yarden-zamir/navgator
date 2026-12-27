@@ -23,7 +23,7 @@ use std::{
     net::TcpListener,
     path::Path,
     rc::Rc,
-    sync::{Arc, Mutex},
+    sync::{mpsc::Sender, Arc, Mutex},
     thread,
     time::{Duration, Instant},
 };
@@ -78,7 +78,7 @@ fn native_view(window: &Window) -> Retained<NSView> {
 }
 
 impl Bench {
-    fn open(cache: &Path) -> Self {
+    fn open(cache: &Path, ask: impl FnOnce() + Send + 'static) -> Self {
         let main = MainThreadMarker::new().expect("the main thread");
         // Without this, a test program may still get a Dock icon.
         NSApplication::sharedApplication(main)
@@ -86,7 +86,7 @@ impl Bench {
         let mut cx = VisualTestAppContext::new(gpui_platform::current_platform(false));
         cx.update(|cx| reserve_keys(&Keymap::default(), cx));
         let cache = cache.to_path_buf();
-        let sites = cx.update(|cx: &mut App| cx.new(|cx| Sites::new(&cache, false, cx)));
+        let sites = cx.update(|cx: &mut App| cx.new(|cx| Sites::new(&cache, false, ask, cx)));
         let shown = sites.clone();
         let opening = cx.update(|cx| {
             cx.open_window(
@@ -374,6 +374,53 @@ fn page(path: &str) -> (&'static str, &'static str, &'static str) {
     }
 }
 
+/// The first page of an app asks macOS something, and macOS can wait for the
+/// user with the answer.
+fn no_page_waits_for_macos(bench: &mut Bench, server: &Server, allow: Sender<()>) {
+    let url = server.at("/early");
+    let warm_up = |bench: &mut Bench| {
+        let sites = bench.sites.clone();
+        sites.update(&mut bench.cx, |sites, cx| sites.warm_up(cx));
+        bench.cx.update(|cx| sites.read(cx).is_warm())
+    };
+    assert!(!warm_up(bench), "the question is open");
+    bench.load(&url);
+    bench.pump_for(Duration::from_millis(200));
+    assert_eq!(bench.state(&url), Some(State::Loading));
+    assert_eq!(server.calls("/early"), 0);
+    bench
+        .sites
+        .update(&mut bench.cx, |sites, cx| sites.forget(|| {}, cx));
+    assert_eq!(bench.state(&url), None);
+    allow.send(()).expect("the question is open");
+    // The page made ahead is the first one, and it does all that the others do.
+    bench.until("page made ahead", |bench| warm_up(bench));
+}
+
+fn a_site_that_failed_gets_another_try(bench: &mut Bench) {
+    let listener = TcpListener::bind("127.0.0.1:0").expect("a port");
+    let address = listener.local_addr().expect("an address");
+    drop(listener);
+    let url = format!("http://{address}/");
+    bench.load(&url);
+    assert!(matches!(bench.until_ready(&url), State::Failed(_)));
+    bench.load(&url);
+    let state = bench.state(&url);
+    assert!(matches!(state, Some(State::Failed(_))), "not at once");
+    let listener = TcpListener::bind(address).expect("the same port");
+    thread::spawn(move || {
+        for mut stream in listener.incoming().flatten() {
+            let _ = stream.read(&mut [0; 8192]);
+            let _ = stream.write_all(
+                b"HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nConnection: close\r\n\r\n<p>hi",
+            );
+        }
+    });
+    bench.pump_for(Duration::from_millis(1100));
+    bench.load(&url);
+    assert!(bench.until_ready(&url).is_good());
+}
+
 fn a_site_loads_and_follows_the_panel(bench: &mut Bench, server: &Server) {
     let url = server.at("/look");
     bench.load(&url);
@@ -575,12 +622,12 @@ fn main() {
     }
     let cache = tempfile::tempdir().expect("a folder");
     let server = Server::start();
-    let mut bench = Bench::open(cache.path());
-    // The page made ahead is the first one, and it does all that the others do.
-    bench.sites.update(&mut bench.cx, |sites, _| {
-        sites.warm_up();
-        assert!(sites.is_warm());
+    let (allow, question) = std::sync::mpsc::channel::<()>();
+    let mut bench = Bench::open(cache.path(), move || {
+        // It ends when the user answered.
+        let _ = question.recv();
     });
+    no_page_waits_for_macos(&mut bench, &server, allow);
     let mut run = |name: &str, test: &dyn Fn(&mut Bench)| {
         let start = Instant::now();
         objc2::rc::autoreleasepool(|_| test(&mut bench));
@@ -589,6 +636,7 @@ fn main() {
     };
     run("loads", &|b| a_site_loads_and_follows_the_panel(b, &server));
     run("fails", &|b| a_failure_says_why(b, &server));
+    run("again", &|b| a_site_that_failed_gets_another_try(b));
     run("endless", &|b| an_endless_page_is_ready_too(b, &server));
     run("keys", &|b| our_keys_never_reach_the_page(b, &server));
     run("tricks", &|b| a_page_cannot_do_things_by_itself(b, &server));

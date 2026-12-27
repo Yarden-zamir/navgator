@@ -5,8 +5,10 @@ use block2::{DynBlock, RcBlock};
 use gpui::{App, NativeView, Pixels, Size, Window};
 use navgator_local::address;
 use objc2::{
-    define_class, msg_send, rc::Retained, runtime::ProtocolObject, DefinedClass, MainThreadMarker,
-    MainThreadOnly,
+    class, define_class, msg_send,
+    rc::{autoreleasepool, Retained},
+    runtime::ProtocolObject,
+    DefinedClass, MainThreadMarker, MainThreadOnly,
 };
 use objc2_app_kit::{
     NSAppearance, NSAppearanceCustomization, NSAppearanceNameAqua, NSAppearanceNameDarkAqua,
@@ -295,6 +297,29 @@ impl Delegate {
     }
 }
 
+/// The first page of an app makes WebKit ask macOS whether the app may use the
+/// microphone and the camera, although no page here ever gets them. macOS does
+/// not answer while another question of the app is open to the user, such as the
+/// one for a folder. So ask the same on a thread that can wait. This shows no
+/// question itself.
+pub(super) fn ask() {
+    #[link(name = "AVFoundation", kind = "framework")]
+    extern "C" {
+        static AVMediaTypeAudio: &'static NSString;
+        static AVMediaTypeVideo: &'static NSString;
+    }
+    autoreleasepool(|_| {
+        // SAFETY: constants of the framework, and a method of the class that
+        // takes one of them, on any thread.
+        unsafe {
+            for kind in [AVMediaTypeAudio, AVMediaTypeVideo] {
+                let _: isize =
+                    msg_send![class!(AVCaptureDevice), authorizationStatusForMediaType: kind];
+            }
+        }
+    });
+}
+
 /// Where cookies go. With `remember` they outlive the app.
 pub(super) fn store(remember: bool, main: MainThreadMarker) -> Retained<WKWebsiteDataStore> {
     // SAFETY: calls without conditions, on the main thread.
@@ -482,5 +507,15 @@ impl Page {
                 Edit::Forward => drop(web.goForward()),
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    /// The names in it belong to macOS, and nothing else notices when they are
+    /// wrong.
+    #[test]
+    fn the_question_for_macos_works_on_any_thread() {
+        assert!(std::thread::spawn(super::ask).join().is_ok());
     }
 }
