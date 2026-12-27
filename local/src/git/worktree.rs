@@ -2,7 +2,7 @@
 //! without force, and a removal first proves that all of it is elsewhere.
 
 use super::{
-    only_here,
+    kept, only_here,
     place::Settings,
     read::{look, Checkout, Found, Repo},
     run::{self, Failed, Git},
@@ -662,11 +662,17 @@ pub fn remove(
     if cancel.is_cancelled() {
         return Err(keep("Stopped".to_string()));
     }
+    let title = format!("{name} stays, because its commits cannot be kept");
+    let kept = kept::keep(&repo, std::slice::from_ref(&checkout.gitdir))
+        .map_err(|failed| failed.so(title))?;
     // Git looks for changes once more by itself.
     Git::at(&repo.common)
         .work(&["worktree", "remove", "--", &real.to_string_lossy()], say)
         .map_err(|failed| failed.so(format!("Cannot remove {name}")))?;
-    let text = format!("Removed {name}. The branch {branch} is still there.");
+    let mut text = format!("Removed {name}. The branch {branch} is still there.");
+    if let Some(kept) = kept {
+        text = format!("{text} {kept}");
+    }
     Ok(done(&repo, &repo.root, text))
 }
 

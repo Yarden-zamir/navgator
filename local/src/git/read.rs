@@ -244,7 +244,7 @@ impl Repo {
             .or_else(|| checkouts.first())
     }
 
-    fn head(&self, gitdir: &Path, folder: &Path) -> Head {
+    pub(super) fn head(&self, gitdir: &Path, folder: &Path) -> Head {
         let text = fs::read_to_string(gitdir.join("HEAD")).unwrap_or_default();
         let text = text.trim();
         match text.strip_prefix("ref:").map(str::trim) {
@@ -403,7 +403,7 @@ impl Repo {
             .unwrap_or_default()
     }
 
-    fn uses_reftable(&self) -> bool {
+    pub(super) fn uses_reftable(&self) -> bool {
         let storage = self.config.get("extensions", "", "refstorage");
         storage.is_some_and(|storage| storage.starts_with("reftable"))
     }

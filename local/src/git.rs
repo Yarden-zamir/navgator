@@ -4,6 +4,7 @@
 pub mod dirty;
 #[cfg(test)]
 pub(crate) mod fixture;
+mod kept;
 mod new;
 mod only_here;
 mod place;

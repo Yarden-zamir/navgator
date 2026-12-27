@@ -598,3 +598,37 @@ fn a_name_in_another_case_is_the_same_branch() {
         "feat/reef"
     );
 }
+
+/// Agents and rebases commit without a branch.
+#[test]
+fn commits_without_a_branch_stay_after_the_worktree() {
+    let desk = Desk::new();
+    let clone = desk.clone_of("acorn/tidepool");
+    let refs = |start: &str| repo(&clone).refs(start);
+    let kept = super::super::kept::KEPT;
+    let tree = plain(&clone, "fix").expect("a worktree");
+    let base = desk.git_in(&tree, &["rev-parse", "HEAD"]);
+    // A commit that was replaced on the branch is in the log of the branch.
+    desk.commit(&tree, "replaced");
+    desk.git_in(&tree, &["reset", "-q", "--hard", &base]);
+    let say = gone(&tree, &Values::new()).expect("nothing is lost").say;
+    assert!(!say.contains("kept") && refs(kept).is_empty(), "{say}");
+
+    let tree = plain(&clone, "fix").expect("a worktree");
+    let mut last = Vec::new();
+    for line in ["one", "two"] {
+        desk.git_in(&tree, &["checkout", "-q", "--detach", &base]);
+        desk.commit(&tree, line);
+        desk.commit(&tree, &format!("{line} more"));
+        last.push(desk.git_in(&tree, &["rev-parse", "HEAD"]));
+    }
+    // A tag has the second one.
+    desk.git_in(&clone, &["tag", "safe", &last[1]]);
+    desk.git_in(&tree, &["checkout", "-q", "fix"]);
+    let say = gone(&tree, &Values::new()).expect("nothing is lost").say;
+    let name = format!("{kept}/{}", last[0]);
+    assert!(say.contains(&name), "{say}");
+    assert_eq!(refs(kept), [name.clone()], "one leads to both");
+    assert_eq!(desk.git_in(&clone, &["rev-parse", &name]), last[0]);
+    assert!(!tree.exists());
+}
