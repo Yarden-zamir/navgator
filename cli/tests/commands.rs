@@ -393,8 +393,99 @@ fn a_new_user_makes_a_worktree_of_a_plain_clone() {
     assert!(h.path().join("Github/acorn/reef.tide").is_dir());
 }
 
+/// Two actions, of which the first hands over to the second. `one` and `two`
+/// are their lines in the manifest.
+fn chain(h: &Home, one: &str, two: &str) {
+    let dir = h.ok(&["plugin", "new", "acorn"]);
+    let file = |name: &str| Path::new(&dir).join(name);
+    let mut manifest = fs::read_to_string(file("plugin.toml")).unwrap();
+    for (id, more) in [("one", one), ("two", two)] {
+        manifest += &format!("\n[[actions]]\nid = \"{id}\"\nlabel = \"Do {id}\"\n{more}\n");
+    }
+    fs::write(file("plugin.toml"), manifest).unwrap();
+    let script = fs::read_to_string(file("main.rb")).unwrap();
+    let head = r#"require "json"
+line = STDIN.readline
+request = JSON.parse(line)
+if request["ask"] == "run"
+  if request["action"] == "one"
+    File.write(File.join(ENV["HOME"], "ones"), "1", mode: "a")
+    puts JSON.generate(finished: {say: "Did one", then: {action: {plugin: "acorn", id: "two", label: "Do two", values: {target: "the ferry's"}}}})
+  else
+    puts JSON.generate(finished: {say: JSON.generate(request["values"])})
+  end
+  exit
+end
+STDIN.reopen(IO.popen(["printf", "%s", line]))
+"#;
+    fs::write(file("main.rb"), format!("{head}{script}")).unwrap();
+    h.ok(&["source", "add", "acorn"]);
+}
+
 fn said(out: &Output) -> String {
     String::from_utf8_lossy(&out.stderr).into_owned()
+}
+
+const TARGET: &str = "fields = [{ id = \"target\", label = \"Target\" }]";
+
+#[test]
+fn a_yes_answers_only_the_question_of_the_action_that_was_started() {
+    let h = Home::new();
+    let one = format!("confirm = \"Do one?\"\n{TARGET}");
+    let two = format!("confirm = \"Do two?\"\n{TARGET}");
+    chain(&h, &one, &two);
+    let out = h.exec(&["run", "acorn:acorn", "one"]);
+    assert!(said(&out).contains("Do one?"), "{}", said(&out));
+    let out = h.exec(&["run", "acorn:acorn", "one", "target=acorn", "--yes"]);
+    let text = said(&out);
+    assert_eq!(out.status.code(), Some(1), "{text}");
+    assert!(out.stdout.is_empty(), "two never ran");
+    assert!(
+        text.contains("Did one") && text.contains("Do two?"),
+        "{text}"
+    );
+    // The command is ready for a shell, and does not repeat the first step.
+    let next = text.lines().find_map(|line| {
+        let at = line.find("navgator run ")?;
+        Some(line[at..].to_owned())
+    });
+    let next = next.expect("it says how to go on");
+    let bin = Path::new(env!("CARGO_BIN_EXE_navgator")).parent().unwrap();
+    let out = Command::new("/bin/sh")
+        .args(["-c", &next])
+        .env("NAVGATOR_HOME", h.path())
+        .env("HOME", h.path())
+        .env("PATH", format!("{}:/usr/bin:/bin", bin.display()))
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{next}: {}", said(&out));
+    let values: Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(values, json!({"target": "the ferry's"}));
+    assert_eq!(fs::read_to_string(h.path().join("ones")).unwrap(), "1");
+}
+
+#[test]
+fn the_next_action_gets_only_what_was_handed_over() {
+    let h = Home::new();
+    chain(&h, TARGET, TARGET);
+    let values = h.json(&["run", "acorn:acorn", "one", "target=acorn", "more=1"]);
+    assert_eq!(values, json!({"target": "the ferry's"}));
+}
+
+#[test]
+fn a_next_action_that_needs_more_says_how_to_go_on() {
+    let h = Home::new();
+    let two = "fields = [{ id = \"depth\", label = \"Depth\", required = true }]";
+    chain(&h, "", two);
+    let out = h.exec(&["run", "acorn:acorn", "one", "depth=1"]);
+    let text = said(&out);
+    assert_eq!(out.status.code(), Some(1), "{text}");
+    assert!(text.contains("Did one"), "{text}");
+    assert!(
+        text.contains("navgator run acorn:acorn acorn:two"),
+        "{text}"
+    );
+    assert!(text.contains("depth=..."), "{text}");
 }
 
 #[test]
