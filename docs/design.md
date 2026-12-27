@@ -14,6 +14,8 @@ One key opens a list of everything you can open: folders, repos, worktrees, GitH
 
 - `core/`, `demo/` and `app/` outside `platform/macos` build for the browser: no files, processes, threads or clocks. The host gets them through `core::world::World`.
 - The app talks to `core::host::Host` only. A plugin knows no other plugin.
+- Nothing that reads the folders of the user, asks macOS or starts a program runs on the main thread: macOS can hold up each of these until the user answers a question. `Plugin::actions` says what is known, and `Plugin::look` finds out the rest on a worker.
+- A picture in a text comes from the web or from the folder that `Block::Markdown` names: the checkout or folder of a file on this Mac, or the pictures that navgator got from GitHub. Links count by where they lead. Only a normal file up to a limit is read, here and in every preview.
 - Tags, notes and names are the user's. They are never treated as cache, and never lost with a source that fails.
 - A website that is not the user's own loads only after a yes.
 - Nothing of a stranger reaches the user's own network. A download looks a name up, checks the addresses and asks exactly those. Known limit: in the website preview, WebKit looks names up itself. There the addresses and names that are private by themselves are blocked, but not a public name that leads to a private address.
@@ -29,7 +31,7 @@ What the app does in detail, by number:
 3. `app.hotkey` shows and hides the panel from every app. The default is `alt+space`; `off` turns it off. When macOS refuses a key, the old one stays and the app says so.
 4. The panel hides when another window takes the keyboard, unless `app.hide_on_blur` is false, or a form, a run or the settings are open.
 5. After Esc or an action, the next session starts at the top, folded, with an empty search. After the hotkey or a lost keyboard, the search stays.
-6. One process runs. `navgator-app show|toggle|actions|create|settings|quit` and `navgator pick|create|open` talk to it over `core::remote::SOCKET` in the cache folder. A pick answers when the user chooses, or with `Cancelled`. A create does the same with the path of what was made: the panel hides and nothing opens, because the shell goes there. Quit stops all runs and waits up to 3 seconds for them, so none ends in the middle of a step.
+6. One process runs. `navgator-app show|toggle|actions|create|settings|quit` and `navgator pick|create|open` talk to it over `core::remote::SOCKET` in the cache folder. A pick answers when the user chooses, or with `Cancelled`. A create does the same with the path of what was made: the panel hides and nothing opens, because the shell goes there. Quit stops all runs and waits up to 3 seconds for them, so none ends in the middle of a step. A program that an action opened, such as an editor, is no part of its run: it goes on without the app, no time limit ends it, and nothing waits for it.
 
 ## List
 
@@ -78,6 +80,8 @@ What the app does in detail, by number:
 25. A run shows itself after 180 ms. The user can stop it or let it go on. A stop that came too late says so and shows what was done; a last step that did not start stays undone. Once they typed or selected something else, or hid the panel, its end is only a message: it opens nothing, selects nothing and hides nothing. A click on the message leads to the item, the reason or the next step. A message waits for the panel to show.
 26. After an action the panel hides, unless the action says that it stays or selects something.
 27. A failure shows what did not happen, why, and buttons that fix it.
+
+- An action that a plugin finds after the selection takes its place at once. When the user had time to read the others, it goes to the end, so that no key and no row changes its meaning.
 
 ## Settings
 

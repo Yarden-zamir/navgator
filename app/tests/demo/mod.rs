@@ -7,8 +7,8 @@ use navgator_core::{
     item::{Icon, Item, ItemId},
     plugin::Tab,
     plugin::{
-        Action, Batch, Effect, Field, FieldKind, Info, InputKind, Outcome, Outlook, Plugin, Scan,
-        Sink, Step, Suggestion, Values,
+        Action, Batch, Effect, Field, FieldKind, Info, InputKind, Look, Outcome, Outlook, Plugin,
+        Scan, Sink, Step, Suggestion, Values,
     },
     problem::Problem,
     world::Place,
@@ -50,6 +50,10 @@ pub struct Handle {
     pub previews: Arc<Mutex<Vec<String>>>,
     /// Seconds since the start of the demo.
     pub clock: Arc<AtomicI64>,
+    /// The scripts in the files of each project, and those that a look at them
+    /// brought.
+    pub scripts: Arc<Mutex<Vec<&'static str>>>,
+    pub read: Arc<Mutex<Vec<&'static str>>>,
 }
 
 struct Hands(Handle);
@@ -206,6 +210,8 @@ impl Plugin for Hands {
             },
             action("slow", "Fetch", "\u{f019}", 40),
         ];
+        let read = self.0.read.lock().unwrap();
+        actions.extend(read.iter().map(|name| action(name, name, "\u{f04b}", 85)));
         if item.kind == "worktree" {
             actions.push(Action {
                 rank: 10,
@@ -217,6 +223,14 @@ impl Plugin for Hands {
             });
         }
         actions
+    }
+
+    fn look(&self, _: &Item) -> Option<Look> {
+        let (scripts, read) = (Arc::clone(&self.0.scripts), Arc::clone(&self.0.read));
+        Some(Box::new(move || {
+            let scripts = scripts.lock().unwrap().clone();
+            std::mem::replace(&mut *read.lock().unwrap(), scripts.clone()) != scripts
+        }))
     }
 
     fn creators(&self, near: Option<&Item>) -> Vec<Action> {

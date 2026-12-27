@@ -340,6 +340,7 @@ impl Page {
     /// when the user wants to see it.
     pub(super) fn look_what_plugins_bring(&mut self) {
         if self.brings.is_empty() {
+            self.host.learn_samples();
             self.brings = self.host.brings();
         }
     }

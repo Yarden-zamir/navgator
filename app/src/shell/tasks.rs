@@ -161,6 +161,11 @@ impl Shell {
         self.runs.get(&id)
     }
 
+    /// Its action is done, and the program that it opened still runs.
+    pub(super) fn is_performing(&self, id: u64) -> bool {
+        self.runs.get(&id).is_some_and(|run| run.performing)
+    }
+
     pub fn busy(&self) -> bool {
         !self.runs.is_empty()
     }
@@ -199,7 +204,11 @@ impl Shell {
                     Some(Effect::Action(next)) => self.go_on(id, *next, window, cx),
                     Some(effect) if !stopped && !run.for_shell => {
                         run.performing = true;
+                        let batch = run.batch;
                         self.perform_for(id, effect, window, cx);
+                        if let Some(batch) = batch {
+                            self.go_on_beside(batch, id, window, cx);
+                        }
                     }
                     _ => self.finished(id, String::new(), window, cx),
                 }

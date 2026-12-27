@@ -91,12 +91,13 @@ impl External {
         let mut command = Command::new(&m.run[0]);
         command.args(&m.run[1..]).current_dir(&self.dir);
         let reader = RefCell::new(Reader::new(early));
-        let said = RefCell::new(Vec::<String>::new());
+        // Only the last one can explain a failure.
+        let said = RefCell::new(None::<String>);
         let result = Task {
             command,
             limit: Duration::from_millis(m.timeout_ms),
             cancel: Some(cancel),
-            say: &|line| said.borrow_mut().push(line.to_string()),
+            say: &|line| *said.borrow_mut() = Some(line.to_string()),
             enough: &|out| {
                 reader.borrow_mut().read(out, false);
                 out.len() > LARGEST
@@ -106,7 +107,7 @@ impl External {
         }
         .run();
         let (mut reader, said) = (reader.into_inner(), said.into_inner());
-        let fail = |why: String| match said.last() {
+        let fail = |why: String| match &said {
             Some(line) => problem(format!("{why} — {line}")),
             None => problem(why),
         };
@@ -128,7 +129,7 @@ impl External {
         let mut answers = reader.answers;
         if let Some(Answer::Failed(error)) = answers.last_mut() {
             error.title = format!("{}: {}", m.name, error.title);
-            if let Some(last) = said.last() {
+            if let Some(last) = &said {
                 let cause = error.cause.take().unwrap_or_default();
                 error.cause = Some(format!("{cause} {last}").trim().to_string());
             }

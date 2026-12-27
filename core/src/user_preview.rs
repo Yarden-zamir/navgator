@@ -70,7 +70,11 @@ fn show(text: &str) -> Doc {
     let start = text.trim_start();
     if start.starts_with("# ") || start.starts_with("## ") {
         let text = text.to_string();
-        return Doc::of([Block::Markdown { text, base: None }]);
+        return Doc::of([Block::Markdown {
+            text,
+            base: None,
+            pictures: None,
+        }]);
     }
     let lines = text.lines().map(|line| {
         vec![Span {

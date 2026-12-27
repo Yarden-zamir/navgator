@@ -111,6 +111,11 @@ pub const STEPS: &[Step] = &[
     ),
     ("quit stops the runs and waits for them", late::quit),
     ("quit does not wait for ever", late::quit_anyway),
+    (
+        "actions that come late take no place away",
+        late::more_actions,
+    ),
+    ("an open editor holds up nothing", late::open_editor),
     ("a new worktree is what Enter opens", late::new_worktree),
     ("a link leads to its item", late::link),
     ("Enter waits for what is on its way", late::on_its_way),

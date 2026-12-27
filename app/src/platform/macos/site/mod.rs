@@ -21,7 +21,10 @@ use navgator_local::address;
 use objc2::{rc::Retained, MainThreadMarker};
 use objc2_web_kit::{WKContentRuleList, WKWebsiteDataStore};
 use page::{Edit, News, Page};
-use std::{path::Path, time::Duration};
+use std::{
+    path::Path,
+    time::{Duration, Instant},
+};
 use tokio::sync::mpsc::{unbounded_channel, UnboundedSender};
 
 actions!(navgator_site, [PanelKey]);
@@ -31,6 +34,9 @@ const WARM: usize = 3;
 /// Pages with endless requests never finish. This long after the first pixels
 /// there is something to see.
 const SETTLED: Duration = Duration::from_millis(2500);
+/// A site that failed gets another try when the user comes back to it, and not
+/// with each news of its neighbors.
+const AGAIN: Duration = Duration::from_secs(1);
 const CONTEXT: &str = "Site";
 
 /// Keys that a page needs help with, because the app has no Edit menu, and
@@ -85,7 +91,17 @@ struct Warm {
     painted: bool,
     status: Option<u16>,
     used: u64,
+    /// When the state was new.
+    since: Instant,
     _settle: Option<Task<()>>,
+}
+
+/// Whether a page can be made without a wait for macOS.
+enum Gate {
+    /// The question, which nobody asked yet.
+    Closed(Box<dyn FnOnce() + Send>),
+    Asked,
+    Open,
 }
 
 pub struct Sites {
@@ -95,6 +111,9 @@ pub struct Sites {
     /// Made ahead: the first page of an app stops it for 100 ms.
     spare: Option<(u64, Page)>,
     shield: Shield,
+    gate: Gate,
+    /// Sites that wait for the gate.
+    early: Vec<(String, Size<Pixels>)>,
     /// The page on the screen.
     shown: Option<u64>,
     dark: bool,
@@ -115,13 +134,19 @@ impl EventEmitter<SiteEvent> for Sites {}
 /// The websites of the app. A test keeps nothing on this Mac.
 pub fn open(cx: &mut Context<Sites>) -> Sites {
     let remember = !super::panel::is_offscreen();
-    Sites::new(&super::process::cache_folder(), remember, cx)
+    Sites::new(&super::process::cache_folder(), remember, page::ask, cx)
 }
 
 impl Sites {
     /// `cache` is the cache folder of navgator. With `remember`, a sign-in
-    /// lasts until the user clears it; tests go without.
-    pub fn new(cache: &Path, remember: bool, cx: &mut Context<Self>) -> Self {
+    /// lasts until the user clears it; tests go without. `ask` runs on a thread
+    /// of its own, and no page is made before it returned.
+    pub fn new(
+        cache: &Path,
+        remember: bool,
+        ask: impl FnOnce() + Send + 'static,
+        cx: &mut Context<Self>,
+    ) -> Self {
         let main = MainThreadMarker::new().expect("gpui runs on the main thread");
         let (news, mut incoming) = unbounded_channel();
         // WebKit calls at any moment, also while gpui draws. The channel moves
@@ -155,6 +180,8 @@ impl Sites {
             pages: Vec::new(),
             spare: None,
             shield: Shield::Coming,
+            gate: Gate::Closed(Box::new(ask)),
+            early: Vec::new(),
             shown: None,
             dark: false,
             zoom: 1.,
@@ -163,10 +190,43 @@ impl Sites {
     }
 
     /// Make a page ahead. Call it when the app has nothing to do.
-    pub fn warm_up(&mut self) {
-        if self.spare.is_none() && self.pages.is_empty() {
+    pub fn warm_up(&mut self, cx: &mut Context<Self>) {
+        if self.passes(cx) && self.spare.is_none() && self.pages.is_empty() {
             self.spare = Some(self.make());
         }
+    }
+
+    /// Whether a page can be made now. Else everything that waits goes on by
+    /// itself.
+    fn passes(&mut self, cx: &mut Context<Self>) -> bool {
+        match std::mem::replace(&mut self.gate, Gate::Asked) {
+            Gate::Open => {
+                self.gate = Gate::Open;
+                return true;
+            }
+            Gate::Asked => {}
+            Gate::Closed(ask) => {
+                let (send, answer) = tokio::sync::oneshot::channel();
+                std::thread::spawn(move || {
+                    ask();
+                    // Nobody waits any more when the app ends.
+                    let _ = send.send(());
+                });
+                cx.spawn(async move |this, cx| {
+                    // Without an answer, a page is still worth a try.
+                    let _ = answer.await;
+                    let _ = this.update(cx, |this, cx| {
+                        this.gate = Gate::Open;
+                        this.warm_up(cx);
+                        for (url, size) in std::mem::take(&mut this.early) {
+                            this.load(&url, size, cx);
+                        }
+                    });
+                })
+                .detach();
+            }
+        }
+        false
     }
 
     pub fn is_warm(&self) -> bool {
@@ -191,7 +251,22 @@ impl Sites {
         self.count += 1;
         let used = self.count;
         if let Some(at) = self.at(url) {
-            self.pages[at].used = used;
+            let page = &mut self.pages[at];
+            page.used = used;
+            // Its server may be there by now.
+            if matches!(page.state, State::Failed(_)) && page.since.elapsed() > AGAIN {
+                self.start(at, cx);
+            }
+            return;
+        }
+        if !self.passes(cx) {
+            if !self.early.iter().any(|(early, _)| early == url) {
+                self.early.push((url.to_string(), size));
+                let more = self.early.len().saturating_sub(WARM);
+                self.early.drain(..more);
+                cx.emit(SiteEvent::Changed(url.to_string()));
+                cx.notify();
+            }
             return;
         }
         let (number, page) = match self.spare.take() {
@@ -208,6 +283,7 @@ impl Sites {
             painted: false,
             status: None,
             used,
+            since: Instant::now(),
             _settle: None,
         });
         while self.pages.len() > WARM {
@@ -246,6 +322,7 @@ impl Sites {
         if let Some(why) = failed {
             warm.state = State::Failed(broken().because(why));
         }
+        warm.since = Instant::now();
         let url = warm.url.clone();
         cx.emit(SiteEvent::Changed(url));
         cx.notify();
@@ -308,6 +385,7 @@ impl Sites {
             News::Outside(url) => cx.emit(SiteEvent::Outside(url)),
         }
         if self.pages[at].state != before {
+            self.pages[at].since = Instant::now();
             cx.emit(SiteEvent::Changed(self.pages[at].url.clone()));
         }
         cx.notify();
@@ -315,7 +393,11 @@ impl Sites {
 
     /// `None` when the site is not loaded, or not any more.
     pub fn state(&self, url: &str) -> Option<&State> {
-        self.at(url).map(|at| &self.pages[at].state)
+        let early = || self.early.iter().any(|(early, _)| early == url);
+        match self.at(url) {
+            Some(at) => Some(&self.pages[at].state),
+            None => early().then_some(&State::Loading),
+        }
     }
 
     /// There is something to see, also while the rest loads.
@@ -351,6 +433,7 @@ impl Sites {
     /// go too, because they would write it again.
     pub fn forget(&mut self, done: impl FnOnce() + 'static, cx: &mut Context<Self>) {
         self.pages.clear();
+        self.early.clear();
         self.spare = None;
         self.shown = None;
         page::forget(&self.store, done);

@@ -3,7 +3,10 @@
 use navgator_core::plugin::Suggestion;
 use std::{
     env,
-    path::{Path, PathBuf},
+    fs::{File, OpenOptions},
+    io::{self, ErrorKind, Read},
+    os::unix::fs::OpenOptionsExt,
+    path::{Component, Path, PathBuf},
     time::{SystemTime, UNIX_EPOCH},
 };
 
@@ -40,6 +43,65 @@ pub fn real(path: &Path) -> PathBuf {
         (Some(parent), Some(name)) => real(parent).join(name),
         _ => path.to_path_buf(),
     }
+}
+
+/// Open a file to read it, and only a normal one: a pipe waits for someone who
+/// writes, and a device has no end.
+pub fn open(path: &Path) -> io::Result<File> {
+    let file = OpenOptions::new()
+        .read(true)
+        // Without it, the system waits at a pipe before we can look at it.
+        .custom_flags(libc::O_NONBLOCK)
+        .open(path)?;
+    if file.metadata()?.is_file() {
+        return Ok(file);
+    }
+    Err(io::Error::new(
+        ErrorKind::InvalidInput,
+        "It is not a normal file",
+    ))
+}
+
+/// All of a normal file with at most this many bytes.
+pub fn read(path: &Path, most: u64) -> io::Result<Vec<u8>> {
+    let mut bytes = Vec::new();
+    // It can grow while we read.
+    open(path)?.take(most + 1).read_to_end(&mut bytes)?;
+    if bytes.len() as u64 > most {
+        return Err(io::Error::new(ErrorKind::FileTooLarge, "It is too large"));
+    }
+    Ok(bytes)
+}
+
+/// The real path of something in `folder`, after all links. `None` when it is
+/// elsewhere, and then nobody looked for it on the disk.
+pub fn inside(folder: &Path, path: &Path) -> Option<PathBuf> {
+    let real = folder.canonicalize().ok()?;
+    let mut plain = PathBuf::new();
+    for part in path.components() {
+        match part {
+            Component::ParentDir => drop(plain.pop()),
+            Component::CurDir => {}
+            part => plain.push(part),
+        }
+    }
+    if !plain.starts_with(folder) && !plain.starts_with(&real) {
+        return None;
+    }
+    plain
+        .canonicalize()
+        .ok()
+        .filter(|path| path.starts_with(&real))
+}
+
+/// The top of the checkout around a file, else its folder. A repo of the whole
+/// home folder says nothing about what lies in it.
+pub fn project(file: &Path) -> Option<PathBuf> {
+    let folder = file.parent()?;
+    let home = home();
+    let mut above = folder.ancestors().take_while(|at| *at != home);
+    let top = above.find(|at| at.join(".git").exists());
+    Some(top.unwrap_or(folder).to_path_buf())
 }
 
 /// "3 repos", "1 repo".
@@ -103,4 +165,61 @@ pub fn suggest(text: &str) -> Vec<Suggestion> {
     found.sort_by_key(|one| one.label.to_lowercase());
     found.truncate(MOST);
     found
+}
+
+/// For tests: a file that nobody ever writes to.
+#[cfg(test)]
+pub fn pipe(path: &Path) {
+    let made = std::process::Command::new("/usr/bin/mkfifo")
+        .arg(path)
+        .status();
+    assert!(made.expect("it runs").success());
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::{fs, os::unix::fs::symlink};
+
+    #[test]
+    fn only_a_normal_file_of_a_sensible_size_is_read() {
+        let folder = tempfile::tempdir().expect("a folder");
+        let file = folder.path().join("a");
+        fs::write(&file, "tide").expect("writable");
+        assert_eq!(read(&file, 4).expect("it is small"), b"tide");
+        assert!(read(&file, 3).is_err());
+        let fifo = folder.path().join("pipe");
+        pipe(&fifo);
+        for odd in [&fifo, folder.path(), Path::new("/dev/zero")] {
+            assert!(read(odd, 10).is_err(), "{}", odd.display());
+        }
+    }
+
+    #[test]
+    fn a_path_cannot_leave_its_folder() {
+        let all = tempfile::tempdir().expect("a folder");
+        let (mine, other) = (all.path().join("acorn"), all.path().join("acorn-two"));
+        for folder in [&mine, &other] {
+            fs::create_dir_all(folder.join("docs")).expect("a folder");
+            fs::write(folder.join("a.png"), "x").expect("writable");
+        }
+        symlink(other.join("a.png"), mine.join("link.png")).expect("a link");
+        symlink(&other, mine.join("there")).expect("a link");
+        let real = mine.canonicalize().expect("it is there");
+        let found = |path: &str| inside(&mine, &mine.join(path));
+        assert_eq!(found("docs/../a.png"), Some(real.join("a.png")));
+        assert_eq!(inside(&mine, &real.join("a.png")), Some(real.join("a.png")));
+        for out in [
+            "../acorn-two/a.png",
+            "link.png",
+            "there/a.png",
+            "/etc/hosts",
+            "no.png",
+        ] {
+            assert_eq!(found(out), None, "{out}");
+        }
+        assert_eq!(project(&mine.join("docs/a.md")), Some(mine.join("docs")));
+        fs::create_dir(mine.join(".git")).expect("a folder");
+        assert_eq!(project(&mine.join("docs/a.md")), Some(mine.clone()));
+    }
 }

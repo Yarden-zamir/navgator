@@ -206,6 +206,7 @@ impl Plugin for GitHub {
                     Block::Markdown {
                         text: story.readme,
                         base: None,
+                        pictures: None,
                     },
                 ])
             }

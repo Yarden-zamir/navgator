@@ -15,10 +15,13 @@ use navgator_core::{
     plugin::{Action, Values},
     problem::Problem,
 };
-use std::{collections::VecDeque, sync::Arc};
+use std::{collections::VecDeque, sync::Arc, time::Duration};
 
 /// More at once would keep this Mac or a server busy.
 const AT_ONCE: usize = 4;
+/// A program that runs for longer is one that the user works in, such as an
+/// editor that ends when its window closes. The next item does not wait for it.
+const OPENED: Duration = Duration::from_secs(3);
 /// Nobody wants more windows than this without a question.
 const SURE: usize = 6;
 /// So many names fit in a message.
@@ -141,6 +144,25 @@ impl Shell {
         if let Some(run) = self.runs.get_mut(&run) {
             run.batch = Some(id);
         }
+    }
+
+    /// This run opened a program. Start the next one also when it stays open.
+    pub(super) fn go_on_beside(
+        &mut self,
+        id: u64,
+        run: u64,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        cx.spawn_in(window, async move |this, cx| {
+            cx.background_executor().timer(OPENED).await;
+            let _ = this.update_in(cx, |this, window, cx| {
+                if this.is_performing(run) {
+                    this.next_job(id, window, cx);
+                }
+            });
+        })
+        .detach();
     }
 
     /// One of them ended.

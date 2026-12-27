@@ -59,6 +59,8 @@ const FADE: Duration = Duration::from_millis(90);
 const BREATH: Duration = Duration::from_millis(60);
 /// Wait this long for a scan to bring a new item.
 const PATIENCE: Duration = Duration::from_secs(4);
+/// Nobody reads the actions of a new selection and presses a key before that.
+const SETTLED: Duration = Duration::from_millis(300);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PaneId {
@@ -202,12 +204,16 @@ pub struct Shell {
     making: Option<make::Making>,
     /// The app ends as soon as its runs have.
     quitting: bool,
+    /// The user had time to read the actions of the selected item. From then
+    /// on, new ones go to the end.
+    settled: bool,
     counter: u64,
     /// The last width of the window, for the drag of the line.
     page: Pixels,
     pub overlay_scroll: ScrollHandle,
     /// The chosen theme that is not there, as the user knows by now.
     lost_theme: Option<String>,
+    _settle: Option<Task<()>>,
     _live: Option<Task<()>>,
     /// The live search goes on when the panel shows.
     live_later: bool,
@@ -302,10 +308,12 @@ impl Shell {
             picking: None,
             making: None,
             quitting: false,
+            settled: false,
             counter: 0,
             page: gpui::px(0.),
             overlay_scroll: ScrollHandle::new(),
             lost_theme: None,
+            _settle: None,
             _live: None,
             live_later: false,
             _settings: None,
@@ -351,11 +359,15 @@ impl Shell {
                         this.forget_actions();
                         this.selected(window, cx);
                     }
+                    if changed(&Change::Actions) {
+                        this.more_actions(cx);
+                    }
                     if changed(&Change::Catalog) || changed(&Change::Config) {
                         this.list.update(cx, |list, cx| list.refresh(cx));
                     }
                     if let Some(page) = this.settings() {
-                        let (themes, plugins) = (this.themes.clone(), changed(&Change::Plugins));
+                        let plugins = changed(&Change::Plugins) || changed(&Change::Actions);
+                        let themes = this.themes.clone();
                         page.update(cx, |page, cx| page.news(themes, plugins, cx));
                     }
                     for news in all {
@@ -654,9 +666,17 @@ impl Shell {
         };
         if many != self.many {
             self.common = self.common_actions(&many);
+            for item in &many {
+                self.host.learn(item);
+            }
             self.many = many;
+            self.settle_soon(cx);
         }
         if target != self.target {
+            if let Some(item) = &target {
+                self.host.learn(item);
+            }
+            self.settle_soon(cx);
             self.actions = target
                 .as_ref()
                 .map(|item| self.host.actions(item))
@@ -695,6 +715,41 @@ impl Shell {
     /// All previews of the item are in the lower row.
     fn skips_upper(&self, cx: &gpui::App) -> bool {
         self.has_below(cx) && self.preview.read(cx).is_bare()
+    }
+
+    fn settle_soon(&mut self, cx: &mut Context<Self>) {
+        self.settled = false;
+        self._settle = Some(cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(SETTLED).await;
+            let _ = this.update(cx, |this, _| this.settled = true);
+        }));
+    }
+
+    /// A plugin knows more about an item now. Nothing moves away from under the
+    /// hand of the user: what they saw already keeps its place.
+    fn more_actions(&mut self, cx: &mut Context<Self>) {
+        let settled = self.settled;
+        let add = |have: &mut Vec<Action>, now: Vec<Action>| {
+            if !settled {
+                *have = now;
+                return;
+            }
+            for one in now {
+                let same = |old: &Action| (&old.plugin, &old.id) == (&one.plugin, &one.id);
+                if !have.iter().any(same) {
+                    have.push(one);
+                }
+            }
+        };
+        let common = self.common_actions(&self.many);
+        add(&mut self.common, common);
+        if let Some(target) = &self.target {
+            let now = self.host.actions(target);
+            add(&mut self.actions, now);
+            let actions = self.actions.clone();
+            self.list.update(cx, |list, _| list.actions = actions);
+        }
+        self.more_in_action_menu(settled, cx);
     }
 
     pub fn focus(&mut self, pane: PaneId, window: &mut Window, cx: &mut Context<Self>) {
@@ -935,9 +990,18 @@ impl Shell {
 
     /// Another window took the keyboard. The panel stays while it holds work
     /// that would be lost from sight.
-    fn blurred(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub fn blurred(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.unhold(cx);
         self.stop_recording(cx);
+        // Such as an editor that the user started, and that has the keyboard
+        // now. Its run ends when the user closes it.
+        let opened = match &self.overlay {
+            Some(Overlay::Progress(id)) => self.is_performing(*id),
+            _ => false,
+        };
+        if opened && self.config.app.hide_on_blur {
+            self.close(window, cx);
+        }
         let work = matches!(
             self.overlay,
             Some(

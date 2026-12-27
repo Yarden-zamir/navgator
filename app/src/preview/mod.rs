@@ -455,7 +455,7 @@ impl PreviewPane {
     /// shows in half the time, and the panel does not stop for it.
     #[cfg(target_os = "macos")]
     pub fn warm_up(&mut self, cx: &mut Context<Self>) {
-        self.sites.update(cx, |sites, _| sites.warm_up());
+        self.sites.update(cx, |sites, cx| sites.warm_up(cx));
     }
 
     /// The keyboard comes or goes. With it, the user looks at the tab.
