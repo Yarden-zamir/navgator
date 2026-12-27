@@ -180,7 +180,7 @@ fn checks(desk: &Desk, web: &str, main: &str) {
 }
 
 /// What the end of the Mac starts, and what the end of the browser build does.
-const AFTER_MAC: &str = "\"web / build\"";
+const AFTER_MAC: &str = "\"web / build\" \"kitshn / main?\"";
 const AFTER_WEB: &str = "\"web / build\" \"kitshn / main\"";
 const VERSION: &str = "cd work && GITHUB_REPOSITORY=acorn/ferry SHA=${SHA:-$(git rev-parse HEAD)} bash $S/make-version.sh";
 
@@ -199,6 +199,8 @@ fn a_version_needs_the_mac_and_the_browser_build() {
         (AFTER_MAC, "failure", "success", None),
         (AFTER_MAC, "cancelled", "success", None),
         (AFTER_WEB, "success", "failure", None),
+        // Somebody started it by hand.
+        (AFTER_MAC, "success", "failure", None),
     ];
     let try_one = |(after, web, main, made): (&str, &str, &str, Option<bool>)| {
         let desk = Desk::released();

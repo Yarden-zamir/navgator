@@ -677,6 +677,18 @@ fn the_menu_of_a_tab_is_for_that_tab(ui: &mut Ui) {
     ui.text("let it");
     ui.keys("enter");
     assert_eq!(below(ui), "");
+    // Another item came into the preview while the menu was open.
+    to(ui, "tidepool");
+    menu_of(ui, false, "looks/code");
+    ui.host
+        .mark(&item.id, |mark| mark.hidden = Some(true))
+        .expect("it saves");
+    ui.with(|shell, window, cx| shell.set_search("", window, cx));
+    ui.settle();
+    let now = ui.pane(|pane, _| pane.item.clone()).expect("an item");
+    assert_ne!(now.id, item.id);
+    ui.keys("k e e p enter");
+    assert_eq!(below(ui), "", "it is not for this one");
 }
 
 fn a_tab_lands_where_it_is_dropped_beside_a_site(ui: &mut Ui) {

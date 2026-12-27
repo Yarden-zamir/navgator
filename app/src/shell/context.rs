@@ -245,7 +245,10 @@ impl Shell {
         let Some(at) = shown.iter().position(|have| have == key) else {
             return Default::default();
         };
-        let does = |what: TabDo| Pick::Tab(pane, key.to_string(), what);
+        let Some(item) = &self.preview_of(pane).read(cx).item else {
+            return Default::default();
+        };
+        let does = |what: TabDo| Pick::Tab(pane, item.id.clone(), key.to_string(), what);
         let mut moves = Vec::new();
         if let Some(before) = at.checked_sub(1).filter(|_| free) {
             let to = To::Before(shown[before].clone());

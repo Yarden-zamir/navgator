@@ -1,7 +1,7 @@
 use crate::Result;
 use navgator_core::{
     config::{Config, FILE},
-    host::put_aside,
+    host::start_over,
     problem::Problem,
     world::{Place, World},
 };
@@ -109,19 +109,7 @@ pub fn command(mac: &Mac, cmd: &str, args: &[String]) -> Result<()> {
         }
         // Works also when the old one cannot be read.
         ("config", "fresh", []) => {
-            let new = mac.first_config()?;
-            let mut old = None;
-            if mac.read(Place::Config, FILE).is_err() {
-                // Nobody can be in the middle of an edit of it.
-                old = put_aside(mac)?;
-                mac.write(Place::Config, FILE, &new)?;
-            } else {
-                mac.change(Place::Config, FILE, &mut |_| {
-                    old = put_aside(mac)?;
-                    Ok(new.clone())
-                })?;
-            }
-            if let Some(name) = old {
+            if let Some(name) = start_over(mac)? {
                 say!("The old config is in {name}");
             }
             return Ok(());

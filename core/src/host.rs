@@ -375,9 +375,9 @@ impl Host {
     /// Put the config aside and start with a new one. Gives the name of the old
     /// file.
     pub fn fresh_config(self: &Arc<Self>) -> Result<Option<String>, Problem> {
-        let new = self.world.first_config()?;
-        let aside = put_aside(&*self.world)?;
-        self.write_config(&new)?;
+        let aside = start_over(&*self.world)?;
+        let text = self.world.read(Place::Config, FILE)?;
+        self.change_config(Config::parse(text.as_deref().unwrap_or_default())?);
         Ok(aside)
     }
 
@@ -1191,9 +1191,28 @@ fn file_name(text: &str) -> String {
     format!("{name}-{hash:016x}")
 }
 
+/// Put the config aside and write the first one again, while no other program
+/// changes it. Gives the name of the old file. It works also when the old one
+/// cannot be read.
+pub fn start_over(world: &dyn World) -> Result<Option<String>, Problem> {
+    let new = world.first_config()?;
+    let mut aside = None;
+    if world.read(Place::Config, FILE).is_err() {
+        // Nobody can be in the middle of a change of it.
+        aside = put_aside(world)?;
+        world.write(Place::Config, FILE, &new)?;
+    } else {
+        world.change(Place::Config, FILE, &mut |_| {
+            aside = put_aside(world)?;
+            Ok(new.clone())
+        })?;
+    }
+    Ok(aside)
+}
+
 /// Copy the config to a file of its own, also one that nobody can read. Gives
 /// its name, `None` without one.
-pub fn put_aside(world: &dyn World) -> Result<Option<String>, Problem> {
+fn put_aside(world: &dyn World) -> Result<Option<String>, Problem> {
     if matches!(world.read(Place::Config, FILE), Ok(None)) {
         return Ok(None);
     }

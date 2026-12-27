@@ -4,7 +4,7 @@ use super::actions::ran;
 use crate::Ui;
 use gpui::{point, px, Modifiers};
 use navgator_app::shell::{Overlay, Request};
-use navgator_core::plugin::{Outcome, Step};
+use navgator_core::plugin::{Effect, Outcome, Step};
 use navgator_demo::id;
 use std::sync::{Arc, Mutex};
 
@@ -59,6 +59,22 @@ pub fn no_row(ui: &mut Ui) {
         _ => "nothing".to_string(),
     });
     assert_eq!(about, "gravel", "and not the first row");
+    // It stays the selected one, also for a command of the search.
+    ui.keys("escape cmd-shift-p");
+    ui.text("copy path");
+    ui.effects();
+    ui.keys("enter");
+    let copied = ui.effects();
+    assert_eq!(copied, [Effect::Copy("/code/acorn/gravel".to_string())]);
+    // It has no row, so a selection begins with the row that was clicked.
+    ui.with(|shell, _, cx| {
+        let gravel = id("acorn/gravel");
+        shell.list.update(cx, |list, cx| list.want(gravel, cx));
+    });
+    ui.settle();
+    press(ui, "Downloads", Modifiers::command());
+    ui.keys("enter");
+    assert_eq!(ran(ui), ["code Downloads"]);
     hide(ui, None);
 }
 

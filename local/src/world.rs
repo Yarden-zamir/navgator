@@ -608,8 +608,8 @@ mod tests {
     fn a_config_that_is_no_text_can_go_aside() {
         let folder = tempfile::tempdir().expect("a folder");
         let mac = mac(folder.path());
-        let aside = || navgator_core::host::put_aside(&mac).expect("it goes aside");
-        assert_eq!(aside(), None);
+        let aside = || navgator_core::host::start_over(&mac).expect("it goes aside");
+        assert_eq!(aside(), None, "there was none");
         let config = mac.folder(Place::Config);
         fs::create_dir_all(config).expect("a folder");
         for (bytes, name) in [
@@ -620,6 +620,8 @@ mod tests {
             fs::write(config.join("config.toml"), bytes).expect("written");
             assert_eq!(aside().as_deref(), Some(name));
             assert_eq!(fs::read(config.join(name)).expect("readable"), bytes);
+            let new = fs::read_to_string(config.join("config.toml"));
+            assert_eq!(new.expect("a text"), mac.first_config().expect("one"));
         }
     }
 }

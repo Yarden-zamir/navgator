@@ -62,7 +62,7 @@ jobs:
           MAC: ${{ inputs.mac }}
         run: |
           if [ "$MAC" = true ]; then
-            bash .github/scripts/make-version.sh "web / build"
+            bash .github/scripts/make-version.sh "web / build" "kitshn / main?"
           else
             bash .github/scripts/make-version.sh "web / build" "kitshn / main"
           fi

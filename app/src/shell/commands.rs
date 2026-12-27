@@ -374,7 +374,13 @@ impl Shell {
                 let search = self.list.read(cx).search.clone();
                 search.update(cx, |search, cx| search.swap(off, on, window, cx));
             }
-            Pick::Tab(pane, key, what) => self.do_tab(pane, &key, &what, window, cx),
+            Pick::Tab(pane, item, key, what) => {
+                let shows = &self.preview_of(pane).read(cx).item;
+                if shows.as_ref().is_none_or(|shows| shows.id != item) {
+                    return self.say("The preview shows something else by now", window, cx);
+                }
+                self.do_tab(pane, &key, &what, window, cx);
+            }
         }
     }
 

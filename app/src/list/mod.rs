@@ -277,9 +277,9 @@ impl ListPane {
     }
 
     fn settled(&mut self, scroll: bool, cx: &mut Context<Self>) {
-        self.selected = self
-            .row_at(self.at)
-            .map(|row| self.catalog.entries[row.entry].item.id.clone());
+        let here = self.row_at(self.at);
+        let here = here.map(|row| self.catalog.entries[row.entry].item.id.clone());
+        self.selected = self.wanted.clone().or(here);
         if scroll {
             self.scroll.scroll_to_item(self.at, ScrollStrategy::Center);
         }
@@ -460,11 +460,13 @@ impl ListPane {
         if self.row_at(at).is_none() {
             return;
         }
-        let anchor = self.anchor.clone().or_else(|| self.id_at(self.at));
+        // While the selected item has no row, the range begins right here.
+        let start = if self.wanted.is_some() { at } else { self.at };
+        let anchor = self.anchor.clone().or_else(|| self.id_at(start));
         let from = anchor
             .as_ref()
             .and_then(|id| self.lines.iter().position(|line| self.is(line, id)));
-        let from = from.unwrap_or(self.at);
+        let from = from.unwrap_or(start);
         self.anchor = anchor;
         self.go_to(at, cx);
         let (first, last) = (from.min(self.at), from.max(self.at));
@@ -476,7 +478,7 @@ impl ListPane {
     /// Take this line into the selection, or out of it.
     pub fn select_too(&mut self, at: usize, cx: &mut Context<Self>) {
         let Some(id) = self.single_at(at) else { return };
-        if self.chosen.is_empty() {
+        if self.chosen.is_empty() && self.wanted.is_none() {
             self.chosen.extend(self.single_at(self.at));
         }
         if !self.chosen.remove(&id) {
