@@ -297,6 +297,12 @@ impl Keymap {
             .find_map(|place| self.bound.get(&(place, chord.clone())))
     }
 
+    /// The key does this where these places count, the inner one first.
+    pub fn reaches(&self, places: &[Where], chord: &Chord, wanted: &Bound) -> bool {
+        let mut found = places.iter();
+        found.find_map(|place| self.bound.get(&(*place, chord.clone()))) == Some(wanted)
+    }
+
     /// The keys of a command, the shortest first.
     pub fn chords(&self, wanted: &Bound) -> Vec<&Chord> {
         let mut chords = self

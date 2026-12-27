@@ -2,14 +2,14 @@
 
 use super::{Edit, Editor, EditorEvent};
 use crate::shell::{
-    config::Edits,
-    form::{plan::Shape, words::slug},
+    config::{Edits, Now},
+    form::{plan::Shape, recorder::name_of, words::slug},
     settings::open_folder,
 };
 use gpui::{App, Context};
 use navgator_core::{
     command::{Bound, Chord, Command},
-    host::Host,
+    config::Config,
     problem::Problem,
     rebind, starter,
 };
@@ -64,26 +64,18 @@ impl Editor {
             return Err(Problem::new("It has nothing to do")
                 .because("Give it a program to run or an address."));
         }
-        let id = match (needs, self.id()) {
-            (Some(_), "") => free_id(&self.host, &name),
-            (_, id) => id.to_string(),
-        };
+        let was = at.map(|_| self.was());
         let word = if at.is_some() { "Change" } else { "Add" };
-        let mut missing = false;
-        let mut keys = self.host.config().keys.clone();
-        self.change_keys(&id, &mut keys);
-        self.edits.change(&format!("{word} {name}"), |config| {
-            let Some(all) = self.edits.list_in(config, list) else {
-                return;
+        let (id, place) = self.edits.change(&format!("{word} {name}"), |now| {
+            let id = match (needs, self.id()) {
+                (Some(_), "") => free_id(&now.config, &name),
+                (_, id) => id.to_string(),
             };
-            let place = at.map(|at| place_of(all, at, self.id()));
+            let place = was.map(|was| now.find(list, &was)).transpose()?;
+            let all = now.list(list)?;
             // Patch what is in the file, and not what we made of it.
             let mut entry = match place {
-                Some(Some(place)) => all[place].as_object().cloned().unwrap_or_default(),
-                Some(None) => {
-                    missing = true;
-                    return;
-                }
+                Some(place) => all[place].as_object().cloned().unwrap_or_default(),
                 None => self.old.clone(),
             };
             self.fields.patch(&mut entry, cx);
@@ -91,30 +83,36 @@ impl Editor {
             if needs.is_some() {
                 entry.entry("id").or_insert_with(|| json!(id));
             }
-            match place {
-                Some(Some(place)) => all[place] = Value::Object(entry),
-                _ => all.push(Value::Object(entry)),
-            }
-            if keys != self.host.config().keys {
-                config.insert("keys".to_string(), json!(keys));
-            }
+            let place = match place {
+                Some(place) => {
+                    all[place] = Value::Object(entry);
+                    place
+                }
+                None => {
+                    all.push(Value::Object(entry));
+                    all.len() - 1
+                }
+            };
+            self.change_keys(&id, now)?;
+            Ok((id, place))
         })?;
-        if missing {
-            return Err(Problem::new(format!("{name} is gone from the config"))
-                .because("Another program removed it. Close this and add it again."));
-        }
+        self.place = Some(place);
         if needs.is_some() {
             cx.emit(EditorEvent::Saved(id));
         }
         Ok(())
     }
 
+    /// The entry as the config had it, without what only the form needs.
+    fn was(&self) -> Value {
+        let own = self.old.iter().filter(|(key, _)| !key.starts_with('#'));
+        own.map(|(key, value)| (key.clone(), value.clone()))
+            .collect()
+    }
+
     pub(super) fn save_plugin(&self, id: &str, cx: &mut Context<Self>) -> Result<(), Problem> {
-        self.edits.change(&format!("Settings of {id}"), |config| {
-            let plugins = config.entry("plugins").or_insert_with(|| json!({}));
-            let Some(plugins) = plugins.as_object_mut() else {
-                return;
-            };
+        self.edits.change(&format!("Settings of {id}"), |now| {
+            let plugins = now.part("plugins")?;
             let mut entry = plugins
                 .get(id)
                 .and_then(Value::as_object)
@@ -126,6 +124,7 @@ impl Editor {
             } else {
                 plugins.insert(id.to_string(), Value::Object(entry));
             }
+            Ok(())
         })
     }
 
@@ -148,14 +147,14 @@ impl Editor {
     }
 
     pub fn remove(&mut self, cx: &mut Context<Self>) {
-        let Some((list, Some(at))) = self.edit.entry() else {
+        let Some((list, Some(_))) = self.edit.entry() else {
             return;
         };
         let name = ["label", "title", "when", "name", "plugin"]
             .iter()
             .find_map(|key| self.old.get(*key)?.as_str());
         let what = format!("Remove {}", name.unwrap_or_default());
-        match remove(&self.host, &self.edits, &what, list, at, self.id()) {
+        match remove(&self.edits, &what, list, &self.was()) {
             Ok(()) => cx.emit(EditorEvent::Removed),
             Err(problem) => self.problem = Some(problem),
         }
@@ -163,69 +162,58 @@ impl Editor {
     }
 
     /// The keys that the user gave and took, for the `[keys]` of the config.
-    fn change_keys(&self, id: &str, keys: &mut rebind::Keys) {
+    fn change_keys(&self, id: &str, now: &mut Now) -> Result<(), Problem> {
         let Some(field) = self
             .fields
             .all
             .iter()
             .find(|one| one.plan.shape == Shape::Keys)
         else {
-            return;
+            return Ok(());
         };
         let chords = |value: Option<&Value>| {
             let all = value.and_then(Value::as_array).into_iter().flatten();
             all.filter_map(|key| key.as_str()?.parse::<Chord>().ok())
                 .collect::<Vec<_>>()
         };
-        let (before, now) = (
-            chords(self.old.get(&field.plan.key)),
-            chords(Some(&field.value)),
-        );
-        for chord in before.iter().filter(|chord| !now.contains(chord)) {
-            rebind::unbind(keys, chord);
+        let before = chords(self.old.get(&field.plan.key));
+        let after = chords(Some(&field.value));
+        let bound = Bound::Action(id.to_string());
+        for chord in before.iter().filter(|chord| !after.contains(chord)) {
+            // Somebody else may have the key by now.
+            let keymap = now.config.keymap().unwrap_or_default();
+            if keymap.chords(&bound).contains(&chord) {
+                now.keys(|keys| rebind::unbind(keys, chord, &bound));
+            }
         }
-        for chord in now.iter().filter(|chord| !before.contains(chord)) {
-            rebind::bind(keys, chord, &Bound::Action(id.to_string()));
+        for chord in after.iter().filter(|chord| !before.contains(chord)) {
+            let seen = self.seen.get(chord).map_or(&[][..], Vec::as_slice);
+            now.bind(chord, &bound, seen, |bound| name_of(&self.host, bound))?;
         }
+        Ok(())
     }
-}
-
-/// Where the entry is by now. One with an id is found by it.
-fn place_of(all: &[Value], at: usize, id: &str) -> Option<usize> {
-    if id.is_empty() {
-        return (at < all.len()).then_some(at);
-    }
-    all.iter().position(|one| one["id"] == id)
 }
 
 /// Take an entry out of its list. The keys of an action go with it.
 pub(in crate::shell::settings) fn remove(
-    host: &Host,
     edits: &Edits,
     what: &str,
     list: &str,
-    at: usize,
-    id: &str,
+    was: &Value,
 ) -> Result<(), Problem> {
-    let mut keys = host.config().keys.clone();
-    if list == "actions" && !id.is_empty() {
-        keys.retain(|_, have| have != id);
-    }
-    edits.change(what, |config| {
-        if let Some(all) = edits.list_in(config, list) {
-            if let Some(place) = place_of(all, at, id) {
-                all.remove(place);
-            }
+    edits.change(what, |now| {
+        let place = now.find(list, was)?;
+        now.list(list)?.remove(place);
+        let id = was["id"].as_str().filter(|id| !id.is_empty());
+        if let Some(id) = id.filter(|_| list == "actions") {
+            now.keys(|keys| keys.retain(|_, have| have != id));
         }
-        if keys != host.config().keys {
-            config.insert("keys".to_string(), json!(keys));
-        }
+        Ok(())
     })
 }
 
 /// An id that nothing else has which a key can be bound to.
-fn free_id(host: &Host, name: &str) -> String {
-    let config = host.config();
+fn free_id(config: &Config, name: &str) -> String {
     let taken = |id: &str| {
         id == "off"
             || Command::ALL.iter().any(|command| command.id() == id)

@@ -4,6 +4,7 @@
 use super::Page;
 use gpui::{Context, SharedString, Window};
 use navgator_core::{command::Chord, item::Icon, problem::Problem};
+use serde_json::Value;
 use std::rc::Rc;
 
 pub type Act = Rc<dyn Fn(&mut Page, &mut Window, &mut Context<Page>)>;
@@ -62,6 +63,9 @@ pub struct Key {
 pub struct Row {
     /// It keeps the selection on the row when others come and go.
     pub key: SharedString,
+    /// The entry of the config that it is for. The selection follows it when
+    /// the list around it changes.
+    pub entry: Value,
     pub icon: Option<Icon>,
     pub label: SharedString,
     /// The label is a search or a program.
@@ -92,6 +96,11 @@ impl Row {
             label: label.into(),
             ..Self::default()
         }
+    }
+
+    pub fn entry(mut self, entry: Value) -> Self {
+        self.entry = entry;
+        self
     }
 
     pub fn icon(mut self, icon: Option<Icon>) -> Self {

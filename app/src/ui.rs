@@ -5,7 +5,7 @@
 use crate::{pictures::Pictures, theme::Palette};
 use gpui::{App, Global, SharedString, Window};
 use navgator_core::{
-    command::{Bound, Chord, Command, Keymap, Mods},
+    command::{Bound, Chord, Command, Keymap, Mods, Where},
     config::Density,
     item::{Icon, Item},
     plugin::Action,
@@ -180,7 +180,18 @@ impl Ui {
     /// The key to show for a control. While modifiers are held, the key that
     /// uses them goes first.
     pub fn key(&self, does: &Does) -> Option<Chord> {
-        let chords = self.keymap.chords(&does.bound());
+        self.first(self.keymap.chords(&does.bound()))
+    }
+
+    /// The key that does it where these places count, the inner one first.
+    pub fn key_within(&self, does: &Does, places: &[Where]) -> Option<Chord> {
+        let bound = does.bound();
+        let mut chords = self.keymap.chords(&bound);
+        chords.retain(|chord| self.keymap.reaches(places, chord, &bound));
+        self.first(chords)
+    }
+
+    fn first(&self, chords: Vec<&Chord>) -> Option<Chord> {
         let held = chords
             .iter()
             .find(|chord| self.held.is_some_and(|held| chord.mods == held));

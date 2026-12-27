@@ -6,7 +6,7 @@ use crate::{
     ui::{Does, Ui},
 };
 use gpui::{div, prelude::*, rems, App, ClickEvent, CursorStyle, FontWeight, SharedString, Window};
-use navgator_core::item::Icon;
+use navgator_core::{command::Where, item::Icon};
 use std::rc::Rc;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -36,6 +36,7 @@ pub struct Button {
     label: Option<SharedString>,
     on: bool,
     click: Option<Click>,
+    within: Option<&'static [Where]>,
 }
 
 impl Button {
@@ -51,6 +52,7 @@ impl Button {
             does: Some(does),
             on: false,
             click: None,
+            within: None,
         }
     }
 
@@ -66,6 +68,7 @@ impl Button {
             label: Some(label),
             on: false,
             click: None,
+            within: None,
         }
     }
 
@@ -83,6 +86,12 @@ impl Button {
 
     pub fn icon(mut self, icon: Option<Icon>) -> Self {
         self.icon = icon;
+        self
+    }
+
+    /// Show only a key that works where these places count, the inner one first.
+    pub fn within(mut self, places: &'static [Where]) -> Self {
+        self.within = Some(places);
         self
     }
 
@@ -104,7 +113,10 @@ impl RenderOnce for Button {
     fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
         let ui = Ui::get(cx).clone();
         let palette = ui.palette;
-        let key = self.does.as_ref().and_then(|does| ui.key(does));
+        let key = self.does.as_ref().and_then(|does| match self.within {
+            Some(places) => ui.key_within(does, places),
+            None => ui.key(does),
+        });
         let lit = key.as_ref().is_some_and(|key| ui.lit(key));
         let (does, click) = (self.does.clone(), self.click);
         let sign = self.icon.as_ref().map(|own| icon(own, &self.title, &ui));

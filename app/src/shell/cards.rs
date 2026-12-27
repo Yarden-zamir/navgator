@@ -18,6 +18,9 @@ use std::collections::BTreeMap;
 /// What some keys do, and the keys.
 type KeyLine = (String, Vec<Chord>);
 
+/// Between a menu at the pointer and the edge of the window.
+const EDGE: f32 = 6.;
+
 impl Shell {
     pub(super) fn menu_card(&self, open: &Menu, ui: &Ui, cx: &mut Context<Self>) -> AnyElement {
         let rows = open
@@ -99,8 +102,8 @@ impl Shell {
             .occlude()
             .card(&ui.palette)
             .w(rems(19.))
-            // The list in it scrolls when the window is low.
-            .max_h(window.viewport_size().height - px(12.))
+            // In a low window the list scrolls.
+            .max_h(window.viewport_size().height - px(EDGE * 2.))
             .flex()
             .flex_col()
             .on_click(|_, _, cx| cx.stop_propagation())
@@ -128,7 +131,7 @@ impl Shell {
             .child(
                 anchored()
                     .position(open.place.unwrap_or_default())
-                    .snap_to_window_with_margin(px(6.))
+                    .snap_to_window_with_margin(px(EDGE))
                     .child(card),
             )
             .into_any_element()

@@ -11,7 +11,7 @@ use navgator_core::{
     command::{Bound, Chord, Command, Mods, Where},
     host::Host,
     problem::Problem,
-    rebind,
+    rebind::{self, Owner},
 };
 
 /// What had the key so far.
@@ -21,7 +21,8 @@ pub struct Taken {
     /// The name of what gets it.
     pub wanted: String,
     /// What it does now, and where.
-    pub by: Vec<(String, &'static str)>,
+    pub by: Vec<(String, String)>,
+    pub owners: Vec<Owner>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -46,6 +47,23 @@ pub fn place(place: Where) -> &'static str {
         Where::Menu => "In a menu",
         Where::Form => "In a form",
         Where::Settings => "In the settings",
+    }
+}
+
+/// Where a key counts in a form and in the settings, the inner place first.
+pub const IN_FORMS: &[Where] = &[Where::Form, Where::Always];
+pub const IN_SETTINGS: &[Where] = &[Where::Settings, Where::Menu, Where::Always];
+
+/// Where the owner has the key, and what becomes of it when `mine` gets it.
+fn becomes(owner: &Owner, mine: Where) -> String {
+    let at = place(owner.at).to_lowercase();
+    // The settings look at their own keys before those of a menu, and every
+    // place looks at its own ones before those of everywhere.
+    let wins = mine == Where::Always || (owner.at, mine) == (Where::Settings, Where::Menu);
+    match (owner.stays, wins) {
+        (false, _) => at,
+        (true, true) => format!("{at}, and keeps it there"),
+        (true, false) => format!("{at}, but no longer {}", place(mine).to_lowercase()),
     }
 }
 
@@ -86,26 +104,30 @@ pub fn refused(chord: &Chord) -> Option<Problem> {
     Some(problem.because("Hold ⌘, ⌥ or ⌃ with it."))
 }
 
-/// The user pressed this for `wanted`, whose name is `name`.
-pub fn hear(host: &Host, chord: &Chord, wanted: &Bound, name: &str) -> Heard {
-    if chord.key == "escape" && chord.mods == Mods::default() {
+/// The user pressed this for `wanted`, whose name is `name`. A keystroke has
+/// several names, best first.
+pub fn hear(host: &Host, chords: &[Chord], wanted: &Bound, name: &str) -> Heard {
+    let first = &chords[0];
+    if first.key == "escape" && first.mods == Mods::default() {
         return Heard::Stop;
     }
-    if let Some(problem) = refused(chord) {
+    if let Some(problem) = refused(first) {
         return Heard::Refused(problem);
     }
-    let keymap = host.config().keymap().unwrap_or_default();
-    let by = rebind::taken(&keymap, chord, wanted);
-    if by.is_empty() {
-        return Heard::Free(chord.clone());
+    let picked = rebind::pick(&host.config().keys, chords, wanted);
+    let (chord, owners) = picked.unwrap_or_else(|| (first.clone(), Vec::new()));
+    if owners.is_empty() {
+        return Heard::Free(chord);
     }
-    let by = by
+    let mine = rebind::place(wanted);
+    let by = owners
         .iter()
-        .map(|(at, bound)| (name_of(host, bound), place(*at)));
+        .map(|owner| (name_of(host, &owner.bound), becomes(owner, mine)));
     Heard::Taken(Taken {
-        chord: chord.clone(),
-        wanted: name.to_string(),
         by: by.collect(),
+        chord,
+        wanted: name.to_string(),
+        owners,
     })
 }
 
@@ -123,6 +145,10 @@ type Click = Box<dyn Fn(&ClickEvent, &mut Window, &mut App)>;
 /// Both sides of the conflict. `yes` is the command whose key says so here.
 pub fn question(taken: &Taken, yes: Command, take: Click, leave: Click, ui: &Ui) -> Div {
     let palette = ui.palette;
+    let places = match yes.place() {
+        Where::Form => IN_FORMS,
+        _ => IN_SETTINGS,
+    };
     let others = taken.by.iter().map(|(name, place)| {
         div()
             .flex()
@@ -134,7 +160,7 @@ pub fn question(taken: &Taken, yes: Command, take: Click, leave: Click, ui: &Ui)
                 div()
                     .text_color(palette.muted)
                     .text_size(rems(ui.size.small))
-                    .child(place.to_lowercase()),
+                    .child(place.clone()),
             )
     });
     div()
@@ -155,12 +181,14 @@ pub fn question(taken: &Taken, yes: Command, take: Click, leave: Click, ui: &Ui)
                 .gap(rems(0.4))
                 .child(
                     Button::of(yes, Kind::Primary)
+                        .within(places)
                         .icon(None)
                         .label(format!("Use it for “{}”", taken.wanted))
                         .on_click(take),
                 )
                 .child(
                     Button::of(Command::Back, Kind::Plain)
+                        .within(places)
                         .icon(None)
                         .label("Leave it")
                         .on_click(leave),

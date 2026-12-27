@@ -82,10 +82,10 @@ What the app does in detail, by number:
 ## Settings
 
 28. The settings lie beside the list and never over it, so each change shows on the real thing at once.
-29. Every change goes through `shell::config::Edits` and can be undone, also after the page closed. Undo leaves alone what another program wrote meanwhile. The config keeps its comments and gets no value that is the default.
+29. Every change goes through `shell::config::Edits` and can be undone, also after the page closed. A change starts from the file as it is at that moment, under the lock of the `navgator` command, and finds its entry by what it was. When the entry is gone or there twice, nothing is written and the reason shows. Undo leaves alone what another program wrote meanwhile. The config keeps its comments and gets no value that is the default.
 30. A row says what each key does with it, once. The mouse, the keyboard, the search and the hints read it from there.
 31. A source shows what it finds before it is saved. A rule shows how many items it finds, and which.
-32. A key that belongs to something else moves only after the user saw both sides.
+32. A key that belongs to something else moves only after the user saw both sides. That counts for each name of a keystroke, such as `cmd+shift+=` and `cmd++`, and for menus and the settings, which share their keys: there the settings win. A hint shows only a key that works where it stands.
 33. The page knows no plugin. Forms come from the JSON schemas in `Info`, suggestions from `Plugin::suggest`.
 34. The config, the themes folder and the plugin manifests are followed while the app runs. A file with a mistake changes nothing and shows its reason.
 

@@ -205,7 +205,7 @@ pub struct Shell {
     counter: u64,
     /// The last width of the window, for the drag of the line.
     page: Pixels,
-    overlay_scroll: ScrollHandle,
+    pub overlay_scroll: ScrollHandle,
     /// The chosen theme that is not there, as the user knows by now.
     lost_theme: Option<String>,
     _live: Option<Task<()>>,

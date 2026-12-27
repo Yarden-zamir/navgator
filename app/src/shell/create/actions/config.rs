@@ -3,8 +3,8 @@
 use super::ActionEntry;
 use crate::shell::{Overlay, Shell};
 use gpui::{Context, Window};
-use navgator_core::{plugin::Action, problem::Problem};
-use serde_json::Value;
+use navgator_core::plugin::Action;
+use serde_json::json;
 
 impl Shell {
     /// Hide or unhide a plugin action in `config.toml`.
@@ -16,34 +16,20 @@ impl Shell {
         cx: &mut Context<Self>,
     ) {
         let key = format!("{}:{}", action.plugin, action.id);
-        let mut overrides = self.config.action_overrides.clone();
-        let entry = overrides.entry(key.clone()).or_default();
-        entry.hide = hide;
-        if !entry.hide && entry.rank.is_none() {
-            overrides.remove(&key);
+        let result = self
+            .edits
+            .adjust("Actions in the menu", "action_overrides", |config| {
+                let mut overrides = config.action_overrides.clone();
+                let entry = overrides.entry(key.clone()).or_default();
+                entry.hide = hide;
+                if !entry.hide && entry.rank.is_none() {
+                    overrides.remove(&key);
+                }
+                Ok(json!(overrides))
+            });
+        if let Err(problem) = result {
+            return self.trouble(problem, window, cx);
         }
-        let value = match serde_json::to_value(&overrides) {
-            Ok(val) => val,
-            Err(error) => {
-                return self.trouble(
-                    Problem::new("Cannot update action settings").because(error),
-                    window,
-                    cx,
-                );
-            }
-        };
-        let path_val = if overrides.is_empty() {
-            Value::Null
-        } else {
-            value
-        };
-        self.set(
-            "Actions in the menu",
-            "action_overrides",
-            &path_val,
-            window,
-            cx,
-        );
         self.refresh_action_menu(cx);
     }
 
@@ -76,25 +62,16 @@ impl Shell {
             Some(index) => visible[index - 1].rank + 1,
         };
         let key = format!("{}:{}", action.plugin, action.id);
-        let mut overrides = self.config.action_overrides.clone();
-        overrides.entry(key).or_default().rank = Some(new_rank);
-        let value = match serde_json::to_value(&overrides) {
-            Ok(val) => val,
-            Err(error) => {
-                return self.trouble(
-                    Problem::new("Cannot reorder action").because(error),
-                    window,
-                    cx,
-                );
-            }
-        };
-        self.set(
-            "Order of the actions",
-            "action_overrides",
-            &value,
-            window,
-            cx,
-        );
+        let result = self
+            .edits
+            .adjust("Order of the actions", "action_overrides", |config| {
+                let mut overrides = config.action_overrides.clone();
+                overrides.entry(key).or_default().rank = Some(new_rank);
+                Ok(json!(overrides))
+            });
+        if let Err(problem) = result {
+            return self.trouble(problem, window, cx);
+        }
         self.refresh_action_menu(cx);
     }
 }

@@ -6,12 +6,19 @@ use super::{
     parts::{act, sign, title, Control, Key, Part, Row},
     Page,
 };
-use crate::shell::form::{
-    plan::{on_off, Plan, Shape},
-    words::join_words,
+use crate::shell::{
+    config::{entries, lost},
+    form::{
+        plan::{on_off, Plan, Shape},
+        words::join_words,
+    },
 };
 use gpui::{prelude::*, Context, Window};
-use navgator_core::{command::Bound, config, host::Host};
+use navgator_core::{
+    command::Bound,
+    config::{self, Config},
+    host::Host,
+};
 use serde_json::{json, Map, Value};
 
 const WHEN: &str = "As in the search box, such as lang:rust or has:package.json. Empty means all.";
@@ -129,8 +136,9 @@ impl Page {
             "Your actions".into(),
             "they come before those of the plugins".into(),
         )];
+        let all = entries(&config, "actions");
         for (at, action) in config.actions.iter().enumerate() {
-            let (what, id) = (action.label.clone(), action.id.clone());
+            let (what, was) = (action.label.clone(), all[at].clone());
             let chords = keymap.chords(&Bound::Action(action.id.clone()));
             let chords = chords.into_iter().cloned();
             let keys = chords.map(|chord| Key {
@@ -139,13 +147,14 @@ impl Page {
             });
             let icon = action.icon.as_deref().map(config::icon);
             let mut row = Row::new(format!("action:{at}"), action.label.clone())
+                .entry(was.clone())
                 .icon(icon.or_else(|| sign("\u{f0e7}")))
                 .about(told(&action.run, action.open.as_ref(), &action.when))
                 .words("action program")
                 .control(Control::Keys(keys.collect()))
                 .enter(move |page, window, cx| page.edit_action(Some(at), window, cx))
-                .remove(move |page, _, cx| page.take_out("actions", at, &id, &what, cx));
-            row.shift = Some(self.shift("actions", at));
+                .remove(move |page, _, cx| page.take_out("actions", &was, &what, cx));
+            row.shift = Some(Self::shift("actions", at, &all));
             parts.push(row.into());
         }
         parts.push(
@@ -180,16 +189,18 @@ impl Page {
         self.look_what_plugins_bring();
         let config = self.host.config();
         let mut parts = vec![title("Your previews")];
+        let all = entries(&config, "previews");
         for (at, preview) in config.previews.iter().enumerate() {
-            let (what, id) = (preview.title.clone(), preview.id.clone());
+            let (what, was) = (preview.title.clone(), all[at].clone());
             let icon = preview.icon.as_deref().map(config::icon);
             let mut row = Row::new(format!("preview:{at}"), preview.title.clone())
+                .entry(was.clone())
                 .icon(icon.or_else(|| sign("\u{f06e}")))
                 .about(told(&preview.run, preview.site.as_ref(), &preview.when))
                 .words("preview tab website")
                 .enter(move |page, window, cx| page.edit_preview(Some(at), window, cx))
-                .remove(move |page, _, cx| page.take_out("previews", at, &id, &what, cx));
-            row.shift = Some(self.shift("previews", at));
+                .remove(move |page, _, cx| page.take_out("previews", &was, &what, cx));
+            row.shift = Some(Self::shift("previews", at, &all));
             parts.push(row.into());
         }
         parts.push(
@@ -231,7 +242,7 @@ impl Page {
                 .into(),
         );
         for (at, layout) in config.preview.layouts.iter().enumerate() {
-            let what = format!("Rows for {}", layout.when);
+            let (what, was) = (format!("Rows for {}", layout.when), layout.clone());
             let rows = layout.rows();
             let about = format!(
                 "{} in order, {} in the lower row, {} off",
@@ -245,10 +256,16 @@ impl Page {
                     .about(about)
                     .words("preview rows layout")
                     .remove(move |page, _, cx| {
-                        let mut layouts = page.host.config().preview.layouts.clone();
-                        layouts.remove(at);
+                        let gone = |config: &Config| {
+                            let mut left = config.preview.layouts.clone();
+                            left.retain(|one| *one != was);
+                            if left.len() == config.preview.layouts.len() {
+                                return Err(lost());
+                            }
+                            Ok(json!(left))
+                        };
                         let what = format!("{what}: gone");
-                        page.set(&what, "preview.layouts", json!(layouts), cx);
+                        page.adjust(&what, "preview.layouts", gone, cx);
                     })
                     .into(),
             );
@@ -285,14 +302,14 @@ impl Page {
                     .control(Control::Switch {
                         on,
                         turn: act(move |page, _, cx| {
-                            let mut off = page.host.config().preview.off.clone();
-                            if on {
-                                off.push(key.clone());
-                            } else {
+                            let turn = |config: &Config| {
+                                let mut off = config.preview.off.clone();
                                 off.retain(|have| *have != key);
-                            }
+                                off.extend(on.then(|| key.clone()));
+                                Ok(json!(off))
+                            };
                             let word = if on { "off" } else { "on" };
-                            page.set(&format!("{what}: {word}"), "preview.off", json!(off), cx);
+                            page.adjust(&format!("{what}: {word}"), "preview.off", turn, cx);
                         }),
                     });
                 row.off = !on;
@@ -331,7 +348,6 @@ impl Page {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use navgator_core::config::Config;
 
     #[test]
     fn the_forms_know_every_key_of_the_config() {
