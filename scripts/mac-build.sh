@@ -18,7 +18,7 @@ case "$mode" in checks | release) ;; *) echo "checks or release, not $mode" >&2;
 cd "$(dirname "$0")/.."
 checkout="$(pwd -P)"
 home="$(cd "$HOME" && pwd -P)"
-# Releases have a cache of their own, so that nothing of a branch gets into them.
+# Releases have a cache of their own, so that nothing of a branch gets into them. All branches share the other one.
 shared="$home/Library/Caches/navgator-build"
 cache="$shared/$mode"
 mkdir -p "$cache"
@@ -135,6 +135,7 @@ profile='(version 1)
 
 # The code itself talks to this Mac only. A test that asks a server elsewhere would also wait for it.
 # It can still look up names, because WebKit opens no page without that.
+# Other servers of this Mac stay open, because the tests use free ports. Those have logins of their own.
 local_only='
 (deny network-outbound (remote tcp "*:*") (remote udp "*:*"))
 (allow network-outbound (remote tcp "localhost:*") (remote udp "localhost:*"))
@@ -177,7 +178,9 @@ must_fail touch "$tools/hole"
 must_fail /usr/bin/security list-keychains
 must_fail curl -q -s --max-time 5 https://github.com
 must_fail curl -q -s --max-time 5 http://localhost:4783
-if [ -S "${SSH_AUTH_SOCK:-}" ]; then must_fail nc -U -w 1 "$SSH_AUTH_SOCK"; fi
+# The service of kitshn does not always know the SSH agent of the user.
+agent="${SSH_AUTH_SOCK:-$(launchctl getenv SSH_AUTH_SOCK)}"
+if [ -S "$agent" ]; then must_fail nc -U -w 1 "$agent"; else echo "There is no SSH agent to try."; fi
 
 if [ "$mode" = checks ]; then
     fenced cargo fmt --all -- --check
