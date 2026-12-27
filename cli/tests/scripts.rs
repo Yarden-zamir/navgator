@@ -343,6 +343,35 @@ fn an_older_release_never_becomes_the_latest() {
 }
 
 #[test]
+fn the_shell_goes_to_exactly_what_was_picked() {
+    let desk = Desk::new();
+    // The line editor is only there in a real terminal.
+    let script = r#"
+zle() { [[ $1 == accept-line ]] && accepted=1; return 0 }
+navgator() { print -r -- "$@" >>asked; printf '%s\n' "$answer"; return $code }
+source $ROOT/scripts/navgator.zsh
+start=$PWD
+for answer in ferry $'ferry\n' $'\nferry' 'a b' "it's"; do
+  mkdir -p -- $start/$answer
+  answer=$start/$answer code=0 BUFFER='--fresh' accepted=
+  navigate
+  [[ $accepted == 1 ]] || exit 3
+  eval "$BUFFER"
+  [[ $PWD == $answer ]] || { print -r -- "${(qqqq)PWD} is not ${(qqqq)answer}"; exit 4 }
+  cd $start
+done
+answer=$start/ferry code=130 BUFFER=words accepted=
+navgator-create
+[[ $BUFFER == words && -z $accepted ]] || exit 5
+"#;
+    fs::write(desk.path("go.zsh"), script).unwrap();
+    desk.ok("/bin/zsh -f go.zsh >&2");
+    let asked = desk.ok("cat asked");
+    assert!(asked.starts_with("pick -- --fresh\n"), "{asked}");
+    assert!(asked.ends_with("create -- words"), "{asked}");
+}
+
+#[test]
 fn the_app_starts_at_login_from_any_folder() {
     let desk = Desk::new();
     program(
