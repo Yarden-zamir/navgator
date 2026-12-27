@@ -179,4 +179,5 @@ pub const STEPS: &[Step] = &[
     ("cache and login", settings::app),
     ("the mouse does what the keys do", settings::mouse),
     ("a narrow window shows the settings alone", settings::narrow),
+    ("a menu fits into a low window", walk::low_menu),
 ];

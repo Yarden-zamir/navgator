@@ -73,7 +73,7 @@ impl Render for Shell {
             })
             .child(self.panes(rem, palette, cx))
             .child(self.footer(&ui, cx))
-            .children(self.above(&ui, cx))
+            .children(self.above(&ui, window, cx))
             .children(self.toast_layer(&ui, cx));
         if self.closing {
             page.with_animation("leave", Animation::new(FADE), |page, t| {
@@ -553,10 +553,10 @@ impl Shell {
         )
     }
 
-    fn above(&self, ui: &Ui, cx: &mut Context<Self>) -> Option<AnyElement> {
+    fn above(&self, ui: &Ui, window: &Window, cx: &mut Context<Self>) -> Option<AnyElement> {
         let card = match self.overlay.as_ref()? {
             Overlay::Menu(menu) if menu.place.is_some() => {
-                return Some(self.context_card(menu, ui, cx));
+                return Some(self.context_card(menu, ui, window, cx));
             }
             Overlay::Menu(menu) => self.menu_card(menu, ui, cx),
             Overlay::Actions(menu) => self.action_menu_card(menu, ui, cx),

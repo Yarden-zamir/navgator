@@ -334,6 +334,32 @@ pub fn menus(ui: &mut Ui) {
     assert_eq!(ui.query(), "");
 }
 
+/// The menu for the last rows of a low window has room for its last line.
+pub fn low_menu(_: &mut Ui) {
+    let low = size(px(480.), px(350.));
+    let mut ui = Ui::open(crate::demo::CONFIG, low);
+    for (x, y) in [(8., 300.), (463., 300.), (200., 54.)] {
+        let window = ui.window;
+        let at = point(px(x), px(y));
+        ui.cx
+            .simulate_mouse_down(window, at, MouseButton::Right, Modifiers::default());
+        ui.settle();
+        assert_eq!(ui.above(), "menu");
+        // Up from the first one is the last one.
+        ui.keys("up");
+        ui.shot("context-low");
+        let (list, last) = ui.with(|shell, _, _| {
+            let scroll = &shell.overlay_scroll;
+            let last = scroll.children_count() - 1;
+            let last = scroll.bounds_for_item(last).expect("a row");
+            (scroll.bounds(), last + scroll.offset())
+        });
+        assert!(list.bottom() <= low.height, "{list:?}");
+        assert!(last.bottom() <= list.bottom(), "{last:?} in {list:?}");
+        ui.keys("escape");
+    }
+}
+
 pub fn into_the_preview(ui: &mut Ui) {
     use navgator_app::shell::PaneId;
     let pane = |ui: &mut Ui| ui.with(|shell, _, _| shell.pane);
