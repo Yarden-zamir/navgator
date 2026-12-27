@@ -22,6 +22,12 @@ const PART: usize = 500;
 pub fn keep(repo: &Repo, going: &[PathBuf]) -> Result<Option<String>, Failed> {
     let mut mine = BTreeSet::new();
     for gitdir in going {
+        if !repo.head(gitdir, gitdir).is_known() {
+            return Err(Failed {
+                cause: format!("Cannot read the HEAD in {}", gitdir.display()),
+                cancelled: false,
+            });
+        }
         mine.extend(ids_of(repo, gitdir)?);
     }
     let mut others = HashSet::new();

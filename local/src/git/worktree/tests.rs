@@ -976,3 +976,42 @@ fn a_branch_of_a_worktree_that_is_away_does_not_move() {
     fs::rename(&away, &disk).expect("back");
     assert_eq!(desk.git_in(&reef, &["status", "--porcelain"]), "");
 }
+
+/// Git does not write a log when the config says so.
+#[test]
+fn a_head_without_a_log_stays_with_reftable_too() {
+    let desk = Desk::new();
+    let format = "--ref-format=reftable";
+    desk.git(".", &["init", "-q", "-b", "main", format, "table"]);
+    let table = desk.path("table");
+    desk.git_in(&table, &["config", "core.logAllRefUpdates", "false"]);
+    desk.commit(&table, "start");
+    let tree = desk.path("tree");
+    let path = tree.to_str().expect("text");
+    desk.git_in(&table, &["worktree", "add", "-q", "--detach", path]);
+    desk.commit(&tree, "only here");
+    let only = desk.git_in(&tree, &["rev-parse", "HEAD"]);
+    fs::remove_dir_all(&tree).expect("removed");
+    let say = prune(&repo(&table)).expect("pruned").say;
+    assert!(say.contains(&only), "{say}");
+    let kept = format!("{}/{only}", super::super::kept::KEPT);
+    assert_eq!(desk.git_in(&table, &["rev-parse", &kept]), only);
+}
+
+#[test]
+fn a_worktree_whose_head_nobody_can_read_is_not_forgotten() {
+    let desk = Desk::new();
+    let clone = desk.clone_of("acorn/tidepool");
+    let bad = plain(&clone, "bad").expect("a worktree");
+    let fine = plain(&clone, "fine").expect("a worktree");
+    let (linked, _) = repo(&clone).linked().expect("readable");
+    let bad_one = linked.iter().find(|one| one.path == bad);
+    let gitdir = bad_one.expect("it is there").gitdir.clone();
+    fs::write(gitdir.join("HEAD"), "").expect("written");
+    for tree in [&bad, &fine] {
+        fs::remove_dir_all(tree).expect("removed");
+    }
+    let say = prune(&repo(&clone)).expect("pruned").say;
+    assert_eq!(say, "Forgot 1 worktree.");
+    assert!(gitdir.exists());
+}

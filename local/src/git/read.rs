@@ -212,8 +212,9 @@ impl Repo {
     }
 
     /// The worktrees, wherever they are on this disk, and those that can be
-    /// forgotten. One whose disk is away, that someone locked, or that nobody
-    /// lets us read is in neither: it can come back.
+    /// forgotten. One whose disk is away, that someone locked, that nobody lets
+    /// us read, or whose HEAD says nothing is in neither: it can come back, or
+    /// would take commits with it.
     pub fn linked(&self) -> io::Result<(Vec<Checkout>, Vec<Lost>)> {
         let entries = match fs::read_dir(self.common.join("worktrees")) {
             Ok(entries) => entries,
@@ -245,7 +246,9 @@ impl Repo {
             };
             let (true, Ok(path)) = (points_back, folder.canonicalize()) else {
                 let locked = gitdir.join("locked").exists();
-                if !locked && folder.parent().is_some_and(Path::exists) {
+                // What it was on can be nowhere else.
+                let known = || self.head(&gitdir, &gitdir).is_known();
+                if !locked && folder.parent().is_some_and(Path::exists) && known() {
                     let folder = folder.to_path_buf();
                     lost.push(Lost { folder, gitdir });
                 }
@@ -321,7 +324,11 @@ impl Repo {
                 let args = ["symbolic-ref", "--short", "HEAD"];
                 match super::run::Git::at(folder).read(&args) {
                     Ok(branch) => Head::Branch(branch.trim().to_string()),
-                    Err(_) => Head::Detached(String::new()),
+                    Err(_) => {
+                        let id =
+                            super::run::Git::at(folder).read(&["rev-parse", "--verify", "HEAD"]);
+                        Head::Detached(id.unwrap_or_default().trim().to_string())
+                    }
                 }
             }
             Some(name) => Head::Branch(short(name).to_string()),
