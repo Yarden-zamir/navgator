@@ -43,10 +43,11 @@ export default defineApp(
           input: { cardId: CARD, workflow: "release.yml", inputs: { sha: "{event.sha}" } },
         },
       }),
-      // kitshn makes the release of the tag. It becomes the latest one once both files are there.
+      // kitshn makes the release of the tag. It becomes the latest one once both files are there. The pattern cannot say
+      // "numbers", so the script and the workflow refuse a tag such as v1.2.3-rc.1 before anything goes up.
       mac_app: subscribe({
         on: "github.tagged",
-        where: { match: { tag: "v*" } },
+        where: { match: { tag: "v*.*.*" } },
         runOn: MAC,
         run: "scripts/mac-build.sh release",
         files: ["dist/navgator-macos-aarch64.tar.gz", "dist/Navgator-macos-aarch64.zip"],

@@ -1,0 +1,123 @@
+//! The scripts of the shell, the release and the installer, away from GitHub
+//! and from the files of the user.
+
+use std::{
+    fs,
+    path::{Path, PathBuf},
+    process::{Command, Output},
+};
+use tempfile::{tempdir, TempDir};
+
+fn root() -> PathBuf {
+    let cli = Path::new(env!("CARGO_MANIFEST_DIR"));
+    cli.parent().unwrap().to_owned()
+}
+
+fn text(bytes: &[u8]) -> String {
+    String::from_utf8_lossy(bytes).trim_end().to_owned()
+}
+
+/// A repo with a remote, and stand-ins for programs in `bin`.
+struct Desk(TempDir);
+
+impl Desk {
+    fn new() -> Self {
+        let desk = Self(tempdir().unwrap());
+        fs::create_dir(desk.path("bin")).unwrap();
+        desk
+    }
+    /// The remote has v1.2.0 and one change after it.
+    fn released() -> Self {
+        let desk = Self::new();
+        desk.ok("git init -q --bare -b main remote.git && git init -q -b main work");
+        fs::write(desk.path("work/Cargo.toml"), "version = \"1.2.0\"\n").unwrap();
+        desk.ok(
+            "cd work && git remote add origin ../remote.git && git add . \
+             && git commit -qm 'feat: start' && git tag v1.2.0 && echo tide > code \
+             && git add . && git commit -qm 'fix: tide' && git push -q origin main v1.2.0",
+        );
+        desk
+    }
+    fn path(&self, name: &str) -> PathBuf {
+        self.0.path().join(name)
+    }
+    fn run(&self, script: &str) -> Output {
+        // The usual folders last: the fence of mac-build.sh has better ones.
+        let path = std::env::var("PATH").unwrap_or_default();
+        let path = format!("{}:{path}:/usr/bin:/bin", self.path("bin").display());
+        let mut command = Command::new("/bin/bash");
+        for name in ["AUTHOR", "COMMITTER"] {
+            command.env(format!("GIT_{name}_NAME"), "Test");
+            command.env(format!("GIT_{name}_EMAIL"), "test@example.invalid");
+        }
+        command
+            .args(["-c", script])
+            .current_dir(self.0.path())
+            .env("PATH", path)
+            .env("ROOT", root())
+            .env("S", root().join(".github/scripts"))
+            .env("HOME", self.0.path())
+            .env("GIT_CONFIG_GLOBAL", "/dev/null")
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .env_remove("GITHUB_OUTPUT")
+            .output()
+            .unwrap()
+    }
+    fn ok(&self, script: &str) -> String {
+        let out = self.run(script);
+        assert!(out.status.success(), "{script}\n{}", text(&out.stderr));
+        text(&out.stdout)
+    }
+    fn fails(&self, script: &str) -> String {
+        let out = self.run(script);
+        assert!(!out.status.success(), "{script}\n{}", text(&out.stdout));
+        text(&out.stderr)
+    }
+}
+
+const BUMP: &str = "cd work && bash $S/bump-version.sh navgator";
+
+#[test]
+fn a_version_that_was_set_by_hand_gets_only_its_tag() {
+    let desk = Desk::released();
+    desk.ok(
+        "cd work && echo 'version = \"2.0.0\"' > Cargo.toml && git commit -qam 'feat: reef' \
+         && git push -q origin main",
+    );
+    let before = desk.ok("git -C remote.git rev-parse main");
+    desk.ok(BUMP);
+    assert_eq!(
+        desk.ok("git -C remote.git rev-parse main v2.0.0^{}"),
+        format!("{before}\n{before}")
+    );
+}
+
+#[test]
+fn other_tags_are_no_releases() {
+    let desk = Desk::released();
+    desk.ok(
+        "cd work && for tag in version-test v9 v1.2.4-rc.1 v1.2.3.4 v01.3.0; do git tag $tag; done",
+    );
+    let notes = desk.ok("cd work && git tag v1.2.1 && bash $S/release-notes.sh v1.2.1");
+    assert!(notes.contains("Changes since v1.2.0."), "{notes}");
+    desk.ok("cd work && git tag -d v1.2.1");
+    let said = desk.ok(BUMP);
+    assert!(said.contains("version=1.2.1"), "{said}");
+}
+
+#[test]
+fn only_the_tag_of_its_own_version_is_built() {
+    let desk = Desk::released();
+    let check = |tag: &str| format!("cd work && . $S/release-tags.sh && check_release_tag {tag}");
+    desk.ok(&check("v1.2.0"));
+    for tag in [
+        "v1.2.0-rc.1",
+        "version-test",
+        "v1.2",
+        "1.2.0",
+        "v1.2.1",
+        "''",
+    ] {
+        assert!(!desk.fails(&check(tag)).is_empty(), "{tag}");
+    }
+}

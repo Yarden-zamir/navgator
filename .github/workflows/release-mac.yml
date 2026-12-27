@@ -28,6 +28,11 @@ jobs:
         with:
           ref: ${{ inputs.sha }}
           persist-credentials: false
+      - env:
+          TAG: ${{ inputs.tag }}
+        run: |
+          . .github/scripts/release-tags.sh
+          check_release_tag "$TAG"
       - uses: dtolnay/rust-toolchain@stable
         with:
           toolchain: "1.100.1"

@@ -47,7 +47,8 @@ jobs:
             exit 0
           fi
           # The website has its own way out: site.yml.
-          last="$(git tag --list 'v*' --sort=-v:refname | head -n1)"
+          . .github/scripts/release-tags.sh
+          last="$(newest_release_tag)"
           if [ -n "$last" ] && git diff --quiet "$last" HEAD -- . ':!site' ':!scripts/site-*'; then
             echo "Nothing but the website changed since $last."
             exit 0
