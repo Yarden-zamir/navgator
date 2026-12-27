@@ -864,7 +864,7 @@ impl Shell {
 
     /// Another window took the keyboard. The panel stays while it holds work
     /// that would be lost from sight.
-    fn blurred(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub fn blurred(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.unhold(cx);
         self.stop_recording(cx);
         let work = matches!(
@@ -921,6 +921,15 @@ impl Shell {
             }
             Some(Lead::Start(action, item)) => self.start(action, item, window, cx),
             Some(Lead::Moved(..) | Lead::Nowhere) | None => {}
+        }
+        // Such as an editor that the user started, and that has the keyboard
+        // now. Its run ends when the user closes it.
+        let opened = match &self.overlay {
+            Some(Overlay::Progress(id)) => self.is_performing(*id),
+            _ => false,
+        };
+        if opened && self.config.app.hide_on_blur {
+            self.close(window, cx);
         }
         cx.notify();
     }

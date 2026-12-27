@@ -3,18 +3,31 @@
 use super::{panel::is_offscreen, process::cache_folder};
 use gpui::{App, ClipboardItem};
 use navgator_core::{plugin::Effect, problem::Problem};
+use objc2::rc::autoreleasepool;
+use objc2_app_kit::NSWorkspace;
+use objc2_foundation::{NSString, NSURL};
 use std::{
-    fs,
-    os::unix::fs::PermissionsExt,
+    fs::{self, File},
+    os::unix::{
+        fs::{FileExt, PermissionsExt},
+        process::CommandExt,
+    },
     path::{Path, PathBuf},
     process::{self, Command, Stdio},
     sync::{
-        atomic::{AtomicU64, Ordering},
+        atomic::{AtomicBool, AtomicU64, Ordering},
         Mutex,
     },
 };
 
 static PERFORMED: Mutex<Vec<Effect>> = Mutex::new(Vec::new());
+static STAY_OPEN: AtomicBool = AtomicBool::new(false);
+
+/// For tests: from now on the programs do not end, as an editor whose window
+/// is open.
+pub fn stay_open(open: bool) {
+    STAY_OPEN.store(open, Ordering::SeqCst);
+}
 
 /// The effects that a test would have caused, since the last call.
 pub fn performed() -> Vec<Effect> {
@@ -29,22 +42,24 @@ pub fn perform(
     done: impl FnOnce(Result<String, Problem>) + Send + 'static,
 ) {
     if is_offscreen() {
+        let program = matches!(effect, Effect::Launch { .. } | Effect::Terminal { .. });
         PERFORMED
             .lock()
             .expect("no thread panics with the lock")
             .push(effect);
-        return done(Ok(String::new()));
-    }
-    match effect {
-        Effect::OpenUrl(url) => {
-            cx.open_url(&url);
+        if !program || !STAY_OPEN.load(Ordering::SeqCst) {
             done(Ok(String::new()));
         }
+        return;
+    }
+    match effect {
         Effect::Copy(text) => {
             cx.write_to_clipboard(ClipboardItem::new_string(text));
             done(Ok(String::new()));
         }
-        // A program may take its time, so it gets a thread of its own.
+        // macOS can hold up a start until the user allows it, and the program
+        // may run as long as it likes. So it gets a thread of its own, and only
+        // this thread waits for it: quitting the app leaves it alone.
         effect => {
             std::thread::spawn(move || done(run(&effect, terminal).map(|()| String::new())));
         }
@@ -69,12 +84,54 @@ fn run(effect: &Effect, terminal: Option<Vec<String>>) -> Result<(), Problem> {
             };
             in_terminal(&text, terminal)
         }
+        Effect::OpenUrl(url) => open(url),
         // `perform` and the shell did these.
-        Effect::OpenUrl(_) | Effect::Copy(_) | Effect::Action(_) => Ok(()),
+        Effect::Copy(_) | Effect::Action(_) => Ok(()),
     }
 }
 
-/// Run a program to its end. Its last words explain a failure.
+/// In the app that the user chose for such an address.
+fn open(url: &str) -> Result<(), Problem> {
+    let opened = autoreleasepool(|_| {
+        let url = NSURL::URLWithString(&NSString::from_str(url));
+        url.is_some_and(|url| NSWorkspace::sharedWorkspace().openURL(&url))
+    });
+    match opened {
+        true => Ok(()),
+        false => Err(Problem::new("Cannot open the address")
+            .because(format!("No app on this Mac opens {url}"))),
+    }
+}
+
+/// Takes what a program says. A pipe would end the program when the app quits
+/// first, and keep a thread when the program leaves a helper behind. Nobody
+/// else sees the file, and it goes with the last one who has it open.
+fn paper() -> std::io::Result<File> {
+    static NEXT: AtomicU64 = AtomicU64::new(0);
+    let folder = cache_folder().join("said");
+    let number = NEXT.fetch_add(1, Ordering::Relaxed);
+    let path = folder.join(format!("{}-{number}", process::id()));
+    fs::create_dir_all(&folder)?;
+    let mut options = File::options();
+    // Several programs can write into it, so each one adds to the end.
+    let file = options.read(true).append(true).create(true).open(&path)?;
+    fs::remove_file(&path)?;
+    Ok(file)
+}
+
+/// The end of it, which is enough for the last lines.
+fn read_end(paper: &File) -> String {
+    const MOST: u64 = 16 * 1024;
+    let size = paper.metadata().map_or(0, |about| about.len());
+    let mut bytes = vec![0; size.min(MOST) as usize];
+    // A message that cannot be read is no message.
+    let count = paper.read_at(&mut bytes, size.saturating_sub(MOST));
+    bytes.truncate(count.unwrap_or(0));
+    String::from_utf8_lossy(&bytes).trim().to_string()
+}
+
+/// Run a program to its end, whenever that is. Its last words explain a
+/// failure.
 fn launch(program: &str, args: &[String], folder: Option<&str>) -> Result<(), Problem> {
     let mut command = Command::new(program);
     command.args(args).stdin(Stdio::null());
@@ -85,7 +142,18 @@ fn launch(program: &str, args: &[String], folder: Option<&str>) -> Result<(), Pr
         }
         command.current_dir(folder);
     }
-    let output = command.output().map_err(|error| {
+    let papers = paper().and_then(|out| {
+        let err = paper()?;
+        // Not in the group of the app, which macOS can end as a whole.
+        command
+            .process_group(0)
+            .stdout(out.try_clone()?)
+            .stderr(err.try_clone()?);
+        Ok([err, out])
+    });
+    let papers =
+        papers.map_err(|error| Problem::new(format!("Cannot run {program}")).because(error))?;
+    let status = command.status().map_err(|error| {
         let title = if error.kind() == std::io::ErrorKind::NotFound {
             format!("{program} is not installed")
         } else {
@@ -93,14 +161,11 @@ fn launch(program: &str, args: &[String], folder: Option<&str>) -> Result<(), Pr
         };
         Problem::new(title).because(error)
     })?;
-    if output.status.success() {
+    if status.success() {
         return Ok(());
     }
-    let said = [&output.stderr, &output.stdout]
-        .into_iter()
-        .map(|text| String::from_utf8_lossy(text).trim().to_string())
-        .find(|text| !text.is_empty());
-    let lines = said.unwrap_or_else(|| output.status.to_string());
+    let said = papers.iter().map(read_end).find(|text| !text.is_empty());
+    let lines = said.unwrap_or_else(|| status.to_string());
     let last = lines.lines().rev().take(12).collect::<Vec<_>>();
     let last = last.into_iter().rev().collect::<Vec<_>>().join("\n");
     Err(Problem::new(format!("{program} failed"))
@@ -225,5 +290,29 @@ mod tests {
         assert!(problem.title.contains("not installed"), "{problem}");
         let problem = launch("/bin/ls", &[], Some("/no/such/folder")).expect_err("no folder");
         assert!(problem.to_string().contains("gone"), "{problem}");
+    }
+
+    /// The program ends before the helper that it leaves behind, and the helper
+    /// can still write when the app is gone.
+    #[test]
+    fn a_helper_that_stays_holds_up_nobody() {
+        let folder = std::env::temp_dir().join(format!("navgator helper {}", process::id()));
+        fs::create_dir_all(&folder).expect("a folder");
+        let text = "(until test -f go; do sleep 0.05; done; echo tide; echo $? > new; \
+                    mv new told) & exit 0";
+        let args = ["-c".to_string(), text.to_string()];
+        launch("/bin/sh", &args, folder.to_str()).expect("the program itself ended well");
+        assert!(!folder.join("told").exists(), "the helper still waits");
+        fs::write(folder.join("go"), "").expect("writable");
+        let start = std::time::Instant::now();
+        let told = loop {
+            if let Ok(told) = fs::read_to_string(folder.join("told")) {
+                break told;
+            }
+            assert!(start.elapsed().as_secs() < 60, "it ends");
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        };
+        assert_eq!(told.trim(), "0", "nothing breaks when it writes");
+        fs::remove_dir_all(&folder).expect("clean up");
     }
 }

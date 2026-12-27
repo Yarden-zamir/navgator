@@ -295,7 +295,8 @@ pub struct Outcome {
 pub enum Effect {
     OpenUrl(String),
     Copy(String),
-    /// Run a program without a window. It must end by itself.
+    /// Run a program without a window of ours. It may run as long as it likes,
+    /// also when the app is gone.
     Launch {
         program: String,
         #[serde(default)]
