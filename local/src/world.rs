@@ -231,6 +231,17 @@ impl World for Mac {
         self.write(place, name, &text)
     }
 
+    fn copy(&self, place: Place, from: &str, to: &str) -> Result<bool, Problem> {
+        let [from, to] = [from, to].map(|name| self.folder(place).join(name));
+        if fs::symlink_metadata(&to).is_ok() {
+            return Ok(false);
+        }
+        fs::copy(&from, &to).map_err(|error| {
+            Problem::new(format!("Cannot copy {}", from.display())).because(error)
+        })?;
+        Ok(true)
+    }
+
     fn list(&self, place: Place, folder: &str) -> Result<Vec<String>, Problem> {
         let path = self.folder(place).join(folder);
         let bad = |error: std::io::Error| {
@@ -591,5 +602,24 @@ mod tests {
             .expect_err("it is read-only");
         assert!(problem.to_string().contains("read-only"), "{problem}");
         assert_eq!(fs::read_to_string(&real).expect("readable"), "mine");
+    }
+
+    #[test]
+    fn a_config_that_is_no_text_can_go_aside() {
+        let folder = tempfile::tempdir().expect("a folder");
+        let mac = mac(folder.path());
+        let aside = || navgator_core::host::put_aside(&mac).expect("it goes aside");
+        assert_eq!(aside(), None);
+        let config = mac.folder(Place::Config);
+        fs::create_dir_all(config).expect("a folder");
+        for (bytes, name) in [
+            (b"\xff\xfe\x80", "config.old.toml"),
+            (b"\xff\xfe\x81", "config.old-2.toml"),
+            (b"abc", "config.old-3.toml"),
+        ] {
+            fs::write(config.join("config.toml"), bytes).expect("written");
+            assert_eq!(aside().as_deref(), Some(name));
+            assert_eq!(fs::read(config.join(name)).expect("readable"), bytes);
+        }
     }
 }
