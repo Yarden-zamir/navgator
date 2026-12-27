@@ -796,3 +796,18 @@ fn a_branch_that_someone_else_made_meanwhile_stays() {
     outcome.expect_err("it is theirs");
     assert!(repo(&clone).has_ref("refs/heads/tide"));
 }
+
+#[test]
+fn a_branch_can_have_the_name_of_a_pull_request() {
+    let desk = Desk::new();
+    let clone = desk.clone_of("acorn/tidepool");
+    desk.git_in(&clone, &["branch", "pr/7", "origin/feat/reef"]);
+    let tree = plain(&clone, "pr/7").expect("a worktree");
+    let text = |tree: &Path| fs::read_to_string(tree.join("file.txt")).expect("a file");
+    assert_eq!(text(&tree), "reef");
+    assert_eq!(text(&plain(&clone, "#7").expect("a worktree")), "proposal");
+    let origin = desk.origin("acorn/tidepool");
+    desk.git_in(&origin, &["branch", "pr/8", "feat/reef"]);
+    desk.git_in(&clone, &["fetch", "-q"]);
+    assert_eq!(text(&plain(&clone, "pr/8").expect("a worktree")), "reef");
+}

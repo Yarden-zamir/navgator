@@ -24,7 +24,15 @@ impl Want {
             return Err("Name a branch, or a pull request such as #12".to_string());
         }
         let remote = || repo.remote_name().map(str::to_string);
-        if let Some(number) = pull_number(text) {
+        // Someone can call a branch `pr/12` too.
+        let is_branch = || {
+            repo.has_ref(&format!("refs/heads/{text}"))
+                || repo
+                    .remote_names()
+                    .any(|remote| repo.has_ref(&format!("refs/remotes/{remote}/{text}")))
+        };
+        let number = pull_number(text).filter(|_| !text.starts_with("pr/") || !is_branch());
+        if let Some(number) = number {
             let remote = remote().ok_or("This repo has no remote, so it has no pull requests")?;
             if let Some((theirs, ours)) = Remote::parse(text).zip(repo.remote()) {
                 let theirs = theirs.same_as();
