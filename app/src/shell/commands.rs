@@ -279,7 +279,9 @@ impl Shell {
             self.set_search("", window, cx);
             return self.pick(pick, window, cx);
         }
-        if list.lines.get(list.at) == Some(&crate::list::Line::Add) {
+        // An empty list has only the button for the first source.
+        let first = list.lines.is_empty() && !list.busy && list.search.read(cx).is_empty();
+        if first || list.lines.get(list.at) == Some(&crate::list::Line::Add) {
             return self.open_settings(Section::Sources, window, cx);
         }
         if list.waiting().is_some() {

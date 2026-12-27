@@ -746,6 +746,20 @@ pub fn theme_files(_: &mut Ui) {
     assert_eq!(ui.host.config().look.theme, "quiet");
 }
 
+pub fn first_source(_: &mut Ui) {
+    let (mut ui, _) = open_with("sources = []\n", size(px(1280.), px(800.)));
+    assert!(ui.rows().is_empty());
+    ui.text("tide");
+    ui.keys("enter");
+    assert_eq!(
+        ui.above(),
+        "nothing",
+        "a search without a result adds no source"
+    );
+    ui.keys("cmd-a backspace enter");
+    assert_eq!(ui.above(), "settings");
+}
+
 pub fn plugins(_: &mut Ui) {
     let (mut ui, world) = open_with(CONFIG, size(px(1280.), px(800.)));
     section(&mut ui, Section::Plugins);
