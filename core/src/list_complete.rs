@@ -1,6 +1,6 @@
 //! Autocomplete suggestions and finished-chip detection for the search box.
 
-use crate::{catalog::Catalog, rank};
+use crate::{catalog::Catalog, query::quoted, rank};
 use std::{
     collections::{BTreeMap, HashSet},
     ops::Range,
@@ -75,50 +75,52 @@ pub fn complete(catalog: &Catalog, text: &str, cursor: usize) -> Vec<Completion>
         _ => ("", raw),
     };
 
-    let (prefix_str, value_prefix, counts, quote_spaces) =
-        if let Some(rest) = body.strip_prefix('#') {
-            ("#", strip_quotes(rest), collect_tags(catalog), true)
-        } else if let Some(rest) = body.strip_prefix('@') {
-            ("@", strip_quotes(rest), collect_scopes(catalog), true)
-        } else if let Some((key, rest)) = body
-            .split_once(':')
-            .filter(|(k, _)| !k.is_empty() && k.chars().all(|ch| ch.is_ascii_lowercase()))
-        {
-            // Support multi-value `|` lists: complete only the segment after the last `|`.
-            let (kept, needle) = match rest.rsplit_once('|') {
-                Some((head, tail)) => (format!("{head}|"), strip_quotes(tail)),
-                None => (String::new(), strip_quotes(rest)),
-            };
-            let counts = match key {
-                "is" => collect_flags(catalog),
-                "in" => collect_sources(catalog),
-                "kind" => collect_kinds(catalog),
-                "has" => collect_files(catalog),
-                _ => collect_fact(catalog, key),
-            };
-            let replace_start = token_range.start;
-            let prefix = format!("{neg}{key}:{kept}");
-            return rank_completions(
-                replace_start..token_range.end,
-                &prefix,
-                needle,
-                counts,
-                key == "has",
-            );
-        } else {
-            return Vec::new();
+    let (prefix, kept, needle, counts) = if let Some(rest) = body.strip_prefix('#') {
+        (
+            "#".to_string(),
+            String::new(),
+            strip_quotes(rest),
+            collect_tags(catalog),
+        )
+    } else if let Some(rest) = body.strip_prefix('@') {
+        (
+            "@".to_string(),
+            String::new(),
+            strip_quotes(rest),
+            collect_scopes(catalog),
+        )
+    } else if let Some((key, rest)) = body
+        .split_once(':')
+        .filter(|(k, _)| !k.is_empty() && k.chars().all(|ch| ch.is_ascii_lowercase()))
+    {
+        // Support multi-value `|` lists: complete only the segment after the last `|`.
+        let (kept, needle) = match rest.rsplit_once('|') {
+            // The quotes go around the whole list again.
+            Some((head, tail)) => (format!("{}|", head.replace('"', "")), strip_quotes(tail)),
+            None => (String::new(), strip_quotes(rest)),
         };
+        let counts = match key {
+            "is" => collect_flags(catalog),
+            "in" => collect_sources(catalog),
+            "kind" => collect_kinds(catalog),
+            "has" => collect_files(catalog),
+            _ => collect_fact(catalog, key),
+        };
+        (format!("{key}:"), kept, needle, counts)
+    } else {
+        return Vec::new();
+    };
 
-    let prefix = format!("{neg}{prefix_str}");
-    rank_completions(token_range, &prefix, value_prefix, counts, quote_spaces)
+    let prefix = format!("{neg}{prefix}");
+    rank_completions(token_range, &prefix, &kept, needle, counts)
 }
 
 fn rank_completions(
     range: Range<usize>,
     prefix: &str,
+    kept: &str,
     needle: &str,
     counts: BTreeMap<String, usize>,
-    quote_spaces: bool,
 ) -> Vec<Completion> {
     let mut scored: Vec<(i32, usize, String)> = Vec::new();
     for (value, count) in counts {
@@ -144,11 +146,6 @@ fn rank_completions(
     scored
         .into_iter()
         .map(|(_, count, value)| {
-            let formatted = if quote_spaces && value.contains(char::is_whitespace) {
-                format!("{prefix}\"{value}\"")
-            } else {
-                format!("{prefix}{value}")
-            };
             let about = if count == 1 {
                 "1 item".to_string()
             } else {
@@ -156,7 +153,7 @@ fn rank_completions(
             };
             Completion {
                 range: range.clone(),
-                text: formatted,
+                text: format!("{prefix}{}", quoted(&format!("{kept}{value}"))),
                 about,
             }
         })
@@ -453,5 +450,28 @@ mod tests {
                 value: "rust".to_string(),
             }
         );
+    }
+
+    #[test]
+    fn a_value_with_spaces_stays_one_filter() {
+        let mut item = Item::new(ItemId::path("/code/reef"), kind::REPO, "reef");
+        item.facts
+            .insert("lang".to_string(), "Jupyter Notebook".to_string());
+        let cat = build([("My Projects", &item)], &Marks::new(), &[], 0);
+        for (typed, text) in [
+            ("in:My", "in:\"My Projects\""),
+            ("!lang:jup", "!lang:\"Jupyter Notebook\""),
+            ("lang:Rust|jup", "lang:\"Rust|Jupyter Notebook\""),
+            (
+                "lang:\"Visual Basic|jup",
+                "lang:\"Visual Basic|Jupyter Notebook\"",
+            ),
+        ] {
+            let found = complete(&cat, typed, typed.len());
+            assert_eq!(found[0].text, text);
+            let query = crate::query::Query::parse(text);
+            assert_eq!(query.terms.len(), 1);
+            assert_eq!(query.to_string(), text);
+        }
     }
 }
