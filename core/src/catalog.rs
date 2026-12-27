@@ -185,10 +185,11 @@ impl Catalog {
                 }
             }
         }
-        for (at, entry) in self.entries.iter().enumerate() {
-            if entry.item.tier == Tier::Here {
-                continue;
-            }
+        // The nearest first, so that it keeps its id.
+        let mut pages = self.entries.iter().enumerate().collect::<Vec<_>>();
+        pages.retain(|(_, entry)| entry.item.tier != Tier::Here);
+        pages.sort_by_key(|(_, entry)| entry.item.tier as u8);
+        for (at, entry) in pages {
             let names = &entry.item.same_as;
             if let Some(clones) = names.iter().find_map(|name| here.get(name.as_str())) {
                 into[at].clone_from(clones);
@@ -471,5 +472,17 @@ mod tests {
         assert_eq!((&entry.note, Some(entry.hidden)), (&said.note, said.hidden));
         assert_eq!(entry.note.as_deref(), Some("near"));
         assert_eq!(entry.item.tags, ["sea"], "the other name fills the gaps");
+    }
+
+    #[test]
+    fn the_nearest_of_two_pages_keeps_its_id() {
+        let theirs = item("a:tide", None, Tier::Others, "git:x/tide");
+        let mine = item("b:tide", None, Tier::Mine, "git:x/tide");
+        let same = item("c:tide", None, Tier::Mine, "git:x/tide");
+        let found = [("a", &theirs), ("b", &mine), ("c", &same)];
+        let catalog = build(found, &Marks::new(), &[], 0);
+        assert_eq!(catalog.entries.len(), 1);
+        let entry = catalog.get(&theirs.id).expect("it is there");
+        assert_eq!((&entry.item.id, entry.item.tier), (&mine.id, Tier::Mine));
     }
 }
