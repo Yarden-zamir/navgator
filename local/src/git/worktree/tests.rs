@@ -811,3 +811,24 @@ fn a_branch_can_have_the_name_of_a_pull_request() {
     desk.git_in(&clone, &["fetch", "-q"]);
     assert_eq!(text(&plain(&clone, "pr/8").expect("a worktree")), "reef");
 }
+
+#[test]
+fn an_ignored_file_can_have_a_line_break_in_its_name() {
+    let desk = Desk::new();
+    let clone = desk.clone_of("acorn/tidepool");
+    let tree = plain(&clone, "feat/reef").expect("a worktree");
+    fs::create_dir_all(tree.join("a")).expect("a folder");
+    fs::write(tree.join("a/.gitignore"), "x*\n").expect("written");
+    desk.git_in(&tree, &["add", "a"]);
+    desk.git_in(&tree, &["commit", "-q", "-m", "ignore"]);
+    desk.git_in(&tree, &["push", "-q", "origin", "HEAD"]);
+    fs::write(tree.join("a/x\ny"), "").expect("written");
+    let ask = gone(&tree, &Values::new()).expect_err("it asks");
+    // A yes for that name is none for the parts of it.
+    fs::rename(tree.join("a/x\ny"), tree.join("a/x")).expect("moved");
+    let other = gone(&tree, &ask.fixes[0].values).expect_err("another file");
+    fs::rename(tree.join("a/x"), tree.join("a/x\ny")).expect("moved");
+    gone(&tree, &other.fixes[0].values).expect_err("not this one");
+    gone(&tree, &ask.fixes[0].values).expect("agreed");
+    assert!(!tree.exists());
+}

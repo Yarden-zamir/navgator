@@ -640,7 +640,9 @@ pub fn remove(
             return Err(keep(format!("{what}: {}", some(files))));
         }
     }
-    let ignored = only.ignored;
+    // A name can have a line break, and the yes has one name in each line.
+    let one_line = |name: &String| name.replace('\\', "\\\\").replace('\n', "\\n");
+    let ignored = only.ignored.iter().map(one_line).collect::<Vec<_>>();
 
     say("Looking for commits that are only here");
     let Some(branch) = checkout.branch() else {
