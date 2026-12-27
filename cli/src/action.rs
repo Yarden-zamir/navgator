@@ -79,7 +79,13 @@ pub fn all(host: &Host, item: Option<&Item>) -> Vec<Action> {
     all
 }
 
-pub fn run(session: &Session, item: Option<&Item>, id: &str, args: &[String]) -> Result<()> {
+pub fn run(
+    session: &Session,
+    item: Option<&Item>,
+    id: &str,
+    args: &[String],
+    yes: bool,
+) -> Result<()> {
     let actions = all(&session.host, item);
     let matches = actions
         .iter()
@@ -93,7 +99,7 @@ pub fn run(session: &Session, item: Option<&Item>, id: &str, args: &[String]) ->
         }
         .into());
     };
-    go(session, item, action, args, 0)
+    go(session, item, action, args, yes, 0)
 }
 
 /// Run an action with these arguments, and the one it hands over to.
@@ -102,11 +108,12 @@ fn go(
     item: Option<&Item>,
     action: &Action,
     args: &[String],
+    yes: bool,
     turns: usize,
 ) -> Result<()> {
     let host = &session.host;
     if let Some(question) = &action.confirm {
-        if !args.iter().any(|a| a == "--yes") {
+        if !yes {
             return Err(format!("{question} Pass --yes to confirm.").into());
         }
     }
@@ -117,7 +124,7 @@ fn go(
         }
     }
     values.extend(action.values.clone());
-    for arg in args.iter().filter(|a| *a != "--yes") {
+    for arg in args {
         let (k, v) = arg.split_once('=').ok_or("expected key=value")?;
         values.insert(k.into(), v.into());
     }
@@ -161,7 +168,7 @@ fn go(
                     let next = host.complete(item, &next).ok_or_else(|| {
                         format!("no plugin offers {}:{} here", next.plugin, next.id)
                     })?;
-                    return go(session, item, &next, args, turns + 1);
+                    return go(session, item, &next, args, yes, turns + 1);
                 }
                 effect => perform(effect)?,
             }

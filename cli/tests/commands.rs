@@ -398,6 +398,58 @@ fn said(out: &Output) -> String {
 }
 
 #[test]
+fn words_that_look_like_options_stay_words() {
+    let h = Home::new();
+    let dir = h.path().join("cache");
+    fs::create_dir(&dir).unwrap();
+    let server = UnixListener::bind(dir.join("app.sock")).unwrap();
+    let job = thread::spawn(move || {
+        let asked = |(socket, _): (std::os::unix::net::UnixStream, _)| {
+            let mut line = String::new();
+            BufReader::new(&socket).read_line(&mut line).unwrap();
+            writeln!(&socket, "{}", json!("cancelled")).unwrap();
+            let ask = serde_json::from_str::<Value>(&line).unwrap();
+            let text = ask.pointer("/pick/query").or(ask.pointer("/make/text"));
+            text.unwrap().as_str().unwrap().to_owned()
+        };
+        (0..5)
+            .map(|_| asked(server.accept().unwrap()))
+            .collect::<Vec<_>>()
+    });
+    for args in [
+        &["pick", "--fresh"][..],
+        &["create", "--fresh"],
+        &["pick", "--", "--fresh"],
+        &["create", "--", "--"],
+        &["--fresh", "pick", "a", "--fresh"],
+    ] {
+        assert_eq!(h.exec(args).status.code(), Some(130), "{args:?}");
+    }
+    assert_eq!(
+        job.join().unwrap(),
+        ["--fresh", "--fresh", "--fresh", "--", "a --fresh"]
+    );
+    h.ok(&["plugin", "new", "acorn"]);
+    h.ok(&["source", "add", "acorn"]);
+    let id = "acorn:acorn";
+    let note = |args: &[&str]| {
+        h.ok(args);
+        h.ok(&["note", id])
+    };
+    assert_eq!(
+        note(&["--fresh", "note", id, "keep", "--fresh"]),
+        "keep --fresh"
+    );
+    assert_eq!(note(&["note", id, "--fresh"]), "--fresh");
+    assert_eq!(note(&["note", "--fresh", id, "--", "--fresh"]), "--fresh");
+    // Where it is an option, it may come anywhere before the marker.
+    assert_eq!(h.json(&["list", "--fresh", "--json"])[0]["id"], id);
+    assert_eq!(h.ok(&["list", "--", "--json"]), "acorn:acorn\tAcorn");
+    assert_eq!(h.json(&["show", id, "--fresh"])["id"], id);
+    h.fails(&["list", "--unknown"]);
+}
+
+#[test]
 fn a_reader_that_left_is_no_crash() {
     let h = Home::new();
     for (args, both) in [

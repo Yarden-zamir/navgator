@@ -66,20 +66,37 @@ const HELP: &str = "Usage: navgator list [QUERY] [--json|--tsv]
          config get [KEY] | set KEY VALUE | path | check | schema | fresh
          plugin list | new ID | check DIR
          --fresh asks slow sources such as GitHub again. Without it you see
-         what they brought last.";
+         what they brought last. In the text of pick, create and note it is
+         only a word. After -- nothing is an option.";
+
+/// Take the options in `known` out of `args`, up to a `--`. The rest are words,
+/// whatever they look like.
+fn options<'a>(args: &'a [String], known: &[&str]) -> (Vec<&'a str>, Vec<String>) {
+    let end = args.iter().position(|arg| arg == "--");
+    let (before, after) = match end {
+        Some(at) => (&args[..at], &args[at + 1..]),
+        None => (args, &[][..]),
+    };
+    let (found, words) = before
+        .iter()
+        .partition::<Vec<_>, _>(|arg| known.contains(&arg.as_str()));
+    let words = words.into_iter().chain(after).cloned().collect();
+    (found.into_iter().map(String::as_str).collect(), words)
+}
+
+/// Words that a person wrote. Only a `--` before them is none of them.
+fn text(args: &[String]) -> String {
+    match args {
+        [first, rest @ ..] if first == "--" => rest,
+        all => all,
+    }
+    .join(" ")
+}
 
 fn main() -> ExitCode {
-    let mut args = std::env::args().skip(1).collect::<Vec<_>>();
-    let count = args.len();
-    // In a note it is only a word.
-    let mut at = 0;
-    let note = args.first().is_some_and(|first| first == "note");
-    args.retain(|arg| {
-        at += 1;
-        arg != "--fresh" || note && at > 1
-    });
-    let fresh = args.len() < count;
-    match command(&args, fresh) {
+    let args = std::env::args().skip(1).collect::<Vec<_>>();
+    let fresh = args.iter().take_while(|arg| *arg == "--fresh").count();
+    match command(&args[fresh..], fresh > 0) {
         Ok(()) => ExitCode::SUCCESS,
         Err(e) => {
             if !e.is::<NoReader>() {
@@ -90,7 +107,7 @@ fn main() -> ExitCode {
     }
 }
 
-fn command(args: &[String], fresh: bool) -> Result<()> {
+fn command(args: &[String], mut fresh: bool) -> Result<()> {
     let Some((cmd, args)) = args.split_first() else {
         say!("{HELP}");
         return Ok(());
@@ -102,21 +119,14 @@ fn command(args: &[String], fresh: bool) -> Result<()> {
             return Ok(());
         }
         ("config" | "source" | "rule" | "action", _) => return config::command(&mac, cmd, args),
-        ("pick", _) => {
-            return remote::send(
-                &mac,
-                Request::Pick {
-                    query: args.join(" "),
-                },
-            )
-        }
+        ("pick", _) => return remote::send(&mac, Request::Pick { query: text(args) }),
         ("create", _) => {
             // A folder that is gone is no reason to refuse.
             let near = std::env::current_dir().ok();
             return remote::send(
                 &mac,
                 Request::Make {
-                    text: args.join(" "),
+                    text: text(args),
                     path: near.map(|near| near.to_string_lossy().into_owned()),
                 },
             );
@@ -141,6 +151,29 @@ fn command(args: &[String], fresh: bool) -> Result<()> {
         ("list", _) | ("show" | "actions" | "hide" | "tag" | "note" | "run", [_, ..]) => (),
         _ => return Err(HELP.into()),
     }
+    let (found, args) = match cmd.as_str() {
+        // The text of a note starts after the ID.
+        "note" => {
+            let id = args.iter().take_while(|arg| *arg == "--fresh").count();
+            (vec!["--fresh"; id.min(1)], args[id..].to_vec())
+        }
+        "list" => {
+            let known = ["--fresh", "--json", "--tsv"];
+            let mut before = args.iter().take_while(|arg| *arg != "--");
+            let odd = |arg: &&String| arg.starts_with("--") && !known.contains(&arg.as_str());
+            if let Some(flag) = before.find(odd) {
+                return Err(format!("unexpected option {flag}").into());
+            }
+            options(args, &known)
+        }
+        "run" => options(args, &["--fresh", "--yes"]),
+        _ => options(args, &["--fresh"]),
+    };
+    fresh |= found.contains(&"--fresh");
+    let yes = found.contains(&"--yes");
+    if cmd != "list" && args.is_empty() {
+        return Err(HELP.into());
+    }
     let session = Session::start(mac, fresh)?;
     session.drain();
     let host = &session.host;
@@ -153,7 +186,7 @@ fn command(args: &[String], fresh: bool) -> Result<()> {
         }
     }
     if cmd == "list" {
-        list(host, args)?;
+        list(host, &found, &args)?;
         if failed {
             return Err("some sources failed, results may be stale".into());
         }
@@ -165,7 +198,7 @@ fn command(args: &[String], fresh: bool) -> Result<()> {
                 say!("{}", serde_json::to_string(&host.creators(None))?);
                 return Ok(());
             }
-            ("run", [name, rest @ ..]) => return action::run(&session, None, name, rest),
+            ("run", [name, rest @ ..]) => return action::run(&session, None, name, rest, yes),
             _ => (),
         }
     }
@@ -186,7 +219,7 @@ fn command(args: &[String], fresh: bool) -> Result<()> {
             let actions = action::all(host, Some(item));
             say!("{}", serde_json::to_string(&actions)?)
         }
-        ("run", [name, rest @ ..]) => action::run(&session, Some(item), name, rest)?,
+        ("run", [name, rest @ ..]) => action::run(&session, Some(item), name, rest, yes)?,
         ("tag", []) => say!("{}", json!(item.tags)),
         ("tag", changes) => {
             let name = |change: &str| change.trim_start_matches(['+', '-', '#']).to_string();
@@ -207,8 +240,8 @@ fn command(args: &[String], fresh: bool) -> Result<()> {
             })?;
         }
         ("note", []) => say!("{}", entry.note.as_deref().unwrap_or_default()),
-        ("note", text) => {
-            let text = text.join(" ");
+        ("note", words) => {
+            let text = text(words);
             host.mark(id, |m| m.note = (!text.is_empty()).then_some(text))?
         }
         ("hide", [] | [_]) => {
@@ -247,17 +280,11 @@ fn rows(host: &Host, text: String) -> Vec<Value> {
         .collect()
 }
 
-fn list(host: &Host, args: &[String]) -> Result<()> {
-    let mut format = "";
-    let mut words = Vec::new();
-    for arg in args {
-        match arg.as_str() {
-            "--json" | "--tsv" if format.is_empty() => format = arg,
-            flag if flag.starts_with("--") => {
-                return Err(format!("unexpected option {flag}").into())
-            }
-            word => words.push(word),
-        }
+fn list(host: &Host, found: &[&str], words: &[String]) -> Result<()> {
+    let mut formats = found.iter().filter(|flag| **flag != "--fresh");
+    let format = formats.next().copied().unwrap_or_default();
+    if let Some(flag) = formats.next() {
+        return Err(format!("unexpected option {flag}").into());
     }
     let rows = rows(host, words.join(" "));
     if format == "--json" {
