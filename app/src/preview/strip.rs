@@ -77,6 +77,8 @@ impl Slot {
 pub struct Strip {
     slots: Vec<Slot>,
     active: Option<String>,
+    /// The user wants this one as soon as it shows.
+    wish: Option<String>,
     /// The user chose a tab, so nothing moves by itself any more.
     pub touched: bool,
 }
@@ -159,6 +161,11 @@ impl Strip {
         let at = self.at();
         let result = change(self);
         let shown = self.visible();
+        let here = |key: &String| shown.iter().any(|slot| slot.key == *key);
+        if self.wish.as_ref().is_some_and(here) {
+            self.active = self.wish.take();
+            return result;
+        }
         let still = shown
             .iter()
             .any(|slot| Some(slot.key.as_str()) == self.active.as_deref());
@@ -180,10 +187,18 @@ impl Strip {
     /// The user goes to the tab at this place.
     pub fn pick(&mut self, at: usize) {
         self.touched = true;
+        self.wish = None;
         self.active = self.visible().get(at).map(|slot| slot.key.clone());
         if let Some(key) = self.active.clone() {
             self.change_slot(&key, |slot| slot.news = false);
         }
+    }
+
+    /// The user chose this one before. It can take a moment to show.
+    pub fn wish(&mut self, key: &str) {
+        self.touched = true;
+        self.wish = Some(key.to_string());
+        self.change(|_| ());
     }
 
     /// The user goes to the next or the previous tab.
@@ -326,6 +341,18 @@ mod tests {
         assert_eq!(show(&strip), "readme git *site");
         strip.step(1);
         assert_eq!(show(&strip), "*readme git site");
+    }
+
+    #[test]
+    fn a_wish_waits_for_its_tab() {
+        let mut strip = strip(&["readme", "git", "maybe-site"]);
+        strip.wish("p/maybe-site");
+        assert_eq!(show(&strip), "*readme git");
+        answer(&mut strip, "p/maybe-site", site(), true);
+        assert_eq!(show(&strip), "readme git *maybe-site");
+        strip.wish("p/gone");
+        strip.pick(1);
+        assert_eq!(show(&strip), "readme *git maybe-site");
     }
 
     #[test]

@@ -81,6 +81,11 @@ impl Shell {
             // There is nothing to see beside a row that is no item.
             Command::LookInside if self.preview.read(cx).item.is_none() => {}
             Command::LookInside => self.focus(PaneId::Preview, window, cx),
+            Command::Pin => self.pin(window, cx),
+            tab if Command::TABS.contains(&tab) => {
+                let at = Command::TABS.iter().position(|one| *one == tab);
+                self.go_to_tab(at.unwrap_or(0), cx);
+            }
             Command::ContextMenu => self.context_here(window, cx),
             Command::WidePreview => {
                 let wide = !self.wide;
@@ -144,6 +149,53 @@ impl Shell {
             // The list, the preview, a menu or a form does these.
             _ => {}
         }
+        cx.notify();
+    }
+
+    /// The tabs of both rows count as one line.
+    fn go_to_tab(&mut self, at: usize, cx: &mut Context<Self>) {
+        let upper = self.preview.read(cx).shown().len();
+        let (preview, at) = match at.checked_sub(upper) {
+            Some(at) => (self.below.clone(), at),
+            None => (self.preview.clone(), at),
+        };
+        preview.update(cx, |preview, cx| {
+            if at < preview.shown().len() {
+                preview.pick(at, cx);
+            }
+        });
+    }
+
+    /// Keep the preview in the lower row while the user looks at other items.
+    /// The upper row then has all previews, or some could not be compared.
+    fn pin(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.below.read(cx).pinned().is_some() {
+            return self.unpin(window, cx);
+        }
+        let preview = self.preview_of(self.pane).read(cx);
+        let (Some(item), Some(key)) = (preview.item.clone(), preview.tab()) else {
+            return self.say("There is no preview to keep", window, cx);
+        };
+        self.below
+            .update(cx, |below, cx| below.pin(Some((item, key)), cx));
+        self.preview
+            .update(cx, |preview, cx| preview.set_whole(true, cx));
+        self.focus(PaneId::List, window, cx);
+    }
+
+    pub(super) fn unpin(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.below.read(cx).pinned().is_none() {
+            return;
+        }
+        let item = self.preview.read(cx).item.clone();
+        self.below.update(cx, |below, cx| {
+            below.pin(None, cx);
+            // Its row starts over with the selected item.
+            below.show(None, window, cx);
+            below.show(item, window, cx);
+        });
+        self.preview
+            .update(cx, |preview, cx| preview.set_whole(false, cx));
         cx.notify();
     }
 
@@ -274,7 +326,7 @@ impl Shell {
                 let search = self.list.read(cx).search.clone();
                 search.update(cx, |search, cx| search.swap(off, on, window, cx));
             }
-            Pick::Tab(pane, key, what) => self.do_tab(pane, &key, &what, window, cx),
+            Pick::Tab(pane, key, what) => self.do_tab(pane, &key, &what, cx),
         }
     }
 

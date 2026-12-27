@@ -191,7 +191,7 @@ pub fn commands(
     let mut choices = Command::ALL
         .iter()
         .filter(|command| matches!(command.place(), Where::Always | Where::List))
-        .filter(|command| !hidden.contains(command))
+        .filter(|command| !hidden.contains(command) && !Command::TABS.contains(command))
         .map(|&command| Choice::command(command, ui))
         .collect::<Vec<_>>();
     if let Some(item) = item {

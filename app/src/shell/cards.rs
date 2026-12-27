@@ -283,6 +283,11 @@ impl Shell {
             let mut lines: Vec<KeyLine> = Vec::new();
             for (_, chord, bound) in keymap.all().filter(|(at, ..)| *at == place) {
                 let name = match bound {
+                    // The first and the last one say it for all.
+                    Bound::Command(Command::Tab1 | Command::Tab9) => {
+                        "Go to a preview by its number".to_string()
+                    }
+                    Bound::Command(command) if Command::TABS.contains(command) => continue,
                     Bound::Command(command) => command.title().to_string(),
                     Bound::Action(id) => names.get(id).unwrap_or(id).clone(),
                     Bound::Off => continue,

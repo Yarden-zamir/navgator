@@ -171,6 +171,16 @@ commands! {
     FocusPreview "focus-preview" "Go to the preview" "\u{f06e}" Always ["cmd+2"];
     NextTab "next-tab" "Next preview" "\u{f061}" Always ["cmd+shift+]", "ctrl+tab"];
     PreviousTab "previous-tab" "Previous preview" "\u{f060}" Always ["cmd+shift+[", "ctrl+shift+tab"];
+    Tab1 "tab-1" "Preview 1" "\u{f06e}" Always ["alt+1"];
+    Tab2 "tab-2" "Preview 2" "\u{f06e}" Always ["alt+2"];
+    Tab3 "tab-3" "Preview 3" "\u{f06e}" Always ["alt+3"];
+    Tab4 "tab-4" "Preview 4" "\u{f06e}" Always ["alt+4"];
+    Tab5 "tab-5" "Preview 5" "\u{f06e}" Always ["alt+5"];
+    Tab6 "tab-6" "Preview 6" "\u{f06e}" Always ["alt+6"];
+    Tab7 "tab-7" "Preview 7" "\u{f06e}" Always ["alt+7"];
+    Tab8 "tab-8" "Preview 8" "\u{f06e}" Always ["alt+8"];
+    Tab9 "tab-9" "Preview 9" "\u{f06e}" Always ["alt+9"];
+    Pin "pin-preview" "Keep this preview in sight" "\u{f08d}" Always ["cmd+d"];
     WidePreview "wide-preview" "Widen the preview" "\u{f065}" Always ["cmd+shift+enter"];
     ReloadPreview "reload-preview" "Reload this preview" "\u{f021}" Preview ["cmd+shift+r"];
     AddPreview "add-preview" "Add and arrange previews" "\u{f067}" Always ["cmd+p"];
@@ -206,6 +216,21 @@ commands! {
     MoveUp "move-up" "Move up" "\u{f062}" Settings ["alt+up"];
     MoveDown "move-down" "Move down" "\u{f063}" Settings ["alt+down"];
     EditEntry "edit-entry" "Edit this entry" "\u{f044}" Menu ["cmd+e"];
+}
+
+impl Command {
+    /// One for each preview that the user sees, from the first on.
+    pub const TABS: [Self; 9] = [
+        Self::Tab1,
+        Self::Tab2,
+        Self::Tab3,
+        Self::Tab4,
+        Self::Tab5,
+        Self::Tab6,
+        Self::Tab7,
+        Self::Tab8,
+        Self::Tab9,
+    ];
 }
 
 /// What a key does: a command, an action of the config, or nothing.

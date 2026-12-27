@@ -1,7 +1,7 @@
 //! Everything there is, merged and ruled: what the front end lists.
 
 use crate::{
-    config::{self, Rule},
+    config::{self, Arrangement, Rule},
     item::{Item, ItemId, Tier},
     problem::Problem,
     query::{Around, Query},
@@ -99,6 +99,9 @@ pub struct Mark {
     pub opened: Option<i64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub hidden: Option<bool>,
+    /// The rows of its previews, when they are not those of other items.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub previews: Option<Arrangement>,
 }
 
 pub type Marks = BTreeMap<ItemId, Mark>;
@@ -113,6 +116,7 @@ impl Mark {
             all.note = all.note.or_else(|| mark.note.clone());
             all.name = all.name.or_else(|| mark.name.clone());
             all.hidden = all.hidden.or(mark.hidden);
+            all.previews = all.previews.or_else(|| mark.previews.clone());
             all.opened = all.opened.max(mark.opened);
         }
         all

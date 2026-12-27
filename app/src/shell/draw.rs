@@ -3,8 +3,9 @@
 use super::{Again, Lead, Overlay, PaneId, Shell, FADE};
 use crate::{
     choice::sign,
-    components::{problem_card, scrim, spinner, toast, Button, Dialog, Kind},
+    components::{problem_card, scrim, spinner, toast, Button, Dialog, Kind, TabDrag},
     platform,
+    preview::rows::To,
     theme::{dots, Palette, Shapes},
     ui::{Does, Ui},
 };
@@ -141,6 +142,7 @@ impl Shell {
     /// The upper row, and the lower one when it has something.
     fn previews(&self, palette: Palette, cx: &mut Context<Self>) -> impl IntoElement {
         let two = self.has_below(cx);
+        let target = !two && self.preview.read(cx).dragging && cx.has_active_drag();
         let share = self.saved.rows.unwrap_or(UPPER);
         let pane = |preview: &Entity<crate::preview::PreviewPane>, share: f32| {
             div()
@@ -166,6 +168,33 @@ impl Shell {
             }))
             .on_drop::<RowLine>(cx.listener(|this, _, window, cx| this.save_sizes(window, cx)))
             .child(pane(&self.preview, if two { share } else { 1. }))
+            // Where a second row would be.
+            .when(target, |rows| {
+                rows.child(
+                    div()
+                        .id("new-row")
+                        .flex_none()
+                        .h(relative(0.3))
+                        .m(rems(0.5))
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .border_2()
+                        .border_dashed()
+                        .border_color(palette.accent)
+                        .rounded(palette.card_corner())
+                        .text_color(palette.muted)
+                        .child("Drop it here for a second row")
+                        .drag_over::<TabDrag>(move |style, _, _, _| {
+                            style.bg(palette.accent.opacity(0.2))
+                        })
+                        .on_drop(cx.listener(|this, drag: &TabDrag, _, cx| {
+                            this.preview.update(cx, |preview, cx| {
+                                preview.shift_tab(&drag.key, &To::Last { below: true }, true, cx);
+                            });
+                        })),
+                )
+            })
             .when(two, |rows| {
                 rows.child(self.row_line(palette, cx))
                     .child(pane(&self.below, 1. - share))
@@ -426,6 +455,8 @@ impl Shell {
             .all()
             .filter(|(at, chord, _)| (*at == place || *at == Where::Always) && ui.lit(chord))
             .filter_map(|(_, _, bound)| match bound {
+                // The tabs show these themselves.
+                Bound::Command(command) if Command::TABS.contains(command) => None,
                 Bound::Command(command) => Some((Does::Command(*command), *command as usize)),
                 Bound::Action(id) => {
                     let action = self.actions.iter().find(|action| action.id == *id)?;
@@ -457,6 +488,23 @@ impl Shell {
             Lead::Problem(..) => Some("Why"),
             Lead::Item(_) => Some("Show it"),
             Lead::Start(..) => Some("Go on"),
+            Lead::Moved(..) => None,
+        };
+        let levels = match &note.lead {
+            Lead::Moved(moved, item) => self
+                .host
+                .levels(item)
+                .into_iter()
+                .enumerate()
+                .map(|(at, (level, name))| {
+                    let on = level == moved.level;
+                    let kind = if on { Kind::Primary } else { Kind::Plain };
+                    Button::new(format!("level-{at}"), name.clone(), kind).on_click(cx.listener(
+                        move |this, _, window, cx| this.move_for(&level, &name, window, cx),
+                    ))
+                })
+                .collect::<Vec<_>>(),
+            _ => Vec::new(),
         };
         let card = toast(
             note.text.clone(),
@@ -470,6 +518,7 @@ impl Shell {
                 .underline()
                 .child(text)
         }))
+        .children(levels)
         .on_click(cx.listener(|this, _, window, cx| this.read_toast(window, cx)));
         // Above the footer, also that of the settings.
         let above = if matches!(self.overlay, Some(Overlay::Settings(_))) {

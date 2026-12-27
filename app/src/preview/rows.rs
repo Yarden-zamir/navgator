@@ -1,13 +1,13 @@
 //! The two rows of previews: which one a preview is in, and how it gets to
-//! another place. The config remembers it by the name of the preview, so it
-//! holds for each item that has it.
+//! another place. What the user changes holds for the level that counts now: the
+//! item, the items like it, or all of them.
 
 use navgator_core::{
-    host::{Host, TabOf},
+    config::Arrangement,
+    host::{layout::Level, Host, TabOf},
     item::Item,
     problem::Problem,
 };
-use serde_json::{json, Value};
 use std::sync::Arc;
 
 /// All previews of an item.
@@ -32,15 +32,23 @@ pub enum To {
     },
 }
 
+/// The user changed the rows at one level. The same can be said for another one.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Moved {
+    pub level: Level,
+    pub before: Arrangement,
+    pub now: Arrangement,
+}
+
 impl Rows {
     pub fn of(host: &Host, item: &Item) -> Self {
-        let config = host.config();
+        let (_, layout) = host.layout(item);
         let mut rows = Self::default();
         for tab in host.all_tabs(item) {
             let key = tab.key();
-            let row = if config.preview.off.contains(&key) {
+            let row = if layout.off.contains(&key) {
                 &mut rows.off
-            } else if config.preview.is_below(&key) {
+            } else if layout.is_below(&key) {
                 &mut rows.bottom
             } else {
                 &mut rows.top
@@ -73,8 +81,20 @@ impl Rows {
     }
 }
 
-/// Move a preview, and remember it.
-pub fn shift(host: &Arc<Host>, item: &Item, key: &str, to: &To) -> Result<(), Problem> {
+fn change(
+    host: &Arc<Host>,
+    item: &Item,
+    change: impl FnOnce(&mut Arrangement),
+) -> Result<Moved, Problem> {
+    let (level, before) = host.layout(item);
+    let mut now = before.clone();
+    change(&mut now);
+    host.set_layout(item, &level, Some(now.clone()))?;
+    Ok(Moved { level, before, now })
+}
+
+/// Move a preview at the level that counts for the item.
+pub fn shift(host: &Arc<Host>, item: &Item, key: &str, to: &To) -> Result<Moved, Problem> {
     let rows = Rows::of(host, item);
     let keys = |row: &[TabOf]| row.iter().map(TabOf::key).collect::<Vec<_>>();
     let (mut top, mut bottom) = (keys(&rows.top), keys(&rows.bottom));
@@ -93,27 +113,30 @@ pub fn shift(host: &Arc<Host>, item: &Item, key: &str, to: &To) -> Result<(), Pr
                 top.insert(at + after, key.to_string());
             } else if let Some(at) = find(&bottom, beside) {
                 bottom.insert(at + after, key.to_string());
-            } else {
-                return Ok(());
             }
         }
     }
-    let mut settings = host.config().preview.clone();
-    // Without a choice of the user, the plugins say what comes first.
-    settings.arrange(&top, &bottom, top != rest);
-    let mut value = json!(settings);
-    if let (true, Value::Object(value)) = (settings.off.is_empty(), &mut value) {
-        value.remove("off");
-    }
-    host.set_config("preview", &value)
+    change(host, item, |rows| {
+        // Without a choice of the user, the plugins say what comes first.
+        rows.arrange(&top, &bottom, top != rest);
+    })
 }
 
 /// Show a preview, or leave it out.
-pub fn switch(host: &Arc<Host>, key: &str, on: bool) -> Result<(), Problem> {
-    let mut off = host.config().preview.off.clone();
-    off.retain(|have| have != key);
-    if !on {
-        off.push(key.to_string());
+pub fn switch(host: &Arc<Host>, item: &Item, key: &str, on: bool) -> Result<Moved, Problem> {
+    change(host, item, |rows| {
+        rows.off.retain(|have| have != key);
+        if !on {
+            rows.off.push(key.to_string());
+        }
+    })
+}
+
+/// Say the same for another level than the one where it was said.
+pub fn instead(host: &Arc<Host>, item: &Item, moved: &Moved, level: &Level) -> Result<(), Problem> {
+    if *level < moved.level {
+        // The others go back to what they had.
+        host.set_layout(item, &moved.level, Some(moved.before.clone()))?;
     }
-    host.set_config("preview.off", &json!(off))
+    host.use_level(item, level, Some(moved.now.clone()))
 }

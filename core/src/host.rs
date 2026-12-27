@@ -5,6 +5,7 @@
 
 mod docs;
 mod files;
+pub mod layout;
 mod trial;
 
 pub use trial::Brings;
@@ -900,15 +901,15 @@ impl Host {
 
     /// The tabs that the user wants to see.
     pub fn tabs(&self, item: &Item) -> Vec<TabOf> {
-        let config = self.config();
+        let (_, rows) = self.layout(item);
         let mut tabs = self.all_tabs(item);
-        tabs.retain(|tab| !config.preview.off.contains(&tab.key()));
+        tabs.retain(|tab| !rows.off.contains(&tab.key()));
         tabs
     }
 
     /// Also those that the user turned off.
     pub fn all_tabs(&self, item: &Item) -> Vec<TabOf> {
-        let rows = &self.config().preview;
+        let (_, rows) = self.layout(item);
         let mut tabs = self
             .all_plugins()
             .iter()
@@ -921,8 +922,9 @@ impl Host {
             })
             .collect::<Vec<_>>();
         tabs.sort_by_cached_key(|tab| {
-            let place = rows.place(&tab.key()).unwrap_or(usize::MAX);
-            (place, -tab.tab.rank)
+            let key = tab.key();
+            let place = rows.place(&key).unwrap_or(usize::MAX);
+            (rows.is_below(&key), place, -tab.tab.rank)
         });
         for tab in &mut tabs {
             tab.fixed = rows.place(&tab.key()).is_some();

@@ -29,7 +29,14 @@ use navgator_core::{
     problem::Problem,
 };
 use pieces::{Folds, Piece};
-use std::{cell::Cell, collections::BTreeSet, rc::Rc, sync::Arc, time::Duration};
+use rows::Moved;
+use std::{
+    cell::Cell,
+    collections::{BTreeSet, HashMap},
+    rc::Rc,
+    sync::Arc,
+    time::Duration,
+};
 use strip::{Phase, Slot, Strip};
 use tokio::sync::mpsc::{unbounded_channel, UnboundedReceiver, UnboundedSender};
 
@@ -58,6 +65,8 @@ pub enum PreviewEvent {
     Focus,
     /// The arrows left the row of tabs, to the right or to the left.
     Beyond(isize),
+    /// The user moved a preview or turned it off. With what to say about it.
+    Moved(Moved, String),
     /// The right button was pressed on this.
     Menu(Spot, Point<Pixels>),
     /// Select this item in the list.
@@ -83,6 +92,16 @@ pub struct PreviewPane {
     host: Arc<Host>,
     /// The lower row.
     below: bool,
+    /// The user keeps this item in sight, whatever is selected.
+    pinned: Option<Arc<Item>>,
+    /// This row has the previews of both, because the other one is taken.
+    whole: bool,
+    /// The number of the first tab here, for the keys.
+    pub first: usize,
+    /// A tab of this row is on its way to another place.
+    pub dragging: bool,
+    /// The tab that the user chose for an item, and when.
+    chosen: HashMap<ItemId, (String, i64)>,
     focus: FocusHandle,
     /// Change it with [`Self::set_focused`].
     pub focused: bool,
@@ -165,6 +184,11 @@ impl PreviewPane {
         Self {
             host,
             below,
+            pinned: None,
+            whole: false,
+            first: 0,
+            dragging: false,
+            chosen: HashMap::new(),
             focus,
             focused: false,
             item: None,
@@ -240,6 +264,19 @@ impl PreviewPane {
 
     /// The selection moved, or the selected item has news.
     pub fn show(&mut self, item: Option<Arc<Item>>, _: &mut Window, cx: &mut Context<Self>) {
+        let item = match &self.pinned {
+            // Only news about it. A source that lost it takes nothing away.
+            Some(pinned) => {
+                let news = self.host.catalog();
+                let news = news.get(&pinned.id).map(|entry| &entry.item);
+                let news = news.filter(|news| **news != **pinned).cloned();
+                if let Some(news) = news {
+                    self.pinned = Some(Arc::new(news));
+                }
+                self.pinned.clone()
+            }
+            None => item,
+        };
         if self.visible {
             self.look_at(item, cx);
         } else {
@@ -279,16 +316,58 @@ impl PreviewPane {
                 });
             }
         });
+        if let Some(key) = self.chosen_before() {
+            self.strip.wish(&key);
+        }
         self.layout();
         self.load_soon(cx);
         cx.notify();
     }
 
+    /// The tab that the user chose for this item, when that is not long ago.
+    fn chosen_before(&self) -> Option<String> {
+        let (key, when) = self.chosen.get(&self.item.as_ref()?.id)?;
+        let within = self.host.config().preview.remembers()?;
+        let ago = self.host.world().now() - when;
+        (ago < within).then(|| key.clone())
+    }
+
+    pub fn pinned(&self) -> Option<&Arc<Item>> {
+        self.pinned.as_ref()
+    }
+
+    /// Keep this item in sight, with this tab. `None` lets it go.
+    pub fn pin(&mut self, item: Option<(Arc<Item>, String)>, cx: &mut Context<Self>) {
+        self.pinned = item.as_ref().map(|(item, _)| Arc::clone(item));
+        if let Some((item, key)) = item {
+            // Its tabs are others now, also for the same item.
+            self.item = None;
+            self.look_at(Some(item), cx);
+            self.strip.wish(&key);
+            self.picked(cx);
+        }
+        cx.notify();
+    }
+
+    /// Show the previews of both rows here.
+    pub fn set_whole(&mut self, whole: bool, cx: &mut Context<Self>) {
+        if std::mem::replace(&mut self.whole, whole) != whole {
+            self.refresh_tabs(cx);
+        }
+    }
+
+    /// The tab on the screen, by its key.
+    pub fn tab(&self) -> Option<String> {
+        self.strip.active().map(|slot| slot.key.clone())
+    }
+
     /// Those of this row.
     fn tabs(&self, item: &Item) -> Vec<TabOf> {
-        let config = self.host.config();
         let mut tabs = self.host.tabs(item);
-        tabs.retain(|tab| config.preview.is_below(&tab.key()) == self.below);
+        if !self.whole && self.pinned.is_none() {
+            let (_, rows) = self.host.layout(item);
+            tabs.retain(|tab| rows.is_below(&tab.key()) == self.below);
+        }
         tabs
     }
 
@@ -298,7 +377,7 @@ impl PreviewPane {
     }
 
     /// The same item can have other tabs now, and other things in them.
-    fn refresh_tabs(&mut self, cx: &mut Context<Self>) {
+    pub fn refresh_tabs(&mut self, cx: &mut Context<Self>) {
         let Some(item) = &self.item else { return };
         self.strip.update(self.tabs(item));
         self.layout();
@@ -497,7 +576,7 @@ impl PreviewPane {
 
     // ---------------------------------------------------------------- load
 
-    fn pick(&mut self, at: usize, cx: &mut Context<Self>) {
+    pub fn pick(&mut self, at: usize, cx: &mut Context<Self>) {
         self.offers = None;
         self.strip.pick(at);
         self.picked(cx);
@@ -506,6 +585,10 @@ impl PreviewPane {
     /// Another tab is on the screen.
     fn picked(&mut self, cx: &mut Context<Self>) {
         self.inside = false;
+        if let (Some(item), Some(key)) = (&self.item, self.tab()) {
+            let now = self.host.world().now();
+            self.chosen.insert(item.id.clone(), (key, now));
+        }
         self.layout();
         let load = self.strip.active().and_then(|slot| {
             let wanted = slot.phase == Phase::Waiting && self.may_ask(slot);
@@ -542,7 +625,8 @@ impl PreviewPane {
                         let opened = here && !self.waits_for_look(slot);
                         opened || slot.phase != Phase::Waiting
                     }
-                    Load::OnConfirm => slot.phase != Phase::Waiting,
+                    // The user agreed before, and is back on this tab.
+                    Load::OnConfirm => slot.phase != Phase::Waiting || here && self.may_ask(slot),
                 }
             })
             .map(|slot| slot.key.clone())

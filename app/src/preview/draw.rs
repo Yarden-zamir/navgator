@@ -2,13 +2,14 @@
 
 use super::{
     pieces::{self, Branch, Piece},
+    rows::To,
     strip::{Phase, Slot},
     PreviewEvent, PreviewPane,
 };
 use crate::{
     components::{
-        glyph, icon, item_icon, language, problem_card, row, spinner, tag, tip, Button, Kind, Pane,
-        TabState, TabStrip, TabView,
+        glyph, icon, item_icon, language, problem_card, row, spinner, tag, tip, Button, Drop, Kind,
+        Pane, TabState, TabStrip, TabView,
     },
     context::Spot,
     pictures::Subject,
@@ -63,6 +64,7 @@ impl PreviewPane {
         };
         let shown = self.strip.visible();
         let tabs = shown.iter().map(|slot| TabView {
+            key: slot.key.clone().into(),
             title: slot.of.tab.title.clone().into(),
             icon: slot.of.tab.icon.clone(),
             state: self.tab_state(slot, cx),
@@ -88,7 +90,44 @@ impl PreviewPane {
             pick(&at, window, cx);
         })
         .on_menu(move |at, place, window, cx| menu(&(at, place), window, cx))
+        .numbers(self.first)
         .track_scroll(&self.tabs_scroll);
+        // With both rows in one, a place in it says nothing about the other.
+        let strip = if self.whole || self.pinned.is_some() {
+            strip
+        } else {
+            let begin = cx.weak_entity();
+            let end = cx.listener(|this: &mut Self, (key, on): &(SharedString, Drop), _, cx| {
+                this.dropped(key, *on, cx);
+            });
+            strip.on_move(
+                move |_, cx| {
+                    let _ = begin.update(cx, |this, cx| {
+                        this.dragging = true;
+                        cx.notify();
+                    });
+                },
+                move |drag, on, window, cx| end(&(drag.key.clone(), on), window, cx),
+            )
+        };
+        if self.below && self.pinned.is_some() {
+            return row
+                .child(item_icon(item, None, ui))
+                .child(
+                    div()
+                        .flex_shrink(1.)
+                        .min_w(rems(3.))
+                        .truncate()
+                        .font_weight(ui.palette.strong())
+                        .child(item.name.clone()),
+                )
+                .child(div().flex_1().min_w_0().child(strip))
+                .child(
+                    Button::of(Command::Pin, Kind::Tool)
+                        .title("Let it go")
+                        .on(true),
+                );
+        }
         // What is about the item stands in the upper row.
         if self.below {
             return row.child(div().flex_1().min_w_0().child(strip));
@@ -129,8 +168,26 @@ impl PreviewPane {
                     tools.child(Button::of(Command::OpenPage, Kind::Tool))
                 })
                 .child(Button::of(Command::Actions, Kind::Tool))
+                .when(!self.whole, |tools| {
+                    tools.child(Button::of(Command::Pin, Kind::Tool))
+                })
                 .child(Button::of(Command::WidePreview, Kind::Tool)),
         )
+    }
+
+    /// A tab was dropped here, from this row or from the other one.
+    pub fn dropped(&mut self, key: &str, on: Drop, cx: &mut Context<Self>) {
+        let shown = self.shown();
+        let to = match on {
+            Drop::Before(at) => shown.get(at).cloned().map(To::Before),
+            Drop::After(at) => shown.get(at).cloned().map(To::After),
+            Drop::End => Some(To::Last { below: self.below }),
+        };
+        // On itself, nothing happens.
+        let itself = matches!(&to, Some(To::Before(on) | To::After(on)) if on == key);
+        if let Some(to) = to.filter(|_| !itself) {
+            self.shift_tab(key, &to, true, cx);
+        }
     }
 
     fn body(&mut self, ui: &Ui, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
@@ -642,6 +699,7 @@ fn image(own: &Icon, ui: &Ui) -> Div {
 impl Render for PreviewPane {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let ui = Ui::get(cx).clone();
+        self.dragging &= cx.has_active_drag();
         let body = self.body(&ui, window, cx);
         if self.page().is_none() || !self.visible {
             self.sites.update(cx, |sites, _| sites.hide());

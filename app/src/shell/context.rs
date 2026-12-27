@@ -214,23 +214,26 @@ impl Shell {
 
     fn tab_context(&self, key: &str, cx: &Context<Self>) -> (SharedString, Vec<Choice>) {
         let ui = Ui::get(cx);
-        let below = self.config.preview.is_below(key);
-        let pane = if below {
-            PaneId::Below
-        } else {
-            PaneId::Preview
+        let pane = match self.below.read(cx).shown().iter().any(|have| have == key) {
+            true if self.pane == PaneId::Below || self.below.read(cx).pinned().is_none() => {
+                PaneId::Below
+            }
+            _ => PaneId::Preview,
         };
+        let below = pane == PaneId::Below;
+        // While something is pinned, the rows are not those of the config.
+        let free = self.below.read(cx).pinned().is_none();
         let shown = self.preview_of(pane).read(cx).shown();
         let Some(at) = shown.iter().position(|have| have == key) else {
             return Default::default();
         };
         let does = |what: TabDo| Pick::Tab(pane, key.to_string(), what);
         let mut moves = Vec::new();
-        if let Some(before) = at.checked_sub(1) {
+        if let Some(before) = at.checked_sub(1).filter(|_| free) {
             let to = To::Before(shown[before].clone());
             moves.push(choice("\u{f060}", "Move left", does(TabDo::Move(to))));
         }
-        if let Some(after) = shown.get(at + 1) {
+        if let Some(after) = shown.get(at + 1).filter(|_| free) {
             let to = To::After(after.clone());
             moves.push(choice("\u{f061}", "Move right", does(TabDo::Move(to))));
         }
@@ -239,7 +242,9 @@ impl Shell {
             false => ("\u{f063}", "Move to the lower row"),
         };
         let across = To::Last { below: !below };
-        moves.push(choice(icon, label, does(TabDo::Move(across))));
+        if free {
+            moves.push(choice(icon, label, does(TabDo::Move(across))));
+        }
         let title = self.preview_of(pane).read(cx).title_of(key);
         let reload = choice("\u{f021}", "Reload", does(TabDo::Reload));
         let hide = choice("\u{f070}", "Hide this preview", does(TabDo::Hide));
@@ -247,6 +252,7 @@ impl Shell {
             vec![reload],
             moves,
             vec![
+                Choice::command(Command::Pin, ui),
                 hide,
                 Choice::command(Command::AddPreview, ui),
                 Choice::command(Command::WidePreview, ui),
@@ -255,14 +261,7 @@ impl Shell {
         (title, choices)
     }
 
-    pub(super) fn do_tab(
-        &mut self,
-        pane: PaneId,
-        key: &str,
-        what: &TabDo,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
+    pub(super) fn do_tab(&mut self, pane: PaneId, key: &str, what: &TabDo, cx: &mut Context<Self>) {
         match what {
             TabDo::Reload => self
                 .preview_of(pane)
@@ -271,14 +270,11 @@ impl Shell {
             TabDo::Move(to) => self
                 .preview_of(pane)
                 .clone()
-                .update(cx, |preview, cx| preview.shift_tab(key, to, cx)),
-            TabDo::Hide => {
-                let title = self.preview_of(pane).read(cx).title_of(key);
-                match crate::preview::rows::switch(&self.host, key, false) {
-                    Ok(()) => self.say(format!("{title} is off. + brings it back."), window, cx),
-                    Err(problem) => self.trouble(problem, window, cx),
-                }
-            }
+                .update(cx, |preview, cx| preview.shift_tab(key, to, true, cx)),
+            TabDo::Hide => self
+                .preview_of(pane)
+                .clone()
+                .update(cx, |preview, cx| preview.hide_tab(key, cx)),
         }
     }
 }

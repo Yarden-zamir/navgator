@@ -6,7 +6,9 @@ use gpui::{Context, Modifiers, ModifiersChangedEvent, Task, Window};
 use navgator_core::command::Mods;
 use std::time::Duration;
 
-const HOLD: Duration = Duration::from_millis(250);
+/// Longer than a key that follows its modifier at once, and short enough to
+/// seem like an answer.
+const HOLD: Duration = Duration::from_millis(100);
 
 #[derive(Default)]
 pub struct Hold {

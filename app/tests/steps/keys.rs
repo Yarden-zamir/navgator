@@ -34,15 +34,15 @@ pub fn escape(ui: &mut Ui) {
 
 pub fn held(ui: &mut Ui) {
     ui.hold(Modifiers::command());
-    ui.wait(Duration::from_millis(200));
+    ui.wait(Duration::from_millis(80));
     assert_eq!(held_now(ui), None, "a quick key flashes nothing");
-    ui.wait(Duration::from_millis(60));
+    ui.wait(Duration::from_millis(30));
     assert!(held_now(ui).is_some_and(|mods| mods.cmd));
     ui.shot("held");
     ui.hold(Modifiers::default());
     assert_eq!(held_now(ui), None, "gone at once");
     ui.hold(Modifiers::command());
-    ui.wait(Duration::from_millis(100));
+    ui.wait(Duration::from_millis(50));
     ui.keys("cmd-2");
     ui.wait(Duration::from_millis(400));
     assert_eq!(held_now(ui), None, "a key that was pressed needs no hint");
