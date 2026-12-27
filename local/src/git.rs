@@ -69,6 +69,19 @@ impl At {
         let real = paths::real(path);
         let checkouts = repo.checkouts().map_err(|error| no(error.to_string()))?;
         let exact = checkouts.iter().find(|one| one.path == real);
+        // The best checkout stands for the repo as a whole, and for nothing
+        // that was removed inside or beside it since the list was made.
+        let whole = [&repo.root, &repo.common]
+            .iter()
+            .any(|folder| paths::real(folder) == real);
+        if exact.is_none() && !whole && is_git(item) {
+            let state = if path.exists() {
+                "no repo and no worktree any more"
+            } else {
+                "gone"
+            };
+            return Err(no(format!("{} is {state}", paths::show(path))));
+        }
         let checkout = exact.or_else(|| repo.best(&checkouts)).cloned();
         Ok(Self { repo, checkout })
     }

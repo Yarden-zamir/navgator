@@ -180,3 +180,31 @@ fn a_preview_works_for_every_kind() {
         assert_eq!((docs.len(), problem), (2, None), "{}", item.id);
     }
 }
+
+/// An agent can remove a worktree while its row is still in the list.
+#[test]
+fn a_worktree_that_is_gone_stands_for_no_other() {
+    let desk = Desk::new();
+    let git = Git::default();
+    let bare = desk.container_of("acorn/lantern");
+    let clone = desk.clone_of("acorn/tidepool");
+    for (repo, main, tree) in [
+        (&bare, bare.join("main"), bare.join("fix")),
+        (&clone, clone.clone(), clone.join(".claude/worktrees/agent")),
+    ] {
+        let path = tree.to_str().expect("text");
+        desk.git_in(repo, &["worktree", "add", "-q", "-b", "fix", path]);
+        let gone = item(&tree, kind::WORKTREE);
+        desk.git_in(repo, &["worktree", "remove", path]);
+        let ask = values(&[("branch", "feat/reef")]);
+        let (_, problem) = answers(|sink| git.run(Some(&gone), "switch", &ask, sink));
+        let problem = problem.expect("it is gone").to_string();
+        assert!(problem.contains("is gone"), "{problem}");
+        assert_eq!(desk.git_in(&main, &["branch", "--show-current"]), "main");
+        let (docs, problem) = answers(|sink| git.preview(&gone, "git", sink));
+        assert!(docs.is_empty() && problem.is_some(), "no state of another");
+        // The repo itself still has its best checkout.
+        let (_, problem) = answers(|sink| git.preview(&item(repo, kind::REPO), "git", sink));
+        assert_eq!(problem, None);
+    }
+}
