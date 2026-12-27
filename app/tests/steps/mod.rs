@@ -181,4 +181,26 @@ pub const STEPS: &[Step] = &[
     ("a narrow window shows the settings alone", settings::narrow),
     ("a menu fits into a low window", walk::low_menu),
     ("a low window shows the open section", settings::low_sidebar),
+    ("a default leaves no value", settings::defaults_go),
+    ("a form saves the entry it opened", settings::same_entry),
+    ("a lost entry changes nothing", settings::lost_entry),
+    ("a moved entry is found", settings::moved_entry),
+    (
+        "a move after a deletion says why",
+        settings::move_after_a_deletion,
+    ),
+    ("a new key keeps the others", settings::keys_of_others),
+    (
+        "undo leaves the rest of a new section",
+        settings::undo_in_a_new_section,
+    ),
+    (
+        "a key counts under both its names",
+        settings::both_names_of_a_key,
+    ),
+    (
+        "a menu key says when the settings win",
+        settings::menu_key_in_the_settings,
+    ),
+    ("the hints of a form are true", settings::hints_of_a_form),
 ];

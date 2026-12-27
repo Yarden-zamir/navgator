@@ -37,7 +37,7 @@ impl Page {
         if let (Some(editor), None) = (self.editor.clone(), &self.recording) {
             return editor.update(cx, |editor, cx| editor.on_key(chords, window, cx));
         }
-        let command = command_at(&[Where::Settings, Where::Menu, Where::Always], chords, cx);
+        let command = command_at(recorder::IN_SETTINGS, chords, cx);
         match &self.recording {
             Some(Recording::Taken { .. }) => {
                 match recorder::answer(command) {
@@ -52,9 +52,9 @@ impl Page {
                 return Took::Yes;
             }
             Some(recording) => {
-                let chord = chords[0].clone();
+                let chord = &chords[0];
                 let stops = chord.key == "escape" && chord.mods == Mods::default();
-                let refused = recorder::refused(&chord).filter(|_| *recording != Recording::Find);
+                let refused = recorder::refused(chord).filter(|_| *recording != Recording::Find);
                 if stops || refused.is_some() {
                     self.stop_recording();
                     if let Some(problem) = refused {
@@ -62,7 +62,7 @@ impl Page {
                     }
                     self.focus(window, cx);
                 } else {
-                    self.recorded(chord, window, cx);
+                    self.recorded(chords, window, cx);
                 }
                 cx.notify();
                 return Took::Yes;

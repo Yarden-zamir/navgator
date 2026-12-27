@@ -7,10 +7,13 @@ use super::{
 };
 use crate::{
     components::{glyph, icon, input, problem_card, row as list_row, spinner, tip, Button, Kind},
+    shell::form::recorder::{Ask, IN_FORMS, IN_SETTINGS},
     theme::{Shapes, MONO},
     ui::Ui,
 };
-use gpui::{div, prelude::*, px, rems, AnyElement, Context, CursorStyle, Div, Stateful, Window};
+use gpui::{
+    div, prelude::*, px, rems, AnyElement, App, Context, CursorStyle, Div, Stateful, Window,
+};
 use navgator_core::command::Command;
 
 /// Below this width in rems the sections are icons.
@@ -362,28 +365,49 @@ impl Page {
 
     // -------------------------------------------------------------- footer
 
-    /// The keys that do something with the selected row.
     fn hints(&self, cx: &Context<Self>) -> Vec<Button> {
-        let hint =
-            |command: Command, label: &'static str| Button::of(command, Kind::Hint).label(label);
+        let places = match &self.editor {
+            Some(_) => IN_FORMS,
+            None => IN_SETTINGS,
+        };
+        let hints = self.hinted(cx).into_iter();
+        hints
+            .map(|(command, label)| Button::of(command, Kind::Hint).within(places).label(label))
+            .collect()
+    }
+
+    /// The keys that do something with the selected row.
+    pub fn hinted(&self, cx: &App) -> Vec<(Command, &'static str)> {
         if let Some(recording) = &self.recording {
             return match recording {
                 Recording::Taken { .. } => Vec::new(),
-                _ => vec![hint(Command::Back, "Stop")],
+                _ => vec![(Command::Back, "Stop")],
             };
         }
         if let Some(editor) = &self.editor {
             let editor = editor.read(cx);
-            let done = if editor.edit == super::editor::Edit::Lookup {
-                "Do this"
-            } else {
-                "Save"
+            let fields = &editor.fields;
+            let does = editor.edit == super::editor::Edit::Lookup;
+            let done = match fields.enters() {
+                _ if does => "Do this",
+                Some(other) => other,
+                None => "Save",
             };
-            return vec![
-                hint(Command::Confirm, done),
-                hint(Command::Accept, "Next field"),
-                hint(Command::Back, "Cancel"),
-            ];
+            return match &fields.asks {
+                Some(Ask::Press) => vec![(Command::Back, "Stop")],
+                Some(Ask::Taken(_)) => Vec::new(),
+                None if fields.suggestions.picked.is_some() => {
+                    vec![
+                        (Command::Confirm, done),
+                        (Command::Back, "Back to the text"),
+                    ]
+                }
+                None => vec![
+                    (Command::Confirm, done),
+                    (Command::Accept, "Next field"),
+                    (Command::Back, "Cancel"),
+                ],
+            };
         }
         let mut hints = Vec::new();
         if let Some(row) = self.row() {
@@ -395,23 +419,23 @@ impl Page {
                 _ if row.enter.is_some() => Some("Edit"),
                 _ => None,
             };
-            hints.extend(label.map(|label| hint(Command::MenuPick, label)));
+            hints.extend(label.map(|label| (Command::MenuPick, label)));
             let turns = matches!(
                 row.control,
                 Control::Choice { .. } | Control::Step { .. } | Control::Themes
             );
             if turns {
-                hints.push(hint(Command::Less, ""));
-                hints.push(hint(Command::More, "Change"));
+                hints.push((Command::Less, ""));
+                hints.push((Command::More, "Change"));
             }
             if row.remove.is_some() {
-                hints.push(hint(Command::Remove, "Remove"));
+                hints.push((Command::Remove, "Remove"));
             }
             if row.shift.is_some() {
-                hints.push(hint(Command::MoveUp, "Move"));
+                hints.push((Command::MoveUp, "Move"));
             }
         }
-        hints.push(hint(Command::NextPane, "Next section"));
+        hints.push((Command::NextPane, "Next section"));
         hints
     }
 
@@ -458,6 +482,11 @@ impl Page {
                     )
                     .child(
                         Button::of(Command::Undo, Kind::Plain)
+                            .within(match &self.editor {
+                                // There the key belongs to the text.
+                                Some(_) => IN_FORMS,
+                                None => IN_SETTINGS,
+                            })
                             .icon(None)
                             .label("Undo"),
                     )

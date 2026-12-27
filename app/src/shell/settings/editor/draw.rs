@@ -164,6 +164,7 @@ impl Editor {
             )
             .children(verb.map(|verb| {
                 Button::of(Command::Confirm, Kind::Primary)
+                    .within(self.fields.sends())
                     .icon(None)
                     .label(verb)
                     .on_click(move |_, window, cx| {

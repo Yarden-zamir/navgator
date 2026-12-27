@@ -886,6 +886,304 @@ pub fn narrow(_: &mut Ui) {
     assert_eq!(ui.above(), "nothing");
 }
 
+/// What another program saved, before the app has heard of it.
+fn behind(world: &Memory, change: impl FnOnce(&str) -> String) -> String {
+    let text = world.read(Place::Config, FILE).expect("readable");
+    let text = change(&text.expect("a config"));
+    world.write(Place::Config, FILE, &text).expect("it writes");
+    text
+}
+
+const OTHER: &str = "[[sources]]\nplugin = \"harbor\"\npath = \"~/other\"\n\n# The harbor";
+
+fn problem(ui: &mut Ui) -> String {
+    let own = page(ui, |page| {
+        page.problem.as_ref().map(|(_, one)| one.to_string())
+    });
+    own.unwrap_or_else(|| {
+        let has = edits(ui);
+        let one = has.then(|| editor(ui, |editor| editor.problem.clone()));
+        one.flatten().map(|one| one.to_string()).unwrap_or_default()
+    })
+}
+
+fn section_of(config: &str, at: Section) -> (Ui, Arc<Memory>) {
+    let (mut ui, world) = open_with(config, size(px(1280.), px(800.)));
+    section(&mut ui, at);
+    (ui, world)
+}
+
+/// A form saves the entry that it opened, wherever it is by now.
+pub fn same_entry(_: &mut Ui) {
+    for hears in [true, false] {
+        let (mut ui, world) = section_of(CONFIG, Section::Sources);
+        go(&mut ui, "source:1");
+        ui.keys("enter tab tab tab tab");
+        ui.text("boats");
+        let more = text(&ui).replace("# The harbor", OTHER);
+        if hears {
+            ui.host.write_config(&more).expect("valid");
+            ui.settle();
+        } else {
+            behind(&world, |_| more.clone());
+        }
+        ui.keys("enter");
+        let sources = ui.host.config().sources.clone();
+        assert_eq!(sources.len(), 3);
+        assert_eq!(sources[1].options["path"], "~/other");
+        assert_eq!(sources[1].name, None, "hears: {hears}");
+        assert_eq!(sources[2].options["path"], "~/harbor");
+        assert_eq!(sources[2].name(), "boats", "hears: {hears}");
+        assert_eq!(selected(&mut ui), "source:2", "the selection stays on it");
+    }
+}
+
+/// Without the entry, or with two of them, nothing is written.
+pub fn lost_entry(_: &mut Ui) {
+    let gone = |text: &str| text.replace("~/harbor", "~/other");
+    let twice = |text: &str| text.replace("# The harbor", &OTHER.replace("other", "harbor"));
+    for way in ["gone", "twice"] {
+        let change = |text: &str| match way {
+            "gone" => gone(text),
+            _ => twice(text),
+        };
+        // Its form, its switch, its removal and its place in the list.
+        for (before, keys) in [
+            ("enter tab tab tab tab b", "enter"),
+            ("", "right"),
+            ("", "cmd-backspace"),
+            ("", "alt-up"),
+        ] {
+            let (mut ui, world) = section_of(CONFIG, Section::Sources);
+            go(&mut ui, "source:1");
+            if !before.is_empty() {
+                ui.keys(before);
+            }
+            let now = behind(&world, change);
+            ui.keys(keys);
+            assert_eq!(text(&ui), now, "{way}, {keys}");
+            assert!(!problem(&mut ui).is_empty(), "{way}, {keys}");
+        }
+    }
+}
+
+/// The entry is found, and what stands before it by now stays.
+pub fn moved_entry(_: &mut Ui) {
+    for (keys, count, rest) in [("cmd-backspace", 2, "~/other"), ("right", 3, "off = true")] {
+        let (mut ui, world) = section_of(CONFIG, Section::Sources);
+        go(&mut ui, "source:1");
+        behind(&world, |text| text.replace("# The harbor", OTHER));
+        ui.keys(keys);
+        let sources = ui.host.config().sources.clone();
+        assert_eq!(sources.len(), count);
+        assert_eq!(sources[1].options["path"], "~/other");
+        assert!(!sources[1].off && text(&ui).contains(rest), "{}", text(&ui));
+    }
+    // The same for a rule, which has no name either.
+    let (mut ui, world) = section_of(CONFIG, Section::Rules);
+    go(&mut ui, "rule:0");
+    behind(&world, |text| {
+        text.replacen(
+            "[[rules]]",
+            "[[rules]]\nwhen = \"@acorn\"\nhide = true\n\n[[rules]]",
+            1,
+        )
+    });
+    ui.keys("cmd-backspace");
+    let rules = ui.host.config().rules.clone();
+    assert_eq!(rules.len(), 1);
+    assert_eq!(rules[0].when, "@acorn");
+}
+
+pub fn move_after_a_deletion(_: &mut Ui) {
+    let (mut ui, world) = section_of(CONFIG, Section::Sources);
+    go(&mut ui, "source:1");
+    let now = behind(&world, |_| "[[sources]]\nplugin = \"demo\"\n".to_string());
+    ui.keys("alt-up");
+    assert_eq!(text(&ui), now);
+    assert!(!problem(&mut ui).is_empty());
+    // The row goes a moment later. The reason stays in sight.
+    ui.host.reload_config().expect("valid");
+    ui.settle();
+    assert!(row(&mut ui, "source:1").is_none());
+    let at = page(&mut ui, |page| page.problem.clone())
+        .expect("the reason")
+        .0;
+    assert!(row(&mut ui, &at).is_some(), "it hangs at {at}");
+}
+
+pub fn keys_of_others(_: &mut Ui) {
+    let add = |text: &str, line: &str| text.replace("[keys]\n", &format!("[keys]\n{line}\n"));
+    let (mut ui, world) = section_of(CONFIG, Section::Keys);
+    go(&mut ui, "key:themes");
+    ui.keys("enter");
+    behind(&world, |text| add(text, "\"cmd+9\" = \"actions\""));
+    ui.keys("cmd-8");
+    let keys = ui.host.config().keys.clone();
+    assert_eq!(keys["cmd+8"], "themes");
+    assert_eq!(keys["cmd+j"], "tests");
+    assert_eq!(keys.get("cmd+9").map(String::as_str), Some("actions"));
+
+    // The key itself went to something else, which the user has not seen.
+    ui.keys("enter");
+    let now = behind(&world, |text| add(text, "\"cmd+7\" = \"sort\""));
+    ui.keys("cmd-7");
+    assert_eq!(text(&ui), now);
+    assert!(problem(&mut ui).contains("Sort"), "{}", problem(&mut ui));
+
+    // The form of an action changes the same part of the file.
+    let (mut ui, world) = section_of(CONFIG, Section::Actions);
+    go(&mut ui, "action:0");
+    ui.keys("enter");
+    let keys = editor(&mut ui, |editor| {
+        let mut all = editor.fields.all.iter();
+        all.position(|one| one.plan.key == "#keys").expect("keys")
+    });
+    while editor(&mut ui, |editor| editor.fields.active) != keys {
+        ui.keys("tab");
+    }
+    ui.keys("enter cmd-8");
+    behind(&world, |text| add(text, "\"cmd+9\" = \"actions\""));
+    ui.keys("tab enter");
+    let keys = ui.host.config().keys.clone();
+    assert_eq!(keys["cmd+8"], "tests");
+    assert_eq!(keys.get("cmd+9").map(String::as_str), Some("actions"));
+    // Removing the action takes its keys along, and no others.
+    behind(&world, |text| add(text, "\"cmd+6\" = \"sort\""));
+    ui.keys("cmd-backspace");
+    let keys = ui.host.config().keys.clone();
+    let left = keys.into_iter().collect::<Vec<_>>();
+    let left = left.iter().map(|(key, name)| format!("{key} {name}"));
+    assert_eq!(left.collect::<Vec<_>>(), ["cmd+6 sort", "cmd+9 actions"]);
+}
+
+pub fn undo_in_a_new_section(_: &mut Ui) {
+    let mut ui = open();
+    go(&mut ui, "look.density");
+    ui.keys("left");
+    let more = text(&ui).replace("[look]\n", "[look]\nmode = \"dark\"\n");
+    ui.host.write_config(&more).expect("valid");
+    ui.settle();
+    ui.keys("cmd-z");
+    let now = text(&ui);
+    assert!(
+        !now.contains("density") && now.contains("mode = \"dark\""),
+        "{now}"
+    );
+}
+
+/// Shift with = is + on many keyboards, which is a key of its own.
+pub fn both_names_of_a_key(_: &mut Ui) {
+    let mut ui = open();
+    section(&mut ui, Section::Keys);
+    go(&mut ui, "key:themes");
+    ui.keys("enter cmd-shift-=");
+    assert_eq!(ui.host.config().keys.len(), 1, "it asks first");
+    ui.shot("settings-key-other-name");
+    ui.keys("enter");
+    assert_eq!(ui.host.config().keys["cmd++"], "themes");
+    let shown = |ui: &mut Ui, key: &str| match row(ui, key).expect(key).control {
+        Control::Keys(keys) => keys.iter().map(|key| key.chord.to_string()).collect(),
+        _ => Vec::new(),
+    };
+    assert_eq!(shown(&mut ui, "key:bigger"), ["cmd+="]);
+    ui.keys("escape cmd-shift-=");
+    assert_eq!(ui.above(), "themes");
+    ui.keys("escape");
+    section(&mut ui, Section::Keys);
+    ui.keys("cmd-z");
+    go(&mut ui, "keys.find");
+    ui.keys("enter cmd-shift-=");
+    let found = page(&mut ui, |page| {
+        rows(page)
+            .map(|row| row.key.to_string())
+            .collect::<Vec<_>>()
+    });
+    assert_eq!(found, ["keys.find", "key:bigger"]);
+}
+
+/// The settings use the keys of a menu, and their own ones win there.
+pub fn menu_key_in_the_settings(_: &mut Ui) {
+    let mut ui = open();
+    section(&mut ui, Section::Keys);
+    go(&mut ui, "key:menu-up");
+    ui.keys("enter cmd-z");
+    assert_eq!(ui.host.config().keys.len(), 1, "it says so first");
+    ui.shot("settings-key-in-the-settings");
+    ui.keys("enter");
+    assert_eq!(ui.host.config().keys["cmd+z"], "menu-up");
+    ui.keys("cmd-z");
+    assert_eq!(ui.host.config().keys.len(), 1, "undo has it here");
+
+    // Where a key does something else, no hint shows it.
+    let config = CONFIG.replace("[keys]\n", "[keys]\n\"cmd+z\" = \"menu-pick\"\n");
+    let (mut ui, _) = section_of(&config, Section::Look);
+    ui.shot("settings-hint-of-the-settings");
+}
+
+pub fn hints_of_a_form(_: &mut Ui) {
+    let mut ui = open();
+    section(&mut ui, Section::Sources);
+    go(&mut ui, "add:harbor");
+    ui.keys("enter");
+    let hint = |ui: &mut Ui, wanted: Command| {
+        ui.with(|shell, _, cx| match &shell.overlay {
+            Some(Overlay::Settings(page)) => {
+                let hints = page.read(cx).hinted(cx);
+                let one = hints.iter().find(|(command, _)| *command == wanted);
+                one.map(|(_, label)| label.to_string()).unwrap_or_default()
+            }
+            _ => panic!("the settings are open"),
+        })
+    };
+    ui.text("doc");
+    assert_eq!(hint(&mut ui, Command::Confirm), "Save");
+    assert_eq!(hint(&mut ui, Command::Accept), "Next field");
+    ui.keys("down");
+    assert_eq!(hint(&mut ui, Command::Confirm), "Take it");
+    assert_ne!(hint(&mut ui, Command::Accept), "Next field");
+    ui.shot("settings-hint-suggestion");
+    ui.keys("enter");
+    assert_eq!(hint(&mut ui, Command::Confirm), "Save");
+
+    ui.keys("escape");
+    section(&mut ui, Section::Actions);
+    go(&mut ui, "action:0");
+    ui.keys("enter");
+    let mut seen = Vec::new();
+    for _ in 0..12 {
+        seen.push(hint(&mut ui, Command::Confirm));
+        ui.keys("tab");
+    }
+    assert!(seen.contains(&"Record a key".to_string()), "{seen:?}");
+    while hint(&mut ui, Command::Confirm) != "Record a key" {
+        ui.keys("tab");
+    }
+    ui.keys("enter");
+    assert_eq!(hint(&mut ui, Command::Confirm), "", "each key is recorded");
+    assert_eq!(hint(&mut ui, Command::Back), "Stop");
+}
+
+/// The config gets no value that is the default, and keeps what has a comment.
+pub fn defaults_go(_: &mut Ui) {
+    let mut ui = open();
+    let before = text(&ui);
+    go(&mut ui, "look.density");
+    ui.keys("left");
+    assert!(text(&ui).contains("compact"));
+    ui.keys("right");
+    assert_eq!(text(&ui), before);
+    go(&mut ui, "look.size");
+    ui.keys("right left");
+    assert_eq!(text(&ui), before);
+    let config = format!("# My look\n[look]\ndensity = \"compact\" # tight\n\n{CONFIG}");
+    let (mut ui, _) = section_of(&config, Section::Look);
+    go(&mut ui, "look.density");
+    ui.keys("right");
+    let now = text(&ui);
+    assert!(now.contains("density = \"normal\" # tight"), "{now}");
+}
+
 /// The names of the sections scroll, and the one that is open is in sight.
 pub fn low_sidebar(_: &mut Ui) {
     for (width, height) in [(480., 350.), (980., 360.)] {
