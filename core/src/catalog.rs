@@ -137,9 +137,10 @@ pub fn build<'a>(
     }
     catalog.join_same_things();
     catalog.link();
-    catalog.mark(marks);
+    let said = catalog.said(marks);
+    catalog.mark(&said);
     catalog.rule(rules, now);
-    catalog.hide(marks);
+    catalog.hide(&said);
     catalog.place();
     catalog
 }
@@ -264,9 +265,26 @@ impl Catalog {
         false
     }
 
-    fn mark(&mut self, marks: &Marks) {
-        for (id, mark) in marks {
-            let Some(at) = self.at(id) else { continue };
+    /// What the user said about each entry, under any of its names. As
+    /// `Mark::of` with `names`, but it looks through the index only once.
+    fn said(&self, marks: &Marks) -> BTreeMap<usize, Mark> {
+        let mut names = BTreeMap::<usize, Vec<ItemId>>::new();
+        for id in marks.keys() {
+            if let Some(at) = self.at(id) {
+                let names = names.entry(at).or_default();
+                match *id == self.entries[at].item.id {
+                    true => names.insert(0, id.clone()),
+                    false => names.push(id.clone()),
+                }
+            }
+        }
+        let said = names.into_iter();
+        said.map(|(at, names)| (at, Mark::of(&names, marks)))
+            .collect()
+    }
+
+    fn mark(&mut self, said: &BTreeMap<usize, Mark>) {
+        for (&at, mark) in said {
             let entry = &mut self.entries[at];
             if let Some(tags) = &mark.tags {
                 entry.item.tags.clone_from(tags);
@@ -326,19 +344,14 @@ impl Catalog {
     }
 
     /// The choice of the user is stronger than a rule.
-    fn hide(&mut self, marks: &Marks) {
-        let mut chosen = vec![None; self.entries.len()];
-        for (id, mark) in marks {
-            if let Some(at) = self.at(id) {
-                chosen[at] = mark.hidden.or(chosen[at]);
-            }
-        }
+    fn hide(&mut self, said: &BTreeMap<usize, Mark>) {
         // What is below something hidden goes with it, unless the user wants
         // to see it.
         let mut open = self.roots.iter().map(|&at| (at, false)).collect::<Vec<_>>();
         while let Some((at, above)) = open.pop() {
             let entry = &mut self.entries[at];
-            entry.hidden = chosen[at].unwrap_or(entry.hidden || above);
+            let chosen = said.get(&at).and_then(|mark| mark.hidden);
+            entry.hidden = chosen.unwrap_or(entry.hidden || above);
             open.extend(entry.children.iter().map(|&child| (child, entry.hidden)));
         }
     }
@@ -435,5 +448,28 @@ mod tests {
         assert_eq!((entry.item.name.as_str(), entry.boost), ("Tides", 3));
         assert_eq!(entry.item.recent(), Some(9));
         assert_eq!(entry.item.tags, ["seen"], "a tag comes once");
+    }
+
+    #[test]
+    fn the_first_name_of_a_thing_counts_most() {
+        let clone = item("path:/c/tide", None, Tier::Here, "git:x/tide");
+        let page = item("web:x/tide", None, Tier::Mine, "git:x/tide");
+        let mark = |text: &str, hidden| Mark {
+            note: Some(text.to_string()),
+            hidden: Some(hidden),
+            ..Mark::default()
+        };
+        let mut far = mark("far", true);
+        far.tags = Some(vec!["sea".to_string()]);
+        let marks = Marks::from([
+            (clone.id.clone(), mark("near", false)),
+            (page.id.clone(), far),
+        ]);
+        let catalog = build([("code", &clone), ("web", &page)], &marks, &[], 0);
+        let entry = catalog.get(&clone.id).expect("it is there");
+        let said = Mark::of(&catalog.names(&clone.id), &marks);
+        assert_eq!((&entry.note, Some(entry.hidden)), (&said.note, said.hidden));
+        assert_eq!(entry.note.as_deref(), Some("near"));
+        assert_eq!(entry.item.tags, ["sea"], "the other name fills the gaps");
     }
 }
