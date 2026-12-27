@@ -1,0 +1,31 @@
+name: release notes
+
+# kitshn publishes a release without notes, and starts this once all files are
+# there (`notes` in kitshn.recipe.ts).
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: The tag of the release
+        type: string
+        required: true
+
+permissions: {}
+
+jobs:
+  notes:
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          ref: ${{ inputs.tag }}
+      - env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ inputs.tag }}
+        run: |
+          set -euo pipefail
+          bash .github/scripts/release-notes.sh "$TAG" > release-notes.md
+          gh release edit "$TAG" --notes-file release-notes.md

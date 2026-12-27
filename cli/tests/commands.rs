@@ -15,7 +15,11 @@ use tempfile::{tempdir_in, TempDir};
 struct Home(TempDir);
 impl Home {
     fn new() -> Self {
-        let home = Self(tempdir_in("/tmp").unwrap());
+        // The path of a socket has 104 letters at most, and the usual folder of
+        // macOS takes half of them.
+        let short = |folder: &std::path::PathBuf| folder.as_os_str().len() < 48;
+        let folder = Some(std::env::temp_dir()).filter(short);
+        let home = Self(tempdir_in(folder.unwrap_or("/tmp".into())).unwrap());
         fs::create_dir(home.path().join("config")).unwrap();
         fs::write(
             home.path().join("config/config.toml"),

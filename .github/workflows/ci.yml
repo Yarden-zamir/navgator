@@ -1,31 +1,58 @@
 name: ci
 
+# The Mac of the owner checks our own pull requests and main (kitshn.recipe.ts).
+# kitshn starts this workflow with `sha` when it cannot. The pull request of a
+# fork is always checked here.
 on:
   pull_request:
   push:
     branches: [main]
-  workflow_call:
+  workflow_dispatch:
+    inputs:
+      sha:
+        description: Commit to check
+        type: string
+        required: true
+      pr:
+        description: Its pull request
+        type: string
+      branch:
+        description: Its branch
+        type: string
+
+permissions:
+  contents: read
 
 jobs:
   test:
+    # GitHub counts a skipped job as passed. "kitshn / checks" says how it went.
+    name: test at GitHub
+    if: >-
+      github.event_name == 'workflow_dispatch' || github.event_name == 'pull_request' &&
+      github.event.pull_request.head.repo.full_name != github.repository
     runs-on: macos-15
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.sha }}
+          persist-credentials: false
       # One version for all, so that a new lint never breaks a release.
+      # scripts/mac-build.sh reads it from here.
       - uses: dtolnay/rust-toolchain@stable
         with:
           toolchain: "1.100.1"
           components: clippy, rustfmt
       - run: cargo fmt --all -- --check
-      - run: cargo clippy --workspace --all-targets -- -D warnings
-      - run: cargo test --workspace --exclude navgator-app
+      - run: cargo clippy --locked --workspace --all-targets -- -D warnings
+      - run: cargo test --locked --workspace --exclude navgator-app
       # The UI checks need a window server and a GPU, which hosted runners do
-      # not promise. Run `cargo test -p navgator-app` on a Mac before a merge.
-      - run: cargo test -p navgator-app --lib
+      # not promise. They run on our own Mac.
+      - run: cargo test --locked -p navgator-app --lib
 
   # The website with the demo. Nothing else notices when the app stops to build
   # for the browser.
   web:
+    if: github.event_name != 'workflow_dispatch'
     uses: ./.github/workflows/site.yml
     permissions:
       contents: read
