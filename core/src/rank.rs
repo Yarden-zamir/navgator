@@ -184,7 +184,9 @@ pub fn score_entry_typo(entry: &Entry, words: &[Word<'_>], now: i64) -> Option<i
 pub fn base_signals(entry: &Entry, now: i64) -> i32 {
     let item = &entry.item;
     let recency = frecency(item.opened, item.changed, now);
-    let boost = entry.boost.saturating_mul(40);
+    // Far above and below everything else, with room for the rest of the sum.
+    const FAR: i32 = i32::MAX / 8;
+    let boost = entry.boost.saturating_mul(40).clamp(-FAR, FAR);
     let tier = match item.tier {
         Tier::Here => 60,
         Tier::Mine => 30,
@@ -966,6 +968,25 @@ mod tests {
         .expect("all words match");
         // "tide" (0..4) and "pool" (4..8) merge into 0..8.
         assert_eq!(found.hits, vec![0..8]);
+    }
+
+    #[test]
+    fn a_huge_boost_stays_a_boost() {
+        let entry = |boost| {
+            let item = Item::new(ItemId::new("x:reef"), "repo", "reef");
+            let mut catalog = crate::catalog::build([("x", &item)], &Default::default(), &[], 0);
+            let mut entry = catalog.entries.remove(0);
+            entry.boost = boost;
+            entry.item.opened = Some(0);
+            entry
+        };
+        let word = [Word {
+            text: "reef",
+            exact: false,
+        }];
+        let score = |boost| score_entry(&entry(boost), &word, 0).expect("it fits").score;
+        assert!(score(i32::MAX) > score(9));
+        assert!(score(i32::MIN) < score(-9));
     }
 
     #[test]
