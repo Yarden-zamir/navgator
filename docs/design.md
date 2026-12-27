@@ -17,7 +17,7 @@ One key opens a list of everything you can open: folders, repos, worktrees, GitH
 - Tags, notes and names are the user's. They are never treated as cache, and never lost with a source that fails.
 - A website that is not the user's own loads only after a yes.
 - Nothing of a stranger reaches the user's own network. A download looks a name up, checks the addresses and asks exactly those. Known limit: in the website preview, WebKit looks names up itself. There the addresses and names that are private by themselves are blocked, but not a public name that leads to a private address.
-- Nothing is deleted or overwritten that exists only here, such as uncommitted changes, ignored files or another worktree inside a worktree. `git::only_here` lists it, and everything that removes or changes a checkout asks it first.
+- Nothing is deleted or overwritten that exists only here, such as uncommitted changes, ignored files or another worktree inside a worktree. `git::only_here` lists it, and everything that removes or changes a checkout asks it first. Commits that only the log of a worktree leads to are kept under `refs/navgator/kept/` when it goes, and the message says so. A worktree whose disk or parent folder is away, or that is locked, is never forgotten.
 - Every form is `app`'s `shell::form::Fields`: the same keys, suggestions, key recorder and drawing for an action, the create sheet and the settings. An editor changes what the user edited in an entry and nothing else.
 
 What the app does in detail, by number:
