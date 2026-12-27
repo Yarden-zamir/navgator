@@ -57,10 +57,62 @@ pub fn set_path(text: &str, path: &str, value: &Value) -> Result<String, Problem
     let leaf = parts[parts.len() - 1];
     if value.is_null() {
         current.remove(leaf);
+        for depth in (1..parts.len()).rev() {
+            if !has_comment(text, &parts[..depth])? {
+                prune(&mut values, &parts[..depth]);
+            }
+        }
     } else {
         current.insert(leaf.to_string(), value.clone());
     }
     apply_values(text, &values)
+}
+
+/// Take out a table that has nothing in it any more.
+fn prune(values: &mut Value, path: &[&str]) {
+    let Some((leaf, parents)) = path.split_last() else {
+        return;
+    };
+    let parent = parents
+        .iter()
+        .try_fold(values, |table, key| table.get_mut(*key));
+    if let Some(parent) = parent.and_then(Value::as_object_mut) {
+        let is_empty = |value: &Value| value.as_object().is_some_and(Map::is_empty);
+        if parent.get(*leaf).is_some_and(is_empty) {
+            parent.remove(*leaf);
+        }
+    }
+}
+
+/// The user wrote a comment at this value or table, which goes when it goes.
+pub fn has_comment(text: &str, path: &[&str]) -> Result<bool, Problem> {
+    let document: DocumentMut = text
+        .parse()
+        .map_err(|error| Problem::new("The config file is not valid TOML").because(error))?;
+    let Some((leaf, parents)) = path.split_last() else {
+        return Ok(false);
+    };
+    let mut table: &dyn TableLike = document.as_table();
+    for key in parents {
+        match table.get(key).and_then(Item::as_table_like) {
+            Some(child) => table = child,
+            None => return Ok(false),
+        }
+    }
+    let Some((key, item)) = table.get_key_value(leaf) else {
+        return Ok(false);
+    };
+    let own = match item {
+        Item::Table(table) => Some(table.decor()),
+        Item::Value(value) => Some(value.decor()),
+        _ => None,
+    };
+    let around = own.into_iter().chain([key.leaf_decor()]);
+    let mut around = around.flat_map(|decor| [decor.prefix(), decor.suffix()]);
+    Ok(around.any(|text| {
+        let text = text.and_then(|text| text.as_str());
+        text.is_some_and(|text| text.contains('#'))
+    }))
 }
 
 /// Take back the change from `before` to `after` in the text of now. What
@@ -78,7 +130,8 @@ pub fn undo(before: &str, after: &str, now: &str) -> Result<String, Problem> {
 }
 
 /// Move the edit from `base` to `edited` onto `current`. Tables merge key by
-/// key; any other value that changed on both sides is a conflict.
+/// key, and one that is not there is an empty one. Any other value that changed
+/// on both sides is a conflict.
 pub fn rebase(base: &Value, current: &Value, edited: &Value) -> Result<Value, Problem> {
     merge(base, current, edited, "", &|at| {
         Err(Problem::new(format!("{at} changed on disk")).because(
@@ -106,8 +159,13 @@ fn merge(
     if base == edited {
         return Ok(current.clone());
     }
-    let (Value::Object(base), Value::Object(current), Value::Object(edited)) =
-        (base, current, edited)
+    let none = Map::new();
+    let table = |value| match value {
+        &Value::Null => Some(&none),
+        value => Value::as_object(value),
+    };
+    let gone = current.is_null() || edited.is_null();
+    let (Some(base), Some(current), Some(edited)) = (table(base), table(current), table(edited))
     else {
         clash(at)?;
         return Ok(edited.clone());
@@ -127,6 +185,9 @@ fn merge(
         if !value.is_null() {
             merged.insert(key.clone(), value);
         }
+    }
+    if gone && merged.is_empty() {
+        return Ok(Value::Null);
     }
     Ok(Value::Object(merged))
 }
@@ -341,7 +402,7 @@ fn toml_value(value: &Value) -> Result<toml_edit::Value, Problem> {
 
 #[cfg(test)]
 mod tests {
-    use super::{apply_values, rebase, rebase_draft, set_path, toml_to_json, undo};
+    use super::{apply_values, has_comment, rebase, rebase_draft, set_path, toml_to_json, undo};
     use serde_json::json;
 
     const CONFIG: &str = r#"# My navgator config
@@ -541,6 +602,40 @@ theme = "dark"
         assert!(back.contains("# Later\n[app]"), "{back}");
         let clash = set_path(&after, "sort.default", &json!("match")).expect("set");
         assert!(undo(CONFIG, &after, &clash).is_err(), "it changed again");
+    }
+
+    #[test]
+    fn undo_of_a_new_section_keeps_what_others_put_there() {
+        let after = set_path("", "look.density", &json!("compact")).expect("set");
+        let now = format!("{after}mode = \"dark\"\n");
+        let back = undo("", &after, &now).expect("undo");
+        let values = toml_to_json(&back).expect("valid");
+        assert_eq!(values, json!({ "look": { "mode": "dark" } }), "{back}");
+        // Again, with the other setting still there.
+        let again = undo(&after, "", &back).expect("redo");
+        let values = toml_to_json(&again).expect("valid");
+        assert_eq!(values["look"]["density"], "compact");
+        assert_eq!(values["look"]["mode"], "dark");
+        // The same value of both is still a conflict.
+        let clash = now.replace("compact", "roomy");
+        assert!(undo("", &after, &clash).is_err());
+        // Without anything of others, the section goes too.
+        let noted = format!("{after}\n# Later\n[app]\nhotkey = \"off\"\n");
+        let back = undo("", &after, &noted).expect("undo");
+        assert!(!back.contains("[look]"), "{back}");
+    }
+
+    #[test]
+    fn an_empty_section_goes_unless_it_has_a_comment() {
+        let gone = |text: &str| set_path(text, "look.mode", &json!(null)).expect("it goes");
+        assert_eq!(gone("[look]\nmode = \"dark\"\n"), "");
+        let own = gone("# Mine\n[look]\nmode = \"dark\"\n");
+        assert!(own.contains("# Mine"), "{own}");
+        assert!(gone("[look]\nmode = \"dark\"\nsize = 12\n").contains("[look]"));
+        let text = "[look]\n# At night\nmode = \"dark\"\nsize = 12 # small\ntheme = \"x\"\n";
+        for (path, has) in [("mode", true), ("size", true), ("theme", false)] {
+            assert_eq!(has_comment(text, &["look", path]).expect("valid"), has);
+        }
     }
 
     #[test]
