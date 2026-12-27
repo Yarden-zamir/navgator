@@ -216,9 +216,10 @@ fn worktrees(linked: &[Checkout], lost: usize) -> Option<Block> {
         rows.push(quiet(format!("and {more} more")));
     }
     if lost > 0 {
+        let action = prune_action(lost);
         let lost = paths::count(lost, "worktree");
         rows.push(Row {
-            to: Some(Link::Action(Box::new(prune_action()))),
+            to: Some(Link::Action(Box::new(action))),
             ..quiet(format!("{lost} lost their folder. Forget them"))
         });
     }

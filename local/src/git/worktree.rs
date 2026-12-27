@@ -4,7 +4,7 @@
 use super::{
     kept, only_here,
     place::Settings,
-    read::{look, Checkout, Found, Repo},
+    read::{look, Checkout, Found, Lost, Repo},
     run::{self, Failed, Git},
     want::Want,
 };
@@ -15,6 +15,7 @@ use navgator_core::{
     problem::Problem,
 };
 use std::{
+    fs,
     path::{Path, PathBuf},
     thread,
 };
@@ -165,7 +166,7 @@ pub fn add(
             if let Some(start) = &start {
                 forget_branch(repo, &branch, start);
             }
-            return Err(explain(failed, &branch));
+            return Err(explain(repo, failed, &plan));
         }
         (None, Ok(())) => {
             return Err(no(format!(
@@ -456,32 +457,48 @@ fn forget_branch(repo: &Repo, branch: &str, start: &str) {
     }
 }
 
-fn explain(failed: Failed, branch: &str) -> Problem {
-    let lost = failed.cause.contains("missing but already registered");
-    let problem = failed.so(format!("Cannot make a worktree for {branch}"));
-    if lost {
-        problem.fix(prune_action())
+fn explain(repo: &Repo, failed: Failed, plan: &Plan) -> Problem {
+    let registered = failed.cause.contains("missing but already registered");
+    let problem = failed.so(format!("Cannot make a worktree for {}", plan.want.branch()));
+    // Forgetting the others would not make room for this one.
+    let lost = repo.linked().map(|(_, lost)| lost).unwrap_or_default();
+    let here = |one: &Lost| paths::real(&one.folder) == paths::real(&plan.path);
+    if registered && lost.iter().any(here) {
+        problem.fix(prune_action(lost.len()))
     } else {
         problem
     }
 }
 
-pub fn prune_action() -> Action {
+pub fn prune_action(lost: usize) -> Action {
+    let lost = paths::count(lost, "worktree");
     Action {
         plugin: super::ID.to_string(),
         stay: true,
+        confirm: Some(format!(
+            "Forget {lost} without a folder? Commits stay, but what was only staged goes, and \
+             a folder that you moved is no worktree any more."
+        )),
         ..Action::new("prune", "Forget worktrees without a folder", "\u{f12d}")
     }
 }
 
 pub fn prune(repo: &Repo) -> Result<Outcome, Problem> {
+    let title = "Cannot clean up the worktrees";
     let (_, lost) = repo
         .linked()
         .map_err(|error| Problem::new("Cannot read the worktrees").because(error))?;
-    Git::at(&repo.common)
-        .read(&["worktree", "prune"])
-        .map_err(|failed| failed.so("Cannot clean up the worktrees"))?;
-    let text = format!("Forgot {}", paths::count(lost.len(), "worktree"));
+    let count = lost.len();
+    let gitdirs = lost.into_iter().map(|one| one.gitdir).collect::<Vec<_>>();
+    let kept = kept::keep(repo, &gitdirs).map_err(|failed| failed.so(title))?;
+    // `git worktree prune` does the same, but also for a disk that is away.
+    for gitdir in &gitdirs {
+        fs::remove_dir_all(gitdir).map_err(|error| Problem::new(title).because(error))?;
+    }
+    let mut text = format!("Forgot {}.", paths::count(count, "worktree"));
+    if let Some(kept) = kept {
+        text = format!("{text} {kept}");
+    }
     Ok(done(repo, &repo.root, text))
 }
 

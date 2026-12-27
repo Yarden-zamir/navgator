@@ -50,6 +50,14 @@ pub struct Checkout {
     pub locked: Option<String>,
 }
 
+/// A worktree whose folder was deleted. Git still has its HEAD, its log and
+/// what was staged.
+#[derive(Debug)]
+pub struct Lost {
+    pub folder: PathBuf,
+    pub gitdir: PathBuf,
+}
+
 #[derive(Debug)]
 pub enum Found {
     Repo(Repo),
@@ -186,9 +194,10 @@ impl Repo {
         })
     }
 
-    /// The worktrees, wherever they are on this disk, and the names of those
-    /// whose folder is gone.
-    pub fn linked(&self) -> io::Result<(Vec<Checkout>, Vec<String>)> {
+    /// The worktrees, wherever they are on this disk, and those that can be
+    /// forgotten. One whose disk is away, that someone locked, or that nobody
+    /// lets us read is in neither: it can come back.
+    pub fn linked(&self) -> io::Result<(Vec<Checkout>, Vec<Lost>)> {
         let entries = match fs::read_dir(self.common.join("worktrees")) {
             Ok(entries) => entries,
             Err(error) if error.kind() == ErrorKind::NotFound => return Ok(Default::default()),
@@ -202,18 +211,27 @@ impl Repo {
             };
             // It names the `.git` file of the worktree.
             let dot = gitdir.join(text.trim_end_matches('\n'));
+            let Some(folder) = dot.parent() else {
+                continue;
+            };
             // Another worktree can have taken the folder since.
-            let points_back = fs::read_to_string(&dot).is_ok_and(|text| {
-                let target = text.strip_prefix("gitdir:").map(str::trim);
-                target.is_some_and(|target| {
-                    Path::new(target) == gitdir
-                        || dot.parent().and_then(|folder| pointer(folder, &text))
-                            == gitdir.canonicalize().ok()
-                })
-            });
-            let folder = dot.parent().and_then(|folder| folder.canonicalize().ok());
-            let (true, Some(path)) = (points_back, folder) else {
-                lost.push(name(&gitdir));
+            let points_back = match fs::read_to_string(&dot) {
+                Ok(text) => {
+                    let target = text.strip_prefix("gitdir:").map(str::trim);
+                    target.is_some_and(|target| {
+                        Path::new(target) == gitdir
+                            || pointer(folder, &text) == gitdir.canonicalize().ok()
+                    })
+                }
+                Err(error) if error.kind() == ErrorKind::PermissionDenied => continue,
+                Err(_) => false,
+            };
+            let (true, Ok(path)) = (points_back, folder.canonicalize()) else {
+                let locked = gitdir.join("locked").exists();
+                if !locked && folder.parent().is_some_and(Path::exists) {
+                    let folder = folder.to_path_buf();
+                    lost.push(Lost { folder, gitdir });
+                }
                 continue;
             };
             found.push(Checkout {
@@ -621,7 +639,8 @@ mod tests {
         fs::remove_dir_all(&near).expect("removed");
         fs::create_dir_all(&near).expect("a folder");
         let (found, lost) = repo.linked().expect("readable");
-        assert_eq!((found.len(), lost), (1, vec!["tidepool.near".to_string()]));
+        let lost = lost.iter().map(|one| &one.folder).collect::<Vec<_>>();
+        assert_eq!((found.len(), lost), (1, vec![&near]));
     }
 
     #[test]

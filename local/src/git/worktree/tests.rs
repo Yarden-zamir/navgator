@@ -260,8 +260,9 @@ fn a_lost_folder_can_be_forgotten() {
     fs::remove_dir_all(&tree).expect("removed");
     let problem = plain(&clone, "fix").expect_err("git still knows it");
     assert_eq!(problem.fixes[0].id, "prune", "{problem}");
+    assert!(problem.fixes[0].confirm.is_some(), "it asks first");
     let outcome = prune(&repo(&clone)).expect("pruned");
-    assert_eq!(outcome.say, "Forgot 1 worktree");
+    assert_eq!(outcome.say, "Forgot 1 worktree.");
     plain(&clone, "fix").expect("now it works");
 }
 
@@ -631,4 +632,66 @@ fn commits_without_a_branch_stay_after_the_worktree() {
     assert_eq!(refs(kept), [name.clone()], "one leads to both");
     assert_eq!(desk.git_in(&clone, &["rev-parse", &name]), last[0]);
     assert!(!tree.exists());
+}
+
+#[test]
+fn a_worktree_on_a_disk_that_is_away_is_not_forgotten() {
+    let desk = Desk::new();
+    let clone = desk.clone_of("acorn/tidepool");
+    let (disk, away) = (desk.path("disk"), desk.path("away"));
+    fs::create_dir_all(&disk).expect("a folder");
+    let add = |path: &Path| {
+        let path = path.to_str().expect("text");
+        desk.git_in(&clone, &["worktree", "add", "-q", "--detach", path]);
+    };
+    let (far, locked, lost) = (disk.join("far"), desk.path("locked"), desk.path("lost"));
+    for path in [&far, &locked, &lost] {
+        add(path);
+    }
+    desk.commit(&lost, "only here");
+    let only = desk.git_in(&lost, &["rev-parse", "HEAD"]);
+    let path = locked.to_str().expect("text");
+    desk.git_in(&clone, &["worktree", "lock", path]);
+    fs::write(far.join("staged"), "").expect("written");
+    desk.git_in(&far, &["add", "staged"]);
+
+    fs::rename(&disk, &away).expect("moved");
+    fs::remove_dir_all(&locked).expect("removed");
+    fs::remove_dir_all(&lost).expect("removed");
+    let (_, forget) = repo(&clone).linked().expect("readable");
+    assert_eq!(forget.len(), 1, "only this one is offered");
+    // The place is taken, and forgetting others does not help.
+    let ask = [("branch", "x"), ("folder", path)];
+    let problem = make(&clone, &Settings::default(), &ask).expect_err("locked");
+    assert!(problem.fixes.is_empty(), "{problem}");
+
+    let say = prune(&repo(&clone)).expect("pruned").say;
+    assert!(say.starts_with("Forgot 1 worktree. "), "{say}");
+    let kept = format!("{}/{only}", super::super::kept::KEPT);
+    assert!(say.contains(&kept) && repo(&clone).has_ref(&kept), "{say}");
+    let known = desk.git_in(&clone, &["worktree", "list"]);
+    assert!(known.contains("far") && known.contains("locked"), "{known}");
+    assert!(!known.contains("lost"), "{known}");
+    fs::rename(&away, &disk).expect("back");
+    let status = desk.git_in(&far, &["status", "--porcelain"]);
+    assert_eq!(status, "A  staged");
+}
+
+/// Its logs are no files.
+#[test]
+fn commits_stay_in_a_repo_with_reftable() {
+    let desk = Desk::new();
+    let format = "--ref-format=reftable";
+    desk.git(".", &["init", "-q", "-b", "main", format, "table"]);
+    let table = desk.path("table");
+    desk.commit(&table, "start");
+    let tree = desk.path("tree");
+    let path = tree.to_str().expect("text");
+    desk.git_in(&table, &["worktree", "add", "-q", "--detach", path]);
+    desk.commit(&tree, "only here");
+    let only = desk.git_in(&tree, &["rev-parse", "HEAD"]);
+    let (linked, _) = repo(&table).linked().expect("readable");
+    let gitdir = linked[0].gitdir.clone();
+    let say = super::super::kept::keep(&repo(&table), &[gitdir]).expect("kept");
+    assert!(say.is_some_and(|say| say.contains(&only)));
 }
