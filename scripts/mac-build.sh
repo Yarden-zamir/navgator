@@ -37,7 +37,7 @@ esac
 battery="$(pmset -g batt)"
 case "$battery" in
 *"'Battery Power'"*)
-    if ioreg -r -k AppleClamshellState -d 4 | grep -q '"AppleClamshellState" = Yes'; then
+    if grep -q '"AppleClamshellState" = Yes' <<<"$(ioreg -r -k AppleClamshellState -d 4)"; then
         not_here "Its lid is closed, and it runs on its battery."
     fi
     left="$(sed -n 's/.*[^0-9]\([0-9][0-9]*\)%.*/\1/p' <<<"$battery" | head -1)"
@@ -51,10 +51,15 @@ exec 9>"$shared/lock"
 lockf -s -t 900 9 || not_here "It builds another commit."
 
 # The commit of a release changes only the version of one that passed.
-if [ "$mode" = checks ] && git log -1 --format=%s | grep -q '^chore: release navgator ' &&
-    [ -z "$(git diff --name-only HEAD^ HEAD | grep -v -x -e Cargo.toml -e Cargo.lock)" ]; then
-    echo "Only the version changed."
-    exit 0
+if [ "$mode" = checks ]; then
+    case "$(git log -1 --format=%s)" in
+    "chore: release navgator "*)
+        if git diff --quiet HEAD^ HEAD -- . ':!Cargo.toml' ':!Cargo.lock'; then
+            echo "Only the version changed."
+            exit 0
+        fi
+        ;;
+    esac
 fi
 
 remove() {
