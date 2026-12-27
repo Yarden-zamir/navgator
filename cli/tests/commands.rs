@@ -644,3 +644,15 @@ fn config_set_changes_an_inline_table() {
     h.ok(&["config", "set", "plugins.acorn.depth", "2"]);
     assert_eq!(h.json(&["config", "get", "plugins.acorn.depth"]), 2);
 }
+
+#[test]
+fn a_new_config_replaces_one_that_is_no_text() {
+    let h = Home::new();
+    let path = h.ok(&["config", "path"]);
+    fs::write(&path, b"\xff\xfe\x80").unwrap();
+    h.fails(&["config", "check"]);
+    h.ok(&["config", "fresh"]);
+    h.ok(&["config", "check"]);
+    let old = Path::new(&path).with_file_name("config.old.toml");
+    assert_eq!(fs::read(old).unwrap(), b"\xff\xfe\x80");
+}
