@@ -3,6 +3,7 @@
 
 use std::{
     fs,
+    os::unix::fs::PermissionsExt,
     path::{Path, PathBuf},
     process::{Command, Output},
 };
@@ -15,6 +16,12 @@ fn root() -> PathBuf {
 
 fn text(bytes: &[u8]) -> String {
     String::from_utf8_lossy(bytes).trim_end().to_owned()
+}
+
+fn program(path: &Path, script: &str) {
+    fs::create_dir_all(path.parent().unwrap()).unwrap();
+    fs::write(path, script).unwrap();
+    fs::set_permissions(path, fs::Permissions::from_mode(0o755)).unwrap();
 }
 
 /// A repo with a remote, and stand-ins for programs in `bin`.
@@ -76,6 +83,22 @@ impl Desk {
 }
 
 const BUMP: &str = "cd work && bash $S/bump-version.sh navgator";
+
+#[test]
+fn a_version_and_its_tag_arrive_together_or_not_at_all() {
+    let desk = Desk::released();
+    let hook = desk.path("remote.git/hooks/update");
+    program(&hook, "#!/bin/sh\ncase $1 in refs/tags/*) exit 1 ;; esac\n");
+    let before = desk.ok("git -C remote.git rev-parse main");
+    desk.fails(BUMP);
+    assert_eq!(desk.ok("git -C remote.git rev-parse main"), before);
+    fs::remove_file(hook).unwrap();
+    desk.ok("git clone -q remote.git again && cd again && bash $S/bump-version.sh navgator");
+    assert_eq!(
+        desk.ok("git -C remote.git rev-parse main"),
+        desk.ok("git -C remote.git rev-parse v1.2.1")
+    );
+}
 
 #[test]
 fn a_version_that_was_set_by_hand_gets_only_its_tag() {

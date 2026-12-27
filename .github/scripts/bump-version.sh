@@ -160,10 +160,10 @@ if git diff --cached --quiet; then
     echo "Manifest already at ${next}; tagging without a release commit."
 else
     git commit -m "chore: release ${package} ${next}"
-    git push origin HEAD:main
 fi
 git tag "$tag"
-git push origin "$tag"
+# Both or none: a version on main without its tag would never be released.
+git push --atomic origin HEAD:main "refs/tags/${tag}"
 
 emit "released=true"
 emit "tag=${tag}"
