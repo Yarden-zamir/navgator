@@ -2,6 +2,7 @@ use crate::Result;
 use navgator_core::{
     config::{Config, FILE},
     host::put_aside,
+    problem::Problem,
     world::{Place, World},
 };
 use navgator_local::world::Mac;
@@ -109,8 +110,11 @@ pub fn command(mac: &Mac, cmd: &str, args: &[String]) -> Result<()> {
         // Works also when the old one cannot be read.
         ("config", "fresh", []) => {
             let new = mac.first_config()?;
-            let old = put_aside(mac)?;
-            mac.write(Place::Config, FILE, &new)?;
+            let mut old = None;
+            mac.change(Place::Config, FILE, &mut |_| {
+                old = put_aside(mac)?;
+                Ok(new.clone())
+            })?;
             if let Some(name) = old {
                 say!("The old config is in {name}");
             }
@@ -126,7 +130,6 @@ pub fn command(mac: &Mac, cmd: &str, args: &[String]) -> Result<()> {
     let text = mac.read(Place::Config, FILE)?.unwrap_or_default();
     let config = Config::parse(&text)?;
     let key = format!("{cmd}s");
-    let mut doc = text.parse::<DocumentMut>()?;
     match (cmd, op.as_str(), args) {
         ("config", "check", []) => {
             say!("OK");
@@ -147,7 +150,7 @@ pub fn command(mac: &Mac, cmd: &str, args: &[String]) -> Result<()> {
             say!("{node}");
             return Ok(());
         }
-        ("config", "set", [path, v]) => set(&mut doc, path, value(v))?,
+        ("config", "set", [_, _]) => (),
         ("config", _, _) => {
             return Err("use config path|check|schema|get [KEY]|set KEY VALUE".into())
         }
@@ -155,10 +158,24 @@ pub fn command(mac: &Mac, cmd: &str, args: &[String]) -> Result<()> {
             say!("{}", serde_json::to_value(config)?[&key]);
             return Ok(());
         }
-        _ => edit(&mut doc, &key, op, args)?,
+        _ => (),
     }
-    let changed = doc.to_string();
-    Config::parse(&changed)?;
-    mac.write(Place::Config, FILE, &changed)?;
+    // From what is saved now: another program can change the config too.
+    mac.change(Place::Config, FILE, &mut |text| {
+        let text = text.unwrap_or_default();
+        Config::parse(&text)?;
+        changed(&text, cmd, &key, op, args).map_err(|e| Problem::new(e.to_string()))
+    })?;
     Ok(())
+}
+
+fn changed(text: &str, cmd: &str, key: &str, op: &str, args: &[String]) -> Result<String> {
+    let mut doc = text.parse::<DocumentMut>()?;
+    match (cmd, args) {
+        ("config", [path, v]) => set(&mut doc, path, value(v))?,
+        _ => edit(&mut doc, key, op, args)?,
+    }
+    let text = doc.to_string();
+    Config::parse(&text)?;
+    Ok(text)
 }

@@ -489,6 +489,40 @@ fn a_next_action_that_needs_more_says_how_to_go_on() {
 }
 
 #[test]
+fn config_edits_of_two_programs_add_up() {
+    let h = Home::new();
+    let path = h.ok(&["config", "path"]);
+    for args in [
+        &["rule", "add", "#mine", "boost=1"][..],
+        &["config", "set", "look.size", "14"],
+        &["rule", "remove", "1"],
+        &["config", "fresh"],
+    ] {
+        let before = "sources = []\n[[rules]]\nwhen = \"#old\"\nhide = true\n";
+        fs::write(&path, before).unwrap();
+        // Another program is in the middle of its edit.
+        let lock = fs::File::create(format!("{path}.lock")).unwrap();
+        lock.lock().unwrap();
+        thread::scope(|scope| {
+            let edit = scope.spawn(|| h.ok(args));
+            thread::sleep(std::time::Duration::from_millis(700));
+            assert!(!edit.is_finished(), "{args:?} waits");
+            let theirs = "[[rules]]\nwhen = \"#theirs\"\nhide = true\n";
+            fs::write(&path, format!("{before}{theirs}")).unwrap();
+            lock.unlock().unwrap();
+            edit.join().unwrap();
+        });
+        let kept = if args[1] == "fresh" {
+            path.replace("config.toml", "config.old.toml")
+        } else {
+            path.clone()
+        };
+        let text = fs::read_to_string(kept).unwrap();
+        assert!(text.contains("#theirs"), "{args:?}: {text}");
+    }
+}
+
+#[test]
 fn text_never_shows_the_id_of_something_else() {
     let h = Home::new();
     let dir = h.ok(&["plugin", "new", "acorn"]);
