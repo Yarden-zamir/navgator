@@ -106,6 +106,6 @@ Listing makes no connections. Opening the status tab uses noninteractive SSH wit
 
 `pick [QUERY]` prints a chosen path. `create [TEXT]` opens the create dialog near the current folder and prints the path of what the user made; the `then` of the action does not run, unless it hands over to another action. Pick, create and open require a running app with the same cache directory. In the text of pick, create and `note`, a word such as `--fresh` is only a word. Put `--` before a text or an ID that can be anything: after it, nothing is an option.
 
-`run ID ACTION --yes` answers the question of that action. When it hands over to another one, that one gets the values of its `then` and none of yours. If it asks a question of its own or misses a value, the command ends with 1, says what is done, and prints the command that goes on from there.
+`run ID ACTION --yes` answers the question of that action. When it hands over to another one, that one gets the values of its `then` and none of yours. If it asks a question of its own or misses a value, the command ends with 1, says what is done, and prints the command that goes on from there. `list` without `--json` fails before it prints anything when an ID has a tab or a line break, and with `--tsv` also when a path has one.
 
 Exit codes are 0 for success, 1 for errors and 130 for a cancelled socket request. List can return cached items alongside a nonzero exit and diagnostics on stderr.

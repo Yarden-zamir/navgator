@@ -489,6 +489,35 @@ fn a_next_action_that_needs_more_says_how_to_go_on() {
 }
 
 #[test]
+fn text_never_shows_the_id_of_something_else() {
+    let h = Home::new();
+    let dir = h.ok(&["plugin", "new", "acorn"]);
+    h.ok(&["source", "add", "acorn"]);
+    let script = |item: Value| {
+        let put = json!({"put": [{"id": "acorn:a b", "name": "Plain", "kind": "repo"}, item]});
+        let text = format!("puts <<'END'\n{put}\n\"complete\"\nEND\n");
+        fs::write(Path::new(&dir).join("main.rb"), text).unwrap();
+    };
+    for id in ["acorn:a\tb", "acorn:a\nb", "acorn:a\rb"] {
+        script(json!({"id": id, "name": "Odd", "kind": "repo"}));
+        for args in [&["list"][..], &["list", "--tsv"]] {
+            let out = h.exec(args);
+            assert_eq!(out.status.code(), Some(1), "{id:?}");
+            assert!(out.stdout.is_empty(), "{id:?}");
+            assert!(said(&out).contains("--json"), "{}", said(&out));
+        }
+        let rows = h.json(&["list", "--json"]);
+        assert!(rows.as_array().unwrap().iter().any(|row| row["id"] == id));
+    }
+    // A path is something to act on, too, and a name is not.
+    script(json!({"id": "acorn:c", "name": "Odd", "kind": "repo", "path": "/a\tb"}));
+    h.fails(&["list", "--tsv"]);
+    h.ok(&["list"]);
+    script(json!({"id": "acorn:c", "name": "Odd\tone", "kind": "repo"}));
+    assert!(h.ok(&["list", "--tsv"]).contains("acorn:c\trepo\tOdd one"));
+}
+
+#[test]
 fn words_that_look_like_options_stay_words() {
     let h = Home::new();
     let dir = h.path().join("cache");

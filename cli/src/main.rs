@@ -291,22 +291,35 @@ fn list(host: &Host, found: &[&str], words: &[String]) -> Result<()> {
         say!("{}", Value::Array(rows));
         return Ok(());
     }
+    // What a command or a script goes on with, and what only tells about it.
+    let fields = if format == "--tsv" {
+        &[
+            ("id", true),
+            ("kind", false),
+            ("name", false),
+            ("path", true),
+        ][..]
+    } else {
+        &[("id", true), ("name", false)][..]
+    };
+    let breaks = ['\t', '\r', '\n'];
+    let mut lines = Vec::new();
     for row in rows {
-        let fields = if format == "--tsv" {
-            &["id", "kind", "name", "path"][..]
-        } else {
-            &["id", "name"][..]
-        };
-        let line = fields
-            .iter()
-            .map(|k| {
-                row[k]
-                    .as_str()
-                    .unwrap_or("")
-                    .replace(['\t', '\r', '\n'], " ")
-            })
-            .collect::<Vec<_>>()
-            .join("\t");
+        let mut line = Vec::new();
+        for (key, exact) in fields {
+            let text = row[key].as_str().unwrap_or_default();
+            if *exact && text.contains(breaks) {
+                // With a space instead, it would name something else.
+                return Err(format!(
+                    "the {key} {text:?} has a tab or a line break, which this list cannot show. Use --json."
+                )
+                .into());
+            }
+            line.push(text.replace(breaks, " "));
+        }
+        lines.push(line.join("\t"));
+    }
+    for line in lines {
         say!("{line}");
     }
     Ok(())
