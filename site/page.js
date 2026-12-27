@@ -48,6 +48,8 @@ start.addEventListener("click", (event) => {
 
 document.addEventListener("navgator:ready", () => {
   app = frame.contentWindow.navgator;
+  // They may have chosen another look while it loaded.
+  app.look(picked("theme"), picked("mode"));
   for (const id of ["sets", "tries", "config", "leave"]) $(id).hidden = false;
   $("hint").textContent = "Press Esc to leave.";
   frame.contentWindow.addEventListener("pointermove", (event) => {
