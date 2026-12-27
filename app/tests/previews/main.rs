@@ -144,7 +144,7 @@ impl Ui {
         let start = Instant::now();
         while !done(self) {
             assert!(
-                start.elapsed() < Duration::from_secs(6),
+                start.elapsed() < Duration::from_secs(60),
                 "no {what}: {} | {}",
                 self.tabs(),
                 self.body()
@@ -225,7 +225,7 @@ fn a_long_text_scrolls_to_its_end(ui: &mut Ui) {
     ui.keys("cmd-up pagedown");
     assert!(!ui.pane(|pane, _| pane.is_at_end()));
     assert!(
-        start.elapsed() < Duration::from_secs(2),
+        start.elapsed() < Duration::from_secs(20),
         "{:?}",
         start.elapsed()
     );

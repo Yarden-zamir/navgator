@@ -27,7 +27,7 @@ pub fn stay_offscreen() {
     OFFSCREEN.store(true, Ordering::SeqCst);
 }
 
-pub(super) fn is_offscreen() -> bool {
+pub fn is_offscreen() -> bool {
     OFFSCREEN.load(Ordering::SeqCst)
 }
 

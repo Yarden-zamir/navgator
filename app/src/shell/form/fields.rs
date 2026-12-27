@@ -12,7 +12,7 @@ use crate::components::input;
 use gpui::{
     prelude::*, App, Context, Entity, EntityId, ScrollHandle, SharedString, Subscription, Window,
 };
-use gpui_component::input::{Input, InputEvent, InputState};
+use gpui_component::input::{InputEvent, InputState};
 use navgator_core::{
     command::{Chord, Command, Mods},
     plugin::Values,
@@ -119,7 +119,7 @@ impl Field {
         self.now(cx) != self.before
     }
 
-    pub fn control(&self) -> Option<Input> {
+    pub fn control(&self) -> Option<gpui::Div> {
         self.input.as_ref().map(input)
     }
 

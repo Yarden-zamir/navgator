@@ -182,6 +182,8 @@ pub struct Shell {
     pub many: Vec<Arc<Item>>,
     pub common: Vec<Action>,
     batches: BTreeMap<u64, many::Batch>,
+    /// What starts next goes on with what a shell waits for.
+    handed_over: bool,
     /// What Enter opens.
     pub target: Option<Arc<Item>>,
     pub saved: Saved,
@@ -281,6 +283,7 @@ impl Shell {
             many: Vec::new(),
             common: Vec::new(),
             batches: BTreeMap::new(),
+            handed_over: false,
             target: None,
             saved,
             themes: settings::Themes::default(),
@@ -337,6 +340,10 @@ impl Shell {
                     }
                     if changed(&Change::Plugins) {
                         this.ask_plugins_again(window, cx);
+                    } else if changed(&Change::Config) {
+                        // It can hide an action, or put another one first.
+                        this.forget_actions();
+                        this.selected(window, cx);
                     }
                     if changed(&Change::Catalog) || changed(&Change::Config) {
                         this.list.update(cx, |list, cx| list.refresh(cx));
@@ -493,11 +500,18 @@ impl Shell {
 
     /// Another plugin may do other things with the selected item.
     fn ask_plugins_again(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.target = None;
+        self.forget_actions();
         for preview in [self.preview.clone(), self.below.clone()] {
             preview.update(cx, |preview, cx| preview.show(None, window, cx));
         }
         self.selected(window, cx);
+    }
+
+    /// Ask for the actions of the selection again.
+    fn forget_actions(&mut self) {
+        self.target = None;
+        self.many.clear();
+        self.common.clear();
     }
 
     /// Install the theme that the user looks at in the menu, else the chosen
@@ -596,7 +610,8 @@ impl Shell {
                 if gone {
                     this.say("No source of the list brings it", window, cx);
                 }
-                this.list.read(cx).waiting() == Some(&id)
+                let list = this.list.read(cx);
+                list.waiting() == Some(&id) && list.item().is_none()
             });
             // It came, the user went on, or the window is gone.
             if !waits.unwrap_or(false) {
@@ -816,6 +831,8 @@ impl Shell {
             return;
         }
         self.visible = false;
+        // The next time is another session, also when it looks the same.
+        self.list.update(cx, |list, _| list.deeds += 1);
         self.stop_search(cx);
         self.stop_recording(cx);
         // Without a choice, the shell that waits gets no path.
@@ -870,7 +887,11 @@ impl Shell {
         let work = matches!(
             self.overlay,
             Some(
-                Overlay::Form(_) | Overlay::Create(_) | Overlay::Progress(_) | Overlay::Settings(_)
+                Overlay::Form(_)
+                    | Overlay::Create(_)
+                    | Overlay::Progress(_)
+                    | Overlay::Batch(_)
+                    | Overlay::Settings(_)
             )
         ) || matches!(
             &self.overlay,

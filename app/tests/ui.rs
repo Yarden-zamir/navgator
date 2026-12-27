@@ -8,6 +8,7 @@
 
 mod demo;
 mod gallery;
+mod monkey;
 mod speed;
 mod steps;
 
@@ -164,6 +165,7 @@ impl Ui {
             Some(Overlay::Confirm(..)) => "confirm",
             Some(Overlay::Many(_)) => "many",
             Some(Overlay::Progress(_)) => "progress",
+            Some(Overlay::Batch(_)) => "batch",
             Some(Overlay::Problem(..)) => "problem",
             Some(Overlay::Keys(_)) => "keys",
             Some(Overlay::Settings(_)) => "settings",
@@ -266,6 +268,9 @@ fn main() {
     if std::env::var_os("NAVGATOR_SPEED").is_some() {
         speed::measure(demo::many(5_000));
         std::process::exit(0);
+    }
+    if std::env::var_os("NAVGATOR_MONKEY").is_some() {
+        monkey::run();
     }
     let page = size(px(1280.), px(800.));
     let mut ui = Ui::open(demo::CONFIG, page);

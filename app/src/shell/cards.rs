@@ -67,7 +67,13 @@ impl Shell {
     }
 
     /// A menu at the pointer. Nothing gets dark, and a click beside it closes it.
-    pub(super) fn context_card(&self, open: &Menu, ui: &Ui, cx: &mut Context<Self>) -> AnyElement {
+    pub(super) fn context_card(
+        &self,
+        open: &Menu,
+        ui: &Ui,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let rows = open
             .shown
             .iter()
@@ -93,6 +99,8 @@ impl Shell {
             .occlude()
             .card(&ui.palette)
             .w(rems(19.))
+            // The list in it scrolls when the window is low.
+            .max_h(window.viewport_size().height - px(12.))
             .flex()
             .flex_col()
             .on_click(|_, _, cx| cx.stop_propagation())
@@ -158,6 +166,35 @@ impl Shell {
                                     .map(|line| div().child(line)),
                             ),
                     ),
+            )
+            .footer(div().flex_1())
+            .footer(
+                Button::new("stop", "Stop", Kind::Plain)
+                    .on_click(cx.listener(|this, _, window, cx| this.stop_shown(window, cx))),
+            )
+            .footer(
+                Button::of(Command::Back, Kind::Plain)
+                    .label("Go on without me")
+                    .icon(None),
+            )
+            .into_any_element()
+    }
+
+    /// The same for several items at once.
+    pub(super) fn batch_card(&self, id: u64, ui: &Ui, cx: &mut Context<Self>) -> AnyElement {
+        let Some((label, done, all)) = self.batch_progress(id) else {
+            return div().into_any_element();
+        };
+        Dialog::new(label.to_string(), 34.)
+            .note(format!("{all} items"))
+            .child(
+                div()
+                    .p(rems(0.9))
+                    .flex()
+                    .gap(rems(0.6))
+                    .text_size(rems(ui.size.text))
+                    .child(spinner("batch", cx))
+                    .child(format!("{done} of {all} done")),
             )
             .footer(div().flex_1())
             .footer(

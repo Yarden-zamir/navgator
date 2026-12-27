@@ -51,6 +51,10 @@ impl Shell {
         if *spot == Spot::Item && !self.many.is_empty() {
             return self.show_many(place, window, cx);
         }
+        let about = match spot {
+            Spot::Item | Spot::Tag(_) => self.list.read(cx).item().map(|item| item.id.clone()),
+            _ => None,
+        };
         let (title, choices) = self.context(spot, cx);
         if choices.is_empty() {
             return;
@@ -62,6 +66,7 @@ impl Shell {
             choices,
             text: String::new(),
             at: 0,
+            about: about.into_iter().collect(),
             place,
         };
         self.show_overlay(Overlay::Menu(menu), window, cx);

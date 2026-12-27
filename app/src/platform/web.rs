@@ -13,6 +13,11 @@ use std::sync::Arc;
 /// After it hides, the app starts over at once.
 pub const ALWAYS_THERE: bool = true;
 
+/// Only the tests of the Mac draw without a screen.
+pub const fn is_offscreen() -> bool {
+    false
+}
+
 pub fn bring_up(_: &mut Window, _: &mut App) {}
 
 /// Nothing hides, but the page around the app may take the keyboard back.

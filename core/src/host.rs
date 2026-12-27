@@ -350,8 +350,26 @@ impl Host {
     /// Change one value of the config, such as `look.theme`. The rest of the
     /// file stays as the user wrote it.
     pub fn set_config(self: &Arc<Self>, path: &str, value: &Value) -> Result<(), Problem> {
-        let text = self.world.read(Place::Config, FILE)?.unwrap_or_default();
-        self.write_config(&crate::edit::set_path(&text, path, value)?)
+        self.edit_config(&mut |text| crate::edit::set_path(text, path, value))
+    }
+
+    /// Change the config from what is in the file now, while no other program
+    /// does the same. When `change` fails, or its result is no config, the file
+    /// stays as it is.
+    pub fn edit_config(
+        self: &Arc<Self>,
+        change: &mut dyn FnMut(&str) -> Result<String, Problem>,
+    ) -> Result<(), Problem> {
+        let mut config = None;
+        self.world.change(Place::Config, FILE, &mut |text| {
+            let text = change(&text.unwrap_or_default())?;
+            config = Some(Config::parse(&text)?);
+            Ok(text)
+        })?;
+        if let Some(config) = config {
+            self.change_config(config);
+        }
+        Ok(())
     }
 
     /// Put the config aside and start with a new one. Gives the name of the old

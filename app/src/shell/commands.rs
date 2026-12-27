@@ -1,6 +1,6 @@
 //! What each command does.
 
-use super::{settings, Overlay, PaneId, Request, Section, Shell};
+use super::{overlay::is_about_items, settings, Overlay, PaneId, Request, Section, Shell};
 use crate::{
     choice::{self, Pick},
     ui::Does,
@@ -276,15 +276,28 @@ impl Shell {
         let list = self.list.read(cx);
         if let Some(choice) = list.choice() {
             let pick = choice.pick.clone();
+            let item = list.item().map(|item| item.id.clone());
             self.set_search("", window, cx);
+            // Without the search it can have no row, or stand elsewhere.
+            let about = matches!(&pick, Pick::Does(Does::Command(one)) if is_about_items(*one));
+            if let Some(id) = item.filter(|_| about) {
+                self.list.update(cx, |list, cx| list.want(id, cx));
+                self.selected(window, cx);
+            }
             return self.pick(pick, window, cx);
         }
+        // The item from before is still there for the commands, but nobody sees
+        // it as the choice of Enter.
+        if list.search.read(cx).command().is_some() {
+            return self.say("No command matches", window, cx);
+        }
         // An empty list has only the button for the first source.
+        let hidden = list.waiting().is_some();
         let first = list.lines.is_empty() && !list.busy && list.search.read(cx).is_empty();
-        if first || list.lines.get(list.at) == Some(&crate::list::Line::Add) {
+        if !hidden && (first || list.lines.get(list.at) == Some(&crate::list::Line::Add)) {
             return self.open_settings(Section::Sources, window, cx);
         }
-        if list.waiting().is_some() {
+        if hidden && list.item().is_none() {
             return self.say("It is not in the list yet", window, cx);
         }
         if !self.many.is_empty() && self.picking.is_none() {
@@ -399,6 +412,9 @@ impl Shell {
             let paths = self.many.iter();
             let paths = paths.filter_map(|item| item.path.clone().or_else(|| item.url.clone()));
             let paths = paths.collect::<Vec<_>>();
+            if paths.is_empty() {
+                return self.say("There are no paths to copy", window, cx);
+            }
             self.say(format!("Copied {} paths", paths.len()), window, cx);
             return self.perform(Effect::Copy(paths.join("\n")), window, cx);
         }
@@ -476,24 +492,37 @@ impl Shell {
             Request::Toggle if self.visible => self.dismiss(false, window, cx),
             Request::Toggle => self.show(window, cx),
             Request::Settings => {
+                self.making = None;
                 self.show(window, cx);
                 self.command(Command::Settings, window, cx);
             }
             Request::Actions(path) => {
+                self.making = None;
                 self.show(window, cx);
                 self.near(path, window, cx);
                 self.show_actions(window, cx);
             }
             Request::Create { recipe, near } => {
+                self.making = None;
                 self.show(window, cx);
                 self.near(near, window, cx);
                 self.show_create_sheet(recipe.as_deref(), window, cx);
             }
             Request::Make { text, near, answer } => self.make(&text, near, answer, window, cx),
             Request::Pick { text, answer } => {
-                if self.making.take().is_some() {
+                // What is open belongs to something else. A run goes on.
+                if self.making.take().is_some()
+                    || matches!(self.overlay, Some(Overlay::Progress(_) | Overlay::Batch(_)))
+                {
                     self.close(window, cx);
                 }
+                self.list.update(cx, |list, cx| {
+                    list.deeds += 1;
+                    if list.editing().is_some() {
+                        list.commit_edit(window, cx);
+                        list.cancel_edit(window, cx);
+                    }
+                });
                 self.show(window, cx);
                 self.focus(PaneId::List, window, cx);
                 self.set_search(&text, window, cx);
@@ -510,6 +539,11 @@ impl Shell {
                     Some(action) => {
                         // It has something to ask, so the user must see it.
                         if action.confirm.is_some() || !action.fields.is_empty() {
+                            if matches!(self.overlay, Some(Overlay::Form(_) | Overlay::Create(_))) {
+                                let problem = Problem::new(format!("Cannot open {}", item.name))
+                                    .because("Another form is open in navgator.");
+                                return answer(Reply::Failed(problem));
+                            }
                             self.show(window, cx);
                         }
                         self.start(action, Some(item), window, cx);

@@ -30,7 +30,8 @@ use std::{
 
 const WIDTH: f32 = 900.;
 const SIDE: f32 = 300.;
-const PATIENCE: Duration = Duration::from_secs(6);
+/// It ends as soon as there is an answer. A busy Mac can take long.
+const PATIENCE: Duration = Duration::from_secs(60);
 
 struct Panel {
     sites: Entity<Sites>,

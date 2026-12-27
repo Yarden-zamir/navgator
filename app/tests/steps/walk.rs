@@ -317,6 +317,9 @@ pub fn menus(ui: &mut Ui) {
     ui.keys("shift-f10");
     choose(ui, "copy path");
     assert!(ui.toast().starts_with("Copied"), "{}", ui.toast());
+    // A text field has the menu of the system, and never two.
+    press(ui, 300., 18.);
+    assert_eq!(ui.above(), "nothing");
     // Where no item is, it is about the list.
     press(ui, 200., 700.);
     choose(ui, "unfold everything");

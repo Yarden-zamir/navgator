@@ -408,7 +408,10 @@ impl Build<'_> {
             let id = &self.catalog.entries[at].item.id;
             self.ask.open.get(id).copied().unwrap_or(default_open)
         });
-        let because = self.time(at).1.filter(|_| open == Some(false));
+        // Also when only the search opened it: that must not change what the row
+        // stands for.
+        let by_hand = self.ask.open.get(&self.catalog.entries[at].item.id) == Some(&true);
+        let because = self.time(at).1.filter(|_| has_children && !by_hand);
         let item_hits = std::mem::take(&mut self.hits[at]);
 
         rows.push(Row::Item(ItemRow {
