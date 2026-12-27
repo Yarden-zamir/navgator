@@ -748,3 +748,35 @@ fn a_branch_in_a_rebase_does_not_move() {
     let branch = desk.git_in(&tree, &["branch", "--show-current"]);
     assert_eq!(branch, "pr-7");
 }
+
+fn hook(clone: &Path, script: &str) {
+    let hook = clone.join(".git/hooks/post-checkout");
+    fs::create_dir_all(hook.parent().expect("a folder")).expect("a folder");
+    fs::write(&hook, format!("#!/bin/sh\n{script}\n")).expect("written");
+    let mode = std::os::unix::fs::PermissionsExt::from_mode(0o755);
+    fs::set_permissions(&hook, mode).expect("changed");
+}
+
+#[test]
+fn a_hook_that_fails_comes_after_the_switch() {
+    let desk = Desk::new();
+    let clone = desk.clone_of("acorn/tidepool");
+    hook(&clone, "echo no links >&2; exit 1");
+    let own = repo(&clone).own().expect("a checkout");
+    let go = |to: &str| switch(&repo(&clone), &own, to, &Cancel::default(), &|_| {});
+    let say = go("feat/reef").expect("it is there").say;
+    assert!(
+        say.contains("is on feat/reef") && say.contains("no links"),
+        "{say}"
+    );
+    let there = Some(("origin", "feat/reef"));
+    assert_eq!(repo(&clone).upstream("feat/reef"), there);
+
+    let origin = desk.origin("acorn/tidepool");
+    desk.git_in(&origin, &["branch", "fresh", "main"]);
+    let ask = values(&[("branch", "fresh")]);
+    let usual = Settings::default();
+    let outcome = add(&repo(&clone), &usual, &ask, &Cancel::default(), &|_| {});
+    assert!(outcome.expect("it is there").say.contains("no links"));
+    assert_eq!(repo(&clone).upstream("fresh"), Some(("origin", "fresh")));
+}

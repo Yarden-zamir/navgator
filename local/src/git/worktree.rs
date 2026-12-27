@@ -157,11 +157,14 @@ pub fn add(
     // A hook can fail after git made the worktree, and a program can choose
     // another place. What is there now is what counts.
     let there = open(repo, &branch).map_err(no)?.map(|one| one.path);
-    let path = match (there, made) {
-        (Some(path), Ok(())) => path,
+    let (path, mut text) = match (there, made) {
+        (Some(path), Ok(())) => {
+            let text = format!("{branch} is in {}", paths::show(&path));
+            (path, text)
+        }
         (Some(path), Err(failed)) => {
             let text = format!("Made {}, but: {failed}", paths::show(&path));
-            return Ok(done(repo, &path, text));
+            (path, text)
         }
         (None, Err(failed)) => {
             if let Some(start) = &start {
@@ -177,7 +180,6 @@ pub fn add(
         }
     };
     follow(repo, &plan.want, &branch, say);
-    let mut text = format!("{branch} is in {}", paths::show(&path));
     if let Want::Pull { number, .. } = &plan.want {
         let new = format!("{PULLS}/{number}");
         // A branch from before can have commits of the user.
@@ -542,12 +544,18 @@ pub fn switch(
         Some(start) => args.extend(["--no-track", "-c", &branch, start]),
         None => args.push(&branch),
     }
-    Git::at(&checkout.path)
-        .work(&args, say)
-        .map_err(|failed| failed.so(title))?;
-    follow(repo, &plan.want, &branch, say);
     let name = super::read::name(&checkout.path);
-    Ok(done(repo, &checkout.path, format!("{name} is on {branch}")))
+    let mut text = format!("{name} is on {branch}");
+    if let Err(failed) = Git::at(&checkout.path).work(&args, say) {
+        // A hook can fail after git switched. Where it is now counts.
+        let there = open(repo, &branch).map_err(no)?;
+        if there.is_none_or(|one| one.path != checkout.path) {
+            return Err(failed.so(title));
+        }
+        text = format!("{text}, but: {failed}");
+    }
+    follow(repo, &plan.want, &branch, say);
+    Ok(done(repo, &checkout.path, text))
 }
 
 /// In the values of a removal: the worktree that the user said yes to.
