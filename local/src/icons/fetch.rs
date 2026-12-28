@@ -191,7 +191,6 @@ fn data(url: &Url) -> Result<Vec<u8>, Miss> {
 /// The addresses in the `<link rel="icon">` tags, best for `px` first.
 fn links(page: &str, px: u32) -> Vec<String> {
     let icons = html::tags(page, "link").filter_map(|tag| {
-        let tag = html::attributes(page, tag);
         let get = |name: &str| {
             let (_, value) = tag.iter().find(|(have, _)| have == name)?;
             Some(page[value.clone()].replace("&amp;", "&"))
