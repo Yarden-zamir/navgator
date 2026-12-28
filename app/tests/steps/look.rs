@@ -1,7 +1,8 @@
 use crate::Ui;
 use gpui::{point, px, size, Modifiers, MouseButton};
-use navgator_app::{shell::PaneId, ui::Ui as Look};
+use navgator_app::{components::Mood, shell::PaneId, ui::Ui as Look};
 use navgator_core::world::Place;
+use std::time::Duration;
 
 pub fn zoom(ui: &mut Ui) {
     for (keys, shot, zoom) in
@@ -75,4 +76,64 @@ pub fn one_pane(ui: &mut Ui) {
     small.keys("escape");
     small.text("tide");
     assert_eq!(small.selected(), "tidepool");
+}
+
+/// Left alone they watch the selection. A click makes them follow the mouse.
+pub fn eyes(ui: &mut Ui) {
+    let look = |ui: &mut Ui| {
+        ui.with(|shell, _, cx| {
+            shell.list.read(cx).eyes.clone().update(cx, |eyes, cx| (eyes.mood(cx), eyes.pose()))
+        })
+    };
+    let to = |ui: &mut Ui, x: f32, y: f32| {
+        ui.cx.simulate_mouse_move(ui.window, point(px(x), px(y)), None, Modifiers::default());
+        ui.settle();
+    };
+    to(ui, 900., 700.);
+    let first = look(ui).1.pupils[0];
+    ui.keys("down down down");
+    let next = look(ui).1.pupils[0];
+    assert!(next.1 > first.1 && next.0 == 0., "{first:?} then {next:?}");
+
+    let place = ui.with(|shell, _, cx| shell.list.read(cx).eyes.read(cx).place());
+    let (x, y) = (f32::from(place.center().x), f32::from(place.center().y));
+    to(ui, x, y);
+    let (mood, pose) = look(ui);
+    assert_eq!(mood, Mood::Curious);
+    assert!(pose.pupils[0].0 > 0. && pose.pupils[1].0 < 0., "they squint at it: {pose:?}");
+    ui.shot("eyes-squint");
+    let selected = ui.selected();
+    ui.click(x, y);
+    assert_eq!(ui.selected(), selected);
+    to(ui, 900., 700.);
+    let far = look(ui).1.pupils[0];
+    assert!(far.0 > 0.5 && far.1 > 0.5, "{far:?}");
+    ui.shot("eyes-follow");
+    to(ui, x, 700.);
+    assert!(look(ui).1.pupils[0].0.abs() < 0.1);
+    ui.wait(Duration::from_secs(9));
+    ui.settle();
+    assert_eq!(look(ui).0, Mood::Calm);
+    to(ui, 900., 100.);
+    assert_eq!(look(ui).1.pupils[0], next, "back to the selection");
+
+    for _ in 0..5 {
+        let at = point(px(x), px(y));
+        ui.cx.simulate_click(ui.window, at, Modifiers::default());
+    }
+    assert_eq!(look(ui).0, Mood::Dizzy);
+    ui.wait(Duration::from_secs(12));
+    ui.keys("tab");
+    assert_eq!(look(ui).1.pupils[0], (1., 0.), "the preview has the keyboard");
+    ui.keys("shift-tab");
+    ui.text("zzzz");
+    ui.settle();
+    assert_eq!(look(ui).0, Mood::Lost);
+    ui.shot("eyes-lost");
+    ui.wait(Duration::from_secs(121));
+    assert_eq!(look(ui).0, Mood::Asleep);
+    ui.shot("eyes-asleep");
+    ui.hide(true);
+    ui.show();
+    assert_eq!(look(ui).0, Mood::Calm);
 }

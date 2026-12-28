@@ -7,6 +7,7 @@ pub use edit::{EditKind, InlineEdit};
 
 use crate::{
     choice::{self, Choice},
+    components::Eyes,
     context::Spot,
     search::{Changed, ChipMenu, Search},
     ui::Ui,
@@ -59,6 +60,7 @@ pub enum ListEvent {
 pub struct ListPane {
     host: Arc<Host>,
     pub search: Entity<Search>,
+    pub eyes: Entity<Eyes>,
     pub ask: Ask,
     /// What the user folded while there was no search.
     resting: HashMap<ItemId, bool>,
@@ -116,6 +118,7 @@ impl ListPane {
         Self {
             host,
             search,
+            eyes: cx.new(Eyes::new),
             ask: Ask::default(),
             resting: HashMap::new(),
             catalog: Arc::default(),
@@ -572,6 +575,7 @@ impl ListPane {
     /// The panel shows again. What happened meanwhile may have brought another
     /// item to the top, and that is where a new session starts.
     pub fn resume(&mut self, cx: &mut Context<Self>) {
+        self.eyes.update(cx, Eyes::wake);
         if !self.touched {
             self.to_top(cx);
         }

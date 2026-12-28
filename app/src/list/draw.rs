@@ -3,9 +3,11 @@
 use super::{EditKind, Line, ListEvent, ListPane};
 use crate::{
     choice,
-    components::{glyph, icon, item_icon, keycap, row, spinner, tag, tip, Button, Kind, Pane},
+    components::{
+        glyph, icon, item_icon, keycap, row, spinner, tag, tip, Button, Kind, Pane, Sight,
+    },
     context::Spot,
-    theme::{eyes, hue_of, Presses, Shapes},
+    theme::{hue_of, Presses, Shapes},
     time::age,
     ui::Ui,
 };
@@ -28,6 +30,8 @@ const BRANCH: &str = "\u{e725}";
 impl Render for ListPane {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let ui = Ui::get(cx).clone();
+        let sight = self.sight(cx);
+        self.eyes.update(cx, |eyes, cx| eyes.see(sight, cx));
         let header = self.header(&ui, cx);
         let popover = self
             .search
@@ -46,10 +50,22 @@ impl Render for ListPane {
 }
 
 impl ListPane {
+    /// The eyes go along with the selection. When another pane has the keyboard,
+    /// they look there.
+    fn sight(&self, cx: &Context<Self>) -> Sight {
+        let last = self.lines.len().saturating_sub(1).max(1);
+        let along = self.at as f32 / last as f32;
+        let text = self.search.read(cx).text();
+        Sight {
+            at: if self.focused { (0., 2. * along - 1.) } else { (1., 0.) },
+            lost: self.lines.is_empty() && !text.is_empty() && !self.beyond,
+            busy: self.busy,
+            text,
+        }
+    }
+
     fn header(&self, ui: &Ui, cx: &Context<Self>) -> Div {
         let palette = ui.palette;
-        let last = self.lines.len().saturating_sub(1).max(1);
-        let look = self.at as f32 / last as f32;
         let several = self.chosen.len() > 1;
         let tools = div()
             .flex_none()
@@ -62,7 +78,7 @@ impl ListPane {
             .across(0.5)
             .pl(rems(ui.size.pane + 0.1))
             .pr(rems(ui.size.pane * 0.7))
-            .child(eyes(palette, look, self.busy).flex_none().h(rems(0.85)).w(rems(1.95)))
+            .child(self.eyes.clone())
             .child(div().rest().h_full().child(self.search.clone()))
             .children(self.beyond.then(|| spinner("beyond", cx)))
             .children(several.then(|| {

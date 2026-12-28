@@ -103,3 +103,5 @@ What the app does in detail, by number:
 37. The width of the list can be dragged. Two clicks restore it. Below 48 rem, one pane shows at a time.
 38. With "Reduce motion" on, nothing fades or spins.
 39. A source that loads shows in the footer, and one that failed with its problem. The rest of the list stays usable.
+
+- The eyes in the header look at the selection, at the search while it changes, and at the pane with the keyboard. They read while a source loads. A click makes them follow the mouse for 8 seconds. They are no control: whatever they show stands somewhere else too, and with "Reduce motion" on only the user moves them.

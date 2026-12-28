@@ -4,7 +4,7 @@
 mod frame;
 mod shapes;
 
-pub use frame::{dots, edge, eyes};
+pub use frame::{dots, edge};
 pub use shapes::{Presses, Shapes};
 
 use crate::ui::Ui;

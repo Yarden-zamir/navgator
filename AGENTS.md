@@ -12,6 +12,7 @@
 - Try it on real folders with `NAVGATOR_HOME=<temp folder>`, which keeps config, tags and caches apart. Names in code, tests and docs are made up: acorn, ferry, tidepool, lantern.
 - The Mac of the owner checks each pull request of this repo and main, and builds the releases: `scripts/mac-build.sh`, started by `kitshn.recipe.ts`. GitHub does it when that Mac cannot, and always for forks. The code runs in a fence without internet, without the home of the owner and with only `TMPDIR` and the checkout to write to. A test must get along with that. A change of the recipe counts after a deploy of the website.
 - The website: `scripts/build-site.sh`, then `node scripts/site-check.mjs <folder with playwright-core> [folder for screenshots]`. After a change of the look, make its pictures again with `scripts/site-shots.mjs`. Every claim on it must be true, and it asks no other site for anything.
+- A `!` in the subject of any commit of a merge makes a major release. Use it only when a config, a plugin or a call of the command that worked breaks. The crates are not published, so a changed function is internal.
 - A new built-in feature shows in the demo when a plugin of `demo/src/page/` has data for it.
 - Follow `docs/design.md` and `docs/plugins.md`.
 - When asked to build this repo, default to `cargo build --release` unless a debug build is explicitly requested.
