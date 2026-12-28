@@ -1,6 +1,24 @@
-use super::*;
-use crate::{doc::Block, world::Job};
-use std::collections::HashMap;
+use super::{items::PATIENCE, *};
+use crate::{
+    catalog::Mark,
+    config::{Source, FILE},
+    doc::{Block, Doc},
+    item::{kind, Item, ItemId},
+    plugin::{Action, Batch, Event, Scan, Step, Tab, Values},
+    world::Job,
+};
+use marks::Kept;
+use std::{
+    collections::{HashMap, HashSet},
+    sync::{
+        atomic::{AtomicUsize, Ordering},
+        MutexGuard,
+    },
+};
+
+fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    mutex.held()
+}
 
 /// Runs every job at once or when told, and keeps files in memory.
 #[derive(Default)]
@@ -163,32 +181,35 @@ fn a_small_look_without_news_is_quiet() {
 
 #[test]
 fn what_a_scan_could_not_see_stays() {
+    let (desk, slow) = (Arc::new(Desk::default()), Arc::new(Slow::default()));
+    let config = "[[sources]]\nplugin = \"slow\"\n".to_string();
+    lock(&desk.files).insert((Place::Config, FILE.to_string()), config);
+    let host = Host::start(Arc::clone(&desk) as _, vec![Arc::clone(&slow) as _]);
     let item = |id: &str, parent: Option<&str>| {
         let mut item = Item::new(ItemId::new(id), "folder", id);
         item.parent = parent.map(ItemId::new);
-        (item.id.clone(), item)
+        item
     };
-    let found = Found {
-        number: 1,
-        looked: 0,
-        known: true,
-        source: Config::default().sources[0].clone(),
-        items: BTreeMap::from([
-            item("a", None),
-            item("a/b", Some("a")),
-            item("a/b/c", Some("a/b")),
-            item("d", None),
-        ]),
-        status: Status::default(),
-        cancel: Cancel::default(),
-        unsaved: false,
+    let all = [
+        item("a", None),
+        item("a/b", Some("a")),
+        item("a/b/c", Some("a/b")),
+        item("d", None),
+        item("e", Some("e")),
+    ];
+    let look = |batches: Vec<Batch>| {
+        host.refresh(&[]);
+        desk.work();
+        let (_, sink) = lock(&slow.0).pop().expect("it looks");
+        batches.into_iter().chain([Batch::Complete]).for_each(|batch| sink.put(batch));
+        sink.done(Ok(()));
+        desk.work();
+        names(&host)
     };
-    let mut seen = Seen::default();
-    seen.put.insert(ItemId::new("a"));
-    seen.unsure.insert(ItemId::new("a"));
-    assert_eq!(found.gone(&seen), [ItemId::new("d")]);
-    seen.unsure.clear();
-    assert_eq!(found.gone(&seen).len(), 3);
+    assert_eq!(look(vec![Batch::Put(all.to_vec())]).len(), 5);
+    let seen = || Batch::Put(vec![all[0].clone()]);
+    assert_eq!(look(vec![seen(), Batch::Unsure(vec![ItemId::new("a")])]), ["a", "a/b", "a/b/c"]);
+    assert_eq!(look(vec![seen()]), ["a"]);
 }
 
 #[test]
@@ -824,19 +845,22 @@ fn an_old_config_has_a_way_out() {
 
 #[test]
 fn a_failed_look_is_due_again_soon() {
-    let (desk, fake) = (Arc::new(Desk::default()), Arc::new(Fake::default()));
-    let host = host(&desk, &fake);
-    lock(&host.state).found[0].source.plugin = "gone".to_string();
-    let starts = |after: usize| {
+    // Nobody watches this source, and its plugin is not there.
+    let desk = Arc::new(Desk::default());
+    let config = "[[sources]]\nplugin = \"gone\"\n".to_string();
+    lock(&desk.files).insert((Place::Config, FILE.to_string()), config);
+    let host = Host::start(Arc::clone(&desk) as _, Vec::new());
+    desk.work();
+    let looks = |after: usize| {
         desk.later.store(after, Ordering::SeqCst);
+        let before = host.catalog().version;
         host.due();
-        let loads = lock(&host.state).found[0].looked;
         desk.work();
-        loads
+        host.catalog().version > before
     };
-    let first = starts(700);
-    assert_eq!(starts(710), first, "not at once");
-    assert!(starts(740) > first);
+    assert!(!looks(10), "not at once");
+    assert!(looks(40));
+    assert!(!looks(50));
 }
 
 #[test]

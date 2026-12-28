@@ -2,8 +2,8 @@
 
 use crate::{
     command::{Command, Keymap},
-    item::Icon,
-    plugin::{Action, Field},
+    item::{Icon, Item},
+    plugin::{Action, Field, Scan},
     problem::Problem,
     query::Query,
 };
@@ -170,6 +170,12 @@ impl PreviewSettings {
 
     pub fn set(&mut self, rows: Arrangement) {
         (self.off, self.top, self.bottom) = (rows.off, rows.top, rows.bottom);
+    }
+
+    /// The one for this item. As with rules, a later one counts more.
+    pub fn layout(&self, item: &Item) -> Option<&Layout> {
+        let mut layouts = self.layouts.iter().rev();
+        layouts.find(|layout| when(&layout.when).matches(item, Default::default()))
     }
 
     /// The seconds of `remember`. `None` when it is off.
@@ -373,6 +379,12 @@ pub struct Recipe {
 impl Source {
     pub fn name(&self) -> &str {
         self.name.as_deref().unwrap_or(&self.plugin)
+    }
+
+    /// A look at all of it.
+    pub fn scan(&self) -> Scan {
+        let options = Value::Object(self.options.clone());
+        Scan { source: self.name().to_string(), options, ..Scan::default() }
     }
 }
 

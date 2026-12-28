@@ -9,6 +9,7 @@ use crate::{
     plugin::{Action, Effect, Info, Outcome, Outlook, Plugin, Sink, Step, Suggestion, Tab, Values},
     problem::Problem,
     query::{Around, Query},
+    sync::Shared,
     user_preview,
 };
 use std::sync::{Arc, OnceLock, RwLock, Weak};
@@ -43,11 +44,11 @@ impl Yours {
     }
 
     pub fn set(&self, config: Arc<Config>) {
-        *self.config.write().expect("the lock is fine") = config;
+        *self.config.changed() = config;
     }
 
     pub(crate) fn config(&self) -> Arc<Config> {
-        Arc::clone(&self.config.read().expect("the lock is fine"))
+        Arc::clone(&self.config.seen())
     }
 }
 
