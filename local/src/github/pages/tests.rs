@@ -4,6 +4,7 @@ use super::super::{
     wire::Broken,
 };
 use super::*;
+use base64::{prelude::BASE64_STANDARD, Engine};
 use navgator_core::{item::ItemId, plugin::Cancel};
 use std::sync::Arc;
 
@@ -36,7 +37,7 @@ impl Room {
         hear(&Cancel::default(), |sink| {
             let options = Options::default();
             let folder = self.pictures.path();
-            sink.done(preview(&self.api, &options, folder, item, tab, &sink));
+            sink.done(preview(&self.api, &options, folder, item, tab, &sink).or_else(Fault::end));
         })
     }
 }
@@ -51,22 +52,10 @@ fn words(doc: &Doc) -> String {
 }
 
 fn readme(text: &str) -> Value {
-    const LETTERS: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-    let mut content = String::new();
-    for three in text.as_bytes().chunks(3) {
-        let bits = three
-            .iter()
-            .chain(&[0, 0])
-            .take(3)
-            .fold(0_u32, |bits, byte| bits << 8 | u32::from(*byte));
-        for at in 0..=three.len() {
-            content.push(LETTERS[(bits >> (18 - 6 * at) & 63) as usize] as char);
-        }
-    }
     json!({
         "path": "README.md",
         "html_url": "https://github.com/acorn/tidepool/blob/main/README.md",
-        "content": content,
+        "content": BASE64_STANDARD.encode(text),
     })
 }
 
@@ -148,9 +137,9 @@ fn the_page_and_the_checks_have_a_second_way() {
             json!({"url": "https://github.com/acorn/tidepool", "defaultBranchRef": {"name": "main"},
                 "f0": null, "f1": {"text": "# Tides\n![a](x.png)", "isTruncated": false}})
         } else {
-            json!({"description": "Tide charts", "stargazerCount": 7, "licenseInfo": {"spdxId": "MIT"},
-                "issues": {"totalCount": 2}, "pullRequests": {"totalCount": 1}, "isPrivate": false,
-                "repositoryTopics": {"nodes": [{"topic": {"name": "sea"}}]}})
+            json!({"description": "Tide charts", "stargazers_count": 7, "license": {"spdx_id": "MIT"},
+                "issues": {"totalCount": 2}, "pulls": {"totalCount": 1}, "private": false,
+                "topics": {"nodes": [{"topic": {"name": "sea"}}]}})
         };
         reply(200, &json!({"data": {"repository": part}}).to_string())
     });
@@ -207,7 +196,7 @@ fn pictures_of_a_private_repo_come_from_the_disk() {
     let last = words(heard.items.last().expect("a page"));
     let start = last.find("file://").expect("a picture on this disk") + 7;
     let end = start + last[start..].find(')').expect("the end of the link");
-    assert_eq!(fs::read_to_string(&last[start..end]).expect("the file"), "picture");
+    assert_eq!(std::fs::read_to_string(&last[start..end]).expect("the file"), "picture");
     assert!(last.contains("/raw/main/gone.png"), "a missing one stays as it is");
 }
 

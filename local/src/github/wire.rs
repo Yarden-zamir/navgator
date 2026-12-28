@@ -3,7 +3,7 @@
 use crate::run::{End, Task};
 use navgator_core::plugin::Cancel;
 use serde_json::Value;
-use std::{env, ffi::OsString, path::PathBuf, process::Command, time::Duration};
+use std::{process::Command, time::Duration};
 
 const LIMIT: Duration = Duration::from_secs(40);
 
@@ -49,31 +49,15 @@ pub trait Wire: Send + Sync + 'static {
 
 /// The program `gh`.
 pub struct Gh {
-    program: OsString,
+    program: String,
     limit: Duration,
 }
 
 impl Gh {
-    /// Without a name, look where programs usually are: an app that the Dock
-    /// started has a short PATH.
+    /// A name without a folder is looked for where programs usually are.
     pub fn new(program: Option<&str>) -> Self {
-        Self { program: program.map_or_else(find, OsString::from), limit: LIMIT }
+        Self { program: program.unwrap_or("gh").to_string(), limit: LIMIT }
     }
-}
-
-fn find() -> OsString {
-    let path = env::var_os("PATH").unwrap_or_default();
-    let home = PathBuf::from(env::var_os("HOME").unwrap_or_default());
-    env::split_paths(&path)
-        .chain([
-            "/opt/homebrew/bin".into(),
-            "/usr/local/bin".into(),
-            home.join(".local/bin"),
-            home.join(".nix-profile/bin"),
-        ])
-        .map(|folder| folder.join("gh"))
-        .find(|program| program.is_file())
-        .map_or_else(|| "gh".into(), PathBuf::into_os_string)
 }
 
 impl Wire for Gh {
@@ -81,20 +65,17 @@ impl Wire for Gh {
         let mut command = Command::new(&self.program);
         command
             .args(["api", "--include", "--method", call.method, &call.path])
-            .env("GH_PROMPT_DISABLED", "1")
-            .env("GH_NO_UPDATE_NOTIFIER", "1")
-            .env("NO_COLOR", "1")
+            .envs([("GH_PROMPT_DISABLED", "1"), ("GH_NO_UPDATE_NOTIFIER", "1"), ("NO_COLOR", "1")])
             // These print headers or colors into the answer.
             .env_remove("GH_DEBUG")
             .env_remove("GH_FORCE_TTY")
             .env_remove("CLICOLOR_FORCE")
             // A repo in the current folder must not matter.
             .current_dir("/");
-        if let Some(etag) = &call.etag {
-            command.args(["--header", &format!("If-None-Match: {etag}")]);
-        }
-        if let Some(accept) = call.accept {
-            command.args(["--header", &format!("Accept: {accept}")]);
+        for (name, value) in [("If-None-Match", call.etag.as_deref()), ("Accept", call.accept)] {
+            if let Some(value) = value {
+                command.args(["--header", &format!("{name}: {value}")]);
+            }
         }
         if call.body.is_some() {
             command.args(["--input", "-"]);
@@ -113,22 +94,17 @@ impl Wire for Gh {
         let (code, out, said) = match task.run() {
             Ok(out) => (Some(0), out, Vec::new()),
             Err(End::Bad { status, out, said }) => (status.code(), out, said),
-            Err(End::Missing) => {
-                let program = self.program.to_string_lossy().into_owned();
-                return Err(Broken::NoProgram(program));
-            }
+            Err(End::Missing) => return Err(Broken::NoProgram(self.program.clone())),
             Err(End::NotStarted(error)) => return Err(Broken::Network(error.to_string())),
             Err(End::Cancelled) => return Err(Broken::Cancelled),
             Err(End::Slow) => return Err(Broken::TooSlow),
         };
-        if let Some(reply) = parse(&out) {
-            return Ok(reply);
-        }
         let message = said.join("\n");
-        if code == Some(4) || message.contains("gh auth login") {
-            return Err(Broken::SignedOut);
-        }
-        Err(Broken::Network(message))
+        let signed_out = code == Some(4) || message.contains("gh auth login");
+        parse(&out).ok_or(match signed_out {
+            true => Broken::SignedOut,
+            false => Broken::Network(message),
+        })
     }
 }
 

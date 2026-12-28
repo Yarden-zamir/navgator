@@ -1,126 +1,69 @@
-//! What can be done with a repo on GitHub, and how to make a new one.
+//! What can be done with a repo on GitHub.
 
 use super::{
-    api::{Api, Fault, Why},
+    api::{Api, Fault, YOUNG},
     lists::{self, Options},
-    repo::{self, Me, Spot},
+    new_repo,
+    repo::{id, page, Spot},
+    said::Said,
 };
 use navgator_core::{
     item::{flag, kind, Icon, Item},
     plugin::{
-        git, Action, Cancel, Effect, Field, FieldKind, InputKind, Outcome, Outlook, Sink, Step,
-        Suggestion, Values,
+        git, Action, Cancel, Effect, Field, FieldKind, Outcome, Sink, Step, Suggestion, Values,
     },
     problem::Problem,
 };
-use serde_json::{json, Value};
+use serde_json::Value;
 
 const OPEN: &str = "open";
 const STAR: &str = "star";
 const UNSTAR: &str = "unstar";
 const FROM_PULL: &str = "worktree-from-pull";
 const FROM_ISSUE: &str = "worktree-from-issue";
-const NEW_REPO: &str = "new-repo";
+const NUMBER: &str = "number";
 /// Longer branch names help nobody.
 const LONGEST_BRANCH: usize = 48;
 
 pub fn actions(item: &Item) -> Vec<Action> {
-    let ranked =
-        |id: &str, label: &str, icon: &str, rank| Action { rank, ..Action::new(id, label, icon) };
     let away = item.path.is_none();
     // Away, its page is the quickest way to see it. Here, the editors win.
-    let open = ranked(OPEN, "Open on GitHub", "\u{f408}", if away { 60 } else { 5 });
+    let open = Action::new(OPEN, "Open on GitHub", "\u{f408}").rank(if away { 60 } else { 5 });
     match Spot::of(item) {
-        None => Vec::new(),
-        Some(Spot::Owner(_)) => vec![open],
-        Some(Spot::Repo { .. }) => {
-            let mut actions = vec![open];
-            // The clone is an action of git, whoever has the repo.
-            if !away {
-                let number = |id: &str, label: &str| Field {
-                    id: id.to_string(),
-                    label: label.to_string(),
-                    kind: FieldKind::Pick,
-                    hint: "A number or words of the title".to_string(),
-                    required: true,
-                    ..Field::default()
-                };
-                actions.push(Action {
-                    fields: vec![number("number", "Pull request")],
-                    stay: true,
-                    ..ranked(FROM_PULL, "New worktree from a pull request", "\u{f407}", -10)
-                });
-                actions.push(Action {
-                    fields: vec![number("number", "Issue")],
-                    stay: true,
-                    ..ranked(FROM_ISSUE, "New worktree for an issue", "\u{f41b}", -11)
-                });
-            }
-            if item.kind == kind::REPO {
-                actions.push(Action {
-                    stay: true,
-                    ..match item.is(flag::STARRED) {
-                        true => ranked(UNSTAR, "Remove the star", "\u{f41e}", -20),
-                        false => ranked(STAR, "Star", "\u{f41e}", -20),
-                    }
-                });
-            }
-            actions
-        }
+        None => return Vec::new(),
+        Some(Spot::Owner(_)) => return vec![open],
+        Some(Spot::Repo(_)) => {}
     }
+    let mut actions = vec![open];
+    // The clone is an action of git, whoever has the repo.
+    if !away {
+        let number = |label: &str| {
+            let hint = "A number or words of the title";
+            [Field::new(NUMBER, label, FieldKind::Pick).hint(hint).required()]
+        };
+        actions.extend([
+            Action::new(FROM_PULL, "New worktree from a pull request", "\u{f407}")
+                .rank(-10)
+                .stay()
+                .fields(number("Pull request")),
+            Action::new(FROM_ISSUE, "New worktree for an issue", "\u{f41b}")
+                .rank(-11)
+                .stay()
+                .fields(number("Issue")),
+        ]);
+    }
+    if item.kind == kind::REPO {
+        let (id, label) = match item.is(flag::STARRED) {
+            true => (UNSTAR, "Remove the star"),
+            false => (STAR, "Star"),
+        };
+        actions.push(Action::new(id, label, "\u{f41e}").rank(-20).stay());
+    }
+    actions
 }
 
-/// `me` is what we know of the user without asking.
-pub fn creators(me: Option<&Me>, near: Option<&Item>) -> Vec<Action> {
-    let choice = |value: &str, label: &str| Suggestion {
-        value: value.to_string(),
-        label: label.to_string(),
-        ..Suggestion::default()
-    };
-    let field = |id: &str, label: &str, kind, value: &str| Field {
-        id: id.to_string(),
-        label: label.to_string(),
-        kind,
-        value: value.to_string(),
-        ..Field::default()
-    };
-    let mut owners = Vec::new();
-    if let Some(me) = me {
-        owners.push(choice(&me.login, &me.login));
-        let makes = me.organizations.iter().filter(|owner| owner.creates);
-        owners.extend(makes.map(|owner| choice(&owner.login, &owner.login)));
-    }
-    let near = near.and_then(Spot::of).map(|spot| match spot {
-        Spot::Owner(owner) | Spot::Repo { owner, .. } => owner,
-    });
-    let owner = owners
-        .iter()
-        .find(|owner| near.as_ref().is_some_and(|near| near.eq_ignore_ascii_case(&owner.value)))
-        .or(owners.first())
-        .map_or("", |owner| owner.value.as_str())
-        .to_string();
-    let mut fields = Vec::new();
-    if owners.len() > 1 {
-        fields.push(field("owner", "Owner", FieldKind::Choice(owners), &owner));
-    }
-    let mut name = field("name", "Name", FieldKind::Text, "");
-    name.required = true;
-    name.takes = vec![InputKind::Name];
-    let mut template = field("template", "Template", FieldKind::Pick, "");
-    template.hint = "owner/name, or empty".to_string();
-    let seen = vec![choice("private", "Private"), choice("public", "Public")];
-    fields.extend([
-        name,
-        field("about", "Description", FieldKind::Text, ""),
-        field("seen", "Who can see it", FieldKind::Choice(seen), "private"),
-        template,
-        Field {
-            only: Some(("template".to_string(), String::new())),
-            ..field("readme", "Start with a README", FieldKind::Switch, "true")
-        },
-        field("clone", "Clone it here", FieldKind::Switch, "true"),
-    ]);
-    vec![Action { fields, ..Action::new(NEW_REPO, "New repo on GitHub", "\u{f408}") }]
+pub fn value<'a>(values: &'a Values, id: &str) -> &'a str {
+    values.get(id).map_or("", |value| value.trim())
 }
 
 pub fn run(
@@ -129,79 +72,55 @@ pub fn run(
     action: &str,
     values: &Values,
     sink: &Sink<Step>,
-) -> Result<(), Problem> {
-    let value = |id: &str| values.get(id).map_or("", |value| value.trim());
-    let then = |effect: Effect| {
-        sink.put(Step::Finished(Outcome { then: Some(effect), ..Outcome::default() }));
-        Ok(())
+) -> Result<Outcome, Fault> {
+    let terminal = |line: &str| {
+        let mut words = line.split(' ').map(str::to_string);
+        let effect =
+            Effect::Terminal { program: words.next(), args: words.collect(), folder: None };
+        Ok(Outcome::default().then(effect))
     };
-    let terminal = |program: &str, args: &[&str]| Effect::Terminal {
-        program: Some(program.to_string()),
-        args: args.iter().map(|arg| arg.to_string()).collect(),
-        folder: None,
-    };
+    let browse = |url: String| Ok(Outcome::default().then(Effect::OpenUrl(url)));
     match action {
         // The ways out of a problem.
-        "install" => return then(terminal("brew", &["install", "gh"])),
-        "sign-in" => return then(terminal("gh", &["auth", "login", "--hostname", "github.com"])),
+        "install" => return terminal("brew install gh"),
+        "sign-in" => return terminal("gh auth login --hostname github.com"),
         "scopes" => {
-            let scopes =
-                ["auth", "refresh", "--hostname", "github.com", "--scopes", "repo,read:org"];
-            return then(terminal("gh", &scopes));
+            return terminal("gh auth refresh --hostname github.com --scopes repo,read:org")
         }
-        "open-url" => return then(Effect::OpenUrl(value("url").to_string())),
-        NEW_REPO => return new_repo(api, values, sink),
+        "open-url" => return browse(value(values, "url").to_string()),
+        new_repo::ID => return new_repo::make(api, values, sink),
         _ => {}
     }
     let item = item.ok_or_else(|| Problem::new("Select a repo first"))?;
-    let spot = Spot::of(item).ok_or_else(|| Problem::new("This is not on GitHub"))?;
-    let (owner, name) = match spot {
-        Spot::Owner(owner) => return then(Effect::OpenUrl(format!("https://github.com/{owner}"))),
-        Spot::Repo { owner, name } => (owner, name),
+    let full = match Spot::of(item).ok_or_else(|| Problem::new("This is not on GitHub"))? {
+        Spot::Owner(owner) => return browse(page(&owner)),
+        Spot::Repo(full) => full,
     };
-    let page = format!("https://github.com/{owner}/{name}");
+    let star = |method, title: String, say: &str| {
+        api.change(&title, method, &format!("user/starred/{full}"), None, &sink.cancel)?;
+        Ok(Outcome::say(say).changed([id(&full).to_string()]))
+    };
     match action {
-        OPEN => then(Effect::OpenUrl(item.url.clone().unwrap_or(page))),
-        STAR | UNSTAR => {
-            let (method, title, say) = match action == STAR {
-                true => ("PUT", format!("{owner}/{name} got no star"), "Starred"),
-                false => ("DELETE", format!("{owner}/{name} keeps its star"), "Star removed"),
-            };
-            let path = format!("user/starred/{owner}/{name}");
-            if let Err(fault) = api.change(&title, method, &path, None, &sink.cancel) {
-                return fault.end();
-            }
-            sink.put(Step::Finished(Outcome {
-                say: say.to_string(),
-                changed: vec![repo::id(&owner, &name).to_string()],
-                ..Outcome::default()
-            }));
-            Ok(())
-        }
+        OPEN => browse(item.url.clone().unwrap_or_else(|| page(&full))),
+        STAR => star("PUT", format!("{full} got no star"), "Starred"),
+        UNSTAR => star("DELETE", format!("{full} keeps its star"), "Star removed"),
         FROM_PULL | FROM_ISSUE => {
             let what = Numbered::of(action);
-            let node = match what.find(api, &owner, &name, value("number"), &sink.cancel) {
-                Ok(node) => node,
-                Err(fault) => return fault.end(),
-            };
-            then(hand_over(git::WORKTREE, git::BRANCH, what.branch(&node)))
+            let node = what.find(api, &full, value(values, NUMBER), &sink.cancel)?;
+            let branch = what.branch(&node);
+            Ok(Outcome::default().then(hand_over(git::WORKTREE, git::BRANCH, branch)))
         }
-        other => Err(Problem::new(format!("GitHub knows no action {other:?}"))),
+        other => Err(Problem::new(format!("GitHub knows no action {other:?}")).into()),
     }
 }
 
 /// Git knows where a clone or a worktree goes, so it shows its own form.
-fn hand_over(id: &str, field: &str, value: String) -> Effect {
-    Effect::Action(Box::new(Action {
-        id: id.to_string(),
-        plugin: git::PLUGIN.to_string(),
-        values: [(field.to_string(), value)].into(),
-        ..Action::default()
-    }))
+pub fn hand_over(id: &str, field: &str, value: String) -> Effect {
+    let action = Action { id: id.to_string(), ..Action::default() };
+    Effect::Action(Box::new(action.of(git::PLUGIN).value(field, value)))
 }
 
-// -------------------------------------------------- pull requests and issues
-
+/// Pull requests and issues.
 #[derive(Clone, Copy, PartialEq)]
 enum Numbered {
     Pull,
@@ -210,76 +129,55 @@ enum Numbered {
 
 impl Numbered {
     fn of(action: &str) -> Self {
-        if action == FROM_PULL {
-            Self::Pull
-        } else {
-            Self::Issue
+        match action {
+            FROM_PULL => Self::Pull,
+            _ => Self::Issue,
         }
     }
 
-    fn word(self) -> &'static str {
+    /// For a person, and in the paths of GitHub.
+    fn names(self) -> (&'static str, &'static str) {
         match self {
-            Self::Pull => "pull request",
-            Self::Issue => "issue",
+            Self::Pull => ("pull request", "pulls"),
+            Self::Issue => ("issue", "issues"),
         }
     }
 
-    fn list(self, owner: &str, name: &str) -> String {
-        let owner = owner.to_lowercase();
-        let name = name.to_lowercase();
-        match self {
-            Self::Pull => format!("repos/{owner}/{name}/pulls?state=open&per_page=100"),
-            Self::Issue => format!("repos/{owner}/{name}/issues?state=open&per_page=100"),
-        }
+    fn list(self, full: &str) -> String {
+        let (_, path) = self.names();
+        format!("repos/{}/{path}?state=open&per_page=100", full.to_lowercase())
     }
 
-    fn find(
-        self,
-        api: &Api,
-        owner: &str,
-        name: &str,
-        text: &str,
-        cancel: &Cancel,
-    ) -> Result<Value, Fault> {
+    fn find(self, api: &Api, full: &str, text: &str, cancel: &Cancel) -> Result<Value, Fault> {
+        let (word, path) = self.names();
         // `#12`, `12`, its address, or the text of a suggestion.
         let text = text.trim_start_matches('#');
         let end = text.rsplit('/').next().unwrap_or(text);
-        let digits = end.split(|ch: char| !ch.is_ascii_digit()).next();
-        let word = self.word();
-        let Some(number) = digits.and_then(|digits| digits.parse::<u64>().ok()) else {
-            return Err(Fault {
-                why: Why::Other,
-                problem: Problem::new(format!("There is no {word} {text:?}"))
-                    .because("Pick one of the list or type its number"),
-            });
-        };
-        let known = api.known(&self.list(owner, name));
-        let known = known.and_then(|(list, _)| {
-            let list = list.as_array()?;
-            list.iter().find(|node| node["number"] == number).cloned()
-        });
+        let digits = end.split(|ch: char| !ch.is_ascii_digit()).next().unwrap_or_default();
+        let number = digits.parse::<u64>().map_err(|_| {
+            Problem::new(format!("There is no {word} {text:?}"))
+                .because("Pick one of the list or type its number")
+        })?;
+        let known = api.kept::<Vec<Value>>(&self.list(full)).map(|kept| kept.body);
+        let known = known.into_iter().flatten().find(|node| node["number"] == number);
         if let Some(node) = known {
             return Ok(node);
         }
-        let page = match self {
-            Self::Pull => "pulls",
-            Self::Issue => "issues",
-        };
-        let path = format!("repos/{owner}/{name}/{page}/{number}");
-        api.ask(&format!("Cannot read {word} #{number}"), &path, cancel)
+        let title = format!("Cannot read {word} #{number}");
+        api.ask(&title, &format!("repos/{full}/{path}/{number}"), cancel)
     }
 
     /// The branch of the worktree, in the words of git.
     fn branch(self, node: &Value) -> String {
-        let number = node["number"].as_u64().unwrap_or_default();
+        let number = node["number"].count();
         if self == Self::Issue {
-            return branch_name(number, node["title"].as_str().unwrap_or_default());
+            return branch_name(number, node["title"].text().unwrap_or_default());
         }
         let head = &node["head"];
-        let home = &node["base"]["repo"]["full_name"];
-        match head["ref"].as_str() {
+        let is_here = head["repo"]["full_name"] == node["base"]["repo"]["full_name"];
+        match head["ref"].text() {
             // The branch itself, so a push goes to the pull request.
-            Some(branch) if head["repo"]["full_name"] == *home => branch.to_string(),
+            Some(branch) if is_here => branch.to_string(),
             _ => format!("#{number}"),
         }
     }
@@ -293,8 +191,7 @@ fn branch_name(number: u64, title: &str) -> String {
         if name.len() + word.len() >= LONGEST_BRANCH {
             break;
         }
-        name.push('-');
-        name.push_str(&word.to_lowercase());
+        name = format!("{name}-{}", word.to_lowercase());
     }
     name
 }
@@ -307,157 +204,47 @@ pub fn suggest(
     field: &str,
     values: &Values,
     sink: &Sink<Vec<Suggestion>>,
-) -> Result<(), Problem> {
-    let typed = values.get(field).map_or("", |value| value.trim());
-    let typed = typed.trim_start_matches('#').to_lowercase();
-    if (action, field) == (NEW_REPO, "template") {
-        let repos = lists::known_repos(api, options);
-        let templates = repos.into_iter().filter(|repo| repo.template);
-        let templates = templates.map(|repo| Suggestion {
-            value: format!("{}/{}", repo.owner, repo.name),
-            about: repo.about.unwrap_or_default(),
-            icon: repo.avatar.map(Icon::Url),
-            ..Suggestion::default()
+) -> Result<(), Fault> {
+    let typed = value(values, field).trim_start_matches('#').to_lowercase();
+    if (action, field) == (new_repo::ID, new_repo::TEMPLATE) {
+        let templates = lists::known_repos(api, options).into_values().filter(|repo| repo.template);
+        let fits = templates.filter(|repo| repo.full().to_lowercase().contains(&typed));
+        let fits = fits.map(|repo| Suggestion {
+            icon: repo.avatar.clone().map(Icon::Url),
+            ..Suggestion::new(repo.full()).about(repo.about.unwrap_or_default())
         });
-        let fits = templates.filter(|one| one.value.to_lowercase().contains(&typed));
         sink.put(fits.collect());
         return Ok(());
     }
-    let spot = item.and_then(Spot::of);
-    let (Some(Spot::Repo { owner, name }), "number") = (spot, field) else {
+    let (Some(Spot::Repo(full)), NUMBER) = (item.and_then(Spot::of), field) else {
         return Ok(());
     };
     let what = Numbered::of(action);
-    let path = what.list(&owner, &name);
     let show = |list: &Value| {
-        let nodes = list.as_array().into_iter().flatten();
         // For GitHub, a pull request is an issue too.
-        let nodes = nodes.filter(|node| what == Numbered::Pull || node["pull_request"].is_null());
-        let all = nodes.map(|node| Suggestion {
-            value: node["number"].to_string(),
-            label: format!("#{} {}", node["number"], node["title"].as_str().unwrap_or("")),
-            about: node["user"]["login"].as_str().unwrap_or("").to_string(),
-            icon: None,
+        let is_pull = |node: &Value| !node["pull_request"].is_null();
+        let nodes = list.list().iter().filter(|node| what == Numbered::Pull || !is_pull(node));
+        let all = nodes.map(|node| {
+            let title = node["title"].text().unwrap_or_default();
+            Suggestion::new(node["number"].to_string())
+                .label(format!("#{} {title}", node["number"]))
+                .about(node["user"]["login"].text().unwrap_or_default())
         });
-        let fits = all.filter(|one| one.label.to_lowercase().contains(&typed));
-        sink.put(fits.collect());
+        sink.put(all.filter(|one| one.label.to_lowercase().contains(&typed)).collect());
     };
-    let known = api.known(&path);
-    if let Some((list, young)) = &known {
-        show(list);
-        if *young {
+    let path = what.list(&full);
+    let known = api.kept::<Value>(&path);
+    if let Some(kept) = &known {
+        show(&kept.body);
+        if api.is_young(kept.at, YOUNG) {
             return Ok(());
         }
     }
-    let title = format!("No list of the {}s of {owner}/{name}", what.word());
-    match api.ask(&title, &path, &sink.cancel) {
-        Ok(list) if known.is_none_or(|(have, _)| have != list) => show(&list),
-        Ok(_) => {}
-        Err(fault) => return fault.end(),
+    let title = format!("No list of the {}s of {full}", what.names().0);
+    let list = api.ask(&title, &path, &sink.cancel)?;
+    if known.is_none_or(|kept| kept.body != list) {
+        show(&list);
     }
-    Ok(())
-}
-
-// ---------------------------------------------------------------- new repo
-
-/// GitHub would change other letters to `-` without a word.
-fn wrong_name(name: &str) -> Option<&'static str> {
-    let fine = |ch: char| ch.is_ascii_alphanumeric() || matches!(ch, '-' | '_' | '.');
-    if name.is_empty() {
-        Some("It needs a name")
-    } else if !name.chars().all(fine) {
-        Some("Only letters, digits, - _ and . work")
-    } else if name.len() > 100 {
-        Some("At most 100 letters")
-    } else if name == "." || name == ".." || name.ends_with(".git") {
-        Some("GitHub does not allow this name")
-    } else {
-        None
-    }
-}
-
-fn owner_of(me: Option<&Me>, values: &Values) -> Option<String> {
-    let chosen = values.get("owner").filter(|owner| !owner.is_empty());
-    chosen.cloned().or_else(|| Some(me?.login.clone()))
-}
-
-pub fn outlook(
-    me: Option<&Me>,
-    listed: impl Fn(&str, &str) -> bool,
-    action: &str,
-    values: &Values,
-) -> Outlook {
-    if action != NEW_REPO {
-        return Outlook::default();
-    }
-    let name = values.get("name").map_or("", |name| name.trim());
-    let owner = owner_of(me, values);
-    let mut wrong = Vec::new();
-    if let Some(reason) = wrong_name(name) {
-        wrong.push(("name".to_string(), reason.to_string()));
-    } else if owner.as_ref().is_some_and(|owner| listed(owner, name)) {
-        wrong.push(("name".to_string(), "This repo exists already".to_string()));
-    }
-    let template = values.get("template").map_or("", |text| text.trim());
-    if !template.is_empty() && split(template).is_none() {
-        wrong.push(("template".to_string(), "Write it as owner/name".to_string()));
-    }
-    let owner = owner.unwrap_or_else(|| "you".to_string());
-    Outlook { result: format!("github.com/{owner}/{name}"), wrong }
-}
-
-fn split(full: &str) -> Option<(&str, &str)> {
-    let (owner, name) = full.split_once('/')?;
-    let fine = wrong_name(owner).is_none() && wrong_name(name).is_none();
-    fine.then_some((owner, name))
-}
-
-fn new_repo(api: &Api, values: &Values, sink: &Sink<Step>) -> Result<(), Problem> {
-    let value = |id: &str| values.get(id).map_or("", |value| value.trim());
-    let name = value("name");
-    let title = format!("No new repo {name}");
-    if let Some(reason) = wrong_name(name) {
-        return Err(Problem::new(title).because(reason));
-    }
-    let me = match lists::me(api, 86_400, &sink.cancel) {
-        Ok(me) => me,
-        Err(fault) => return fault.end(),
-    };
-    let owner = owner_of(Some(&me), values).unwrap_or_default();
-    let private = value("seen") != "public";
-    let mut body = json!({ "name": name, "description": value("about"), "private": private });
-    let path = match value("template") {
-        "" => {
-            // Without a first commit there is no branch to make a worktree of.
-            body["auto_init"] = json!(value("readme") != "false");
-            match me.is(&owner) {
-                true => "user/repos".to_string(),
-                false => format!("orgs/{owner}/repos"),
-            }
-        }
-        template => {
-            let (from, template) = split(template)
-                .ok_or_else(|| Problem::new(&title).because("Write the template as owner/name"))?;
-            body["owner"] = json!(owner);
-            format!("repos/{from}/{template}/generate")
-        }
-    };
-    sink.put(Step::Say(format!("Making {owner}/{name} on GitHub")));
-    let made = match api.change(&title, "POST", &path, Some(body), &sink.cancel) {
-        Ok(made) => made,
-        Err(fault) => return fault.end(),
-    };
-    // What GitHub made counts, not what we asked for.
-    let owner = made["owner"]["login"].as_str().unwrap_or(&owner);
-    let name = made["name"].as_str().unwrap_or(name);
-    let id = repo::id(owner, name);
-    let page = format!("https://github.com/{owner}/{name}");
-    sink.put(Step::Finished(Outcome {
-        say: format!("{owner}/{name} is on GitHub"),
-        changed: vec![id.to_string()],
-        select: Some(id),
-        then: (value("clone") != "false").then(|| hand_over(git::CLONE, git::ADDRESS, page)),
-    }));
     Ok(())
 }
 

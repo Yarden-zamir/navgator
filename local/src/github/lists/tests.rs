@@ -76,7 +76,7 @@ fn tape() -> Tape {
 
 fn look(api: &Api, options: &Options) -> Heard<Batch> {
     hear(&Cancel::default(), |sink| {
-        sink.done(list(api, options, &sink));
+        sink.done(list(api, options, &sink).or_else(Fault::end));
     })
 }
 
@@ -249,7 +249,7 @@ fn without_a_connection_there_is_one_problem_and_no_loss() {
     assert!(!heard.items.contains(&Batch::Complete));
 
     // The login is known, but every list fails.
-    let me = known_me(&api).expect("kept").body;
+    let me = known_me(&api).expect("kept");
     let now = Kept { at: api.now(), etag: None, body: me };
     api.keep("me", &now);
     let heard = look(&api, &Options::default());
@@ -271,7 +271,7 @@ fn a_cancel_is_no_problem_and_completes_nothing() {
         github(call)
     });
     let heard = hear(&cancel, |sink| {
-        sink.done(list(&api, &only(Show::Mine), &sink));
+        sink.done(list(&api, &only(Show::Mine), &sink).or_else(Fault::end));
     });
     assert_eq!(heard.end(), &Ok(()));
     assert!(!heard.items.contains(&Batch::Complete));
@@ -321,7 +321,7 @@ fn a_star_shows_at_once_and_survives_the_next_look() {
         });
         let changed = ["/code/acorn".to_string(), "github:acorn/oak".to_string()];
         hear(&Cancel::default(), |sink| {
-            sink.done(look_again(&api, &options, &changed, &sink));
+            sink.done(look_again(&api, &options, &changed, &sink).or_else(Fault::end));
         })
     };
     let heard = again(false);
@@ -340,7 +340,7 @@ fn a_path_of_another_plugin_asks_nothing() {
     let (api, _) = desk(&tape);
     let heard = hear(&Cancel::default(), |sink| {
         let changed = ["/code/ada/tidepool".to_string()];
-        sink.done(look_again(&api, &Options::default(), &changed, &sink));
+        sink.done(look_again(&api, &Options::default(), &changed, &sink).or_else(Fault::end));
     });
     assert_eq!(heard.end(), &Ok(()));
     assert!(tape.calls().is_empty() && heard.items.is_empty());

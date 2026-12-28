@@ -4,6 +4,7 @@ use super::super::{
 };
 use super::*;
 use navgator_core::item::ItemId;
+use serde_json::json;
 
 fn item(local: bool) -> Item {
     let mut item = Item::new(ItemId::new("x"), kind::REPO, "tidepool");
@@ -19,8 +20,9 @@ fn values(pairs: &[(&str, &str)]) -> Values {
 
 fn go(tape: &Tape, item: Option<&Item>, id: &str, with: &Values) -> Result<Outcome, Problem> {
     let (api, _) = desk(tape);
-    let heard = hear(&Cancel::default(), |sink| {
-        sink.done(run(&api, item, id, with, &sink));
+    let heard = hear(&Cancel::default(), |sink: Sink<Step>| {
+        let end = run(&api, item, id, with, &sink);
+        sink.done(end.map(|outcome| sink.put(Step::Finished(outcome))).or_else(Fault::end));
     });
     heard.end().clone()?;
     match heard.items.into_iter().last() {
@@ -124,7 +126,7 @@ fn suggestions_filter_and_hide_pull_requests_among_issues() {
             let item = item(true);
             let end =
                 suggest(&api, &Options::default(), Some(&item), FROM_ISSUE, "number", &with, &sink);
-            sink.done(end);
+            sink.done(end.or_else(Fault::end));
         });
         assert_eq!(heard.end(), &Ok(()));
         let last = heard.items.into_iter().last().expect("suggestions");
@@ -153,7 +155,7 @@ fn a_new_repo_is_made_where_the_user_wants_it() {
         tape.forget_calls();
         let mut with = values(&[("name", "reef"), ("clone", "true"), ("readme", "true")]);
         with.extend(values(more));
-        let outcome = go(&tape, None, NEW_REPO, &with).expect("it works");
+        let outcome = go(&tape, None, new_repo::ID, &with).expect("it works");
         let call = tape.calls().pop().expect("a call");
         (outcome, call.path, call.body.expect("the repo"))
     };
@@ -172,7 +174,7 @@ fn a_new_repo_is_made_where_the_user_wants_it() {
     assert_eq!(body["owner"], "ferry");
 
     tape.forget_calls();
-    go(&tape, None, NEW_REPO, &values(&[("name", "a b")])).expect_err("a wrong name");
+    go(&tape, None, new_repo::ID, &values(&[("name", "a b")])).expect_err("a wrong name");
     assert!(tape.calls().is_empty());
 }
 
@@ -180,13 +182,13 @@ fn a_new_repo_is_made_where_the_user_wants_it() {
 fn the_form_knows_the_accounts_and_what_is_wrong() {
     let mut near = item(false);
     near.same_as = vec!["git:github.com/ferry/gate".to_string()];
-    let form = creators(Some(&me()), Some(&near)).remove(0);
+    let form = new_repo::form(Some(&me()), Some(&near));
     assert_eq!((form.fields[0].id.as_str(), form.fields[0].value.as_str()), ("owner", "ferry"));
-    let form = creators(None, None).remove(0);
+    let form = new_repo::form(None, None);
     assert_eq!(form.fields[0].id, "name", "nobody to choose from");
 
     let look = |pairs: &[(&str, &str)]| {
-        outlook(Some(&me()), |_, name| name == "reef", NEW_REPO, &values(pairs))
+        new_repo::outlook(Some(&me()), |full| full.ends_with("/reef"), &values(pairs))
     };
     let good = look(&[("name", "tide")]);
     assert_eq!((good.result.as_str(), good.wrong.len()), ("github.com/Ada/tide", 0));

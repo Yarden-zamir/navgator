@@ -7,6 +7,7 @@ use super::{
 use navgator_core::{
     plugin::{Action, Cancel},
     problem::Problem,
+    sync::{Held, Shared},
     world::{Place, World},
 };
 use serde::{de::DeserializeOwned, Deserialize, Serialize};
@@ -17,7 +18,7 @@ use std::{
 };
 
 /// An answer this young is not asked for again.
-const YOUNG: i64 = 60;
+pub const YOUNG: i64 = 60;
 /// How long to wait when GitHub does not say it.
 const WAIT: i64 = 60;
 
@@ -41,16 +42,18 @@ pub struct Fault {
 }
 
 impl Fault {
-    fn new(why: Why, problem: Problem) -> Self {
-        Self { why, problem }
-    }
-
     /// The end of a call: a cancel is no problem.
     pub fn end(self) -> Result<(), Problem> {
         match self.why {
             Why::Cancelled => Ok(()),
             _ => Err(self.problem),
         }
+    }
+}
+
+impl From<Problem> for Fault {
+    fn from(problem: Problem) -> Self {
+        Self { why: Why::Other, problem }
     }
 }
 
@@ -64,9 +67,15 @@ pub struct Kept<T> {
     pub body: T,
 }
 
+impl<T> Kept<T> {
+    pub fn new(at: i64, body: T) -> Self {
+        Self { at, etag: None, body }
+    }
+}
+
 pub struct Api {
     wire: RwLock<Arc<dyn Wire>>,
-    pub world: Arc<dyn World>,
+    world: Arc<dyn World>,
     /// Until when GitHub wants no requests, for each of its limits.
     closed: Mutex<HashMap<&'static str, i64>>,
 }
@@ -77,7 +86,7 @@ impl Api {
     }
 
     pub fn use_wire(&self, wire: Arc<dyn Wire>) {
-        *self.wire.write().expect("the lock is fine") = wire;
+        *self.wire.changed() = wire;
     }
 
     pub fn now(&self) -> i64 {
@@ -92,6 +101,17 @@ impl Api {
         serde_json::from_str(&text).ok()
     }
 
+    /// The same, when it is not older than `limit` seconds.
+    pub fn young<T: DeserializeOwned>(&self, name: &str, limit: i64) -> Option<T> {
+        let kept = self.kept(name).filter(|kept| self.is_young(kept.at, limit))?;
+        Some(kept.body)
+    }
+
+    pub fn is_young(&self, at: i64, limit: i64) -> bool {
+        // A clock that went back must not keep an answer for ever.
+        (0..limit).contains(&(self.now() - at))
+    }
+
     pub fn keep<T: Serialize>(&self, name: &str, kept: &Kept<T>) {
         let text = serde_json::to_string(kept).expect("our own types are JSON");
         // Without it the next look is slower. The host reports a full disk
@@ -101,15 +121,17 @@ impl Api {
 
     // ----------------------------------------------------------- questions
 
-    /// A GraphQL question. GitHub can answer one half and refuse the other, so
-    /// the data comes with what went wrong. `title` says what did not happen.
+    /// A GraphQL question. `thing` is the place of the part that has to be in
+    /// the answer, such as `/repository`. GitHub can refuse something in it; then
+    /// the rest counts. `title` says what did not happen.
     pub fn graph(
         &self,
         title: &str,
         query: &str,
         variables: Value,
+        thing: &str,
         cancel: &Cancel,
-    ) -> Result<(Value, Option<Fault>), Fault> {
+    ) -> Result<Value, Fault> {
         let call = Call {
             method: "POST",
             path: "graphql".to_string(),
@@ -117,65 +139,41 @@ impl Api {
             ..Call::default()
         };
         let reply = self.send(title, &call, cancel)?;
-        if reply.status != 200 {
-            return Err(self.refused(title, &call, &reply));
-        }
         let mut answer = json(title, &reply)?;
-        let fault = answer["errors"]
-            .as_array()
-            .and_then(|errors| errors.first())
-            .map(|error| self.graph_fault(title, error, &reply));
-        match answer["data"].take() {
-            Value::Null => Err(fault.unwrap_or_else(|| {
-                Fault::new(Why::Other, Problem::new(title).because("GitHub sent an empty answer"))
+        // Also beside an answer, it can say that GitHub takes no more.
+        let fault =
+            answer["errors"].get(0).map(|error| self.graph_fault(title, error, &call, &reply));
+        let data = &mut answer["data"];
+        let (why, cause) = match data {
+            Value::Null => (Why::Other, "GitHub sent an empty answer"),
+            _ => (Why::Missing, "GitHub does not know this account"),
+        };
+        match data.pointer_mut(thing).map(Value::take) {
+            None | Some(Value::Null) => Err(fault.unwrap_or_else(|| {
+                let problem = Problem::new(title).because(cause);
+                Fault { why, problem }
             })),
-            data => Ok((data, fault)),
+            Some(thing) => Ok(thing),
         }
-    }
-
-    /// The last answer to [`Self::ask`] and whether it is too young to ask again.
-    pub fn known(&self, path: &str) -> Option<(Value, bool)> {
-        let kept = self.kept::<Value>(path)?;
-        Some((kept.body, self.is_young(kept.at, YOUNG)))
-    }
-
-    pub fn is_young(&self, at: i64, limit: i64) -> bool {
-        // A clock that went back must not keep an answer for ever.
-        (0..limit).contains(&(self.now() - at))
     }
 
     /// Get `path`. What did not change since the last time costs nothing.
     pub fn ask(&self, title: &str, path: &str, cancel: &Cancel) -> Result<Value, Fault> {
         let kept = self.kept::<Value>(path);
-        let call = Call {
-            method: "GET",
-            path: path.to_string(),
-            etag: kept.as_ref().and_then(|kept| kept.etag.clone()),
-            ..Call::default()
-        };
-        let answer = self.send(title, &call, cancel).and_then(|reply| {
-            match reply.status == 200 || reply.status == 304 && kept.is_some() {
-                true => Ok(reply),
-                false => Err(self.refused(title, &call, &reply)),
-            }
-        });
-        let reply = match answer {
-            Err(fault) if fault.why == Why::Later && self.is_closed(limit_of(&call)) => {
-                let twin = Twin::of(path).ok_or(fault.clone())?;
-                let body = self.ask_twin(title, &twin, cancel, fault)?;
-                let kept = Kept { at: self.now(), etag: None, body };
-                self.keep(path, &kept);
-                return Ok(kept.body);
-            }
-            answer => answer?,
-        };
-        let kept = match (reply.status, kept) {
-            (304, Some(kept)) => Kept { at: self.now(), ..kept },
-            _ => Kept {
+        let etag = kept.as_ref().and_then(|kept| kept.etag.clone());
+        let call = Call { method: "GET", path: path.to_string(), etag, ..Call::default() };
+        let kept = match (self.send(title, &call, cancel), kept) {
+            (Ok(Reply { status: 304, .. }), Some(kept)) => Kept { at: self.now(), ..kept },
+            (Ok(reply), _) => Kept {
                 at: self.now(),
                 etag: reply.head("etag").map(str::to_string),
                 body: json(title, &reply)?,
             },
+            (Err(fault), _) if fault.why == Why::Later && self.closed_until(&call).is_some() => {
+                let twin = Twin::of(path).ok_or(fault.clone())?;
+                Kept::new(self.now(), self.ask_twin(title, twin, cancel, fault)?)
+            }
+            (Err(fault), _) => return Err(fault),
         };
         self.keep(path, &kept);
         Ok(kept.body)
@@ -186,40 +184,24 @@ impl Api {
     fn ask_twin(
         &self,
         title: &str,
-        twin: &Twin,
+        twin: Twin,
         cancel: &Cancel,
         fault: Fault,
     ) -> Result<Value, Fault> {
-        match self.graph(title, &twin.query, twin.variables.clone(), cancel) {
+        match self.graph(title, &twin.query, twin.variables, "/repository", cancel) {
             Err(other) if other.why == Why::Later => Err(fault),
-            Err(other) => Err(other),
-            Ok((data, other)) => twin.read(&data).ok_or_else(|| {
-                other.unwrap_or_else(|| {
-                    let problem = Problem::new(title);
-                    Fault::new(Why::Missing, problem.because("It is not there"))
-                })
+            answer => (twin.read)(answer?).ok_or_else(|| Fault {
+                why: Why::Missing,
+                problem: Problem::new(title).because("It is not there"),
             }),
         }
     }
 
-    fn is_closed(&self, limit: &'static str) -> bool {
-        let closed = self.closed.lock().expect("the lock is fine");
-        closed.get(limit).is_some_and(|until| *until > self.now())
-    }
-
     /// The bytes of a file in a repo.
     pub fn bytes(&self, title: &str, path: &str, cancel: &Cancel) -> Result<Vec<u8>, Fault> {
-        let call = Call {
-            method: "GET",
-            path: path.to_string(),
-            accept: Some("application/vnd.github.raw"),
-            ..Call::default()
-        };
-        let reply = self.send(title, &call, cancel)?;
-        match reply.status {
-            200 => Ok(reply.body),
-            _ => Err(self.refused(title, &call, &reply)),
-        }
+        let accept = Some("application/vnd.github.raw");
+        let call = Call { method: "GET", path: path.to_string(), accept, ..Call::default() };
+        self.send(title, &call, cancel).map(|reply| reply.body)
     }
 
     /// Change something on GitHub.
@@ -235,54 +217,38 @@ impl Api {
         let reply = self.send(title, &call, cancel)?;
         match reply.status {
             204 => Ok(Value::Null),
-            200..300 => json(title, &reply),
-            _ => Err(self.refused(title, &call, &reply)),
+            _ => json(title, &reply),
         }
     }
 
+    /// Each reply that is no refusal.
     fn send(&self, title: &str, call: &Call, cancel: &Cancel) -> Result<Reply, Fault> {
         if cancel.is_cancelled() {
-            return Err(Fault::new(Why::Cancelled, Problem::new(title)));
+            return Err(lost(title, Broken::Cancelled));
         }
-        let until = {
-            let closed = self.closed.lock().expect("the lock is fine");
-            closed.get(limit_of(call)).copied()
-        };
-        if let Some(until) = until.filter(|until| *until > self.now()) {
+        if let Some(until) = self.closed_until(call) {
             return Err(self.wait(title, until));
         }
-        let wire = Arc::clone(&self.wire.read().expect("the lock is fine"));
-        wire.send(call, cancel).map_err(|broken| {
-            let problem = Problem::new(title);
-            match broken {
-                Broken::Cancelled => Fault::new(Why::Cancelled, problem),
-                Broken::TooSlow => Fault::new(
-                    Why::TooSlow,
-                    problem.because("GitHub did not answer in time").try_again(),
-                ),
-                Broken::SignedOut => Fault::new(Why::Other, signed_out(problem)),
-                Broken::NoProgram(name) => Fault::new(
-                    Why::Other,
-                    problem
-                        .because(format!("The GitHub CLI is not installed ({name})"))
-                        .fix(fix("install", "Install it with Homebrew", "\u{f409}"))
-                        .fix(open("How to install it", "https://cli.github.com")),
-                ),
-                Broken::Network(message) => Fault::new(
-                    Why::Later,
-                    problem.because(format!("No connection to GitHub: {message}")).try_again(),
-                ),
-            }
-        })
+        let wire = Arc::clone(&self.wire.seen());
+        let reply = wire.send(call, cancel).map_err(|broken| lost(title, broken))?;
+        match reply.status {
+            200..300 | 304 => Ok(reply),
+            _ => Err(self.refused(title, call, &reply)),
+        }
     }
 
     // ------------------------------------------------------------ problems
+
+    fn closed_until(&self, call: &Call) -> Option<i64> {
+        let until = self.closed.held().get(limit_of(call)).copied();
+        until.filter(|until| *until > self.now())
+    }
 
     fn wait(&self, title: &str, until: i64) -> Fault {
         let minutes = (until - self.now() + 59) / 60;
         let unit = if minutes == 1 { "minute" } else { "minutes" };
         let cause = format!("GitHub takes no more requests for {minutes} {unit}");
-        Fault::new(Why::Later, Problem::new(title).because(cause).try_again())
+        Fault { why: Why::Later, problem: Problem::new(title).because(cause).try_again() }
     }
 
     fn limited(&self, title: &str, call: &Call, reply: &Reply) -> Fault {
@@ -293,100 +259,110 @@ impl Api {
                 .filter(|_| number("x-ratelimit-remaining") == Some(0))
                 .unwrap_or(self.now() + WAIT),
         };
-        let mut closed = self.closed.lock().expect("the lock is fine");
-        closed.insert(limit_of(call), until);
-        drop(closed);
+        self.closed.held().insert(limit_of(call), until);
         self.wait(title, until)
     }
 
     fn refused(&self, title: &str, call: &Call, reply: &Reply) -> Fault {
-        let problem = Problem::new(title);
         let answer = serde_json::from_slice::<Value>(&reply.body).unwrap_or_default();
-        let message = answer["message"].as_str().unwrap_or_default();
         let details = answer["errors"].as_array().into_iter().flatten();
-        let details = details.filter_map(|error| error["message"].as_str().or(error.as_str()));
-        let message = std::iter::once(message)
-            .chain(details)
-            .filter(|text| !text.is_empty())
-            .collect::<Vec<_>>()
-            .join(": ");
+        let details = details.map(|error| error["message"].as_str().or(error.as_str()));
+        let message = std::iter::once(answer["message"].as_str()).chain(details).flatten();
+        let message = message.filter(|text| !text.is_empty()).collect::<Vec<_>>().join(": ");
         let no_more = reply.head("x-ratelimit-remaining") == Some("0")
             || reply.head("retry-after").is_some()
             || message.to_lowercase().contains("rate limit");
-        match reply.status {
-            401 => Fault::new(Why::Other, signed_out(problem)),
-            403 | 429 if no_more => self.limited(title, call, reply),
+        let problem = Problem::new(title);
+        let (why, problem) = match reply.status {
+            401 => (Why::Other, signed_out(problem)),
+            403 | 429 if no_more => return self.limited(title, call, reply),
             403 if reply.head("x-github-sso").is_some() => {
-                Fault::new(Why::Other, single_sign_on(problem, reply))
+                (Why::Other, single_sign_on(problem, reply))
             }
-            404 => Fault::new(
-                Why::Missing,
-                problem.because("It is not there, or this account may not see it"),
-            ),
-            500.. => Fault::new(
-                Why::TooSlow,
-                problem
-                    .because(format!("GitHub has trouble ({})", reply.status))
-                    .try_again()
-                    .fix(open("GitHub status", "https://www.githubstatus.com")),
-            ),
+            404 => {
+                let cause = "It is not there, or this account may not see it";
+                (Why::Missing, problem.because(cause))
+            }
+            status @ 500.. => {
+                let problem = problem.because(format!("GitHub has trouble ({status})")).try_again();
+                (Why::TooSlow, problem.fix(open("GitHub status", "https://www.githubstatus.com")))
+            }
             status if message.is_empty() => {
-                Fault::new(Why::Other, problem.because(format!("GitHub said no ({status})")))
+                (Why::Other, problem.because(format!("GitHub said no ({status})")))
             }
-            _ => Fault::new(Why::Other, problem.because(message)),
-        }
+            // The checks of a branch that was never pushed.
+            _ if message.contains("No commit found") => (Why::Missing, problem.because(message)),
+            _ => (Why::Other, problem.because(message)),
+        };
+        Fault { why, problem }
     }
 
-    fn graph_fault(&self, title: &str, error: &Value, reply: &Reply) -> Fault {
-        let problem = Problem::new(title);
+    fn graph_fault(&self, title: &str, error: &Value, call: &Call, reply: &Reply) -> Fault {
         let message = error["message"].as_str().unwrap_or("GitHub said no");
-        let graph = Call { path: "graphql".to_string(), ..Call::default() };
-        match error["type"].as_str().unwrap_or_default() {
-            "RATE_LIMITED" | "RATE_LIMIT" => self.limited(title, &graph, reply),
-            "NOT_FOUND" => Fault::new(Why::Missing, problem.because(message)),
-            "INSUFFICIENT_SCOPES" => Fault::new(
-                Why::Other,
-                problem.because("The login of the GitHub CLI has too few rights").fix(fix(
-                    "scopes",
-                    "Ask for the rights",
-                    "\u{f408}",
-                )),
-            ),
-            _ if message.contains("SAML") => Fault::new(Why::Other, single_sign_on(problem, reply)),
-            _ if message.starts_with("Something went wrong") => {
-                Fault::new(Why::TooSlow, problem.because(message).try_again())
+        let problem = Problem::new(title);
+        let (why, problem) = match error["type"].as_str().unwrap_or_default() {
+            "RATE_LIMITED" | "RATE_LIMIT" => return self.limited(title, call, reply),
+            "NOT_FOUND" => (Why::Missing, problem.because(message)),
+            "INSUFFICIENT_SCOPES" => {
+                let problem = problem.because("The login of the GitHub CLI has too few rights");
+                (Why::Other, problem.fix(fix("scopes", "Ask for the rights", "\u{f408}")))
             }
-            _ => Fault::new(Why::Other, problem.because(message)),
-        }
+            _ if message.contains("SAML") => (Why::Other, single_sign_on(problem, reply)),
+            _ if message.starts_with("Something went wrong") => {
+                (Why::TooSlow, problem.because(message).try_again())
+            }
+            _ => (Why::Other, problem.because(message)),
+        };
+        Fault { why, problem }
     }
+}
+
+/// There is no reply at all.
+fn lost(title: &str, broken: Broken) -> Fault {
+    let problem = Problem::new(title);
+    let (why, problem) = match broken {
+        Broken::Cancelled => (Why::Cancelled, problem),
+        Broken::TooSlow => {
+            (Why::TooSlow, problem.because("GitHub did not answer in time").try_again())
+        }
+        Broken::SignedOut => (Why::Other, signed_out(problem)),
+        Broken::NoProgram(name) => {
+            let problem = problem
+                .because(format!("The GitHub CLI is not installed ({name})"))
+                .fix(fix("install", "Install it with Homebrew", "\u{f409}"))
+                .fix(open("How to install it", "https://cli.github.com"));
+            (Why::Other, problem)
+        }
+        Broken::Network(message) => {
+            let cause = format!("No connection to GitHub: {message}");
+            (Why::Later, problem.because(cause).try_again())
+        }
+    };
+    Fault { why, problem }
 }
 
 fn json(title: &str, reply: &Reply) -> Result<Value, Fault> {
     serde_json::from_slice(&reply.body).map_err(|error| {
         let cause = format!("The answer of GitHub makes no sense: {error}");
-        Fault::new(Why::Other, Problem::new(title).because(cause).try_again())
+        Problem::new(title).because(cause).try_again().into()
     })
 }
 
 /// GitHub counts these apart.
 fn limit_of(call: &Call) -> &'static str {
-    if call.path == "graphql" {
-        "graphql"
-    } else {
-        "core"
+    match call.path.as_str() {
+        "graphql" => "graphql",
+        _ => "core",
     }
 }
 
 /// An action of this plugin that repairs something.
 fn fix(id: &str, label: &str, icon: &str) -> Action {
-    Action { plugin: super::ID.to_string(), ..Action::new(id, label, icon) }
+    Action::new(id, label, icon).of(super::ID)
 }
 
 fn open(label: &str, url: &str) -> Action {
-    Action {
-        values: [("url".to_string(), url.to_string())].into(),
-        ..fix("open-url", label, "\u{f46c}")
-    }
+    fix("open-url", label, "\u{f46c}").value("url", url)
 }
 
 fn signed_out(problem: Problem) -> Problem {
@@ -394,26 +370,25 @@ fn signed_out(problem: Problem) -> Problem {
 }
 
 fn single_sign_on(problem: Problem, reply: &Reply) -> Problem {
-    let problem = problem.because("The organization asks for its single sign-on");
-    let url = reply
-        .head("x-github-sso")
-        .and_then(|head| head.split_once("url="))
-        .map(|(_, url)| url.trim());
-    match url {
-        Some(url) => problem.fix(open("Sign in to the organization", url)),
-        None => problem.fix(fix("sign-in", "Sign in again", "\u{f408}")),
-    }
+    let url = reply.head("x-github-sso").and_then(|head| head.split_once("url="));
+    problem.because("The organization asks for its single sign-on").fix(match url {
+        Some((_, url)) => open("Sign in to the organization", url.trim()),
+        None => fix("sign-in", "Sign in again", "\u{f408}"),
+    })
 }
 
 /// A safe file name. Different texts get different names.
 fn file(name: &str) -> String {
-    let mut hash = 0xcbf2_9ce4_8422_2325_u64;
-    for byte in name.bytes() {
-        hash = (hash ^ u64::from(byte)).wrapping_mul(0x0100_0000_01b3);
-    }
     let safe = |ch: char| if ch.is_ascii_alphanumeric() { ch } else { '-' };
     let short = name.chars().take(60).map(safe).collect::<String>();
-    format!("github/{short}-{hash:016x}.json")
+    format!("github/{short}-{:016x}.json", hash(name))
+}
+
+/// The same in each version, for the names of files in the cache.
+pub fn hash(text: &str) -> u64 {
+    text.bytes().fold(0xcbf2_9ce4_8422_2325, |hash, byte| {
+        (hash ^ u64::from(byte)).wrapping_mul(0x0100_0000_01b3)
+    })
 }
 
 #[cfg(test)]
@@ -439,13 +414,14 @@ mod tests {
         let (api, desk) = desk(&tape);
         let ask = || api.ask("No page", "repos/acorn/tidepool", &Cancel::default());
         let first = ask().expect("an answer");
-        assert!(api.known("repos/acorn/tidepool").expect("kept").1);
+        let is_young = || api.young::<Value>("repos/acorn/tidepool", YOUNG).is_some();
+        assert!(is_young());
         desk.wait(YOUNG);
-        assert!(!api.known("repos/acorn/tidepool").expect("kept").1);
+        assert!(!is_young());
         assert_eq!(ask().expect("the kept answer"), first);
         assert_eq!(tape.calls().len(), 2);
         assert_eq!(tape.calls()[1].etag.as_deref(), Some("\"1\""));
-        assert!(api.known("repos/acorn/tidepool").expect("kept").1);
+        assert!(is_young());
     }
 
     #[test]
@@ -465,7 +441,7 @@ mod tests {
         });
         tape.on("user", |_| reply(200, "{}"));
         let (api, desk) = desk(&tape);
-        let ask = || api.graph("No list", "{x}", Value::Null, &Cancel::default());
+        let ask = || api.graph("No list", "{x}", Value::Null, "/x", &Cancel::default());
         let fault = ask().expect_err("limited");
         assert_eq!(cause(&fault), "GitHub takes no more requests for 10 minutes");
         assert!(fault.problem.again);
@@ -519,13 +495,11 @@ mod tests {
         tape.on("graphql", |_| {
             reply(
                 200,
-                r#"{"data":{"a":1,"b":null},"errors":[{"type":"NOT_FOUND","path":["b"],"message":"no b"}]}"#,
+                r#"{"data":{"a":{"b":1,"c":null}},"errors":[{"type":"NOT_FOUND","path":["a","c"],"message":"no c"}]}"#,
             )
         });
         let (api, _) = desk(&tape);
-        let (data, fault) =
-            api.graph("No list", "{a b}", Value::Null, &Cancel::default()).expect("half");
-        assert_eq!(data["a"], 1);
-        assert_eq!(fault.map(|fault| fault.why), Some(Why::Missing));
+        let half = api.graph("No list", "{a{b c}}", Value::Null, "/a", &Cancel::default());
+        assert_eq!(half, Ok(json!({"b": 1, "c": null})));
     }
 }
