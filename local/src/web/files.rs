@@ -15,23 +15,18 @@ const LARGEST: u64 = 1 << 20;
 pub fn website(folder: &Path) -> Option<(String, PathBuf)> {
     let mut folders = vec![folder.to_path_buf()];
     folders.extend(checkouts(folder));
-    folders.iter().find_map(|folder| {
-        let names = [
-            // Made for exactly this.
-            "CNAME",
-            "docs/CNAME",
-            "public/CNAME",
-            "static/CNAME",
-        ];
-        let named = names.iter().find_map(|name| {
-            let text = read(&folder.join(name))?;
-            address::website(text.lines().next()?)
-        });
-        let site = named
-            .or_else(|| package_json(&read(&folder.join("package.json"))?))
-            .or_else(|| cargo_toml(&read(&folder.join("Cargo.toml"))?))?;
-        Some((site, folder.clone()))
-    })
+    folders.into_iter().find_map(|folder| Some((named_in(&folder)?, folder)))
+}
+
+fn named_in(folder: &Path) -> Option<String> {
+    // Made for exactly this.
+    let names = ["CNAME", "docs/CNAME", "public/CNAME", "static/CNAME"];
+    let read = |name: &str| read(&folder.join(name));
+    let mut named = names.iter().filter_map(|name| address::website(read(name)?.lines().next()?));
+    named
+        .next()
+        .or_else(|| package_json(&read("package.json")?))
+        .or_else(|| cargo_toml(&read("Cargo.toml")?))
 }
 
 /// The files are those that the owner of the repo let in. Without an answer
@@ -42,8 +37,7 @@ pub fn on_default_branch(checkout: &Path) -> bool {
     repo.is_some_and(|repo| {
         let checkouts = repo.checkouts().unwrap_or_default();
         let here = checkouts.iter().find(|one| one.path == real);
-        let branch = here.and_then(|here| here.branch());
-        branch.is_some_and(|branch| repo.is_default(branch))
+        here.and_then(|here| here.branch()).is_some_and(|branch| repo.is_default(branch))
     })
 }
 
@@ -111,11 +105,7 @@ mod tests {
         ];
         for case in cases {
             let site = found(&[case]);
-            assert_eq!(
-                site.as_deref(),
-                Some("https://tides.example.com"),
-                "{case:?}"
-            );
+            assert_eq!(site.as_deref(), Some("https://tides.example.com"), "{case:?}");
         }
     }
 

@@ -10,10 +10,7 @@ use crate::{
 pub const FOLDER: &str = "plugins";
 
 pub fn valid_id(id: &str) -> bool {
-    !id.is_empty()
-        && id
-            .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+    !id.is_empty() && id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
 }
 
 /// Write the files of a new plugin. Gives the name of its folder inside that
@@ -21,9 +18,7 @@ pub fn valid_id(id: &str) -> bool {
 pub fn create(world: &dyn World, id: &str) -> Result<String, Problem> {
     let bad = |cause: &str| Problem::new(format!("Cannot make the plugin {id:?}")).because(cause);
     if !valid_id(id) {
-        return Err(bad(
-            "A plugin id has letters, digits, - and _ and nothing else.",
-        ));
+        return Err(bad("A plugin id has letters, digits, - and _ and nothing else."));
     }
     let folder = format!("{FOLDER}/{id}");
     if !world.list(Place::Config, &folder)?.is_empty() {
@@ -45,4 +40,19 @@ type = "object"
     // It comes last: with a manifest, the folder is a plugin.
     world.write(Place::Config, &format!("{folder}/plugin.toml"), &manifest)?;
     Ok(folder)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::memory::Memory;
+
+    #[test]
+    fn a_new_plugin_takes_the_place_of_none() {
+        let world = Memory::new(|job| job());
+        assert_eq!(create(&world, "tide"), Ok("plugins/tide".to_string()));
+        for id in ["tide", "../tide", ""] {
+            assert!(create(&world, id).is_err(), "{id:?}");
+        }
+    }
 }

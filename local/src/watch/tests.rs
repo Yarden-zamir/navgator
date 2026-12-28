@@ -5,95 +5,110 @@ use navgator_core::{
     item::Item,
     world::{Place, World},
 };
-use std::fs;
+
+fn list(items: &[(&str, &str)]) -> Catalog {
+    let item = |(path, kind): &(&str, &str)| Item::new(ItemId::path(path), kind, *path);
+    let items = items.iter().map(item).collect::<Vec<_>>();
+    catalog::build(items.iter().map(|one| ("code", one)), &Marks::new(), &[], 0)
+}
 
 #[test]
 fn only_what_changes_an_item_counts() {
-    let item = |path: &str, word: &str| Item::new(ItemId::path(path), word, path);
-    let items = [
-        item("/code/acorn", kind::GROUP),
-        item("/code/acorn/tide", kind::REPO),
-        item("/code/acorn/lantern", kind::REPO),
-        item("/code/acorn/lantern/main", kind::WORKTREE),
-        item("/code/naked.git", kind::REPO),
-        item("/code/notes", kind::FOLDER),
-    ];
-    let catalog = catalog::build(items.iter().map(|one| ("code", one)), &Marks::new(), &[], 0);
+    let catalog = list(&[
+        ("/code/acorn", kind::GROUP),
+        ("/code/acorn/tide", kind::REPO),
+        ("/code/acorn/lantern", kind::REPO),
+        ("/code/acorn/lantern/main", kind::WORKTREE),
+        ("/code/naked.git", kind::REPO),
+        ("/code/notes", kind::FOLDER),
+    ]);
+    let same = "the path itself";
     for (path, to) in [
         // git
-        ("/code/acorn/tide/.git", Some("/code/acorn/tide/.git")),
-        ("/code/acorn/tide/.git/logs", Some("/code/acorn/tide/.git")),
-        ("/code/acorn/tide/.git/logs/refs/heads", None),
-        ("/code/acorn/tide/.git/objects/1f", None),
-        ("/code/acorn/tide/.git/refs/remotes/origin", None),
-        (
-            "/code/acorn/lantern/.bare/worktrees/x",
-            Some("/code/acorn/lantern/.bare"),
-        ),
-        (
-            "/code/naked.git/worktrees/x",
-            Some("/code/naked.git/worktrees/x"),
-        ),
+        ("/code/acorn/tide/.git", same),
+        ("/code/acorn/tide/.git/logs", "/code/acorn/tide/.git"),
+        ("/code/acorn/tide/.git/logs/refs/heads", ""),
+        ("/code/acorn/tide/.git/objects/1f", ""),
+        ("/code/acorn/tide/.git/refs/remotes/origin", ""),
+        ("/code/acorn/lantern/.bare/worktrees/x", "/code/acorn/lantern/.bare"),
+        ("/code/naked.git/worktrees/x", same),
         // files
-        ("/code/acorn/tide/src", None),
-        ("/code/acorn/tide", Some("/code/acorn/tide")),
-        ("/code/acorn/lantern/main/target/debug", None),
-        ("/code/acorn/tide/target/test/.git", None),
-        ("/code/notes/deep", None),
+        ("/code/acorn/tide/src", ""),
+        ("/code/acorn/tide", same),
+        ("/code/acorn/lantern/main/target/debug", ""),
+        ("/code/acorn/tide/target/test/.git", ""),
+        ("/code/notes/deep", ""),
         // new things
-        ("/code/acorn", Some("/code/acorn")),
-        ("/code/acorn/new/.git", Some("/code/acorn/new/.git")),
-        ("/code/notes/new/.git", Some("/code/notes/new/.git")),
-        ("/code/ferry", Some("/code/ferry")),
+        ("/code/acorn", same),
+        ("/code/acorn/new/.git", same),
+        ("/code/notes/new/.git", same),
+        ("/code/ferry", same),
     ] {
-        let found = relevant(Path::new(path), &catalog);
-        assert_eq!(found, to.map(PathBuf::from), "{path}");
+        let found = relevant(Path::new(path), &catalog).unwrap_or_default();
+        assert_eq!(found, Path::new(if to == same { path } else { to }), "{path}");
     }
 }
 
+/// When the system loses count inside a checkout, nothing else is in question.
 #[test]
-fn an_edit_is_what_a_person_or_an_agent_writes() {
-    let item = |path: &str, word: &str| Item::new(ItemId::path(path), word, path);
-    let items = [
-        item("/code/tide", kind::REPO),
-        item("/code/tide/fix", kind::WORKTREE),
-    ];
-    let found = items.iter().map(|one| ("code", one));
-    let catalog = catalog::build(found, &Marks::new(), &[], 0);
-    for (path, to) in [
-        ("/code/tide", Some("/code/tide")),
-        ("/code/tide/src/deep", Some("/code/tide")),
-        ("/code/tide/fix/.github", Some("/code/tide/fix")),
-        ("/code/tide/fix/target/debug", None),
-        ("/code/tide/.git", None),
-        ("/code/other", None),
+fn an_edit_belongs_to_its_checkout() {
+    let catalog = list(&[
+        ("/code", kind::GROUP),
+        ("/code/tide", kind::REPO),
+        ("/code/tide/fix", kind::WORKTREE),
+    ]);
+    for (path, checkout, inside) in [
+        ("/code/tide", Some("/code/tide"), false),
+        ("/code/tide/src/deep", Some("/code/tide"), true),
+        ("/code/tide/fix/.github", Some("/code/tide/fix"), true),
+        ("/code/tide/fix/target/debug", None, true),
+        ("/code/tide/node_modules", None, true),
+        ("/code/tide/.git", None, false),
+        ("/code/new", None, false),
+        ("/code", None, false),
     ] {
-        let found = edited(Path::new(path), &catalog);
-        assert_eq!(found.as_deref(), to, "{path}");
-    }
-}
-
-#[test]
-fn a_burst_inside_a_checkout_is_no_reason_to_look_at_everything() {
-    let items = [
-        Item::new(ItemId::path("/code"), kind::GROUP, "code"),
-        Item::new(ItemId::path("/code/tide"), kind::REPO, "tide"),
-    ];
-    let found = items.iter().map(|one| ("code", one));
-    let catalog = catalog::build(found, &Marks::new(), &[], 0);
-    for (path, inside) in [
-        ("/code/tide/node_modules", true),
-        ("/code/tide/src/deep", true),
-        ("/code/tide", false),
-        ("/code/tide/.git", false),
-        ("/code/new", false),
-        ("/code", false),
-    ] {
+        assert_eq!(edited(Path::new(path), &catalog).as_deref(), checkout, "{path}");
         assert_eq!(is_inside(Path::new(path), &catalog), inside, "{path}");
     }
 }
 
-fn wait(what: &str, done: impl Fn() -> bool) {
+/// The whole way: a real disk, the real plugins and the host.
+struct Running {
+    host: Arc<Host>,
+}
+
+fn config(folder: &Path) -> String {
+    format!("[[sources]]\nplugin = \"folders\"\npath = {folder:?}\n")
+}
+
+fn start_on(desk: &Desk) -> Running {
+    let place = |name: &str| desk.path("home").join(name);
+    let world = Arc::new(Mac::at(desk.path("."), place("config"), place("user"), place("cache")));
+    let text = config(&desk.path("code"));
+    world.write(Place::Config, "config.toml", &text).expect("written");
+    let plugins = crate::plugins(&world);
+    let host = Host::start(world, plugins);
+    follow(&host);
+    Running { host }
+}
+
+impl Running {
+    /// What the list says about something on the disk.
+    fn says(&self, path: &Path, is: impl Fn(&Item) -> bool) -> bool {
+        let id = ItemId::path(&path.to_string_lossy());
+        self.host.catalog().get(&id).is_some_and(|entry| is(&entry.item))
+    }
+
+    fn has(&self, path: &Path) -> bool {
+        self.says(path, |_| true)
+    }
+
+    fn is_dirty(&self, path: &Path) -> bool {
+        self.says(path, |item| item.is(flag::DIRTY))
+    }
+}
+
+pub(super) fn wait(what: &str, done: impl Fn() -> bool) {
     let end = Instant::now() + Duration::from_secs(60);
     while !done() {
         assert!(Instant::now() < end, "{what}");
@@ -101,84 +116,52 @@ fn wait(what: &str, done: impl Fn() -> bool) {
     }
 }
 
-/// The whole way: a real disk, the real plugins and the host.
 #[test]
 fn the_host_follows_the_disk() {
     let desk = Desk::new();
     let bare = desk.container_of("acorn/lantern");
-    let place = |name: &str| desk.path("home").join(name);
-    let world = Arc::new(Mac::at(
-        desk.path("."),
-        place("config"),
-        place("user"),
-        place("cache"),
-    ));
-    let config = |folder: &str| {
-        let path = desk.path(folder);
-        format!("[[sources]]\nplugin = \"folders\"\npath = {path:?}\n")
-    };
-    world
-        .write(Place::Config, "config.toml", &config("code"))
-        .expect("written");
-    let plugins = crate::plugins(&world);
-    let host = Host::start(world, plugins);
-    follow(&host);
-    let has = |path: &Path| {
-        let id = ItemId::path(&path.to_string_lossy());
-        host.catalog().get(&id).is_some()
-    };
-    let ready = || host.catalog().sources.iter().all(|source| !source.loading);
-    wait("the first look", || ready() && has(&bare));
+    let mac = start_on(&desk);
+    let source = || mac.host.catalog().sources[0].clone();
+    wait("the first look", || !source().loading && mac.has(&bare));
 
     let tree = bare.join("reef");
-    let path = tree.to_str().expect("text");
-    desk.git_in(&bare, &["worktree", "add", "-q", "-b", "reef", path]);
-    wait("a new worktree", || has(&tree));
-    desk.git_in(&tree, &["checkout", "-q", "-b", "tide"]);
-    wait("another branch", || {
-        let catalog = host.catalog();
-        let entry = catalog.get(&ItemId::path(path));
-        entry.is_some_and(|entry| entry.item.facts["branch"] == "tide")
-    });
-    let dirty = |path: &Path| {
-        let id = ItemId::path(&path.to_string_lossy());
-        let catalog = host.catalog();
-        catalog.get(&id).is_some_and(|entry| entry.item.is("dirty"))
-    };
+    desk.git(&bare, "worktree add -q -b reef ../reef");
+    wait("a new worktree", || mac.has(&tree));
+    desk.git(&tree, "checkout -q -b tide");
+    wait("another branch", || mac.says(&tree, |item| item.facts["branch"] == "tide"));
     let main = bare.join("main");
-    fs::create_dir_all(main.join("deep/er")).expect("a folder");
-    fs::write(main.join("deep/er/new.txt"), "").expect("written");
-    wait("an edit deep inside", || dirty(&main));
-    assert!(!dirty(&tree), "only that one");
+    desk.write(main.join("deep/er/new.txt"), "");
+    wait("an edit deep inside", || mac.is_dirty(&main));
+    assert!(!mac.is_dirty(&tree), "only that one");
     let clone = desk.clone_of("ferry/kettle");
-    wait("a new owner with a new repo", || has(&clone));
-    fs::remove_dir_all(&tree).expect("removed");
-    wait("a worktree that went", || !has(&tree));
+    wait("a new owner with a new repo", || mac.has(&clone));
+    desk.remove(&tree);
+    wait("a worktree that went", || !mac.has(&tree));
 
     // Another config watches another folder.
-    fs::create_dir_all(desk.path("other")).expect("a folder");
-    host.write_config(&config("other")).expect("valid");
-    wait("the old source went", || !has(&clone));
-    let new = desk.path("other/islands");
-    desk.git(".", &["init", "-q", new.to_str().expect("text")]);
-    wait("a repo in the new source", || has(&new));
+    let other = desk.folder("other");
+    mac.host.write_config(&config(&other)).expect("valid");
+    wait("the old source went", || !mac.has(&clone));
+    desk.git(&other, "init -q islands");
+    wait("a repo in the new source", || mac.has(&other.join("islands")));
 
     // A disk goes and comes back, with something new on it.
-    let problem = || host.catalog().sources[0].problem.is_some();
-    fs::rename(desk.path("other"), desk.path("away")).expect("moved");
-    wait("the problem", problem);
-    assert!(has(&new), "the list stays");
-    desk.git(
-        ".",
-        &["init", "-q", desk.path("away/tide").to_str().expect("text")],
-    );
-    fs::rename(desk.path("away"), desk.path("other")).expect("moved");
-    wait("the new one", || {
-        has(&desk.path("other/tide")) && !problem()
-    });
-    let later = desk.path("other/later");
-    desk.git(".", &["init", "-q", later.to_str().expect("text")]);
-    wait("it is watched again", || has(&later));
+    desk.rename("other", "away");
+    wait("the problem", || source().problem.is_some());
+    assert!(mac.has(&other.join("islands")), "the list stays");
+    desk.git("away", "init -q tide");
+    desk.rename("away", "other");
+    wait("the new one", || mac.has(&other.join("tide")) && source().problem.is_none());
+    desk.git(&other, "init -q later");
+    wait("it is watched again", || mac.has(&other.join("later")));
+
+    // Another folder takes its name at once, so the source never goes.
+    desk.git(".", "init -q spare/fresh");
+    desk.rename("other", "gone");
+    desk.rename("spare", "other");
+    wait("the new folder", || mac.has(&other.join("fresh")) && !mac.has(&other.join("later")));
+    desk.git(&other, "init -q after");
+    wait("a change in the new folder", || mac.has(&other.join("after")));
 }
 
 /// `worktrees = "~/trees/{name}/{branch}"` puts them outside of every source.
@@ -186,38 +169,16 @@ fn the_host_follows_the_disk() {
 fn a_worktree_outside_of_the_source_is_followed_too() {
     let desk = Desk::new();
     let clone = desk.clone_of("acorn/tidepool");
-    let place = |name: &str| desk.path("home").join(name);
-    let (config, user, cache) = (place("config"), place("user"), place("cache"));
-    let world = Arc::new(Mac::at(desk.path("."), config, user, cache));
-    let path = desk.path("code");
-    let config = format!("[[sources]]\nplugin = \"folders\"\npath = {path:?}\n");
-    world
-        .write(Place::Config, "config.toml", &config)
-        .expect("written");
-    let plugins = crate::plugins(&world);
-    let host = Host::start(world, plugins);
-    follow(&host);
-    let is = |path: &Path, flag: Option<&str>| {
-        let id = ItemId::path(&path.to_string_lossy());
-        let catalog = host.catalog();
-        let entry = catalog.get(&id);
-        entry.is_some_and(|entry| flag.is_none_or(|flag| entry.item.is(flag)))
-    };
-    wait("the first look", || is(&clone, None));
+    let mac = start_on(&desk);
+    wait("the first look", || mac.has(&clone));
     let tree = desk.path("trees/tidepool/fix");
-    let path = tree.to_str().expect("text");
-    desk.git_in(&clone, &["worktree", "add", "-q", "-b", "fix", path]);
-    wait("the worktree", || is(&tree, None));
+    desk.git(&clone, &format!("worktree add -q -b fix {}", tree.display()));
+    wait("the worktree", || mac.has(&tree));
     // Let the first look at it end, so that only the edit can tell.
-    let known = || {
-        dirty::flags()
-            .get(path)
-            .is_some_and(|known| known.changed.is_some())
-    };
-    wait("a first answer", known);
-    fs::create_dir_all(tree.join("src/deep")).expect("a folder");
-    fs::write(tree.join("src/deep/new.rs"), "").expect("written");
-    wait("an edit", || is(&tree, Some("dirty")));
-    fs::remove_dir_all(&tree).expect("removed");
-    wait("it went", || !is(&tree, None));
+    let known = || dirty::flags().get(&tree.to_string_lossy());
+    wait("a first answer", || known().is_some_and(|known| known.changed.is_some()));
+    desk.write(tree.join("src/deep/new.rs"), "");
+    wait("an edit", || mac.is_dirty(&tree));
+    desk.remove(&tree);
+    wait("it went", || !mac.has(&tree));
 }

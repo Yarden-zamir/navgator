@@ -3,7 +3,7 @@
 
 use crate::files::paths;
 use serde_json::Value;
-use std::path::Path;
+use std::{collections::BTreeSet, path::Path};
 
 /// Enough for any project that a person still overlooks.
 const MOST: usize = 60;
@@ -25,7 +25,7 @@ impl Script {
         Self {
             label: words.join(" "),
             program: words[0].to_string(),
-            args: words[1..].iter().map(|word| (*word).to_string()).collect(),
+            args: words[1..].iter().map(ToString::to_string).collect(),
             name: name.to_string(),
         }
     }
@@ -40,10 +40,7 @@ impl Script {
             "dev", "start", "serve", "run", "up", "watch", "test", "build", "check", "lint",
             "format", "fmt",
         ];
-        USUAL
-            .iter()
-            .position(|name| *name == self.name)
-            .unwrap_or(USUAL.len())
+        USUAL.iter().position(|name| *name == self.name).unwrap_or(USUAL.len())
     }
 }
 
@@ -53,52 +50,36 @@ pub(super) fn find(folder: &Path) -> Vec<Script> {
         String::from_utf8(bytes).ok()
     };
     let has = |name: &str| folder.join(name).exists();
-    let mut scripts = Vec::new();
     // A file with a mistake has no scripts. Its own tool explains the mistake.
     let json = |name: &str| serde_json::from_str::<Value>(&read(name)?).ok();
-    let toml = |name: &str| read(name)?.parse::<toml::Table>().ok();
+    let toml = |name: &str| toml::from_str::<Value>(&read(name)?).ok();
+    let mut scripts = Vec::new();
 
     if let Some(t3) = json("t3.json") {
         let list = t3["scripts"].as_array().into_iter().flatten();
         scripts.extend(list.filter_map(|script| {
             let (name, command) = (script["name"].as_str()?, script["command"].as_str()?);
-            Some(Script {
-                label: name.to_string(),
-                program: "/bin/sh".to_string(),
-                args: vec!["-c".to_string(), command.to_string()],
-                name: "dev".to_string(),
-            })
+            let label = name.to_string();
+            Some(Script { label, ..Script::new(&["/bin/sh", "-c", command], "dev") })
         }));
     }
     if let Some(package) = json("package.json") {
+        let mut names = keys(&package["scripts"]);
+        let all = names.clone();
+        // npm runs these around another script by itself.
+        names.retain(|name| {
+            let around = ["pre", "post"].iter().filter_map(|start| name.strip_prefix(start));
+            !around.into_iter().any(|rest| rest == "pare" || all.iter().any(|name| name == rest))
+        });
         let runner = runner(&package, has);
-        let names = keys(package["scripts"].as_object());
-        for name in &names {
-            // npm runs these around another script by itself.
-            let around = ["pre", "post"].iter().any(|start| {
-                name.strip_prefix(start)
-                    .is_some_and(|rest| rest == "pare" || names.iter().any(|name| name == rest))
-            });
-            if !around {
-                scripts.push(match runner {
-                    "npm" | "bun" => Script::new(&[runner, "run", name], name),
-                    _ => Script::new(&[runner, name], name),
-                });
-            }
-        }
+        let words = if matches!(runner, "npm" | "bun") { &[runner, "run"][..] } else { &[runner] };
+        scripts.extend(each(words, &names));
     }
-    for file in ["deno.json", "deno.jsonc"] {
-        if let Some(deno) = json(file) {
-            let names = keys(deno["tasks"].as_object());
-            scripts.extend(
-                names
-                    .iter()
-                    .map(|name| Script::new(&["deno", "task", name], name)),
-            );
-        }
+    for deno in ["deno.json", "deno.jsonc"].iter().filter_map(|name| json(name)) {
+        scripts.extend(each(&["deno", "task"], &keys(&deno["tasks"])));
     }
     if let Some(cargo) = toml("Cargo.toml") {
-        if has("src/main.rs") || cargo.contains_key("bin") {
+        if has("src/main.rs") || cargo.get("bin").is_some() {
             scripts.push(Script::new(&["cargo", "run"], "run"));
         }
         scripts.push(Script::new(&["cargo", "test"], "test"));
@@ -111,48 +92,19 @@ pub(super) fn find(folder: &Path) -> Vec<Script> {
         scripts.push(Script::new(&["go", "test", "./..."], "test"));
     }
     if let Some(python) = toml("pyproject.toml").filter(|_| has("uv.lock")) {
-        let list = python
-            .get("project")
-            .and_then(|project| project.get("scripts"));
-        for name in list
-            .and_then(toml::Value::as_table)
-            .into_iter()
-            .flat_map(toml::Table::keys)
-        {
-            scripts.push(Script::new(&["uv", "run", name], name));
-        }
+        scripts.extend(each(&["uv", "run"], &keys(&python["project"]["scripts"])));
     }
-    for file in ["justfile", "Justfile", ".justfile"] {
-        if let Some(text) = read(file) {
-            let names = recipes(&text);
-            scripts.extend(names.iter().map(|name| Script::new(&["just", name], name)));
-            // The disk may not tell the first two apart.
-            break;
-        }
+    // The disk may not tell the first two apart, so one file is enough.
+    if let Some(text) = ["justfile", "Justfile", ".justfile"].iter().find_map(|name| read(name)) {
+        scripts.extend(each(&["just"], &recipes(&text)));
     }
-    if let Some(text) = ["GNUmakefile", "makefile", "Makefile"]
-        .iter()
-        .find_map(|name| read(name))
-    {
-        let names = targets(&text);
-        scripts.extend(names.iter().map(|name| Script::new(&["make", name], name)));
+    if let Some(text) = ["GNUmakefile", "makefile", "Makefile"].iter().find_map(|name| read(name)) {
+        scripts.extend(each(&["make"], &targets(&text)));
     }
-    for file in ["mise.toml", ".mise.toml"] {
-        let tasks = toml(file).and_then(|mut mise| mise.remove("tasks"));
-        for name in tasks
-            .iter()
-            .filter_map(toml::Value::as_table)
-            .flat_map(toml::Table::keys)
-        {
-            scripts.push(Script::new(&["mise", "run", name], name));
-        }
+    for mise in ["mise.toml", ".mise.toml"].iter().filter_map(|name| toml(name)) {
+        scripts.extend(each(&["mise", "run"], &keys(&mise["tasks"])));
     }
-    let compose = [
-        "compose.yaml",
-        "compose.yml",
-        "docker-compose.yml",
-        "docker-compose.yaml",
-    ];
+    let compose = ["compose.yaml", "compose.yml", "docker-compose.yml", "docker-compose.yaml"];
     if compose.iter().any(|name| has(name)) {
         scripts.push(Script::new(&["docker", "compose", "up"], "up"));
     }
@@ -162,38 +114,35 @@ pub(super) fn find(folder: &Path) -> Vec<Script> {
     scripts
 }
 
+/// The same command for each name.
+fn each<'a>(before: &'a [&str], names: &'a [String]) -> impl Iterator<Item = Script> + 'a {
+    names.iter().map(move |name| Script::new(&[before, &[name]].concat(), name))
+}
+
 /// The package manager that this project uses.
 fn runner(package: &Value, has: impl Fn(&str) -> bool) -> &'static str {
     let named = package["packageManager"].as_str().unwrap_or_default();
     let named = named.split('@').next().unwrap_or_default();
-    let known = ["pnpm", "yarn", "bun", "npm"];
-    if let Some(name) = known.iter().find(|name| **name == named) {
-        return name;
-    }
-    [
+    let locks = [
         ("pnpm-lock.yaml", "pnpm"),
         ("yarn.lock", "yarn"),
         ("bun.lock", "bun"),
         ("bun.lockb", "bun"),
-    ]
-    .iter()
-    .find(|(file, _)| has(file))
-    .map_or("npm", |(_, name)| name)
+    ];
+    let by_name = ["pnpm", "yarn", "bun", "npm"].into_iter().find(|name| *name == named);
+    let by_lock = || locks.iter().find(|(file, _)| has(file)).map(|(_, name)| *name);
+    by_name.or_else(by_lock).unwrap_or("npm")
 }
 
 /// By name: the order in the file depends on how serde_json was built.
-fn keys(object: Option<&serde_json::Map<String, Value>>) -> Vec<String> {
-    let names = object.into_iter().flat_map(serde_json::Map::keys);
-    let mut names = names.cloned().collect::<Vec<_>>();
-    names.sort();
-    names
+fn keys(table: &Value) -> Vec<String> {
+    let names = table.as_object().into_iter().flat_map(|table| table.keys().cloned());
+    names.collect::<BTreeSet<_>>().into_iter().collect()
 }
 
 fn is_name(name: &str) -> bool {
     name.starts_with(|ch: char| ch.is_ascii_alphanumeric())
-        && name
-            .chars()
-            .all(|ch| ch.is_ascii_alphanumeric() || matches!(ch, '-' | '_' | '.' | ':'))
+        && name.chars().all(|ch| ch.is_ascii_alphanumeric() || matches!(ch, '-' | '_' | '.' | ':'))
 }
 
 /// The recipes of a justfile that run without an argument.
@@ -313,10 +262,7 @@ mod tests {
                 ("src/main.rs", ""),
                 ("compose.yaml", ""),
                 ("mise.toml", "[tasks.deploy]\nrun = \"x\"\n"),
-                (
-                    "t3.json",
-                    r#"{"scripts": [{"name": "Preview", "command": "a && b"}]}"#
-                ),
+                ("t3.json", r#"{"scripts": [{"name": "Preview", "command": "a && b"}]}"#),
             ]),
             [
                 "Preview",

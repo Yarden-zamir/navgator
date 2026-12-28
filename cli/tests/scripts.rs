@@ -40,11 +40,9 @@ impl Desk {
         let desk = Self::new();
         desk.ok("git init -q --bare -b main remote.git && git init -q -b main work");
         fs::write(desk.path("work/Cargo.toml"), "version = \"1.2.0\"\n").unwrap();
-        desk.ok(
-            "cd work && git remote add origin ../remote.git && git add . \
+        desk.ok("cd work && git remote add origin ../remote.git && git add . \
              && git commit -qm 'feat: start' && git tag v1.2.0 && echo tide > code \
-             && git add . && git commit -qm 'fix: tide' && git push -q origin main v1.2.0",
-        );
+             && git add . && git commit -qm 'fix: tide' && git push -q origin main v1.2.0");
         desk
     }
     fn path(&self, name: &str) -> PathBuf {
@@ -105,10 +103,8 @@ fn a_version_and_its_tag_arrive_together_or_not_at_all() {
 #[test]
 fn a_version_that_was_set_by_hand_gets_only_its_tag() {
     let desk = Desk::released();
-    desk.ok(
-        "cd work && echo 'version = \"2.0.0\"' > Cargo.toml && git commit -qam 'feat: reef' \
-         && git push -q origin main",
-    );
+    desk.ok("cd work && echo 'version = \"2.0.0\"' > Cargo.toml && git commit -qam 'feat: reef' \
+         && git push -q origin main");
     let before = desk.ok("git -C remote.git rev-parse main");
     desk.ok(BUMP);
     assert_eq!(
@@ -136,14 +132,7 @@ fn only_the_tag_of_its_own_version_is_built() {
     let check =
         |tag: &str| format!("cd work && . \"$S/release-tags.sh\" && check_release_tag {tag}");
     desk.ok(&check("v1.2.0"));
-    for tag in [
-        "v1.2.0-rc.1",
-        "version-test",
-        "v1.2",
-        "1.2.0",
-        "v1.2.1",
-        "''",
-    ] {
+    for tag in ["v1.2.0-rc.1", "version-test", "v1.2", "1.2.0", "v1.2.1", "''"] {
         assert!(!desk.fails(&check(tag)).is_empty(), "{tag}");
     }
 }
@@ -158,10 +147,7 @@ fn checks(desk: &Desk, web: &str, main: &str) {
         };
         format!("{{\"id\":{id},\"name\":\"{name}\",\"status\":\"{status}\",\"conclusion\":{end}}}")
     };
-    let mut runs = vec![
-        run(1, "web / build", "cancelled"),
-        run(2, "test at GitHub", "skipped"),
-    ];
+    let mut runs = vec![run(1, "web / build", "cancelled"), run(2, "test at GitHub", "skipped")];
     for (id, name, state) in [(3, "web / build", web), (4, "kitshn / main", main)] {
         if !state.is_empty() {
             runs.push(run(id, name, state));
@@ -170,11 +156,8 @@ fn checks(desk: &Desk, web: &str, main: &str) {
     if web.is_empty() {
         runs.remove(0);
     }
-    fs::write(
-        desk.path("checks.json"),
-        format!("{{\"check_runs\":[{}]}}", runs.join(",")),
-    )
-    .unwrap();
+    fs::write(desk.path("checks.json"), format!("{{\"check_runs\":[{}]}}", runs.join(",")))
+        .unwrap();
     // It understands `gh api [--paginate] ADDRESS --jq PROGRAM`.
     program(
         &desk.path("bin/gh"),
@@ -329,9 +312,7 @@ fn a_release_that_stopped_half_way_is_finished() {
         }
     });
     let desk = shop();
-    desk.ok(&format!(
-        "{begun} && echo mac > releases/v1.2.0/files/one.tar.gz && touch refuse"
-    ));
+    desk.ok(&format!("{begun} && echo mac > releases/v1.2.0/files/one.tar.gz && touch refuse"));
     desk.fails(PUBLISH);
     assert!(desk.ok(state).contains("pre=true"), "it is not whole");
 }
@@ -341,10 +322,7 @@ fn an_older_release_never_becomes_the_latest() {
     let desk = shop();
     desk.ok("mkdir -p releases/v1.10.0/files && echo draft=false pre=false latest=true > releases/v1.10.0/state");
     desk.ok(PUBLISH);
-    assert_eq!(
-        desk.ok("cat releases/v1.2.0/state"),
-        "draft=false pre=false latest=false"
-    );
+    assert_eq!(desk.ok("cat releases/v1.2.0/state"), "draft=false pre=false latest=false");
 }
 
 #[test]
@@ -402,4 +380,17 @@ fn the_app_starts_at_login_from_any_folder() {
         assert_eq!(read("RunAtLoad"), "true");
         assert!(app.join("Contents/MacOS/navgator-app").exists());
     }
+
+    // It waits for the app that it replaces, and for no other copy.
+    program(&desk.path("bin/pgrep"), "#!/bin/sh\necho 7\n");
+    program(&desk.path("bin/sleep"), "#!/bin/sh\n");
+    let runs = |folder: &str| {
+        let app = desk.path(folder).join("Navgator.app/Contents/MacOS/navgator-app");
+        program(&desk.path("bin/ps"), &format!("#!/bin/sh\necho '{}'\n", app.display()));
+    };
+    runs("R&D <new>");
+    install("Apps");
+    runs("Apps");
+    let why = desk.fails("NAVGATOR_APP_DIR=\"$HOME/Apps\" \"$ROOT/scripts/install-app.sh\"");
+    assert!(why.contains("still runs"), "{why}");
 }

@@ -4,12 +4,13 @@ mod manifest;
 mod process;
 pub(crate) use discovery::discover;
 pub use discovery::find;
-use manifest::Manifest;
+use manifest::{fitting, Manifest};
 use navgator_core::{
     doc::{Block, Doc, Link},
     item::Item,
     plugin::*,
     problem::Problem,
+    sync::Shared,
 };
 use serde_json::Value;
 use std::{
@@ -51,134 +52,76 @@ impl External {
         })
     }
     fn unexpected(&self) -> Problem {
-        Problem::new(format!(
-            "{} returned an unexpected answer",
-            self.manifest.name
-        ))
+        Problem::new(format!("{} returned an unexpected answer", self.manifest.name))
     }
     fn send<T: 'static>(&self, ask: Ask, sink: Sink<T>, decode: fn(Answer) -> Option<T>) {
-        // Only provisional documents and progress are safe before success.
-        let preview = matches!(ask, Ask::Preview { .. });
-        let run = matches!(ask, Ask::Run { .. });
-        let live = sink.clone();
-        let owner = self.manifest.id.clone();
-        let result = self
-            .exchange(ask, &sink.cancel, move |mut answer| {
-                if let Answer::Doc(doc) = &mut answer {
-                    own_actions(doc, &owner);
+        let result = self.exchange(ask, &sink.cancel, |mut answer| {
+            if let Answer::Doc(doc) = &mut answer {
+                own_actions(doc, &self.manifest.id);
+            }
+            // Only provisional documents and progress are safe before success.
+            if matches!(answer, Answer::Doc(_) | Answer::Say(_)) {
+                if let Some(value) = decode(answer.clone()) {
+                    sink.put(value);
+                    return None;
                 }
-                if (preview && matches!(answer, Answer::Doc(_)))
-                    || (run && matches!(answer, Answer::Say(_)))
-                {
-                    live.put(decode(answer).expect("matching request and answer"));
-                    None
-                } else {
-                    Some(answer)
-                }
-            })
-            .and_then(|answers| {
-                let values = answers
-                    .into_iter()
-                    .map(decode)
-                    .collect::<Option<Vec<_>>>()
-                    .ok_or_else(|| self.unexpected())?;
-                for value in values {
-                    sink.put(value)
-                }
-                Ok(())
-            });
-        sink.done(result);
+            }
+            Some(answer)
+        });
+        let values = result.and_then(|answers| {
+            let values = answers.into_iter().map(decode).collect::<Option<Vec<_>>>();
+            values.ok_or_else(|| self.unexpected())
+        });
+        sink.done(values.map(|values| values.into_iter().for_each(|value| sink.put(value))));
     }
 }
 
 impl Plugin for External {
     fn info(&self) -> Info {
-        Info {
-            folder: Some(self.dir.to_string_lossy().into_owned()),
-            ..self.manifest.info()
-        }
+        Info { folder: Some(self.dir.to_string_lossy().into_owned()), ..self.manifest.info() }
     }
     fn configure(&self, settings: &Value) -> Result<(), Problem> {
-        *self.settings.write().unwrap_or_else(|e| e.into_inner()) = settings.clone();
+        *self.settings.changed() = settings.clone();
         Ok(())
     }
     fn scan(&self, scan: &Scan, sink: Sink<Batch>) {
         if self.manifest.source.is_none() {
             return sink.done(Err(self.unexpected()));
         }
-        self.send(
-            Ask::Scan { scan: scan.clone() },
-            sink,
-            |answer| match answer {
-                Answer::Put(items) => Some(Batch::Put(items)),
-                Answer::Gone(ids) => Some(Batch::Gone(ids)),
-                Answer::Unsure(ids) => Some(Batch::Unsure(ids)),
-                Answer::Complete => Some(Batch::Complete),
-                _ => None,
-            },
-        )
+        self.send(Ask::Scan { scan: scan.clone() }, sink, |answer| match answer {
+            Answer::Put(items) => Some(Batch::Put(items)),
+            Answer::Gone(ids) => Some(Batch::Gone(ids)),
+            Answer::Unsure(ids) => Some(Batch::Unsure(ids)),
+            Answer::Complete => Some(Batch::Complete),
+            _ => None,
+        })
     }
     fn tabs(&self, item: &Item) -> Vec<Tab> {
-        self.manifest
-            .previews
-            .iter()
-            .filter(|e| e.matches(Some(item)))
-            .map(|e| e.value.clone())
-            .collect()
+        fitting(&self.manifest.previews, Some(item))
     }
     fn preview(&self, item: &Item, tab: &str, sink: Sink<Doc>) {
-        if !self
-            .manifest
-            .previews
-            .iter()
-            .any(|e| e.value.id == tab && e.matches(Some(item)))
-        {
+        if !self.tabs(item).iter().any(|have| have.id == tab) {
             return sink.done(Err(self.unexpected()));
         }
-        self.send(
-            Ask::Preview {
-                item: item.clone(),
-                tab: tab.into(),
-            },
-            sink,
-            |a| {
-                if let Answer::Doc(d) = a {
-                    Some(d)
-                } else {
-                    None
-                }
-            },
-        )
+        self.send(Ask::Preview { item: item.clone(), tab: tab.into() }, sink, |answer| match answer
+        {
+            Answer::Doc(doc) => Some(doc),
+            _ => None,
+        })
     }
     fn actions(&self, item: &Item) -> Vec<Action> {
-        self.manifest
-            .actions
-            .iter()
-            .filter(|e| e.matches(Some(item)))
-            .map(|e| e.value.clone())
-            .collect()
+        fitting(&self.manifest.actions, Some(item))
     }
     fn creators(&self, near: Option<&Item>) -> Vec<Action> {
-        self.manifest
-            .create
-            .iter()
-            .filter(|c| c.entry.matches(near))
-            .map(|c| c.entry.value.clone())
-            .collect()
+        fitting(&self.manifest.create, near)
     }
     fn run(&self, item: Option<&Item>, action: &str, values: &Values, sink: Sink<Step>) {
-        if self.manifest.actions.is_empty()
-            && self.manifest.create.is_empty()
-            && self.manifest.previews.is_empty()
-        {
+        let Manifest { actions, create, previews, .. } = &self.manifest;
+        if actions.is_empty() && create.is_empty() && previews.is_empty() {
             return sink.done(Err(self.unexpected()));
         }
         self.send(
-            Ask::Run {
-                item: item.cloned(),
-                action: action.into(),
-                values: values.clone(),
-            },
+            Ask::Run { item: item.cloned(), action: action.into(), values: values.clone() },
             sink,
             |a| match a {
                 Answer::Say(s) => Some(Step::Say(s)),
@@ -203,12 +146,9 @@ impl Plugin for External {
                 values: values.clone(),
             },
             sink,
-            |a| {
-                if let Answer::Suggestions(v) = a {
-                    Some(v)
-                } else {
-                    None
-                }
+            |answer| match answer {
+                Answer::Suggestions(suggestions) => Some(suggestions),
+                _ => None,
             },
         )
     }

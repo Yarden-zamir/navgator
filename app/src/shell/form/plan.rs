@@ -1,7 +1,7 @@
 //! What a field is before it has a value: made by hand or wanted by a plugin.
 
 use gpui::SharedString;
-use navgator_core::plugin::{self, FieldKind};
+use navgator_core::plugin::{self, FieldKind, Suggestion};
 use serde_json::{json, Value};
 
 /// A value and its name.
@@ -85,18 +85,12 @@ impl Plan {
 
     /// The field that a plugin wants for an action.
     pub fn of(field: &plugin::Field) -> Self {
+        let pair = |one: &Suggestion| {
+            let label = if one.label.is_empty() { &one.value } else { &one.label };
+            (json!(one.value), label.clone().into())
+        };
         let shape = match &field.kind {
-            FieldKind::Choice(all) => Shape::One(
-                all.iter()
-                    .map(|one| {
-                        let label = match one.label.as_str() {
-                            "" => one.value.clone(),
-                            label => label.to_string(),
-                        };
-                        (json!(one.value), label.into())
-                    })
-                    .collect(),
-            ),
+            FieldKind::Choice(all) => Shape::One(all.iter().map(pair).collect()),
             FieldKind::Switch => on_off(),
             _ => Shape::Text,
         };
@@ -121,10 +115,7 @@ impl Plan {
 }
 
 pub fn on_off() -> Shape {
-    Shape::One(vec![
-        (json!(true), "On".into()),
-        (json!(false), "Off".into()),
-    ])
+    Shape::One(vec![(json!(true), "On".into()), (json!(false), "Off".into())])
 }
 
 /// Off is the same as nothing.

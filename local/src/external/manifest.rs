@@ -1,17 +1,15 @@
+use crate::files::paths::now;
 use navgator_core::{
     config,
     item::{Icon, Item},
     plugin::{Action, Info, Outlook, Tab, Values, PROTOCOL},
-    query::{Around, Query},
+    query::Query,
     starter::valid_id,
     user::fill,
 };
 use serde::{Deserialize, Deserializer};
 use serde_json::{Map, Value};
-use std::{
-    collections::HashSet,
-    time::{SystemTime, UNIX_EPOCH},
-};
+use std::collections::HashSet;
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -35,7 +33,7 @@ pub(super) struct Manifest {
     #[serde(default)]
     pub actions: Vec<Entry<Action>>,
     #[serde(default)]
-    pub create: Vec<Creator>,
+    pub create: Vec<Entry<Action>>,
 }
 
 fn timeout() -> u64 {
@@ -58,47 +56,27 @@ fn query<'de, D: Deserializer<'de>>(d: D) -> Result<Query, D::Error> {
 pub(super) struct Entry<T> {
     #[serde(default, deserialize_with = "query")]
     when: Query,
+    /// Only for something to create: what comes of it.
+    result: Option<String>,
     #[serde(flatten)]
     pub value: T,
 }
 
-pub(super) struct Creator {
-    result: String,
-    pub entry: Entry<Action>,
+/// What applies to an item. Without one, only what asks for nothing.
+pub(super) fn fitting<'a, T: Clone + 'a>(
+    entries: impl IntoIterator<Item = &'a Entry<T>>,
+    item: Option<&Item>,
+) -> Vec<T> {
+    let fits = |when: &Query| when.is_empty() || item.is_some_and(|item| when.matches(item, now()));
+    let entries = entries.into_iter().filter(|entry| fits(&entry.when));
+    entries.map(|entry| entry.value.clone()).collect()
 }
 
-impl<'de> Deserialize<'de> for Creator {
-    fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
-        // Strip the one creator-only key before validating the action.
-        let mut keys = Map::deserialize(d)?;
-        let result = keys
-            .remove("result")
-            .map(serde_json::from_value)
-            .transpose()
-            .map_err(serde::de::Error::custom)?
-            .unwrap_or_default();
-        let entry =
-            serde_json::from_value(Value::Object(keys)).map_err(serde::de::Error::custom)?;
-        Ok(Self { result, entry })
-    }
-}
-
-impl<T> Entry<T> {
-    pub fn matches(&self, item: Option<&Item>) -> bool {
-        self.when.is_empty()
-            || item.is_some_and(|item| {
-                let now = SystemTime::now()
-                    .duration_since(UNIX_EPOCH)
-                    .unwrap_or_default()
-                    .as_secs() as i64;
-                self.when.matches(
-                    item,
-                    Around {
-                        now,
-                        ..Around::default()
-                    },
-                )
-            })
+fn unique<'a>(what: &str, ids: impl Iterator<Item = &'a String>) -> Result<(), String> {
+    let mut seen = HashSet::new();
+    match ids.into_iter().find(|id| id.is_empty() || !seen.insert(*id)) {
+        Some(id) => Err(format!("empty or duplicate {what} id {id:?}")),
+        None => Ok(()),
     }
 }
 
@@ -106,10 +84,7 @@ impl Manifest {
     pub fn parse(text: &str) -> Result<Self, String> {
         let m: Self = toml::from_str(text).map_err(|e| e.to_string())?;
         if m.protocol != PROTOCOL {
-            return Err(format!(
-                "{} needs protocol {}, supported: {PROTOCOL}",
-                m.name, m.protocol
-            ));
+            return Err(format!("{} needs protocol {}, supported: {PROTOCOL}", m.name, m.protocol));
         }
         if !valid_id(&m.id)
             || m.name.trim().is_empty()
@@ -118,18 +93,13 @@ impl Manifest {
         {
             return Err("provide an id, name, command and positive timeout_ms".into());
         }
-        let mut ids = HashSet::new();
-        for tab in &m.previews {
-            if tab.value.id.is_empty() || !ids.insert(&tab.value.id) {
-                return Err(format!("empty or duplicate preview id {:?}", tab.value.id));
-            }
+        let mut results = m.previews.iter().map(|tab| &tab.result);
+        if results.any(Option::is_some) || m.actions.iter().any(|action| action.result.is_some()) {
+            return Err("unknown field `result`, which only [[create]] has".into());
         }
-        ids.clear();
-        for a in m.actions.iter().chain(m.create.iter().map(|c| &c.entry)) {
-            if a.value.id.is_empty() || !ids.insert(&a.value.id) {
-                return Err(format!("empty or duplicate action id {:?}", a.value.id));
-            }
-        }
+        let actions = m.actions.iter().chain(&m.create);
+        unique("preview", m.previews.iter().map(|tab| &tab.value.id))?;
+        unique("action", actions.map(|action| &action.value.id))?;
         Ok(m)
     }
 
@@ -147,35 +117,16 @@ impl Manifest {
     }
 
     pub fn outlook(&self, item: Option<&Item>, id: &str, values: &Values) -> Outlook {
-        let creator = self.create.iter().find(|c| c.entry.value.id == id);
-        let action = creator
-            .map(|c| &c.entry)
-            .or_else(|| self.actions.iter().find(|e| e.value.id == id));
-        let Some(entry) = action else {
+        let mut entries = self.create.iter().chain(&self.actions);
+        let Some(entry) = entries.find(|entry| entry.value.id == id) else {
             return Outlook::default();
         };
-        let action = &entry.value;
-        let mut all = action.values.clone();
-        for field in &action.fields {
-            if !field.value.is_empty() {
-                all.entry(field.id.clone())
-                    .or_insert_with(|| field.value.clone());
-            }
-        }
-        all.extend(values.clone());
-        let mut wrong = Vec::new();
-        for field in &action.fields {
-            let shown = field
-                .only
-                .as_ref()
-                .is_none_or(|(k, v)| all.get(k) == Some(v));
-            if field.required && shown && all.get(&field.id).is_none_or(|v| v.trim().is_empty()) {
-                wrong.push((field.id.clone(), format!("{} is required", field.label)));
-            }
-        }
-        let result = creator
-            .and_then(|c| fill(&c.result, item, &all))
-            .unwrap_or_default();
+        let all = entry.value.with(values);
+        let lacks = entry.value.lacks(&all);
+        let wrong = lacks.map(|field| (field.id.clone(), format!("{} is required", field.label)));
+        let wrong = wrong.collect();
+        let result =
+            entry.result.as_ref().and_then(|text| fill(text, item, &all)).unwrap_or_default();
         Outlook { result, wrong }
     }
 }

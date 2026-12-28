@@ -18,10 +18,7 @@ fn spans(line: &str, style: &mut Span) -> Vec<Span> {
     let mut add = |text: &str, style: &Span| {
         let text = text.replace('\r', "");
         if !text.is_empty() {
-            spans.push(Span {
-                text,
-                ..style.clone()
-            });
+            spans.push(Span { text, ..style.clone() });
         }
     };
     while let Some(start) = rest.find('\u{1b}') {
@@ -39,10 +36,7 @@ fn spans(line: &str, style: &mut Span) -> Vec<Span> {
             // A title or a link: up to the bell or `ESC \`.
             let end = title.find(['\u{7}', '\u{1b}']).unwrap_or(title.len());
             let end = &title[end..];
-            rest = end
-                .strip_prefix('\u{7}')
-                .or(end.strip_prefix("\u{1b}\\"))
-                .unwrap_or(end);
+            rest = end.strip_prefix('\u{7}').or(end.strip_prefix("\u{1b}\\")).unwrap_or(end);
         }
     }
     add(rest, style);
@@ -50,9 +44,7 @@ fn spans(line: &str, style: &mut Span) -> Vec<Span> {
 }
 
 fn paint(codes: &str, style: &mut Span) {
-    let mut codes = codes
-        .split([';', ':'])
-        .map(|code| code.parse::<u16>().unwrap_or(0));
+    let mut codes = codes.split([';', ':']).map(|code| code.parse::<u16>().unwrap_or(0));
     while let Some(code) = codes.next() {
         match code {
             0 => *style = Span::default(),
@@ -101,28 +93,16 @@ mod tests {
     #[test]
     fn colors_become_tones() {
         assert_eq!(lines("plain"), None);
-        let text = "\u{1b}[1;33mabc\u{1b}[m def\u{1b}[38;5;2m\nok\u{1b}[0m \u{1b}]8;;http://x\u{7}link\u{1b}]8;;\u{7}\u{1b}[2K";
-        let lines = lines(text).expect("colors");
-        let show = |line: &Vec<Span>| {
-            let spans = line.iter();
-            spans
-                .map(|span| (span.text.clone(), span.tone, span.bold))
-                .collect::<Vec<_>>()
-        };
-        assert_eq!(
-            show(&lines[0]),
-            [
-                ("abc".to_string(), Tone::Yellow, true),
-                (" def".to_string(), Tone::Plain, false)
-            ]
-        );
-        assert_eq!(
-            show(&lines[1]),
-            [
-                ("ok".to_string(), Tone::Green, false),
-                (" ".to_string(), Tone::Plain, false),
-                ("link".to_string(), Tone::Plain, false)
-            ]
-        );
+        let text = "\u{1b}[1;33mabc\u{1b}[22md\u{1b}[m e\u{1b}[90mf\u{1b}[38;5;2m\nok\u{1b}[0m \u{1b}]8;;http://x\u{7}link\u{1b}]8;;\u{7}\u{1b}[2K";
+        let span = |text: &str, tone| Span::new(text, tone);
+        let first = vec![
+            span("abc", Tone::Yellow).bold(),
+            span("d", Tone::Yellow),
+            span(" e", Tone::Plain),
+            span("f", Tone::Quiet),
+        ];
+        let second =
+            vec![span("ok", Tone::Green), span(" ", Tone::Plain), span("link", Tone::Plain)];
+        assert_eq!(lines(text), Some(vec![first, second]));
     }
 }

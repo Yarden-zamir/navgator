@@ -28,78 +28,15 @@ impl Dice {
     }
 }
 
-const KEYS: &[&str] = &[
-    "up",
-    "down",
-    "down",
-    "left",
-    "right",
-    "right",
-    "enter",
-    "escape",
-    "tab",
-    "shift-tab",
-    "shift-down",
-    "shift-up",
-    "shift-down",
-    "cmd-c",
-    "alt-up",
-    "alt-down",
-    "alt-1",
-    "alt-2",
-    "alt-3",
-    "alt-9",
-    "backspace",
-    "delete",
-    "space",
-    "home",
-    "end",
-    "pageup",
-    "pagedown",
-    "cmd-up",
-    "cmd-down",
-    "cmd-1",
-    "cmd-2",
-    "cmd-a",
-    "cmd-d",
-    "cmd-f",
-    "cmd-g",
-    "cmd-j",
-    "cmd-k",
-    "cmd-n",
-    "cmd-o",
-    "cmd-p",
-    "cmd-r",
-    "cmd-s",
-    "cmd-t",
-    "cmd-w",
-    "cmd-z",
-    "cmd-shift-z",
-    "cmd-,",
-    "cmd-/",
-    "cmd-=",
-    "cmd--",
-    "cmd-0",
-    "cmd-shift-]",
-    "cmd-shift-[",
-    "cmd-shift-enter",
-    "cmd-shift-c",
-    "cmd-shift-n",
-    "cmd-shift-p",
-    "cmd-shift-r",
-    "cmd-shift-left",
-    "cmd-shift-right",
-    "ctrl-enter",
-    "ctrl-n",
-    "ctrl-o",
-    "ctrl-t",
-    "ctrl-tab",
-    "f1",
-    "f2",
-    "shift-f10",
-    "cmd-e",
-    "cmd-backspace",
-];
+/// Some are here more than once, because people press them more often.
+const KEYS: &str = "\
+    up down down left right right enter escape tab shift-tab shift-down shift-up shift-down \
+    cmd-c alt-up alt-down alt-1 alt-2 alt-3 alt-9 backspace delete space home end pageup \
+    pagedown cmd-up cmd-down cmd-1 cmd-2 cmd-a cmd-d cmd-f cmd-g cmd-j cmd-k cmd-n cmd-o \
+    cmd-p cmd-r cmd-s cmd-t cmd-w cmd-z cmd-shift-z cmd-, cmd-/ cmd-= cmd-- cmd-0 \
+    cmd-shift-] cmd-shift-[ cmd-shift-enter cmd-shift-c cmd-shift-n cmd-shift-p cmd-shift-r \
+    cmd-shift-left cmd-shift-right ctrl-enter ctrl-n ctrl-o ctrl-t ctrl-tab f1 f2 shift-f10 \
+    cmd-e cmd-backspace";
 const TEXTS: &[&str] = &[
     "t",
     "tide",
@@ -149,7 +86,7 @@ fn act(ui: &mut Ui, dice: &mut Dice) -> String {
     let window = ui.window;
     let what = match dice.roll(100) {
         0..=54 => {
-            let key = dice.pick(KEYS);
+            let key = dice.pick(&KEYS.split(' ').collect::<Vec<_>>());
             ui.cx.simulate_keystrokes(window, key);
             format!("key {key}")
         }
@@ -171,22 +108,17 @@ fn act(ui: &mut Ui, dice: &mut Dice) -> String {
         }
         80..=84 => {
             let at = place(dice);
-            ui.cx
-                .simulate_mouse_down(window, at, MouseButton::Right, none);
-            ui.cx
-                .simulate_mouse_up(window, at, MouseButton::Right, none);
+            ui.cx.simulate_mouse_down(window, at, MouseButton::Right, none);
+            ui.cx.simulate_mouse_up(window, at, MouseButton::Right, none);
             format!("right click {at:?}")
         }
         85..=88 => {
             let (from, to) = (place(dice), place(dice));
             ui.cx.simulate_mouse_move(window, from, None, none);
-            ui.cx
-                .simulate_mouse_down(window, from, MouseButton::Left, none);
-            ui.cx
-                .simulate_mouse_move(window, to, MouseButton::Left, none);
+            ui.cx.simulate_mouse_down(window, from, MouseButton::Left, none);
+            ui.cx.simulate_mouse_move(window, to, MouseButton::Left, none);
             ui.cx.run_until_parked();
-            ui.cx
-                .simulate_mouse_move(window, to, MouseButton::Left, none);
+            ui.cx.simulate_mouse_move(window, to, MouseButton::Left, none);
             ui.cx.simulate_mouse_up(window, to, MouseButton::Left, none);
             format!("drag {from:?} {to:?}")
         }
@@ -233,10 +165,7 @@ fn act(ui: &mut Ui, dice: &mut Dice) -> String {
 /// What is wrong now, in words.
 fn wrong(ui: &mut Ui) -> Option<String> {
     let parsed = navgator_core::config::Config::parse(
-        &ui.host
-            .world()
-            .read(navgator_core::world::Place::Config, "config.toml")
-            .ok()??,
+        &ui.host.world().read(navgator_core::world::Place::Config, "config.toml").ok()??,
     );
     if let Err(problem) = parsed {
         return Some(format!("the config is broken: {problem:?}"));
@@ -288,10 +217,7 @@ fn stuck(ui: &mut Ui) -> Option<String> {
     Some(ui.with(|shell, _, cx| {
         let run = matches!(shell.overlay, Some(Overlay::Progress(_)));
         let text = shell.list.read(cx).search.read(cx).text();
-        format!(
-            "Esc does not lead out: {above}, run {run}, {:?}, {text:?}",
-            shell.pane
-        )
+        format!("Esc does not lead out: {above}, run {run}, {:?}, {text:?}", shell.pane)
     }))
 }
 
@@ -330,17 +256,8 @@ pub fn run() {
             };
             if let Some(problem) = problem {
                 failed += 1;
-                let last = done
-                    .iter()
-                    .rev()
-                    .take(14)
-                    .rev()
-                    .cloned()
-                    .collect::<Vec<_>>();
-                println!(
-                    "SEED {seed} STEP {step}: {problem}\n    {}",
-                    last.join("\n    ")
-                );
+                let last = done.iter().rev().take(14).rev().cloned().collect::<Vec<_>>();
+                println!("SEED {seed} STEP {step}: {problem}\n    {}", last.join("\n    "));
                 break;
             }
         }

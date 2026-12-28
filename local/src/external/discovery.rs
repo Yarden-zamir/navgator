@@ -1,10 +1,10 @@
 use super::*;
-use crate::world::Mac;
+use crate::world::{cannot, Mac};
 use navgator_core::{
     starter::{valid_id, FOLDER},
     world::Place,
 };
-use std::{collections::HashSet, sync::Arc};
+use std::{collections::HashSet, fs, io::ErrorKind, sync::Arc};
 
 struct Unavailable(Info);
 
@@ -13,11 +13,7 @@ impl Plugin for Unavailable {
         self.0.clone()
     }
     fn scan(&self, _: &Scan, sink: Sink<Batch>) {
-        sink.done(Err(self
-            .0
-            .problem
-            .clone()
-            .expect("unavailable plugin has a reason")))
+        sink.done(Err(self.0.problem.clone().expect("unavailable plugin has a reason")))
     }
 }
 
@@ -27,12 +23,9 @@ fn broken(path: &Path, problem: Problem) -> Arc<dyn Plugin> {
         .ok()
         .and_then(|s| toml::from_str::<toml::Table>(&s).ok());
     let key = |k: &str| table.as_ref()?.get(k)?.as_str().map(str::to_owned);
-    let id = key("id").filter(|s| valid_id(s)).unwrap_or_else(|| {
-        path.file_name()
-            .unwrap_or_default()
-            .to_string_lossy()
-            .into_owned()
-    });
+    let id = key("id")
+        .filter(|s| valid_id(s))
+        .unwrap_or_else(|| path.file_name().unwrap_or_default().to_string_lossy().into_owned());
     let name = key("name").unwrap_or_else(|| id.clone());
     Arc::new(Unavailable(Info {
         id,
@@ -48,30 +41,27 @@ pub fn find(world: &Mac) -> Vec<Arc<dyn Plugin>> {
 }
 
 pub(crate) fn discover(root: &Path) -> Vec<Arc<dyn Plugin>> {
-    let error = |e: std::io::Error| {
-        broken(
-            root,
-            Problem::new(format!("Cannot list {}", root.display())).because(e),
-        )
-    };
+    let error = |error| broken(root, cannot("list", root)(error));
     let entries = match fs::read_dir(root) {
         Ok(entries) => entries,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return vec![],
-        Err(e) => return vec![error(e)],
+        Err(none) if none.kind() == ErrorKind::NotFound => return vec![],
+        Err(other) => return vec![error(other)],
     };
     let mut plugins = Vec::new();
     let mut dirs = Vec::new();
     for entry in entries {
-        match entry {
-            Ok(e) => match e.path().metadata() {
-                Ok(meta) if meta.is_dir() => dirs.push(e.path()),
-                Ok(_) => (),
-                Err(err) => plugins.push(broken(
-                    &e.path(),
-                    Problem::new(format!("Cannot inspect {}", e.path().display())).because(err),
-                )),
-            },
-            Err(e) => plugins.push(error(e)),
+        // The others still load.
+        let path = match entry {
+            Ok(entry) => entry.path(),
+            Err(other) => {
+                plugins.push(error(other));
+                continue;
+            }
+        };
+        match path.metadata() {
+            Ok(meta) if meta.is_dir() => dirs.push(path),
+            Ok(_) => (),
+            Err(error) => plugins.push(broken(&path, cannot("inspect", &path)(error))),
         }
     }
     dirs.sort();
@@ -82,14 +72,8 @@ pub(crate) fn discover(root: &Path) -> Vec<Arc<dyn Plugin>> {
             Err(problem) => broken(&dir, problem),
         };
         let id = plugin.info().id;
-        if ids.insert(id.clone()) {
-            plugins.push(plugin);
-        } else {
-            plugins.push(broken(
-                &dir,
-                Problem::new(format!("Duplicate plugin id {id}")).because(dir.display()),
-            ));
-        }
+        let twin = Problem::new(format!("Duplicate plugin id {id}")).because(dir.display());
+        plugins.push(if ids.insert(id) { plugin } else { broken(&dir, twin) });
     }
     plugins
 }

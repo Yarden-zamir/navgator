@@ -43,14 +43,7 @@ const FOLDERS: &[&str] = &[
     "assets/images",
 ];
 /// Best first.
-const NAMES: &[&str] = &[
-    "favicon",
-    "icon",
-    "logo",
-    "app-icon",
-    "appicon",
-    "apple-icon",
-];
+const NAMES: &[&str] = &["favicon", "icon", "logo", "app-icon", "appicon", "apple-icon"];
 const ENDINGS: &[&str] = &["svg", "icns", "png", "ico", "webp", "jpg"];
 
 /// Large pictures are banners or photos.
@@ -75,14 +68,9 @@ fn folders(root: &Path) -> Vec<PathBuf> {
     if root.join(".git").is_dir() {
         return Vec::new();
     }
-    let mut folders = fs::read_dir(root)
-        .into_iter()
-        .flatten()
-        .flatten()
-        .filter(|entry| entry.file_type().is_ok_and(|kind| kind.is_dir()))
-        .map(|entry| entry.path())
-        .take(200)
-        .collect::<Vec<_>>();
+    let entries = fs::read_dir(root).into_iter().flatten().flatten();
+    let folders = entries.filter(|entry| entry.file_type().is_ok_and(|kind| kind.is_dir()));
+    let mut folders = folders.map(|entry| entry.path()).take(200).collect::<Vec<_>>();
     folders.sort();
     folders
 }
@@ -108,14 +96,14 @@ fn best_in(folder: &Path) -> Option<((usize, usize), PathBuf)> {
         .flatten()
         .filter_map(|entry| {
             let path = entry.path();
-            let lower = |text: Option<&OsStr>| Some(text?.to_str()?.to_ascii_lowercase());
-            let (name, ending) = (lower(path.file_stem())?, lower(path.extension())?);
-            let name = NAMES.iter().position(|have| *have == name)?;
-            let ending = ENDINGS.iter().position(|have| *have == ending)?;
-            let size = fs::metadata(&path)
-                .ok()
-                .filter(fs::Metadata::is_file)?
-                .len();
+            let rank = |known: &[&str], part: Option<&OsStr>| {
+                known
+                    .iter()
+                    .position(|have| part.is_some_and(|part| part.eq_ignore_ascii_case(have)))
+            };
+            let name = rank(NAMES, path.file_stem())?;
+            let ending = rank(ENDINGS, path.extension())?;
+            let size = fs::metadata(&path).ok().filter(fs::Metadata::is_file)?.len();
             (0 < size && size <= LARGEST).then_some(((name, ending), path))
         })
         .min()
@@ -125,38 +113,36 @@ fn best_in(folder: &Path) -> Option<((usize, usize), PathBuf)> {
 mod tests {
     use super::*;
 
+    fn put(root: &Path, name: &str) -> Option<PathBuf> {
+        let path = root.join(name);
+        fs::create_dir_all(path.parent()?).expect("a folder");
+        fs::write(&path, "x").expect("writable");
+        Some(path)
+    }
+
     #[test]
     fn a_project_shows_its_own_picture() {
         let folder = tempfile::tempdir().expect("a folder");
         let root = folder.path();
-        let put = |name: &str| {
-            let path = root.join(name);
-            fs::create_dir_all(path.parent().expect("a parent")).expect("a folder");
-            fs::write(&path, "x").expect("writable");
-            path
-        };
+        put(root, "src/icon.rs");
         assert_eq!(find(root), None);
-        put("src/icon.rs");
-        assert_eq!(find(root), None);
-        let web = put("web/public/favicon.ico");
-        assert_eq!(find(root), Some(web));
-        let logo = put("assets/Logo.png");
-        assert_eq!(find(root), Some(logo), "the project before its parts");
-        let icon = put("public/favicon.svg");
-        assert_eq!(find(root), Some(icon));
+        // Each one is better than those before: the project before its parts.
+        for name in ["web/public/favicon.ico", "assets/Logo.png", "public/favicon.svg"] {
+            let better = put(root, name);
+            assert_eq!(find(root), better);
+        }
     }
 
     #[test]
     fn a_container_has_the_picture_of_its_main_worktree() {
         let folder = tempfile::tempdir().expect("a folder");
         let root = folder.path();
-        for name in ["feat", "main"] {
-            fs::create_dir_all(root.join(name)).expect("a folder");
-            fs::write(root.join(name).join(".git"), "gitdir: x").expect("writable");
-            fs::write(root.join(name).join("icon.png"), "x").expect("writable");
-        }
-        assert_eq!(find(root), Some(root.join("main/icon.png")));
+        let [feat, main] = ["feat", "main"].map(|name| {
+            put(root, &format!("{name}/.git"));
+            put(root, &format!("{name}/icon.png"))
+        });
+        assert_eq!(find(root), main);
         fs::remove_dir_all(root.join("main")).expect("removable");
-        assert_eq!(find(root), Some(root.join("feat/icon.png")));
+        assert_eq!(find(root), feat);
     }
 }

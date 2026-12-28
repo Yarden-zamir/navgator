@@ -6,17 +6,17 @@ use crate::{
     config::Sort,
     item::{kind, ItemId},
     query::{Query, Test},
-    rank::{self, Word},
+    rank::{self, Match, Word},
 };
 use std::{
+    cmp::Reverse,
     collections::{HashMap, HashSet},
     ops::Range,
 };
 
-pub use crate::list_complete::{chips, complete, Chip, ChipKind, Completion};
+pub use crate::list_complete::{chips, complete, Completion};
 pub use crate::list_rules::{
-    rule_count, rule_counts, rule_matches, suggest_rules, why_hidden, HiddenReason, Matches,
-    Suggested,
+    rule_matches, suggest_rules, why_hidden, HiddenReason, Matches, Suggested,
 };
 
 /// Of the children that show only because their parent fits, this many show.
@@ -75,454 +75,228 @@ pub struct View {
 impl View {
     pub fn of(catalog: &Catalog, ask: &Ask) -> Self {
         let query = Query::parse(&ask.text);
-        let words: Vec<Word<'_>> = query
-            .terms
-            .iter()
-            .filter_map(|term| match &term.test {
-                Test::Text { text, exact } if !term.not => Some(Word {
-                    text: text.as_str(),
-                    exact: *exact,
-                }),
-                _ => None,
-            })
-            .collect();
-        let searching = !query.is_empty();
-        let has_words = !words.is_empty();
-        let count = catalog.entries.len();
-
-        let mut fits = vec![false; count];
-        let mut scores = vec![i32::MIN / 4; count];
-        let mut hits: Vec<Vec<Range<usize>>> = vec![Vec::new(); count];
-        let mut own = vec![!has_words; count];
-
-        for (at, entry) in catalog.entries.iter().enumerate() {
-            if !searching && entry.hidden {
-                continue;
-            }
-            if !query.filters(&entry.item, entry.around(ask.now)) {
-                continue;
-            }
-            if has_words {
-                if let Some(found) = rank::score_entry(entry, &words, ask.now) {
-                    fits[at] = true;
-                    scores[at] = found.score;
-                    hits[at] = found.hits;
-                    own[at] = found.own;
-                }
-            } else {
-                fits[at] = true;
-                scores[at] = rank::base_signals(entry, ask.now);
-            }
+        let words = query.terms.iter().filter_map(|term| match &term.test {
+            Test::Text { text, exact } if !term.not => Some(Word { text, exact: *exact }),
+            _ => None,
+        });
+        let words = words.collect::<Vec<_>>();
+        let mut fits = fitting(catalog, &query, &words, false, ask.now);
+        let typos = !words.is_empty() && fits.iter().all(Option::is_none);
+        if typos {
+            fits = fitting(catalog, &query, &words, true, ask.now);
         }
-
-        // A worktree does not fit because its repo has the word: it only comes
-        // along. Without that, a repo would bury the list below its worktrees.
-        for at in 0..count {
-            if fits[at] && !own[at] {
-                let mut above = catalog.entries[at].parent;
-                while let Some(parent) = above.filter(|parent| !(fits[*parent] && own[*parent])) {
-                    above = catalog.entries[parent].parent;
-                }
-                fits[at] = above.is_none();
+        let found = fits.iter().flatten().count();
+        let mut rows = Vec::new();
+        if found > 0 {
+            if typos {
+                rows.push(Row::Title("Did you mean".to_string()));
             }
+            let searching = !query.is_empty();
+            let branches = vec![Branch::default(); fits.len()];
+            let by_score = !words.is_empty();
+            List { catalog, ask, searching, by_score, fits, branches }.rows(&mut rows);
         }
-
-        let mut found = fits.iter().filter(|&&f| f).count();
-        let mut did_you_mean = false;
-
-        if found == 0 && has_words {
-            for (at, entry) in catalog.entries.iter().enumerate() {
-                if !query.filters(&entry.item, entry.around(ask.now)) {
-                    continue;
-                }
-                if let Some(score) = rank::score_entry_typo(entry, &words, ask.now) {
-                    fits[at] = true;
-                    scores[at] = score;
-                }
-            }
-            found = fits.iter().filter(|&&f| f).count();
-            did_you_mean = found > 0;
-        }
-
-        let mut view = Self {
-            rows: Vec::new(),
-            found,
-            total: count,
-        };
-        if found == 0 {
-            return view;
-        }
-
-        let mut roots = catalog.roots.clone();
-        if !ask.group {
-            // A group can hold groups, such as company/team/repo.
-            let mut open = std::mem::take(&mut roots);
-            while let Some(at) = open.pop() {
-                let entry = &catalog.entries[at];
-                match entry.item.kind == kind::GROUP {
-                    true => open.extend(&entry.children),
-                    false => roots.push(at),
-                }
-            }
-        }
-
-        let mut build = Build {
-            catalog,
-            ask,
-            fits: &fits,
-            scores: &scores,
-            hits: &mut hits,
-            searching,
-            has_words,
-            leads_cache: vec![None; count],
-            best_score_cache: vec![None; count],
-            time_cache: vec![None; count],
-        };
-
-        if did_you_mean {
-            view.rows.push(Row::Title("Did you mean".to_string()));
-        }
-        build.level(&mut view.rows, &roots, 0);
-        view
+        Self { rows, found, total: catalog.entries.len() }
     }
 
-    /// The row index of the parent of `index`, for pressing `Left` on a leaf
-    /// or collapsed child.
-    pub fn parent_row(&self, index: usize) -> Option<usize> {
-        let depth = self.row_depth(index)?;
-        if depth == 0 {
-            return None;
-        }
-        (0..index)
-            .rev()
-            .find(|&i| matches!(&self.rows[i], Row::Item(item) if item.depth < depth))
-    }
-
-    /// The next sibling row at the same depth (skipping subtrees), for `Opt+Down`.
-    pub fn next_sibling(&self, index: usize) -> Option<usize> {
-        let depth = self.row_depth(index)?;
-        for (i, row) in self.rows.iter().enumerate().skip(index + 1) {
-            if let Row::Item(item) = row {
-                if item.depth < depth {
-                    return None;
-                }
-                if item.depth == depth {
-                    return Some(i);
-                }
-            }
-        }
-        None
-    }
-
-    /// The previous sibling row at the same depth (skipping subtrees), for `Opt+Up`.
-    pub fn prev_sibling(&self, index: usize) -> Option<usize> {
-        let depth = self.row_depth(index)?;
-        for i in (0..index).rev() {
-            if let Row::Item(item) = &self.rows[i] {
-                if item.depth < depth {
-                    return None;
-                }
-                if item.depth == depth {
-                    return Some(i);
-                }
-            }
-        }
-        None
-    }
-
-    fn row_depth(&self, index: usize) -> Option<usize> {
-        match self.rows.get(index)? {
-            Row::Item(item) => Some(item.depth),
-            Row::More { depth, .. } => Some(*depth),
+    fn depth(&self, at: usize) -> Option<usize> {
+        match self.rows.get(at)? {
+            Row::Item(ItemRow { depth, .. }) | Row::More { depth, .. } => Some(*depth),
             Row::Title(_) => None,
         }
     }
+
+    fn is_item(&self, at: usize) -> bool {
+        matches!(self.rows[at], Row::Item(_))
+    }
+
+    /// The row of the parent, for pressing `Left` on a leaf or a folded child.
+    pub fn parent_row(&self, at: usize) -> Option<usize> {
+        let depth = self.depth(at)?;
+        (0..at).rev().find(|&at| self.is_item(at) && self.depth(at) < Some(depth))
+    }
+
+    /// The next row on this level with the same parent.
+    pub fn next_sibling(&self, at: usize) -> Option<usize> {
+        self.sibling(at, at + 1..self.rows.len())
+    }
+
+    /// The one before on this level with the same parent.
+    pub fn prev_sibling(&self, at: usize) -> Option<usize> {
+        self.sibling(at, (0..at).rev())
+    }
+
+    fn sibling(&self, at: usize, mut rows: impl Iterator<Item = usize>) -> Option<usize> {
+        let depth = self.depth(at)?;
+        // One that is less deep belongs to another parent.
+        let next = rows.find(|&at| self.is_item(at) && self.depth(at) <= Some(depth))?;
+        (self.depth(next) == Some(depth)).then_some(next)
+    }
 }
 
-struct Build<'a> {
+/// How each entry fits the search.
+fn fitting(
+    catalog: &Catalog,
+    query: &Query,
+    words: &[Word<'_>],
+    typos: bool,
+    now: i64,
+) -> Vec<Option<Match>> {
+    let entries = catalog.entries.iter().map(|entry| {
+        let shows = !(query.is_empty() && entry.hidden);
+        let fits = shows && query.filters(&entry.item, now);
+        fits.then(|| rank::score(entry, words, typos, now))?
+    });
+    let mut fits = entries.collect::<Vec<_>>();
+    // A worktree does not fit because its repo has the word: it only comes
+    // along. Without that, a repo would bury the list below its worktrees.
+    let own = |fit: &Option<Match>| fit.as_ref().is_some_and(|fit| fit.own);
+    let owns = fits.iter().map(own).collect::<Vec<_>>();
+    for (at, fit) in fits.iter_mut().enumerate() {
+        if !owns[at] && catalog.above(at).any(|above| owns[above]) {
+            *fit = None;
+        }
+    }
+    fits
+}
+
+/// What counts of an entry and everything below it.
+#[derive(Clone, Default)]
+struct Branch {
+    /// `None` when nothing in here fits. A repo with a good child is as good as
+    /// the child.
+    score: Option<i32>,
+    /// The latest time.
+    time: i64,
+    /// The child with that time, when it is not the entry itself.
+    because: Option<usize>,
+}
+
+struct List<'a> {
     catalog: &'a Catalog,
     ask: &'a Ask,
-    fits: &'a [bool],
-    scores: &'a [i32],
-    hits: &'a mut [Vec<Range<usize>>],
     searching: bool,
-    has_words: bool,
-    leads_cache: Vec<Option<bool>>,
-    best_score_cache: Vec<Option<i32>>,
-    time_cache: Vec<Option<(i64, Option<usize>)>>,
+    /// The query has words, so the best match comes first.
+    by_score: bool,
+    fits: Vec<Option<Match>>,
+    branches: Vec<Branch>,
 }
 
-impl Build<'_> {
-    /// The item or something below it fits.
-    fn leads(&mut self, at: usize) -> bool {
-        if let Some(cached) = self.leads_cache[at] {
-            return cached;
+impl List<'_> {
+    fn rows(mut self, rows: &mut Vec<Row>) {
+        // Parents before their children.
+        let mut order = self.catalog.roots.clone();
+        let mut next = 0;
+        while let Some(&at) = order.get(next) {
+            order.extend(&self.catalog.entries[at].children);
+            next += 1;
         }
-        let result = if self.fits[at] {
-            true
-        } else {
-            let children = &self.catalog.entries[at].children;
-            let mut any = false;
-            for i in 0..children.len() {
-                let child = self.catalog.entries[at].children[i];
-                if self.leads(child) {
-                    any = true;
-                    break;
+        for &at in order.iter().rev() {
+            self.branches[at] = self.branch(at);
+        }
+        let mut first = self.catalog.roots.clone();
+        if !self.ask.group {
+            // A group can hold groups, such as company/team/repo.
+            let mut open = std::mem::take(&mut first);
+            while let Some(at) = open.pop() {
+                let entry = &self.catalog.entries[at];
+                match entry.item.kind == kind::GROUP {
+                    true => open.extend(&entry.children),
+                    false => first.push(at),
                 }
             }
-            any
-        };
-        self.leads_cache[at] = Some(result);
-        result
+        }
+        first.retain(|at| self.branches[*at].score.is_some());
+        for at in self.sorted(first, self.by_score) {
+            self.node(at, 0, rows);
+        }
     }
 
-    /// Best search score in this subtree (so a repo with a strong child match
-    /// ranks alongside direct matches).
-    fn best_score(&mut self, at: usize) -> i32 {
-        if let Some(cached) = self.best_score_cache[at] {
-            return cached;
-        }
-        let mut best = if self.fits[at] {
-            self.scores[at]
-        } else {
-            i32::MIN / 4
-        };
-        let len = self.catalog.entries[at].children.len();
-        for i in 0..len {
-            let child = self.catalog.entries[at].children[i];
-            if self.leads(child) {
-                best = best.max(self.best_score(child));
-            }
-        }
-        self.best_score_cache[at] = Some(best);
-        best
-    }
-
-    /// The latest time in the whole branch, and the direct child that has it.
-    fn time(&mut self, at: usize) -> (i64, Option<usize>) {
-        if let Some(cached) = self.time_cache[at] {
-            return cached;
-        }
-        let item = &self.catalog.entries[at].item;
+    /// Those of its children are there already.
+    fn branch(&self, at: usize) -> Branch {
+        let entry = &self.catalog.entries[at];
+        let item = &entry.item;
         let own = match self.ask.sort {
             Sort::Recent | Sort::Name => item.recent(),
             Sort::Opened => item.opened,
             Sort::Changed => item.changed,
             Sort::Created => item.created,
         };
-        let len = self.catalog.entries[at].children.len();
-        let mut best: Option<(i64, usize)> = None;
-        for i in 0..len {
-            let child = self.catalog.entries[at].children[i];
-            // Nobody expects Enter to open what they hid.
-            if self.catalog.entries[child].hidden && !self.catalog.entries[at].hidden {
-                continue;
-            }
-            let child_time = self.time(child).0;
-            if best.is_none_or(|(prev, _)| child_time > prev) {
-                best = Some((child_time, child));
-            }
+        let own = own.unwrap_or(0);
+        let below = entry.children.iter().filter_map(|&child| self.branches[child].score);
+        let score = below.chain(self.fits[at].as_ref().map(|fit| fit.score)).max();
+        // Nobody expects Enter to open what they hid.
+        let hidden = |child: usize| self.catalog.entries[child].hidden && !entry.hidden;
+        let children = entry.children.iter().filter(|child| !hidden(**child));
+        let newest = children.min_by_key(|child| Reverse(self.branches[**child].time));
+        match newest.filter(|child| self.branches[**child].time > own) {
+            Some(&child) => Branch { score, time: self.branches[child].time, because: Some(child) },
+            None => Branch { score, time: own, because: None },
         }
-        let result = match best {
-            Some((time, child)) if time > own.unwrap_or(0) => (time, Some(child)),
-            _ => (own.unwrap_or(0), None),
+    }
+
+    fn sorted(&self, mut items: Vec<usize>, by_score: bool) -> Vec<usize> {
+        let key = |at: usize| {
+            let entry = &self.catalog.entries[at];
+            let worth = if by_score { self.branches[at].score } else { Some(entry.boost) };
+            let time = if self.ask.sort == Sort::Name { 0 } else { self.branches[at].time };
+            (Reverse(worth), entry.item.tier, Reverse(time))
         };
-        self.time_cache[at] = Some(result);
-        result
+        let name = |at: usize| {
+            let name = self.catalog.entries[at].item.name.bytes();
+            name.map(|byte| byte.to_ascii_lowercase())
+        };
+        items.sort_by(|&a, &b| key(a).cmp(&key(b)).then_with(|| name(a).cmp(name(b))));
+        items
     }
 
-    fn sort_indices(&mut self, indices: &mut [usize], use_search_score: bool) {
-        // Precompute sort keys so the comparator does zero allocations.
-        let mut keyed: Vec<(usize, i32, i32, u8, i64)> = indices
-            .iter()
-            .map(|&at| {
-                let entry = &self.catalog.entries[at];
-                let score = if use_search_score {
-                    self.best_score(at)
-                } else {
-                    0
-                };
-                let time = match self.ask.sort {
-                    Sort::Name => 0,
-                    _ => self.time(at).0,
-                };
-                (at, score, entry.boost, entry.item.tier as u8, time)
-            })
-            .collect();
-
-        let catalog = self.catalog;
-        if use_search_score {
-            keyed.sort_by(|a, b| {
-                b.1.cmp(&a.1)
-                    .then_with(|| a.3.cmp(&b.3))
-                    .then_with(|| b.4.cmp(&a.4))
-                    .then_with(|| {
-                        cmp_ascii_ci(
-                            &catalog.entries[a.0].item.name,
-                            &catalog.entries[b.0].item.name,
-                        )
-                    })
-            });
-        } else {
-            keyed.sort_by(|a, b| {
-                b.2.cmp(&a.2)
-                    .then_with(|| a.3.cmp(&b.3))
-                    .then_with(|| b.4.cmp(&a.4))
-                    .then_with(|| {
-                        cmp_ascii_ci(
-                            &catalog.entries[a.0].item.name,
-                            &catalog.entries[b.0].item.name,
-                        )
-                    })
-            });
+    /// An entry and what shows below it.
+    fn node(&self, at: usize, depth: usize, rows: &mut Vec<Row>) {
+        let entry = &self.catalog.entries[at];
+        // Nothing in here fits, so it only comes along with its parent.
+        let along = self.branches[at].score.is_none();
+        let children = entry.children.iter().copied();
+        let (fit, mut rest) =
+            children.partition::<Vec<_>, _>(|child| self.branches[*child].score.is_some());
+        if !self.searching {
+            // What does not fit is hidden, and does not come when this unfolds.
+            rest.clear();
         }
-
-        for (slot, (at, ..)) in indices.iter_mut().zip(keyed) {
-            *slot = at;
-        }
-    }
-
-    fn level(&mut self, rows: &mut Vec<Row>, items: &[usize], depth: usize) {
-        let mut visible: Vec<usize> = Vec::with_capacity(items.len());
-        for &at in items {
-            if self.leads(at) {
-                visible.push(at);
-            }
-        }
-        self.sort_indices(&mut visible, self.has_words);
-
-        for at in visible {
-            self.emit_node(rows, at, depth);
-        }
-    }
-
-    fn emit_node(&mut self, rows: &mut Vec<Row>, at: usize, depth: usize) {
-        let total_children = self.catalog.entries[at].children.len();
-        let mut matching_children = Vec::new();
-        for i in 0..total_children {
-            let child = self.catalog.entries[at].children[i];
-            if self.leads(child) {
-                matching_children.push(child);
-            }
-        }
-        let fit = matching_children.len();
-        // Without a search, the hidden ones do not come when it unfolds.
-        let has_children = fit > 0 || self.searching && total_children > 0;
-        let default_open = self.searching && (fit > 0 || self.fits[at]);
-        let open = has_children.then(|| {
-            let id = &self.catalog.entries[at].item.id;
-            self.ask.open.get(id).copied().unwrap_or(default_open)
-        });
+        let by_hand = self.ask.open.get(&entry.item.id).copied();
+        let has_children = !(fit.is_empty() && rest.is_empty());
+        let open = has_children.then(|| by_hand.unwrap_or(self.searching && !along));
         // Also when only the search opened it: that must not change what the row
         // stands for.
-        let by_hand = self.ask.open.get(&self.catalog.entries[at].item.id) == Some(&true);
-        let because = self.time(at).1.filter(|_| has_children && !by_hand);
-        let item_hits = std::mem::take(&mut self.hits[at]);
-
+        let folded = has_children && by_hand != Some(true);
         rows.push(Row::Item(ItemRow {
             entry: at,
             depth,
             open,
-            children: (fit, total_children),
-            hits: item_hits,
-            because,
+            children: (fit.len(), entry.children.len()),
+            hits: self.fits[at].iter().flat_map(|fit| fit.hits.clone()).collect(),
+            because: self.branches[at].because.filter(|_| folded),
         }));
-
         if open != Some(true) {
             return;
         }
-
-        let show_all = self.ask.all.contains(&self.catalog.entries[at].item.id);
-        if !self.searching {
-            self.sort_indices(&mut matching_children, false);
-            for child in matching_children {
-                self.emit_node(rows, child, depth + 1);
-            }
-        } else if fit > 0 {
-            self.sort_indices(&mut matching_children, self.has_words);
-            for child in matching_children {
-                self.emit_node(rows, child, depth + 1);
-            }
-            if fit < total_children {
-                if show_all {
-                    let mut rest: Vec<usize> = self.catalog.entries[at]
-                        .children
-                        .iter()
-                        .copied()
-                        .filter(|&child| !self.leads(child))
-                        .collect();
-                    self.sort_indices(&mut rest, false);
-                    for child in rest {
-                        self.emit_unmatched(rows, child, depth + 1);
-                    }
-                } else {
-                    rows.push(Row::More {
-                        parent: at,
-                        hidden: total_children - fit,
-                        depth: depth + 1,
-                    });
-                }
-            }
-        } else if self.fits[at] {
-            // The parent itself matched while none of its children did: show its
-            // non-hidden children sorted by the active sort mode.
-            let mut rest: Vec<usize> = self.catalog.entries[at]
-                .children
-                .iter()
-                .copied()
-                .filter(|&child| show_all || !self.catalog.entries[child].hidden)
-                .collect();
-            self.sort_indices(&mut rest, false);
-            let some = if show_all { rest.len() } else { ALONG };
-            let hidden = rest.len().saturating_sub(some);
-            for child in rest.into_iter().take(some) {
-                self.emit_unmatched(rows, child, depth + 1);
-            }
-            if hidden > 0 {
-                rows.push(Row::More {
-                    parent: at,
-                    hidden,
-                    depth: depth + 1,
-                });
-            }
+        let some = if along || self.ask.all.contains(&entry.item.id) {
+            rest.len()
+        } else if !fit.is_empty() {
+            0
+        } else {
+            rest.retain(|child| !self.catalog.entries[*child].hidden);
+            ALONG
+        };
+        let hidden = rest.len().saturating_sub(some);
+        let fit = self.sorted(fit, self.by_score);
+        let rest = self.sorted(rest, false);
+        for child in fit.into_iter().chain(rest.into_iter().take(some)) {
+            self.node(child, depth + 1, rows);
+        }
+        if hidden > 0 {
+            rows.push(Row::More { parent: at, hidden, depth: depth + 1 });
         }
     }
-
-    fn emit_unmatched(&mut self, rows: &mut Vec<Row>, at: usize, depth: usize) {
-        let total_children = self.catalog.entries[at].children.len();
-        let has_children = total_children > 0;
-        let open = has_children.then(|| {
-            let id = &self.catalog.entries[at].item.id;
-            self.ask.open.get(id).copied().unwrap_or(false)
-        });
-        let because = self.time(at).1.filter(|_| open == Some(false));
-        rows.push(Row::Item(ItemRow {
-            entry: at,
-            depth,
-            open,
-            children: (0, total_children),
-            hits: Vec::new(),
-            because,
-        }));
-        if open == Some(true) {
-            let mut children = self.catalog.entries[at].children.clone();
-            self.sort_indices(&mut children, false);
-            for child in children {
-                self.emit_unmatched(rows, child, depth + 1);
-            }
-        }
-    }
-}
-
-/// Fast case-insensitive comparison without allocating lowercased Strings.
-fn cmp_ascii_ci(a: &str, b: &str) -> std::cmp::Ordering {
-    for (left, right) in a.bytes().zip(b.bytes()) {
-        let ord = left.to_ascii_lowercase().cmp(&right.to_ascii_lowercase());
-        if ord != std::cmp::Ordering::Equal {
-            return ord;
-        }
-    }
-    a.len().cmp(&b.len())
 }
 
 #[cfg(test)]

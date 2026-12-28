@@ -17,7 +17,8 @@ use navgator_core::{
 };
 use std::{
     collections::BTreeSet,
-    path::{Component, Path, PathBuf},
+    ffi::OsStr,
+    path::{Path, PathBuf},
     sync::{
         mpsc::{self, RecvTimeoutError, Sender},
         Arc,
@@ -80,7 +81,8 @@ pub fn follow(host: &Arc<Host>) {
     let host = Arc::downgrade(host);
     let work = move || {
         let start = Instant::now();
-        let mut stream = watch(&roots.there, &send);
+        // Also what someone edited since the app ran last.
+        let mut stream = watch(&roots.there, dirty::flags().event(), &send);
         if start.elapsed() > ASKED {
             // The user answered a question of macOS. What was hidden before
             // can be there now, and nobody watched meanwhile.
@@ -106,21 +108,9 @@ pub fn follow(host: &Arc<Host>) {
                 Ok(News::Changed(events)) => {
                     let catalog = host.catalog();
                     for event in &events {
-                        if event.lost && !is_inside(&event.path, &catalog) {
-                            dirty::flags().edited_below(&event.path);
-                            // Look at the whole source again.
-                            let source = roots.there.iter().find(|one| {
-                                event.path.starts_with(one) || one.starts_with(&event.path)
-                            });
-                            again |= source.is_some_and(|one| one.starts_with(&event.path));
-                            waiting.extend(source.cloned());
-                            continue;
-                        }
-                        if let Some(checkout) = edited(&event.path, &catalog) {
-                            dirty::flags().edited(&checkout);
-                        }
-                        waiting.extend(relevant(&event.path, &catalog));
+                        again |= roots.hear(event, &catalog, &mut waiting);
                     }
+                    // Only now: the next start asks for what came after it.
                     if let Some(id) = events.iter().map(|event| event.id).max() {
                         dirty::flags().heard(id);
                     }
@@ -149,7 +139,7 @@ pub fn follow(host: &Arc<Host>) {
             }
             if again || back {
                 roots = Roots::of(&host);
-                stream = watch(&roots.there, &send);
+                stream = watch(&roots.there, dirty::flags().event(), &send);
             }
             if back {
                 // Only a look at everything takes back that it was not there.
@@ -157,10 +147,12 @@ pub fn follow(host: &Arc<Host>) {
             }
         }
     };
-    thread::Builder::new()
-        .name("navgator-watch".to_string())
-        .spawn(work)
-        .expect("the system starts a thread");
+    start("navgator-watch", work);
+}
+
+fn start(name: &str, work: impl FnOnce() + Send + 'static) {
+    let thread = thread::Builder::new().name(name.to_string()).spawn(work);
+    thread.expect("the system starts a thread");
 }
 
 /// The folders of the sources, without links, and the worktrees that are
@@ -177,124 +169,124 @@ impl Roots {
         let config = host.config();
         let sources = config.sources.iter();
         let sources = sources.filter(|source| source.plugin == folders::ID && !source.off);
-        let paths = sources
-            .filter_map(|source| paths::full(source.options.get("path")?.as_str()?))
-            .map(|path| paths::real(&path));
         let mut roots = Self::default();
-        for path in paths {
-            if path.is_dir() {
-                roots.there.push(path);
-            } else if !path.exists() {
-                roots.missing.push(path);
+        for source in sources {
+            let path = source.options.get("path").and_then(|path| paths::full(path.as_str()?));
+            match path.map(|path| paths::real(&path)) {
+                Some(path) if path.is_dir() => roots.there.push(path),
+                Some(path) if !path.exists() => roots.missing.push(path),
+                _ => {}
             }
         }
         let catalog = host.catalog();
         let items = catalog.entries.iter().map(|entry| &entry.item);
         let trees = items.filter(|item| item.kind == kind::WORKTREE && item.is(flag::LOCAL));
-        let trees = trees.filter_map(|item| item.path.as_ref()).map(Path::new);
-        let sources = roots.there.iter().chain(&roots.missing);
-        let sources = sources.cloned().collect::<Vec<_>>();
-        let mut trees = trees
-            .filter(|path| !sources.iter().any(|source| path.starts_with(source)))
-            .filter(|path| path.is_dir())
-            .map(Path::to_path_buf)
-            .collect::<Vec<_>>();
+        let trees = trees.filter_map(|item| item.path.as_ref()).map(PathBuf::from);
+        let is_in_source = |path: &PathBuf| {
+            roots.there.iter().chain(&roots.missing).any(|source| path.starts_with(source))
+        };
         // The list has another order after each use.
-        trees.sort();
-        trees.dedup();
+        let trees = trees.filter(|path| !is_in_source(path) && path.is_dir());
+        let trees = trees.collect::<BTreeSet<_>>();
         roots.there.extend(trees);
         roots
     }
+
+    /// Remember an edit, and put what the host should look at into `waiting`.
+    /// The result says whether the watched folders themselves are in question.
+    fn hear(&self, event: &Event, catalog: &Catalog, waiting: &mut BTreeSet<PathBuf>) -> bool {
+        let (flags, path) = (dirty::flags(), &event.path);
+        if event.lost && !is_inside(path, catalog) {
+            flags.edited_below(path);
+            // Look at the whole source again.
+            let mut sources = self.there.iter();
+            let source = sources.find(|one| path.starts_with(one) || one.starts_with(path));
+            waiting.extend(source.cloned());
+            return source.is_some_and(|one| one.starts_with(path));
+        }
+        if let Some(checkout) = edited(path, catalog) {
+            flags.edited(&checkout);
+        }
+        waiting.extend(relevant(path, catalog));
+        false
+    }
 }
 
-fn watch(folders: &[PathBuf], send: &Sender<News>) -> Option<Stream> {
+/// `since` is an event of the past: what came after it counts too.
+fn watch(folders: &[PathBuf], since: Option<u64>, send: &Sender<News>) -> Option<Stream> {
     let send = send.clone();
-    // Also what someone edited since the app ran last.
-    let since = dirty::flags().event();
     Stream::new(folders, LATENCY, since, move |events| {
         // The thread is gone only when nobody needs the news.
         let _ = send.send(News::Changed(events));
     })
 }
 
-/// The nearest thing in the list that has `path`.
-fn near(path: &Path, catalog: &Catalog) -> Option<(PathBuf, String)> {
+/// The nearest thing in the list that has `path`: its folder and its kind.
+fn near<'a>(path: &'a Path, catalog: &'a Catalog) -> Option<(&'a Path, &'a str)> {
     path.ancestors().find_map(|path| {
         let entry = catalog.get(&ItemId::path(&path.to_string_lossy()))?;
-        Some((path.to_path_buf(), entry.item.kind.clone()))
+        Some((path, entry.item.kind.as_str()))
     })
+}
+
+fn is_checkout(kind: &str) -> bool {
+    kind == kind::REPO || kind == kind::WORKTREE
+}
+
+fn is_git(part: &OsStr) -> bool {
+    part == ".git" || part == ".bare"
 }
 
 /// Below the folder of a checkout. When the system loses count there, as in
 /// the first `npm install`, nothing outside of it is in question. It names the
 /// folder that has everything it lost.
 fn is_inside(path: &Path, catalog: &Catalog) -> bool {
-    let checkout = |word: &str| word == kind::REPO || word == kind::WORKTREE;
     // The git folder of a repo knows about worktrees elsewhere.
-    let git = |part: Component| part.as_os_str() == ".git" || part.as_os_str() == ".bare";
-    !path.components().any(git)
-        && near(path, catalog).is_some_and(|(place, word)| checkout(&word) && place != path)
+    !path.iter().any(is_git)
+        && near(path, catalog).is_some_and(|(place, kind)| is_checkout(kind) && place != path)
 }
 
 /// The checkout that has other files now. What git or a build writes for
 /// itself is no edit; what git does shows in the time of its files.
 fn edited(path: &Path, catalog: &Catalog) -> Option<String> {
-    const NOISE: [&str; 7] = [
-        ".git",
-        ".bare",
-        "node_modules",
-        "target",
-        "__pycache__",
-        "venv",
-        ".venv",
-    ];
-    let noise = |part: Component| NOISE.iter().any(|name| part.as_os_str() == *name);
-    if path.components().any(noise) {
+    const NOISE: [&str; 5] = ["node_modules", "target", "__pycache__", "venv", ".venv"];
+    if path.iter().any(|part| is_git(part) || NOISE.iter().any(|name| part == *name)) {
         return None;
     }
-    let (place, word) = near(path, catalog)?;
-    let checkout = word == kind::REPO || word == kind::WORKTREE;
-    checkout.then(|| place.to_string_lossy().into_owned())
+    let (place, kind) = near(path, catalog)?;
+    is_checkout(kind).then(|| place.to_string_lossy().into_owned())
 }
 
 /// The path that the folders plugin should look at, when a change there can
 /// change an item.
 fn relevant(path: &Path, catalog: &Catalog) -> Option<PathBuf> {
-    let checkout = |word: &str| word == kind::REPO || word == kind::WORKTREE;
-    let parts = path.components().collect::<Vec<_>>();
-    let git = |part: &Component| part.as_os_str() == ".git" || part.as_os_str() == ".bare";
-    if let Some(at) = parts.iter().position(git) {
-        let inside = parts[at + 1..]
-            .iter()
-            .map(|part| part.as_os_str().to_string_lossy());
-        let inside = inside.collect::<Vec<_>>();
-        let inside = inside.iter().map(AsRef::as_ref).collect::<Vec<&str>>();
-        // Commits, fetched branches and submodules change no item.
-        if matches!(
-            inside[..],
-            [
-                "objects" | "refs" | "lfs" | "modules" | "hooks" | "info" | "rr-cache",
-                ..
-            ] | ["logs", _, ..]
-        ) {
-            return None;
-        }
-        let folder = parts[..at].iter().collect::<PathBuf>();
-        return match near(&folder, catalog) {
-            // A repo that a test or a build made inside a project.
-            Some((place, word)) if checkout(&word) && place != folder => None,
-            _ => Some(folder.join(parts[at])),
+    let parts = path.iter().collect::<Vec<_>>();
+    let Some(at) = parts.iter().position(|part| is_git(part)) else {
+        return match near(path, catalog) {
+            Some((place, kind)) if kind != kind::GROUP => {
+                let inside = path.strip_prefix(place).ok()?;
+                // A bare repo without a `.git` keeps its worktrees here.
+                let trees = kind == kind::REPO && inside.starts_with("worktrees");
+                (trees || inside.as_os_str().is_empty()).then(|| path.to_path_buf())
+            }
+            // Something new in a group or in the source itself.
+            _ => Some(path.to_path_buf()),
         };
+    };
+    let inside = parts[at + 1..].iter().map(|part| part.to_str().unwrap_or_default());
+    // Commits, fetched branches and submodules change no item.
+    if matches!(
+        inside.collect::<Vec<_>>()[..],
+        ["objects" | "refs" | "lfs" | "modules" | "hooks" | "info" | "rr-cache", ..]
+            | ["logs", _, ..]
+    ) {
+        return None;
     }
-    match near(path, catalog) {
-        Some((place, word)) if word != kind::GROUP => {
-            let inside = path.strip_prefix(&place).ok()?;
-            // A bare repo without a `.git` keeps its worktrees here.
-            let trees = word == kind::REPO && inside.starts_with("worktrees");
-            (trees || inside.as_os_str().is_empty()).then(|| path.to_path_buf())
-        }
-        // Something new in a group or in the source itself.
-        _ => Some(path.to_path_buf()),
+    let folder = parts[..at].iter().collect::<PathBuf>();
+    match near(&folder, catalog) {
+        // A repo that a test or a build made inside a project.
+        Some((place, kind)) if is_checkout(kind) && place != folder => None,
+        _ => Some(folder.join(parts[at])),
     }
 }
 

@@ -53,11 +53,7 @@ pub fn set_start_at_login(_: bool) -> Result<(), Problem> {
 
 pub fn reduce_motion() -> bool {
     web_sys::window()
-        .and_then(|window| {
-            window
-                .match_media("(prefers-reduced-motion: reduce)")
-                .ok()?
-        })
+        .and_then(|window| window.match_media("(prefers-reduced-motion: reduce)").ok()?)
         .is_some_and(|query| query.matches())
 }
 
@@ -79,17 +75,14 @@ pub fn perform(
             said
         }
         Effect::Launch { program, args, .. } => would(&program, &args),
-        Effect::Terminal {
-            program: Some(program),
-            args,
-            ..
-        } => format!("{} in a terminal", would(&program, &args)),
+        Effect::Terminal { program: Some(program), args, .. } => {
+            format!("{} in a terminal", would(&program, &args))
+        }
         // The shell goes on with these.
         Effect::Action(_) => String::new(),
-        Effect::Terminal { folder, .. } => format!(
-            "Demo: this would open a terminal in {}",
-            folder.unwrap_or_default()
-        ),
+        Effect::Terminal { folder, .. } => {
+            format!("Demo: this would open a terminal in {}", folder.unwrap_or_default())
+        }
     }));
 }
 
@@ -97,9 +90,8 @@ pub fn perform(
 pub fn run_in_page(host: Arc<Host>, ready: impl FnOnce(WindowHandle<Root>, &mut App) + 'static) {
     gpui_platform::single_threaded_web().run(move |cx: &mut App| {
         crate::init(&host.config(), cx);
-        let opening = cx.open_window(WindowOptions::default(), move |window, cx| {
-            crate::open(host, window, cx)
-        });
+        let opening = cx
+            .open_window(WindowOptions::default(), move |window, cx| crate::open(host, window, cx));
         cx.spawn(async move |cx| {
             let window = opening.await.expect("the page opens");
             window

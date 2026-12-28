@@ -1,16 +1,15 @@
 //! Questions of the settings: what a source would bring, what a plugin brings,
 //! and why an item does not show.
 
-use super::{lock, Host};
+use super::Host;
 use crate::{
     catalog::Catalog,
     config::Source,
     item::{Item, ItemId},
     list::{self, HiddenReason},
-    plugin::{Batch, Cancel, Event, Scan, Sink, Suggestion, Values, SOURCE},
-    problem::Problem,
+    plugin::{Action, Batch, Cancel, Event, Scan, Suggestion, Values, SOURCE},
+    sync::Held,
 };
-use serde_json::Value;
 use std::{
     collections::{BTreeMap, BTreeSet},
     sync::Arc,
@@ -32,7 +31,7 @@ fn samples(catalog: &Catalog) -> impl Iterator<Item = &Item> {
     let items = catalog.entries.iter().map(|entry| &entry.item);
     let new = items.filter(move |item| {
         let place = (item.path.is_some(), item.url.is_some(), item.site.is_some());
-        kinds.insert((item.kind.clone(), place, item.facts.get("lang").cloned()))
+        kinds.insert((&item.kind, place, item.fact("lang")))
     });
     new.take(40)
 }
@@ -45,26 +44,13 @@ impl Host {
         source: &Source,
         answer: impl Fn(Event<Vec<Item>>) + Send + Sync + 'static,
     ) -> Cancel {
-        let cancel = Cancel::default();
-        let sink = Sink::new(cancel.clone(), move |event| match event {
+        let answer = move |event| match event {
             Event::Item(Batch::Put(items)) => answer(Event::Item(items)),
             Event::Item(_) => {}
             Event::Done(result) => answer(Event::Done(result)),
-        });
-        let scan = Scan {
-            source: source.name().to_string(),
-            options: Value::Object(source.options.clone()),
-            trial: true,
-            ..Scan::default()
         };
-        match self.plugin(&source.plugin) {
-            Some(plugin) => {
-                let job = Box::new(move || plugin.scan(&scan, sink));
-                self.world.spawn(true, job);
-            }
-            None => sink.done(Err(Problem::new("The plugin of this source is gone"))),
-        }
-        cancel
+        let scan = Scan { trial: true, ..source.scan() };
+        self.ask(&source.plugin, "source", answer, move |plugin, sink| plugin.scan(&scan, sink))
     }
 
     /// Values for a field of a source, while the user fills in its form.
@@ -75,22 +61,14 @@ impl Host {
         values: &Values,
         answer: impl Fn(Event<Vec<Suggestion>>) + Send + Sync + 'static,
     ) -> Cancel {
-        let cancel = Cancel::default();
-        let sink = Sink::new(cancel.clone(), answer);
-        if let Some(plugin) = self.plugin(plugin) {
-            let (field, values) = (field.to_string(), values.clone());
-            let job = Box::new(move || plugin.suggest(None, SOURCE, &field, &values, sink));
-            self.world.spawn(true, job);
-        }
-        cancel
+        self.suggest(None, &Action::new(SOURCE, "", "").of(plugin), field, values, answer)
     }
 
     pub fn why_hidden(&self, id: &ItemId) -> Option<HiddenReason> {
         let catalog = self.catalog();
         let id = &catalog.get(id)?.item.id;
-        let config = self.config();
-        let marks = lock(&self.state).marks.clone();
-        list::why_hidden(&catalog, id, &marks, &config.rules, self.world.now())
+        let marks = self.state.held().marks.clone();
+        list::why_hidden(&catalog, id, &marks, &self.config().rules, self.world.now())
     }
 
     /// [`Host::learn`] for the items that [`Self::brings`] asks for.
@@ -109,20 +87,18 @@ impl Host {
         for item in samples(&catalog) {
             for tab in self.all_tabs(item) {
                 let key = tab.key();
-                let brings = all.entry(tab.plugin).or_default();
-                let title = brings.previews.entry(key).or_insert(tab.tab.title.clone());
+                let previews = &mut all.entry(tab.plugin).or_default().previews;
+                let title = previews.entry(key).or_insert(tab.tab.title.clone());
                 // A title such as the address of a website is of one item.
                 if *title != tab.tab.title {
                     title.clear();
                 }
             }
-            for action in self.actions(item) {
-                let brings = all.entry(action.plugin).or_default();
-                brings.actions.insert(action.id, action.label);
+            for Action { plugin, id, label, .. } in self.actions(item) {
+                all.entry(plugin).or_default().actions.insert(id, label);
             }
-            for action in self.creators(Some(item)) {
-                let brings = all.entry(action.plugin).or_default();
-                brings.creators.insert(action.id, action.label);
+            for Action { plugin, id, label, .. } in self.creators(Some(item)) {
+                all.entry(plugin).or_default().creators.insert(id, label);
             }
         }
         all

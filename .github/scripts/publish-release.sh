@@ -18,7 +18,7 @@ state="$(jq -r --arg tag "$tag" \
 latest="$(jq -r '.[] | select(.isLatest) | .tagName' <<<"$releases")"
 # Finishing an old release must not take the place of a newer one.
 is_latest=true
-if [ -n "$latest" ] && [ "$(printf '%s\n%s\n' "${latest#v}" "${tag#v}" | sort -V | tail -n1)" != "${tag#v}" ]; then
+if [ -n "$latest" ] && version_gt "${latest#v}" "${tag#v}"; then
     is_latest=false
 fi
 

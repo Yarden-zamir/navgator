@@ -43,10 +43,7 @@ pub fn open(host: Arc<Host>, window: &mut Window, cx: &mut App) -> Entity<Root> 
 
 /// The app in a window that [`open`] filled.
 pub fn shell(root: &Root) -> Entity<Shell> {
-    root.view()
-        .clone()
-        .downcast()
-        .unwrap_or_else(|_| panic!("the window shows the app"))
+    root.view().clone().downcast().unwrap_or_else(|_| panic!("the window shows the app"))
 }
 
 #[cfg(not(target_family = "wasm"))]

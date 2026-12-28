@@ -4,7 +4,7 @@
 use crate::{
     components::{glyph, Button, Kind},
     platform::frames,
-    theme::MONO,
+    theme::Shapes,
     ui::Ui,
 };
 use gpui::{
@@ -85,8 +85,7 @@ impl Sites {
     }
 
     pub fn is_painted(&self, url: &str) -> bool {
-        self.state(url)
-            .is_some_and(|state| *state != State::Loading)
+        self.state(url).is_some_and(|state| *state != State::Loading)
     }
 
     pub fn view(
@@ -101,35 +100,23 @@ impl Sites {
                 self.hide();
                 self.shown = Some(url.clone());
             }
-            let place = canvas(
-                |_, _, _| {},
-                move |bounds, (), _, _| frames::place(&url, bounds),
-            );
+            let place = canvas(|_, _, _| {}, move |bounds, (), _, _| frames::place(&url, bounds));
             return Some(Ok(place.size_full().into_any_element()));
         }
         let ui = Ui::get(cx);
+        let outside = url.to_string();
+        let open = Button::new("site-out", "Open", Kind::Primary)
+            .on_click(cx.listener(move |_, _, _, cx| cx.emit(SiteEvent::Outside(outside.clone()))));
+        let why = "In the app for the Mac, the website is live in here.";
         let card = div()
             .size_full()
-            .flex()
+            .middle()
             .flex_col()
-            .items_center()
-            .justify_center()
             .gap(rems(0.5))
             .child(glyph("\u{f0ac}", ui).text_size(rems(2.)).w(rems(3.)))
-            .child(div().font_family(MONO).child(url.to_string()))
-            .child(
-                div()
-                    .text_color(ui.palette.muted)
-                    .child("In the app for the Mac, the website is live in here."),
-            )
-            .child({
-                let url = url.to_string();
-                Button::new("site-out", "Open", Kind::Primary).on_click(cx.listener(
-                    move |_, _, _, cx| {
-                        cx.emit(SiteEvent::Outside(url.clone()));
-                    },
-                ))
-            });
+            .child(div().code().child(url.to_string()))
+            .child(div().text_color(ui.palette.muted).child(why))
+            .child(open);
         Some(Ok(card.into_any_element()))
     }
 

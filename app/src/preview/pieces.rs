@@ -3,7 +3,7 @@
 
 use gpui::SharedString;
 use navgator_core::{
-    doc::{Block, Doc, Fact, Link, Node, Row, Span},
+    doc::{Block, Doc, Fact, Node, Row, Span},
     item::Icon,
     problem::Problem,
 };
@@ -64,13 +64,6 @@ impl Piece {
             _ => false,
         }
     }
-
-    pub fn link(&self) -> Option<&Link> {
-        match self {
-            Self::Row(row) => row.to.as_ref(),
-            _ => None,
-        }
-    }
 }
 
 /// A website is no piece: it has the rest of the pane for itself.
@@ -80,11 +73,7 @@ pub fn pieces(doc: &Doc, folds: &Folds) -> Vec<Piece> {
         match block {
             Block::Title { text } => pieces.push(Piece::Title(text.clone().into())),
             Block::Note { text } => pieces.push(Piece::Note(text.clone().into())),
-            Block::Markdown {
-                text,
-                base,
-                pictures,
-            } => pieces.push(Piece::Markdown {
+            Block::Markdown { text, base, pictures } => pieces.push(Piece::Markdown {
                 text: text.clone().into(),
                 base: base.clone(),
                 pictures: pictures.clone(),
@@ -100,11 +89,7 @@ pub fn pieces(doc: &Doc, folds: &Folds) -> Vec<Piece> {
                 }));
             }
             Block::Rows { title, rows } => {
-                pieces.extend(
-                    title
-                        .iter()
-                        .map(|title| Piece::Heading(title.clone().into())),
-                );
+                pieces.extend(title.iter().map(|title| Piece::Heading(title.clone().into())));
                 pieces.extend(rows.iter().cloned().map(Piece::Row));
                 pieces.push(Piece::Gap);
             }
@@ -187,16 +172,9 @@ mod tests {
             folder: false,
             children: Vec::new(),
         };
-        let folder = |name: &str, children| Node {
-            folder: true,
-            children,
-            ..file(name)
-        };
+        let folder = |name: &str, children| Node { folder: true, children, ..file(name) };
         let nodes = vec![
-            folder(
-                "src",
-                vec![folder("tide", vec![file("a.rs")]), file("lib.rs")],
-            ),
+            folder("src", vec![folder("tide", vec![file("a.rs")]), file("lib.rs")]),
             folder("empty", Vec::new()),
             file("README.md"),
         ];
@@ -216,10 +194,7 @@ mod tests {
         folds.insert("/src/tide".to_string(), true);
         assert_eq!(show(&folds), "src -tide --a.rs -lib.rs empty README.md end");
         let all = pieces(&doc, &folds);
-        assert!(
-            all[0].is_link() && !all[4].is_link(),
-            "an empty folder stays"
-        );
+        assert!(all[0].is_link() && !all[4].is_link(), "an empty folder stays");
     }
 
     #[test]
@@ -232,14 +207,7 @@ mod tests {
             go("./docs/a.md#b").as_deref(),
             Some("https://github.com/acorn/ferry/blob/HEAD/docs/a.md#b")
         );
-        for link in [
-            "file:///etc/passwd",
-            "ssh://host",
-            "x-apple:y",
-            "#top",
-            "//x.dev",
-            "",
-        ] {
+        for link in ["file:///etc/passwd", "ssh://host", "x-apple:y", "#top", "//x.dev", ""] {
             assert_eq!(go(link), None, "{link}");
         }
         assert_eq!(target("docs/a.md", None, None), None);

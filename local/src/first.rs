@@ -8,7 +8,7 @@ use navgator_core::{
     world::{Place, World},
 };
 use serde::Serialize;
-use serde_json::{Map, Value};
+use serde_json::Map;
 
 const HEAD: &str = "# The config of navgator. It started with the folders of this Mac that hold
 # repos. A part that is not here has its default.
@@ -40,7 +40,7 @@ pub fn text(mac: &Mac) -> Result<String, Problem> {
             plugin: folders::ID.to_string(),
             name: None,
             off: false,
-            options: Map::from_iter([("path".to_string(), Value::String(found.value))]),
+            options: Map::from_iter([("path".to_string(), found.value.into())]),
         })
         .collect::<Vec<_>>();
     let usual = Config::default().sources.into_iter();
@@ -61,12 +61,7 @@ mod tests {
         desk.clone_of("acorn/tidepool");
         let mac = |home: &str| {
             let place = |name: &str| desk.path("files").join(home).join(name);
-            Mac::at(
-                desk.path(home),
-                place("config"),
-                place("user"),
-                place("cache"),
-            )
+            Mac::at(desk.path(home), place("config"), place("user"), place("cache"))
         };
         let read = |mac: &Mac| {
             let text = mac.read(Place::Config, FILE).expect("readable");
@@ -84,9 +79,7 @@ mod tests {
         assert!(!read(&first).rules.is_empty(), "the rest has its default");
 
         // What the user wrote stays.
-        first
-            .write(Place::Config, FILE, "sources = []\n")
-            .expect("written");
+        first.write(Place::Config, FILE, "sources = []\n").expect("written");
         config(&first).expect("fine");
         assert!(read(&first).sources.is_empty());
 

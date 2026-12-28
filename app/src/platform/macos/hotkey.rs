@@ -20,10 +20,7 @@ thread_local! {
 pub fn listen(requests: UnboundedSender<Request>) -> Result<(), Problem> {
     let manager = GlobalHotKeyManager::new()
         .map_err(|error| Problem::new("There is no key from everywhere").because(error))?;
-    HOTKEYS.set(Some(Hotkeys {
-        manager,
-        current: None,
-    }));
+    HOTKEYS.set(Some(Hotkeys { manager, current: None }));
     GlobalHotKeyEvent::set_event_handler(Some(move |event: GlobalHotKeyEvent| {
         if event.state == HotKeyState::Pressed {
             // A closed channel means that the app quits.
@@ -50,34 +47,26 @@ pub fn set_hotkey(text: &str) -> Result<(), Problem> {
     };
     HOTKEYS.with_borrow_mut(|hotkeys| {
         // A test or a second window listens to no key.
-        let Some(hotkeys) = hotkeys else {
+        let Some(Hotkeys { manager, current }) = hotkeys else {
             return Ok(());
         };
-        let current = hotkeys.current.as_ref().map(|(chord, _)| chord);
-        if current == chord.as_ref() {
+        let now = current.as_ref().map(|(chord, _)| chord);
+        if now == chord.as_ref() {
             return Ok(());
         }
-        let next = match chord {
-            None => None,
-            Some(chord) => {
-                let registered = system_hotkey(&chord).and_then(|hotkey| {
-                    let result = hotkeys.manager.register(hotkey);
-                    result.map(|()| hotkey).map_err(|error| error.to_string())
-                });
-                match registered {
-                    Ok(hotkey) => Some((chord, hotkey)),
-                    Err(error) => {
-                        let kept = current.map(|old| format!(" {} still works.", old.signs()));
-                        let title = format!("macOS does not give us the key {}", chord.signs());
-                        let cause = format!("{error}.{}", kept.unwrap_or_default());
-                        return Err(Problem::new(title).because(cause));
-                    }
-                }
-            }
+        let register = |chord: Chord| {
+            let hotkey = system_hotkey(&chord)?;
+            manager.register(hotkey).map_err(|error| error.to_string())?;
+            Ok((chord, hotkey))
         };
-        if let Some((_, old)) = std::mem::replace(&mut hotkeys.current, next) {
-            hotkeys
-                .manager
+        let next = chord.clone().map(register).transpose().map_err(|error: String| {
+            let kept = now.map(|old| format!(" {} still works.", old.signs()));
+            let refused = chord.map(|chord| chord.signs()).unwrap_or_default();
+            Problem::new(format!("macOS does not give us the key {refused}"))
+                .because(format!("{error}.{}", kept.unwrap_or_default()))
+        })?;
+        if let Some((_, old)) = std::mem::replace(current, next) {
+            manager
                 .unregister(old)
                 .map_err(|error| Problem::new("The old key still works too").because(error))?;
         }
@@ -86,7 +75,9 @@ pub fn set_hotkey(text: &str) -> Result<(), Problem> {
 }
 
 fn system_hotkey(chord: &Chord) -> Result<HotKey, String> {
-    let named = match chord.key.as_str() {
+    let name = chord.key.as_str();
+    let function = name.strip_prefix('f').is_some_and(|number| number.parse::<u8>().is_ok());
+    let key = match name {
         "space" => "Space",
         "`" => "Backquote",
         "-" => "Minus",
@@ -106,39 +97,25 @@ fn system_hotkey(chord: &Chord) -> Result<HotKey, String> {
         "down" => "ArrowDown",
         "left" => "ArrowLeft",
         "right" => "ArrowRight",
-        _ => "",
-    };
-    let function = chord
-        .key
-        .strip_prefix('f')
-        .is_some_and(|number| number.parse::<u8>().is_ok());
-    let only = chord.key.chars().next().filter(|_| chord.key.len() == 1);
-    let key = match only {
-        _ if !named.is_empty() => named.to_string(),
-        _ if function => chord.key.to_uppercase(),
-        Some(letter) if letter.is_ascii_alphabetic() => {
-            format!("Key{}", letter.to_ascii_uppercase())
-        }
-        Some(digit) if digit.is_ascii_digit() => format!("Digit{digit}"),
-        _ => return Err("it cannot be used in every app".to_string()),
+        _ => &match name.as_bytes() {
+            _ if function => name.to_uppercase(),
+            [b'a'..=b'z' | b'A'..=b'Z'] => format!("Key{}", name.to_uppercase()),
+            [b'0'..=b'9'] => format!("Digit{name}"),
+            _ => return Err("it cannot be used in every app".to_string()),
+        },
     };
     let mods = chord.mods;
     if !(mods.cmd || mods.ctrl || mods.alt || function) {
         return Err("it needs cmd, ctrl or alt, or no other app gets the key".to_string());
     }
-    [
-        (mods.ctrl, "control"),
-        (mods.alt, "alt"),
-        (mods.shift, "shift"),
-        (mods.cmd, "super"),
-    ]
-    .into_iter()
-    .filter_map(|(held, name)| held.then_some(name))
-    .chain([key.as_str()])
-    .collect::<Vec<_>>()
-    .join("+")
-    .parse()
-    .map_err(|error| format!("{error:?}"))
+    [(mods.ctrl, "control"), (mods.alt, "alt"), (mods.shift, "shift"), (mods.cmd, "super")]
+        .into_iter()
+        .filter_map(|(held, name)| held.then_some(name))
+        .chain([key])
+        .collect::<Vec<_>>()
+        .join("+")
+        .parse()
+        .map_err(|error| format!("{error:?}"))
 }
 
 #[cfg(test)]
@@ -152,10 +129,7 @@ mod tests {
     #[test]
     fn keys_become_system_keys() {
         assert_eq!(hotkey("alt+space"), Ok("alt+Space".parse().expect("valid")));
-        assert_eq!(
-            hotkey("cmd+shift+k"),
-            Ok("shift+super+KeyK".parse().expect("valid"))
-        );
+        assert_eq!(hotkey("cmd+shift+k"), Ok("shift+super+KeyK".parse().expect("valid")));
         assert!(hotkey("f13").is_ok());
         assert!(hotkey("alt+f").is_ok());
         assert!(hotkey("cmd+menu").is_err());

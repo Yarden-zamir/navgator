@@ -16,9 +16,7 @@ impl Remote {
             Some(("file", _)) => return None,
             Some((_, rest)) => rest.split_once('/')?,
             // `git@github.com:acorn/tidepool.git`
-            None => url
-                .split_once(':')
-                .filter(|(host, _)| !host.contains('/'))?,
+            None => url.split_once(':').filter(|(host, _)| !host.contains('/'))?,
         };
         let host = host.rsplit_once('@').map_or(host, |(_, host)| host);
         let host = host.split(':').next()?.to_lowercase();
@@ -28,10 +26,7 @@ impl Remote {
         };
         let path = path.trim_matches('/');
         let path = path.strip_suffix(".git").unwrap_or(path);
-        (!host.is_empty() && !path.is_empty()).then(|| Self {
-            host,
-            path: path.to_string(),
-        })
+        (!host.is_empty() && !path.is_empty()).then(|| Self { host, path: path.to_string() })
     }
 
     /// The name of the repo in every source.
@@ -50,26 +45,16 @@ impl Remote {
 
     /// The page of the repo. A short name from the ssh config has none.
     pub fn page(&self) -> Option<String> {
-        self.host
-            .contains('.')
-            .then(|| format!("https://{}/{}", self.host, self.path))
+        self.host.contains('.').then(|| format!("https://{}/{}", self.host, self.path))
     }
 
     pub fn branch_page(&self, branch: &str) -> Option<String> {
-        let between = if self.host.contains("gitlab") {
-            "/-/tree/"
-        } else {
-            "/tree/"
-        };
+        let between = if self.host.contains("gitlab") { "/-/tree/" } else { "/tree/" };
         Some(format!("{}{between}{}", self.page()?, web(branch)))
     }
 
     pub fn commit_page(&self, id: &str) -> Option<String> {
-        let between = if self.host.contains("gitlab") {
-            "/-/commit/"
-        } else {
-            "/commit/"
-        };
+        let between = if self.host.contains("gitlab") { "/-/commit/" } else { "/commit/" };
         Some(format!("{}{between}{id}", self.page()?))
     }
 
@@ -85,10 +70,7 @@ impl Remote {
 
 /// Only what would end the path of an address.
 fn web(branch: &str) -> String {
-    branch
-        .replace('%', "%25")
-        .replace('#', "%23")
-        .replace('?', "%3F")
+    branch.replace('%', "%25").replace('#', "%23").replace('?', "%3F")
 }
 
 #[cfg(test)]
@@ -108,13 +90,7 @@ mod tests {
             assert_eq!(remote.same_as(), "git:github.com/acorn/tidepool", "{url}");
             assert!(!format!("{remote:?}").contains("secret"));
         }
-        for url in [
-            "/code/tidepool",
-            "../tidepool",
-            "file:///code/x",
-            "",
-            "./a:b/c",
-        ] {
+        for url in ["/code/tidepool", "../tidepool", "file:///code/x", "", "./a:b/c"] {
             assert_eq!(Remote::parse(url), None, "{url}");
         }
     }
@@ -128,9 +104,7 @@ mod tests {
         );
         let lab = Remote::parse("https://gitlab.com/a/b/c.git").expect("valid");
         assert_eq!((lab.owner(), lab.name()), (Some("a/b"), "c"));
-        assert!(lab
-            .commit_page("1f")
-            .is_some_and(|page| page.contains("/-/commit/1f")));
+        assert!(lab.commit_page("1f").is_some_and(|page| page.contains("/-/commit/1f")));
         let short = Remote::parse("git@work:acorn/tidepool").expect("valid");
         assert_eq!(short.page(), None);
     }

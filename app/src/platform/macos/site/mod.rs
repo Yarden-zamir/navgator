@@ -25,7 +25,10 @@ use std::{
     path::Path,
     time::{Duration, Instant},
 };
-use tokio::sync::mpsc::{unbounded_channel, UnboundedSender};
+use tokio::sync::{
+    mpsc::{unbounded_channel, UnboundedSender},
+    oneshot,
+};
 
 actions!(navgator_site, [PanelKey]);
 
@@ -153,24 +156,19 @@ impl Sites {
         // its news to a moment of our own.
         cx.spawn(async move |this, cx| {
             while let Some((number, news)) = incoming.recv().await {
-                if this
-                    .update(cx, |this, cx| this.hear(number, news, cx))
-                    .is_err()
-                {
+                if this.update(cx, |this, cx| this.hear(number, news, cx)).is_err() {
                     return;
                 }
             }
         })
         .detach();
-        let (ready, compiled) = tokio::sync::oneshot::channel();
+        let (ready, compiled) = oneshot::channel();
         shield::compile(&cache.join("shield"), main, move |rules| {
             // Nobody waits any more when the app ends.
             let _ = ready.send(rules);
         });
         cx.spawn(async move |this, cx| {
-            let rules = compiled
-                .await
-                .unwrap_or_else(|_| Err("WebKit gave no answer".to_string()));
+            let rules = compiled.await.unwrap_or_else(|_| Err("WebKit gave no answer".to_string()));
             let _ = this.update(cx, |this, cx| this.arm(rules, cx));
         })
         .detach();
@@ -199,32 +197,28 @@ impl Sites {
     /// Whether a page can be made now. Else everything that waits goes on by
     /// itself.
     fn passes(&mut self, cx: &mut Context<Self>) -> bool {
-        match std::mem::replace(&mut self.gate, Gate::Asked) {
-            Gate::Open => {
-                self.gate = Gate::Open;
-                return true;
-            }
-            Gate::Asked => {}
-            Gate::Closed(ask) => {
-                let (send, answer) = tokio::sync::oneshot::channel();
-                std::thread::spawn(move || {
-                    ask();
-                    // Nobody waits any more when the app ends.
-                    let _ = send.send(());
+        if let Gate::Open = self.gate {
+            return true;
+        }
+        if let Gate::Closed(ask) = std::mem::replace(&mut self.gate, Gate::Asked) {
+            let (send, answer) = oneshot::channel();
+            std::thread::spawn(move || {
+                ask();
+                // Nobody waits any more when the app ends.
+                let _ = send.send(());
+            });
+            cx.spawn(async move |this, cx| {
+                // Without an answer, a page is still worth a try.
+                let _ = answer.await;
+                let _ = this.update(cx, |this, cx| {
+                    this.gate = Gate::Open;
+                    this.warm_up(cx);
+                    for (url, size) in std::mem::take(&mut this.early) {
+                        this.load(&url, size, cx);
+                    }
                 });
-                cx.spawn(async move |this, cx| {
-                    // Without an answer, a page is still worth a try.
-                    let _ = answer.await;
-                    let _ = this.update(cx, |this, cx| {
-                        this.gate = Gate::Open;
-                        this.warm_up(cx);
-                        for (url, size) in std::mem::take(&mut this.early) {
-                            this.load(&url, size, cx);
-                        }
-                    });
-                })
-                .detach();
-            }
+            })
+            .detach();
         }
         false
     }
@@ -243,6 +237,20 @@ impl Sites {
 
     fn at(&self, url: &str) -> Option<usize> {
         self.pages.iter().position(|page| page.url == url)
+    }
+
+    fn page(&self, url: &str) -> Option<&Page> {
+        Some(&self.pages[self.at(url)?].page)
+    }
+
+    /// The one on the screen.
+    fn on_screen(&self) -> Option<&Warm> {
+        self.pages.iter().find(|page| Some(page.number) == self.shown)
+    }
+
+    fn changed(&self, at: usize, cx: &mut Context<Self>) {
+        cx.emit(SiteEvent::Changed(self.pages[at].url.clone()));
+        cx.notify();
     }
 
     /// Start to load a site, or keep the page that is still there. `size` is
@@ -323,9 +331,7 @@ impl Sites {
             warm.state = State::Failed(broken().because(why));
         }
         warm.since = Instant::now();
-        let url = warm.url.clone();
-        cx.emit(SiteEvent::Changed(url));
-        cx.notify();
+        self.changed(at, cx);
     }
 
     fn arm(&mut self, rules: Result<Retained<WKContentRuleList>, String>, cx: &mut Context<Self>) {
@@ -345,59 +351,56 @@ impl Sites {
         };
         let warm = &mut self.pages[at];
         let loading = warm.state == State::Loading;
-        let before = warm.state.clone();
-        match news {
-            News::Status(code) => warm.status = Some(code),
+        let state = match news {
+            News::Status(code) => {
+                warm.status = Some(code);
+                None
+            }
             News::Committed if loading => {
                 warm.painted = true;
                 warm._settle = Some(cx.spawn(async move |this, cx| {
                     cx.background_executor().timer(SETTLED).await;
                     let _ = this.update(cx, |this, cx| this.hear(number, News::Settled, cx));
                 }));
+                None
             }
-            News::Committed => {}
-            News::Finished | News::Settled if loading => {
-                warm._settle = None;
-                warm.state = if warm.page.is_blank() {
-                    // WebKit shows nothing, and calls that a success, when it
-                    // does not like the port.
-                    State::Failed(broken().because("WebKit does not open this address"))
-                } else {
-                    State::Ready {
-                        status: warm.status,
-                    }
-                };
+            // WebKit shows nothing, and calls that a success, when it does not
+            // like the port.
+            News::Finished | News::Settled if loading && warm.page.is_blank() => {
+                Some(State::Failed(broken().because("WebKit does not open this address")))
             }
-            News::Finished | News::Settled => {}
-            News::Failed(why) if loading => {
-                warm._settle = None;
-                warm.state = State::Failed(broken().because(why).try_again());
-            }
+            News::Finished | News::Settled if loading => Some(State::Ready { status: warm.status }),
+            News::Committed | News::Finished | News::Settled => None,
+            News::Failed(why) if loading => Some(State::Failed(broken().because(why).try_again())),
             News::Failed(why) => {
                 let problem = Problem::new("The page did not open").because(why);
                 cx.emit(SiteEvent::Trouble(problem));
+                None
             }
             News::Died => {
-                warm._settle = None;
                 let problem = Problem::new("The website stopped").because("Its process ended");
-                warm.state = State::Failed(problem.try_again());
+                Some(State::Failed(problem.try_again()))
             }
-            News::Outside(url) => cx.emit(SiteEvent::Outside(url)),
-        }
-        if self.pages[at].state != before {
-            self.pages[at].since = Instant::now();
-            cx.emit(SiteEvent::Changed(self.pages[at].url.clone()));
+            News::Outside(url) => {
+                cx.emit(SiteEvent::Outside(url));
+                None
+            }
+        };
+        if let Some(state) = state {
+            warm._settle = None;
+            if warm.state != state {
+                warm.state = state;
+                warm.since = Instant::now();
+                self.changed(at, cx);
+            }
         }
         cx.notify();
     }
 
     /// `None` when the site is not loaded, or not any more.
     pub fn state(&self, url: &str) -> Option<&State> {
-        let early = || self.early.iter().any(|(early, _)| early == url);
-        match self.at(url) {
-            Some(at) => Some(&self.pages[at].state),
-            None => early().then_some(&State::Loading),
-        }
+        let early = || self.early.iter().any(|(early, _)| early == url).then_some(&State::Loading);
+        self.at(url).map(|at| &self.pages[at].state).or_else(early)
     }
 
     /// There is something to see, also while the rest loads.
@@ -410,23 +413,21 @@ impl Sites {
 
     /// One page back or forward.
     pub fn step(&self, url: &str, back: bool) {
-        if let Some(at) = self.at(url) {
-            let edit = if back { Edit::Back } else { Edit::Forward };
-            self.pages[at].page.edit(edit);
+        if let Some(page) = self.page(url) {
+            page.edit(if back { Edit::Back } else { Edit::Forward });
         }
     }
 
     /// Scroll a page that does not have the keyboard, by lines of text.
     pub fn scroll(&self, url: &str, lines: f32) {
-        if let Some(at) = self.at(url) {
-            self.pages[at].page.scroll(lines * 20.);
+        if let Some(page) = self.page(url) {
+            page.scroll(lines * 20.);
         }
     }
 
     /// Whether [`Self::step`] leads somewhere: back, and forward.
     pub fn steps(&self, url: &str) -> (bool, bool) {
-        self.at(url)
-            .map_or((false, false), |at| self.pages[at].page.steps())
+        self.page(url).map(Page::steps).unwrap_or_default()
     }
 
     /// Forget every sign-in and everything else that sites stored. Open pages
@@ -442,11 +443,11 @@ impl Sites {
 
     /// Where the page is now: the user may have followed a link.
     pub fn address(&self, url: &str) -> Option<String> {
-        self.pages[self.at(url)?].page.address()
+        self.page(url)?.address()
     }
 
     pub fn title(&self, url: &str) -> Option<String> {
-        self.pages[self.at(url)?].page.title()
+        self.page(url)?.title()
     }
 
     /// The page as an element that fills its parent. Call it while drawing.
@@ -458,8 +459,8 @@ impl Sites {
         cx: &mut Context<Self>,
     ) -> Option<Result<AnyElement, Problem>> {
         let at = self.at(url)?;
-        let number = self.pages[at].number;
         let warm = &mut self.pages[at];
+        let number = warm.number;
         if warm.native.is_none() {
             match warm.page.embed(window, cx) {
                 Ok(native) => {
@@ -474,11 +475,7 @@ impl Sites {
             self.shown = Some(number);
             self.listen();
         }
-        Some(Ok(div()
-            .key_context(CONTEXT)
-            .size_full()
-            .child(native)
-            .into_any_element()))
+        Some(Ok(div().key_context(CONTEXT).size_full().child(native).into_any_element()))
     }
 
     /// No page is on the screen now. It keeps its state, without sound.
@@ -502,8 +499,7 @@ impl Sites {
         if matches!(warm.state, State::Ready { .. }) && warm.page.reload() {
             warm.state = State::Loading;
             warm.status = None;
-            cx.emit(SiteEvent::Changed(url.to_string()));
-            cx.notify();
+            self.changed(at, cx);
         } else {
             self.start(at, cx);
         }
@@ -523,11 +519,7 @@ impl Sites {
 
     /// Of the page on the screen.
     pub fn focus_handle(&self, cx: &App) -> Option<FocusHandle> {
-        let shown = self
-            .pages
-            .iter()
-            .find(|page| Some(page.number) == self.shown)?;
-        Some(shown.native.as_ref()?.focus_handle(cx))
+        Some(self.on_screen()?.native.as_ref()?.focus_handle(cx))
     }
 
     /// Give the keyboard to the page on the screen.
@@ -540,31 +532,20 @@ impl Sites {
     }
 
     pub fn is_focused(&self, window: &Window, cx: &App) -> bool {
-        self.focus_handle(cx)
-            .is_some_and(|handle| handle.is_focused(window))
+        self.focus_handle(cx).is_some_and(|handle| handle.is_focused(window))
     }
 
     /// Do what a key means in a page, such as copy. `false` when the page does
     /// not have the keyboard or the key is none of these.
     pub fn press(&self, key: &Keystroke, window: &Window, cx: &App) -> bool {
-        if !self.is_focused(window, cx) {
+        let Some(shown) = self.on_screen().filter(|_| self.is_focused(window, cx)) else {
             return false;
-        }
+        };
         let wanted = PAGE_KEYS.iter().find(|(name, _)| {
             Keystroke::parse(name)
                 .is_ok_and(|known| known.key == key.key && known.modifiers == key.modifiers)
         });
-        let shown = self
-            .pages
-            .iter()
-            .find(|page| Some(page.number) == self.shown);
-        match (wanted, shown) {
-            (Some((_, edit)), Some(warm)) => {
-                warm.page.edit(*edit);
-                true
-            }
-            _ => false,
-        }
+        wanted.map(|(_, edit)| shown.page.edit(*edit)).is_some()
     }
 }
 
@@ -582,31 +563,23 @@ pub fn reserve_keys(keymap: &Keymap, cx: &mut App) {
         .filter(|(_, chord, bound)| **bound != Bound::Off && is_ours(chord))
         .map(|(_, chord, _)| chord.to_string().replacen('+', "-", modifiers(chord)));
     let pages = PAGE_KEYS.iter().map(|(name, _)| (*name).to_string());
-    let bindings = ours
-        .chain(pages)
-        .filter_map(|keys| {
-            let action = Box::new(PanelKey);
-            // A key that gpui does not know cannot reach the page either.
-            KeyBinding::load(&keys, action, Some(context.clone()), false, None, cx).ok()
-        })
-        .collect::<Vec<_>>();
+    let bindings = ours.chain(pages).filter_map(|keys| {
+        let action = Box::new(PanelKey);
+        // A key that gpui does not know cannot reach the page either.
+        KeyBinding::load(&keys, action, Some(context.clone()), false, None, cx).ok()
+    });
+    let bindings = bindings.collect::<Vec<_>>();
     cx.bind_keys(bindings);
 }
 
 fn modifiers(chord: &Chord) -> usize {
     let mods = chord.mods;
-    [mods.cmd, mods.ctrl, mods.alt, mods.shift]
-        .iter()
-        .filter(|held| **held)
-        .count()
+    [mods.cmd, mods.ctrl, mods.alt, mods.shift].iter().filter(|held| **held).count()
 }
 
 /// Letters, arrows and Tab belong to the page, and so do the Control keys that
 /// move the text cursor on a Mac.
 fn is_ours(chord: &Chord) -> bool {
-    let function = chord
-        .key
-        .strip_prefix('f')
-        .is_some_and(|number| number.parse::<u8>().is_ok());
+    let function = chord.key.strip_prefix('f').is_some_and(|number| number.parse::<u8>().is_ok());
     chord.mods.cmd || chord.key == "escape" || function || (chord.mods.ctrl && chord.key == "tab")
 }

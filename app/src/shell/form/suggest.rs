@@ -81,10 +81,7 @@ mod tests {
     use super::*;
 
     fn some(names: &[&str]) -> Vec<Suggestion> {
-        let one = |name: &&str| Suggestion {
-            value: name.to_string(),
-            ..Suggestion::default()
-        };
+        let one = |name: &&str| Suggestion { value: name.to_string(), ..Suggestion::default() };
         names.iter().map(one).collect()
     }
 

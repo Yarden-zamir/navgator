@@ -20,9 +20,7 @@ fn colors(palette: &Palette) -> String {
         ("wait", palette.wait),
         ("shade", palette.shadow),
     ];
-    names
-        .map(|(name, color)| format!("--{name}:{color};"))
-        .concat()
+    names.map(|(name, color)| format!("--{name}:{color};")).concat()
 }
 
 fn shape(theme: &Theme) -> String {
@@ -33,16 +31,8 @@ fn shape(theme: &Theme) -> String {
         Shadow::Soft => "0 6px 24px rgb(0 0 0 / .14)".to_string(),
         Shadow::None => "0 0 0 transparent".to_string(),
     };
-    let dots = if shape.chrome == Chrome::Dots {
-        "1.2px"
-    } else {
-        "0px"
-    };
-    let sans = if shape.sans == shape.mono {
-        "var(--mono)"
-    } else {
-        "var(--text)"
-    };
+    let dots = if shape.chrome == Chrome::Dots { "1.2px" } else { "0px" };
+    let sans = if shape.sans == shape.mono { "var(--mono)" } else { "var(--text)" };
     format!(
         "--radius:{}px;--edge:{}px;--shadow:{shadow};--dot:{dots};--sans:{sans};--strong:{};",
         shape.card_radius,

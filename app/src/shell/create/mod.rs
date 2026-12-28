@@ -2,43 +2,76 @@
 //! pasted, with the kinds of things to create right below it. The best guess
 //! for the selected item comes first. Another kind keeps what the user typed.
 
-pub mod actions;
 mod draw;
-pub mod input;
+mod input;
 
 use super::{
     form::{
-        self,
-        fields::Fields,
+        given,
         plan::{Plan, Shape},
+        Fields,
     },
-    Form, Overlay, Shell,
+    Form, Job, Overlay, Shell,
 };
-use gpui::{Context, ScrollHandle, Window};
-use input::{classify, pick_creator, primary_field_index, Detected};
+use gpui::{Context, Entity, ScrollHandle, Window};
+use gpui_component::input::InputState;
+use input::{best_kind, classify, first_field, Detected};
 use navgator_core::{
     command::Command,
     item::Item,
-    plugin::{Action, Outlook, Values},
+    plugin::{Action, Values},
     problem::Problem,
 };
 use std::{collections::BTreeMap, sync::Arc};
 
-pub type CreateSheet = Form;
-
 /// What can be created here.
 pub struct Kinds {
-    pub all: Vec<Action>,
-    pub at: usize,
+    all: Vec<Action>,
+    at: usize,
     /// The user chose the kind, so the text does not change it any more.
     pinned: bool,
-    pub detected: Detected,
+    detected: Detected,
     /// What the user said for each kind, for the way back.
     remembered: BTreeMap<usize, Values>,
 }
 
 /// The first field without a creator that wants a text.
 const NOTHING: &str = "#text";
+
+impl Kinds {
+    /// The fields of the kind, with the one that understands the text first.
+    /// `input` has the text that is there already.
+    fn fields(
+        &self,
+        input: Option<Entity<InputState>>,
+        scroll: ScrollHandle,
+        window: &mut Window,
+        cx: &mut Context<Shell>,
+    ) -> Fields {
+        let mut wanted = self.all[self.at].fields.iter().collect::<Vec<_>>();
+        let given = given(&self.all[self.at].fields);
+        let first = first_field(&self.all[self.at], &self.detected).map(|at| wanted.remove(at));
+        let mut first = first.map_or_else(|| Plan::new(NOTHING, "Name", Shape::Text), Plan::of);
+        // Its hint stands in the empty field, where the user looks first.
+        let hint = std::mem::take(&mut first.hint);
+        first.empty = match (hint.as_ref(), first.label.as_ref()) {
+            ("", "" | "Name") => "Type a name, owner/name, URL, #12, or branch".into(),
+            ("", label) => format!("{label}, or paste a repo, URL, #12, branch").into(),
+            _ => hint,
+        };
+        let mut fields = Fields::new(Vec::new(), &given, scroll, window, cx);
+        fields.add(first, &given, input, window, cx);
+        for field in wanted {
+            fields.add(Plan::of(field), &given, None, window, cx);
+        }
+        if let Some(mut said) = self.remembered.get(&self.at).cloned() {
+            // The text of the first field is that of now.
+            said.remove(&fields.all[0].plan.key);
+            fields.fill(&said, window, cx);
+        }
+        fields
+    }
+}
 
 impl Shell {
     /// Open the create sheet, with this creator when `recipe` names one.
@@ -48,7 +81,7 @@ impl Shell {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let near = self.list.read(cx).item().map(|item| Arc::new(item.clone()));
+        let near = self.list.read(cx).item().cloned().map(Arc::new);
         self.create_sheet_near(near, recipe, window, cx);
     }
 
@@ -62,103 +95,48 @@ impl Shell {
     ) {
         let all = self.host.creators(near.as_deref());
         if all.is_empty() {
-            return self.say("There is nothing to create here", window, cx);
+            return self.say("There is nothing to create here", cx);
         }
-        let at = match recipe {
-            Some(id) => match all.iter().position(|action| action.id == id) {
-                Some(at) => at,
-                None => {
-                    let problem = Problem::new(format!("There is no way to create {id:?} here"));
-                    return self.trouble(problem, window, cx);
-                }
-            },
-            None => 0,
+        let at = recipe.map_or(Some(0), |id| all.iter().position(|action| action.id == id));
+        let Some(at) = at else {
+            let id = recipe.unwrap_or_default();
+            return self
+                .trouble(Problem::new(format!("There is no way to create {id:?} here")), cx);
         };
-        let sheet = Form {
-            title: "New".into(),
-            note: form::name(near.as_deref()),
-            action: all[at].clone(),
-            item: near,
-            fields: Fields::new(
-                Vec::new(),
-                &Default::default(),
-                ScrollHandle::new(),
-                window,
-                cx,
-            ),
-            outlook: Outlook::default(),
-            problem: None,
-            running: None,
-            kinds: Some(Kinds {
-                all,
-                at,
-                pinned: recipe.is_some(),
-                detected: classify(""),
-                remembered: BTreeMap::new(),
-            }),
+        let kinds = Kinds {
+            all,
+            at,
+            pinned: recipe.is_some(),
+            detected: classify(""),
+            remembered: BTreeMap::new(),
         };
-        self.show_overlay(Overlay::Create(Box::new(sheet)), window, cx);
-        self.show_kind(at, window, cx);
-    }
-
-    /// Put the fields of a kind into the sheet, around the text that is there.
-    fn show_kind(&mut self, at: usize, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(form) = self.form() else { return };
-        let Some(kinds) = &mut form.kinds else { return };
-        kinds.at = at;
-        form.action = kinds.all[at].clone();
-        form.problem = None;
-        let wanted = &form.action.fields;
-        let first = primary_field_index(&form.action, &kinds.detected);
-        let input = form.fields.all.first().and_then(|one| one.input.clone());
-        let given = form::given(wanted);
-        let mut plan = match first {
-            Some(first) => Plan::of(&wanted[first]),
-            None => Plan::new(NOTHING, "Name", Shape::Text),
-        };
-        // Its hint stands in the empty field, where the user looks first.
-        plan.empty = placeholder(&plan).into();
-        plan.hint = Default::default();
-        let empty = plan.empty.clone();
-        let old = input.clone();
-        let scroll = form.fields.scroll.clone();
-        let mut fields = Fields::new(Vec::new(), &given, scroll, window, cx);
-        fields.add(plan, &given, input, window, cx);
-        for (index, field) in wanted.iter().enumerate() {
-            if Some(index) != first {
-                fields.add(Plan::of(field), &given, None, window, cx);
-            }
-        }
-        if let Some(mut said) = kinds.remembered.get(&at).cloned() {
-            // The text of the first field is that of now.
-            said.remove(&fields.all[0].plan.key);
-            fields.fill(&said, window, cx);
-        }
-        if let Some(input) = old {
-            input.update(cx, |input, cx| input.set_placeholder(empty, window, cx));
-        }
-        form.fields = fields;
-        self.form_changed(window, cx);
-        self.apply_focus(window, cx);
+        let fields = kinds.fields(None, ScrollHandle::new(), window, cx);
+        let form = Form::new("New", Job::new(kinds.all[at].clone(), near), fields);
+        let form = Form { kinds: Some(kinds), ..form };
+        self.show_overlay(Overlay::Form(Box::new(form)), window, cx);
+        self.form_changed(cx);
     }
 
     /// Another kind. What the user typed stays.
-    pub(super) fn choose_kind(
+    fn choose_kind(
         &mut self,
         at: usize,
         pinned: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let Some(form) = self.form().filter(|form| form.running.is_none()) else {
-            return;
-        };
-        let said = form.values(cx);
+        let Some(form) = self.form().filter(|form| form.running.is_none()) else { return };
         let Some(kinds) = &mut form.kinds else { return };
         kinds.pinned |= pinned;
         if kinds.at != at && at < kinds.all.len() {
-            kinds.remembered.insert(kinds.at, said);
-            self.show_kind(at, window, cx);
+            kinds.remembered.insert(kinds.at, form.fields.values(cx));
+            kinds.at = at;
+            form.job.action = kinds.all[at].clone();
+            form.problem = None;
+            let input = form.fields.all[0].input.clone();
+            form.fields = kinds.fields(input, form.fields.scroll.clone(), window, cx);
+            self.form_changed(cx);
+            self.apply_focus(window, cx);
         }
         cx.notify();
     }
@@ -166,21 +144,14 @@ impl Shell {
     /// Look what the text is, and take the kind that fits it best. `true` when
     /// that is another one.
     pub(super) fn kind_fits(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
-        let Some(form) = self.form() else {
-            return false;
-        };
-        let Some(text) = form.fields.all.first().map(|first| first.text(cx)) else {
-            return false;
-        };
-        let Some(kinds) = &mut form.kinds else {
-            return false;
-        };
-        let detected = classify(&text);
+        let Some(form) = self.form() else { return false };
+        let Some(kinds) = &mut form.kinds else { return false };
+        let detected = classify(&form.fields.all[0].text(cx));
         if detected == kinds.detected {
             return false;
         }
         kinds.detected = detected;
-        let best = pick_creator(&kinds.all, &kinds.detected);
+        let best = best_kind(&kinds.all, &kinds.detected);
         let other = !kinds.pinned && best != kinds.at;
         if other {
             self.choose_kind(best, false, window, cx);
@@ -195,28 +166,18 @@ impl Shell {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
-        let Some(form) = self.form() else {
-            return false;
-        };
+        let Some(form) = self.form() else { return false };
         let first = form.fields.active == 0 && form.fields.suggestions.picked.is_none();
-        let Some(kinds) = form.kinds.as_ref().filter(|kinds| kinds.all.len() > 1) else {
-            return false;
-        };
+        let kinds = form.kinds.as_ref().filter(|kinds| first && kinds.all.len() > 1);
+        let Some(kinds) = kinds else { return false };
         let count = kinds.all.len();
-        let next = match command {
-            Some(Command::Accept) if first => (kinds.at + 1) % count,
-            Some(Command::PreviousPane) if first => (kinds.at + count - 1) % count,
+        let by = match command {
+            Some(Command::Accept) => 1,
+            Some(Command::PreviousPane) => count - 1,
             _ => return false,
         };
+        let next = (kinds.at + by) % count;
         self.choose_kind(next, true, window, cx);
         true
-    }
-}
-
-fn placeholder(plan: &Plan) -> String {
-    match (plan.hint.as_ref(), plan.label.as_ref()) {
-        ("", "" | "Name") => "Type a name, owner/name, URL, #12, or branch".to_string(),
-        ("", label) => format!("{label}, or paste a repo, URL, #12, branch"),
-        (hint, _) => hint.to_string(),
     }
 }

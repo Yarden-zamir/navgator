@@ -30,23 +30,24 @@ pub const APP: &str = "app";
 
 pub type Values = BTreeMap<String, String>;
 
+pub fn values<const N: usize>(pairs: [(&str, &str); N]) -> Values {
+    pairs.map(|(key, value)| (key.to_string(), value.to_string())).into()
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct Info {
     /// Discovery failed. Keep the plugin visible even without a source.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub problem: Option<Problem>,
     pub id: String,
     pub name: String,
     #[serde(default)]
     pub about: String,
-    #[serde(default)]
     pub icon: Option<Icon>,
     /// The JSON schema of `[[sources]]` entries that use this plugin. The
     /// settings draw a form from it. `None` when it brings no items.
-    #[serde(default)]
     pub source: Option<Value>,
     /// The JSON schema of `[plugins.<id>]`.
-    #[serde(default)]
     pub settings: Option<Value>,
     /// Listing takes seconds, for example over a network. The command line then
     /// shows the last known list.
@@ -57,7 +58,7 @@ pub struct Info {
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub paths: bool,
     /// Where its files are, for a plugin that the user can edit.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub folder: Option<String>,
 }
 
@@ -76,7 +77,6 @@ pub struct Scan {
     #[serde(default)]
     pub changed: Vec<String>,
     /// Search for this text instead of listing.
-    #[serde(default)]
     pub search: Option<String>,
     /// The user asked to look again: what the plugin remembers is too old.
     #[serde(default)]
@@ -109,7 +109,6 @@ pub struct Tab {
     /// Unique in the plugin.
     pub id: String,
     pub title: String,
-    #[serde(default)]
     pub icon: Option<Icon>,
     /// Higher comes first.
     #[serde(default)]
@@ -125,6 +124,26 @@ pub struct Tab {
     /// document came.
     #[serde(default)]
     pub maybe: bool,
+}
+
+impl Tab {
+    pub fn new(id: &str, title: &str, icon: &str) -> Self {
+        let (id, title) = (id.to_string(), title.to_string());
+        Self { id, title, icon: Icon::glyph(icon), ..Self::default() }
+    }
+
+    pub fn rank(self, rank: i32) -> Self {
+        Self { rank, ..self }
+    }
+
+    pub fn load(self, load: Load) -> Self {
+        Self { load, ..self }
+    }
+
+    /// See [`Self::maybe`].
+    pub fn maybe(self) -> Self {
+        Self { maybe: true, ..self }
+    }
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -145,7 +164,6 @@ pub struct Action {
     /// Unique in the plugin.
     pub id: String,
     pub label: String,
-    #[serde(default)]
     pub icon: Option<Icon>,
     /// The plugin that runs it. The host fills it in.
     #[serde(default)]
@@ -154,7 +172,7 @@ pub struct Action {
     #[serde(default)]
     pub rank: i32,
     /// Ask this before the action runs, because it cannot be undone.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub confirm: Option<String>,
     /// Ask for these first.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -181,9 +199,54 @@ impl Action {
         Self {
             id: id.to_string(),
             label: label.to_string(),
-            icon: Some(Icon::Glyph(icon.to_string())),
+            icon: Icon::glyph(icon),
             ..Self::default()
         }
+    }
+
+    pub fn of(self, plugin: &str) -> Self {
+        Self { plugin: plugin.to_string(), ..self }
+    }
+
+    pub fn rank(self, rank: i32) -> Self {
+        Self { rank, ..self }
+    }
+
+    pub fn stay(self) -> Self {
+        Self { stay: true, ..self }
+    }
+
+    pub fn confirm(self, question: impl Into<String>) -> Self {
+        Self { confirm: Some(question.into()), ..self }
+    }
+
+    pub fn fields(self, fields: impl IntoIterator<Item = Field>) -> Self {
+        Self { fields: fields.into_iter().collect(), ..self }
+    }
+
+    pub fn value(mut self, key: &str, value: impl Into<String>) -> Self {
+        self.values.insert(key.to_string(), value.into());
+        self
+    }
+
+    /// Its own values with those that were given, which count more.
+    pub fn with(&self, given: &Values) -> Values {
+        let fields = self.fields.iter().filter(|field| !field.value.is_empty());
+        let mut values =
+            fields.map(|field| (field.id.clone(), field.value.clone())).collect::<Values>();
+        values.extend(self.values.clone());
+        values.extend(given.clone());
+        values
+    }
+
+    /// The fields that show and need a value.
+    pub fn lacks<'a>(&'a self, values: &'a Values) -> impl Iterator<Item = &'a Field> {
+        self.fields.iter().filter(|field| {
+            let shows =
+                field.only.as_ref().is_none_or(|(key, value)| values.get(key) == Some(value));
+            let empty = values.get(&field.id).is_none_or(|value| value.trim().is_empty());
+            field.required && shows && empty
+        })
     }
 }
 
@@ -201,12 +264,39 @@ pub struct Field {
     #[serde(default)]
     pub required: bool,
     /// Show the field only while another field has this value.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub only: Option<(String, String)>,
     /// Hints for the create sheet: what kinds of typed or pasted text fit this
     /// field. Empty means any text.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub takes: Vec<InputKind>,
+}
+
+impl Field {
+    pub fn new(id: &str, label: &str, kind: FieldKind) -> Self {
+        Self { id: id.to_string(), label: label.to_string(), kind, ..Self::default() }
+    }
+
+    pub fn hint(self, hint: impl Into<String>) -> Self {
+        Self { hint: hint.into(), ..self }
+    }
+
+    pub fn value(self, value: impl Into<String>) -> Self {
+        Self { value: value.into(), ..self }
+    }
+
+    pub fn required(self) -> Self {
+        Self { required: true, ..self }
+    }
+
+    pub fn takes(self, takes: impl IntoIterator<Item = InputKind>) -> Self {
+        Self { takes: takes.into_iter().collect(), ..self }
+    }
+
+    /// Only while another field has this value.
+    pub fn only(self, field: &str, value: &str) -> Self {
+        Self { only: Some((field.to_string(), value.to_string())), ..self }
+    }
 }
 
 /// What kind of input a creator's field expects, so the create sheet can rank
@@ -249,18 +339,34 @@ pub struct Suggestion {
     pub label: String,
     #[serde(default)]
     pub about: String,
-    #[serde(default)]
     pub icon: Option<Icon>,
+}
+
+impl Suggestion {
+    pub fn new(value: impl Into<String>) -> Self {
+        Self { value: value.into(), ..Self::default() }
+    }
+
+    pub fn label(self, label: impl Into<String>) -> Self {
+        Self { label: label.into(), ..self }
+    }
+
+    pub fn about(self, about: impl Into<String>) -> Self {
+        Self { about: about.into(), ..self }
+    }
+
+    pub fn icon(self, icon: &str) -> Self {
+        Self { icon: Icon::glyph(icon), ..self }
+    }
 }
 
 /// What a form will do with the values that it has now.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
 pub struct Outlook {
     /// Such as `~/Github/owner/name.branch`.
-    #[serde(default)]
     pub result: String,
     /// Field id and what is wrong with it.
-    #[serde(default)]
     pub wrong: Vec<(String, String)>,
 }
 
@@ -274,19 +380,34 @@ pub enum Step {
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
 pub struct Outcome {
     /// One line for the user. Empty when the result speaks for itself.
-    #[serde(default)]
     pub say: String,
     /// Select this item, for example a new worktree.
-    #[serde(default)]
     pub select: Option<ItemId>,
     /// Paths that changed, so the host looks at them again.
-    #[serde(default)]
     pub changed: Vec<String>,
     /// Then do this.
-    #[serde(default)]
     pub then: Option<Effect>,
+}
+
+impl Outcome {
+    pub fn say(text: impl Into<String>) -> Self {
+        Self { say: text.into(), ..Self::default() }
+    }
+
+    pub fn then(self, effect: Effect) -> Self {
+        Self { then: Some(effect), ..self }
+    }
+
+    pub fn select(self, id: ItemId) -> Self {
+        Self { select: Some(id), ..self }
+    }
+
+    pub fn changed(self, paths: impl IntoIterator<Item = String>) -> Self {
+        Self { changed: paths.into_iter().collect(), ..self }
+    }
 }
 
 /// Things that only the front end or the system can do.
@@ -301,16 +422,13 @@ pub enum Effect {
         program: String,
         #[serde(default)]
         args: Vec<String>,
-        #[serde(default)]
         folder: Option<String>,
     },
     /// Run a program in a new terminal window. No program: a shell.
     Terminal {
-        #[serde(default)]
         program: Option<String>,
         #[serde(default)]
         args: Vec<String>,
-        #[serde(default)]
         folder: Option<String>,
     },
     /// Go on with an action, often of another plugin, such as the clone of git.
@@ -361,21 +479,13 @@ pub struct Sink<T> {
 
 impl<T> Clone for Sink<T> {
     fn clone(&self) -> Self {
-        Self {
-            send: Arc::clone(&self.send),
-            counts: self.counts,
-            cancel: self.cancel.clone(),
-        }
+        Self { send: Arc::clone(&self.send), counts: self.counts, cancel: self.cancel.clone() }
     }
 }
 
 impl<T> Sink<T> {
     pub fn new(cancel: Cancel, send: impl Fn(Event<T>) + Send + Sync + 'static) -> Self {
-        Self {
-            send: Arc::new(send),
-            counts: |_| false,
-            cancel,
-        }
+        Self { send: Arc::new(send), counts: |_| false, cancel }
     }
 
     /// These get through although nobody waits any more: what was done is done,
@@ -394,6 +504,17 @@ impl<T> Sink<T> {
     /// Call it exactly once, also after a cancel.
     pub fn done(&self, result: Result<(), Problem>) {
         (self.send)(Event::Done(result));
+    }
+
+    /// The only answer, and the end.
+    pub fn end(&self, result: Result<T, Problem>) {
+        self.done(result.map(|item| self.put(item)));
+    }
+}
+
+impl Sink<Step> {
+    pub fn finish(&self, result: Result<Outcome, Problem>) {
+        self.end(result.map(Step::Finished));
     }
 }
 

@@ -3,10 +3,12 @@
 use navgator_core::plugin::Suggestion;
 use std::{
     env,
-    fs::{File, OpenOptions},
+    fs::{self, DirEntry, File, OpenOptions},
     io::{self, ErrorKind, Read},
     os::unix::fs::OpenOptionsExt,
     path::{Component, Path, PathBuf},
+    process,
+    sync::atomic::{AtomicU64, Ordering},
     time::{SystemTime, UNIX_EPOCH},
 };
 
@@ -27,10 +29,24 @@ pub fn full(text: &str) -> Option<PathBuf> {
 
 /// `~/code` for a folder in the home folder.
 pub fn show(path: &Path) -> String {
-    match path.strip_prefix(home()) {
+    show_in(&home(), path)
+}
+
+/// The same with another home folder.
+pub fn show_in(home: &Path, path: &Path) -> String {
+    match path.strip_prefix(home) {
         Ok(rest) if rest.as_os_str().is_empty() => "~".to_string(),
         Ok(rest) => format!("~/{}", rest.display()),
         Err(_) => path.display().to_string(),
+    }
+}
+
+/// What is in a folder. Nothing when there is no such folder.
+pub fn entries(folder: &Path) -> io::Result<Vec<DirEntry>> {
+    match std::fs::read_dir(folder) {
+        Ok(entries) => entries.collect(),
+        Err(error) if error.kind() == ErrorKind::NotFound => Ok(Vec::new()),
+        Err(error) => Err(error),
     }
 }
 
@@ -56,10 +72,7 @@ pub fn open(path: &Path) -> io::Result<File> {
     if file.metadata()?.is_file() {
         return Ok(file);
     }
-    Err(io::Error::new(
-        ErrorKind::InvalidInput,
-        "It is not a normal file",
-    ))
+    Err(io::Error::new(ErrorKind::InvalidInput, "It is not a normal file"))
 }
 
 /// All of a normal file with at most this many bytes.
@@ -71,6 +84,21 @@ pub fn read(path: &Path, most: u64) -> io::Result<Vec<u8>> {
         return Err(io::Error::new(ErrorKind::FileTooLarge, "It is too large"));
     }
     Ok(bytes)
+}
+
+/// Write next to the file, then move it into place, so that nobody sees a half
+/// of it. Others may write the same file now.
+pub fn replace(path: &Path, bytes: &[u8]) -> io::Result<()> {
+    static NEXT: AtomicU64 = AtomicU64::new(0);
+    fs::create_dir_all(path.parent().ok_or(ErrorKind::InvalidInput)?)?;
+    let number = NEXT.fetch_add(1, Ordering::Relaxed);
+    let new = path.with_extension(format!("{}-{number}.new", process::id()));
+    let done = fs::write(&new, bytes).and_then(|()| fs::rename(&new, path));
+    if done.is_err() {
+        // The first error counts; this only cleans up.
+        let _ = fs::remove_file(&new);
+    }
+    done
 }
 
 /// The real path of something in `folder`, after all links. `None` when it is
@@ -88,10 +116,7 @@ pub fn inside(folder: &Path, path: &Path) -> Option<PathBuf> {
     if !plain.starts_with(folder) && !plain.starts_with(&real) {
         return None;
     }
-    plain
-        .canonicalize()
-        .ok()
-        .filter(|path| path.starts_with(&real))
+    plain.canonicalize().ok().filter(|path| path.starts_with(&real))
 }
 
 /// The top of the checkout around a file, else its folder. A repo of the whole
@@ -106,18 +131,16 @@ pub fn project(file: &Path) -> Option<PathBuf> {
 
 /// "3 repos", "1 repo".
 pub fn count(number: usize, one: &str) -> String {
-    let end = match one {
-        "branch" if number != 1 => "es",
-        _ if number != 1 => "s",
-        _ => "",
+    let end = match (number, one) {
+        (1, _) => "",
+        (_, "branch") => "es",
+        _ => "s",
     };
     format!("{number} {one}{end}")
 }
 
 pub fn now() -> i64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_or(0, |time| time.as_secs() as i64)
+    SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |time| time.as_secs() as i64)
 }
 
 /// "3 days ago".
@@ -155,11 +178,7 @@ pub fn suggest(text: &str) -> Vec<Suggestion> {
             let fits = name.to_lowercase().starts_with(&start)
                 && (!name.starts_with('.') || start.starts_with('.'));
             let path = entry.path();
-            (fits && path.is_dir()).then(|| Suggestion {
-                value: show(&path),
-                label: name,
-                ..Suggestion::default()
-            })
+            (fits && path.is_dir()).then(|| Suggestion::new(show(&path)).label(name))
         })
         .collect::<Vec<_>>();
     found.sort_by_key(|one| one.label.to_lowercase());
@@ -170,16 +189,14 @@ pub fn suggest(text: &str) -> Vec<Suggestion> {
 /// For tests: a file that nobody ever writes to.
 #[cfg(test)]
 pub fn pipe(path: &Path) {
-    let made = std::process::Command::new("/usr/bin/mkfifo")
-        .arg(path)
-        .status();
+    let made = std::process::Command::new("/usr/bin/mkfifo").arg(path).status();
     assert!(made.expect("it runs").success());
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::{fs, os::unix::fs::symlink};
+    use std::os::unix::fs::symlink;
 
     #[test]
     fn only_a_normal_file_of_a_sensible_size_is_read() {
@@ -209,13 +226,7 @@ mod tests {
         let found = |path: &str| inside(&mine, &mine.join(path));
         assert_eq!(found("docs/../a.png"), Some(real.join("a.png")));
         assert_eq!(inside(&mine, &real.join("a.png")), Some(real.join("a.png")));
-        for out in [
-            "../acorn-two/a.png",
-            "link.png",
-            "there/a.png",
-            "/etc/hosts",
-            "no.png",
-        ] {
+        for out in ["../acorn-two/a.png", "link.png", "there/a.png", "/etc/hosts", "no.png"] {
             assert_eq!(found(out), None, "{out}");
         }
         assert_eq!(project(&mine.join("docs/a.md")), Some(mine.join("docs")));

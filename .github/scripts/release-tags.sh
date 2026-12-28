@@ -17,6 +17,11 @@ newest_release_tag() {
     release_tags | sed -n 1p
 }
 
+# True when the version $1 is newer than $2.
+version_gt() {
+    [ "$1" != "$2" ] && [ "$(printf '%s\n%s\n' "$1" "$2" | sort -V | tail -n1)" = "$1" ]
+}
+
 manifest_version() {
     awk -F '"' '/^version =/ { print $2; exit }' "${1:-Cargo.toml}"
 }

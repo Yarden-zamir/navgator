@@ -40,15 +40,11 @@ impl Options {
             .map_err(|error| bad(error.to_string()))?;
         let path = paths::full(&entry.path)
             .ok_or_else(|| bad(format!("{:?} must start with / or ~/", entry.path)))?;
-        let hide = entry.hide.iter().map(|text| match paths::full(text) {
-            Some(path) => path.to_string_lossy().into_owned(),
-            None => text.trim_matches('/').to_string(),
+        let hide = entry.hide.iter().map(|text| {
+            let path = paths::full(text).map(|path| path.to_string_lossy().into_owned());
+            path.unwrap_or_else(|| text.trim_matches('/').to_string())
         });
-        Ok(Self {
-            path,
-            depth: entry.depth,
-            hide: hide.collect(),
-        })
+        Ok(Self { path, depth: entry.depth, hide: hide.collect() })
     }
 
     pub fn schema() -> Value {
@@ -60,26 +56,17 @@ impl Options {
 
     /// Look a few levels into this folder.
     pub fn below(path: PathBuf, depth: usize) -> Self {
-        Self {
-            path,
-            depth: Some(depth),
-            hide: Vec::new(),
-        }
+        Self { path, depth: Some(depth), hide: Vec::new() }
     }
 
     pub fn hides(&self, path: &Path, name: &str) -> bool {
-        self.hide.iter().any(|hide| {
-            if hide.starts_with('/') {
-                like(hide, &path.to_string_lossy())
-            } else {
-                like(hide, name)
-            }
-        })
+        let path = path.to_string_lossy();
+        self.hide.iter().any(|hide| like(hide, if hide.starts_with('/') { &path } else { name }))
     }
 }
 
 /// `*` stands for anything.
-fn like(pattern: &str, text: &str) -> bool {
+pub(super) fn like(pattern: &str, text: &str) -> bool {
     let mut parts = pattern.split('*');
     let first = parts.next().unwrap_or_default();
     let Some(mut rest) = text.strip_prefix(first) else {

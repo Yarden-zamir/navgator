@@ -4,23 +4,15 @@ use navgator_app::{shell::PaneId, ui::Ui as Look};
 use navgator_core::world::Place;
 
 pub fn zoom(ui: &mut Ui) {
-    let rem = |ui: &mut Ui| ui.with(|_, window, _| f32::from(window.rem_size()));
-    ui.keys("cmd-=");
-    ui.cx.run_until_parked();
-    ui.shot("zoom");
-    assert_eq!(rem(ui), 14. * 1.1);
-    let saved = ui
-        .host
-        .world()
-        .read(Place::User, "app.json")
-        .expect("readable");
-    assert!(saved.is_some_and(|text| text.contains("1.1")));
-    ui.keys("cmd-- cmd--");
-    ui.shot("zoom-out");
-    assert_eq!(rem(ui), 14. * 0.9);
-    ui.keys("cmd-0");
-    ui.shot("zoom-back");
-    assert_eq!(rem(ui), 14.);
+    for (keys, shot, zoom) in
+        [("cmd-=", "zoom", 1.1), ("cmd-- cmd--", "zoom-out", 0.9), ("cmd-0", "zoom-back", 1.)]
+    {
+        ui.keys(keys);
+        ui.shot(shot);
+        assert_eq!(ui.with(|_, window, _| f32::from(window.rem_size())), 14. * zoom, "{keys}");
+        let saved = ui.host.world().read(Place::User, "app.json").expect("readable");
+        assert!(zoom != 1.1 || saved.is_some_and(|text| text.contains("1.1")));
+    }
 }
 
 pub fn themes(ui: &mut Ui) {
@@ -53,24 +45,16 @@ pub fn drag(ui: &mut Ui) {
     let end = point(px(640.), px(790.));
     let none = Modifiers::default();
     ui.cx.simulate_mouse_move(window, at(edge), None, none);
-    ui.cx
-        .simulate_mouse_down(window, at(edge), MouseButton::Left, none);
+    ui.cx.simulate_mouse_down(window, at(edge), MouseButton::Left, none);
     for x in [edge + 20., 600., 640.] {
-        ui.cx
-            .simulate_mouse_move(window, at(x), MouseButton::Left, none);
+        ui.cx.simulate_mouse_move(window, at(x), MouseButton::Left, none);
     }
-    ui.cx
-        .simulate_mouse_move(window, end, MouseButton::Left, none);
-    ui.cx
-        .simulate_mouse_up(window, end, MouseButton::Left, none);
+    ui.cx.simulate_mouse_move(window, end, MouseButton::Left, none);
+    ui.cx.simulate_mouse_up(window, end, MouseButton::Left, none);
     ui.settle();
     let (kept, _) = navgator_app::shell::Saved::load(&ui.host);
     assert_eq!(kept.list, share(ui), "it is saved");
-    assert!(
-        share(ui).is_some_and(|share| (share - 0.5).abs() < 0.01),
-        "{:?}",
-        share(ui)
-    );
+    assert!(share(ui).is_some_and(|share| (share - 0.5).abs() < 0.01), "{:?}", share(ui));
     ui.with(|shell, _, cx| {
         shell.saved.list = None;
         cx.notify();

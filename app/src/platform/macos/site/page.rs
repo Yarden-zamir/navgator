@@ -12,7 +12,6 @@ use objc2::{
 };
 use objc2_app_kit::{
     NSAppearance, NSAppearanceCustomization, NSAppearanceNameAqua, NSAppearanceNameDarkAqua,
-    NSResponder,
 };
 use objc2_foundation::{
     NSDate, NSError, NSHTTPURLResponse, NSObject, NSObjectProtocol, NSPoint, NSRect, NSSize,
@@ -89,11 +88,9 @@ define_class!(
             action: &WKNavigationAction,
             decide: &DynBlock<dyn Fn(WKNavigationActionPolicy)>,
         ) {
-            let allowed = self.judge(web, action);
-            decide.call((if allowed {
-                WKNavigationActionPolicy::Allow
-            } else {
-                WKNavigationActionPolicy::Cancel
+            decide.call((match self.judge(web, action) {
+                true => WKNavigationActionPolicy::Allow,
+                false => WKNavigationActionPolicy::Cancel,
             },));
         }
 
@@ -104,11 +101,9 @@ define_class!(
             answer: &WKNavigationResponse,
             decide: &DynBlock<dyn Fn(WKNavigationResponsePolicy)>,
         ) {
-            let allowed = self.look_at(answer);
-            decide.call((if allowed {
-                WKNavigationResponsePolicy::Allow
-            } else {
-                WKNavigationResponsePolicy::Cancel
+            decide.call((match self.look_at(answer) {
+                true => WKNavigationResponsePolicy::Allow,
+                false => WKNavigationResponsePolicy::Cancel,
             },));
         }
 
@@ -178,9 +173,7 @@ define_class!(
 fn address_of(action: &WKNavigationAction) -> String {
     // SAFETY: a getter without conditions.
     let url = unsafe { action.request() }.URL();
-    url.and_then(|url| url.absoluteString())
-        .map(|url| url.to_string())
-        .unwrap_or_default()
+    url.and_then(|url| url.absoluteString()).map(|url| url.to_string()).unwrap_or_default()
 }
 
 impl Delegate {
@@ -209,13 +202,8 @@ impl Delegate {
             let click = action.navigationType() == WKNavigationType::LinkActivated;
             (frame, click, action.shouldPerformDownload())
         };
-        let verdict = judge(&Ask {
-            url: &url,
-            frame,
-            click,
-            download,
-            from_private: ears.private.get(),
-        });
+        let verdict =
+            judge(&Ask { url: &url, frame, click, download, from_private: ears.private.get() });
         if frame == Frame::Main {
             ears.click.set(click);
         }
@@ -259,13 +247,8 @@ impl Delegate {
 
     fn look_at(&self, answer: &WKNavigationResponse) -> bool {
         // SAFETY: getters without conditions.
-        let (main, shows, response) = unsafe {
-            (
-                answer.isForMainFrame(),
-                answer.canShowMIMEType(),
-                answer.response(),
-            )
-        };
+        let (main, shows, response) =
+            unsafe { (answer.isForMainFrame(), answer.canShowMIMEType(), answer.response()) };
         if !main {
             return shows;
         }
@@ -286,12 +269,11 @@ impl Delegate {
     fn failed(&self, error: &NSError) {
         // What we stopped ourselves, or what a newer load replaced, is no
         // failure: "cancelled" and "frame load interrupted".
-        let ours = match (error.domain().to_string().as_str(), error.code()) {
-            ("NSURLErrorDomain", code) => code == -999,
-            ("WebKitErrorDomain", code) => code == 102,
-            _ => false,
-        };
-        if !ours {
+        let domain = error.domain().to_string();
+        if !matches!(
+            (domain.as_str(), error.code()),
+            ("NSURLErrorDomain", -999) | ("WebKitErrorDomain", 102)
+        ) {
             self.tell(News::Failed(error.localizedDescription().to_string()));
         }
     }
@@ -381,9 +363,7 @@ impl Page {
             config.setMediaTypesRequiringUserActionForPlayback(WKAudiovisualMediaTypes::All);
             config.setAllowsAirPlayForMediaPlayback(false);
             config.setApplicationNameForUserAgent(Some(&NSString::from_str(BROWSER)));
-            config
-                .preferences()
-                .setJavaScriptCanOpenWindowsAutomatically(false);
+            config.preferences().setJavaScriptCanOpenWindowsAutomatically(false);
             let frame = NSRect::new(NSPoint::new(0., 0.), NSSize::new(800., 600.));
             let web =
                 WKWebView::initWithFrame_configuration(WKWebView::alloc(main), frame, &config);
@@ -435,13 +415,8 @@ impl Page {
         // SAFETY: the names are constants of AppKit, and the calls have no
         // conditions.
         unsafe {
-            let name = if dark {
-                NSAppearanceNameDarkAqua
-            } else {
-                NSAppearanceNameAqua
-            };
-            self.web
-                .setAppearance(NSAppearance::appearanceNamed(name).as_deref());
+            let name = if dark { NSAppearanceNameDarkAqua } else { NSAppearanceNameAqua };
+            self.web.setAppearance(NSAppearance::appearanceNamed(name).as_deref());
             self.web.setPageZoom(f64::from(zoom));
         }
     }
@@ -449,8 +424,7 @@ impl Page {
     pub fn quiet(&self, quiet: bool) {
         // SAFETY: the handler may be missing.
         unsafe {
-            self.web
-                .setAllMediaPlaybackSuspended_completionHandler(quiet, None);
+            self.web.setAllMediaPlaybackSuspended_completionHandler(quiet, None);
         }
     }
 
@@ -494,15 +468,8 @@ impl Page {
                 Edit::Copy => msg_send![web, copy: nobody],
                 Edit::Cut => msg_send![web, cut: nobody],
                 Edit::Paste => msg_send![web, paste: nobody],
-                Edit::Undo | Edit::Redo => {
-                    let responder: &NSResponder = web;
-                    if let Some(manager) = responder.undoManager() {
-                        match edit {
-                            Edit::Undo => manager.undo(),
-                            _ => manager.redo(),
-                        }
-                    }
-                }
+                Edit::Undo => drop(web.undoManager().map(|manager| manager.undo())),
+                Edit::Redo => drop(web.undoManager().map(|manager| manager.redo())),
                 Edit::Back => drop(web.goBack()),
                 Edit::Forward => drop(web.goForward()),
             }

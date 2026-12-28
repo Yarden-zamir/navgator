@@ -2,7 +2,7 @@
 //! run. It asks the kernel, so no program starts, and it reads neither the
 //! arguments nor the environment of a program, which can hold secrets.
 
-use navgator_core::{plugin::Cancel, problem::Problem};
+use navgator_core::{plugin::Cancel, problem::Problem, sync::Held};
 use std::{
     ffi::{c_int, c_void, CStr},
     fs,
@@ -46,29 +46,17 @@ impl Servers {
             .map(|server| server.port)
             .collect::<Vec<_>>();
         ports.dedup();
-        let mut sites = Vec::new();
-        for port in ports {
-            if cancel.is_cancelled() {
-                break;
-            }
-            if shows_a_page(port, cancel) {
-                sites.push(format!("http://localhost:{port}/"));
-            }
-        }
-        Ok(sites)
+        ports.retain(|port| !cancel.is_cancelled() && shows_a_page(*port, cancel));
+        Ok(ports.iter().map(|port| format!("http://localhost:{port}/")).collect())
     }
 
     fn listeners(&self) -> Result<Vec<Listener>, Problem> {
-        let mut seen = self.seen.lock().expect("the lock is fine");
-        if let Some((at, listeners)) = &*seen {
-            if at.elapsed() < FRESH {
-                return Ok(listeners.clone());
-            }
+        let mut seen = self.seen.held();
+        if let Some((_, listeners)) = seen.as_ref().filter(|(at, _)| at.elapsed() < FRESH) {
+            return Ok(listeners.clone());
         }
         let listeners = listeners().map_err(|error| {
-            Problem::new("Cannot see which servers run")
-                .because(error)
-                .try_again()
+            Problem::new("Cannot see which servers run").because(error).try_again()
         })?;
         *seen = Some((Instant::now(), listeners.clone()));
         Ok(listeners)
@@ -132,16 +120,10 @@ fn is_page(head: &str) -> bool {
         .filter_map(|line| line.split_once(':'))
         .collect::<Vec<_>>();
     let get = |name: &str| {
-        let found = headers
-            .iter()
-            .find(|(have, _)| have.eq_ignore_ascii_case(name));
+        let found = headers.iter().find(|(have, _)| have.eq_ignore_ascii_case(name));
         found.map(|(_, value)| value.trim().to_ascii_lowercase())
     };
-    match status
-        .split(' ')
-        .nth(1)
-        .and_then(|code| code.chars().next())
-    {
+    match status.split(' ').nth(1).and_then(|code| code.chars().next()) {
         // A page that sends the caller on, for example to `/login`.
         Some('3') => get("location").is_some(),
         // An error of a dev server is a page that the user wants to see. A
@@ -187,10 +169,7 @@ fn listeners() -> std::io::Result<Vec<Listener>> {
             continue;
         }
         if let Some(folder) = folder(pid).filter(|folder| folder != Path::new("/")) {
-            found.extend(ports.into_iter().map(|port| Listener {
-                port,
-                folder: folder.clone(),
-            }));
+            found.extend(ports.into_iter().map(|port| Listener { port, folder: folder.clone() }));
         }
     }
     found.sort();
@@ -295,20 +274,11 @@ mod tests {
     #[test]
     fn only_a_server_with_pages_is_a_site() {
         for (head, page) in [
-            (
-                "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\n\r\n",
-                true,
-            ),
+            ("HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\n\r\n", true),
             ("HTTP/1.0 302 Found\r\nLocation: /login\r\n\r\n", true),
             ("HTTP/1.1 500 Oops\r\ncontent-type: text/html\r\n\r\n", true),
-            (
-                "HTTP/1.1 404 Not Found\r\nContent-Type: text/html\r\n\r\n",
-                false,
-            ),
-            (
-                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n\r\n",
-                false,
-            ),
+            ("HTTP/1.1 404 Not Found\r\nContent-Type: text/html\r\n\r\n", false),
+            ("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n\r\n", false),
             ("SSH-2.0-OpenSSH\r\n", false),
             ("", false),
         ] {

@@ -108,9 +108,7 @@ pub fn bytes(size: u64) -> String {
 /// `Run the tests` as an id: `run-the-tests`.
 pub fn slug(text: &str) -> String {
     let lower = text.to_lowercase();
-    let words = lower
-        .split(|ch: char| !ch.is_alphanumeric())
-        .filter(|word| !word.is_empty());
+    let words = lower.split(|ch: char| !ch.is_alphanumeric()).filter(|word| !word.is_empty());
     words.collect::<Vec<_>>().join("-")
 }
 
@@ -120,24 +118,14 @@ mod tests {
 
     #[test]
     fn every_command_survives_the_editor() {
-        for all in [
-            vec!["mine", "starred"],
-            vec!["a, b", "say \"x\"", " c"],
-            vec![],
-        ] {
+        for all in [vec!["mine", "starred"], vec!["a, b", "say \"x\"", " c"], vec![]] {
             let all = all.into_iter().map(str::to_string).collect::<Vec<_>>();
             assert_eq!(split_list(&join_list(&all)), all);
         }
         for all in [
             vec!["code", "{path}"],
             vec!["sh", "-c", "echo \"it's\" \\n", ""],
-            vec![
-                "zsh",
-                "-c",
-                r#"exec "$HOME/bin/open" "$1""#,
-                "open",
-                "{path}",
-            ],
+            vec!["zsh", "-c", r#"exec "$HOME/bin/open" "$1""#, "open", "{path}"],
             vec!["say", "it's", r#"both ' and ""#, "", "two\nlines"],
         ] {
             let all = all.into_iter().map(str::to_string).collect::<Vec<_>>();

@@ -24,15 +24,17 @@ use navgator_core::{
         Values, SOURCE,
     },
     problem::Problem,
-    query::{Query, Test},
+    query::Query,
+    sync::Held,
 };
 use options::Options;
 pub use places::with_repos;
 use std::{
     collections::{BTreeMap, BTreeSet, HashMap},
     io::ErrorKind,
+    iter::successors,
     path::{Path, PathBuf},
-    sync::{Arc, Mutex, MutexGuard},
+    sync::{Arc, Mutex},
 };
 use walk::Walk;
 
@@ -45,8 +47,7 @@ const BATCH: usize = 200;
 #[derive(Default)]
 struct Known {
     items: BTreeMap<ItemId, Item>,
-    /// The shared git folder and the item of each repo.
-    repos: Vec<(Repo, ItemId)>,
+    repos: Vec<Repo>,
     /// Someone looked at everything before.
     looked: bool,
 }
@@ -60,15 +61,10 @@ pub struct Folders {
     known: Mutex<HashMap<String, Shelf>>,
 }
 
-fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
-    // After a panic the memory is old, never broken: each look replaces it.
-    mutex.lock().unwrap_or_else(|bad| bad.into_inner())
-}
-
 impl Folders {
     fn shelf(&self, scan: &Scan) -> Shelf {
         let key = format!("{} {}", scan.source, scan.options);
-        Arc::clone(lock(&self.known).entry(key).or_default())
+        Arc::clone(self.known.held().entry(key).or_default())
     }
 
     fn look(&self, scan: &Scan, sink: &Sink<Batch>) -> Result<(), Problem> {
@@ -77,13 +73,13 @@ impl Folders {
             return Known::default().look_at_all(&options, sink);
         }
         let shelf = self.shelf(scan);
-        let mut known = lock(&shelf);
+        let mut known = shelf.held();
         if let Some(text) = &scan.search {
             if asks_for_changes(text) {
                 dirty::flags().want_all();
             }
-            let source = scan.source.as_str();
-            let found = branches::search(&known.items, &known.repos, text, source, &sink.cancel);
+            let Known { items, repos, .. } = &*known;
+            let found = branches::search(items, repos, text, &scan.source, &sink.cancel);
             sink.put(Batch::Put(found));
             return Ok(());
         }
@@ -91,17 +87,11 @@ impl Folders {
             return known.look_at_all(&options, sink);
         }
         let changed = scan.changed.iter().map(|path| paths::real(Path::new(path)));
-        match known.touched(&options, changed) {
-            Touched::Repos(repos) => {
-                for id in repos {
-                    if !known.look_at_repo(&id, sink) {
-                        return known.look_at_all(&options, sink);
-                    }
-                }
-                Ok(())
-            }
-            Touched::Tree => known.look_at_all(&options, sink),
+        let repos = known.touched(&options, changed);
+        if repos.is_some_and(|repos| repos.iter().all(|id| known.look_at_repo(id, sink))) {
+            return Ok(());
         }
+        known.look_at_all(&options, sink)
     }
 }
 
@@ -109,13 +99,7 @@ impl Folders {
 fn asks_for_changes(text: &str) -> bool {
     let query = Query::parse(text);
     let mut terms = query.terms.iter();
-    terms.any(|term| matches!(&term.test, Test::Is(word) if word.eq_ignore_ascii_case(flag::DIRTY)))
-}
-
-enum Touched {
-    Repos(BTreeSet<ItemId>),
-    /// Something came, went, or turned into something else.
-    Tree,
+    terms.any(|term| term.test.asks("is:", flag::DIRTY))
 }
 
 impl Known {
@@ -127,61 +111,54 @@ impl Known {
         }
         let fresh = found.iter().map(|item| (item.id.clone(), item.clone()));
         let fresh = fresh.collect::<BTreeMap<_, _>>();
-        let unread = walk.nodes.iter().filter(|node| node.unread.is_some());
-        let mut unsure = unread.map(|node| items::id(&node.path)).collect::<Vec<_>>();
+        let mut unsure = walk.unread().map(|node| items::id(&node.path)).collect::<Vec<_>>();
         if walk.too_many {
             // It did not come to every folder.
             unsure.extend(fresh.keys().cloned());
             unsure.extend(self.items.keys().cloned());
         }
-        // The host ignores `Complete` for a small look, so say it here too.
-        let gone = self.items.keys().filter(|id| !fresh.contains_key(*id));
-        let gone = gone.filter(|id| !self.is_below(id, &unsure)).cloned();
-        let gone = gone.collect::<Vec<_>>();
         for part in found.chunks(BATCH) {
             sink.put(Batch::Put(part.to_vec()));
         }
-        if !gone.is_empty() {
-            sink.put(Batch::Gone(gone));
-        }
+        // The host ignores `Complete` for a small look, so say it here too.
+        let gone = self.items.keys().filter(|id| !fresh.contains_key(*id));
+        let gone = gone.filter(|id| !self.is_below(id, &unsure)).cloned();
+        tell(sink, Batch::Gone, gone.collect());
         if !walk.too_many {
             sink.put(Batch::Unsure(unsure));
             sink.put(Batch::Complete);
         }
         self.items = fresh;
-        self.repos = walk
-            .nodes
-            .iter()
-            .filter_map(|node| match &node.kind {
-                walk::Kind::Repo(repo) => Some((repo.as_ref().clone(), items::id(&node.path))),
-                _ => None,
-            })
-            .collect();
+        let repo = |node: &walk::Node| match &node.kind {
+            walk::Kind::Repo(repo) => Some(repo.as_ref().clone()),
+            _ => None,
+        };
+        self.repos = walk.nodes.iter().filter_map(repo).collect();
         self.looked = true;
         problems(options, &walk)
     }
 
     fn is_below(&self, id: &ItemId, tops: &[ItemId]) -> bool {
-        let mut at = Some(id);
-        while let Some(id) = at {
-            if tops.contains(id) {
-                return true;
-            }
-            at = self.items.get(id).and_then(|item| item.parent.as_ref());
-        }
-        false
+        let above = |id: &&ItemId| self.items.get(*id)?.parent.as_ref();
+        successors(Some(id), above).any(|id| tops.contains(id))
     }
 
-    /// Which part of the tree the paths belong to.
-    fn touched(&self, options: &Options, paths: impl Iterator<Item = PathBuf>) -> Touched {
+    /// The repos that the paths belong to. `None` when something came, went,
+    /// or turned into something else.
+    fn touched(
+        &self,
+        options: &Options,
+        paths: impl Iterator<Item = PathBuf>,
+    ) -> Option<BTreeSet<ItemId>> {
         let root = paths::real(&options.path);
         let mut repos = BTreeSet::new();
         for path in paths {
-            let by_git = self.repos.iter().find(|(repo, _)| {
-                path.starts_with(&repo.common) && repo.layout != read::Layout::Bare
-            });
-            if let Some((_, id)) = by_git {
-                repos.insert(id.clone());
+            let by_git = self
+                .repos
+                .iter()
+                .find(|repo| path.starts_with(&repo.common) && repo.layout != read::Layout::Bare);
+            if let Some(repo) = by_git {
+                repos.insert(items::id(&repo.root));
                 continue;
             }
             let above = path.ancestors();
@@ -194,22 +171,22 @@ impl Known {
                     Some(parent) if self.items.contains_key(parent) => {
                         repos.insert(parent.clone());
                     }
-                    _ => return Touched::Tree,
+                    _ => return None,
                 },
                 // In a folder without repos only a new repo matters, and the
                 // folder itself.
                 Some(item) if item.kind != kind::GROUP => {
                     let new = !matches!(read::look(&path), Ok(Found::Nothing));
                     if new || item.path.as_deref().map(Path::new) == Some(&path) {
-                        return Touched::Tree;
+                        return None;
                     }
                 }
-                _ if path.starts_with(&root) => return Touched::Tree,
+                _ if path.starts_with(&root) => return None,
                 // Another source has it.
                 _ => {}
             }
         }
-        Touched::Repos(repos)
+        Some(repos)
     }
 
     /// `false` when the repo is no repo any more.
@@ -231,56 +208,40 @@ impl Known {
             item.parent.as_ref() == Some(id) && !fresh.iter().any(|new| new.id == item.id)
         });
         let gone = gone.map(|item| item.id.clone()).collect::<Vec<_>>();
-        for id in &gone {
-            self.items.remove(id);
+        self.items.retain(|id, _| !gone.contains(id));
+        let is_new = |item: &Item| self.items.get(&item.id) != Some(item);
+        let news = fresh.into_iter().filter(is_new).collect::<Vec<_>>();
+        self.items.extend(news.iter().map(|item| (item.id.clone(), item.clone())));
+        if let Some(have) = self.repos.iter_mut().find(|have| have.root == repo.root) {
+            *have = repo;
         }
-        let news = fresh
-            .into_iter()
-            .filter(|item| self.items.get(&item.id) != Some(item))
-            .collect::<Vec<_>>();
-        for item in &news {
-            self.items.insert(item.id.clone(), item.clone());
-        }
-        if let Some(have) = self.repos.iter_mut().find(|(_, have)| have == id) {
-            have.0 = repo;
-        }
-        if !gone.is_empty() {
-            sink.put(Batch::Gone(gone));
-        }
-        if !news.is_empty() {
-            sink.put(Batch::Put(news));
-        }
+        tell(sink, Batch::Gone, gone);
+        tell(sink, Batch::Put, news);
         true
+    }
+}
+
+fn tell<T>(sink: &Sink<Batch>, what: fn(Vec<T>) -> Batch, news: Vec<T>) {
+    if !news.is_empty() {
+        sink.put(what(news));
     }
 }
 
 fn cannot_read(options: &Options, error: &std::io::Error) -> Problem {
     let path = paths::show(&options.path);
     if error.kind() == ErrorKind::NotFound {
+        let sources = Action::command(Command::Sources);
         return Problem::new(format!("There is no {path}"))
             .because("A source in the config names it. What it had before stays in the list.")
-            .fix(Action {
-                label: "Open the sources".to_string(),
-                ..Action::command(Command::Sources)
-            })
+            .fix(Action { label: "Open the sources".to_string(), ..sources })
             .try_again();
     }
-    let problem = Problem::new(format!("Cannot read {path}")).because(error);
-    allow(
-        problem.try_again(),
-        error.raw_os_error() == Some(libc::EPERM),
-    )
-}
-
-/// macOS keeps folders such as Desktop from apps until the user agrees.
-fn allow(problem: Problem, by_the_system: bool) -> Problem {
-    if !by_the_system {
+    let problem = Problem::new(format!("Cannot read {path}")).because(error).try_again();
+    if error.raw_os_error() != Some(libc::EPERM) {
         return problem;
     }
-    problem.fix(Action {
-        plugin: ID.to_string(),
-        ..Action::new(PRIVACY, "Open the privacy settings", "\u{f023}")
-    })
+    // macOS keeps folders such as Desktop from apps until the user agrees.
+    problem.fix(Action::new(PRIVACY, "Open the privacy settings", "\u{f023}").of(ID))
 }
 
 /// What the look could not do. The list is good all the same.
@@ -290,21 +251,18 @@ fn problems(options: &Options, walk: &Walk) -> Result<(), Problem> {
         let cause = "It has too many folders. Set `depth`, or leave some out with `hide`.";
         return Err(Problem::new(format!("Did not see all of {path}")).because(cause));
     }
-    let unread = walk.nodes.iter().filter(|node| node.unread.is_some());
-    let unread = unread.collect::<Vec<_>>();
-    let Some(first) = unread.first() else {
+    let mut unread = walk.unread();
+    let Some(first) = unread.next() else {
         return Ok(());
     };
     let why = first.unread.as_deref().unwrap_or_default();
     let first = paths::show(&first.path);
-    let more = match unread.len() {
-        1 => String::new(),
-        count => format!(" and {} more", count - 1),
+    let more = match unread.count() {
+        0 => String::new(),
+        count => format!(" and {count} more"),
     };
     Err(Problem::new(format!("Cannot look into {first}{more}"))
-        .because(format!(
-            "{why}. Add it to `hide` of the source if that is fine."
-        ))
+        .because(format!("{why}. Add it to `hide` of the source if that is fine."))
         .try_again())
 }
 
@@ -314,7 +272,7 @@ impl Plugin for Folders {
             id: ID.to_string(),
             name: "Folders".to_string(),
             about: "Repos, worktrees and folders on this Mac".to_string(),
-            icon: Some(Icon::Glyph("\u{f07b}".to_string())),
+            icon: Icon::glyph("\u{f07b}"),
             source: Some(Options::schema()),
             paths: true,
             ..Info::default()
@@ -322,50 +280,35 @@ impl Plugin for Folders {
     }
 
     fn scan(&self, scan: &Scan, sink: Sink<Batch>) {
-        let result = self.look(scan, &sink);
-        sink.done(result);
+        sink.done(self.look(scan, &sink));
     }
 
     fn tabs(&self, item: &Item) -> Vec<Tab> {
-        if item.kind != kind::GROUP || item.path.is_none() {
-            return Vec::new();
-        }
-        vec![Tab {
-            id: "summary".to_string(),
-            title: "Overview".to_string(),
-            icon: Some(Icon::Glyph("\u{f0ca}".to_string())),
-            rank: 50,
-            ..Tab::default()
-        }]
+        let group = item.kind == kind::GROUP && item.path.is_some();
+        let tab = group.then(|| Tab::new("summary", "Overview", "\u{f0ca}").rank(50));
+        tab.into_iter().collect()
     }
 
     fn preview(&self, item: &Item, _tab: &str, sink: Sink<Doc>) {
-        let shelves = lock(&self.known).values().cloned().collect::<Vec<_>>();
+        let shelves = self.known.held().values().cloned().collect::<Vec<_>>();
         let below = shelves.iter().find_map(|shelf| {
-            let known = lock(shelf);
-            known.items.contains_key(&item.id).then(|| {
-                let items = known.items.values();
-                let below =
-                    items.filter(|one| known.is_below(&one.id, std::slice::from_ref(&item.id)));
-                below.cloned().collect::<Vec<_>>()
-            })
+            let known = shelf.held();
+            known.items.get(&item.id)?;
+            let below = |one: &&Item| known.is_below(&one.id, std::slice::from_ref(&item.id));
+            Some(known.items.values().filter(below).cloned().collect::<Vec<_>>())
         });
         // Right after the start nobody looked yet.
         let below = below.map_or_else(|| look_below(item, &sink.cancel), Ok);
-        sink.done(below.map(|below| sink.put(summary::of(item, &below))));
+        sink.end(below.map(|below| summary::of(item, &below)));
     }
 
     fn run(&self, _: Option<&Item>, action: &str, _: &Values, sink: Sink<Step>) {
-        if action != PRIVACY {
-            return sink.done(Err(Problem::new("Folders has no such action")));
-        }
         let page =
             "x-apple.systempreferences:com.apple.preference.security?Privacy_FilesAndFolders";
-        sink.put(Step::Finished(Outcome {
-            then: Some(Effect::OpenUrl(page.to_string())),
-            ..Outcome::default()
-        }));
-        sink.done(Ok(()));
+        sink.finish(match action {
+            PRIVACY => Ok(Outcome::default().then(Effect::OpenUrl(page.to_string()))),
+            _ => Err(Problem::new("Folders has no such action")),
+        });
     }
 
     /// For the folder of a new source: those that hold repos, then whatever

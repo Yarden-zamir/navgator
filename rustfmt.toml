@@ -1,0 +1,2 @@
+# A call or a value that fits in one line stays in one line.
+use_small_heuristics = "Max"

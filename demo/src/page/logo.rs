@@ -24,11 +24,6 @@ pub const SIDE: f32 = 32.;
 
 /// The SVG at an address, if it is one of ours.
 pub fn at(url: &str) -> Option<&'static str> {
-    let name = url
-        .strip_prefix("https://")?
-        .strip_suffix(".example/icon.svg")?;
-    LOGOS
-        .iter()
-        .find(|(known, _)| *known == name)
-        .map(|(_, svg)| *svg)
+    let name = url.strip_prefix("https://")?.strip_suffix(".example/icon.svg")?;
+    LOGOS.iter().find(|(known, _)| *known == name).map(|(_, svg)| *svg)
 }

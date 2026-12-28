@@ -3,13 +3,16 @@
 //! Starting a program takes longer than reading ten files, so a scan reads.
 //! Only a repo with the "reftable" storage, which has no such files, asks git.
 
-use super::remote::Remote;
+use super::{remote::Remote, run::Git};
 use std::{
     collections::BTreeMap,
     fs,
     io::{self, ErrorKind},
     path::{Path, PathBuf},
 };
+
+/// What people call the default branch.
+const USUAL: [&str; 3] = ["main", "master", "trunk"];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Layout {
@@ -42,16 +45,21 @@ impl Head {
     pub fn is_known(&self) -> bool {
         match self {
             Self::Branch(_) => true,
-            Self::Detached(id) => is_id(id),
+            // Zeros stand for no commit.
+            Self::Detached(id) => {
+                id.len() >= 40
+                    && id.chars().all(|ch| ch.is_ascii_hexdigit())
+                    && id.chars().any(|ch| ch != '0')
+            }
         }
     }
-}
 
-/// The full id of a commit. Zeros stand for none.
-pub fn is_id(text: &str) -> bool {
-    text.len() >= 40
-        && text.chars().all(|ch| ch.is_ascii_hexdigit())
-        && text.chars().any(|ch| ch != '0')
+    pub fn branch(&self) -> Option<&str> {
+        match self {
+            Self::Branch(branch) => Some(branch),
+            Self::Detached(_) => None,
+        }
+    }
 }
 
 /// A folder with files of a repo.
@@ -128,11 +136,7 @@ fn follow(folder: &Path, text: &str) -> io::Result<Option<Found>> {
         return Ok(None);
     }
     // A submodule, or a git folder kept apart, is a clone like any other.
-    let layout = if target == folder.join(".bare") {
-        Layout::Container
-    } else {
-        Layout::Clone
-    };
+    let layout = if target == folder.join(".bare") { Layout::Container } else { Layout::Clone };
     Repo::open(folder.to_path_buf(), target, layout).map(|repo| Some(Found::Repo(repo)))
 }
 
@@ -152,12 +156,7 @@ impl Repo {
             Err(error) if error.kind() == ErrorKind::NotFound => Config::default(),
             Err(error) => return Err(error),
         };
-        Ok(Self {
-            root,
-            common,
-            layout,
-            config,
-        })
+        Ok(Self { root, common, layout, config })
     }
 
     /// The repo with this shared git folder.
@@ -216,19 +215,8 @@ impl Repo {
     /// us read, or whose HEAD says nothing is in neither: it can come back, or
     /// would take commits with it.
     pub fn linked(&self) -> io::Result<(Vec<Checkout>, Vec<Lost>)> {
-        let entries = match fs::read_dir(self.common.join("worktrees")) {
-            Ok(entries) => entries,
-            Err(error) if error.kind() == ErrorKind::NotFound => return Ok(Default::default()),
-            Err(error) => return Err(error),
-        };
         let (mut found, mut lost) = (Vec::new(), Vec::new());
-        for entry in entries {
-            let gitdir = entry?.path();
-            let Ok(text) = fs::read_to_string(gitdir.join("gitdir")) else {
-                continue;
-            };
-            // It names the `.git` file of the worktree.
-            let dot = gitdir.join(text.trim_end_matches('\n'));
+        for (gitdir, dot) in self.trees()? {
             let Some(folder) = dot.parent() else {
                 continue;
             };
@@ -244,26 +232,31 @@ impl Repo {
                 Err(error) if error.kind() == ErrorKind::PermissionDenied => continue,
                 Err(_) => false,
             };
-            let (true, Ok(path)) = (points_back, folder.canonicalize()) else {
-                let locked = gitdir.join("locked").exists();
+            let locked = gitdir.join("locked");
+            if let (true, Ok(path)) = (points_back, folder.canonicalize()) {
+                let (head, locked) = (self.head(&gitdir, &path), fs::read_to_string(locked).ok());
+                found.push(Checkout { path, gitdir, linked: true, head, locked });
+            } else if !locked.exists()
+                && folder.parent().is_some_and(Path::exists)
                 // What it was on can be nowhere else.
-                let known = || self.head(&gitdir, &gitdir).is_known();
-                if !locked && folder.parent().is_some_and(Path::exists) && known() {
-                    let folder = folder.to_path_buf();
-                    lost.push(Lost { folder, gitdir });
-                }
-                continue;
-            };
-            found.push(Checkout {
-                head: self.head(&gitdir, &path),
-                locked: fs::read_to_string(gitdir.join("locked")).ok(),
-                path,
-                gitdir,
-                linked: true,
-            });
+                && self.head(&gitdir, &gitdir).is_known()
+            {
+                lost.push(Lost { folder: folder.to_path_buf(), gitdir });
+            }
         }
         found.sort_by(|left, right| left.path.cmp(&right.path));
         Ok((found, lost))
+    }
+
+    /// The git folder of each worktree, and the `.git` file that it names.
+    fn trees(&self) -> io::Result<Vec<(PathBuf, PathBuf)>> {
+        let named = |gitdir: PathBuf| {
+            // Without this file, git knows no worktree here either.
+            let text = fs::read_to_string(gitdir.join("gitdir")).ok()?;
+            let dot = gitdir.join(text.trim_end_matches('\n'));
+            Some((gitdir, dot))
+        };
+        Ok(entries(&self.common.join("worktrees"))?.into_iter().filter_map(named).collect())
     }
 
     /// The folder of a checkout that has the branch, or goes back to it after
@@ -271,33 +264,27 @@ impl Repo {
     /// it here still counts on the branch as it is.
     pub fn holder(&self, branch: &str) -> io::Result<Option<PathBuf>> {
         let mut all = Vec::from_iter(self.own().map(|own| (own.gitdir, own.path)));
-        match fs::read_dir(self.common.join("worktrees")) {
-            Ok(entries) => {
-                for entry in entries {
-                    let gitdir = entry?.path();
-                    // Without this file, git knows no worktree here either.
-                    if let Ok(text) = fs::read_to_string(gitdir.join("gitdir")) {
-                        let dot = gitdir.join(text.trim_end_matches('\n'));
-                        let folder = dot.parent().unwrap_or(&dot).to_path_buf();
-                        all.push((gitdir, folder));
-                    }
-                }
-            }
-            Err(error) if error.kind() == ErrorKind::NotFound => {}
-            Err(error) => return Err(error),
-        }
+        all.extend(self.trees()?.into_iter().map(|(gitdir, dot)| {
+            let folder = dot.parent().unwrap_or(&dot).to_path_buf();
+            (gitdir, folder)
+        }));
         for (gitdir, folder) in all {
             let head = self.head(&gitdir, &gitdir);
             if !head.is_known() {
                 let cause = format!("Cannot read which branch {} has", folder.display());
                 return Err(io::Error::other(cause));
             }
-            let on = matches!(&head, Head::Branch(on) if self.is_same(on, branch));
-            if on || waiting(&gitdir).iter().any(|on| self.is_same(on, branch)) {
+            if self.holds(&gitdir, &head, branch) {
                 return Ok(Some(folder));
             }
         }
         Ok(None)
+    }
+
+    /// Git gives a branch to nobody else in the middle of a rebase either.
+    pub fn holds(&self, gitdir: &Path, head: &Head, branch: &str) -> bool {
+        head.branch().is_some_and(|on| self.is_same(on, branch))
+            || waiting(gitdir).iter().any(|on| self.is_same(on, branch))
     }
 
     pub fn checkouts(&self) -> io::Result<Vec<Checkout>> {
@@ -312,7 +299,7 @@ impl Repo {
         let on = |branch: &str| checkouts.iter().find(|one| one.branch() == Some(branch));
         let own = checkouts.iter().find(|one| !one.linked);
         own.or_else(|| on(&self.default_branch()?))
-            .or_else(|| ["main", "master", "trunk"].into_iter().find_map(on))
+            .or_else(|| USUAL.into_iter().find_map(on))
             .or_else(|| checkouts.first())
     }
 
@@ -321,15 +308,10 @@ impl Repo {
         let text = text.trim();
         match text.strip_prefix("ref:").map(str::trim) {
             Some("refs/heads/.invalid") => {
-                let args = ["symbolic-ref", "--short", "HEAD"];
-                match super::run::Git::at(folder).read(&args) {
-                    Ok(branch) => Head::Branch(branch.trim().to_string()),
-                    Err(_) => {
-                        let id =
-                            super::run::Git::at(folder).read(&["rev-parse", "--verify", "HEAD"]);
-                        Head::Detached(id.unwrap_or_default().trim().to_string())
-                    }
-                }
+                let git = Git::at(folder);
+                let id = || git.line(&["rev-parse", "--verify", "HEAD"]).unwrap_or_default();
+                let branch = git.line(&["symbolic-ref", "--short", "HEAD"]);
+                branch.map_or_else(|_| Head::Detached(id()), Head::Branch)
             }
             Some(name) => Head::Branch(short(name).to_string()),
             None => Head::Detached(text.to_string()),
@@ -340,13 +322,8 @@ impl Repo {
 
     /// `origin`, else the first one.
     pub fn remote_name(&self) -> Option<&str> {
-        let mut names = self.remote_names();
-        let first = names.next()?;
-        Some(if first == "origin" || names.any(|name| name == "origin") {
-            "origin"
-        } else {
-            first
-        })
+        let origin = self.remote_names().find(|name| *name == "origin");
+        origin.or_else(|| self.remote_names().next())
     }
 
     pub fn remote_names(&self) -> impl Iterator<Item = &str> {
@@ -356,6 +333,14 @@ impl Repo {
     pub fn remote(&self) -> Option<Remote> {
         let url = self.config.get("remote", self.remote_name()?, "url")?;
         Remote::parse(url)
+    }
+
+    /// Where the remote keeps the commits of a pull request.
+    pub fn pull_ref(&self, number: u64) -> String {
+        match self.remote() {
+            Some(remote) => remote.pull_ref(number),
+            None => format!("refs/pull/{number}/head"),
+        }
     }
 
     /// The remote and the branch there that `branch` follows.
@@ -383,9 +368,7 @@ impl Repo {
         let known = match self.remote_default() {
             Some(default) => default == branch,
             // HEAD of a clone is what someone works on, such as a pull request.
-            None if self.layout == Layout::Clone => {
-                matches!(branch, "main" | "master" | "trunk")
-            }
+            None if self.layout == Layout::Clone => USUAL.contains(&branch),
             None => self.default_branch().as_deref() == Some(branch),
         };
         // The branch of a stranger can have the same name.
@@ -399,35 +382,24 @@ impl Repo {
         }
         // HEAD of a repo without files of its own says what a clone checks
         // out. In a clone it is only what the user works on now.
-        let head = match self.head(&self.common, &self.common) {
-            Head::Branch(branch) => Some(branch),
-            Head::Detached(_) => None,
-        };
-        let usual = || {
-            let mut names = ["main", "master", "trunk"].into_iter();
-            names
-                .find(|name| self.has_ref(&format!("refs/heads/{name}")))
-                .map(str::to_string)
-        };
-        match self.layout {
-            Layout::Clone => usual().or(head),
-            _ => {
-                let real = |branch: &String| self.has_ref(&format!("refs/heads/{branch}"));
-                head.clone().filter(real).or_else(usual).or(head)
-            }
+        let head = self.head(&self.common, &self.common);
+        let head = head.branch().map(str::to_string);
+        let usual = || USUAL.into_iter().find(|name| self.has_branch(name)).map(str::to_string);
+        if self.layout == Layout::Clone {
+            return usual().or(head);
         }
+        head.clone().filter(|branch| self.has_branch(branch)).or_else(usual).or(head)
+    }
+
+    pub fn has_branch(&self, branch: &str) -> bool {
+        self.has_ref(&branch_ref(branch))
     }
 
     pub fn has_ref(&self, name: &str) -> bool {
         if self.uses_reftable() {
-            let args = ["show-ref", "--verify", "--quiet", name];
-            return super::run::Git::at(&self.common).read(&args).is_ok();
+            return self.refs(name).iter().any(|have| have == name);
         }
-        self.common.join(name).is_file()
-            || self
-                .packed()
-                .lines()
-                .any(|line| line.split_once(' ').is_some_and(|(_, have)| have == name))
+        self.common.join(name).is_file() || self.packed().iter().any(|have| have == name)
     }
 
     /// Two names that git keeps in one file are one branch. Then a commit in
@@ -442,30 +414,32 @@ impl Repo {
         let names = self.refs(start);
         let mut names = names.iter().filter_map(|name| name.strip_prefix(start));
         let exact = names.clone().find(|name| *name == branch);
-        exact
-            .or_else(|| names.find(|name| self.is_same(name, branch)))
-            .map(str::to_string)
+        exact.or_else(|| names.find(|name| self.is_same(name, branch))).map(str::to_string)
+    }
+
+    /// Every branch, with the remote that has it. Those of this repo come first.
+    pub fn branches(&self) -> Vec<(Option<String>, String)> {
+        let mut names = self.refs("refs/heads/");
+        names.extend(self.refs("refs/remotes/"));
+        let branch = |name: &String| match name.strip_prefix("refs/remotes/") {
+            Some(name) => {
+                let (remote, branch) = name.split_once('/')?;
+                Some((Some(remote.to_string()), branch.to_string()))
+            }
+            None => Some((None, short(name).to_string())),
+        };
+        names.iter().filter_map(branch).collect()
     }
 
     /// All refs that start with `start`, sorted, such as `refs/remotes/`.
     pub fn refs(&self, start: &str) -> Vec<String> {
         if self.uses_reftable() {
             let args = ["for-each-ref", "--format=%(refname)", start];
-            let names = super::run::Git::at(&self.common).read(&args);
-            return names
-                .unwrap_or_default()
-                .lines()
-                .map(str::to_string)
-                .collect();
+            let names = Git::at(&self.common).read(&args).unwrap_or_default();
+            return names.lines().map(str::to_string).collect();
         }
-        let packed = self.packed();
-        let mut names = packed
-            .lines()
-            .filter(|line| !line.starts_with(['#', '^']))
-            .filter_map(|line| line.split_once(' ').map(|(_, name)| name))
-            .filter(|name| name.starts_with(start))
-            .map(str::to_string)
-            .collect::<Vec<_>>();
+        let mut names = self.packed();
+        names.retain(|name| name.starts_with(start));
         loose(&self.common, start.trim_end_matches('/'), &mut names);
         names.retain(|name| !name.ends_with("/HEAD"));
         names.sort();
@@ -473,10 +447,12 @@ impl Repo {
         names
     }
 
-    fn packed(&self) -> String {
-        fs::read(self.common.join("packed-refs"))
-            .map(|text| String::from_utf8_lossy(&text).into_owned())
-            .unwrap_or_default()
+    /// The names of the refs that git put into one file.
+    fn packed(&self) -> Vec<String> {
+        let text = fs::read(self.common.join("packed-refs")).unwrap_or_default();
+        let text = String::from_utf8_lossy(&text);
+        let lines = text.lines().filter(|line| !line.starts_with(['#', '^']));
+        lines.filter_map(|line| Some(line.split_once(' ')?.1.to_string())).collect()
     }
 
     pub(super) fn uses_reftable(&self) -> bool {
@@ -487,26 +463,13 @@ impl Repo {
 
 impl Checkout {
     pub fn branch(&self) -> Option<&str> {
-        match &self.head {
-            Head::Branch(branch) => Some(branch),
-            Head::Detached(_) => None,
-        }
-    }
-
-    /// The branches that a rebase or a bisect in here goes back to or moves at
-    /// its end. HEAD does not name them meanwhile.
-    pub fn waiting(&self) -> Vec<String> {
-        waiting(&self.gitdir)
+        self.head.branch()
     }
 
     /// The last time that someone committed, switched, or changed files. Git
     /// writes its index after edits as soon as anything asks for the status.
     pub fn changed(&self) -> Option<i64> {
-        let files = [
-            self.gitdir.join("logs/HEAD"),
-            self.gitdir.join("index"),
-            self.path.clone(),
-        ];
+        let files = [self.gitdir.join("logs/HEAD"), self.gitdir.join("index"), self.path.clone()];
         files.iter().filter_map(|file| modified(file)).max()
     }
 }
@@ -523,24 +486,38 @@ pub fn name(path: &Path) -> String {
     name.to_string_lossy().into_owned()
 }
 
+/// What is in a folder. One that is not there has nothing.
+pub(super) fn entries(folder: &Path) -> io::Result<Vec<PathBuf>> {
+    match fs::read_dir(folder) {
+        Ok(entries) => entries.map(|entry| Ok(entry?.path())).collect(),
+        Err(error) if error.kind() == ErrorKind::NotFound => Ok(Vec::new()),
+        Err(error) => Err(error),
+    }
+}
+
+/// The branches that a rebase or a bisect goes back to or moves at its end.
+/// HEAD does not name them meanwhile.
 fn waiting(gitdir: &Path) -> Vec<String> {
     let read = |file: &str| fs::read_to_string(gitdir.join(file)).unwrap_or_default();
-    let mut names = Vec::new();
-    for file in [
-        "rebase-merge/head-name",
-        "rebase-apply/head-name",
-        "rebase-merge/update-refs",
-    ] {
-        let text = read(file);
-        let refs = text
-            .lines()
-            .filter_map(|line| line.strip_prefix("refs/heads/"));
-        names.extend(refs.map(str::to_string));
-    }
+    let files = ["rebase-merge/head-name", "rebase-apply/head-name", "rebase-merge/update-refs"];
+    let text = files.map(read).join("\n");
+    let mut names = Vec::from_iter(
+        text.lines().filter_map(|line| line.strip_prefix("refs/heads/")).map(str::to_string),
+    );
     // It has the short name, or the id of a commit.
     let start = read("BISECT_START");
     names.extend(Some(short(start.trim()).to_string()).filter(|name| !name.is_empty()));
     names
+}
+
+/// `refs/heads/main`
+pub fn branch_ref(branch: &str) -> String {
+    format!("refs/heads/{branch}")
+}
+
+/// `refs/remotes/origin/main`
+pub fn remote_ref(remote: &str, branch: &str) -> String {
+    format!("refs/remotes/{remote}/{branch}")
 }
 
 /// `main` for `refs/heads/main`.
@@ -550,11 +527,7 @@ fn short(name: &str) -> &str {
 
 fn loose(common: &Path, at: &str, names: &mut Vec<String>) {
     // No such folder means no such refs.
-    for entry in fs::read_dir(common.join(at))
-        .into_iter()
-        .flatten()
-        .flatten()
-    {
+    for entry in fs::read_dir(common.join(at)).into_iter().flatten().flatten() {
         let name = format!("{at}/{}", entry.file_name().to_string_lossy());
         if entry.file_type().is_ok_and(|kind| kind.is_dir()) {
             loose(common, &name, names);
@@ -565,12 +538,9 @@ fn loose(common: &Path, at: &str, names: &mut Vec<String>) {
 }
 
 /// The part of a git config file that matters here. Files that it includes
-/// stay out.
+/// stay out. The keys are a section, its name and a key in it.
 #[derive(Clone, Debug, Default)]
-struct Config {
-    /// By section, name of the section, key.
-    values: BTreeMap<(String, String), BTreeMap<String, String>>,
-}
+struct Config(BTreeMap<(String, String, String), String>);
 
 impl Config {
     fn parse(text: &str) -> Self {
@@ -581,22 +551,14 @@ impl Config {
             if let Some(head) = line.strip_prefix('[') {
                 // A name in quotes can have a bracket too.
                 let head = head.rsplit_once(']').map_or(head, |(head, _)| head);
-                section = match head.split_once('"') {
-                    Some((kind, name)) => (
-                        kind.trim().to_lowercase(),
-                        plain(name.rsplit_once('"').map_or(name, |(name, _)| name)),
-                    ),
-                    None => (head.trim().to_lowercase(), String::new()),
-                };
+                let (kind, name) = head.split_at(head.find('"').unwrap_or(head.len()));
+                section = (kind.trim().to_lowercase(), value(name));
             } else if !line.starts_with(['#', ';']) {
                 let (key, text) = line.split_once('=').unwrap_or((line, "true"));
+                let key = (section.0.clone(), section.1.clone(), key.trim().to_lowercase());
                 // The last one wins, except for the address of a remote.
-                let (key, text) = (key.trim().to_lowercase(), value(text.trim()));
-                let values = config.values.entry(section.clone()).or_default();
-                if key == "url" {
-                    values.entry(key).or_insert(text);
-                } else {
-                    values.insert(key, text);
+                if key.2 != "url" || !config.0.contains_key(&key) {
+                    config.0.insert(key, value(text.trim()));
                 }
             }
         }
@@ -604,16 +566,14 @@ impl Config {
     }
 
     fn get(&self, section: &str, name: &str, key: &str) -> Option<&str> {
-        let values = self.values.get(&(section.to_string(), name.to_string()))?;
-        values.get(key).map(String::as_str)
+        let key = (section.to_string(), name.to_string(), key.to_string());
+        self.0.get(&key).map(String::as_str)
     }
 
     /// The names of the sections that have `key`.
     fn having<'a>(&'a self, section: &'a str, key: &'a str) -> impl Iterator<Item = &'a str> {
-        self.values
-            .iter()
-            .filter(move |((kind, _), values)| kind == section && values.contains_key(key))
-            .map(|((_, name), _)| name.as_str())
+        let keys = self.0.keys().filter(move |(kind, _, have)| kind == section && have == key);
+        keys.map(|(_, name, _)| name.as_str())
     }
 }
 
@@ -631,157 +591,100 @@ fn value(text: &str) -> String {
     out.trim_end().to_string()
 }
 
-fn plain(text: &str) -> String {
-    let (mut out, mut chars) = (String::new(), text.chars());
-    while let Some(ch) = chars.next() {
-        out.extend(if ch == '\\' { chars.next() } else { Some(ch) });
-    }
-    out
-}
-
 #[cfg(test)]
 mod tests {
     use super::{super::fixture::*, *};
-
-    fn repo(path: &Path) -> Repo {
-        match look(path).expect("readable") {
-            Found::Repo(repo) => repo,
-            other => panic!("no repo: {other:?}"),
-        }
-    }
 
     #[test]
     fn every_layout_is_a_repo_with_the_same_facts() {
         let desk = Desk::new();
         let clone = desk.clone_of("acorn/tidepool");
         let container = desk.container_of("acorn/lantern");
+        desk.git(".", "init -q --bare naked.git");
         let naked = desk.path("naked.git");
-        desk.git(".", &["init", "-q", "--bare", "naked.git"]);
-        for (path, layout) in [
-            (&clone, Layout::Clone),
-            (&container, Layout::Container),
-            (&naked, Layout::Bare),
+        for (path, layout, name) in [
+            (&clone, Layout::Clone, "tidepool"),
+            (&container, Layout::Container, "lantern"),
+            (&naked, Layout::Bare, "naked"),
         ] {
             let repo = repo(path);
-            assert_eq!((repo.layout, &repo.root), (layout, path));
+            assert_eq!((repo.layout, &repo.root, &*repo.name()), (layout, path, name));
         }
-        assert_eq!(repo(&naked).name(), "naked");
         for path in [&clone, &container] {
             let repo = repo(path);
             assert_eq!(repo.default_branch().as_deref(), Some("main"));
             assert_eq!(repo.upstream("main"), Some(("origin", "main")));
             let remote = repo.refs("refs/remotes/");
-            assert!(remote.contains(&"refs/remotes/origin/feat/reef".to_string()));
-            assert!(repo.has_ref("refs/remotes/origin/feat/reef"));
-            assert!(!repo.has_ref("refs/remotes/origin/feat"));
-            desk.git_in(path, &["pack-refs", "--all"]);
-            assert_eq!(repo.refs("refs/remotes/"), remote, "packed or not");
-            assert!(repo.has_ref("refs/remotes/origin/feat/reef"));
+            for _ in ["files", "packed"] {
+                assert_eq!(repo.refs("refs/remotes/"), remote);
+                assert!(remote.contains(&remote_ref("origin", "feat/reef")));
+                assert!(repo.has_ref(&remote_ref("origin", "feat/reef")));
+                assert!(!repo.has_ref(&remote_ref("origin", "feat")));
+                desk.git(path, "pack-refs --all");
+            }
         }
     }
 
     #[test]
     fn worktrees_are_found_wherever_they_are() {
-        let desk = Desk::new();
-        let clone = desk.clone_of("acorn/tidepool");
-        let far = desk.path("some where/else");
-        let near = desk.path("tidepool.near");
-        for (path, branch) in [(&far, "far"), (&near, "feat/near")] {
-            let path = path.to_str().expect("text");
-            desk.git_in(&clone, &["worktree", "add", "-q", "-b", branch, path]);
-        }
-        desk.git_in(&far, &["checkout", "-q", "--detach"]);
-        desk.git_in(
-            &clone,
-            &[
-                "worktree",
-                "lock",
-                "--reason",
-                "mine",
-                far.to_str().unwrap(),
-            ],
-        );
-        let repo = repo(&clone);
+        let at = Project::new();
+        let far = at.desk.folder("some where").join("else");
+        at.git("worktree add -q -b far ../far");
+        // Git finds it again by itself.
+        at.desk.rename("code/acorn/far", &far);
+        at.desk.git(&far, "worktree repair");
+        at.git("worktree add -q -b feat/near ../near");
+        let near = at.desk.path("code/acorn/near");
+        at.desk.git(&far, "checkout -q --detach");
+        at.git("worktree lock --reason mine else");
+        let repo = at.repo();
         let (found, lost) = repo.linked().expect("readable");
         assert!(lost.is_empty());
-        let paths = found.iter().map(|one| &one.path).collect::<Vec<_>>();
-        assert_eq!(paths, [&far, &near]);
-        assert!(matches!(found[0].head, Head::Detached(_)));
-        assert_eq!(found[0].locked.as_deref().map(str::trim), Some("mine"));
-        assert_eq!(found[1].branch(), Some("feat/near"));
-        assert!(found[1].changed().is_some());
-        let Found::Worktree(owner) = look(&near).expect("readable") else {
-            panic!("a worktree");
-        };
-        assert_eq!(owner.root, clone);
-        let inside = near.join("src/deep");
-        fs::create_dir_all(&inside).expect("a folder");
-        let around = Repo::around(&inside).expect("readable").expect("a repo");
-        assert_eq!(around.root, clone);
+        let [first, second] = &found[..] else { panic!("two: {found:?}") };
+        assert_eq!((&first.path, &second.path), (&near, &far));
+        assert_eq!((first.branch(), second.branch()), (Some("feat/near"), None));
+        assert_eq!(second.locked.as_deref().map(str::trim), Some("mine"));
+        assert!(first.changed().is_some());
+        assert!(matches!(look(&near), Ok(Found::Worktree(owner)) if owner.root == at.path));
+        assert_eq!(super::super::fixture::repo(&at.desk.folder(near.join("src"))).root, at.path);
 
-        // The folder goes, or something else takes its place.
-        fs::remove_dir_all(&near).expect("removed");
-        fs::create_dir_all(&near).expect("a folder");
+        // The folder goes, and something else takes its place.
+        at.desk.remove(&near);
+        at.desk.folder(&near);
         let (found, lost) = repo.linked().expect("readable");
-        let lost = lost.iter().map(|one| &one.folder).collect::<Vec<_>>();
-        assert_eq!((found.len(), lost), (1, vec![&near]));
+        assert_eq!((found.len(), lost.len(), &lost[0].folder), (1, 1, &near));
     }
 
     #[test]
     fn odd_repos_still_have_facts() {
         let desk = Desk::new();
-        // No commit yet.
-        desk.git(".", &["init", "-q", "-b", "start", "empty"]);
-        let empty = repo(&desk.path("empty"));
-        let own = empty.own().expect("a checkout");
-        assert_eq!(own.branch(), Some("start"));
-        assert!(empty.remote().is_none());
-
-        // Refs that are no files.
-        desk.git(
-            ".",
-            &[
-                "init",
-                "-q",
-                "-b",
-                "start",
-                "--ref-format=reftable",
-                "table",
-            ],
-        );
-        let table = desk.path("table");
-        desk.commit(&table, "one");
-        let table = repo(&table);
-        assert_eq!(table.own().expect("a checkout").branch(), Some("start"));
-        assert_eq!(table.refs("refs/heads/"), ["refs/heads/start"]);
-        assert!(table.has_ref("refs/heads/start"));
-
+        // No commit yet, and refs that are no files.
+        for (name, options) in [("empty", ""), ("table", "--ref-format=reftable")] {
+            desk.git(".", &format!("init -q -b start {options} {name}"));
+            let repo = repo(&desk.path(name));
+            assert_eq!(repo.own().expect("a checkout").branch(), Some("start"));
+            assert!(repo.remote().is_none() && repo.refs("refs/heads/").is_empty());
+            desk.commit(name, "one");
+            assert_eq!(repo.refs("refs/heads/"), ["refs/heads/start"]);
+            assert!(repo.has_branch("start"));
+        }
         // A `.git` that leads nowhere, and an empty one.
-        fs::create_dir_all(desk.path("lost")).expect("a folder");
-        fs::write(desk.path("lost/.git"), "gitdir: /no/such/place\n").expect("written");
-        fs::create_dir_all(desk.path("hollow/.git")).expect("a folder");
+        desk.write("lost/.git", "gitdir: /no/such/place\n");
+        desk.folder("hollow/.git");
         for name in ["lost", "hollow", "."] {
-            let found = look(&desk.path(name)).expect("readable");
-            assert!(matches!(found, Found::Nothing), "{name}");
+            assert!(matches!(look(&desk.path(name)), Ok(Found::Nothing)), "{name}");
         }
     }
 
     #[test]
     fn a_submodule_is_a_repo_of_its_own() {
-        let desk = Desk::new();
-        let clone = desk.clone_of("acorn/tidepool");
-        let other = desk.origin("acorn/lantern");
-        let other = other.to_str().expect("text");
-        let allow = "protocol.file.allow=always";
-        desk.git_in(
-            &clone,
-            &["-c", allow, "submodule", "--quiet", "add", other, "lib"],
-        );
-        let module = repo(&clone.join("lib"));
-        assert_eq!(module.root, clone.join("lib"));
-        assert_eq!(module.layout, Layout::Clone);
-        let again = Repo::of(&module.common).expect("readable");
-        assert_eq!(again.root, module.root);
+        let at = Project::new();
+        let other = at.desk.origin("acorn/lantern");
+        let add = "-c protocol.file.allow=always submodule --quiet add";
+        at.git(&format!("{add} {} lib", other.display()));
+        let module = repo(&at.path.join("lib"));
+        assert_eq!((&module.root, module.layout), (&at.path.join("lib"), Layout::Clone));
+        assert_eq!(Repo::of(&module.common).expect("readable").root, module.root);
     }
 
     #[test]
@@ -790,10 +693,14 @@ mod tests {
                     url = \"x # y\" # z\n  URL = second\n[branch \"feat/#1\"]\nremote = a\n\
                     merge = refs/heads/feat/#1\n[empty]\nflag\n";
         let config = Config::parse(text);
-        assert_eq!(config.get("core", "", "bare"), Some("true"));
-        assert_eq!(config.get("remote", "a \"b\" ]", "url"), Some("x # y"));
-        assert_eq!(config.get("branch", "feat/#1", "remote"), Some("a"));
-        assert_eq!(config.get("empty", "", "flag"), Some("true"));
+        for (section, name, key, value) in [
+            ("core", "", "bare", "true"),
+            ("remote", "a \"b\" ]", "url", "x # y"),
+            ("branch", "feat/#1", "remote", "a"),
+            ("empty", "", "flag", "true"),
+        ] {
+            assert_eq!(config.get(section, name, key), Some(value));
+        }
         assert_eq!(config.having("remote", "url").count(), 1);
     }
 }

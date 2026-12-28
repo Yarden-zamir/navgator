@@ -178,11 +178,7 @@ impl Stream {
             }
             let queue = dispatch_queue_create(c"navgator.watch".as_ptr(), ptr::null_mut());
             FSEventStreamSetDispatchQueue(stream, queue);
-            let this = Self {
-                stream,
-                queue,
-                call,
-            };
+            let this = Self { stream, queue, call };
             // Without a start, `drop` cleans up.
             (FSEventStreamStart(stream) != 0).then_some(this)
         }
@@ -246,15 +242,10 @@ mod tests {
         fs::write(root.join("a/b/x"), "").expect("written");
         // Nobody watched until here.
         let (send, news) = mpsc::channel();
-        let _stream = Stream::new(
-            std::slice::from_ref(&root),
-            0.1,
-            Some(before),
-            move |events| {
-                // The test ends before the stream does.
-                let _ = send.send(events);
-            },
-        );
+        let _stream = Stream::new(std::slice::from_ref(&root), 0.1, Some(before), move |events| {
+            // The test ends before the stream does.
+            let _ = send.send(events);
+        });
         loop {
             let events = news.recv_timeout(Duration::from_secs(60)).expect("news");
             if events.iter().any(|event| event.path == root.join("a/b")) {

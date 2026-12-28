@@ -1,11 +1,12 @@
 //! Branches without a checkout. There can be thousands, so they come only
 //! when a search asks for them.
 
+use super::items::id;
 use crate::git::read::{Layout, Repo};
 use navgator_core::{
     item::{flag, kind, Item, ItemId},
     plugin::Cancel,
-    query::{Around, Query, Test},
+    query::Query,
 };
 use std::{
     cmp::Reverse,
@@ -19,7 +20,7 @@ const LETTERS: usize = 3;
 
 pub fn search(
     items: &BTreeMap<ItemId, Item>,
-    repos: &[(Repo, ItemId)],
+    repos: &[Repo],
     text: &str,
     source: &str,
     cancel: &Cancel,
@@ -27,13 +28,11 @@ pub fn search(
     let query = Query::parse(text);
     let words = query.words().map(str::to_lowercase).collect::<Vec<_>>();
     let asked = query.terms.iter().any(|term| {
-        !term.not && matches!(&term.test, Test::Kind(kinds) if kinds.iter().any(|one| one == kind::BRANCH))
-            || !term.not && matches!(&term.test, Test::Is(one) if one == kind::BRANCH)
+        !term.not && ["is:", "kind:"].iter().any(|key| term.test.asks(key, kind::BRANCH))
     });
     if !asked && !words.iter().any(|word| word.chars().count() >= LETTERS) {
         return Vec::new();
     }
-    let sources = [source.to_string()];
     let mut found = Vec::new();
     // Two clones of one repo share their branches: a branch that is open in
     // one of them needs no worktree in the other. The clone where the user
@@ -51,7 +50,7 @@ pub fn search(
             open.insert(branch.clone());
         }
     }
-    let mut repos = repos.iter().collect::<Vec<_>>();
+    let mut repos = repos.iter().map(|repo| (repo, id(&repo.root))).collect::<Vec<_>>();
     repos.sort_by_key(|(repo, id)| {
         let trees = trees.get(id).copied().unwrap_or(0);
         (repo.layout == Layout::Clone, Reverse(trees))
@@ -60,47 +59,29 @@ pub fn search(
         if cancel.is_cancelled() {
             break;
         }
-        let Some(parent) = items.get(id) else {
+        let Some(parent) = items.get(&id) else {
             continue;
         };
-        let mut above = Vec::from_iter(
-            parent
-                .prefix
-                .as_ref()
-                .map(|prefix| prefix.trim_end_matches('/').to_string()),
-        );
-        above.push(parent.name.clone());
-        let around = Around {
-            now: 0,
-            sources: &sources,
-            above: &above,
-        };
+        let prefix = parent.prefix.as_ref().map(|prefix| prefix.trim_end_matches('/').to_string());
+        let above = Vec::from_iter(prefix.into_iter().chain([parent.name.clone()]));
         let place = above.join("/").to_lowercase();
         let fits = |branch: &str| {
             let branch = branch.to_lowercase();
             // One word can name the repo, but not all of them.
-            words
-                .iter()
-                .all(|word| branch.contains(word) || place.contains(word))
+            words.iter().all(|word| branch.contains(word) || place.contains(word))
                 && (asked || words.iter().any(|word| branch.contains(word)))
         };
         let seen = open.entry(same(parent)).or_default();
-        let (local, remote) = (repo.refs("refs/heads/"), repo.refs("refs/remotes/"));
-        let local = local
-            .iter()
-            .filter_map(|name| Some((None, name.strip_prefix("refs/heads/")?)));
-        let remote = remote.iter().filter_map(|name| {
-            let (remote, branch) = name.strip_prefix("refs/remotes/")?.split_once('/')?;
-            Some((Some(remote), branch))
-        });
-        for (remote, branch) in local.chain(remote) {
-            if !fits(branch) || seen.contains(branch) {
+        for (remote, branch) in repo.branches() {
+            if !fits(&branch) || seen.contains(&branch) {
                 continue;
             }
-            let item = item(repo, parent, remote, branch);
-            if query.filters(&item, around) {
+            let mut item = item(repo, parent, remote.as_deref(), &branch);
+            item.sources.push(source.to_string());
+            item.above.clone_from(&above);
+            if query.filters(&item, 0) {
                 found.push(item);
-                seen.insert(branch.to_string());
+                seen.insert(branch);
             }
             if found.len() == MOST {
                 return found;

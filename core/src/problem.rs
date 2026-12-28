@@ -10,7 +10,7 @@ pub struct Problem {
     pub title: String,
     /// The reason, such as the message of the tool that failed. Never put a
     /// secret in here.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub cause: Option<String>,
     /// Ways out, best first.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -22,12 +22,7 @@ pub struct Problem {
 
 impl Problem {
     pub fn new(title: impl Into<String>) -> Self {
-        Self {
-            title: title.into(),
-            cause: None,
-            fixes: Vec::new(),
-            again: false,
-        }
+        Self { title: title.into(), cause: None, fixes: Vec::new(), again: false }
     }
 
     pub fn because(mut self, cause: impl fmt::Display) -> Self {

@@ -1,9 +1,13 @@
 //! A README that works outside of GitHub: its links and pictures get full
 //! addresses.
 
-use pulldown_cmark::{Event, LinkType, Options, Parser, Tag};
+use super::said::Said;
+use crate::html;
+use base64::{prelude::BASE64_STANDARD, Engine};
+use percent_encoding::{percent_decode_str, utf8_percent_encode, AsciiSet, NON_ALPHANUMERIC};
+use pulldown_cmark::{Event, LinkType, Options, Parser, Tag, TagEnd};
 use serde_json::Value;
-use std::{collections::BTreeSet, ops::Range};
+use std::{cmp::Reverse, collections::BTreeSet, ops::Range};
 
 pub struct Readme {
     pub text: String,
@@ -18,21 +22,20 @@ pub struct Readme {
 impl Readme {
     /// The answer of `repos/{owner}/{name}/readme`.
     pub fn read(answer: &Value) -> Option<Self> {
-        let path = answer["path"].as_str()?;
-        let page = answer["html_url"].as_str()?.to_string();
+        let path = answer["path"].text()?;
+        let page = answer["html_url"].text()?;
         let text = match answer["text"].as_str() {
-            // From GraphQL.
-            Some(text) => text.as_bytes().to_vec(),
-            None => decode(answer["content"].as_str()?)?,
+            Some(from_graphql) => from_graphql.to_string(),
+            None => {
+                let lines = answer["content"].as_str()?.replace(['\n', '\r'], "");
+                String::from_utf8_lossy(&BASE64_STANDARD.decode(lines).ok()?).into_owned()
+            }
         };
         let folder = path.rfind('/').map_or("", |end| &path[..=end]);
         Some(Self {
-            root: page
-                .strip_suffix(&encode(path))
-                .unwrap_or(&page)
-                .to_string(),
-            page,
-            text: String::from_utf8_lossy(&text).into_owned(),
+            text,
+            root: page.strip_suffix(&encode(path)).unwrap_or(page).to_string(),
+            page: page.to_string(),
             folder: folder.to_string(),
         })
     }
@@ -42,43 +45,27 @@ impl Readme {
     pub fn complete(&self, picture: impl Fn(&str) -> Option<String>) -> String {
         let mut text = self.text.clone();
         let mut spots = spots(&self.text);
-        spots.sort_by_key(|spot| std::cmp::Reverse(spot.range.start));
         // From the end, so the places before stay right.
+        spots.sort_by_key(|spot| Reverse(spot.range.start));
         for spot in spots {
-            let have = &self.text[spot.range.clone()];
-            if let Some(full) = self.full(have, spot.picture, &picture) {
-                text.replace_range(spot.range, &full);
-            }
+            let link = &self.text[spot.range.clone()];
+            let full = match (self.path(link), spot.picture) {
+                (Some((path, rest)), false) => format!("{}{}{rest}", self.root, encode(&path)),
+                (Some((path, rest)), true) => picture(&path)
+                    .unwrap_or_else(|| format!("{}{}{rest}", raw(&self.root), encode(&path))),
+                // GitHub shows the picture and not its page.
+                (None, true) if link.starts_with("https://github.com/") => raw(link),
+                (None, _) => continue,
+            };
+            text.replace_range(spot.range, &full);
         }
         text
     }
 
     /// The pictures that are files of the repo.
     pub fn pictures(&self) -> BTreeSet<String> {
-        spots(&self.text)
-            .into_iter()
-            .filter(|spot| spot.picture)
-            .filter_map(|spot| self.path(&self.text[spot.range]))
-            .map(|(path, _)| path)
-            .collect()
-    }
-
-    fn full(
-        &self,
-        link: &str,
-        is_picture: bool,
-        picture: &impl Fn(&str) -> Option<String>,
-    ) -> Option<String> {
-        if let Some((path, rest)) = self.path(link) {
-            if !is_picture {
-                return Some(format!("{}{}{rest}", self.root, encode(&path)));
-            }
-            let raw = || format!("{}{}{rest}", raw(&self.root), encode(&path));
-            return Some(picture(&path).unwrap_or_else(raw));
-        }
-        // GitHub shows the picture and not its page.
-        let page = is_picture && link.starts_with("https://github.com/") && link.contains("/blob/");
-        page.then(|| raw(link))
+        let pictures = spots(&self.text).into_iter().filter(|spot| spot.picture);
+        pictures.filter_map(|spot| Some(self.path(&self.text[spot.range])?.0)).collect()
     }
 
     /// The path in the repo behind a relative link, and its `?` and `#` part.
@@ -90,20 +77,13 @@ impl Readme {
         if other {
             return None;
         }
-        let end = link.find(['?', '#']).unwrap_or(link.len());
-        let (link, rest) = link.split_at(end);
-        let start = if link.starts_with('/') {
-            ""
-        } else {
-            &self.folder
-        };
+        let (link, rest) = link.split_at(link.find(['?', '#']).unwrap_or(link.len()));
+        let start = if link.starts_with('/') { "" } else { &self.folder };
         let mut parts = Vec::new();
         for part in start.split('/').chain(link.split('/')) {
             match part {
                 "" | "." => {}
-                ".." => {
-                    parts.pop();
-                }
+                ".." => drop(parts.pop()),
                 part => parts.push(part),
             }
         }
@@ -115,44 +95,51 @@ fn raw(page: &str) -> String {
     page.replacen("/blob/", "/raw/", 1)
 }
 
+/// Where the address of a link or a picture stands.
 struct Spot {
     range: Range<usize>,
     picture: bool,
 }
 
-/// Where the addresses of links and pictures stand. Code is left alone.
+/// All of them. Code is left alone.
 fn spots(text: &str) -> Vec<Spot> {
     let options =
         Options::ENABLE_TABLES | Options::ENABLE_FOOTNOTES | Options::ENABLE_STRIKETHROUGH;
     let parser = Parser::new_ext(text, options);
     let mut spots = Vec::new();
     for (_, link) in parser.reference_definitions().iter() {
-        let range = link.span.clone();
-        if let Some(start) = text[range.clone()].find("]:") {
+        if let Some(start) = text[link.span.clone()].find("]:") {
+            let range = address(text, link.span.start + start + 2, link.span.end);
             // Links and pictures share these; the ending tells them apart.
-            let address = address(text, range.start + start + 2, range.end);
-            let picture = is_picture(&text[address.clone()]);
-            spots.push(Spot {
-                range: address,
-                picture,
-            });
+            let picture = is_picture(&text[range.clone()]);
+            spots.push(Spot { range, picture });
         }
     }
+    // How many are around it.
+    let mut quotes = 0;
     for (event, range) in parser.into_offset_iter() {
         match event {
-            Event::Start(Tag::Link { link_type, .. } | Tag::Image { link_type, .. })
-                if link_type == LinkType::Inline =>
-            {
+            Event::Start(
+                Tag::Link { link_type: LinkType::Inline, .. }
+                | Tag::Image { link_type: LinkType::Inline, .. },
+            ) => {
                 let picture = text[range.clone()].starts_with('!');
                 if let Some(start) = text[range.clone()].rfind("](") {
                     let end = range.end.saturating_sub(1);
-                    spots.push(Spot {
-                        range: address(text, range.start + start + 2, end),
-                        picture,
-                    });
+                    let range = address(text, range.start + start + 2, end);
+                    spots.push(Spot { range, picture });
                 }
             }
-            Event::Html(_) | Event::InlineHtml(_) => html(text, range, &mut spots),
+            Event::Start(Tag::HtmlBlock) | Event::InlineHtml(_) => {
+                let html = without_quotes(&text[range.clone()], quotes);
+                let found = html::tags(&html, "").flatten().filter_map(in_tag(&html));
+                spots.extend(found.map(|Spot { range: at, picture }| Spot {
+                    range: range.start + at.start..range.start + at.end,
+                    picture,
+                }));
+            }
+            Event::Start(Tag::BlockQuote(_)) => quotes += 1,
+            Event::End(TagEnd::BlockQuote(_)) => quotes -= 1,
             _ => {}
         }
     }
@@ -172,99 +159,52 @@ fn address(text: &str, from: usize, to: usize) -> Range<usize> {
     start..start + end
 }
 
-fn html(text: &str, range: Range<usize>, spots: &mut Vec<Spot>) {
-    let part = &text[range.clone()];
-    let lower = part.to_ascii_lowercase();
-    for (name, picture) in [("src", true), ("srcset", true), ("href", false)] {
-        let mut from = 0;
-        while let Some(found) = lower[from..].find(name) {
-            let at = from + found;
-            from = at + name.len();
-            let apart = lower[..at].ends_with(char::is_whitespace);
-            let Some(value) = lower[from..].trim_start().strip_prefix('=') else {
-                continue;
-            };
-            let value = value.trim_start();
-            let Some(quote) = value.chars().next().filter(|ch| matches!(ch, '"' | '\'')) else {
-                continue;
-            };
-            let start = lower.len() - value.len() + 1;
-            let Some(end) = lower[start..].find(quote) else {
-                continue;
-            };
-            from = start + end;
-            if apart {
-                // `srcset` can hold a size after the address.
-                let first = part[start..start + end].split([' ', ',']).next();
-                let end = start + first.unwrap_or_default().len();
-                spots.push(Spot {
-                    range: range.start + start..range.start + end,
-                    picture,
-                });
-            }
+/// In a quote, a line starts with a `>` that ends no tag. Spaces take their
+/// place, so everything else stays where it is.
+fn without_quotes(html: &str, quotes: usize) -> String {
+    let mut lines = html.split_inclusive('\n');
+    let mut plain = lines.next().unwrap_or_default().to_string();
+    for line in lines {
+        let rest = line.trim_start_matches([' ', '\t', '>']);
+        let start = &line[..line.len() - rest.len()];
+        plain += &start.replacen('>', " ", quotes);
+        plain += rest;
+    }
+    plain
+}
+
+/// The address in an attribute, when it has one that stands in quotes.
+fn in_tag(html: &str) -> impl Fn((String, Range<usize>)) -> Option<Spot> + '_ {
+    |(name, value)| {
+        let picture = match name.as_str() {
+            "src" | "srcset" => true,
+            "href" => false,
+            _ => return None,
+        };
+        if !html[value.end..].starts_with(['"', '\'']) {
+            return None;
         }
+        // `srcset` can hold a size after the address.
+        let end = html[value.clone()].find([' ', ',']).map_or(value.end, |end| value.start + end);
+        Some(Spot { range: value.start..end, picture })
     }
 }
 
 fn is_picture(link: &str) -> bool {
     let path = link.split(['?', '#']).next().unwrap_or_default();
-    let end = path.rsplit('.').next().unwrap_or_default();
-    ["png", "jpg", "jpeg", "gif", "svg", "webp", "avif"]
-        .iter()
-        .any(|kind| end.eq_ignore_ascii_case(kind))
+    let end = path.rsplit('.').next().unwrap_or_default().to_ascii_lowercase();
+    ["png", "jpg", "jpeg", "gif", "svg", "webp", "avif"].contains(&end.as_str())
 }
 
 /// Escape what an address may not hold, but keep `/`.
 pub fn encode(path: &str) -> String {
-    let mut out = String::new();
-    for byte in path.bytes() {
-        match byte {
-            b'a'..=b'z' | b'A'..=b'Z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' | b'/' => {
-                out.push(byte as char);
-            }
-            byte => out.push_str(&format!("%{byte:02X}")),
-        }
-    }
-    out
+    const ESCAPED: &AsciiSet =
+        &NON_ALPHANUMERIC.remove(b'-').remove(b'_').remove(b'.').remove(b'~').remove(b'/');
+    utf8_percent_encode(path, ESCAPED).to_string()
 }
 
 pub fn unescape(text: &str) -> String {
-    let bytes = text.as_bytes();
-    let mut out = Vec::new();
-    let mut at = 0;
-    while at < bytes.len() {
-        let code = (bytes[at] == b'%')
-            .then(|| text.get(at + 1..at + 3))
-            .flatten()
-            .and_then(|code| u8::from_str_radix(code, 16).ok());
-        out.push(code.unwrap_or(bytes[at]));
-        at += if code.is_some() { 3 } else { 1 };
-    }
-    String::from_utf8(out).unwrap_or_else(|_| text.to_string())
-}
-
-/// Base64 with line breaks, as GitHub sends files.
-fn decode(text: &str) -> Option<Vec<u8>> {
-    let mut out = Vec::with_capacity(text.len() / 4 * 3);
-    let (mut bits, mut count) = (0_u32, 0);
-    for byte in text.bytes() {
-        let value = match byte {
-            b'A'..=b'Z' => byte - b'A',
-            b'a'..=b'z' => byte - b'a' + 26,
-            b'0'..=b'9' => byte - b'0' + 52,
-            b'+' => 62,
-            b'/' => 63,
-            b'=' | b'\n' | b'\r' => continue,
-            _ => return None,
-        };
-        bits = bits << 6 | u32::from(value);
-        count += 6;
-        if count >= 8 {
-            count -= 8;
-            out.push((bits >> count) as u8);
-        }
-    }
-    Some(out)
+    percent_decode_str(text).decode_utf8().map_or(text.to_string(), Into::into)
 }
 
 #[cfg(test)]
@@ -315,6 +255,18 @@ mod tests {
                 format!("<p align=\"center\"><img width=\"9\" src=\"{RAW}/docs/x.png\"><a href='{BLOB}/docs/y.md'>y</a></p>"),
             ),
             (
+                "<p>\n<img\n  src=\"x.png\"\n>\n</p>",
+                format!("<p>\n<img\n  src=\"{RAW}/docs/x.png\"\n>\n</p>"),
+            ),
+            (
+                "> <p>\n> <img\n>   src=\"x.png\"\n> >\n> </p>",
+                format!("> <p>\n> <img\n>   src=\"{RAW}/docs/x.png\"\n> >\n> </p>"),
+            ),
+            (
+                "> > a <img\n> > src=\"x.png\">",
+                format!("> > a <img\n> > src=\"{RAW}/docs/x.png\">"),
+            ),
+            (
                 "<source srcset=\"x.png 2x\">",
                 format!("<source srcset=\"{RAW}/docs/x.png 2x\">"),
             ),
@@ -347,9 +299,6 @@ mod tests {
         let readme = readme("README.md", "![a](a/x.png) ![b](https://example.com/b.png)");
         assert_eq!(readme.pictures(), BTreeSet::from(["a/x.png".to_string()]));
         let done = readme.complete(|path| Some(format!("file:///cache/{path}")));
-        assert_eq!(
-            done,
-            "![a](file:///cache/a/x.png) ![b](https://example.com/b.png)"
-        );
+        assert_eq!(done, "![a](file:///cache/a/x.png) ![b](https://example.com/b.png)");
     }
 }

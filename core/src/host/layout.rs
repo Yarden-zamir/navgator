@@ -5,7 +5,7 @@
 use super::Host;
 use crate::{
     catalog::Mark,
-    config::{self, Arrangement, Config, Layout, PreviewSettings},
+    config::{Arrangement, Config, Layout, PreviewSettings},
     item::{flag, kind, Item},
     problem::Problem,
 };
@@ -23,30 +23,17 @@ pub enum Level {
 
 /// The search for the items like this one, and what to call them.
 fn alike(item: &Item) -> (String, String) {
-    let here = item.is(flag::LOCAL);
-    match item.kind.as_str() {
-        kind::REPO if here => (
-            "kind:repo is:local".to_string(),
-            "Repos on this Mac".to_string(),
-        ),
-        kind::REPO => (
-            "kind:repo !is:local".to_string(),
-            "Repos elsewhere".to_string(),
-        ),
-        kind::BRANCH => ("kind:branch".to_string(), "Branches".to_string()),
+    let (when, name) = match item.kind.as_str() {
+        kind::REPO if item.is(flag::LOCAL) => ("kind:repo is:local", "Repos on this Mac"),
+        kind::REPO => ("kind:repo !is:local", "Repos elsewhere"),
+        kind::BRANCH => ("kind:branch", "Branches"),
         other => {
-            let mut letters = other.chars();
-            let first = letters.next().map(|one| one.to_uppercase().to_string());
-            (
-                format!("kind:{other}"),
-                format!("{}{}s", first.unwrap_or_default(), letters.as_str()),
-            )
+            let first = other.chars().next().map_or(0, char::len_utf8);
+            let (first, rest) = other.split_at(first);
+            return (format!("kind:{other}"), format!("{}{rest}s", first.to_uppercase()));
         }
-    }
-}
-
-fn fits(layout: &Layout, item: &Item) -> bool {
-    config::when(&layout.when).matches(item, Default::default())
+    };
+    (when.to_string(), name.to_string())
 }
 
 /// Write these rows down for a level of the config, or say nothing there.
@@ -55,37 +42,30 @@ fn say(preview: &mut PreviewSettings, level: &Level, rows: Option<Arrangement>) 
         return preview.set(rows.unwrap_or_default());
     };
     let at = preview.layouts.iter().position(|one| one.when == *when);
-    match (at, rows) {
-        (Some(at), Some(rows)) => preview.layouts[at].set(rows),
-        (None, Some(rows)) => {
-            let mut layout = Layout {
-                when: when.clone(),
-                ..Layout::default()
-            };
-            layout.set(rows);
-            preview.layouts.push(layout);
-        }
-        (Some(at), None) => drop(preview.layouts.remove(at)),
-        (None, None) => {}
-    }
+    let Some(rows) = rows else {
+        preview.layouts.extract_if(.., |one| one.when == *when).next();
+        return;
+    };
+    let at = at.unwrap_or_else(|| {
+        preview.layouts.push(Layout { when: when.clone(), ..Layout::default() });
+        preview.layouts.len() - 1
+    });
+    preview.layouts[at].set(rows);
 }
 
 impl Host {
     /// The levels of an item with their names, the closest first.
     pub fn levels(&self, item: &Item) -> [(Level, String); 3] {
-        let config = self.config();
         let (own, name) = alike(item);
         // One that the user wrote for such items is as good as ours.
-        let there = config.preview.layouts.iter().rev();
-        let like = match there.clone().find(|one| fits(one, item)) {
-            Some(layout) if layout.when != own => {
-                (Level::Like(layout.when.clone()), { layout.when.clone() })
-            }
-            _ => (Level::Like(own), name),
+        let config = self.config();
+        let like = match config.preview.layout(item) {
+            Some(layout) if layout.when != own => (layout.when.clone(), layout.when.clone()),
+            _ => (own, name),
         };
         [
             (Level::Item, format!("Only {}", item.name)),
-            like,
+            (Level::Like(like.0), like.1),
             (Level::All, "All items".to_string()),
         ]
     }
@@ -96,8 +76,7 @@ impl Host {
             return (Level::Item, own);
         }
         let preview = &self.config().preview;
-        // As with rules, a later one counts more.
-        match preview.layouts.iter().rev().find(|one| fits(one, item)) {
+        match preview.layout(item) {
             Some(layout) => (Level::Like(layout.when.clone()), layout.rows()),
             None => (Level::All, preview.rows()),
         }
@@ -138,8 +117,7 @@ impl Host {
         }
         if *level == Level::All {
             // Several can fit, and each of them would hide the change.
-            let config = self.config();
-            for layout in config.preview.layouts.iter().filter(|one| fits(one, item)) {
+            while let Some(layout) = self.config().preview.layout(item) {
                 self.set_layout(item, &Level::Like(layout.when.clone()), None)?;
             }
         }

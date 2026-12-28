@@ -43,10 +43,7 @@ pub fn perform(
 ) {
     if is_offscreen() {
         let program = matches!(effect, Effect::Launch { .. } | Effect::Terminal { .. });
-        PERFORMED
-            .lock()
-            .expect("no thread panics with the lock")
-            .push(effect);
+        PERFORMED.lock().expect("no thread panics with the lock").push(effect);
         if !program || !STAY_OPEN.load(Ordering::SeqCst) {
             done(Ok(String::new()));
         }
@@ -68,16 +65,8 @@ pub fn perform(
 
 fn run(effect: &Effect, terminal: Option<Vec<String>>) -> Result<(), Problem> {
     match effect {
-        Effect::Launch {
-            program,
-            args,
-            folder,
-        } => launch(program, args, folder.as_deref()),
-        Effect::Terminal {
-            program,
-            args,
-            folder,
-        } => {
+        Effect::Launch { program, args, folder } => launch(program, args, folder.as_deref()),
+        Effect::Terminal { program, args, folder } => {
             let text = match program {
                 Some(program) => script(program, args, folder.as_deref()),
                 None => shell_script(folder.as_deref().unwrap_or("~")),
@@ -96,11 +85,9 @@ fn open(url: &str) -> Result<(), Problem> {
         let url = NSURL::URLWithString(&NSString::from_str(url));
         url.is_some_and(|url| NSWorkspace::sharedWorkspace().openURL(&url))
     });
-    match opened {
-        true => Ok(()),
-        false => Err(Problem::new("Cannot open the address")
-            .because(format!("No app on this Mac opens {url}"))),
-    }
+    opened.then_some(()).ok_or_else(|| {
+        Problem::new("Cannot open the address").because(format!("No app on this Mac opens {url}"))
+    })
 }
 
 /// Takes what a program says. A pipe would end the program when the app quits
@@ -133,52 +120,42 @@ fn read_end(paper: &File) -> String {
 /// Run a program to its end, whenever that is. Its last words explain a
 /// failure.
 fn launch(program: &str, args: &[String], folder: Option<&str>) -> Result<(), Problem> {
+    let cannot = || Problem::new(format!("Cannot run {program}"));
     let mut command = Command::new(program);
     command.args(args).stdin(Stdio::null());
     if let Some(folder) = folder {
         if !Path::new(folder).is_dir() {
-            return Err(Problem::new(format!("Cannot run {program}"))
-                .because(format!("The folder {folder} is gone.")));
+            return Err(cannot().because(format!("The folder {folder} is gone.")));
         }
         command.current_dir(folder);
     }
     let papers = paper().and_then(|out| {
         let err = paper()?;
         // Not in the group of the app, which macOS can end as a whole.
-        command
-            .process_group(0)
-            .stdout(out.try_clone()?)
-            .stderr(err.try_clone()?);
+        command.process_group(0).stdout(out.try_clone()?).stderr(err.try_clone()?);
         Ok([err, out])
     });
-    let papers =
-        papers.map_err(|error| Problem::new(format!("Cannot run {program}")).because(error))?;
+    let papers = papers.map_err(|error| cannot().because(error))?;
     let status = command.status().map_err(|error| {
-        let title = if error.kind() == std::io::ErrorKind::NotFound {
-            format!("{program} is not installed")
-        } else {
-            format!("Cannot run {program}")
-        };
-        Problem::new(title).because(error)
+        let missing = error.kind() == std::io::ErrorKind::NotFound;
+        let problem =
+            if missing { Problem::new(format!("{program} is not installed")) } else { cannot() };
+        problem.because(error)
     })?;
     if status.success() {
         return Ok(());
     }
     let said = papers.iter().map(read_end).find(|text| !text.is_empty());
     let lines = said.unwrap_or_else(|| status.to_string());
-    let last = lines.lines().rev().take(12).collect::<Vec<_>>();
-    let last = last.into_iter().rev().collect::<Vec<_>>().join("\n");
-    Err(Problem::new(format!("{program} failed"))
-        .because(last)
-        .try_again())
+    let lines = lines.lines().collect::<Vec<_>>();
+    let last = lines[lines.len().saturating_sub(12)..].join("\n");
+    Err(Problem::new(format!("{program} failed")).because(last).try_again())
 }
 
 fn in_terminal(text: &str, template: Option<Vec<String>>) -> Result<(), Problem> {
     let script = write_script(text)?;
     let template = template.unwrap_or_else(default_terminal);
-    let mut parts = template
-        .iter()
-        .map(|part| part.replace("{script}", &script.to_string_lossy()));
+    let mut parts = template.iter().map(|part| part.replace("{script}", &script.to_string_lossy()));
     let program = parts.next().ok_or_else(|| {
         Problem::new("There is no terminal to open").because("app.terminal in the config is empty")
     })?;
@@ -219,11 +196,8 @@ fn shell_script(folder: &str) -> String {
 }
 
 fn script(command: &str, args: &[String], dir: Option<&str>) -> String {
-    let line = std::iter::once(command)
-        .chain(args.iter().map(String::as_str))
-        .map(shell_quote)
-        .collect::<Vec<_>>()
-        .join(" ");
+    let parts = std::iter::once(command).chain(args.iter().map(String::as_str));
+    let line = parts.map(shell_quote).collect::<Vec<_>>().join(" ");
     let cd = dir.map_or_else(String::new, |dir| {
         format!("cd -- {} || {{ read -r; exit 1; }}\n", shell_quote(dir))
     });
@@ -243,16 +217,9 @@ mod tests {
 
     #[test]
     fn terminal_scripts_quote_every_part() {
-        let text = script(
-            "claude",
-            &["it's", "$(rm -rf x)"].map(str::to_string),
-            Some("/tmp/a b"),
-        );
+        let text = script("claude", &["it's", "$(rm -rf x)"].map(str::to_string), Some("/tmp/a b"));
         assert!(text.contains("cd -- '/tmp/a b' || "));
-        assert!(
-            text.contains("\n'claude' 'it'\\''s' '$(rm -rf x)'\ncode=$?\n"),
-            "{text}"
-        );
+        assert!(text.contains("\n'claude' 'it'\\''s' '$(rm -rf x)'\ncode=$?\n"), "{text}");
     }
 
     #[test]
@@ -272,10 +239,7 @@ mod tests {
             .output()
             .expect("zsh runs");
         let real = fs::canonicalize(&folder).expect("the folder");
-        assert_eq!(
-            String::from_utf8_lossy(&output.stdout).trim(),
-            real.to_string_lossy()
-        );
+        assert_eq!(String::from_utf8_lossy(&output.stdout).trim(), real.to_string_lossy());
         assert!(!script.exists(), "the script removes itself");
         fs::remove_dir_all(&folder).expect("clean up");
     }

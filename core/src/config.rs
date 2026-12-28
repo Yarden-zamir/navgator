@@ -2,15 +2,15 @@
 
 use crate::{
     command::{Command, Keymap},
-    item::Icon,
-    plugin::{Action, Field},
+    item::{Icon, Item},
+    plugin::{Action, Field, Scan},
     problem::Problem,
     query::Query,
 };
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
-use std::collections::BTreeMap;
+use std::{collections::BTreeMap, fmt::Display};
 
 pub const FILE: &str = "config.toml";
 
@@ -65,12 +65,7 @@ pub struct Look {
 
 impl Default for Look {
     fn default() -> Self {
-        Self {
-            theme: "quiet".to_string(),
-            mode: Mode::Auto,
-            density: Density::Normal,
-            size: 14.,
-        }
+        Self { theme: "quiet".to_string(), mode: Mode::Auto, density: Density::Normal, size: 14. }
     }
 }
 
@@ -106,11 +101,7 @@ pub struct App {
 
 impl Default for App {
     fn default() -> Self {
-        Self {
-            hotkey: "alt+space".to_string(),
-            hide_on_blur: true,
-            terminal: None,
-        }
+        Self { hotkey: "alt+space".to_string(), hide_on_blur: true, terminal: None }
     }
 }
 
@@ -174,15 +165,17 @@ impl Default for PreviewSettings {
 
 impl PreviewSettings {
     pub fn rows(&self) -> Arrangement {
-        Arrangement {
-            off: self.off.clone(),
-            top: self.top.clone(),
-            bottom: self.bottom.clone(),
-        }
+        Arrangement { off: self.off.clone(), top: self.top.clone(), bottom: self.bottom.clone() }
     }
 
     pub fn set(&mut self, rows: Arrangement) {
         (self.off, self.top, self.bottom) = (rows.off, rows.top, rows.bottom);
+    }
+
+    /// The one for this item. As with rules, a later one counts more.
+    pub fn layout(&self, item: &Item) -> Option<&Layout> {
+        let mut layouts = self.layouts.iter().rev();
+        layouts.find(|layout| when(&layout.when).matches(item, 0))
     }
 
     /// The seconds of `remember`. `None` when it is off.
@@ -207,11 +200,7 @@ pub struct Layout {
 
 impl Layout {
     pub fn rows(&self) -> Arrangement {
-        Arrangement {
-            off: self.off.clone(),
-            top: self.top.clone(),
-            bottom: self.bottom.clone(),
-        }
+        Arrangement { off: self.off.clone(), top: self.top.clone(), bottom: self.bottom.clone() }
     }
 
     pub fn set(&mut self, rows: Arrangement) {
@@ -272,12 +261,12 @@ impl Arrangement {
 }
 
 /// One place to get items from. The other keys belong to the plugin.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct Source {
     /// The plugin that knows how to list it, such as folders or github.
     pub plugin: String,
     /// A name for `in:`. The default is the plugin id.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub name: Option<String>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub off: bool,
@@ -391,6 +380,12 @@ impl Source {
     pub fn name(&self) -> &str {
         self.name.as_deref().unwrap_or(&self.plugin)
     }
+
+    /// A look at all of it.
+    pub fn scan(&self) -> Scan {
+        let options = Value::Object(self.options.clone());
+        Scan { source: self.name().to_string(), options, ..Scan::default() }
+    }
 }
 
 impl Config {
@@ -415,15 +410,14 @@ impl Config {
     /// Read and check a config file. A part that it leaves out has its
     /// default.
     pub fn parse(text: &str) -> Result<Self, Problem> {
-        let bad = |cause: String| Problem::new("The config has a mistake").because(cause);
         // From the text, so that a mistake names its line.
-        let given = toml::from_str::<toml::Table>(text).map_err(|error| bad(error.to_string()))?;
+        let given = toml::from_str::<toml::Table>(text).map_err(mistake)?;
         if is_old(&given) {
             return Err(Problem::new("This config is from an older navgator")
                 .because("Its format is new. Start with a new one (in a terminal: navgator config fresh). The old file stays beside it.")
                 .fix(Action::command(Command::FreshConfig)));
         }
-        let mut config = toml::from_str::<Self>(text).map_err(|error| bad(error.to_string()))?;
+        let mut config = toml::from_str::<Self>(text).map_err(mistake)?;
         let default = toml::from_str::<Self>(include_str!("default.toml"))
             .expect("the default config is valid");
         if !given.contains_key("sources") {
@@ -440,11 +434,11 @@ impl Config {
         };
         let remember = &config.preview.remember;
         if remember != "off" && config.preview.remembers().is_none() {
-            return Err(bad(format!(
+            return Err(mistake(format!(
                 "preview.remember is {remember:?}, but it needs a time such as 30m, 1h or 7d, or off"
             )));
         }
-        config.keymap().map_err(bad)?;
+        config.keymap().map_err(mistake)?;
         Ok(config)
     }
 
@@ -464,12 +458,13 @@ impl Config {
     }
 }
 
+fn mistake(cause: impl Display) -> Problem {
+    Problem::new("The config has a mistake").because(cause)
+}
+
 /// Up to version 0.13: folders were in `[paths]`, and actions in a table.
 fn is_old(given: &toml::Table) -> bool {
-    let old = |key: &str| given.contains_key(key);
-    old("paths")
-        || old("ui")
-        || old("web")
+    ["paths", "ui", "web"].iter().any(|key| given.contains_key(*key))
         || given.get("actions").is_some_and(toml::Value::is_table)
 }
 
@@ -497,38 +492,34 @@ mod tests {
 
     #[test]
     fn previews_have_two_rows_and_an_order() {
-        let list = |text: &str| {
-            text.split_whitespace()
-                .map(str::to_string)
-                .collect::<Vec<_>>()
-        };
+        let list = |text: &str| text.split_whitespace().map(str::to_string).collect::<Vec<_>>();
         let mut rows = Arrangement::default();
-        rows.arrange(&list("readme files"), &list("git"), false);
-        assert_eq!(
-            (rows.top.join(" "), rows.bottom.join(" ")),
-            (String::new(), "git".into())
-        );
-        assert!(rows.is_below("git") && !rows.is_below("readme"));
-        assert_eq!((rows.place("git"), rows.place("readme")), (Some(0), None));
-        rows.arrange(&list("files readme"), &list("git"), true);
-        assert_eq!(rows.place("readme"), Some(1));
-        // An item without files changes nothing for those that have some.
-        rows.arrange(&list("cargo readme"), &list("hub git"), true);
-        assert_eq!(rows.top, list("files cargo readme"));
-        assert_eq!(rows.bottom, list("hub git"));
-        rows.arrange(&list("readme git"), &list("hub"), true);
-        assert_eq!(rows.top, list("files cargo readme git"));
-        assert_eq!(rows.bottom, list("hub"));
+        for (top, bottom, order, then) in [
+            ("readme files", "git", false, ("", "git")),
+            ("files readme", "git", true, ("files readme", "git")),
+            // An item without files changes nothing for those that have some.
+            ("cargo readme", "hub git", true, ("files cargo readme", "hub git")),
+            ("readme git", "hub", true, ("files cargo readme git", "hub")),
+        ] {
+            rows.arrange(&list(top), &list(bottom), order);
+            assert_eq!((rows.top.join(" ").as_str(), rows.bottom.join(" ").as_str()), then);
+        }
+        assert!(rows.is_below("hub") && !rows.is_below("readme"));
+        assert_eq!(["hub", "readme", "new"].map(|key| rows.place(key)), [Some(0), Some(2), None]);
     }
 
     #[test]
-    fn the_default_and_an_empty_file_work() {
+    fn a_part_that_is_not_there_has_its_default() {
         let config = Config::default();
         assert!(!config.sources.is_empty() && !config.rules.is_empty());
-        assert_eq!(Config::parse("").expect("an empty file"), config);
         for rule in &config.rules {
             assert_eq!(when(&rule.when).to_string(), rule.when, "no lost term");
         }
+        let text = "[[sources]]\nplugin = \"folders\"\npath = \"~/tide\"\n";
+        let own = Config::parse(text).expect("valid");
+        assert_eq!((own.sources.len(), own.sources[0].name()), (1, "folders"));
+        assert_eq!(own.sources[0].options["path"], "~/tide", "the keys of its plugin stay");
+        assert_eq!(own.rules, config.rules);
     }
 
     #[test]
@@ -537,6 +528,7 @@ mod tests {
             ("[look]\nthem = \"x\"\n", "them"),
             ("[keys]\n\"cmd+\" = \"open\"\n", "cmd+"),
             ("[[rules]]\nwen = \"x\"\n", "wen"),
+            ("[preview]\nremember = \"long\"\n", "long"),
         ] {
             let problem = Config::parse(text).expect_err(text);
             assert!(problem.to_string().contains(part), "{problem}");
@@ -544,34 +536,13 @@ mod tests {
     }
 
     #[test]
-    fn a_source_keeps_the_keys_of_its_plugin() {
-        let text = "[[sources]]\nplugin = \"folders\"\npath = \"~/code\"\n";
-        let config = Config::parse(text).expect("valid");
-        assert_eq!(config.sources.len(), 1);
-        assert_eq!(config.sources[0].name(), "folders");
-        assert_eq!(config.sources[0].options["path"], "~/code");
-        assert!(
-            !config.rules.is_empty(),
-            "the other parts keep their default"
-        );
-    }
-
-    #[test]
     fn a_text_size_that_nobody_can_read_keeps_the_rest() {
-        for (size, used) in [
-            ("0", 8.),
-            ("-10", 8.),
-            ("900", 40.),
-            ("inf", 40.),
-            ("nan", 14.),
-            ("17.5", 17.5),
-        ] {
+        for (size, used) in
+            [("0", 8.), ("-10", 8.), ("900", 40.), ("inf", 40.), ("nan", 14.), ("17.5", 17.5)]
+        {
             let text = format!("[look]\nsize = {size}\ntheme = \"console\"\n");
-            let config = Config::parse(&text).expect("the rest works");
-            assert_eq!(
-                (config.look.size, config.look.theme.as_str()),
-                (used, "console")
-            );
+            let look = Config::parse(&text).expect("the rest works").look;
+            assert_eq!((look.size, look.theme.as_str()), (used, "console"));
         }
     }
 }

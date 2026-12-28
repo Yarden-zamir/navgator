@@ -13,10 +13,7 @@ pub struct Logos {
 
 impl Logos {
     pub fn new(svg: SvgRenderer) -> Self {
-        Self {
-            svg,
-            drawn: Mutex::default(),
-        }
+        Self { svg, drawn: Mutex::default() }
     }
 }
 
@@ -36,14 +33,8 @@ impl Pictures for Logos {
             return Some(known.clone());
         }
         let svg = logo::at(url)?.as_bytes();
-        let image = self
-            .svg
-            .render_single_frame(svg, px as f32 / logo::SIDE)
-            .ok()?;
-        let picture = Picture {
-            image,
-            shade: Shade::Any,
-        };
+        let image = self.svg.render_single_frame(svg, px as f32 / logo::SIDE).ok()?;
+        let picture = Picture { image, shade: Shade::Any };
         drawn.insert((url.clone(), px), picture.clone());
         Some(picture)
     }

@@ -52,25 +52,16 @@ pub fn send(path: &Path, request: &remote::Request) -> Result<Option<Reply>, Pro
     let failed = |error: std::io::Error| problem("The running app does not answer", path, error);
     let mut stream = match UnixStream::connect(path) {
         Ok(stream) => stream,
-        Err(error)
-            if matches!(
-                error.kind(),
-                ErrorKind::NotFound | ErrorKind::ConnectionRefused
-            ) =>
-        {
-            return Ok(None)
-        }
-        Err(error) => return Err(failed(error)),
+        Err(error) => match error.kind() {
+            ErrorKind::NotFound | ErrorKind::ConnectionRefused => return Ok(None),
+            _ => return Err(failed(error)),
+        },
     };
-    stream
-        .set_read_timeout(Some(Duration::from_secs(5)))
-        .map_err(failed)?;
+    stream.set_read_timeout(Some(Duration::from_secs(5))).map_err(failed)?;
     let text = serde_json::to_string(request).expect("a request is JSON");
     writeln!(stream, "{text}").map_err(failed)?;
     let mut line = String::new();
-    BufReader::new(stream)
-        .read_line(&mut line)
-        .map_err(failed)?;
+    BufReader::new(stream).read_line(&mut line).map_err(failed)?;
     serde_json::from_str(&line)
         .map(Some)
         .map_err(|error| problem("The running app gave a strange answer", path, error))
@@ -100,22 +91,16 @@ fn serve(mut stream: UnixStream, requests: &UnboundedSender<Request>) {
     // macOS refuses a timeout on a stream that the sender already closed. Its
     // text is complete then, so the read cannot wait.
     let _ = stream.set_read_timeout(Some(Duration::from_secs(1)));
-    let reply = match read(&stream) {
-        Ok(request) => {
-            let (answer, wait) = channel();
-            let request = Request::from_remote(
-                request,
-                // The sender may be gone by now.
-                Box::new(move |reply| drop(answer.send(reply))),
-            );
-            match requests.send(request) {
-                // Without an answer, the user did not choose.
-                Ok(()) => wait.recv().unwrap_or(Reply::Cancelled),
-                Err(_) => Reply::Failed(Problem::new("The app is closing")),
-            }
+    let reply = read(&stream).map_or_else(Reply::Failed, |request| {
+        let (answer, wait) = channel();
+        // The sender may be gone by now.
+        let answer = Box::new(move |reply| drop(answer.send(reply)));
+        match requests.send(Request::from_remote(request, answer)) {
+            // Without an answer, the user did not choose.
+            Ok(()) => wait.recv().unwrap_or(Reply::Cancelled),
+            Err(_) => Reply::Failed(Problem::new("The app is closing")),
         }
-        Err(problem) => Reply::Failed(problem),
-    };
+    });
     let text = serde_json::to_string(&reply).expect("a reply is JSON");
     // A sender that is gone needs no answer.
     let _ = writeln!(stream, "{text}");
@@ -168,22 +153,14 @@ mod tests {
             let query = query.to_string();
             send(&path, &remote::Request::Pick { query })
         };
-        assert_eq!(
-            pick("tide"),
-            Ok(Some(Reply::Picked("/code/tidepool".to_string())))
-        );
+        assert_eq!(pick("tide"), Ok(Some(Reply::Picked("/code/tidepool".to_string()))));
         assert_eq!(pick("reef"), Ok(Some(Reply::Cancelled)));
         let make = |text: &str| {
-            let request = remote::Request::Make {
-                text: text.to_string(),
-                path: Some("/code".to_string()),
-            };
+            let request =
+                remote::Request::Make { text: text.to_string(), path: Some("/code".to_string()) };
             send(&path, &request)
         };
-        assert_eq!(
-            make("tide"),
-            Ok(Some(Reply::Made("/code/tide".to_string())))
-        );
+        assert_eq!(make("tide"), Ok(Some(Reply::Made("/code/tide".to_string()))));
         assert_eq!(make("reef"), Ok(Some(Reply::Cancelled)));
         assert_eq!(send(&path, &remote::Request::Show), Ok(Some(Reply::Opened)));
         // One that hangs up without waiting still arrives.

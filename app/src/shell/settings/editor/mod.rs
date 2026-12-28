@@ -4,64 +4,94 @@
 
 mod draw;
 mod find;
+mod forms;
 mod save;
 
 pub(super) use save::remove;
 
 use super::{
     keys::{command_at, Took},
-    own,
-    trial::{Answer, Trial},
+    later::Later,
+    trial::Trial,
+    SettingsEvent,
 };
 use crate::shell::{
-    config::Edits,
+    config::{entries, Edits},
     form::{
         fields::Fields,
         filled::Filled,
-        plan::{Plan, Shape},
+        plan::Shape,
         recorder::{self, Ask, Heard},
     },
 };
-use find::Found;
 use gpui::{App, Context, Entity, EventEmitter, ScrollHandle, Task, Window};
 use gpui_component::input::InputState;
 use navgator_core::{
+    catalog::Catalog,
     command::{Bound, Chord, Command},
-    config::UserAction,
+    config::{Config, UserAction},
     host::Host,
     item::{Item, ItemId},
     list::{self, Matches},
-    plugin::{Effect, Suggestion},
     problem::Problem,
     rebind::Owner,
 };
 use serde_json::{json, Map, Value};
 use std::{collections::BTreeMap, sync::Arc};
-use tokio::sync::mpsc::{unbounded_channel, UnboundedSender};
 
-/// What the form is for. `at` is the place of the entry in its list, `None` for
-/// a new one.
+/// What the form is for.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Edit {
-    Source {
-        plugin: String,
-        at: Option<usize>,
-    },
-    Rule {
-        at: Option<usize>,
-    },
-    Action {
-        at: Option<usize>,
-    },
-    Preview {
-        at: Option<usize>,
-    },
+    /// A new entry of this list of the config, and what it starts with.
+    New(&'static str, Value),
+    /// An entry of this list, as the config has it.
+    Entry(&'static str, Value),
     /// `[plugins.<id>]`
     Plugin(String),
     NewPlugin,
     /// Find out why an item does not show.
     Lookup,
     Terminal,
+}
+
+impl Edit {
+    pub fn source(plugin: &str) -> Self {
+        Self::New("sources", json!({ "plugin": plugin }))
+    }
+
+    /// The action of the user with this id, or a new one.
+    pub fn action(config: &Config, id: Option<&str>) -> Self {
+        let mut all = entries(config, "actions").into_iter();
+        let known = id.and_then(|id| all.find(|one| one["id"] == id));
+        known.map_or(Self::New("actions", json!({})), |was| Self::Entry("actions", was))
+    }
+
+    /// Of a source.
+    pub(super) fn plugin(&self) -> Option<&str> {
+        match self {
+            Self::New("sources", was) | Self::Entry("sources", was) => was["plugin"].as_str(),
+            _ => None,
+        }
+    }
+
+    pub fn is_new(&self) -> bool {
+        matches!(self, Self::New(..) | Self::NewPlugin)
+    }
+
+    fn entry(&self) -> Map<String, Value> {
+        match self {
+            Self::New(_, was) | Self::Entry(_, was) => was.as_object().cloned(),
+            _ => None,
+        }
+        .unwrap_or_default()
+    }
+
+    fn text(&self, key: &str) -> Option<&str> {
+        match self {
+            Self::New(_, was) | Self::Entry(_, was) => was[key].as_str(),
+            _ => None,
+        }
+    }
 }
 
 /// What the owner of the editor has to do.
@@ -73,17 +103,9 @@ pub enum EditorEvent {
     Closed,
     /// Another field has the keyboard.
     Focus,
-    Do(Effect),
-    Say(String),
-    /// Select this item in the list.
-    Go(ItemId),
+    Tell(SettingsEvent),
     /// Show where the items come from.
     Sources,
-}
-
-pub(super) enum News {
-    Trial(u64, Answer),
-    Suggested(u64, Vec<Suggestion>),
 }
 
 pub struct Editor {
@@ -91,117 +113,62 @@ pub struct Editor {
     edits: Edits,
     pub edit: Edit,
     pub fields: Fields,
-    /// The entry as it was.
-    old: Map<String, Value>,
-    /// Where it is in its list since it was saved.
-    pub place: Option<usize>,
+    /// The keys that the action had.
+    had: Value,
     /// Who had the new keys when the user gave them to this action.
     seen: BTreeMap<Chord, Vec<Owner>>,
+    /// The row of the entry since it was saved.
+    pub(super) saved: Option<String>,
     /// What an action can be tried on.
     item: Option<Arc<Item>>,
     /// Quiet lines above the fields.
-    about: Vec<(&'static str, String)>,
+    pub(super) about: Vec<(&'static str, String)>,
     pub problem: Option<Problem>,
     pub trial: Option<Trial>,
+    /// The list that the answers of the lookup come from.
+    looked: Arc<Catalog>,
     /// What the search in the form finds.
     pub matches: Option<Matches>,
-    found: Vec<Found>,
-    /// Its owner has no place for them.
-    has_buttons: bool,
+    /// `false` when its owner has a place for them.
+    pub has_buttons: bool,
     /// The user pressed "Try it" once on something that asks first.
     sure: bool,
-    pub(super) news: UnboundedSender<News>,
+    pub(super) later: Later<Self>,
     pub(super) _wait: Option<Task<()>>,
 }
 
 impl EventEmitter<EditorEvent> for Editor {}
 
-impl Edit {
-    /// The list in the config and the place in it.
-    pub fn entry(&self) -> Option<(&'static str, Option<usize>)> {
-        match self {
-            Self::Source { at, .. } => Some(("sources", *at)),
-            Self::Rule { at } => Some(("rules", *at)),
-            Self::Action { at } => Some(("actions", *at)),
-            Self::Preview { at } => Some(("previews", *at)),
-            _ => None,
-        }
-    }
-
-    pub fn is_new(&self) -> bool {
-        matches!(self.entry(), Some((_, None))) || *self == Self::NewPlugin
-    }
-
-    /// The start of the keys of its rows.
-    pub(super) fn row(&self) -> &'static str {
-        match self {
-            Self::Source { .. } => "source",
-            Self::Rule { .. } => "rule",
-            Self::Action { .. } => "action",
-            Self::Preview { .. } => "preview",
-            _ => "",
-        }
-    }
-}
-
-/// What an editor starts with.
-pub struct Start {
-    pub edit: Edit,
-    pub plans: Vec<Plan>,
-    pub old: Map<String, Value>,
-    pub item: Option<Arc<Item>>,
-    pub about: Vec<(&'static str, String)>,
-    pub scroll: ScrollHandle,
-    pub has_buttons: bool,
-}
-
 impl Editor {
     pub fn new(
         host: Arc<Host>,
         edits: Edits,
-        start: Start,
+        edit: Edit,
+        item: Option<Arc<Item>>,
+        scroll: ScrollHandle,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        let (news, mut incoming) = unbounded_channel();
-        cx.spawn(async move |this, cx| {
-            while let Some(news) = incoming.recv().await {
-                let heard = this.update(cx, |this, cx| {
-                    match news {
-                        News::Trial(turn, answer) => {
-                            if let Some(trial) = this.trial.as_mut().filter(|one| one.turn == turn)
-                            {
-                                trial.hear(answer);
-                            }
-                        }
-                        News::Suggested(turn, all) => this.suggested(turn, all),
-                    }
-                    cx.notify();
-                });
-                if heard.is_err() {
-                    return;
-                }
-            }
-        })
-        .detach();
-        let fields = Fields::new(start.plans, &start.old, start.scroll, window, cx);
+        let (plans, old) = edit.form(&host, item.is_some());
+        let fields = Fields::new(plans, &old, scroll, window, cx);
+        let keys = fields.all.iter().find(|field| field.plan.shape == Shape::Keys);
         let mut editor = Self {
             host,
             edits,
-            edit: start.edit,
+            edit,
+            had: keys.map(|field| field.value.clone()).unwrap_or_default(),
             fields,
-            old: start.old,
-            place: None,
             seen: BTreeMap::new(),
-            item: start.item,
-            about: start.about,
+            saved: None,
+            item,
+            about: Vec::new(),
             problem: None,
             trial: None,
+            looked: Arc::default(),
             matches: None,
-            found: Vec::new(),
-            has_buttons: start.has_buttons,
+            has_buttons: true,
             sure: false,
-            news,
+            later: Later::new(cx),
             _wait: None,
         };
         editor.ask(true, window, cx);
@@ -219,64 +186,45 @@ impl Editor {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Took {
+        cx.notify();
         let command = command_at(recorder::IN_FORMS, chords, cx);
-        match self.fields.asks.clone() {
-            Some(Ask::Press) => {
-                self.record(chords, cx);
-                return Took::Yes;
-            }
-            Some(Ask::Taken(_)) => {
-                match recorder::answer(command) {
-                    Some(true) => self.press(self.fields.active, window, cx),
-                    Some(false) => self.fields.asks = None,
-                    None => {}
-                }
-                cx.notify();
-                return Took::Yes;
-            }
-            None => {}
-        }
-        match command {
-            Some(Command::Bigger | Command::Smaller | Command::NormalSize | Command::Leave) => {
-                return Took::No;
-            }
-            Some(Command::Back) => {
+        match (&self.fields.asks, command) {
+            (Some(Ask::Press), _) => self.record(chords, cx),
+            (Some(Ask::Taken(_)), _) => match recorder::answer(command) {
+                Some(true) => self.press(self.fields.active, window, cx),
+                Some(false) => self.fields.asks = None,
+                None => {}
+            },
+            (
+                _,
+                Some(Command::Bigger | Command::Smaller | Command::NormalSize | Command::Leave),
+            ) => return Took::No,
+            (_, Some(Command::Back)) => {
                 if !self.fields.suggestions.leave() {
                     cx.emit(EditorEvent::Closed);
                 }
-                cx.notify();
-                return Took::Yes;
             }
             // There is nothing to save, so Enter is for the first answer.
-            Some(Command::Confirm)
+            (_, Some(Command::Confirm))
                 if self.edit == Edit::Lookup && self.fields.suggestions.picked.is_none() =>
             {
                 self.accept(0, window, cx);
-                return Took::Yes;
             }
-            _ => {}
+            _ => {
+                let did = self.fields.key(command, &chords[0]);
+                if !self.did(did, window, cx) {
+                    return Took::Text;
+                }
+            }
         }
-        let did = self.fields.key(command, &chords[0]);
-        if self.did(did, window, cx) {
-            Took::Yes
-        } else {
-            Took::Text
-        }
+        Took::Yes
+    }
+
+    fn say(&self, text: String, cx: &mut Context<Self>) {
+        cx.emit(EditorEvent::Tell(SettingsEvent::Say(text)));
     }
 
     // ---------------------------------------------------------------- keys
-
-    /// What the action is called in the keymap. A new one has no name yet.
-    fn bound(&self) -> Bound {
-        Bound::Action(self.id().to_string())
-    }
-
-    fn id(&self) -> &str {
-        self.old
-            .get("id")
-            .and_then(Value::as_str)
-            .unwrap_or_default()
-    }
 
     fn text(&self, key: &str, cx: &App) -> String {
         self.fields.values(cx).remove(key).unwrap_or_default()
@@ -289,61 +237,48 @@ impl Editor {
             name if name.is_empty() => "this action".to_string(),
             name => name,
         };
-        match recorder::hear(&self.host, chords, &self.bound(), &name) {
+        // A new action has no id yet, and so no keys.
+        let action = Bound::Action(self.edit.text("id").unwrap_or_default().to_string());
+        match recorder::hear(&self.host, chords, &action, &name) {
             Heard::Stop => {}
             Heard::Refused(problem) => self.problem = Some(problem),
-            Heard::Free(chord) => self.add_key(&chord, Vec::new()),
+            Heard::Free(chord) => self.add_key(chord, Vec::new()),
             Heard::Taken(taken) => self.fields.asks = Some(Ask::Taken(taken)),
         }
-        cx.notify();
     }
 
-    fn add_key(&mut self, chord: &Chord, seen: Vec<Owner>) {
-        self.seen.insert(chord.clone(), seen);
-        let active = self.fields.active;
-        let field = &mut self.fields.all[active];
-        let mut keys = field.value.as_array().cloned().unwrap_or_default();
+    fn add_key(&mut self, chord: Chord, seen: Vec<Owner>) {
+        let value = &mut self.fields.all[self.fields.active].value;
+        let mut keys = value.as_array().cloned().unwrap_or_default();
         let key = json!(chord.to_string());
         if !keys.contains(&key) {
             keys.push(key);
         }
-        field.value = Value::Array(keys);
+        *value = Value::Array(keys);
+        self.seen.insert(chord, seen);
     }
 
     /// Run the action once, as it is now, on the selected item.
-    fn try_it(&mut self, cx: &mut Context<Self>) {
-        self.problem = None;
-        let draft = self.draft(cx);
-        let action = serde_json::from_value::<UserAction>(Value::Object(
-            draft
-                .into_iter()
-                .filter(|(key, _)| !key.starts_with('#'))
-                .collect(),
-        ));
-        let action = match action {
-            Ok(action) => action,
-            Err(error) => {
-                self.problem = Some(Problem::new("The action has a mistake").because(error));
-                return;
+    fn try_it(&mut self, cx: &mut Context<Self>) -> Result<(), Problem> {
+        let Some(item) = &self.item else { return Ok(()) };
+        let action = serde_json::from_value::<UserAction>(Value::Object(self.draft(cx)))
+            .map_err(|error| Problem::new("The action has a mistake").because(error))?;
+        let effect = action.effect(item).ok_or_else(|| {
+            Problem::new(format!("It does not fit {}", item.name))
+                .because("It has nothing to run, or asks for a value that this item lacks.")
+        })?;
+        // The question is there because it cannot be undone.
+        let question = action.confirm.filter(|_| !self.sure);
+        let text = match &question {
+            Some(question) => format!("{question} Press it again."),
+            None => {
+                cx.emit(EditorEvent::Tell(SettingsEvent::Do(effect)));
+                format!("Tried it on {}", item.name)
             }
         };
-        let Some(item) = &self.item else { return };
-        let Some(effect) = action.effect(item) else {
-            self.problem = Some(
-                Problem::new(format!("It does not fit {}", item.name))
-                    .because("It has nothing to run, or asks for a value that this item lacks."),
-            );
-            return;
-        };
-        // The question is there because it cannot be undone.
-        if let Some(question) = action.confirm.filter(|_| !self.sure) {
-            self.sure = true;
-            cx.emit(EditorEvent::Say(format!("{question} Press it again.")));
-            return;
-        }
-        self.sure = false;
-        cx.emit(EditorEvent::Do(effect));
-        cx.emit(EditorEvent::Say(format!("Tried it on {}", item.name)));
+        self.sure = question.is_some();
+        self.say(text, cx);
+        Ok(())
     }
 }
 
@@ -352,21 +287,17 @@ impl Filled for Editor {
         Some(&mut self.fields)
     }
 
-    fn ask(&mut self, changed: bool, window: &mut Window, cx: &mut Context<Self>) {
+    fn ask(&mut self, changed: bool, _: &mut Window, cx: &mut Context<Self>) {
         if changed {
             self.problem = None;
             self.sure = false;
-            let mut fields = self.fields.all.iter();
-            let when = fields.find(|field| field.plan.shape == Shape::Query);
+            let when = self.fields.all.iter().find(|field| field.plan.shape == Shape::Query);
             // A rule without a search is not finished; an action without one
             // is for all items.
             let when = when.filter(|field| !field.is_missing(cx));
-            let now = self.host.world().now();
-            self.matches = when.map(|field| {
-                let catalog = self.host.catalog();
-                list::rule_matches(&catalog, &field.text(cx), now, 4)
-            });
-            self.try_soon(window, cx);
+            let (catalog, now) = (self.host.catalog(), self.host.world().now());
+            self.matches = when.map(|field| list::rule_matches(&catalog, &field.text(cx), now, 4));
+            self.try_soon(cx);
         }
         self.suggest(cx);
         cx.notify();
@@ -374,8 +305,9 @@ impl Filled for Editor {
 
     fn submit(&mut self, _: &mut Window, cx: &mut Context<Self>) {
         if self.fields.check(cx) {
-            if let Err(problem) = self.save(cx) {
-                self.problem = Some(problem);
+            match self.save(cx) {
+                Ok(id) => cx.emit(EditorEvent::Saved(id)),
+                Err(problem) => self.problem = Some(problem),
             }
         }
         cx.emit(EditorEvent::Focus);
@@ -387,67 +319,43 @@ impl Filled for Editor {
     }
 
     fn press(&mut self, at: usize, _: &mut Window, cx: &mut Context<Self>) {
-        match (&self.fields.all[at].plan.shape, self.fields.asks.take()) {
-            (Shape::Keys, Some(Ask::Taken(taken))) => {
-                self.add_key(&taken.chord, taken.owners);
+        match self.fields.asks.take() {
+            _ if self.fields.all[at].plan.shape != Shape::Keys => {
+                self.problem = self.try_it(cx).err();
             }
-            (Shape::Keys, Some(Ask::Press)) => {}
-            (Shape::Keys, None) => {
+            Some(Ask::Taken(taken)) => self.add_key(taken.chord, taken.owners),
+            Some(Ask::Press) => {}
+            None => {
                 self.problem = None;
                 self.fields.asks = Some(Ask::Press);
             }
-            _ => self.try_it(cx),
         }
         cx.emit(EditorEvent::Focus);
     }
 
     fn accept(&mut self, at: usize, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(one) = self.fields.suggestions.all.get(at).cloned() else {
+            return;
+        };
         if self.edit != Edit::Lookup {
-            let one = self.fields.suggestions.all.get(at);
-            if let Some(value) = one.map(|one| one.value.clone()) {
-                self.fields.set_text(self.fields.active, &value, window, cx);
-            }
+            self.fields.set_text(self.fields.active, &one.value, window, cx);
             self.ask(true, window, cx);
             return self.refocus(window, cx);
         }
-        match self.found.get(at).cloned() {
-            Some(Found::Hidden(id, name)) => {
+        let (id, name) = (ItemId::new(&one.value), one.label);
+        // What the answer said counts, not what is true by now.
+        match self.looked.get(&id) {
+            None => cx.emit(EditorEvent::Sources),
+            Some(entry) if entry.hidden => {
                 // The word of the user is stronger than every rule.
-                let what = format!("Always show {name}");
-                match self.edits.hide(&what, &id, Some(false)) {
-                    Ok(()) => cx.emit(EditorEvent::Say(format!("{name} shows from now on"))),
+                match self.edits.hide(&format!("Always show {name}"), &id, Some(false)) {
+                    Ok(()) => self.say(format!("{name} shows from now on"), cx),
                     Err(problem) => self.problem = Some(problem),
                 }
                 self.suggest(cx);
             }
-            Some(Found::Shown(id)) => cx.emit(EditorEvent::Go(id)),
-            Some(Found::Nowhere) => cx.emit(EditorEvent::Sources),
-            None => {}
+            Some(_) => cx.emit(EditorEvent::Tell(SettingsEvent::Go(id))),
         }
         cx.notify();
     }
-}
-
-/// The editor of an action of the user, for the menu and for the settings.
-#[allow(clippy::too_many_arguments)] // What both places know.
-pub fn action(
-    host: Arc<Host>,
-    edits: Edits,
-    at: Option<usize>,
-    item: Option<Arc<Item>>,
-    scroll: ScrollHandle,
-    has_buttons: bool,
-    window: &mut Window,
-    cx: &mut Context<Editor>,
-) -> Editor {
-    let start = Start {
-        edit: Edit::Action { at },
-        plans: own::action_plans(item.is_some()),
-        old: own::action_values(&host, at),
-        item,
-        about: Vec::new(),
-        scroll,
-        has_buttons,
-    };
-    Editor::new(host, edits, start, window, cx)
 }

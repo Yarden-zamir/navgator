@@ -1,10 +1,11 @@
 //! "Open in ..." with the apps that this Mac has.
 
-use crate::address;
+use crate::{address, files::paths};
 use navgator_core::{
     item::{kind, Icon, Item},
     plugin::{Action, Effect, Info, Look, Outcome, Plugin, Sink, Step, Values},
     problem::Problem,
+    sync::Held,
     world::{Place, World},
 };
 use objc2::rc::autoreleasepool;
@@ -15,7 +16,7 @@ use serde::Deserialize;
 use serde_json::{json, Value};
 use std::{
     path::{Path, PathBuf},
-    sync::{Arc, Mutex, MutexGuard},
+    sync::{Arc, Mutex},
     time::{Duration, Instant},
 };
 
@@ -34,113 +35,95 @@ enum Role {
     Other,
 }
 
-/// How an app takes a folder.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Take {
-    /// As a document, the way Finder hands it over.
-    Document,
-    /// After these arguments, to a new copy of the app.
-    Arguments(&'static [&'static str]),
-}
-
-struct Kind {
-    id: &'static str,
-    /// What people call it.
-    name: &'static str,
-    role: Role,
-    take: Take,
-}
-
-const fn app(id: &'static str, name: &'static str, role: Role) -> Kind {
-    Kind {
-        id,
-        name,
-        role,
-        take: Take::Document,
-    }
-}
-
-/// The usual order. The editor that opens source files in Finder goes first.
-const APPS: &[Kind] = &[
-    app("dev.zed.Zed", "Zed", Role::Editor),
-    app("com.todesktop.230313mzl4w4u92", "Cursor", Role::Editor),
-    app("com.microsoft.VSCode", "VS Code", Role::Editor),
-    app(
-        "com.microsoft.VSCodeInsiders",
-        "VS Code Insiders",
+/// Bundle ids, what people call the apps, and the usual order. The editor that
+/// opens source files in Finder goes first.
+const APPS: &[(Role, &[(&str, &str)])] = &[
+    (
         Role::Editor,
+        &[
+            ("dev.zed.Zed", "Zed"),
+            ("com.todesktop.230313mzl4w4u92", "Cursor"),
+            ("com.microsoft.VSCode", "VS Code"),
+            ("com.microsoft.VSCodeInsiders", "VS Code Insiders"),
+            ("com.vscodium", "VSCodium"),
+            ("com.exafunction.windsurf", "Windsurf"),
+            ("dev.zed.Zed-Preview", "Zed Preview"),
+            ("com.sublimetext.4", "Sublime Text"),
+            ("com.jetbrains.intellij", "IntelliJ IDEA"),
+            ("com.jetbrains.intellij.ce", "IntelliJ IDEA CE"),
+            ("com.jetbrains.WebStorm", "WebStorm"),
+            ("com.jetbrains.pycharm", "PyCharm"),
+            ("com.jetbrains.pycharm.ce", "PyCharm CE"),
+            ("com.jetbrains.rustrover", "RustRover"),
+            ("com.jetbrains.goland", "GoLand"),
+            ("com.jetbrains.rider", "Rider"),
+            ("com.jetbrains.CLion", "CLion"),
+            ("com.jetbrains.PhpStorm", "PhpStorm"),
+            ("com.jetbrains.rubymine", "RubyMine"),
+            ("com.google.android.studio", "Android Studio"),
+            ("com.panic.Nova", "Nova"),
+            ("com.macromates.TextMate", "TextMate"),
+            ("com.barebones.bbedit", "BBEdit"),
+            ("org.vim.MacVim", "MacVim"),
+            ("com.neovide.neovide", "Neovide"),
+            ("com.apple.dt.Xcode", "Xcode"),
+        ],
     ),
-    app("com.vscodium", "VSCodium", Role::Editor),
-    app("com.exafunction.windsurf", "Windsurf", Role::Editor),
-    app("dev.zed.Zed-Preview", "Zed Preview", Role::Editor),
-    app("com.sublimetext.4", "Sublime Text", Role::Editor),
-    app("com.jetbrains.intellij", "IntelliJ IDEA", Role::Editor),
-    app(
-        "com.jetbrains.intellij.ce",
-        "IntelliJ IDEA CE",
-        Role::Editor,
+    (
+        Role::Terminal,
+        &[
+            ("com.mitchellh.ghostty", "Ghostty"),
+            ("com.googlecode.iterm2", "iTerm"),
+            ("dev.warp.Warp-Stable", "Warp"),
+            ("net.kovidgoyal.kitty", "kitty"),
+            ("com.github.wez.wezterm", "WezTerm"),
+            ("org.alacritty", "Alacritty"),
+            ("com.apple.Terminal", "Terminal"),
+        ],
     ),
-    app("com.jetbrains.WebStorm", "WebStorm", Role::Editor),
-    app("com.jetbrains.pycharm", "PyCharm", Role::Editor),
-    app("com.jetbrains.pycharm.ce", "PyCharm CE", Role::Editor),
-    app("com.jetbrains.rustrover", "RustRover", Role::Editor),
-    app("com.jetbrains.goland", "GoLand", Role::Editor),
-    app("com.jetbrains.rider", "Rider", Role::Editor),
-    app("com.jetbrains.CLion", "CLion", Role::Editor),
-    app("com.jetbrains.PhpStorm", "PhpStorm", Role::Editor),
-    app("com.jetbrains.rubymine", "RubyMine", Role::Editor),
-    app("com.google.android.studio", "Android Studio", Role::Editor),
-    app("com.panic.Nova", "Nova", Role::Editor),
-    app("com.macromates.TextMate", "TextMate", Role::Editor),
-    app("com.barebones.bbedit", "BBEdit", Role::Editor),
-    app("org.vim.MacVim", "MacVim", Role::Editor),
-    app("com.neovide.neovide", "Neovide", Role::Editor),
-    app("com.apple.dt.Xcode", "Xcode", Role::Editor),
-    app("com.mitchellh.ghostty", "Ghostty", Role::Terminal),
-    app("com.googlecode.iterm2", "iTerm", Role::Terminal),
-    app("dev.warp.Warp-Stable", "Warp", Role::Terminal),
-    Kind {
-        id: "net.kovidgoyal.kitty",
-        name: "kitty",
-        role: Role::Terminal,
-        take: Take::Arguments(&["--directory"]),
-    },
-    Kind {
-        id: "com.github.wez.wezterm",
-        name: "WezTerm",
-        role: Role::Terminal,
-        take: Take::Arguments(&["start", "--cwd"]),
-    },
-    Kind {
-        id: "org.alacritty",
-        name: "Alacritty",
-        role: Role::Terminal,
-        take: Take::Arguments(&["--working-directory"]),
-    },
-    app("com.apple.Terminal", "Terminal", Role::Terminal),
-    app("com.apple.finder", "Finder", Role::Finder),
-    app("com.cocoatech.PathFinder", "Path Finder", Role::Finder),
-    app("com.DanPristupov.Fork", "Fork", Role::Git),
-    app("com.fournova.Tower3", "Tower", Role::Git),
-    app("com.github.GitHubClient", "GitHub Desktop", Role::Git),
-    app("com.sublimemerge", "Sublime Merge", Role::Git),
-    app("com.axosoft.gitkraken", "GitKraken", Role::Git),
-    app("com.torusknot.SourceTreeNotMAS", "Sourcetree", Role::Git),
-    app("com.apple.Safari", "Safari", Role::Browser),
-    app("com.google.Chrome", "Chrome", Role::Browser),
-    app("company.thebrowser.Browser", "Arc", Role::Browser),
-    app("app.zen-browser.zen", "Zen", Role::Browser),
-    app("org.mozilla.firefox", "Firefox", Role::Browser),
-    app("com.brave.Browser", "Brave", Role::Browser),
-    app("com.microsoft.edgemac", "Edge", Role::Browser),
-    app("com.vivaldi.Vivaldi", "Vivaldi", Role::Browser),
+    (Role::Finder, &[("com.apple.finder", "Finder"), ("com.cocoatech.PathFinder", "Path Finder")]),
+    (
+        Role::Git,
+        &[
+            ("com.DanPristupov.Fork", "Fork"),
+            ("com.fournova.Tower3", "Tower"),
+            ("com.github.GitHubClient", "GitHub Desktop"),
+            ("com.sublimemerge", "Sublime Merge"),
+            ("com.axosoft.gitkraken", "GitKraken"),
+            ("com.torusknot.SourceTreeNotMAS", "Sourcetree"),
+        ],
+    ),
+    (
+        Role::Browser,
+        &[
+            ("com.apple.Safari", "Safari"),
+            ("com.google.Chrome", "Chrome"),
+            ("company.thebrowser.Browser", "Arc"),
+            ("app.zen-browser.zen", "Zen"),
+            ("org.mozilla.firefox", "Firefox"),
+            ("com.brave.Browser", "Brave"),
+            ("com.microsoft.edgemac", "Edge"),
+            ("com.vivaldi.Vivaldi", "Vivaldi"),
+        ],
+    ),
 ];
+
+/// What stands before the folder for an app that takes it as an argument, to a
+/// new copy of the app. All others get it as a document, as from Finder.
+fn arguments(id: &str) -> Option<&'static [&'static str]> {
+    Some(match id {
+        "net.kovidgoyal.kitty" => &["--directory"],
+        "com.github.wez.wezterm" => &["start", "--cwd"],
+        "org.alacritty" => &["--working-directory"],
+        _ => return None,
+    })
+}
 
 /// The path as the user writes it: `~` is the home folder.
 pub(crate) fn full_path(path: &str) -> PathBuf {
-    match (path.strip_prefix('~'), std::env::var_os("HOME")) {
-        (Some(rest), Some(home)) if rest.is_empty() || rest.starts_with('/') => {
-            PathBuf::from(home).join(rest.trim_start_matches('/'))
+    match path.strip_prefix('~') {
+        Some(rest) if rest.is_empty() || rest.starts_with('/') => {
+            paths::home().join(rest.trim_start_matches('/'))
         }
         _ => PathBuf::from(path),
     }
@@ -169,17 +152,18 @@ pub fn find(app: &str) -> Option<PathBuf> {
     .find(|path| path.is_dir())
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+/// An app of this Mac. The cache has a list of them, without the names of the
+/// parts.
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
 struct Found {
     /// Its bundle id, or the word in the settings.
     id: String,
     name: String,
     path: PathBuf,
-    role: Role,
-    take: Take,
     /// What macOS opens source files or addresses with.
     usual: bool,
     /// The settings put it before the others.
+    #[serde(skip)]
     first: bool,
 }
 
@@ -201,42 +185,27 @@ fn look(settings: &Settings) -> Vec<Found> {
         let source = UTType::typeWithIdentifier(&NSString::from_str("public.source-code"));
         let editor =
             path(source.and_then(|kind| workspace.URLForApplicationToOpenContentType(&kind)));
-        let mut found = APPS
-            .iter()
-            .filter_map(|app| {
-                let path = find(app.id)?;
+        let mut found = Vec::<Found>::new();
+        for (role, apps) in APPS {
+            found.extend(apps.iter().filter_map(|(id, name)| {
+                let path = find(id)?;
                 // Xcode opens source files until the user says otherwise, so
                 // that says nothing about the user.
-                let usual = match app.role {
-                    Role::Editor => Some(&path) == editor.as_ref() && app.name != "Xcode",
+                let usual = match role {
+                    Role::Editor => Some(&path) == editor.as_ref() && *name != "Xcode",
                     Role::Browser => Some(&path) == browser.as_ref(),
                     _ => false,
                 };
-                Some(Found {
-                    id: app.id.to_string(),
-                    name: app.name.to_string(),
-                    path,
-                    role: app.role,
-                    take: app.take,
-                    usual,
-                    first: false,
-                })
-            })
-            .collect::<Vec<_>>();
+                let (id, name) = (id.to_string(), name.to_string());
+                Some(Found { id, name, path, usual, first: false })
+            }));
+        }
         for wanted in &settings.first {
             if !found.iter().any(|app| app.is(wanted)) {
                 found.extend(find(wanted).map(|path| {
-                    Found {
-                        id: wanted.clone(),
-                        name: path
-                            .file_stem()
-                            .map_or_else(|| wanted.clone(), |name| name.to_string_lossy().into()),
-                        path,
-                        role: Role::Other,
-                        take: Take::Document,
-                        usual: false,
-                        first: false,
-                    }
+                    let name = path.file_stem().map(|name| name.to_string_lossy().into_owned());
+                    let name = name.unwrap_or_else(|| wanted.clone());
+                    Found { id: wanted.clone(), name, path, usual: false, first: false }
                 }));
             }
         }
@@ -246,34 +215,21 @@ fn look(settings: &Settings) -> Vec<Found> {
 
 fn order(mut found: Vec<Found>, settings: &Settings) -> Vec<Found> {
     found.retain(|app| !settings.hide.iter().any(|name| app.is(name)));
-    for app in &mut found {
-        app.first = settings.first.iter().any(|name| app.is(name));
-    }
     // The sort is stable, so the order of the table stays inside each part.
-    found.sort_by_key(|app| {
+    found.sort_by_cached_key(|app| {
         let first = settings.first.iter().position(|name| app.is(name));
         (first.unwrap_or(usize::MAX), !app.usual)
     });
+    for app in &mut found {
+        app.first = settings.first.iter().any(|name| app.is(name));
+    }
     found
 }
 
 impl Found {
-    fn save(&self) -> Saved {
-        let path = self.path.clone();
-        (self.id.clone(), self.name.clone(), path, self.usual)
-    }
-
-    fn load((id, name, path, usual): Saved) -> Self {
-        let known = APPS.iter().find(|app| app.id == id);
-        Self {
-            role: known.map_or(Role::Other, |app| app.role),
-            take: known.map_or(Take::Document, |app| app.take),
-            id,
-            name,
-            path,
-            usual,
-            first: false,
-        }
+    fn role(&self) -> Role {
+        let known = |(_, apps): &&(Role, &[(&str, &str)])| apps.iter().any(|app| app.0 == self.id);
+        APPS.iter().find(known).map_or(Role::Other, |(role, _)| *role)
     }
 
     fn is(&self, name: &str) -> bool {
@@ -285,35 +241,24 @@ impl Found {
     }
 
     fn open(&self, what: &str) -> Effect {
-        let path = self.path.to_string_lossy().into_owned();
-        let args = match self.take {
-            Take::Document => vec!["-a".to_string(), path, what.to_string()],
-            Take::Arguments(before) => ["-n", "-a", &path, "--args"]
-                .into_iter()
-                .chain(before.iter().copied())
-                .chain([what])
-                .map(str::to_string)
-                .collect(),
-        };
-        launch(args)
+        let path = self.path.to_string_lossy();
+        match arguments(&self.id) {
+            None => launch(&["-a", &path, what]),
+            Some(before) => launch(&[&["-n", "-a", &path, "--args"], before, &[what]].concat()),
+        }
     }
 }
 
-fn launch(args: Vec<String>) -> Effect {
-    Effect::Launch {
-        program: "/usr/bin/open".to_string(),
-        args,
-        folder: None,
-    }
+fn launch(args: &[&str]) -> Effect {
+    let args = args.iter().map(ToString::to_string).collect();
+    Effect::Launch { program: "/usr/bin/open".to_string(), args, folder: None }
 }
 
 /// The last list, for the start of the app. The path of an app says nothing
 /// about the user, but the cache is for them alone anyway.
 const LIST: &str = "apps.json";
 
-/// One app in it: id, name, path, and whether macOS opens things with it.
-type Saved = (String, String, PathBuf, bool);
-
+#[derive(Default)]
 struct State {
     settings: Settings,
     /// In the order of the table, with the hidden ones.
@@ -330,38 +275,30 @@ pub struct Apps {
     state: Arc<Mutex<State>>,
 }
 
-fn lock(state: &Mutex<State>) -> MutexGuard<'_, State> {
-    state.lock().expect("no thread panics with the lock")
-}
-
-/// Ask macOS, and keep the answer. Whether it is another one.
-fn look_again(world: &dyn World, state: &Mutex<State>) -> bool {
-    look_with(world, state, look)
-}
-
-fn look_with(
+/// Ask macOS with `look`, and keep the answer. Whether it is another one.
+fn look_again(
     world: &dyn World,
     state: &Mutex<State>,
     look: impl Fn(&Settings) -> Vec<Found>,
 ) -> bool {
-    let mut settings = lock(state).settings.clone();
-    let (saved, news) = loop {
+    let mut settings = state.held().settings.clone();
+    let (list, news) = loop {
         let found = look(&settings);
-        let mut state = lock(state);
+        let mut state = state.held();
         // Other settings can name another app, and nobody else looks now.
         if state.settings != settings {
             settings = state.settings.clone();
             continue;
         }
-        let saved = found.iter().map(Found::save).collect::<Vec<_>>();
         let news = state.apps != found;
-        state.apps = found;
+        state.apps.clone_from(&found);
         state.looked = Some(Instant::now());
         state.looking = false;
-        break (saved, news);
+        break (found, news);
     };
+    let list = list.iter().map(|app| (&app.id, &app.name, &app.path, app.usual));
     // Without the file, the next start only knows less for a moment.
-    if let Ok(text) = serde_json::to_string(&saved) {
+    if let Ok(text) = serde_json::to_string(&list.collect::<Vec<_>>()) {
         let _ = world.write(Place::Cache, LIST, &text);
     }
     news
@@ -370,22 +307,12 @@ fn look_with(
 impl Apps {
     pub fn new(world: Arc<dyn World>) -> Self {
         let text = world.read(Place::Cache, LIST).ok().flatten();
-        let saved = text.and_then(|text| serde_json::from_str::<Vec<Saved>>(&text).ok());
-        let apps = saved.into_iter().flatten().map(Found::load).collect();
-        let state = State {
-            settings: Settings::default(),
-            apps,
-            looked: None,
-            looking: false,
-        };
-        Self {
-            world,
-            state: Arc::new(Mutex::new(state)),
-        }
+        let apps = text.and_then(|text| serde_json::from_str(&text).ok()).unwrap_or_default();
+        Self { world, state: Arc::new(Mutex::new(State { apps, ..State::default() })) }
     }
 
     fn apps(&self) -> Vec<Found> {
-        let state = lock(&self.state);
+        let state = self.state.held();
         order(state.apps.clone(), &state.settings)
     }
 }
@@ -402,26 +329,22 @@ fn address_of<'a>(item: &'a Item, what: &str) -> Option<&'a str> {
 
 fn actions(item: &Item, apps: &[Found]) -> Vec<Action> {
     let mut actions = Vec::new();
-    let mut add = |id: String, label: String, app: &Found, rank: i32| {
-        actions.push(Action {
-            id,
-            label,
-            icon: Some(Icon::App(app.path.to_string_lossy().into_owned())),
-            rank,
-            ..Action::default()
-        });
+    let mut add = |what: &str, label: String, app: &Found, rank: i32| {
+        let icon = Some(Icon::App(app.path.to_string_lossy().into_owned()));
+        let action = Action::new(&format!("{what}:{}", app.id), &label, "").rank(rank);
+        actions.push(Action { icon, ..action });
     };
     let count = apps.len() as i32;
     for (at, app) in apps.iter().enumerate() {
         // Steps of 100 between the roles leave room for other plugins.
         let place = count - at as i32;
-        if app.role == Role::Browser {
+        let role = app.role();
+        if role == Role::Browser {
             for (what, name, rank) in [("site", "website", 400), ("page", "page", 300)] {
                 // One browser is enough, unless the user named more.
                 if address_of(item, what).is_some() && (app.usual || app.first) {
                     let rank = if app.usual { rank + place } else { 100 + place };
-                    let label = format!("Open {name} in {}", app.name);
-                    add(format!("{what}:{}", app.id), label, app, rank);
+                    add(what, format!("Open {name} in {}", app.name), app, rank);
                 }
             }
             continue;
@@ -430,23 +353,18 @@ fn actions(item: &Item, apps: &[Found]) -> Vec<Action> {
             continue;
         }
         let file = item.kind == kind::FILE;
-        let rank = match (app.role, item.kind.as_str()) {
+        let rank = match (role, item.kind.as_str()) {
             // A folder of repos is something to look around in.
             _ if app.first => 900,
             (Role::Finder, kind::GROUP) => 850,
-            (Role::Other, _) => 800,
-            (Role::Editor, _) => 800,
+            (Role::Other | Role::Editor, _) => 800,
             (Role::Terminal, _) if !file => 700,
             (Role::Finder, _) => 600,
             (Role::Git, kind::REPO | kind::WORKTREE) => 500,
             _ => continue,
         };
-        let label = if app.role == Role::Finder && file {
-            format!("Show in {}", app.name)
-        } else {
-            format!("Open in {}", app.name)
-        };
-        add(format!("path:{}", app.id), label, app, rank + place);
+        let verb = if role == Role::Finder && file { "Show" } else { "Open" };
+        add("path", format!("{verb} in {}", app.name), app, rank + place);
     }
     actions
 }
@@ -460,9 +378,7 @@ fn effect(item: &Item, action: &str, apps: &[Found]) -> Result<Effect, Problem> 
             .because(format!("{} is not there any more", app.path.display())));
     }
     if what != "path" {
-        return address_of(item, what)
-            .map(|url| app.open(url))
-            .ok_or_else(missing);
+        return address_of(item, what).map(|url| app.open(url)).ok_or_else(missing);
     }
     let path = item.path.as_deref().ok_or_else(missing)?;
     if !Path::new(path).exists() {
@@ -470,7 +386,7 @@ fn effect(item: &Item, action: &str, apps: &[Found]) -> Result<Effect, Problem> 
             .because(format!("{path} is not there any more")));
     }
     Ok(if app.id == "com.apple.finder" && item.kind == kind::FILE {
-        launch(vec!["-R".to_string(), path.to_string()])
+        launch(&["-R", path])
     } else {
         app.open(path)
     })
@@ -490,7 +406,6 @@ impl Plugin for Apps {
             name: "Apps".to_string(),
             about: "Opens items in the editors, terminals and browsers of this Mac".to_string(),
             icon: Some(Icon::App("com.apple.finder".to_string())),
-            source: None,
             settings: Some(json!({
                 "type": "object",
                 "properties": {
@@ -503,14 +418,11 @@ impl Plugin for Apps {
     }
 
     fn configure(&self, settings: &Value) -> Result<(), Problem> {
-        let settings = if settings.is_null() {
-            Settings::default()
-        } else {
-            serde_json::from_value(settings.clone()).map_err(|error| {
-                Problem::new("The settings of the apps have a mistake").because(error)
-            })?
-        };
-        let mut state = lock(&self.state);
+        let settings = Option::<Settings>::deserialize(settings).map_err(|error| {
+            Problem::new("The settings of the apps have a mistake").because(error)
+        })?;
+        let settings = settings.unwrap_or_default();
+        let mut state = self.state.held();
         if state.settings != settings {
             state.settings = settings;
             // They can name an app that is not in the list.
@@ -524,48 +436,45 @@ impl Plugin for Apps {
     }
 
     fn look(&self, _: &Item) -> Option<Look> {
-        let mut state = lock(&self.state);
+        let mut state = self.state.held();
         let fresh = state.looked.is_some_and(|at| at.elapsed() < FRESH);
         if fresh || state.looking {
             return None;
         }
         state.looking = true;
         let (world, state) = (Arc::clone(&self.world), Arc::clone(&self.state));
-        Some(Box::new(move || look_again(&*world, &state)))
+        Some(Box::new(move || look_again(&*world, &state, look)))
     }
 
     fn run(&self, item: Option<&Item>, action: &str, _: &Values, sink: Sink<Step>) {
-        if lock(&self.state).apps.is_empty() {
-            look_again(&*self.world, &self.state);
+        if self.state.held().apps.is_empty() {
+            look_again(&*self.world, &self.state, look);
         }
-        let result = item
+        let effect = item
             .ok_or_else(|| Problem::new("There is nothing to open"))
             .and_then(|item| effect(item, action, &self.apps()));
-        sink.done(result.map(|effect| {
-            sink.put(Step::Finished(Outcome {
-                then: Some(effect),
-                ..Outcome::default()
-            }));
-        }));
+        sink.finish(effect.map(|effect| Outcome::default().then(effect)));
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use navgator_core::item::{ItemId, Site};
+    use navgator_core::{
+        item::{ItemId, Site},
+        memory::Memory,
+    };
 
     fn mac(names: &[&str], usual: &[&str]) -> Vec<Found> {
         APPS.iter()
-            .filter(|app| names.contains(&app.name))
-            .map(|app| Found {
-                id: app.id.to_string(),
-                name: app.name.to_string(),
+            .flat_map(|(_, apps)| apps.iter())
+            .filter(|(_, name)| names.contains(name))
+            .map(|(id, name)| Found {
+                id: id.to_string(),
+                name: name.to_string(),
                 // It exists, which is all that opening asks for.
                 path: "/".into(),
-                role: app.role,
-                take: app.take,
-                usual: usual.contains(&app.name),
+                usual: usual.contains(name),
                 first: false,
             })
             .collect()
@@ -578,43 +487,31 @@ mod tests {
     }
 
     fn repo() -> Item {
-        let mut item = Item::new(ItemId::path("/"), kind::REPO, "acorn");
-        item.path = Some("/".to_string());
-        item
+        Item { path: Some("/".to_string()), ..Item::new(ItemId::path("/"), kind::REPO, "acorn") }
     }
 
     #[test]
     fn settings_that_change_during_a_look_get_another_one() {
         use std::cell::Cell;
-        let folder = tempfile::tempdir().expect("a folder");
-        let place = |name| folder.path().join(name);
-        let world =
-            crate::world::Mac::at(place("."), place("config"), place("user"), place("cache"));
-        let state = Mutex::new(State {
-            settings: Settings::default(),
-            apps: Vec::new(),
-            looked: None,
-            looking: true,
-        });
+        let world = Memory::new(|_| ());
+        let state = Mutex::new(State { looking: true, ..State::default() });
         let looks = Cell::new(0);
-        let news = look_with(&world, &state, |settings| {
+        let news = look_again(&world, &state, |settings| {
             looks.set(looks.get() + 1);
             if looks.get() == 1 {
-                lock(&state).settings.first = vec!["zed".to_string()];
+                state.held().settings.first = vec!["zed".to_string()];
             }
             let zed = settings.first.contains(&"zed".to_string());
             mac(if zed { &["Zed"] } else { &["Kitty"] }, &[])
         });
-        let state = lock(&state);
+        let state = state.held();
         assert!(news && state.looked.is_some() && !state.looking);
         assert_eq!((looks.get(), state.apps[0].name.as_str()), (2, "Zed"));
     }
 
     #[test]
     fn the_editor_comes_first_and_the_user_decides() {
-        let all = [
-            "Zed", "VS Code", "Kitty", "Terminal", "Finder", "Safari", "Fork",
-        ];
+        let all = ["Zed", "VS Code", "Kitty", "Terminal", "Finder", "Safari", "Fork"];
         let apps = order(mac(&all, &["VS Code"]), &Settings::default());
         assert_eq!(
             labels(&repo(), &apps),
@@ -626,23 +523,15 @@ mod tests {
                 "Open in Fork"
             ]
         );
-        let settings = Settings {
-            first: vec!["zed".to_string(), "finder".to_string()],
-            hide: vec!["Fork".to_string(), "terminal".to_string()],
-        };
+        let settings = json!({ "first": ["zed", "finder"], "hide": ["Fork", "terminal"] });
+        let settings = Settings::deserialize(settings).expect("valid");
         let apps = order(mac(&all, &["VS Code"]), &settings);
-        assert_eq!(
-            labels(&repo(), &apps),
-            ["Open in Zed", "Open in Finder", "Open in VS Code"]
-        );
+        assert_eq!(labels(&repo(), &apps), ["Open in Zed", "Open in Finder", "Open in VS Code"]);
     }
 
     #[test]
     fn each_kind_of_item_has_what_fits() {
-        let apps = mac(
-            &["Zed", "Terminal", "Finder", "Safari", "Chrome"],
-            &["Chrome"],
-        );
+        let apps = mac(&["Zed", "Terminal", "Finder", "Safari", "Chrome"], &["Chrome"]);
         let mut item = repo();
         item.kind = kind::GROUP.to_string();
         assert_eq!(labels(&item, &apps)[0], "Open in Finder");
@@ -652,18 +541,9 @@ mod tests {
         item.kind = kind::REPO.to_string();
         item.path = None;
         item.url = Some("https://github.com/acorn/ferry".to_string());
-        item.site = Some(Site {
-            url: "https://ferry.example".to_string(),
-            trusted: false,
-        });
-        assert_eq!(
-            labels(&item, &apps),
-            ["Open website in Chrome", "Open page in Chrome"]
-        );
-        let settings = Settings {
-            first: vec!["safari".to_string()],
-            ..Settings::default()
-        };
+        item.site = Some(Site { url: "https://ferry.example".to_string(), trusted: false });
+        assert_eq!(labels(&item, &apps), ["Open website in Chrome", "Open page in Chrome"]);
+        let settings = Settings { first: vec!["safari".to_string()], ..Settings::default() };
         let named = order(mac(&["Safari", "Chrome"], &["Chrome"]), &settings);
         assert!(labels(&item, &named).contains(&"Open page in Safari".to_string()));
         item.url = Some("file:///etc".to_string());
@@ -683,10 +563,7 @@ mod tests {
         };
         let mut item = repo();
         assert_eq!(args(&item, "path:dev.zed.Zed"), "-a / /");
-        assert_eq!(
-            args(&item, "path:net.kovidgoyal.kitty"),
-            "-n -a / --args --directory /"
-        );
+        assert_eq!(args(&item, "path:net.kovidgoyal.kitty"), "-n -a / --args --directory /");
         item.kind = kind::FILE.to_string();
         assert_eq!(args(&item, "path:com.apple.finder"), "-R /");
         item.path = Some("/no/such/folder".to_string());
@@ -697,17 +574,8 @@ mod tests {
 
     #[test]
     fn this_mac_has_a_finder_and_a_terminal() {
-        let folder = tempfile::tempdir().expect("a folder");
-        let place = |name: &str| folder.path().join(name);
-        let new = || {
-            let mac = crate::world::Mac::at(
-                place("home"),
-                place("config"),
-                place("user"),
-                place("cache"),
-            );
-            Apps::new(Arc::new(mac))
-        };
+        let world: Arc<dyn World> = Arc::new(Memory::new(|_| ()));
+        let new = || Apps::new(Arc::clone(&world));
         let has = |apps: &Apps, label: &str| {
             let found = apps.actions(&repo());
             found.iter().any(|action| action.label == label)

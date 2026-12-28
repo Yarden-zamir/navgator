@@ -20,6 +20,7 @@ pub enum Phase {
     Failed(Problem),
 }
 
+#[derive(Default)]
 pub struct Slot {
     pub of: TabOf,
     pub key: String,
@@ -42,19 +43,7 @@ pub struct Slot {
 
 impl Slot {
     fn new(of: TabOf) -> Self {
-        Self {
-            key: of.key(),
-            of,
-            doc: None,
-            fresh: false,
-            came: false,
-            phase: Phase::Waiting,
-            opened: false,
-            news: false,
-            front: None,
-            turn: 0,
-            cancel: Cancel::default(),
-        }
+        Self { key: of.key(), of, ..Self::default() }
     }
 
     pub fn site(&self) -> Option<&Site> {
@@ -86,9 +75,12 @@ pub struct Strip {
     pub touched: bool,
 }
 
+/// The old one stops its loads when it goes.
 impl Drop for Strip {
     fn drop(&mut self) {
-        self.stop();
+        for slot in &self.slots {
+            slot.cancel.cancel();
+        }
     }
 }
 
@@ -105,17 +97,15 @@ impl Strip {
             let mut old = std::mem::take(&mut strip.slots);
             strip.slots = tabs
                 .into_iter()
-                .map(
-                    |of| match old.iter().position(|slot| slot.key == of.key()) {
-                        Some(at) => {
-                            let slot = old.remove(at);
-                            // Where the user put it counts more than the front.
-                            let front = slot.front.filter(|_| !of.fixed);
-                            Slot { of, front, ..slot }
-                        }
-                        None => Slot::new(of),
-                    },
-                )
+                .map(|of| match old.iter().position(|slot| slot.key == of.key()) {
+                    Some(at) => {
+                        let slot = old.remove(at);
+                        // Where the user put it counts more than the front.
+                        let front = slot.front.filter(|_| !of.fixed);
+                        Slot { of, front, ..slot }
+                    }
+                    None => Slot::new(of),
+                })
                 .collect();
             for gone in old {
                 gone.cancel.cancel();
@@ -123,14 +113,13 @@ impl Strip {
         });
     }
 
-    pub fn stop(&mut self) {
-        for slot in &self.slots {
-            slot.cancel.cancel();
-        }
-    }
-
     pub fn slots(&self) -> &[Slot] {
         &self.slots
+    }
+
+    /// The keys of those that it holds for.
+    pub fn keys(&self, is: impl Fn(&Slot) -> bool) -> Vec<String> {
+        self.slots.iter().filter(|slot| is(slot)).map(|slot| slot.key.clone()).collect()
     }
 
     pub fn slot(&self, key: &str) -> Option<&Slot> {
@@ -139,11 +128,7 @@ impl Strip {
 
     /// What the user sees, in order.
     pub fn visible(&self) -> Vec<&Slot> {
-        let mut shown = self
-            .slots
-            .iter()
-            .filter(|slot| slot.shows())
-            .collect::<Vec<_>>();
+        let mut shown = self.slots.iter().filter(|slot| slot.shows()).collect::<Vec<_>>();
         // The sort is stable, so the rest keeps the order of the host.
         shown.sort_by_key(|slot| slot.front.unwrap_or(usize::MAX));
         shown
@@ -154,31 +139,37 @@ impl Strip {
     }
 
     pub fn at(&self) -> usize {
-        let shown = self.visible();
-        let mut keys = shown.iter().map(|slot| Some(slot.key.as_str()));
-        keys.position(|key| key == self.active.as_deref())
-            .unwrap_or(0)
+        self.place(self.active.as_ref()).unwrap_or(0)
+    }
+
+    /// Its place among those that the user sees.
+    fn place(&self, key: Option<&String>) -> Option<usize> {
+        self.visible().iter().position(|slot| Some(&slot.key) == key)
     }
 
     /// Change a tab, then look again at which ones show. The selected tab stays
     /// selected as long as it is there; then its neighbor follows.
-    pub fn change<T>(&mut self, change: impl FnOnce(&mut Self) -> T) -> T {
+    fn change(&mut self, change: impl FnOnce(&mut Self)) {
         let at = self.at();
-        let result = change(self);
-        let shown = self.visible();
-        let here = |key: &String| shown.iter().any(|slot| slot.key == *key);
-        if self.wish.as_ref().is_some_and(here) {
+        change(self);
+        if self.place(self.wish.as_ref()).is_some() {
             self.active = self.wish.take();
-            return result;
-        }
-        let still = shown
-            .iter()
-            .any(|slot| Some(slot.key.as_str()) == self.active.as_deref());
-        if !still {
+        } else if self.place(self.active.as_ref()).is_none() {
+            let shown = self.visible();
             let next = shown.get(at).or(shown.last());
             self.active = next.map(|slot| slot.key.clone());
         }
-        result
+    }
+
+    /// Fill in what is known about each tab. One after the other, so the first
+    /// tab that shows is selected, and one that is known comes beside it.
+    pub fn know(&mut self, known: impl Fn(&TabOf) -> Option<Arc<Doc>>) {
+        for at in 0..self.slots.len() {
+            self.change(|strip| {
+                let slot = &mut strip.slots[at];
+                slot.doc = known(&slot.of);
+            });
+        }
     }
 
     pub fn change_slot(&mut self, key: &str, change: impl FnOnce(&mut Slot)) {
@@ -224,10 +215,7 @@ impl Strip {
     pub fn turn(&mut self, by: isize) -> bool {
         let to = self.at().checked_add_signed(by);
         let to = to.filter(|to| *to < self.visible().len());
-        if let Some(to) = to {
-            self.pick(to);
-        }
-        to.is_some()
+        to.map(|to| self.pick(to)).is_some()
     }
 
     /// There is something good to see. A tab that asks for it moves to the
@@ -235,41 +223,26 @@ impl Strip {
     /// first one takes the place on the screen: a view that changes twice under
     /// the eyes of the user is worse than a dot on a tab.
     pub fn ready(&mut self, key: &str) {
-        let first = self.slots.iter().all(|slot| slot.front.is_none());
-        let next = self
-            .slots
-            .iter()
-            .filter(|slot| slot.front.is_some())
-            .count();
-        let (touched, active) = (self.touched, self.active.as_deref() == Some(key));
-        let earlier = self
-            .visible()
-            .iter()
-            .position(|slot| slot.key == key)
-            .is_some_and(|at| at < self.at());
+        // So many moved to the front before it.
+        let front = self.slots.iter().filter(|slot| slot.front.is_some()).count();
+        let earlier = self.place(Some(&key.to_string())).is_some_and(|at| at < self.at());
+        let active = self.active.as_deref() == Some(key);
         let Some(slot) = self.slots.iter_mut().find(|slot| slot.key == key) else {
             return;
         };
         if !slot.of.tab.promote || slot.front.is_some() || slot.news {
             return;
         }
-        if slot.of.fixed {
-            // The user put the tabs in order, and the first one matters most.
-            if earlier && !touched {
-                self.active = Some(key.to_string());
-            } else {
-                slot.news = !active;
-            }
-            return;
+        if !slot.of.fixed && !self.touched {
+            slot.front = Some(front);
         }
-        if !touched {
-            slot.front = Some(next);
-            if first {
-                self.active = Some(key.to_string());
-                return;
-            }
+        // Where the user put the tabs in order, the first one matters most.
+        let best = if slot.of.fixed { earlier } else { front == 0 };
+        if best && !self.touched {
+            self.active = Some(key.to_string());
+        } else {
+            slot.news = !active;
         }
-        slot.news = !active;
     }
 }
 
@@ -299,15 +272,11 @@ mod tests {
 
     fn show(strip: &Strip) -> String {
         let at = strip.at();
-        let shown = strip
-            .visible()
-            .into_iter()
-            .enumerate()
-            .map(|(index, slot)| {
-                let mark = if index == at { "*" } else { "" };
-                let news = if slot.news { "!" } else { "" };
-                format!("{mark}{}{news}", slot.of.tab.id)
-            });
+        let shown = strip.visible().into_iter().enumerate().map(|(index, slot)| {
+            let mark = if index == at { "*" } else { "" };
+            let news = if slot.news { "!" } else { "" };
+            format!("{mark}{}{news}", slot.of.tab.id)
+        });
         shown.collect::<Vec<_>>().join(" ")
     }
 
@@ -407,11 +376,14 @@ mod tests {
         assert_eq!(show(&strip), "*readme maybe2");
         strip.pick(1);
         answer(&mut strip, "p/maybe2", None, true);
-        assert_eq!(
-            show(&strip),
-            "*readme",
-            "the neighbor of a tab that is gone"
-        );
+        assert_eq!(show(&strip), "*readme", "the neighbor of a tab that is gone");
+    }
+
+    #[test]
+    fn a_known_tab_does_not_take_the_place_of_the_first_one() {
+        let mut strip = Strip::new(["maybe", "maybe2", "readme"].map(tab).into());
+        strip.know(|of| Some(Arc::new(Doc::of(note().filter(|_| of.tab.id == "maybe2")))));
+        assert_eq!(show(&strip), "maybe2 *readme");
     }
 
     #[test]

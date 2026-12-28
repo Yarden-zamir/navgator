@@ -57,13 +57,7 @@ mod tests {
     use super::*;
 
     fn of(url: &str, frame: Frame, click: bool, from_private: bool) -> Verdict {
-        judge(&Ask {
-            url,
-            frame,
-            click,
-            download: false,
-            from_private,
-        })
+        judge(&Ask { url, frame, click, download: false, from_private })
     }
 
     #[test]
@@ -74,10 +68,7 @@ mod tests {
             }
             assert_eq!(of(url, Frame::Main, false, true), Verdict::Allow);
         }
-        assert_eq!(
-            of("https://a.example/", Frame::Main, false, false),
-            Verdict::Allow
-        );
+        assert_eq!(of("https://a.example/", Frame::Main, false, false), Verdict::Allow);
     }
 
     #[test]
@@ -85,27 +76,15 @@ mod tests {
         let url = "https://a.example/";
         assert_eq!(of(url, Frame::New, true, false), Verdict::Outside);
         assert_eq!(of(url, Frame::New, false, false), Verdict::Allow);
-        assert_eq!(
-            of("mailto:a@b.example", Frame::Main, true, false),
-            Verdict::Outside
-        );
-        assert_eq!(
-            of("mailto:a@b.example", Frame::Main, false, false),
-            Verdict::Block
-        );
+        assert_eq!(of("mailto:a@b.example", Frame::Main, true, false), Verdict::Outside);
+        assert_eq!(of("mailto:a@b.example", Frame::Main, false, false), Verdict::Block);
         for click in [true, false] {
             for url in ["vscode://x", "file:///etc/hosts", "data:text/html,x"] {
                 assert_eq!(of(url, Frame::Main, click, true), Verdict::Block, "{url}");
             }
         }
         for (click, verdict) in [(true, Verdict::Outside), (false, Verdict::Block)] {
-            let ask = Ask {
-                url,
-                frame: Frame::Main,
-                click,
-                download: true,
-                from_private: false,
-            };
+            let ask = Ask { url, frame: Frame::Main, click, download: true, from_private: false };
             assert_eq!(judge(&ask), verdict);
         }
     }

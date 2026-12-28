@@ -17,10 +17,7 @@ pub fn dots(palette: Palette) -> impl IntoElement + Styled {
             let first = |from: Pixels| ((from - px(START)) / px(STEP)).ceil() as i32;
             for row in first(bounds.top())..first(bounds.bottom()) {
                 for column in first(bounds.left())..first(bounds.right()) {
-                    let at = point(
-                        px(START + STEP * column as f32),
-                        px(START + STEP * row as f32),
-                    );
+                    let at = point(px(START + STEP * column as f32), px(START + STEP * row as f32));
                     let dot = Bounds::new(at, size(px(2.), px(2.)));
                     window.paint_quad(fill(dot, color).corner_radii(px(1.)));
                 }
@@ -91,15 +88,8 @@ pub fn eyes(palette: Palette, look: f32, busy: bool) -> impl IntoElement + Style
                     window.paint_quad(fill(ball, palette.accent).corner_radii(round));
                 }
                 let travel = radius * 0.7;
-                let pupil = point(
-                    center.x,
-                    center.y - travel / 2. + travel * look.clamp(0., 1.),
-                );
-                let ink = if sticker {
-                    gpui::black()
-                } else {
-                    palette.accent_ink
-                };
+                let pupil = point(center.x, center.y - travel / 2. + travel * look.clamp(0., 1.));
+                let ink = if sticker { gpui::black() } else { palette.accent_ink };
                 let shape = Bounds::centered_at(pupil, size(radius * 0.42, radius * 0.95));
                 window.paint_quad(fill(shape, ink).corner_radii(round * 0.21));
             }
