@@ -478,20 +478,15 @@ fn text_never_shows_the_id_of_something_else() {
 #[test]
 fn a_reader_that_left_is_no_crash() {
     let h = Home::new();
-    for (args, both) in [
-        ("config schema", false),
-        ("config schema", true),
-        ("--help", false),
-        ("show missing", true),
-    ] {
-        let (reader, writer) = std::io::pipe().unwrap();
-        drop(reader);
-        let mut command = h.shell(&format!("exec navgator {args}"));
-        if both {
-            command.stderr(writer.try_clone().unwrap());
-        }
-        let out = command.stdout(writer).output().unwrap();
-        assert_eq!(out.status.code(), Some(1), "{args}");
-        assert_eq!(said(&out), "", "{args}");
+    for args in ["config schema 2>said", "config schema 2>&1", "--help 2>said", "show missing 2>&1"]
+    {
+        // The pipe is one of this shell, so no program of another test has it.
+        let script = format!(
+            "cd; rm -f gone said; {{ until test -e gone; do sleep 0.01; done; navgator {args}; echo $? >code; }} \
+             | {{ exec <&-; : >gone; }}"
+        );
+        assert!(h.shell(&script).status().unwrap().success());
+        assert_eq!(h.read("code"), "1\n", "{args}");
+        assert_eq!(fs::read_to_string(h.path("said")).unwrap_or_default(), "", "{args}");
     }
 }

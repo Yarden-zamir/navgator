@@ -516,6 +516,16 @@ mod tests {
             // It ends when the test drops the sender.
             home.mac.spawn(false, Box::new(move || wait.held().recv().unwrap_or_default()));
         }
+        // Each worker has a job or waits for one that is urgent.
+        let ready = || {
+            let queue = home.mac.queue.0.held();
+            queue.slow + queue.idle
+        };
+        let start = std::time::Instant::now();
+        while ready() < WORKERS {
+            assert!(start.elapsed() < Duration::from_secs(60), "the workers start");
+            thread::sleep(Duration::from_millis(1));
+        }
         let (done, urgent) = mpsc::channel();
         home.mac.spawn(true, Box::new(|| panic!("a bad plugin")));
         home.mac.spawn(true, Box::new(move || done.send(()).expect("the test waits")));

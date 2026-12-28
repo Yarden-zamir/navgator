@@ -107,6 +107,8 @@ fn a_new_worktree_is_there_and_can_go() {
     let new = id("acorn/tidepool/bluetooth");
     assert_eq!(made.select, Some(new.clone()));
     assert_eq!(host.catalog().get(&new).unwrap().item.facts["branch"], "feat/bluetooth");
+    let twice = run(&host, &id("acorn/tidepool"), "worktree", &[("branch", "#37")]);
+    assert!(twice.unwrap_err().contains("bluetooth is already there"));
     run(&host, &new, "remove", &[]).expect("it is clean");
     assert!(host.catalog().get(&new).is_none());
     let dirty = run(&host, &id("acorn/tidepool/moon-phase"), "remove", &[]);

@@ -111,6 +111,7 @@ mod tests {
         let files = ("files", "Cargo.toml\nREADME\nReadme.md\nreadme-old.md");
         assert_eq!(tabs(&item(kind::REPO, &[files])), ["readme", "tree"]);
         assert_eq!(readme(&item(kind::REPO, &[files])), Some("Readme.md"));
+        assert_eq!(readme(&item(kind::REPO, &[("files", "README\nmain.rs")])), Some("README"));
         assert_eq!(tabs(&item(kind::WORKTREE, &[])), ["tree"]);
         assert_eq!(tabs(&item(kind::FILE, &[])), ["text"]);
         assert!(tabs(&item(kind::GROUP, &[])).is_empty());

@@ -15,7 +15,7 @@ use navgator_core::{
     world::{Job, Place},
 };
 use navgator_demo::{page, Memory, NOW};
-use serde_json::{json, Value};
+use serde_json::json;
 use std::{cell::RefCell, sync::Arc};
 use wasm_bindgen::prelude::*;
 
@@ -99,15 +99,10 @@ fn text_of(host: &Host) -> Result<String, Problem> {
     Ok(text.unwrap_or_default())
 }
 
-/// The same config with these values.
-fn with_values<const N: usize>(text: &str, values: [(&str, Value); N]) -> Result<String, Problem> {
-    let set = |text: String, (key, value): (&str, Value)| edit::set_path(&text, key, &value);
-    values.into_iter().try_fold(text.to_string(), set)
-}
-
 fn set_look(host: &Arc<Host>, theme: &str, mode: &str) -> Result<(), Problem> {
     let old = text_of(host)?;
-    let text = with_values(&old, [("look.theme", json!(theme)), ("look.mode", json!(mode))])?;
+    let text = edit::set_path(&old, "look.theme", &json!(theme))?;
+    let text = edit::set_path(&text, "look.mode", &json!(mode))?;
     if text == old {
         return Ok(());
     }
@@ -129,7 +124,7 @@ pub fn look(theme: &str, mode: &str) -> Option<String> {
 pub fn looks() -> Vec<String> {
     let names = with(|page| {
         let look = page.host.config().look.clone();
-        let word = |value: Value| value.as_str().unwrap_or_default().to_string();
+        let word = |value: serde_json::Value| value.as_str().unwrap_or_default().to_string();
         vec![look.theme, word(json!(look.mode)), word(json!(look.density))]
     });
     names.unwrap_or_default()
@@ -154,12 +149,15 @@ pub fn show(what: &str) -> Option<String> {
     };
     let result = with(|page| {
         let look = page.host.config().look.clone();
-        let values = [
+        let mut text = text.to_string();
+        for (key, value) in [
             ("look.theme", json!(look.theme)),
             ("look.mode", json!(look.mode)),
             ("look.density", json!(look.density)),
-        ];
-        page.host.write_config(&with_values(text, values)?)
+        ] {
+            text = edit::set_path(&text, key, &value)?;
+        }
+        page.host.write_config(&text)
     });
     search("");
     said(result)
