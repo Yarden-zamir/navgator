@@ -29,7 +29,7 @@ const SURE: usize = 6;
 const NAMED: usize = 12;
 
 /// An action, and what it is for.
-#[derive(Clone)]
+#[derive(Clone, Default)]
 pub struct Job {
     pub action: Action,
     pub item: Option<Arc<Item>>,
@@ -41,7 +41,7 @@ pub struct Job {
 
 impl Job {
     pub fn new(action: Action, item: Option<Arc<Item>>) -> Self {
-        Self { action, item, values: Values::new(), caller: None }
+        Self { action, item, ..Self::default() }
     }
 
     /// The name of its item, if it has one.
@@ -60,8 +60,9 @@ impl Job {
     }
 }
 
-#[derive(Clone, Copy, PartialEq)]
+#[derive(Clone, Copy, Default, PartialEq)]
 enum State {
+    #[default]
     Waits,
     Runs,
     /// The action is done, and the program that it opened still runs.
@@ -70,6 +71,7 @@ enum State {
 }
 
 /// One job of a run.
+#[derive(Default)]
 pub struct Task {
     pub job: Job,
     pub messages: Vec<String>,
@@ -95,16 +97,12 @@ pub struct Run {
 pub type TaskId = (u64, usize);
 
 impl Run {
-    fn all(&self, state: State) -> bool {
-        self.tasks.iter().all(|task| task.state == state)
-    }
-
-    fn any(&self, state: State) -> bool {
-        self.tasks.iter().any(|task| task.state == state)
+    fn count(&self, state: State) -> usize {
+        self.tasks.iter().filter(|task| task.state == state).count()
     }
 
     pub fn done(&self) -> usize {
-        self.tasks.iter().filter(|task| task.state == State::Done).count()
+        self.count(State::Done)
     }
 
     /// What runs stops, and nothing more starts.
@@ -234,14 +232,7 @@ impl Shell {
             self.say("None of them has this action now", cx);
             return id;
         }
-        let tasks = jobs.into_iter().map(|job| Task {
-            job,
-            messages: Vec::new(),
-            state: State::Waits,
-            cancel: Cancel::default(),
-            outcome: Outcome::default(),
-            problem: None,
-        });
+        let tasks = jobs.into_iter().map(|job| Task { job, ..Task::default() });
         let run = Run {
             tasks: tasks.collect(),
             began: (self.list.read(cx).deeds, self.visible),
@@ -254,12 +245,10 @@ impl Shell {
         }
         self.later(QUIET, window, cx, move |this, window, cx| {
             if this.runs.get(&id).is_some_and(|run| this.is_awaited(id, run, cx)) {
-                let form = match this.overlay.take() {
-                    Some(Overlay::Form(form)) => Some(form),
-                    _ => None,
-                };
-                if let Some(run) = this.runs.get_mut(&id) {
-                    run.form = form;
+                if let (Some(Overlay::Form(form)), Some(run)) =
+                    (this.overlay.take(), this.runs.get_mut(&id))
+                {
+                    run.form = Some(form);
                 }
                 this.show_overlay(Overlay::Progress(id), window, cx);
             }
@@ -401,7 +390,7 @@ impl Shell {
             self.check(result, cx);
         }
         let Some(mut run) = self.runs.remove(&id) else { return };
-        if !run.all(State::Done) {
+        if run.done() < run.tasks.len() {
             self.runs.insert(id, run);
             self.next_task(id);
             return cx.notify();
@@ -567,8 +556,9 @@ impl Shell {
         cx.spawn(async move |this, cx| {
             for _ in 0..LAST_WORDS.as_millis() / BLINK.as_millis() {
                 // A program that an action started goes on without the app.
-                let busy = this
-                    .read_with(cx, |this, _| this.runs.values().any(|run| run.any(State::Runs)));
+                let busy = this.read_with(cx, |this, _| {
+                    this.runs.values().any(|run| run.count(State::Runs) > 0)
+                });
                 if !busy.unwrap_or(false) {
                     break;
                 }
@@ -610,7 +600,7 @@ impl Shell {
     /// All that is left of the run are programs that the user works in now, such
     /// as an editor.
     pub(super) fn is_performing(&self, id: u64) -> bool {
-        self.runs.get(&id).is_some_and(|run| run.all(State::Performs))
+        self.runs.get(&id).is_some_and(|run| run.count(State::Performs) == run.tasks.len())
     }
 }
 

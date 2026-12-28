@@ -8,7 +8,7 @@ use navgator_core::{
     item::Item,
     problem::Problem,
 };
-use std::{collections::BTreeMap, sync::Arc};
+use std::sync::Arc;
 
 /// What went wrong, and the ways on.
 #[derive(Clone)]
@@ -30,8 +30,7 @@ pub enum Overlay {
     /// The run with this number.
     Progress(u64),
     Problem(Failure),
-    /// With the names of the actions, by their ids.
-    Keys(BTreeMap<String, String>),
+    Keys,
     /// Beside the list and not above it, so that each change shows.
     Settings(Entity<Page>),
 }

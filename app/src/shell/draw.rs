@@ -466,7 +466,7 @@ impl Shell {
             Overlay::Confirm(jobs) => self.confirm_card(jobs, cx),
             Overlay::Progress(id) => self.progress_card(*id, ui, cx)?,
             Overlay::Problem(failure) => self.failure_card(failure, ui, cx),
-            Overlay::Keys(names) => self.keys_card(names, ui, cx),
+            Overlay::Keys => self.keys_card(ui, cx),
         };
         Some(scrim(card, ui).into_any_element())
     }

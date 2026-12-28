@@ -10,7 +10,6 @@ use gpui::{Context, Window};
 use navgator_core::{
     command::Command, config::FILE, item::kind, plugin::Effect, problem::Problem, remote::Reply,
 };
-use std::collections::BTreeMap;
 
 impl Shell {
     pub fn run(&mut self, does: &Does, window: &mut Window, cx: &mut Context<Self>) {
@@ -107,7 +106,7 @@ impl Shell {
                     page.update(cx, |page, cx| page.step(command == Command::Redo, cx));
                 }
             }
-            Command::Keys => self.show_overlay(Overlay::Keys(self.action_names()), window, cx),
+            Command::Keys => self.show_overlay(Overlay::Keys, window, cx),
             Command::Bigger => self.zoom(super::Saved::bigger, cx),
             Command::Smaller => self.zoom(super::Saved::smaller, cx),
             Command::NormalSize => self.zoom(|saved| saved.zoom = 1., cx),
@@ -165,16 +164,6 @@ impl Shell {
         } else {
             self.set_search("", window, cx);
         }
-    }
-
-    /// What the actions with a key are called, by their ids.
-    fn action_names(&self) -> BTreeMap<String, String> {
-        let brought = self.host.brings().into_values().flat_map(|brings| brings.actions);
-        // Those of the config are known also when they are for other items.
-        let own = self.config.actions.iter().filter(|one| !one.label.is_empty());
-        let own = own.map(|one| (one.id.clone(), one.label.clone()));
-        let here = self.actions.iter().map(|one| (one.id.clone(), one.label.clone()));
-        brought.chain(own).chain(here).collect()
     }
 
     fn zoom(&mut self, change: impl FnOnce(&mut super::Saved), cx: &mut Context<Self>) {

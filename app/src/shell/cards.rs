@@ -333,11 +333,19 @@ impl Shell {
         })
     }
 
+    /// What the actions with a key are called, by their ids.
+    fn action_names(&self) -> BTreeMap<String, String> {
+        let brought = self.host.brings().into_values().flat_map(|brings| brings.actions);
+        // Those of the config are known also when they are for other items.
+        let own = self.config.actions.iter().filter(|one| !one.label.is_empty());
+        let own = own.map(|one| (one.id.clone(), one.label.clone()));
+        let here = self.actions.iter().map(|one| (one.id.clone(), one.label.clone()));
+        brought.chain(own).chain(here).collect()
+    }
+
     /// Every key with what it does, by the place where it works.
-    pub fn listed_keys(
-        names: &BTreeMap<String, String>,
-        cx: &App,
-    ) -> Vec<(&'static str, Vec<KeyLine>)> {
+    pub fn listed_keys(&self, cx: &App) -> Vec<(&'static str, Vec<KeyLine>)> {
+        let names = self.action_names();
         let keymap = &Ui::get(cx).keymap;
         let places =
             [Where::Always, Where::List, Where::Preview, Where::Menu, Where::Form, Where::Settings];
@@ -348,23 +356,24 @@ impl Shell {
                 let name = match bound {
                     // The first and the last one say it for all.
                     Bound::Command(Command::Tab1 | Command::Tab9) => {
-                        "Go to a preview by its number".to_string()
+                        "Go to a preview by its number"
                     }
                     Bound::Command(command) if Command::TABS.contains(command) => continue,
-                    Bound::Command(command) => command.title().to_string(),
-                    Bound::Action(id) => names.get(id).unwrap_or(id).clone(),
+                    Bound::Command(command) => command.title(),
+                    Bound::Action(id) => names.get(id).unwrap_or(id),
                     Bound::Off => continue,
                 };
                 match lines.iter_mut().find(|(have, _)| *have == name) {
                     Some((_, chords)) => chords.push(chord.clone()),
-                    None => lines.push((name, vec![chord.clone()])),
+                    None => lines.push((name.to_string(), vec![chord.clone()])),
                 }
             }
             if place == Where::Preview {
-                lines.extend(preview::KEYS.iter().map(|(name, keys)| {
-                    let keys = keys.iter().map(|key| key.parse().expect("a key"));
-                    (name.to_string(), keys.collect())
-                }));
+                let parse = |key: &&str| key.parse().expect("a key");
+                let own = preview::KEYS.iter();
+                lines.extend(
+                    own.map(|(name, keys)| (name.to_string(), keys.iter().map(parse).collect())),
+                );
             }
             lines.sort_by(|(left, _), (right, _)| left.cmp(right));
             (recorder::place(place), lines)
@@ -372,12 +381,7 @@ impl Shell {
         places.into_iter().map(lines).collect()
     }
 
-    pub(super) fn keys_card(
-        &self,
-        names: &BTreeMap<String, String>,
-        ui: &Ui,
-        cx: &App,
-    ) -> AnyElement {
+    pub(super) fn keys_card(&self, ui: &Ui, cx: &App) -> AnyElement {
         let line = |(name, chords): KeyLine| {
             div()
                 .across(0.3)
@@ -385,7 +389,7 @@ impl Shell {
                 .child(div().rest().truncate().child(name))
                 .children(chords.iter().map(|key| keycap(key, false, ui)))
         };
-        let groups = Self::listed_keys(names, cx).into_iter().map(|(name, lines)| {
+        let groups = self.listed_keys(cx).into_iter().map(|(name, lines)| {
             let title = div().font_weight(ui.palette.strong()).text_color(ui.palette.accent);
             let group = div().w(rems(18.5)).down(0.22).child(title.child(name));
             group.children(lines.into_iter().map(line))

@@ -7,7 +7,7 @@ use navgator_app::{
     choice::Pick,
     platform,
     preview::PreviewEvent,
-    shell::{Overlay, Request, Shell},
+    shell::{Overlay, Request},
 };
 use navgator_core::{
     command::Command,
@@ -295,7 +295,7 @@ pub fn key_names(ui: &mut Ui) {
     ui.keys("f1");
     ui.shot("keys-named");
     let keys = ui.with(|shell, _, cx| match &shell.overlay {
-        Some(Overlay::Keys(names)) => Shell::listed_keys(names, cx),
+        Some(Overlay::Keys) => shell.listed_keys(cx),
         _ => panic!("the keys show"),
     });
     let place = |name: &str| {
@@ -315,7 +315,7 @@ pub fn key_names(ui: &mut Ui) {
     ui.settle();
     ui.keys("f1");
     let names = ui.with(|shell, _, cx| match &shell.overlay {
-        Some(Overlay::Keys(names)) => format!("{:?}", Shell::listed_keys(names, cx)),
+        Some(Overlay::Keys) => format!("{:?}", shell.listed_keys(cx)),
         _ => panic!("the keys show"),
     });
     ui.host.write_config(old).expect("valid");
