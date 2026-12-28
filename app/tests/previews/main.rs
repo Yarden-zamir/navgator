@@ -243,6 +243,10 @@ fn a_failure_offers_another_try(ui: &mut Ui) {
     assert!(!ui.tabs().contains('?'), "{}", ui.tabs());
     ui.tab("Slow");
     assert!(ui.tabs().contains("*Slow~"), "{}", ui.tabs());
+    platform::performed();
+    ui.keys("enter");
+    assert!(platform::performed().is_empty(), "it may become a website");
+    assert!(ui.handle.ran.lock().unwrap().is_empty());
     let sink = ui.handle.waiting.lock().unwrap().pop().expect("it waits");
     sink.done(Ok(()));
     ui.settle();

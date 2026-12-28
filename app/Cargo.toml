@@ -12,6 +12,8 @@ publish = false
 navgator-core = { path = "../core" }
 gpui = "=0.3.0"
 gpui-component = "=1.1.0"
+# Of gpui-component, which does not pass on whether a text is selected.
+gpui-base = "=1.1.0"
 gpui_platform = { version = "=0.3.0", default-features = false }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"

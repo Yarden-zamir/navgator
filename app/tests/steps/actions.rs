@@ -348,7 +348,7 @@ pub fn confirm(ui: &mut Ui) {
 pub fn copy_and_page(ui: &mut Ui) {
     ui.keys("cmd-shift-c");
     assert!(ui.toast().contains("moon-phase"), "{}", ui.toast());
-    ui.keys("alt-right alt-right cmd-o");
+    ui.keys("right down cmd-o");
     let effects = ui.effects();
     assert_eq!(
         effects,

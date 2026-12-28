@@ -208,6 +208,12 @@ impl ListPane {
         }
     }
 
+    /// Go on with the text of the search.
+    pub fn type_on(&mut self, text: String, window: &mut Window, cx: &mut Context<Self>) {
+        let input = self.search.read(cx).input.clone();
+        input.update(cx, |input, cx| input.insert(text, window, cx));
+    }
+
     /// Read the catalog and the config again.
     pub fn refresh(&mut self, cx: &mut Context<Self>) {
         self.catalog = self.host.catalog();
@@ -442,6 +448,11 @@ impl ListPane {
             Line::Choice(index) => self.choices.get(*index),
             _ => None,
         }
+    }
+
+    /// The row that adds a source.
+    pub fn is_button(&self) -> bool {
+        self.lines.get(self.at) == Some(&Line::Add)
     }
 
     /// The user goes to this line, and only this one is selected.
@@ -739,17 +750,14 @@ impl ListPane {
                 }
                 _ => self.view.parent_row(self.at).unwrap_or(self.at),
             },
-            Command::Unfold => match self.row_at(self.at).and_then(|row| row.open) {
-                Some(true) => self.step(1),
-                Some(false) => {
-                    self.fold(true, cx);
-                    return true;
+            // The preview is behind what is open already.
+            Command::LookInside => {
+                if self.row_at(self.at).and_then(|row| row.open) != Some(false) {
+                    return self.show_more(cx);
                 }
-                None => {
-                    self.show_more(cx);
-                    return true;
-                }
-            },
+                self.fold(true, cx);
+                return true;
+            }
             Command::FoldAll | Command::UnfoldAll => {
                 self.fold_all(command == Command::UnfoldAll, cx);
                 return true;

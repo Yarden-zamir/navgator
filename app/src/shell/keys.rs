@@ -3,6 +3,7 @@
 use super::{settings::Took, Overlay, PaneId, Shell};
 use crate::{keys, ui::Ui};
 use gpui::{Context, Keystroke, Subscription, WeakEntity, Window};
+use gpui_base::TextSelection;
 use navgator_core::command::{Bound, Chord, Command, Where};
 
 impl Shell {
@@ -53,13 +54,14 @@ impl Shell {
             }
         }
         let place = if list { Where::List } else { Where::Preview };
+        if self.is_for_text(place, &chords, window, cx) {
+            return false;
+        }
         match self.bound(place, &chords, cx) {
             Some(Bound::Command(command)) => {
                 // Commands have no tree; there the arrows move in the text.
-                let text = matches!(
-                    command,
-                    Command::Fold | Command::Unfold | Command::LookInside
-                ) && self.list.read(cx).choice().is_some();
+                let text = matches!(command, Command::Fold | Command::LookInside)
+                    && self.list.read(cx).choice().is_some();
                 if !text {
                     self.command(command, window, cx);
                 }
@@ -70,10 +72,56 @@ impl Shell {
                 true
             }
             Some(Bound::Off) => false,
+            None if !list && self.types_on(keystroke, window, cx) => true,
             None if !list && self.preview_of(self.pane).read(cx).takes_keys(window, cx) => false,
             None if !list => self.preview_key(&chords[0], window, cx),
             None => false,
         }
+    }
+
+    /// A page has its own Copy, and so has a text with a selection.
+    fn is_for_text(
+        &self,
+        place: Where,
+        chords: &[Chord],
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        if !matches!(
+            self.bound(place, chords, cx),
+            Some(Bound::Command(Command::Copy))
+        ) {
+            return false;
+        }
+        if place == Where::List {
+            let input = self.list.read(cx).search.read(cx).input.clone();
+            return !input.read(cx).selected_value().is_empty();
+        }
+        self.preview_of(self.pane).read(cx).has_page_focus(cx)
+            || TextSelection::has_selection(window, cx)
+    }
+
+    /// Letters mean nothing in a preview, so they go on with the search. A page
+    /// takes them itself.
+    fn types_on(
+        &mut self,
+        keystroke: &Keystroke,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let held = keystroke.modifiers;
+        let text = keystroke.key_char.clone();
+        let text = text.filter(|text| !text.trim().is_empty() && !text.contains(char::is_control));
+        let (Some(text), false) = (text, held.platform || held.control || held.function) else {
+            return false;
+        };
+        if self.preview_of(self.pane).read(cx).has_page_focus(cx) {
+            return false;
+        }
+        self.focus(PaneId::List, window, cx);
+        self.list
+            .update(cx, |list, cx| list.type_on(text, window, cx));
+        true
     }
 
     pub(super) fn bound(

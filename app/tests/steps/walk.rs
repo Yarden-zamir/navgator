@@ -1,5 +1,6 @@
 use crate::Ui;
 use gpui::{point, px, size, Modifiers, MouseButton, ScrollDelta, ScrollEvent};
+use navgator_core::plugin::Effect;
 
 /// Where the rows end in a window of 1280 points.
 const EDGE: f32 = 478.;
@@ -33,13 +34,10 @@ pub fn fold_and_go_on(ui: &mut Ui) {
 }
 
 pub fn tree(ui: &mut Ui) {
-    ui.keys("alt-right");
-    assert_eq!(ui.selected(), "tidepool", "unfolding stays on the repo");
-    ui.keys("alt-right");
+    ui.keys("right down");
     let child = ui.selected();
     assert!(child.starts_with("  "), "{child}");
-    ui.keys("down alt-right");
-    assert!(ui.selected().starts_with("  "), "a leaf has nothing inside");
+    ui.keys("down");
     ui.shot("tree");
     ui.keys("left");
     assert_eq!(ui.selected(), "tidepool", "to the parent");
@@ -51,12 +49,12 @@ pub fn tree(ui: &mut Ui) {
 
 pub fn siblings(ui: &mut Ui) {
     let second = ui.rows()[1].clone();
-    ui.keys("alt-right alt-down");
+    ui.keys("right alt-down");
     assert_eq!(ui.selected(), second);
     ui.keys("alt-up");
     assert_eq!(ui.selected(), "tidepool");
     // From the last child, go on outside instead of getting stuck.
-    ui.keys("alt-right alt-down alt-down alt-down");
+    ui.keys("down alt-down alt-down alt-down");
     assert_eq!(ui.selected(), second);
 }
 
@@ -98,7 +96,7 @@ pub fn stands_for(ui: &mut Ui) {
         Some("moon-phase"),
         "what the row names"
     );
-    ui.keys("alt-right");
+    ui.keys("right");
     assert_eq!(
         target(ui).as_deref(),
         Some("tidepool"),
@@ -363,17 +361,63 @@ pub fn low_menu(_: &mut Ui) {
     }
 }
 
+pub fn from_the_preview(ui: &mut Ui) {
+    use navgator_app::shell::PaneId;
+    let pane = |ui: &mut Ui| ui.with(|shell, _, _| shell.pane);
+    // Letters go on with the search.
+    ui.text("kett");
+    ui.keys("right");
+    assert_eq!(pane(ui), PaneId::Preview);
+    ui.text("l");
+    assert_eq!((pane(ui), ui.query().as_str()), (PaneId::List, "kettl"));
+    ui.text("e");
+    assert_eq!(
+        (ui.query().as_str(), ui.selected().as_str()),
+        ("kettle", "kettle")
+    );
+    // Copy takes the path, unless some of the text is selected.
+    let copied = |ui: &mut Ui| {
+        ui.effects();
+        ui.keys("cmd-c");
+        ui.effects()
+    };
+    let path = [Effect::Copy("/code/acorn/kettle".to_string())];
+    assert_eq!(copied(ui), path);
+    ui.keys("cmd-a");
+    assert!(copied(ui).is_empty(), "the text is for the clipboard");
+    ui.keys("end right");
+    assert_eq!(pane(ui), PaneId::Preview);
+    assert_eq!(copied(ui), path);
+    // Enter opens what the preview is about.
+    ui.keys("enter");
+    assert_eq!(*ui.plugin.ran.lock().unwrap(), ["code kettle"]);
+    assert!(!ui.visible());
+}
+
 pub fn into_the_preview(ui: &mut Ui) {
     use navgator_app::shell::PaneId;
     let pane = |ui: &mut Ui| ui.with(|shell, _, _| shell.pane);
+    let inside = |ui: &mut Ui| ui.rows().iter().filter(|row| row.starts_with(' ')).count();
+    // What is folded opens first.
+    ui.keys("right");
+    assert_eq!(pane(ui), PaneId::List);
+    assert_eq!(ui.selected(), "tidepool", "unfolding stays on the repo");
+    let open = inside(ui);
+    assert!(open > 0);
     ui.keys("right");
     assert_eq!(pane(ui), PaneId::Preview);
     ui.keys("left");
     assert_eq!(pane(ui), PaneId::List, "the first tab is beside the list");
-    assert!(
-        !ui.rows().iter().any(|row| row.starts_with(' ')),
-        "it folds nothing"
-    );
+    assert_eq!(inside(ui), open, "it folds nothing");
+    // A worktree has nothing to unfold.
+    ui.keys("down right");
+    assert_eq!(pane(ui), PaneId::Preview);
+    ui.keys("left left left");
+    assert_eq!(inside(ui), 0);
+    // The rows that are no items do what they say.
+    ui.keys("cmd-down down right");
+    assert_eq!(ui.above(), "settings", "it adds a source");
+    ui.keys("escape");
     ui.text(">row comp");
     ui.keys("right");
     assert_eq!(pane(ui), PaneId::List, "a command has no preview");

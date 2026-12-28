@@ -35,7 +35,7 @@ What the app does in detail, by number:
 
 ## List
 
-7. The list is a tree of any depth. Option+Right unfolds, then goes inside. Left folds, else goes to the parent. Right goes into the preview. Option with an arrow goes to the next item of the same level. A key never wraps around the ends.
+7. The list is a tree of any depth. Right unfolds, and on what is open or has nothing inside it goes into the preview. Left folds, else goes to the parent. On "more" and "Add a source", Right does what Enter does. Option with an arrow goes to the next item of the same level. A key never wraps around the ends.
 8. A folded repo names the worktree that made it recent, or its last worktree when it is bare, with the time of that worktree. Enter, the actions and Copy path are for that worktree. One that the user or a rule hides is never that worktree. Unfold the repo by hand to act on the repo itself. A search that unfolds it changes nothing.
 9. Enter on a group folds or unfolds it.
 10. Folds during a search belong to that search.
@@ -62,7 +62,9 @@ What the app does in detail, by number:
 
 ## Preview
 
-- The list, the upper row of tabs and the lower one are one path for Left and Right. They fold and unfold first when the cursor is on a folder. Tab visits each pane.
+- The list, the upper row of tabs and the lower one are one path for Left and Right. They fold and unfold first when the cursor is on something that folds. Tab visits each pane.
+- In a preview, a letter goes on with the search, and Enter opens the item when no row is selected and no website is there.
+- One key does what fits the place. Cmd+C copies the selected text, else the row of the preview, else the path. A new key needs a reason why none of these can do it.
 - `preview.top` and `preview.bottom` name previews by plugin and id. `bottom` makes the lower row, and both give the order. What they do not name follows in the order of the plugins. The lower row shows only while it has something, and the line above it can be dragged. With all previews down there, only the header of the upper row is left.
 - There are three levels of rows: for one item, for items like it, and for all. The closest one that says anything counts as a whole. A change goes to the level that counts now, and the message about it offers the other two. A closer level then takes over the change alone, and a wider one replaces what is closer. The message goes with the next change of the rows. The first is kept with the tags and notes, the others are `[preview]` and `[[preview.layouts]]` with a `when`, of which the last that fits counts.
 - Tabs can be dragged in their row, to the other one, and to the place of a second row while there is none.

@@ -60,6 +60,7 @@ impl Shell {
             Command::Open => self.open(window, cx),
             Command::Actions => self.show_actions(window, cx),
             Command::Create => self.show_create_sheet(None, window, cx),
+            Command::Copy => self.copy(window, cx),
             Command::CopyPath => self.copy_path(window, cx),
             Command::OpenPage => self.open_page(window, cx),
             Command::Rename | Command::EditNote if !self.many.is_empty() => {
@@ -86,6 +87,7 @@ impl Shell {
             Command::FocusList => self.focus(PaneId::List, window, cx),
             Command::FocusPreview => self.focus(PaneId::Preview, window, cx),
             // There is nothing to see beside a row that is no item.
+            Command::LookInside if self.list.read(cx).is_button() => self.open(window, cx),
             Command::LookInside if self.preview.read(cx).item.is_none() => {}
             Command::LookInside => self.focus(PaneId::Preview, window, cx),
             Command::Pin => self.pin(window, cx),
@@ -434,6 +436,27 @@ impl Shell {
         match settings::open_effect(&self.host, FILE) {
             Some(effect) => self.perform(effect, window, cx),
             None => self.say("There are no files here", window, cx),
+        }
+    }
+
+    /// What the keyboard is on: a row of the preview, else the path.
+    fn copy(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let row = match self.pane {
+            PaneId::List => None,
+            pane => self.preview_of(pane).read(cx).row_text(),
+        };
+        let Some(text) = row else {
+            return self.copy_path(window, cx);
+        };
+        self.say(format!("Copied {text}"), window, cx);
+        self.perform(Effect::Copy(text), window, cx);
+    }
+
+    /// Enter in a preview where no row and no page takes it.
+    pub(super) fn open_shown(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let first = self.actions.first().cloned();
+        if let (Some(action), Some(item)) = (first, self.target.clone()) {
+            self.start(action, Some(item), window, cx);
         }
     }
 
