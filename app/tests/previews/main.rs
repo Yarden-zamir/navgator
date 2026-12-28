@@ -444,6 +444,29 @@ fn a_stranger_waits_for_a_yes(ui: &mut Ui) {
     assert!(ui.body().starts_with("asks"), "{}", ui.body());
 }
 
+/// It signs the user out everywhere, so one press only asks.
+fn the_settings_ask_before_they_clear_websites(ui: &mut Ui) {
+    let said = |ui: &mut Ui| {
+        ui.with(|shell, _, _| {
+            shell.toast.as_ref().is_some_and(|toast| toast.text.contains("fresh"))
+        })
+    };
+    ui.keys("cmd-,");
+    ui.text("website data");
+    // The first one is the shortcut for it.
+    ui.keys("down enter");
+    // As long as the clearing would take.
+    let start = Instant::now();
+    while start.elapsed() < Duration::from_secs(1) {
+        assert!(!said(ui), "it only asks");
+        let soon = NSDate::dateWithTimeIntervalSinceNow(0.02);
+        NSRunLoop::currentRunLoop().runUntilDate(&soon);
+        ui.cx.run_until_parked();
+    }
+    ui.keys("enter");
+    ui.until("message", said);
+}
+
 fn the_plus_tab_turns_previews_on_and_off(ui: &mut Ui) {
     ui.run(Command::AddPreview);
     ui.keys("down down down down enter");
@@ -831,6 +854,7 @@ const CHECKS: &[Check] = &[
     ("a site comes to the front", a_site_comes_to_the_front_when_it_is_there),
     ("a site leaves a choice alone", a_site_does_not_take_the_place_of_a_choice),
     ("a stranger waits for a yes", a_stranger_waits_for_a_yes),
+    ("the settings ask before they clear websites", the_settings_ask_before_they_clear_websites),
     ("a server waits until the user looks", a_server_waits_until_the_user_looks),
     ("previews have two rows", previews_have_two_rows),
     ("a change holds for one, for some or for all", a_change_holds_for_one_for_some_or_for_all),
