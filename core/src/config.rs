@@ -511,7 +511,7 @@ mod tests {
     #[test]
     fn a_part_that_is_not_there_has_its_default() {
         let config = Config::default();
-        assert!(!config.sources.is_empty());
+        assert!(!config.sources.is_empty() && !config.rules.is_empty());
         for rule in &config.rules {
             assert_eq!(when(&rule.when).to_string(), rule.when, "no lost term");
         }

@@ -330,6 +330,14 @@ mod tests {
         assert_eq!(catalog.entries.len(), 1);
         assert_eq!(catalog.entries[0].item.id, items[1].id);
         assert_eq!(catalog.names(&items[0].id).len(), 3);
+        // A clone is nearer than any page, whichever name comes first.
+        let other = item("d:x", "", Tier::Mine, "moon:tide");
+        let mut both = item("e:x", "", Tier::Mine, "moon:tide");
+        both.same_as.push("git:tide".to_string());
+        let clone = item("f:x", "", Tier::Here, "git:tide");
+        let items = [other, both, clone];
+        let catalog = list(&items, &Marks::new(), &[]);
+        assert_eq!(catalog.at(&items[1].id), catalog.at(&items[2].id));
     }
 
     #[test]

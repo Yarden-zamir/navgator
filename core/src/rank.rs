@@ -204,47 +204,40 @@ fn run<L: Letter>(word: &[L], text: &[L]) -> Option<(usize, i32)> {
 /// The best places for the letters in order, and their score. Letters side by
 /// side count most, then those that start a word. A gap costs.
 fn align<L: Letter>(word: &[L], text: &[L]) -> Option<(i32, Vec<Range<usize>>)> {
-    let mut rest = text.iter();
-    if !word.iter().all(|letter| rest.any(|here| here.is(*letter))) {
-        return None;
-    }
-    // For each letter and each place: the best score with the letter there, and
-    // the place of the letter before it.
-    let mut rows = Vec::<Vec<Option<(i32, usize)>>>::new();
+    // For each letter, all places where it can stand: the place, the best score
+    // up to there, and the one of the letter before that leads to it.
+    let mut rows = Vec::<Vec<(usize, i32, usize)>>::new();
     for letter in word {
-        // The best place for the letter before when it is not right beside.
-        let mut far = None::<(i32, usize)>;
-        let row = text.iter().enumerate().map(|(at, here)| {
-            let starts = starts_word(text, at);
-            let from = match rows.last() {
-                None => {
-                    let place = if at == 0 { 24 } else { 12 * i32::from(starts) };
-                    Some((place - at.min(20) as i32, at))
-                }
+        let places = text.iter().enumerate().filter(|(_, here)| here.is(*letter));
+        let row = places.filter_map(|(at, here)| {
+            let starts = i32::from(starts_word(text, at));
+            let (score, from) = match rows.last() {
+                None => (if at == 0 { 24 } else { 12 * starts } - at.min(20) as i32, 0),
                 Some(before) => {
-                    let after = |at: usize, worth: i32| Some((before[at]?.0 + worth, at));
-                    far = far.map(|(score, at)| (score - 1, at));
-                    let new = at.checked_sub(2).and_then(|at| after(at, -6));
-                    if new.map(|new| new.0) > far.map(|far| far.0) {
-                        far = new;
-                    }
-                    let beside = at.checked_sub(1).and_then(|at| after(at, 26));
-                    beside.filter(|beside| far.is_none_or(|far| beside.0 >= far.0)).or(far)
+                    let before = before.iter().take_while(|(last, ..)| *last < at).enumerate();
+                    let ways = before.map(|(from, (last, score, _))| match at - last {
+                        1 => (score + 26, from),
+                        gap => (score - 4 - gap as i32, from),
+                    });
+                    // Of equal ones, the nearest.
+                    ways.max_by_key(|(score, _)| *score)?
                 }
             };
-            let (score, before) = from.filter(|_| here.is(*letter))?;
-            let worth = 16 + 24 * i32::from(starts) + 2 * i32::from(here == letter);
-            Some((score + worth, before))
+            Some((at, score + 16 + 24 * starts + 2 * i32::from(here == letter), from))
         });
-        let row = row.collect();
+        let row = row.collect::<Vec<_>>();
+        if row.is_empty() {
+            return None;
+        }
         rows.push(row);
     }
-    let ends = rows.last()?.iter().enumerate().filter_map(|(at, end)| Some((at, end.as_ref()?.0)));
-    let (mut at, score) = ends.min_by_key(|(_, score)| Reverse(*score))?;
+    let ends = rows.last()?.iter().enumerate();
+    let (mut from, (_, score, _)) = ends.min_by_key(|(_, (_, score, _))| Reverse(*score))?;
     let mut hits = Vec::new();
     for row in rows.iter().rev() {
+        let (at, _, before) = row[from];
         hits.push(at..at + 1);
-        at = row[at]?.1;
+        from = before;
     }
     Some((score - (text.len() - word.len()).min(40) as i32, merged(hits)))
 }
@@ -319,6 +312,7 @@ mod tests {
         let worth = texts.map(|text| worth("tide", text, Fit::Loose));
         assert!(worth.is_sorted_by(|better, worse| better > worse), "{worth:?}");
         let run = |text| self::worth("tide", text, Fit::Run);
+        assert!(run("my-tide-abc") > run("my-abc-tide"));
         assert!(run("my tide") > run("mytide "));
         for (word, text, hits) in [
             ("tide", "tidepool", vec![0..4]),
