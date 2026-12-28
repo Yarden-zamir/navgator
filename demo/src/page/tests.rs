@@ -5,7 +5,8 @@ use navgator_core::{
     host::Preview,
     item::{flag, Icon, ItemId},
     list::{Ask, Row, View},
-    plugin::{Effect, Event, Outcome, Step, Values},
+    memory::hear,
+    plugin::{Cancel, Effect, Event, Outcome, Sink, Step, Values},
     query::Query,
 };
 use std::sync::Mutex;
@@ -38,18 +39,16 @@ fn run(
     let mut all = host.actions(&item).into_iter().chain(host.creators(Some(&item)));
     let action = all.find(|action| action.id == name).expect("the action");
     let values = values.iter().map(|(key, value)| ((*key).to_string(), (*value).to_string()));
-    let came = Arc::new(Mutex::new(Err("nothing came".to_string())));
-    let result = Arc::clone(&came);
-    host.run(Some(&item), &action, &values.collect::<Values>(), move |event| {
-        let mut result = result.lock().unwrap();
-        match event {
-            Event::Item(Step::Finished(outcome)) => *result = Ok(outcome),
-            Event::Done(Err(problem)) => *result = Err(problem.to_string()),
-            _ => {}
-        }
+    let heard = hear(&Cancel::default(), |sink: Sink<Step>| {
+        host.run(Some(&item), &action, &values.collect::<Values>(), move |event| match event {
+            Event::Item(step) => sink.put(step),
+            Event::Done(end) => sink.done(end),
+        });
     });
-    let result = came.lock().unwrap().clone();
-    result
+    match heard.last().map_err(|problem| problem.to_string())? {
+        Step::Finished(outcome) => Ok(outcome),
+        step => panic!("the last step is the end: {step:?}"),
+    }
 }
 
 #[test]

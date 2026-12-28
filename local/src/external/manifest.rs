@@ -33,7 +33,7 @@ pub(super) struct Manifest {
     #[serde(default)]
     pub actions: Vec<Entry<Action>>,
     #[serde(default)]
-    pub create: Vec<Creator>,
+    pub create: Vec<Entry<Action>>,
 }
 
 fn timeout() -> u64 {
@@ -56,29 +56,10 @@ fn query<'de, D: Deserializer<'de>>(d: D) -> Result<Query, D::Error> {
 pub(super) struct Entry<T> {
     #[serde(default, deserialize_with = "query")]
     when: Query,
+    /// Only for something to create: what comes of it.
+    result: Option<String>,
     #[serde(flatten)]
     pub value: T,
-}
-
-pub(super) struct Creator {
-    result: String,
-    pub entry: Entry<Action>,
-}
-
-impl<'de> Deserialize<'de> for Creator {
-    fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
-        // Strip the one creator-only key before validating the action.
-        let mut keys = Map::deserialize(d)?;
-        let result = keys
-            .remove("result")
-            .map(serde_json::from_value)
-            .transpose()
-            .map_err(serde::de::Error::custom)?
-            .unwrap_or_default();
-        let entry =
-            serde_json::from_value(Value::Object(keys)).map_err(serde::de::Error::custom)?;
-        Ok(Self { result, entry })
-    }
 }
 
 /// What applies to an item. Without one, only what asks for nothing.
@@ -114,7 +95,11 @@ impl Manifest {
         {
             return Err("provide an id, name, command and positive timeout_ms".into());
         }
-        let actions = m.actions.iter().chain(m.create.iter().map(|creator| &creator.entry));
+        let mut results = m.previews.iter().map(|tab| &tab.result);
+        if results.any(Option::is_some) || m.actions.iter().any(|action| action.result.is_some()) {
+            return Err("unknown field `result`, which only [[create]] has".into());
+        }
+        let actions = m.actions.iter().chain(&m.create);
         unique("preview", m.previews.iter().map(|tab| &tab.value.id))?;
         unique("action", actions.map(|action| &action.value.id))?;
         Ok(m)
@@ -134,17 +119,16 @@ impl Manifest {
     }
 
     pub fn outlook(&self, item: Option<&Item>, id: &str, values: &Values) -> Outlook {
-        let creator = self.create.iter().find(|c| c.entry.value.id == id);
-        let action =
-            creator.map(|c| &c.entry).or_else(|| self.actions.iter().find(|e| e.value.id == id));
-        let Some(entry) = action else {
+        let mut entries = self.create.iter().chain(&self.actions);
+        let Some(entry) = entries.find(|entry| entry.value.id == id) else {
             return Outlook::default();
         };
         let all = entry.value.with(values);
         let lacks = entry.value.lacks(&all);
         let wrong = lacks.map(|field| (field.id.clone(), format!("{} is required", field.label)));
         let wrong = wrong.collect();
-        let result = creator.and_then(|c| fill(&c.result, item, &all)).unwrap_or_default();
+        let result =
+            entry.result.as_ref().and_then(|text| fill(text, item, &all)).unwrap_or_default();
         Outlook { result, wrong }
     }
 }

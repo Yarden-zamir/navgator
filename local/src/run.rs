@@ -6,13 +6,14 @@ use std::{
     collections::VecDeque,
     env,
     ffi::{OsStr, OsString},
+    fs::File,
     io::{self, ErrorKind, Read, Write},
     os::{
-        fd::{AsRawFd, RawFd},
+        fd::{AsRawFd, OwnedFd},
         unix::{fs::PermissionsExt, process::CommandExt},
     },
     path::{Path, PathBuf},
-    process::{Child, ChildStderr, ChildStdin, ChildStdout, Command, ExitStatus, Stdio},
+    process::{Child, Command, ExitStatus, Stdio},
     time::{Duration, Instant},
 };
 
@@ -265,45 +266,21 @@ fn path() -> OsString {
 /// The ends of a program that are ours. One thread serves all of them, so
 /// nothing waits for a helper that keeps them open after the program ended.
 struct Pipes {
-    input: Option<ChildStdin>,
+    input: Option<File>,
     /// What the program has yet to read.
     rest: Vec<u8>,
-    out: Option<ChildStdout>,
-    err: Option<ChildStderr>,
+    out: Option<File>,
+    err: Option<File>,
 }
 
 impl Pipes {
     fn of(child: &mut Child, rest: Vec<u8>) -> io::Result<Self> {
-        let pipes = Self {
-            input: child.stdin.take(),
+        Ok(Self {
+            input: child.stdin.take().map(without_waiting).transpose()?,
             rest,
-            out: child.stdout.take(),
-            err: child.stderr.take(),
-        };
-        for pipe in pipes.numbers() {
-            // SAFETY: plain system calls about a pipe that we own.
-            let done = unsafe {
-                let flags = libc::fcntl(pipe, libc::F_GETFL);
-                libc::fcntl(pipe, libc::F_SETFL, flags | libc::O_NONBLOCK)
-            };
-            if done == -1 {
-                return Err(io::Error::last_os_error());
-            }
-        }
-        Ok(pipes)
-    }
-
-    /// The number of each open pipe: input, output, messages.
-    fn all(&self) -> [Option<RawFd>; 3] {
-        [
-            self.input.as_ref().map(AsRawFd::as_raw_fd),
-            self.out.as_ref().map(AsRawFd::as_raw_fd),
-            self.err.as_ref().map(AsRawFd::as_raw_fd),
-        ]
-    }
-
-    fn numbers(&self) -> impl Iterator<Item = RawFd> {
-        self.all().into_iter().flatten()
+            out: child.stdout.take().map(without_waiting).transpose()?,
+            err: child.stderr.take().map(without_waiting).transpose()?,
+        })
     }
 
     /// The program can still say something.
@@ -313,14 +290,17 @@ impl Pipes {
 
     /// Until one of them has something to do, or for so many milliseconds.
     fn wait(&self, most: i32) {
-        let [input, out, err] = self.all();
-        let ask = |pipe: Option<RawFd>, events| libc::pollfd {
+        let ask = |pipe: &Option<File>, events| libc::pollfd {
             // The system leaves out what is below zero.
-            fd: pipe.unwrap_or(-1),
+            fd: pipe.as_ref().map_or(-1, AsRawFd::as_raw_fd),
             events,
             revents: 0,
         };
-        let mut all = [ask(input, libc::POLLOUT), ask(out, libc::POLLIN), ask(err, libc::POLLIN)];
+        let mut all = [
+            ask(&self.input, libc::POLLOUT),
+            ask(&self.out, libc::POLLIN),
+            ask(&self.err, libc::POLLIN),
+        ];
         // SAFETY: the list has this many entries. An error only means that we
         // look earlier.
         unsafe { libc::poll(all.as_mut_ptr(), all.len() as libc::nfds_t, most) };
@@ -351,7 +331,21 @@ impl Pipes {
     }
 }
 
-fn next(from: &mut Option<impl Read>, to: impl FnOnce(&[u8])) -> bool {
+/// The same pipe, but reading and writing never wait.
+fn without_waiting(pipe: impl Into<OwnedFd>) -> io::Result<File> {
+    let pipe = File::from(pipe.into());
+    // SAFETY: plain system calls about a pipe that we own.
+    let done = unsafe {
+        let flags = libc::fcntl(pipe.as_raw_fd(), libc::F_GETFL);
+        libc::fcntl(pipe.as_raw_fd(), libc::F_SETFL, flags | libc::O_NONBLOCK)
+    };
+    if done == -1 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(pipe)
+}
+
+fn next(from: &mut Option<File>, to: impl FnOnce(&[u8])) -> bool {
     let mut buffer = [0; 64 * 1024];
     match from.as_mut().map(|from| from.read(&mut buffer)) {
         Some(Ok(count @ 1..)) => {

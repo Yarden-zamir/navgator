@@ -131,36 +131,24 @@ fn doc(sites: &[String]) -> Option<Doc> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use navgator_core::{
-        item::ItemId,
-        plugin::{Cancel, Event},
-    };
+    use navgator_core::{item::ItemId, memory::hear, plugin::Cancel};
     use std::{
         fs,
         io::{Read, Write},
         process::{Command, Stdio},
-        sync::{Arc, Mutex},
         thread,
         time::{Duration, Instant},
     };
 
     fn item(folder: &Path, kind: &str) -> Item {
         let path = folder.to_string_lossy();
-        let mut item = Item::new(ItemId::path(&path), kind, "acorn");
-        item.path = Some(path.into_owned());
-        item
+        Item { path: Some(path.to_string()), ..Item::new(ItemId::path(&path), kind, "acorn") }
     }
 
     fn look(dev: &Dev, item: &Item) -> Vec<Doc> {
-        let docs = Arc::new(Mutex::new(Vec::new()));
-        let put = Arc::clone(&docs);
-        let sink = Sink::new(Cancel::default(), move |event| match event {
-            Event::Item(doc) => put.lock().expect("the lock is fine").push(doc),
-            Event::Done(result) => result.expect("no problem"),
-        });
-        dev.preview(item, SERVER, sink);
-        let docs = docs.lock().expect("the lock is fine").clone();
-        docs
+        let heard = hear(&Cancel::default(), |sink| dev.preview(item, SERVER, sink));
+        assert_eq!(heard.end(), &Ok(()));
+        heard.items
     }
 
     #[test]
@@ -175,27 +163,16 @@ mod tests {
         assert!(!dev.look(&item).expect("the files can change")());
         let action = dev.actions(&item).remove(0);
         assert_eq!(action.label, "just build");
-        let steps = Arc::new(Mutex::new(Vec::new()));
-        let put = Arc::clone(&steps);
-        let sink = Sink::new(Cancel::default(), move |event| {
-            if let Event::Item(step) = event {
-                put.lock().expect("the lock is fine").push(step);
-            }
-        });
-        dev.run(Some(&item), &action.id, &Values::new(), sink);
-        let steps = steps.lock().expect("the lock is fine");
-        let [Step::Finished(outcome)] = &steps[..] else {
-            panic!("one step: {steps:?}");
+        let run = |id: &str| {
+            hear(&Cancel::default(), |sink| dev.run(Some(&item), id, &Values::new(), sink)).last()
         };
-        assert_eq!(
-            outcome.then,
-            Some(Effect::Terminal {
-                program: Some("just".to_string()),
-                args: vec!["build".to_string()],
-                folder: item.path.clone(),
-            })
-        );
-        drop(steps);
+        let then = Effect::Terminal {
+            program: Some("just".to_string()),
+            args: vec!["build".to_string()],
+            folder: item.path.clone(),
+        };
+        assert_eq!(run(&action.id), Ok(Step::Finished(Outcome::default().then(then))));
+        assert!(run("run:just gone").is_err());
         let group = self::item(folder.path(), kind::GROUP);
         assert!(dev.actions(&group).is_empty() && dev.tabs(&group).is_empty());
         assert!(dev.look(&group).is_none());

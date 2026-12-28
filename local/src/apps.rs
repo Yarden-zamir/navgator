@@ -455,7 +455,10 @@ impl Plugin for Apps {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use navgator_core::item::{ItemId, Site};
+    use navgator_core::{
+        item::{ItemId, Site},
+        memory::Memory,
+    };
 
     fn mac(names: &[&str], usual: &[&str]) -> Vec<Found> {
         APPS.iter()
@@ -479,18 +482,13 @@ mod tests {
     }
 
     fn repo() -> Item {
-        let mut item = Item::new(ItemId::path("/"), kind::REPO, "acorn");
-        item.path = Some("/".to_string());
-        item
+        Item { path: Some("/".to_string()), ..Item::new(ItemId::path("/"), kind::REPO, "acorn") }
     }
 
     #[test]
     fn settings_that_change_during_a_look_get_another_one() {
         use std::cell::Cell;
-        let folder = tempfile::tempdir().expect("a folder");
-        let place = |name| folder.path().join(name);
-        let world =
-            crate::world::Mac::at(place("."), place("config"), place("user"), place("cache"));
+        let world = Memory::new(|_| ());
         let state = Mutex::new(State { looking: true, ..State::default() });
         let looks = Cell::new(0);
         let news = look_again(&world, &state, |settings| {
@@ -520,10 +518,8 @@ mod tests {
                 "Open in Fork"
             ]
         );
-        let settings = Settings {
-            first: vec!["zed".to_string(), "finder".to_string()],
-            hide: vec!["Fork".to_string(), "terminal".to_string()],
-        };
+        let settings = json!({ "first": ["zed", "finder"], "hide": ["Fork", "terminal"] });
+        let settings = Settings::deserialize(settings).expect("valid");
         let apps = order(mac(&all, &["VS Code"]), &settings);
         assert_eq!(labels(&repo(), &apps), ["Open in Zed", "Open in Finder", "Open in VS Code"]);
     }
@@ -573,17 +569,8 @@ mod tests {
 
     #[test]
     fn this_mac_has_a_finder_and_a_terminal() {
-        let folder = tempfile::tempdir().expect("a folder");
-        let place = |name: &str| folder.path().join(name);
-        let new = || {
-            let mac = crate::world::Mac::at(
-                place("home"),
-                place("config"),
-                place("user"),
-                place("cache"),
-            );
-            Apps::new(Arc::new(mac))
-        };
+        let world: Arc<dyn World> = Arc::new(Memory::new(|_| ()));
+        let new = || Apps::new(Arc::clone(&world));
         let has = |apps: &Apps, label: &str| {
             let found = apps.actions(&repo());
             found.iter().any(|action| action.label == label)

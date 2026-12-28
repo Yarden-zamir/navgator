@@ -43,7 +43,9 @@ done
 cd "$root"
 cargo build --release --package navgator-app
 binary="$(cargo metadata --format-version 1 --no-deps | /usr/bin/plutil -extract target_directory raw -o - -)/release/navgator-app"
-version="$(awk -F '"' '/^version =/ { print $2; exit }' Cargo.toml)"
+# shellcheck source=../.github/scripts/release-tags.sh
+. .github/scripts/release-tags.sh
+version="$(manifest_version)"
 
 stage="$(mktemp -d "${TMPDIR:-/tmp}/navgator-app.XXXXXX")"
 trap 'rm -rf "$stage"' EXIT

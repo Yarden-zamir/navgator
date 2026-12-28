@@ -66,6 +66,7 @@ pub struct Usual {
 #[derive(Default)]
 pub struct Shelf {
     items: Mutex<Vec<Item>>,
+    /// A scan of some folders tells only this way that something is not there.
     gone: Mutex<Vec<ItemId>>,
 }
 

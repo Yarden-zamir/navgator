@@ -113,7 +113,7 @@ impl Plugin for External {
         fitting(&self.manifest.actions, Some(item))
     }
     fn creators(&self, near: Option<&Item>) -> Vec<Action> {
-        fitting(self.manifest.create.iter().map(|creator| &creator.entry), near)
+        fitting(&self.manifest.create, near)
     }
     fn run(&self, item: Option<&Item>, action: &str, values: &Values, sink: Sink<Step>) {
         let Manifest { actions, create, previews, .. } = &self.manifest;
