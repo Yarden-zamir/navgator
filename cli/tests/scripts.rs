@@ -389,7 +389,11 @@ fn the_app_starts_at_login_from_any_folder() {
         program(&desk.path("bin/ps"), &format!("#!/bin/sh\necho '{}'\n", app.display()));
     };
     runs("R&D <new>");
+    // The old one is broken. That stops no update.
+    let old = desk.path("Apps/Navgator.app/Contents/MacOS/navgator-app");
+    program(&old, "#!/bin/sh\nexit 1\n");
     install("Apps");
+    assert!(!fs::read(&old).unwrap().starts_with(b"#!"), "the new one is there");
     runs("Apps");
     let why = desk.fails("NAVGATOR_APP_DIR=\"$HOME/Apps\" \"$ROOT/scripts/install-app.sh\"");
     assert!(why.contains("still runs"), "{why}");

@@ -95,7 +95,8 @@ if [ -x "$target/Contents/MacOS/navgator-app" ]; then
         done < <(pgrep -x -U "$UID" navgator-app | xargs -n1 ps -o comm= -p)
         return 1
     }
-    "$target/Contents/MacOS/navgator-app" quit
+    # A broken app cannot answer, and an update is what repairs it.
+    "$target/Contents/MacOS/navgator-app" quit || true
     # Quit waits for a running create or git task.
     for ((i = 0; i < 120; i++)); do
         runs || break
