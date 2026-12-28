@@ -25,18 +25,20 @@ impl Of<'_> {
         }
         let title = format!("No checks of {}", self.full());
         // Some services report in the old way.
-        let (runs, states) = thread::scope(|scope| {
+        let answers = thread::scope(|scope| {
             let states = scope.spawn(|| self.api.ask(&title, &states, &sink.cancel));
             let runs = self.api.ask(&title, &runs, &sink.cancel);
             (runs, states.join().expect("the question does not panic"))
         });
-        let doc = match (runs, states) {
+        let doc = match answers {
             (Ok(runs), Ok(states)) => self.checks_doc(at, &runs, &states),
             (Err(fault), _) | (_, Err(fault)) => {
                 let cause = fault.problem.cause.as_deref().unwrap_or_default();
                 let unknown = fault.why == Why::Missing || cause.contains("No commit found");
                 if !unknown || self.branch.is_none() {
-                    return Err(fault);
+                    let at = self.api.kept::<Value>(&runs).map(|kept| kept.at);
+                    let known = shown.map(|doc| (doc, at));
+                    return still(self.api, fault, known, sink);
                 }
                 Doc::of([note(&format!("The branch {at} is not on GitHub"))])
             }

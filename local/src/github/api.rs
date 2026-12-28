@@ -1,6 +1,9 @@
 //! Questions to GitHub, the answers that we keep, and what went wrong.
 
-use super::wire::{Broken, Call, Reply, Wire};
+use super::{
+    twin::Twin,
+    wire::{Broken, Call, Reply, Wire},
+};
 use navgator_core::{
     plugin::{Action, Cancel},
     problem::Problem,
@@ -26,6 +29,8 @@ pub enum Why {
     TooSlow,
     /// There is no such thing, or the user may not see it.
     Missing,
+    /// It passes by itself: no connection, or too many requests.
+    Later,
     Other,
 }
 
@@ -155,21 +160,65 @@ impl Api {
             etag: kept.as_ref().and_then(|kept| kept.etag.clone()),
             ..Call::default()
         };
-        let reply = self.send(title, &call, cancel)?;
+        let answer = self.send(title, &call, cancel).and_then(|reply| {
+            match reply.status == 200 || reply.status == 304 && kept.is_some() {
+                true => Ok(reply),
+                false => Err(self.refused(title, &call, &reply)),
+            }
+        });
+        let reply = match answer {
+            Err(fault) if fault.why == Why::Later && self.is_closed(limit_of(&call)) => {
+                let twin = Twin::of(path).ok_or(fault.clone())?;
+                let body = self.ask_twin(title, &twin, cancel, fault)?;
+                let kept = Kept {
+                    at: self.now(),
+                    etag: None,
+                    body,
+                };
+                self.keep(path, &kept);
+                return Ok(kept.body);
+            }
+            answer => answer?,
+        };
         let kept = match (reply.status, kept) {
             (304, Some(kept)) => Kept {
                 at: self.now(),
                 ..kept
             },
-            (200, _) => Kept {
+            _ => Kept {
                 at: self.now(),
                 etag: reply.head("etag").map(str::to_string),
                 body: json(title, &reply)?,
             },
-            _ => return Err(self.refused(title, &call, &reply)),
         };
         self.keep(path, &kept);
         Ok(kept.body)
+    }
+
+    /// The same from the other side, which has a limit of its own. `fault` is why
+    /// REST gave no answer, and counts when this gives none either.
+    fn ask_twin(
+        &self,
+        title: &str,
+        twin: &Twin,
+        cancel: &Cancel,
+        fault: Fault,
+    ) -> Result<Value, Fault> {
+        match self.graph(title, &twin.query, twin.variables.clone(), cancel) {
+            Err(other) if other.why == Why::Later => Err(fault),
+            Err(other) => Err(other),
+            Ok((data, other)) => twin.read(&data).ok_or_else(|| {
+                other.unwrap_or_else(|| {
+                    let problem = Problem::new(title);
+                    Fault::new(Why::Missing, problem.because("It is not there"))
+                })
+            }),
+        }
+    }
+
+    fn is_closed(&self, limit: &'static str) -> bool {
+        let closed = self.closed.lock().expect("the lock is fine");
+        closed.get(limit).is_some_and(|until| *until > self.now())
     }
 
     /// The bytes of a file in a repo.
@@ -239,7 +288,7 @@ impl Api {
                         .fix(open("How to install it", "https://cli.github.com")),
                 ),
                 Broken::Network(message) => Fault::new(
-                    Why::Other,
+                    Why::Later,
                     problem
                         .because(format!("No connection to GitHub: {message}"))
                         .try_again(),
@@ -254,7 +303,7 @@ impl Api {
         let minutes = (until - self.now() + 59) / 60;
         let unit = if minutes == 1 { "minute" } else { "minutes" };
         let cause = format!("GitHub takes no more requests for {minutes} {unit}");
-        Fault::new(Why::Other, Problem::new(title).because(cause).try_again())
+        Fault::new(Why::Later, Problem::new(title).because(cause).try_again())
     }
 
     fn limited(&self, title: &str, call: &Call, reply: &Reply) -> Fault {

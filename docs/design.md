@@ -73,6 +73,7 @@ What the app does in detail, by number:
 - Option with a number goes to a tab, counted through both rows. The tabs show the numbers while Option is down.
 - A website that becomes ready comes to the front by itself, unless the user gave it a place. Then it shows only in place of a later tab.
 - The arrows scroll a website and go on to the next tab. It gets the keyboard itself after Enter or a click, and Esc takes it back.
+- What is known stays on the screen when GitHub cannot answer now, with one quiet line that says why and how old it is. Only a preview with nothing to show is a failure. GitHub has two budgets for each login, REST and GraphQL, which navgator shares with every program that uses the login. Once REST is used up, the page and the checks of a repo come from GraphQL.
 - The right button, or `context-menu` for what the keyboard is on, shows what can be done with a row, a tab, a filter, a tag, a link, a website or the list. The menu holds nothing that has no other way.
 
 ## Actions

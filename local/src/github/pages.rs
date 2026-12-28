@@ -120,6 +120,30 @@ fn join<'a>(parts: impl IntoIterator<Item = Option<&'a str>>) -> String {
     parts.collect::<Vec<_>>().join(" · ")
 }
 
+/// What is known already is worth more than a problem that passes by itself. It
+/// stays, with a word about why it is not new. `at` is when GitHub said it.
+fn still(
+    api: &Api,
+    fault: Fault,
+    known: Option<(Doc, Option<i64>)>,
+    sink: &Sink<Doc>,
+) -> Result<(), Fault> {
+    let passes = matches!(fault.why, Why::Later | Why::TooSlow);
+    let Some((mut doc, at)) = known.filter(|_| passes) else {
+        return Err(fault);
+    };
+    let why = fault.problem.cause.unwrap_or_default();
+    let age = at.map(|at| match time::ago(at, api.now()).as_str() {
+        "now" => ". This is what it said just now.".to_string(),
+        ago => format!(". This is from {ago} ago."),
+    });
+    let text = format!("{why}{}", age.unwrap_or_default());
+    let title = matches!(doc.blocks.first(), Some(Block::Title { .. }));
+    doc.blocks.insert(usize::from(title), Block::Note { text });
+    sink.put(doc);
+    Ok(())
+}
+
 /// A GraphQL question whose answer is one document.
 struct Question<'a> {
     title: &'a str,
@@ -141,7 +165,14 @@ impl Question<'_> {
                 return Ok(());
             }
         }
-        let (mut data, fault) = api.graph(self.title, self.query, self.variables, &sink.cancel)?;
+        let answer = api.graph(self.title, self.query, self.variables, &sink.cancel);
+        let (mut data, fault) = match answer {
+            Ok(answer) => answer,
+            Err(fault) => {
+                let known = kept.map(|kept| (doc(&kept.body), Some(kept.at)));
+                return still(api, fault, known, sink);
+            }
+        };
         let body = data[self.root].take();
         if body.is_null() {
             return Err(fault.unwrap_or_else(|| Fault {
@@ -237,9 +268,13 @@ impl Of<'_> {
             })();
             (repo.join().expect("the question does not panic"), readme)
         });
-        repo?;
-        readme?;
         let state = state.into_inner().expect("the lock is fine");
+        if let Err(fault) = repo.and(readme) {
+            // The list knows enough for a page, also when GitHub said nothing yet.
+            let doc = self.page_doc(item, &state.repo, state.readme.as_ref(), pictures);
+            let kept = self.api.kept::<Value>(&repo_path);
+            return still(self.api, fault, Some((doc, kept.map(|kept| kept.at))), sink);
+        }
         if state.repo["private"] == true {
             let readme = state.readme.as_ref().and_then(Readme::read);
             if readme.is_some_and(|readme| self.fetch(&readme, pictures, sink)) {

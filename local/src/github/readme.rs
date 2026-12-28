@@ -20,7 +20,11 @@ impl Readme {
     pub fn read(answer: &Value) -> Option<Self> {
         let path = answer["path"].as_str()?;
         let page = answer["html_url"].as_str()?.to_string();
-        let text = decode(answer["content"].as_str()?)?;
+        let text = match answer["text"].as_str() {
+            // From GraphQL.
+            Some(text) => text.as_bytes().to_vec(),
+            None => decode(answer["content"].as_str()?)?,
+        };
         let folder = path.rfind('/').map_or("", |end| &path[..=end]);
         Some(Self {
             root: page
@@ -224,7 +228,7 @@ pub fn encode(path: &str) -> String {
     out
 }
 
-fn unescape(text: &str) -> String {
+pub fn unescape(text: &str) -> String {
     let bytes = text.as_bytes();
     let mut out = Vec::new();
     let mut at = 0;

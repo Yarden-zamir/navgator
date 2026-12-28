@@ -119,8 +119,98 @@ fn the_page_shows_what_is_known_and_grows() {
     room.tape
         .break_with(Some(Broken::Network("offline".to_string())));
     let broken = room.look(&item("repo"), PAGE);
-    assert_eq!(broken.items, again.items);
-    assert!(broken.end().is_err());
+    assert_eq!(broken.items[0], again.items[0]);
+    assert_eq!(broken.end(), &Ok(()), "what is known is no failure");
+    let said = words(&broken.items[1]);
+    assert!(said.contains("No connection to GitHub: offline. This is from 1m ago."));
+    assert!(said.contains("MIT"), "{said}");
+}
+
+/// REST says that it takes no more, and for how long.
+fn used_up(room: &Room, paths: &[String]) {
+    let until = (room.api.now() + 2_280).to_string();
+    for path in paths {
+        let until = until.clone();
+        room.tape.on(path, move |_| {
+            let mut reply = reply(
+                403,
+                r#"{"message":"API rate limit exceeded for user ID 1."}"#,
+            );
+            reply.heads = vec![
+                ("x-ratelimit-remaining".to_string(), "0".to_string()),
+                ("x-ratelimit-reset".to_string(), until.clone()),
+            ];
+            reply
+        });
+    }
+}
+
+#[test]
+fn the_page_and_the_checks_have_a_second_way() {
+    let room = room();
+    let commit = format!("{REPO}/commits/feat%2Fmoon");
+    used_up(
+        &room,
+        &[
+            REPO.to_string(),
+            format!("{REPO}/readme"),
+            format!("{commit}/check-runs?per_page=100"),
+            format!("{commit}/status?per_page=100"),
+        ],
+    );
+    room.tape.on("graphql", |call| {
+        let query = call.body.as_ref().expect("a question")["query"].to_string();
+        let part = if query.contains("statusCheckRollup") {
+            json!({"object": {"oid": "1", "statusCheckRollup": {"contexts": {"totalCount": 2, "nodes": [
+                {"__typename": "CheckRun", "name": "test", "status": "COMPLETED", "conclusion": "FAILURE"},
+                {"__typename": "StatusContext", "context": "deploy", "state": "SUCCESS"},
+            ]}}}})
+        } else if query.contains("isTruncated") {
+            json!({"url": "https://github.com/acorn/tidepool", "defaultBranchRef": {"name": "main"},
+                "f0": null, "f1": {"text": "# Tides\n![a](x.png)", "isTruncated": false}})
+        } else {
+            json!({"description": "Tide charts", "stargazerCount": 7, "licenseInfo": {"spdxId": "MIT"},
+                "issues": {"totalCount": 2}, "pullRequests": {"totalCount": 1}, "isPrivate": false,
+                "repositoryTopics": {"nodes": [{"topic": {"name": "sea"}}]}})
+        };
+        reply(200, &json!({"data": {"repository": part}}).to_string())
+    });
+    let heard = room.look(&item("repo"), PAGE);
+    assert_eq!(heard.end(), &Ok(()));
+    let last = words(heard.items.last().expect("a page"));
+    for word in [
+        "Tide charts",
+        "MIT",
+        "#sea",
+        "\"3\"",
+        "# Tides",
+        "/raw/main/x.png",
+    ] {
+        assert!(last.contains(word), "{word} is in {last}");
+    }
+    assert!(!last.contains("no more requests"), "{last}");
+    let heard = room.look(&item("worktree"), CHECKS);
+    assert_eq!(heard.end(), &Ok(()));
+    let rows = rows(&heard.items[0]);
+    let names = rows[0].1.iter().map(|row| row.text.as_str());
+    assert_eq!(names.collect::<Vec<_>>(), ["test", "deploy"]);
+}
+
+#[test]
+fn with_both_ways_closed_the_page_says_so_quietly() {
+    let room = room();
+    let paths = [REPO, &format!("{REPO}/readme"), "graphql"].map(str::to_string);
+    used_up(&room, &paths);
+    let heard = room.look(&item("repo"), PAGE);
+    assert_eq!(heard.end(), &Ok(()));
+    let last = words(heard.items.last().expect("a page"));
+    assert!(last.contains("From the list"), "{last}");
+    assert!(
+        last.contains("GitHub takes no more requests for 38 minutes\""),
+        "{last}"
+    );
+    // A list that nobody has seen yet cannot show anything else.
+    assert!(room.look(&item("repo"), PULLS).end().is_err());
 }
 
 #[test]
