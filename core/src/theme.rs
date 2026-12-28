@@ -20,38 +20,21 @@ const BUILTIN_TOML: &[&str] = &[
 
 /// An opaque sRGB color, written as `#RRGGBB` in TOML.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
-pub struct Color {
-    pub r: u8,
-    pub g: u8,
-    pub b: u8,
-}
+pub struct Color(u32);
 
 impl Color {
-    pub const fn rgb(r: u8, g: u8, b: u8) -> Self {
-        Self { r, g, b }
-    }
-
-    pub const fn from_u32(value: u32) -> Self {
-        Self {
-            r: ((value >> 16) & 0xFF) as u8,
-            g: ((value >> 8) & 0xFF) as u8,
-            b: (value & 0xFF) as u8,
-        }
-    }
-
-    pub const fn to_u32(self) -> u32 {
-        ((self.r as u32) << 16) | ((self.g as u32) << 8) | (self.b as u32)
+    pub fn to_u32(self) -> u32 {
+        self.0
     }
 
     pub fn parse(hex: &str) -> Result<Self, String> {
         let digits =
             hex.strip_prefix('#').ok_or_else(|| format!("color {hex:?} must start with '#'"))?;
-        if digits.len() != 6 || !digits.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+        if digits.len() != 6 || digits.starts_with('+') {
             return Err(format!("color {hex:?} must be #RRGGBB"));
         }
-        let value = u32::from_str_radix(digits, 16)
-            .map_err(|_| format!("color {hex:?} is not valid hex"))?;
-        Ok(Self::from_u32(value))
+        let value = u32::from_str_radix(digits, 16);
+        value.map(Self).map_err(|_| format!("color {hex:?} must be #RRGGBB"))
     }
 
     /// Relative luminance per WCAG 2.1.
@@ -64,7 +47,8 @@ impl Color {
                 ((value + 0.055) / 1.055).powf(2.4)
             }
         };
-        0.2126 * channel(self.r) + 0.7152 * channel(self.g) + 0.0722 * channel(self.b)
+        let [_, red, green, blue] = self.0.to_be_bytes().map(channel);
+        0.2126 * red + 0.7152 * green + 0.0722 * blue
     }
 
     /// WCAG 2.1 contrast ratio of two opaque colors (1.0 to 21.0).
@@ -77,7 +61,7 @@ impl Color {
 
 impl fmt::Display for Color {
     fn fmt(&self, out: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(out, "#{:02X}{:02X}{:02X}", self.r, self.g, self.b)
+        write!(out, "#{:06X}", self.0)
     }
 }
 
@@ -302,10 +286,8 @@ pub fn find(id: &str) -> Option<Theme> {
 
 /// Find a theme by id in `custom` first, then built-ins, falling back to Quiet.
 pub fn resolve(id: &str, custom: &[Theme]) -> Theme {
-    if let Some(theme) = custom.iter().find(|theme| theme.id.eq_ignore_ascii_case(id)) {
-        return theme.clone();
-    }
-    find(id).unwrap_or_else(|| parse(BUILTIN_TOML[0]).expect("quiet theme is valid"))
+    let own = custom.iter().find(|theme| theme.id.eq_ignore_ascii_case(id));
+    own.cloned().or_else(|| find(id)).unwrap_or_else(|| builtin().remove(0))
 }
 
 /// The hue of a tag (0.0..1.0): FNV-1a over its bytes, matching the other front ends.

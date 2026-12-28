@@ -10,7 +10,7 @@ use crate::{
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
-use std::collections::BTreeMap;
+use std::{collections::BTreeMap, fmt::Display};
 
 pub const FILE: &str = "config.toml";
 
@@ -266,7 +266,7 @@ pub struct Source {
     /// The plugin that knows how to list it, such as folders or github.
     pub plugin: String,
     /// A name for `in:`. The default is the plugin id.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub name: Option<String>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub off: bool,
@@ -410,15 +410,14 @@ impl Config {
     /// Read and check a config file. A part that it leaves out has its
     /// default.
     pub fn parse(text: &str) -> Result<Self, Problem> {
-        let bad = |cause: String| Problem::new("The config has a mistake").because(cause);
         // From the text, so that a mistake names its line.
-        let given = toml::from_str::<toml::Table>(text).map_err(|error| bad(error.to_string()))?;
+        let given = toml::from_str::<toml::Table>(text).map_err(mistake)?;
         if is_old(&given) {
             return Err(Problem::new("This config is from an older navgator")
                 .because("Its format is new. Start with a new one (in a terminal: navgator config fresh). The old file stays beside it.")
                 .fix(Action::command(Command::FreshConfig)));
         }
-        let mut config = toml::from_str::<Self>(text).map_err(|error| bad(error.to_string()))?;
+        let mut config = toml::from_str::<Self>(text).map_err(mistake)?;
         let default = toml::from_str::<Self>(include_str!("default.toml"))
             .expect("the default config is valid");
         if !given.contains_key("sources") {
@@ -435,11 +434,11 @@ impl Config {
         };
         let remember = &config.preview.remember;
         if remember != "off" && config.preview.remembers().is_none() {
-            return Err(bad(format!(
+            return Err(mistake(format!(
                 "preview.remember is {remember:?}, but it needs a time such as 30m, 1h or 7d, or off"
             )));
         }
-        config.keymap().map_err(bad)?;
+        config.keymap().map_err(mistake)?;
         Ok(config)
     }
 
@@ -459,12 +458,13 @@ impl Config {
     }
 }
 
+fn mistake(cause: impl Display) -> Problem {
+    Problem::new("The config has a mistake").because(cause)
+}
+
 /// Up to version 0.13: folders were in `[paths]`, and actions in a table.
 fn is_old(given: &toml::Table) -> bool {
-    let old = |key: &str| given.contains_key(key);
-    old("paths")
-        || old("ui")
-        || old("web")
+    ["paths", "ui", "web"].iter().any(|key| given.contains_key(*key))
         || given.get("actions").is_some_and(toml::Value::is_table)
 }
 

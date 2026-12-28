@@ -37,20 +37,17 @@ pub fn values<const N: usize>(pairs: [(&str, &str); N]) -> Values {
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct Info {
     /// Discovery failed. Keep the plugin visible even without a source.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub problem: Option<Problem>,
     pub id: String,
     pub name: String,
     #[serde(default)]
     pub about: String,
-    #[serde(default)]
     pub icon: Option<Icon>,
     /// The JSON schema of `[[sources]]` entries that use this plugin. The
     /// settings draw a form from it. `None` when it brings no items.
-    #[serde(default)]
     pub source: Option<Value>,
     /// The JSON schema of `[plugins.<id>]`.
-    #[serde(default)]
     pub settings: Option<Value>,
     /// Listing takes seconds, for example over a network. The command line then
     /// shows the last known list.
@@ -61,7 +58,7 @@ pub struct Info {
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub paths: bool,
     /// Where its files are, for a plugin that the user can edit.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub folder: Option<String>,
 }
 
@@ -80,7 +77,6 @@ pub struct Scan {
     #[serde(default)]
     pub changed: Vec<String>,
     /// Search for this text instead of listing.
-    #[serde(default)]
     pub search: Option<String>,
     /// The user asked to look again: what the plugin remembers is too old.
     #[serde(default)]
@@ -113,7 +109,6 @@ pub struct Tab {
     /// Unique in the plugin.
     pub id: String,
     pub title: String,
-    #[serde(default)]
     pub icon: Option<Icon>,
     /// Higher comes first.
     #[serde(default)]
@@ -169,7 +164,6 @@ pub struct Action {
     /// Unique in the plugin.
     pub id: String,
     pub label: String,
-    #[serde(default)]
     pub icon: Option<Icon>,
     /// The plugin that runs it. The host fills it in.
     #[serde(default)]
@@ -178,7 +172,7 @@ pub struct Action {
     #[serde(default)]
     pub rank: i32,
     /// Ask this before the action runs, because it cannot be undone.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub confirm: Option<String>,
     /// Ask for these first.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -250,7 +244,7 @@ pub struct Field {
     #[serde(default)]
     pub required: bool,
     /// Show the field only while another field has this value.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub only: Option<(String, String)>,
     /// Hints for the create sheet: what kinds of typed or pasted text fit this
     /// field. Empty means any text.
@@ -325,7 +319,6 @@ pub struct Suggestion {
     pub label: String,
     #[serde(default)]
     pub about: String,
-    #[serde(default)]
     pub icon: Option<Icon>,
 }
 
@@ -349,12 +342,11 @@ impl Suggestion {
 
 /// What a form will do with the values that it has now.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
 pub struct Outlook {
     /// Such as `~/Github/owner/name.branch`.
-    #[serde(default)]
     pub result: String,
     /// Field id and what is wrong with it.
-    #[serde(default)]
     pub wrong: Vec<(String, String)>,
 }
 
@@ -368,18 +360,15 @@ pub enum Step {
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
 pub struct Outcome {
     /// One line for the user. Empty when the result speaks for itself.
-    #[serde(default)]
     pub say: String,
     /// Select this item, for example a new worktree.
-    #[serde(default)]
     pub select: Option<ItemId>,
     /// Paths that changed, so the host looks at them again.
-    #[serde(default)]
     pub changed: Vec<String>,
     /// Then do this.
-    #[serde(default)]
     pub then: Option<Effect>,
 }
 
@@ -413,16 +402,13 @@ pub enum Effect {
         program: String,
         #[serde(default)]
         args: Vec<String>,
-        #[serde(default)]
         folder: Option<String>,
     },
     /// Run a program in a new terminal window. No program: a shell.
     Terminal {
-        #[serde(default)]
         program: Option<String>,
         #[serde(default)]
         args: Vec<String>,
-        #[serde(default)]
         folder: Option<String>,
     },
     /// Go on with an action, often of another plugin, such as the clone of git.

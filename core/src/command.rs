@@ -41,11 +41,12 @@ impl FromStr for Chord {
                 "shift" => mods.shift = true,
                 "" => return Err(format!("{text:?} has an empty part")),
                 name if key.is_none() => {
-                    key = Some(match name {
-                        "esc" => "escape".to_string(),
-                        "return" => "enter".to_string(),
-                        name => name.to_string(),
-                    });
+                    let name = match name {
+                        "esc" => "escape",
+                        "return" => "enter",
+                        name => name,
+                    };
+                    key = Some(name.to_string());
                 }
                 _ => return Err(format!("{text:?} has two keys")),
             }
@@ -250,14 +251,11 @@ pub struct Keymap {
 
 impl Default for Keymap {
     fn default() -> Self {
-        let mut bound = BTreeMap::new();
-        for &command in Command::ALL {
-            for key in command.keys() {
-                let chord = key.parse().expect("a built-in key is valid");
-                bound.insert((command.place(), chord), Bound::Command(command));
-            }
-        }
-        Self { bound }
+        let all = Command::ALL.iter().flat_map(|command| {
+            let place = move |chord| ((command.place(), chord), Bound::Command(*command));
+            Self::built_in(*command).into_iter().map(place)
+        });
+        Self { bound: all.collect() }
     }
 }
 
@@ -269,18 +267,18 @@ impl Keymap {
         let mut keymap = Self::default();
         for (key, name) in keys {
             let chord = key.parse::<Chord>().map_err(|error| format!("keys.{key:?}: {error}"))?;
-            let command = Command::ALL.iter().find(|command| command.id() == name);
+            let command = Command::ALL.iter().copied().find(|command| command.id() == name);
             // A key of the panes has one meaning, wherever it had others before.
             // Menus and forms keep theirs, or Enter for an action would leave
             // no way to choose in a menu.
-            let place = command.map_or(Where::Always, |command| command.place());
+            let place = command.map_or(Where::Always, Command::place);
             if place == Where::Always {
                 keymap.bound.retain(|(at, have), _| at.is_above() || *have != chord);
             }
-            let bound = match (command, name.as_str()) {
-                (Some(command), _) => Bound::Command(*command),
-                (None, "off") => Bound::Off,
-                (None, action) => Bound::Action(action.to_string()),
+            let bound = match command {
+                Some(command) => Bound::Command(command),
+                None if name == "off" => Bound::Off,
+                None => Bound::Action(name.clone()),
             };
             keymap.bound.insert((place, chord), bound);
         }
@@ -288,26 +286,24 @@ impl Keymap {
     }
 
     pub fn find(&self, place: Where, chord: &Chord) -> Option<&Bound> {
-        [place, Where::Always].into_iter().find_map(|place| self.bound.get(&(place, chord.clone())))
+        self.nearest(&[place, Where::Always], chord)
+    }
+
+    fn nearest(&self, places: &[Where], chord: &Chord) -> Option<&Bound> {
+        places.iter().find_map(|place| self.bound.get(&(*place, chord.clone())))
     }
 
     /// The key does this where these places count, the inner one first.
     pub fn reaches(&self, places: &[Where], chord: &Chord, wanted: &Bound) -> bool {
-        let mut found = places.iter();
-        found.find_map(|place| self.bound.get(&(*place, chord.clone()))) == Some(wanted)
+        self.nearest(places, chord) == Some(wanted)
     }
 
     /// The keys of a command, the shortest first.
     pub fn chords(&self, wanted: &Bound) -> Vec<&Chord> {
-        let mut chords = self
-            .bound
-            .iter()
-            .filter(|(_, bound)| *bound == wanted)
-            .map(|((_, chord), _)| chord)
-            .collect::<Vec<_>>();
-        let weight = |chord: &Chord| {
-            let mods = chord.mods;
-            [mods.cmd, mods.ctrl, mods.alt, mods.shift].iter().filter(|held| **held).count()
+        let chords = self.all().filter(|(_, _, bound)| *bound == wanted);
+        let mut chords = chords.map(|(_, chord, _)| chord).collect::<Vec<_>>();
+        let weight = |Chord { mods, .. }: &Chord| {
+            [mods.cmd, mods.ctrl, mods.alt, mods.shift].into_iter().filter(|held| *held).count()
         };
         // Cmd is the key that people on a Mac expect.
         chords.sort_by_key(|chord| (weight(chord), !chord.mods.cmd, chord.key.len()));

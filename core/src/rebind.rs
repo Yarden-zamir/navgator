@@ -3,7 +3,7 @@
 
 pub use crate::command::Bound;
 use crate::command::{Chord, Command, Keymap, Where};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 pub type Keys = BTreeMap<String, String>;
 
@@ -33,6 +33,14 @@ pub struct Owner {
     pub bound: Bound,
     /// It keeps the key in its place, whoever else gets it.
     pub stays: bool,
+}
+
+/// An action has none.
+fn built_in(bound: &Bound) -> Vec<Chord> {
+    match bound {
+        Bound::Command(command) => Keymap::built_in(*command),
+        Bound::Action(_) | Bound::Off => Vec::new(),
+    }
 }
 
 /// Commands of everywhere that also work in menus, forms and the settings.
@@ -100,9 +108,7 @@ fn forget(keys: &mut Keys, chord: &Chord) {
 /// Give a key to a command or an action. Who had it before loses it.
 pub fn bind(keys: &mut Keys, chord: &Chord, wanted: &Bound) {
     forget(keys, chord);
-    let known =
-        matches!(wanted, Bound::Command(command) if Keymap::built_in(*command).contains(chord));
-    if !known {
+    if !built_in(wanted).contains(chord) {
         keys.insert(chord.to_string(), name(wanted).to_string());
     }
 }
@@ -110,12 +116,7 @@ pub fn bind(keys: &mut Keys, chord: &Chord, wanted: &Bound) {
 /// Whether [`unbind`] can do it. "off" does not reach into menus and forms, so
 /// their built-in keys stay.
 pub fn can_unbind(chord: &Chord, from: &Bound) -> bool {
-    match from {
-        Bound::Command(command) if command.place().is_above() => {
-            !Keymap::built_in(*command).contains(chord)
-        }
-        _ => true,
-    }
+    !place(from).is_above() || !built_in(from).contains(chord)
 }
 
 /// Take a key away from what has it.
@@ -134,26 +135,18 @@ pub fn unbind(keys: &mut Keys, chord: &Chord, from: &Bound) {
     }
 }
 
-/// Back to the built-in keys. An action has none.
+/// Back to the built-in keys.
 pub fn reset(keys: &mut Keys, bound: &Bound) {
     keys.retain(|_, have| have != name(bound));
-    if let Bound::Command(command) = bound {
-        for chord in Keymap::built_in(*command) {
-            forget(keys, &chord);
-        }
+    for chord in built_in(bound) {
+        forget(keys, &chord);
     }
 }
 
 /// It has other keys than the built-in ones.
 pub fn is_changed(keymap: &Keymap, bound: &Bound) -> bool {
-    let mut now = keymap.chords(bound).into_iter().cloned().collect::<Vec<_>>();
-    let mut before = match bound {
-        Bound::Command(command) => Keymap::built_in(*command),
-        _ => Vec::new(),
-    };
-    now.sort();
-    before.sort();
-    now != before
+    let before = built_in(bound);
+    keymap.chords(bound).into_iter().collect::<BTreeSet<_>>() != before.iter().collect()
 }
 
 #[cfg(test)]

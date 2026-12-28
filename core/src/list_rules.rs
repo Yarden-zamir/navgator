@@ -4,9 +4,10 @@
 use crate::{
     catalog::{Catalog, Entry, Mark, Marks},
     config::Rule,
-    item::ItemId,
+    item::{flag, ItemId},
     query::Query,
 };
+use std::{cmp::Reverse, collections::BTreeMap};
 
 /// Why an item is currently hidden from the default list.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -14,7 +15,7 @@ pub enum HiddenReason {
     /// The user hid this item directly.
     UserMark,
     /// A config rule hid this item.
-    Rule { index: usize, when: String },
+    Rule { when: String },
     /// Something above it is hidden: its name.
     Below(String),
 }
@@ -74,21 +75,16 @@ pub fn suggest_rules(catalog: &Catalog, rules: &[Rule], now: i64) -> Vec<Suggest
     .to_vec();
 
     // Whole owners that the user only watches from far away.
-    let mut owners = std::collections::BTreeMap::<&str, usize>::new();
-    let far = |entry: &&Entry| {
-        entry.item.is("remote")
-            && !entry.item.is("mine")
-            && !entry.hidden
-            && entry.item.opened.is_none()
-    };
-    for entry in catalog.entries.iter().filter(far) {
-        if let Some(prefix) = &entry.item.prefix {
+    let mut owners = BTreeMap::<&str, usize>::new();
+    for Entry { item, hidden, .. } in &catalog.entries {
+        let far = item.is(flag::REMOTE) && !item.is(flag::MINE) && item.opened.is_none();
+        if let Some(prefix) = item.prefix.as_deref().filter(|_| far && !hidden) {
             *owners.entry(prefix.trim_end_matches('/')).or_default() += 1;
         }
     }
-    let mut owners = owners.into_iter().collect::<Vec<_>>();
+    let mut owners = Vec::from_iter(owners);
     owners.retain(|(owner, count)| !owner.is_empty() && *count >= MANY);
-    owners.sort_by_key(|(_, count)| std::cmp::Reverse(*count));
+    owners.sort_by_key(|(_, count)| Reverse(*count));
     ideas.extend(owners.into_iter().take(OWNERS).map(|(owner, _)| {
         let label = format!("Hide what is only on the web from {owner}");
         (label, format!("@{owner} is:remote"))
@@ -127,22 +123,14 @@ pub fn why_hidden(
         return hidden.then_some(HiddenReason::UserMark);
     }
     let entry = catalog.get(id)?;
-    let mut last_hide: Option<(usize, bool)> = None;
-    for (index, rule) in rules.iter().enumerate() {
-        if let Some(hide) = rule.hide {
-            if Query::parse(&rule.when).matches(&entry.item, now) {
-                last_hide = Some((index, hide));
-            }
-        }
+    let fits = |rule: &&Rule| Query::parse(&rule.when).matches(&entry.item, now);
+    let last = rules.iter().rev().filter(|rule| rule.hide.is_some()).find(fits);
+    if let Some(Rule { hide: Some(true), when, .. }) = last {
+        return Some(HiddenReason::Rule { when: when.clone() });
     }
-    match last_hide {
-        Some((index, true)) => Some(HiddenReason::Rule { index, when: rules[index].when.clone() }),
-        _ => {
-            let parent = &catalog.entries[entry.parent?];
-            let below = entry.hidden && parent.hidden;
-            below.then(|| HiddenReason::Below(parent.item.name.clone()))
-        }
-    }
+    let parent = &catalog.entries[entry.parent?];
+    let below = entry.hidden && parent.hidden;
+    below.then(|| HiddenReason::Below(parent.item.name.clone()))
 }
 
 #[cfg(test)]
@@ -216,7 +204,7 @@ mod tests {
         assert_eq!(counts, [1, 2]);
         assert_eq!(
             why_hidden(&catalog, &archived.id, &Marks::new(), &rules, 0),
-            Some(HiddenReason::Rule { index: 0, when: "is:archived".to_string() })
+            Some(HiddenReason::Rule { when: "is:archived".to_string() })
         );
         assert_eq!(why_hidden(&catalog, &active.id, &Marks::new(), &rules, 0), None);
 
