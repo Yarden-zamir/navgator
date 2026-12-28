@@ -7,7 +7,7 @@ mod draw;
 use crate::{
     keys,
     shell::{
-        settings::{action_editor, Editor, EditorEvent},
+        settings::{Edit, Editor, EditorEvent, SettingsEvent},
         Overlay, Shell,
     },
 };
@@ -254,14 +254,15 @@ impl Shell {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let config = self.host.config();
-        let at = id.and_then(|id| config.actions.iter().position(|one| one.id == id));
+        let edit = Edit::action(&self.host.config(), id);
         let (host, edits) = (Arc::clone(&self.host), self.edits.clone());
         let Some(Overlay::Actions(menu)) = &mut self.overlay else {
             return;
         };
         let (item, scroll) = (Some(Arc::clone(&menu.item)), menu.scroll.clone());
-        let editor = cx.new(|cx| action_editor(host, edits, at, item, scroll, false, window, cx));
+        let editor = cx.new(|cx| Editor::new(host, edits, edit, item, scroll, window, cx));
+        // They stand in the footer of the dialog.
+        editor.update(cx, |editor, _| editor.has_buttons = false);
         menu._editor = Some(cx.subscribe_in(&editor, window, Self::on_action_editor));
         menu.editor = Some(editor);
         self.apply_focus(window, cx);
@@ -290,10 +291,12 @@ impl Shell {
                 }
             }
             EditorEvent::Closed => menu.editor = None,
-            EditorEvent::Do(effect) => self.perform(effect.clone(), window, cx),
-            EditorEvent::Say(text) => self.say(text.clone(), window, cx),
+            EditorEvent::Tell(SettingsEvent::Do(effect)) => {
+                self.perform(effect.clone(), window, cx);
+            }
+            EditorEvent::Tell(SettingsEvent::Say(text)) => self.say(text.clone(), window, cx),
             // An action leads nowhere else.
-            EditorEvent::Focus | EditorEvent::Go(_) | EditorEvent::Sources => {}
+            EditorEvent::Focus | EditorEvent::Tell(_) | EditorEvent::Sources => {}
         }
         self.apply_focus(window, cx);
         cx.notify();

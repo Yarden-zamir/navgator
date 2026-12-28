@@ -2,21 +2,21 @@
 
 use super::{
     editor::Edit,
-    parts::{act, sign, title, Control, Part, Row},
-    News, Page,
+    parts::{act, edit, entry_key, Parts, Row},
+    Page,
 };
 use crate::shell::{
     config::{entries, Now},
     form::{
-        plan::{Plan, Shape},
         schema::plans,
-        words::join_list,
+        words::{count, join_list},
     },
 };
-use gpui::{Context, SharedString, Window};
+use gpui::Context;
 use navgator_core::{
+    catalog::Status,
     config::Source,
-    plugin::{Event, Info, Suggestion, Values},
+    plugin::{Event, Suggestion, Values},
 };
 use serde_json::{json, Map, Value};
 
@@ -40,158 +40,102 @@ fn told(options: &Map<String, Value>) -> String {
     texts.filter(|text| !text.is_empty()).collect::<Vec<_>>().join(" · ")
 }
 
-fn name_plan(plugin: &str) -> Plan {
-    let mut plan =
-        Plan::new("name", "Name", Shape::Text).hint("For the list and for searches, as in in:name");
-    plan.default = json!(plugin);
-    plan
-}
-
 impl Page {
-    fn info(&self, id: &str) -> Option<Info> {
-        self.host.plugins().find(|info| info.id == id)
-    }
-
-    pub(super) fn sources(&mut self) -> Vec<Part> {
-        self.ask_for_offers();
+    pub(super) fn sources(&mut self, parts: &mut Parts) {
+        if self.offers.is_none() {
+            self.ask_for_offers();
+        }
         let config = self.host.config();
         let catalog = self.host.catalog();
         let mut live = catalog.sources.iter();
-        let mut parts = vec![title("Your sources")];
-        let all = entries(&config, "sources");
-        for (at, source) in config.sources.iter().enumerate() {
+        parts.title("Your sources", "");
+        let all = config.sources.iter().zip(entries(&config, "sources"));
+        for (at, (source, entry)) in all.enumerate() {
             // The states come in the order of the entries that are on.
             let status = (!source.off).then(|| live.next()).flatten();
             let status = status.filter(|status| status.plugin == source.plugin);
-            parts.push(self.source_row(at, source, &all, status).into());
+            parts.row(self.source_row(at, source, entry, status));
         }
         if config.sources.is_empty() {
-            parts.push(Part::Note("Nothing brings items now. Add a source below.".into()));
+            parts.note("Nothing brings items now. Add a source below.");
         }
-        let offers = self.offers.iter().filter(|offer| !self.has(offer));
+        let offers = self.offers.iter().flatten().filter(|offer| !self.has(offer));
         let offers = offers.map(|offer| {
-            let (plugin, field) = (offer.plugin.clone(), offer.field.clone());
             let value = offer.one.value.clone();
-            Row::new(format!("offer:{plugin}:{value}"), value.clone())
+            let (what, field) = (format!("Add {value}"), offer.field.clone());
+            let source = json!({ "plugin": offer.plugin, field: value });
+            Row::new(format!("offer:{}:{value}", offer.plugin), value)
                 .icon(offer.one.icon.clone())
                 .about(offer.one.about.clone())
                 .words("add new found folder")
-                .control(Control::Button("Add".into()))
-                .enter(move |page, _, cx| {
-                    let source = json!({ "plugin": plugin, field.clone(): value });
-                    let what = format!("Add {value}");
-                    if let Some(at) = page.add(&what, "sources", source, cx) {
-                        page.select(&format!("source:{at}"), cx);
-                    }
-                })
-                .into()
+                .button(
+                    "Add",
+                    act(move |page, cx| {
+                        if let Some(at) = page.add(&what, "sources", &source, cx) {
+                            page.select(&entry_key("sources", at), cx);
+                        }
+                    }),
+                )
         });
-        let offers = offers.collect::<Vec<Part>>();
-        if !offers.is_empty() {
-            parts.push(Part::Title("Found on this Mac".into(), "folders that hold repos".into()));
-            parts.extend(offers);
+        parts.group("Found on this Mac", "folders that hold repos", offers);
+        parts.title("Add a source", "");
+        for info in self.host.plugins().filter(|info| info.source.is_some()) {
+            parts.row(
+                Row::new(format!("add:{}", info.id), info.name)
+                    .sign("\u{f1c0}")
+                    .icon(info.icon)
+                    .about(info.about)
+                    .words("add new plugin")
+                    .button("Add…", edit(Edit::source(&info.id))),
+            );
         }
-        parts.push(title("Add a source"));
-        let plugins = self.host.plugins().filter(|info| info.source.is_some());
-        parts.extend(plugins.map(|info| {
-            let id = info.id.clone();
-            Row::new(format!("add:{id}"), info.name)
-                .icon(info.icon.or_else(|| sign("\u{f1c0}")))
-                .about(info.about)
-                .words("add new plugin")
-                .control(Control::Button("Add…".into()))
-                .enter(move |page, window, cx| page.edit_source(None, &id, window, cx))
-                .into()
-        }));
-        parts
     }
 
-    fn source_row(
-        &self,
-        at: usize,
-        source: &Source,
-        all: &[Value],
-        status: Option<&navgator_core::catalog::Status>,
-    ) -> Row {
-        let info = self.info(&source.plugin);
-        let plugin = info.as_ref().map_or_else(|| source.plugin.clone(), |info| info.name.clone());
-        let mut about = told(&source.options);
-        if about.is_empty() && source.name.is_none() {
-            about = info.as_ref().map(|info| info.about.clone()).unwrap_or_default();
-        } else if source.name.is_some() {
-            about = [plugin.clone(), about]
-                .into_iter()
-                .filter(|text| !text.is_empty())
-                .collect::<Vec<_>>()
-                .join(" · ");
-        }
-        let name = source.name.clone().unwrap_or_else(|| plugin.clone());
-        let value: SharedString = match status {
-            _ if source.off => "off".into(),
-            Some(status) if status.items == 1 => "1 item".into(),
-            Some(status) if status.items > 0 || !status.loading => {
-                format!("{} items", status.items).into()
-            }
-            _ => "".into(),
+    fn source_row(&self, at: usize, source: &Source, was: Value, status: Option<&Status>) -> Row {
+        let info = self.host.plugins().find(|info| info.id == source.plugin).unwrap_or_default();
+        let plugin = if info.name.is_empty() { source.plugin.clone() } else { info.name };
+        let options = told(&source.options);
+        let about = match &source.name {
+            None if options.is_empty() => info.about,
+            Some(_) if !options.is_empty() => format!("{plugin} · {options}"),
+            Some(_) => plugin.clone(),
+            None => options,
         };
-        let (id, off, what) = (source.plugin.clone(), source.off, name.clone());
-        let (turned, was, gone) = (name.clone(), all[at].clone(), all[at].clone());
-        let mut row = Row::new(format!("source:{at}"), name)
-            .entry(all[at].clone())
-            .icon(info.and_then(|info| info.icon).or_else(|| sign("\u{f1c0}")))
+        let value = match status {
+            _ if source.off => "off".to_string(),
+            Some(status) if status.items > 0 || !status.loading => count(status.items, "item"),
+            _ => String::new(),
+        };
+        let name = source.name.clone().unwrap_or(plugin);
+        let off = source.off;
+        let what = format!("{name}: {}", if off { "on" } else { "off" });
+        let row = Row::entry("sources", at, &was, name);
+        let turn = act(move |page, cx| {
+            let set = |now: &mut Now| {
+                let at = now.find("sources", &was)?;
+                if let Some(entry) = now.list("sources")?[at].as_object_mut() {
+                    match off {
+                        true => entry.remove("off"),
+                        false => entry.insert("off".to_string(), json!(true)),
+                    };
+                }
+                Ok(at)
+            };
+            page.change_entry(&what, "sources", set, cx);
+        });
+        let row = row
+            .sign("\u{f1c0}")
+            .icon(info.icon)
             .about(about)
             .value(value)
             .words(format!("source {}", source.plugin))
-            .control(Control::Switch {
-                on: !off,
-                turn: act(move |page, _, cx| {
-                    let what = format!("{turned}: {}", if off { "on" } else { "off" });
-                    let set = |now: &mut Now| {
-                        let at = now.find("sources", &was)?;
-                        if let Some(entry) = now.list("sources")?[at].as_object_mut() {
-                            if off {
-                                entry.remove("off");
-                            } else {
-                                entry.insert("off".to_string(), json!(true));
-                            }
-                        }
-                        Ok(at)
-                    };
-                    if let Some(at) = page.change(&what, set, cx) {
-                        page.select(&format!("source:{at}"), cx);
-                    }
-                }),
-            })
-            .enter(move |page, window, cx| page.edit_source(Some(at), &id, window, cx))
-            .remove(move |page, _, cx| page.take_out("sources", &gone, &what, cx));
-        row.off = off;
-        row.shift = Some(Self::shift("sources", at, all));
-        if let Some(status) = status {
-            row.loading = status.loading;
-            row.problem = status.problem.clone();
+            .switch(!off, turn);
+        Row {
+            off,
+            loading: status.is_some_and(|status| status.loading),
+            problem: status.and_then(|status| status.problem.clone()),
+            ..row
         }
-        row
-    }
-
-    /// `at` is the place of the entry to change, `None` makes a new one.
-    pub(super) fn edit_source(
-        &mut self,
-        at: Option<usize>,
-        plugin: &str,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let config = self.host.config();
-        let entry = at.and_then(|at| config.sources.get(at));
-        let old = match entry.map(serde_json::to_value) {
-            Some(Ok(Value::Object(old))) => old,
-            _ => Map::from_iter([("plugin".to_string(), json!(plugin))]),
-        };
-        let schema = self.info(plugin).and_then(|info| info.source);
-        let mut plans = plans(&schema.unwrap_or_default());
-        plans.push(name_plan(plugin));
-        let edit = Edit::Source { plugin: plugin.to_string(), at };
-        self.edit(edit, plans, old, window, cx);
     }
 
     // -------------------------------------------------------------- offers
@@ -199,31 +143,28 @@ impl Page {
     /// Ask the plugins once for sources that the user may want. They come
     /// later, as they are found.
     fn ask_for_offers(&mut self) {
-        if self.asked {
-            return;
-        }
-        self.asked = true;
+        self.offers = Some(Vec::new());
         for info in self.host.plugins() {
-            let plans = plans(&info.source.unwrap_or_default());
             // With one value it must be complete.
-            let mut needed = plans.into_iter().filter(|plan| plan.required);
-            let (Some(plan), None) = (needed.next(), needed.next()) else {
-                continue;
-            };
+            let mut needed = plans(&info.source.unwrap_or_default());
+            needed.retain(|plan| plan.required);
+            let [plan] = &needed[..] else { continue };
             if !plan.suggests {
                 continue;
             }
-            let (send, plugin, field) = (self.news.clone(), info.id.clone(), plan.key.clone());
+            let (later, plugin, field) = (self.later.clone(), info.id.clone(), plan.key.clone());
             self.host.suggest_source(&info.id, &plan.key, &Values::new(), move |event| {
                 let Event::Item(all) = event else { return };
-                for one in all {
-                    // The page may be closed by now.
-                    let _ = send.send(News::Place(Offer {
+                let (plugin, field) = (plugin.clone(), field.clone());
+                later.run(move |page, cx: &mut Context<Self>| {
+                    let all = all.into_iter().map(|one| Offer {
                         plugin: plugin.clone(),
                         field: field.clone(),
                         one,
-                    }));
-                }
+                    });
+                    page.offers.get_or_insert_default().extend(all);
+                    page.refresh(cx);
+                });
             });
         }
     }
@@ -231,15 +172,12 @@ impl Page {
     /// A source has this already, or something around it.
     fn has(&self, offer: &Offer) -> bool {
         let world = self.host.world();
-        let config = self.host.config();
-        let mut sources = config.sources.iter();
-        sources.any(|source| {
+        self.host.config().sources.iter().any(|source| {
             let value = source.options.get(&offer.field).and_then(Value::as_str);
             source.plugin == offer.plugin
                 && value.is_some_and(|value| {
                     let value = world.show_path(value);
-                    let value = value.trim_end_matches('/');
-                    let rest = offer.one.value.strip_prefix(value);
+                    let rest = offer.one.value.strip_prefix(value.trim_end_matches('/'));
                     rest.is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
                 })
         })

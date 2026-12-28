@@ -10,108 +10,89 @@ use crate::{
             plan::Shape,
             words::count,
         },
-        settings::rules::names,
+        settings::{controls::quiet, rules::names},
     },
     ui::Ui,
 };
-use gpui::{div, prelude::*, rems, AnyElement, App, Context, Div, Entity, SharedString, Window};
+use gpui::{div, prelude::*, rems, AnyElement, App, Context, Div, Entity, Window};
+use gpui_component::{h_flex, v_flex};
 use navgator_core::command::Command;
 
 impl Render for Editor {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let ui = Ui::get(cx).clone();
-        let palette = ui.palette;
-        let hear = hear(cx);
         // What the values lead to stands below the field that decides it.
         let decides = self.fields.all.iter().rposition(|one| {
             one.plan.shape == Shape::Query || (one.plan.required && self.trial.is_some())
         });
-        let last = self.fields.all.len().saturating_sub(1);
-        let fields = draw_fields(&self.fields, &hear, &ui, cx, |at| {
-            let here = at == decides.unwrap_or(last);
-            here.then(|| self.outcome(&ui, cx)).into_iter().flatten().collect()
+        let decides = decides.unwrap_or(self.fields.all.len().saturating_sub(1));
+        let fields = draw_fields(&self.fields, &hear(cx), &ui, cx, |at| {
+            (at == decides).then(|| self.outcome(&ui, cx)).into_iter().flatten().collect()
         });
         let about = self.about.iter().map(|(name, all)| {
             div()
                 .flex()
                 .gap(rems(0.6))
                 .text_size(rems(ui.size.small))
-                .child(div().flex_none().w(rems(5.)).text_color(palette.muted).child(*name))
+                .child(div().flex_none().w(rems(5.)).text_color(ui.palette.muted).child(*name))
                 .child(div().flex_1().min_w_0().child(all.clone()))
         });
-        let about = about.collect::<Vec<_>>();
-        let problem = self.problem.as_ref();
-        div()
+        v_flex()
             .id("form")
             .w_full()
-            .flex()
-            .flex_col()
             .gap(rems(0.6))
             // It is not the row around it that the user clicks.
             .on_click(|_, _, cx| cx.stop_propagation())
             .children(about)
             .children(fields)
-            .children(problem.map(|problem| problem_card(problem, None, None, &ui)))
+            .children(self.problem.as_ref().map(|one| problem_card(one, None, None, &ui)))
             .children(self.has_buttons.then(|| self.buttons(&cx.entity())))
     }
 }
 
+/// What the values find, in one line, and what more there is to say.
+fn finding(sign: AnyElement, text: String, more: String, ui: &Ui) -> AnyElement {
+    let palette = ui.palette;
+    let has_more = !more.is_empty();
+    let texts = div()
+        .flex_1()
+        .min_w_0()
+        .child(div().font_weight(palette.strong()).child(text))
+        .children(has_more.then(|| quiet(ui).child(more)));
+    div()
+        .px(rems(0.5))
+        .py(rems(0.3))
+        .flex()
+        .gap(rems(0.5))
+        .rounded(palette.corner())
+        .bg(palette.raised)
+        .child(sign)
+        .child(texts)
+        .into_any_element()
+}
+
 impl Editor {
     fn outcome(&self, ui: &Ui, cx: &App) -> Option<AnyElement> {
-        let palette = ui.palette;
-        let line = |sign: AnyElement, text: String, more: String| {
-            div()
-                .px(rems(0.5))
-                .py(rems(0.3))
-                .flex()
-                .gap(rems(0.5))
-                .rounded(palette.corner())
-                .bg(palette.raised)
-                .child(sign)
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .child(div().font_weight(palette.strong()).child(SharedString::from(text)))
-                        .when(!more.is_empty(), |texts| {
-                            texts.child(
-                                div()
-                                    .text_size(rems(ui.size.small))
-                                    .text_color(palette.muted)
-                                    .child(SharedString::from(more)),
-                            )
-                        }),
-                )
-        };
-        let look = || glyph("\u{f002}", ui).text_color(palette.accent);
-        if let Some(trial) = &self.trial {
-            let sign = if trial.loading {
-                spinner("trial", cx).into_any_element()
-            } else {
-                look().into_any_element()
+        let look = glyph("\u{f002}", ui).text_color(ui.palette.accent).into_any_element();
+        let Some(trial) = &self.trial else {
+            let matches = self.matches.as_ref()?;
+            let text = match matches.count {
+                0 => "No item now".to_string(),
+                some => count(some, "item"),
             };
-            // The items of an entry that is there are not new, and nobody else
-            // has them.
-            let more = if self.edit.is_new() { trial.news() } else { String::new() };
-            let problem = trial.problem.as_ref();
-            let found = problem.is_none() || !trial.is_empty();
-            return Some(
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap(rems(0.4))
-                    .children(found.then(|| line(sign, trial.found(), more)))
-                    .children(problem.map(|problem| problem_card(problem, None, None, ui)))
-                    .into_any_element(),
-            );
-        }
-        let matches = self.matches.as_ref()?;
-        let text = match matches.count {
-            0 => "No item now".to_string(),
-            some => count(some, "item"),
+            return Some(finding(look, text, names(matches), ui));
         };
-        let more = names(matches);
-        Some(line(look().into_any_element(), text, more).into_any_element())
+        let sign = if trial.loading { spinner("trial", cx).into_any_element() } else { look };
+        // The items of an entry that is there are not new, and nobody else
+        // has them.
+        let more = if self.edit.is_new() { trial.news() } else { String::new() };
+        let problem = trial.problem.as_ref();
+        let found = problem.is_none() || !trial.is_empty();
+        let all = v_flex()
+            .gap(rems(0.4))
+            .children(found.then(|| finding(sign, trial.found(), more, ui)))
+            .children(problem.map(|problem| problem_card(problem, None, None, ui)));
+        Some(all.into_any_element())
     }
 
     /// What ends the form. It stands below the fields, or in the footer of a dialog
@@ -121,38 +102,33 @@ impl Editor {
         let verb = match &self.edit {
             Edit::Lookup => None,
             Edit::NewPlugin => Some("Make it"),
-            edit if edit.is_new() && failed => Some("Add it anyway"),
-            edit if edit.is_new() => Some("Add"),
+            Edit::New(..) if failed => Some("Add it anyway"),
+            Edit::New(..) => Some("Add"),
             _ => Some("Save"),
         };
-        let there = self.edit.entry().is_some_and(|(_, at)| at.is_some());
+        let there = matches!(self.edit, Edit::Entry(..));
         let (remove, close, save) = (editor.clone(), editor.clone(), editor.clone());
-        div()
+        let remove = Button::new("form-remove", "Remove", Kind::Plain)
+            .on_click(move |_, _, cx| remove.update(cx, |editor, cx| editor.remove(cx)));
+        let close = Button::of(Command::Back, Kind::Plain)
+            .icon(None)
+            .label(if verb.is_some() { "Cancel" } else { "Done" })
+            .on_click(move |_, _, cx| close.update(cx, |_, cx| cx.emit(EditorEvent::Closed)));
+        let save = verb.map(|verb| {
+            Button::of(Command::Confirm, Kind::Primary)
+                .within(self.fields.sends())
+                .icon(None)
+                .label(verb)
+                .on_click(move |_, window, cx| {
+                    save.update(cx, |editor, cx| editor.did(Did::Submit, window, cx));
+                })
+        });
+        h_flex()
             .flex_1()
-            .flex()
-            .items_center()
             .gap(rems(0.5))
-            .children(there.then(|| {
-                Button::new("form-remove", "Remove", Kind::Plain)
-                    .on_click(move |_, _, cx| remove.update(cx, |editor, cx| editor.remove(cx)))
-            }))
+            .children(there.then_some(remove))
             .child(div().flex_1())
-            .child(
-                Button::of(Command::Back, Kind::Plain)
-                    .icon(None)
-                    .label(if verb.is_some() { "Cancel" } else { "Done" })
-                    .on_click(move |_, _, cx| {
-                        close.update(cx, |_, cx| cx.emit(EditorEvent::Closed))
-                    }),
-            )
-            .children(verb.map(|verb| {
-                Button::of(Command::Confirm, Kind::Primary)
-                    .within(self.fields.sends())
-                    .icon(None)
-                    .label(verb)
-                    .on_click(move |_, window, cx| {
-                        save.update(cx, |editor, cx| editor.did(Did::Submit, window, cx));
-                    })
-            }))
+            .child(close)
+            .children(save)
     }
 }
