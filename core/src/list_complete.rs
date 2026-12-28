@@ -85,9 +85,9 @@ fn values<'a>(entry: &'a Entry, key: &str) -> Vec<&'a str> {
     let owner = item.prefix.iter().map(|prefix| prefix.trim_end_matches('/'));
     match key {
         "#" => item.tags.iter().map(String::as_str).collect(),
-        "@" => entry.above.iter().map(String::as_str).chain(owner).collect(),
+        "@" => item.above.iter().map(String::as_str).chain(owner).collect(),
         "is:" => item.flags.iter().map(String::as_str).collect(),
-        "in:" => entry.sources.iter().map(String::as_str).collect(),
+        "in:" => item.sources.iter().map(String::as_str).collect(),
         "kind:" => vec![&item.kind],
         "has:" => item.fact("files").map_or(Vec::new(), |files| files.split('\n').collect()),
         fact => item.fact(fact.trim_end_matches(':')).into_iter().collect(),

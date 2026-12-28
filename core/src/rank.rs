@@ -86,7 +86,7 @@ fn places(entry: &Entry) -> impl Iterator<Item = Place<'_>> {
         .chain(item.tags.iter().map(move |tag| name(tag, 35, Some(20))))
         .chain(item.fact("branch").map(|branch| name(branch, 30, None)))
         .chain(about.map(move |text| prose(text, 0, None, true)))
-        .chain(entry.above.iter().map(move |above| prose(above, 25, Some(15), false)))
+        .chain(item.above.iter().map(move |above| prose(above, 25, Some(15), false)))
         .chain(item.path.iter().map(move |path| prose(path, 15, None, false)))
 }
 

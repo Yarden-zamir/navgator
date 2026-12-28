@@ -43,7 +43,7 @@ fn matches<'a>(entries: impl Iterator<Item = &'a Entry>, most: usize) -> Matches
 pub fn rule_matches(catalog: &Catalog, when: &str, now: i64, most: usize) -> Matches {
     let query = Query::parse(when);
     let entries = catalog.entries.iter();
-    let found = entries.filter(|entry| query.matches(&entry.item, entry.around(now)));
+    let found = entries.filter(|entry| query.matches(&entry.item, now));
     matches(found, most)
 }
 
@@ -101,7 +101,7 @@ pub fn suggest_rules(catalog: &Catalog, rules: &[Rule], now: i64) -> Vec<Suggest
         .map(|(label, when)| {
             let query = Query::parse(&when);
             let shown = catalog.entries.iter().filter(|entry| !entry.hidden);
-            let hides = shown.filter(|entry| query.matches(&entry.item, entry.around(now)));
+            let hides = shown.filter(|entry| query.matches(&entry.item, now));
             Suggested {
                 label,
                 hides: matches(hides, 4),
@@ -127,11 +127,10 @@ pub fn why_hidden(
         return hidden.then_some(HiddenReason::UserMark);
     }
     let entry = catalog.get(id)?;
-    let around = entry.around(now);
     let mut last_hide: Option<(usize, bool)> = None;
     for (index, rule) in rules.iter().enumerate() {
         if let Some(hide) = rule.hide {
-            if Query::parse(&rule.when).matches(&entry.item, around) {
+            if Query::parse(&rule.when).matches(&entry.item, now) {
                 last_hide = Some((index, hide));
             }
         }

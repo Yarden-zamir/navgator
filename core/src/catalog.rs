@@ -2,33 +2,25 @@
 
 use crate::{
     config::{self, Arrangement, Rule},
-    item::{Item, ItemId, Tier},
+    item::{add_new, Item, ItemId, Tier},
     problem::Problem,
-    query::{Around, Query},
+    query::Query,
 };
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashMap};
 
-#[derive(Clone, Debug)]
+/// An item with its place in the list.
+#[derive(Clone, Debug, Default)]
 pub struct Entry {
+    /// It knows its sources and what is above it.
     pub item: Item,
-    /// The names of the sources that brought it.
-    pub sources: Vec<String>,
     /// A rule or the user hides it. A search can still ask for it.
     pub hidden: bool,
     pub boost: i32,
     pub note: Option<String>,
-    /// The names of everything above it, the nearest last.
-    pub above: Vec<String>,
     pub parent: Option<usize>,
     /// In the order of the sources.
     pub children: Vec<usize>,
-}
-
-impl Entry {
-    pub fn around(&self, now: i64) -> Around<'_> {
-        Around { now, sources: &self.sources, above: &self.above }
-    }
 }
 
 #[derive(Clone, Debug, Default)]
@@ -73,10 +65,9 @@ impl Catalog {
             return vec![id.clone()];
         };
         let own = &self.entries[at].item.id;
-        let mut names = vec![own.clone()];
-        let others = self.index.iter().filter(|(id, to)| **to == at && *id != own);
-        names.extend(others.map(|(id, _)| id.clone()));
-        names[1..].sort();
+        let names = self.index.iter().filter(|(_, to)| **to == at).map(|(id, _)| id.clone());
+        let mut names = names.collect::<Vec<_>>();
+        names.sort_by_cached_key(|id| (id != own, id.clone()));
         names
     }
 }
@@ -139,84 +130,49 @@ pub fn build<'a>(
     catalog.mark(&said);
     catalog.rule(rules, now);
     catalog.hide(&said);
-    catalog.place();
     catalog
 }
 
 impl Catalog {
     fn add(&mut self, source: &str, item: &Item) {
-        let at = match self.index.get(&item.id) {
-            Some(&at) => {
-                self.entries[at].item.absorb(item);
-                at
-            }
+        let sources = vec![source.to_string()];
+        let item = Item { sources, above: Vec::new(), ..item.clone() };
+        match self.at(&item.id) {
+            Some(at) => self.entries[at].item.absorb(&item),
             None => {
                 self.index.insert(item.id.clone(), self.entries.len());
-                self.entries.push(Entry {
-                    item: item.clone(),
-                    sources: Vec::new(),
-                    hidden: false,
-                    boost: 0,
-                    note: None,
-                    above: Vec::new(),
-                    parent: None,
-                    children: Vec::new(),
-                });
-                self.entries.len() - 1
+                self.entries.push(Entry { item, ..Entry::default() });
             }
-        };
-        let sources = &mut self.entries[at].sources;
-        if !sources.iter().any(|have| have == source) {
-            sources.push(source.to_string());
         }
     }
 
     /// A repo on GitHub and its clone are one thing. Two clones stay two.
     fn join_same_things(&mut self) {
-        let mut here: HashMap<&str, Vec<usize>> = HashMap::new();
-        let mut away: HashMap<&str, usize> = HashMap::new();
-        let mut into: Vec<Vec<usize>> = vec![Vec::new(); self.entries.len()];
-        for (at, entry) in self.entries.iter().enumerate() {
-            if entry.item.tier == Tier::Here {
-                for name in &entry.item.same_as {
-                    here.entry(name).or_default().push(at);
-                }
-            }
-        }
-        // The nearest first, so that it keeps its id.
-        let mut pages = self.entries.iter().enumerate().collect::<Vec<_>>();
-        pages.retain(|(_, entry)| entry.item.tier != Tier::Here);
-        pages.sort_by_key(|(_, entry)| entry.item.tier as u8);
-        for (at, entry) in pages {
-            let names = &entry.item.same_as;
-            if let Some(clones) = names.iter().find_map(|name| here.get(name.as_str())) {
-                into[at].clone_from(clones);
-            } else if let Some(&first) = names.iter().find_map(|name| away.get(name.as_str())) {
-                into[at] = vec![first];
-            } else {
-                for name in names {
-                    away.insert(name, at);
-                }
-            }
-        }
         let old = std::mem::take(&mut self.entries);
+        let is_here = |at: usize| old[at].item.tier == Tier::Here;
+        // The nearest first, so that it keeps its id.
+        let mut order = (0..old.len()).collect::<Vec<_>>();
+        order.sort_by_key(|at| old[*at].item.tier);
+        // Who has a name, and into whom each entry goes.
+        let mut owners = HashMap::<&str, Vec<usize>>::new();
+        let mut into = vec![Vec::new(); old.len()];
+        for at in order {
+            let names = &old[at].item.same_as;
+            let known = names.iter().filter_map(|name| owners.get(name.as_str()));
+            match known.min_by_key(|owners| !is_here(owners[0])) {
+                Some(owners) if !is_here(at) => into[at].clone_from(owners),
+                _ => names.iter().for_each(|name| owners.entry(name).or_default().push(at)),
+            }
+        }
         // Where each old entry went.
         let mut moved = vec![0; old.len()];
-        for (at, entry) in old.iter().enumerate() {
-            if into[at].is_empty() {
-                moved[at] = self.entries.len();
-                self.entries.push(entry.clone());
-            }
+        for (at, entry) in old.iter().enumerate().filter(|(at, _)| into[*at].is_empty()) {
+            moved[at] = self.entries.len();
+            self.entries.push(entry.clone());
         }
         for (at, entry) in old.iter().enumerate() {
             for &target in &into[at] {
-                let target = &mut self.entries[moved[target]];
-                target.item.absorb(&entry.item);
-                for source in &entry.sources {
-                    if !target.sources.contains(source) {
-                        target.sources.push(source.clone());
-                    }
-                }
+                self.entries[moved[target]].item.absorb(&entry.item);
             }
             if let Some(&first) = into[at].first() {
                 moved[at] = moved[first];
@@ -229,12 +185,11 @@ impl Catalog {
 
     fn link(&mut self) {
         for at in 0..self.entries.len() {
-            let parent = self.entries[at]
-                .item
-                .parent
-                .as_ref()
-                .and_then(|id| self.index.get(id).copied())
-                .filter(|&parent| parent != at && !self.above(parent).any(|above| above == at));
+            let parent = self.entries[at].item.parent.as_ref().and_then(|id| self.at(id));
+            // A circle of parents ends here.
+            let circle =
+                |parent: &usize| *parent == at || self.above(*parent).any(|above| above == at);
+            let parent = parent.filter(|parent| !circle(parent));
             self.entries[at].parent = parent;
             match parent {
                 Some(parent) => self.entries[parent].children.push(at),
@@ -243,10 +198,10 @@ impl Catalog {
         }
         let mut open = self.roots.clone();
         while let Some(at) = open.pop() {
-            let mut above = self.entries[at].above.clone();
-            above.push(self.entries[at].item.name.clone());
-            for child in self.entries[at].children.clone() {
-                self.entries[child].above.clone_from(&above);
+            let Entry { item, children, .. } = &self.entries[at];
+            let above = [item.above.as_slice(), std::slice::from_ref(&item.name)].concat();
+            for child in children.clone() {
+                self.entries[child].item.above.clone_from(&above);
                 open.push(child);
             }
         }
@@ -258,15 +213,14 @@ impl Catalog {
         let mut names = BTreeMap::<usize, Vec<ItemId>>::new();
         for id in marks.keys() {
             if let Some(at) = self.at(id) {
-                let names = names.entry(at).or_default();
-                match *id == self.entries[at].item.id {
-                    true => names.insert(0, id.clone()),
-                    false => names.push(id.clone()),
-                }
+                names.entry(at).or_default().push(id.clone());
             }
         }
-        let said = names.into_iter();
-        said.map(|(at, names)| (at, Mark::of(&names, marks))).collect()
+        let said = names.into_iter().map(|(at, mut names)| {
+            names.sort_by_key(|id| *id != self.entries[at].item.id);
+            (at, Mark::of(&names, marks))
+        });
+        said.collect()
     }
 
     fn mark(&mut self, said: &BTreeMap<usize, Mark>) {
@@ -289,8 +243,7 @@ impl Catalog {
         let rules = rules.iter().map(|rule| (Query::parse(&rule.when), rule)).collect::<Vec<_>>();
         for entry in &mut self.entries {
             for (when, rule) in &rules {
-                let around = Around { now, sources: &entry.sources, above: &entry.above };
-                if !when.matches(&entry.item, around) {
+                if !when.matches(&entry.item, now) {
                     continue;
                 }
                 if let Some(hide) = rule.hide {
@@ -305,20 +258,8 @@ impl Catalog {
                 if let (Some(trusted), Some(site)) = (rule.trust_site, &mut entry.item.site) {
                     site.trusted = trusted;
                 }
-                for tag in &rule.tags {
-                    if !entry.item.tags.contains(tag) {
-                        entry.item.tags.push(tag.clone());
-                    }
-                }
+                add_new(&mut entry.item.tags, &rule.tags);
             }
-        }
-    }
-
-    /// Tell each item where it is, for the queries of actions and plugins.
-    fn place(&mut self) {
-        for entry in &mut self.entries {
-            entry.item.sources.clone_from(&entry.sources);
-            entry.item.above.clone_from(&entry.above);
         }
     }
 
@@ -373,11 +314,11 @@ mod tests {
         assert_eq!(entry.item.id, clone.id);
         assert_eq!(entry.item.about.as_deref(), Some("Tides"));
         assert!(!entry.item.is("remote"));
-        assert_eq!(entry.sources, ["code", "github"]);
+        assert_eq!(entry.item.sources, ["code", "github"]);
         assert_eq!(entry.children.len(), 2, "the worktree and the issue");
         assert_eq!(catalog.roots.len(), 2, "two clones stay two");
         assert!(catalog.get(&second.id).is_some_and(|entry| entry.item.about.is_some()));
-        assert_eq!(catalog.get(&tree.id).expect("it is there").above, ["tide"]);
+        assert_eq!(catalog.get(&tree.id).expect("it is there").item.above, ["tide"]);
     }
 
     #[test]

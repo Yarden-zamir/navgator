@@ -175,7 +175,7 @@ impl PreviewSettings {
     /// The one for this item. As with rules, a later one counts more.
     pub fn layout(&self, item: &Item) -> Option<&Layout> {
         let mut layouts = self.layouts.iter().rev();
-        layouts.find(|layout| when(&layout.when).matches(item, Default::default()))
+        layouts.find(|layout| when(&layout.when).matches(item, 0))
     }
 
     /// The seconds of `remember`. `None` when it is off.

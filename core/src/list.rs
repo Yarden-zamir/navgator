@@ -143,7 +143,7 @@ fn fitting(
 ) -> Vec<Option<Match>> {
     let entries = catalog.entries.iter().map(|entry| {
         let shows = !(query.is_empty() && entry.hidden);
-        let fits = shows && query.filters(&entry.item, entry.around(now));
+        let fits = shows && query.filters(&entry.item, now);
         fits.then(|| rank::score(entry, words, typos, now))?
     });
     let mut fits = entries.collect::<Vec<_>>();

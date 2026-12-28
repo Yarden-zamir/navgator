@@ -52,16 +52,6 @@ pub enum Op {
     More,
 }
 
-/// What a term needs besides the item itself.
-#[derive(Clone, Copy, Default)]
-pub struct Around<'a> {
-    pub now: i64,
-    /// The sources that brought the item.
-    pub sources: &'a [String],
-    /// The names of everything above the item.
-    pub above: &'a [String],
-}
-
 impl Query {
     pub fn parse(text: &str) -> Self {
         Self { terms: places(text).into_iter().filter_map(|(at, _)| term(&text[at])).collect() }
@@ -80,27 +70,27 @@ impl Query {
     }
 
     /// Everything but the words: what an item must be, whatever its name.
-    pub fn filters(&self, item: &Item, around: Around) -> bool {
+    pub fn filters(&self, item: &Item, now: i64) -> bool {
         self.terms
             .iter()
             .filter(|term| term.not || !matches!(term.test, Test::Text { .. }))
-            .all(|term| term.holds(item, around))
+            .all(|term| term.holds(item, now))
     }
 
     /// The whole query, for rules. Words are looked up as they are.
-    pub fn matches(&self, item: &Item, around: Around) -> bool {
-        self.terms.iter().all(|term| term.holds(item, around))
+    pub fn matches(&self, item: &Item, now: i64) -> bool {
+        self.terms.iter().all(|term| term.holds(item, now))
     }
 }
 
 impl Term {
-    fn holds(&self, item: &Item, around: Around) -> bool {
-        self.test.holds(item, around) != self.not
+    fn holds(&self, item: &Item, now: i64) -> bool {
+        self.test.holds(item, now) != self.not
     }
 }
 
 impl Test {
-    fn holds(&self, item: &Item, around: Around) -> bool {
+    fn holds(&self, item: &Item, now: i64) -> bool {
         let same = |left: &str, right: &str| left.eq_ignore_ascii_case(right);
         match self {
             Self::Text { text, .. } => {
@@ -112,7 +102,7 @@ impl Test {
                 let owner = item.prefix.iter().map(|prefix| prefix.trim_end_matches('/'));
                 let folder = item.path.as_deref().and_then(|path| path.rsplit_once('/'));
                 let folders = folder.into_iter().flat_map(|(folder, _)| folder.split('/'));
-                let above = around.above.iter().chain(&item.above).map(String::as_str);
+                let above = item.above.iter().map(String::as_str);
                 above.chain(owner).chain(folders).any(|above| same(above, name))
             }
             Self::Tag(tag) => item.tags.iter().any(|have| {
@@ -127,14 +117,13 @@ impl Test {
             }
             Self::Kind(kinds) => kinds.iter().any(|kind| same(kind, &item.kind)),
             Self::In(sources) => {
-                let mut have = around.sources.iter().chain(&item.sources);
-                have.any(|have| sources.iter().any(|source| same(have, source)))
+                item.sources.iter().any(|have| sources.iter().any(|source| same(have, source)))
             }
             Self::Has(file) => {
                 let mut files = item.fact("files").into_iter().flat_map(|files| files.split('\n'));
                 files.any(|have| same(have, file))
             }
-            Self::Fact { key, op, values } => fact(item, key, *op, values, around.now),
+            Self::Fact { key, op, values } => fact(item, key, *op, values, now),
         }
     }
 }
@@ -299,13 +288,12 @@ mod tests {
         item.facts.insert("stars".to_string(), "120".to_string());
         item.facts.insert("files".to_string(), "Cargo.toml\nREADME.md".to_string());
         item.changed = Some(1_000_000 - 3 * 86_400);
+        item.sources = vec!["code".to_string()];
         item
     }
 
     fn holds(query: &str) -> bool {
-        let sources = ["code".to_string()];
-        let around = Around { now: 1_000_000, sources: &sources, above: &[] };
-        Query::parse(query).matches(&repo(), around)
+        Query::parse(query).matches(&repo(), 1_000_000)
     }
 
     #[test]

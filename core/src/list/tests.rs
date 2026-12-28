@@ -187,7 +187,7 @@ fn boost_tier_and_group_ordering_work() {
     let mut catalog = sample_catalog();
     let rules = [Rule { when: "lantern".to_string(), boost: Some(5), ..Rule::default() }];
     let items: Vec<(String, Item)> =
-        catalog.entries.iter().map(|e| (e.sources[0].clone(), e.item.clone())).collect();
+        catalog.entries.iter().map(|e| (e.item.sources[0].clone(), e.item.clone())).collect();
     catalog = build(items.iter().map(|(s, i)| (s.as_str(), i)), &Marks::new(), &rules, NOW);
 
     let view = View::of(&catalog, &Ask { now: NOW, ..Ask::default() });

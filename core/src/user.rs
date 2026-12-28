@@ -8,7 +8,7 @@ use crate::{
     item::{Item, ItemId},
     plugin::{Action, Effect, Info, Outcome, Outlook, Plugin, Sink, Step, Suggestion, Tab, Values},
     problem::Problem,
-    query::{Around, Query},
+    query::Query,
     sync::Shared,
     user_preview,
 };
@@ -39,8 +39,7 @@ impl Yours {
     /// The item knows its sources and what is above it.
     pub(crate) fn applies(&self, when: &str, item: &Item) -> bool {
         let now = self.host().map_or(0, |host| host.world().now());
-        let around = Around { now, ..Around::default() };
-        Query::parse(when).matches(item, around)
+        Query::parse(when).matches(item, now)
     }
 
     pub fn set(&self, config: Arc<Config>) {

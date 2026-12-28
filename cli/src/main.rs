@@ -203,7 +203,6 @@ fn command(args: &[String], mut fresh: bool) -> Result<()> {
             let mut data = json!(item);
             data["note"] = json!(entry.note);
             data["hidden"] = json!(entry.hidden);
-            data["sources"] = json!(entry.sources);
             say!("{data}")
         }
         ("actions", []) => {
@@ -261,7 +260,7 @@ fn rows(host: &Host, text: String) -> Vec<Value> {
         .filter_map(|row| {
             let Row::Item(row) = row else { return None };
             let e = &catalog.entries[row.entry];
-            (query.filters(&e.item, e.around(ask.now)) && (!e.hidden || !query.is_empty()))
+            (query.filters(&e.item, ask.now) && (!e.hidden || !query.is_empty()))
                 .then(|| json!(&e.item))
         })
         .collect()

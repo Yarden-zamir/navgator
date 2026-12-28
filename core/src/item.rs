@@ -219,18 +219,20 @@ impl Item {
         if self.tier == Tier::Here {
             self.flags.remove(flag::REMOTE);
         }
-        for tag in &other.tags {
-            if !self.tags.contains(tag) {
-                self.tags.push(tag.clone());
-            }
-        }
         for (key, value) in &other.facts {
             self.facts.entry(key.clone()).or_insert_with(|| value.clone());
         }
-        for name in &other.same_as {
-            if !self.same_as.contains(name) {
-                self.same_as.push(name.clone());
-            }
+        add_new(&mut self.tags, &other.tags);
+        add_new(&mut self.same_as, &other.same_as);
+        add_new(&mut self.sources, &other.sources);
+    }
+}
+
+/// Add what is not there yet.
+pub(crate) fn add_new(all: &mut Vec<String>, more: &[String]) {
+    for one in more {
+        if !all.contains(one) {
+            all.push(one.clone());
         }
     }
 }

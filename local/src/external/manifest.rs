@@ -2,7 +2,7 @@ use navgator_core::{
     config,
     item::{Icon, Item},
     plugin::{Action, Info, Outlook, Tab, Values, PROTOCOL},
-    query::{Around, Query},
+    query::Query,
     starter::valid_id,
     user::fill,
 };
@@ -89,7 +89,7 @@ impl<T> Entry<T> {
             || item.is_some_and(|item| {
                 let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_secs()
                     as i64;
-                self.when.matches(item, Around { now, ..Around::default() })
+                self.when.matches(item, now)
             })
     }
 }

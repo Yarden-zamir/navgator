@@ -118,7 +118,7 @@ impl Editor {
                     None => String::new(),
                 }
             } else {
-                match entry.above.last() {
+                match entry.item.above.last() {
                     Some(above) => format!("it shows, inside {above}"),
                     None => "it shows".to_string(),
                 }

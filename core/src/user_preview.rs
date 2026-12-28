@@ -175,7 +175,7 @@ pub(crate) fn outlook(item: Option<&Item>, values: &Values) -> Outlook {
         let wrong = "It starts with http:// or https://".to_string();
         outlook.wrong.push((SITE.to_string(), wrong));
     }
-    if item.is_some_and(|item| !config::when(&preview.when).matches(item, Default::default())) {
+    if item.is_some_and(|item| !config::when(&preview.when).matches(item, 0)) {
         let wrong = "This search does not find the selected item".to_string();
         outlook.wrong.push(("when".to_string(), wrong));
     }
@@ -340,9 +340,7 @@ mod tests {
         assert_eq!(wrong("site", "x.example", "site").as_deref(), Some("site"));
         assert_eq!(wrong("run", "ssh {host}", "run").as_deref(), Some("run"));
         assert_eq!(wrong("when", "lang:rust", "run").as_deref(), Some("when"));
-        assert!(places(&item)
-            .iter()
-            .all(|place| config::when(&place.value).matches(&item, Default::default())));
+        assert!(places(&item).iter().all(|place| config::when(&place.value).matches(&item, 0)));
     }
 
     #[test]

@@ -5,7 +5,7 @@ use crate::git::read::{Layout, Repo};
 use navgator_core::{
     item::{flag, kind, Item, ItemId},
     plugin::Cancel,
-    query::{Around, Query, Test},
+    query::{Query, Test},
 };
 use std::{
     cmp::Reverse,
@@ -33,7 +33,6 @@ pub fn search(
     if !asked && !words.iter().any(|word| word.chars().count() >= LETTERS) {
         return Vec::new();
     }
-    let sources = [source.to_string()];
     let mut found = Vec::new();
     // Two clones of one repo share their branches: a branch that is open in
     // one of them needs no worktree in the other. The clone where the user
@@ -67,7 +66,6 @@ pub fn search(
             parent.prefix.as_ref().map(|prefix| prefix.trim_end_matches('/').to_string()),
         );
         above.push(parent.name.clone());
-        let around = Around { now: 0, sources: &sources, above: &above };
         let place = above.join("/").to_lowercase();
         let fits = |branch: &str| {
             let branch = branch.to_lowercase();
@@ -86,8 +84,10 @@ pub fn search(
             if !fits(branch) || seen.contains(branch) {
                 continue;
             }
-            let item = item(repo, parent, remote, branch);
-            if query.filters(&item, around) {
+            let mut item = item(repo, parent, remote, branch);
+            item.sources.push(source.to_string());
+            item.above.clone_from(&above);
+            if query.filters(&item, 0) {
                 found.push(item);
                 seen.insert(branch.to_string());
             }
