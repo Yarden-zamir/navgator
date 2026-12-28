@@ -107,6 +107,7 @@ pub const STEPS: &[Step] = &[
     ("the command search does what it names", keys::commands),
     ("zoom goes in steps and stays", look::zoom),
     ("themes show at once, cancel and save", look::themes),
+    ("the eyes follow the work, and the mouse after a click", look::eyes),
     ("the width of the list can be dragged", look::drag),
     ("the wide preview and the narrow window", look::one_pane),
     ("settings lie beside the list", settings::beside),

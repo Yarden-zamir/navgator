@@ -107,12 +107,52 @@ document.addEventListener("click", ({ target }) => {
 
 // ---------------------------------------------------------------- the eyes
 
+// They follow the mouse and the keyboard, blink, and doze off. A click makes them
+// squint, and too many make them dizzy.
 const eyes = document.querySelector(".eyes");
+const still = matchMedia("(prefers-reduced-motion:reduce)");
+let pokes = 0, poked = 0, dozing;
+
 function look(x, y) {
   const box = eyes.getBoundingClientRect();
   const dx = x - box.left - box.width / 2, dy = y - box.top - box.height / 2;
   const far = Math.max(Math.hypot(dx, dy), 60);
   eyes.style.setProperty("--x", `${(dx / far) * 6}px`);
   eyes.style.setProperty("--y", `${(dy / far) * 5}px`);
+  wake();
 }
+
+function wake() {
+  eyes.classList.remove("asleep");
+  clearTimeout(dozing);
+  dozing = setTimeout(() => eyes.classList.add("asleep"), 45_000);
+}
+
+/** Close them for a moment. */
+function shut(time) {
+  eyes.classList.add("shut");
+  setTimeout(() => eyes.classList.remove("shut"), time);
+}
+
+function blink() {
+  if (!still.matches && !document.hidden) shut(120);
+  // Nobody blinks like a clock, and some blinks come twice.
+  setTimeout(blink, Math.random() < 0.15 ? 250 : 2500 + Math.random() * 5000);
+}
+
+eyes.addEventListener("pointerdown", ({ timeStamp }) => {
+  pokes = timeStamp - poked < 800 ? pokes + 1 : 1;
+  poked = timeStamp;
+  shut(160);
+  if (pokes < 5 || still.matches) return;
+  pokes = 0;
+  eyes.classList.add("dizzy");
+  setTimeout(() => eyes.classList.remove("dizzy"), 1600);
+});
 addEventListener("pointermove", ({ clientX, clientY }) => look(clientX, clientY), { passive: true });
+addEventListener("focusin", ({ target }) => {
+  const box = target.getBoundingClientRect();
+  look(box.left + box.width / 2, box.top + box.height / 2);
+});
+wake();
+setTimeout(blink, 3000);

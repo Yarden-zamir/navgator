@@ -3507,6 +3507,7 @@ dependencies = [
  "url",
  "wasm-bindgen",
  "web-sys",
+ "web-time",
 ]
 
 [[package]]

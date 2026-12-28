@@ -126,6 +126,25 @@ const checks = [
     assert.match(await config(page), /theme = "console"[^[]*mode = "dark"/);
     assert(await page.isChecked("#theme-console") && await page.isChecked("#mode-dark"));
   }],
+  ["eyes", {}, async (page, shot) => {
+    const look = () => page.evaluate(() => {
+      const { style, classList } = document.querySelector(".eyes");
+      return { x: parseFloat(style.getPropertyValue("--x")), is: [...classList] };
+    });
+    const box = await page.locator(".eyes").boundingBox();
+    const [x, y] = [box.x + box.width / 2, box.y + box.height / 2];
+    await page.mouse.move(x + 500, y);
+    assert((await look()).x > 5);
+    await page.focus("#leave, .hero .btn");
+    await page.mouse.move(Math.max(x - 500, 1), y);
+    assert((await look()).x < 0);
+    await page.mouse.move(x, y);
+    for (let click = 0; click < 5; click++) await page.mouse.click(x, y);
+    assert((await look()).is.includes("dizzy"));
+    await shot("dizzy");
+    await page.waitForTimeout(1800);
+    assert(!(await look()).is.includes("dizzy"));
+  }],
   ["examples", { colorScheme: "dark" }, async (page, shot) => {
     await page.click("#servers .needs");
     await started(page);
