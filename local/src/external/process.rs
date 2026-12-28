@@ -5,6 +5,7 @@ use crate::run::{End, Task};
 use navgator_core::{
     plugin::{Answer, Ask, Cancel, Request, PROTOCOL},
     problem::Problem,
+    sync::Shared,
 };
 use std::{cell::RefCell, process::Command, time::Duration};
 
@@ -68,11 +69,7 @@ impl External {
         let problem = |reason: String| {
             Problem::new(format!("{} ({}) could not answer", m.name, m.id)).because(reason)
         };
-        let request = Request {
-            protocol: PROTOCOL,
-            settings: self.settings.read().unwrap_or_else(|e| e.into_inner()).clone(),
-            ask,
-        };
+        let request = Request { protocol: PROTOCOL, settings: self.settings.seen().clone(), ask };
         let mut input = serde_json::to_vec(&request).map_err(|e| problem(e.to_string()))?;
         input.push(b'\n');
         if cancel.is_cancelled() {
@@ -84,16 +81,14 @@ impl External {
         // Only the last one can explain a failure.
         let said = RefCell::new(None::<String>);
         let result = Task {
-            command,
-            limit: Duration::from_millis(m.timeout_ms),
             cancel: Some(cancel),
             say: &|line| *said.borrow_mut() = Some(line.to_string()),
             enough: &|out| {
                 reader.borrow_mut().read(out, false);
                 out.len() > LARGEST
             },
-            behind: false,
             input,
+            ..Task::new(command, Duration::from_millis(m.timeout_ms))
         }
         .run();
         let (mut reader, said) = (reader.into_inner(), said.into_inner());

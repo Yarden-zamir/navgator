@@ -1,3 +1,4 @@
+use crate::files::paths::now;
 use navgator_core::{
     config,
     item::{Icon, Item},
@@ -8,10 +9,7 @@ use navgator_core::{
 };
 use serde::{Deserialize, Deserializer};
 use serde_json::{Map, Value};
-use std::{
-    collections::HashSet,
-    time::{SystemTime, UNIX_EPOCH},
-};
+use std::collections::HashSet;
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -83,14 +81,23 @@ impl<'de> Deserialize<'de> for Creator {
     }
 }
 
-impl<T> Entry<T> {
-    pub fn matches(&self, item: Option<&Item>) -> bool {
-        self.when.is_empty()
-            || item.is_some_and(|item| {
-                let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_secs()
-                    as i64;
-                self.when.matches(item, Around { now, ..Around::default() })
-            })
+/// What applies to an item. Without one, only what asks for nothing.
+pub(super) fn fitting<'a, T: Clone + 'a>(
+    entries: impl IntoIterator<Item = &'a Entry<T>>,
+    item: Option<&Item>,
+) -> Vec<T> {
+    let around = Around { now: now(), ..Around::default() };
+    let fits =
+        |when: &Query| when.is_empty() || item.is_some_and(|item| when.matches(item, around));
+    let entries = entries.into_iter().filter(|entry| fits(&entry.when));
+    entries.map(|entry| entry.value.clone()).collect()
+}
+
+fn unique<'a>(what: &str, ids: impl Iterator<Item = &'a String>) -> Result<(), String> {
+    let mut seen = HashSet::new();
+    match ids.into_iter().find(|id| id.is_empty() || !seen.insert(*id)) {
+        Some(id) => Err(format!("empty or duplicate {what} id {id:?}")),
+        None => Ok(()),
     }
 }
 
@@ -107,18 +114,9 @@ impl Manifest {
         {
             return Err("provide an id, name, command and positive timeout_ms".into());
         }
-        let mut ids = HashSet::new();
-        for tab in &m.previews {
-            if tab.value.id.is_empty() || !ids.insert(&tab.value.id) {
-                return Err(format!("empty or duplicate preview id {:?}", tab.value.id));
-            }
-        }
-        ids.clear();
-        for a in m.actions.iter().chain(m.create.iter().map(|c| &c.entry)) {
-            if a.value.id.is_empty() || !ids.insert(&a.value.id) {
-                return Err(format!("empty or duplicate action id {:?}", a.value.id));
-            }
-        }
+        let actions = m.actions.iter().chain(m.create.iter().map(|creator| &creator.entry));
+        unique("preview", m.previews.iter().map(|tab| &tab.value.id))?;
+        unique("action", actions.map(|action| &action.value.id))?;
         Ok(m)
     }
 
@@ -142,21 +140,10 @@ impl Manifest {
         let Some(entry) = action else {
             return Outlook::default();
         };
-        let action = &entry.value;
-        let mut all = action.values.clone();
-        for field in &action.fields {
-            if !field.value.is_empty() {
-                all.entry(field.id.clone()).or_insert_with(|| field.value.clone());
-            }
-        }
-        all.extend(values.clone());
-        let mut wrong = Vec::new();
-        for field in &action.fields {
-            let shown = field.only.as_ref().is_none_or(|(k, v)| all.get(k) == Some(v));
-            if field.required && shown && all.get(&field.id).is_none_or(|v| v.trim().is_empty()) {
-                wrong.push((field.id.clone(), format!("{} is required", field.label)));
-            }
-        }
+        let all = entry.value.with(values);
+        let lacks = entry.value.lacks(&all);
+        let wrong = lacks.map(|field| (field.id.clone(), format!("{} is required", field.label)));
+        let wrong = wrong.collect();
         let result = creator.and_then(|c| fill(&c.result, item, &all)).unwrap_or_default();
         Outlook { result, wrong }
     }

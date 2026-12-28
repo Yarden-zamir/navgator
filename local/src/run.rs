@@ -1,5 +1,6 @@
 //! Runs a program and gives back what it printed.
 
+use crate::files::paths::home;
 use navgator_core::{plugin::Cancel, problem::Problem};
 use std::{
     collections::VecDeque,
@@ -63,13 +64,9 @@ fn output_for(
         command.current_dir(folder);
     }
     let task = Task {
-        command,
-        limit: patience,
         cancel: Some(cancel),
-        say: &|_| {},
         enough: &|out| out.len() >= LARGEST,
-        behind: false,
-        input: Vec::new(),
+        ..Task::new(command, patience)
     };
     let text = |mut out: Vec<u8>| {
         out.truncate(LARGEST);
@@ -84,11 +81,9 @@ fn output_for(
             problem().because(why).try_again()
         }
         End::Bad { status, out, said } => {
-            let said = [said.join("\n"), text(out)].into_iter();
-            let mut said = said.map(|text| text.trim().to_string());
-            let said = said.find(|text| !text.is_empty());
-            let said = said.unwrap_or_else(|| status.to_string());
-            let lines = said.lines().collect::<Vec<_>>();
+            let said = [said.join("\n"), text(out), status.to_string()];
+            let said = said.iter().map(|text| text.trim()).find(|text| !text.is_empty());
+            let lines = said.unwrap_or_default().lines().collect::<Vec<_>>();
             let last = lines[lines.len().saturating_sub(8)..].join("\n");
             problem().because(strip(&last)).try_again()
         }
@@ -128,6 +123,19 @@ pub enum End {
 }
 
 impl Task<'_> {
+    /// One that nobody listens to and that gets no input.
+    pub fn new(command: Command, limit: Duration) -> Self {
+        Self {
+            command,
+            limit,
+            cancel: None,
+            say: &|_| {},
+            enough: &|_| false,
+            behind: false,
+            input: Vec::new(),
+        }
+    }
+
     /// macOS starts a program directly when we ask for nothing that needs code
     /// of ours in the new process. With such code, each start copies the whole
     /// app first and makes its window wait.
@@ -243,14 +251,10 @@ fn found(command: &Command, path: &OsStr) -> Option<Command> {
 fn path() -> OsString {
     let mut folders =
         env::split_paths(&env::var_os("PATH").unwrap_or_default()).collect::<Vec<_>>();
-    let home = PathBuf::from(env::var_os("HOME").unwrap_or_default());
-    for usual in [
-        PathBuf::from("/opt/homebrew/bin"),
-        PathBuf::from("/usr/local/bin"),
-        home.join(".local/bin"),
-        PathBuf::from("/usr/bin"),
-        PathBuf::from("/bin"),
-    ] {
+    let own = home().join(".local/bin");
+    for usual in ["/opt/homebrew/bin", "/usr/local/bin", &own.to_string_lossy(), "/usr/bin", "/bin"]
+    {
+        let usual = PathBuf::from(usual);
         if !folders.contains(&usual) {
             folders.push(usual);
         }
@@ -415,14 +419,10 @@ impl Lines {
 
 /// An error card has no colors.
 fn strip(text: &str) -> String {
-    let mut out = String::new();
     let mut parts = text.split("\u{1b}[");
-    out.push_str(parts.next().unwrap_or_default());
-    for part in parts {
-        let end = part.find(|ch: char| ch.is_ascii_alphabetic());
-        out.push_str(end.map_or("", |end| &part[end + 1..]));
-    }
-    out
+    let start = parts.next().unwrap_or_default().to_string();
+    let texts = parts.filter_map(|part| part.split_once(|ch: char| ch.is_ascii_alphabetic()));
+    start + &texts.map(|(_, text)| text).collect::<String>()
 }
 
 #[cfg(test)]
@@ -515,15 +515,9 @@ mod tests {
 
     #[test]
     fn a_program_gets_all_of_a_long_input() {
-        let cancel = Cancel::default();
         let task = |program: &str, input: Vec<u8>| Task {
-            command: Command::new(program),
-            limit: PATIENCE,
-            cancel: Some(&cancel),
-            say: &|_| {},
-            enough: &|_| false,
-            behind: false,
             input,
+            ..Task::new(Command::new(program), PATIENCE)
         };
         let long = (0..1 << 20).map(|n| (n % 251) as u8).collect::<Vec<_>>();
         assert!(task("cat", long.clone()).run().expect("it reads") == long);

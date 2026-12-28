@@ -234,6 +234,26 @@ impl Action {
         self.values.insert(key.to_string(), value.into());
         self
     }
+
+    /// Its own values with those that were given, which count more.
+    pub fn with(&self, given: &Values) -> Values {
+        let fields = self.fields.iter().filter(|field| !field.value.is_empty());
+        let mut values =
+            fields.map(|field| (field.id.clone(), field.value.clone())).collect::<Values>();
+        values.extend(self.values.clone());
+        values.extend(given.clone());
+        values
+    }
+
+    /// The fields that show and need a value.
+    pub fn lacks<'a>(&'a self, values: &'a Values) -> impl Iterator<Item = &'a Field> {
+        self.fields.iter().filter(|field| {
+            let shows =
+                field.only.as_ref().is_none_or(|(key, value)| values.get(key) == Some(value));
+            let empty = values.get(&field.id).is_none_or(|value| value.trim().is_empty());
+            field.required && shows && empty
+        })
+    }
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]

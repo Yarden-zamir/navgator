@@ -2,7 +2,7 @@
 //! run. It asks the kernel, so no program starts, and it reads neither the
 //! arguments nor the environment of a program, which can hold secrets.
 
-use navgator_core::{plugin::Cancel, problem::Problem};
+use navgator_core::{plugin::Cancel, problem::Problem, sync::Held};
 use std::{
     ffi::{c_int, c_void, CStr},
     fs,
@@ -46,24 +46,14 @@ impl Servers {
             .map(|server| server.port)
             .collect::<Vec<_>>();
         ports.dedup();
-        let mut sites = Vec::new();
-        for port in ports {
-            if cancel.is_cancelled() {
-                break;
-            }
-            if shows_a_page(port, cancel) {
-                sites.push(format!("http://localhost:{port}/"));
-            }
-        }
-        Ok(sites)
+        ports.retain(|port| !cancel.is_cancelled() && shows_a_page(*port, cancel));
+        Ok(ports.iter().map(|port| format!("http://localhost:{port}/")).collect())
     }
 
     fn listeners(&self) -> Result<Vec<Listener>, Problem> {
-        let mut seen = self.seen.lock().expect("the lock is fine");
-        if let Some((at, listeners)) = &*seen {
-            if at.elapsed() < FRESH {
-                return Ok(listeners.clone());
-            }
+        let mut seen = self.seen.held();
+        if let Some((_, listeners)) = seen.as_ref().filter(|(at, _)| at.elapsed() < FRESH) {
+            return Ok(listeners.clone());
         }
         let listeners = listeners().map_err(|error| {
             Problem::new("Cannot see which servers run").because(error).try_again()

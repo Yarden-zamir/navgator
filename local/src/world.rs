@@ -1,20 +1,21 @@
 //! Threads, clock and files of this Mac.
 
-use crate::run;
+use crate::{files::paths, run};
 use navgator_core::{
     plugin::Cancel,
     problem::Problem,
+    sync::Held,
     world::{Job, Place, World},
 };
 use std::{
     collections::VecDeque,
     env, fs,
-    io::{ErrorKind, Write},
+    io::{self, ErrorKind, Write},
     os::unix::fs::{DirBuilderExt, PermissionsExt},
     path::{Path, PathBuf},
     sync::{
         atomic::{AtomicU64, Ordering},
-        Arc, Condvar, Mutex,
+        Arc, Condvar, Mutex, PoisonError,
     },
     thread,
     time::{SystemTime, UNIX_EPOCH},
@@ -95,7 +96,7 @@ impl Drop for Mac {
     fn drop(&mut self) {
         let (queue, news) = &*self.queue;
         // A job of the host keeps the world, so none of them is left here.
-        queue.lock().expect("no job panics with the lock").ended = true;
+        queue.held().ended = true;
         news.notify_all();
     }
 }
@@ -103,7 +104,7 @@ impl Drop for Mac {
 fn work((queue, news): &(Mutex<Queue>, Condvar)) {
     loop {
         let (job, slow) = {
-            let mut queue = queue.lock().expect("no job panics with the lock");
+            let mut queue = queue.held();
             loop {
                 if queue.ended {
                     return;
@@ -118,7 +119,7 @@ fn work((queue, news): &(Mutex<Queue>, Condvar)) {
                     }
                 }
                 queue.idle += 1;
-                queue = news.wait(queue).expect("no job panics with the lock");
+                queue = news.wait(queue).unwrap_or_else(PoisonError::into_inner);
                 queue.idle -= 1;
             }
         };
@@ -128,7 +129,7 @@ fn work((queue, news): &(Mutex<Queue>, Condvar)) {
             eprintln!("navgator: a job panicked");
         }
         if slow {
-            queue.lock().expect("no job panics with the lock").slow -= 1;
+            queue.held().slow -= 1;
             news.notify_all();
         }
     }
@@ -141,12 +142,9 @@ impl World for Mac {
 
     fn spawn(&self, urgent: bool, job: Job) {
         let (queue, news) = &*self.queue;
-        let mut queue = queue.lock().expect("no job panics with the lock");
-        if urgent {
-            queue.urgent.push_back(job);
-        } else {
-            queue.later.push_back(job);
-        }
+        let mut queue = queue.held();
+        let line = if urgent { &mut queue.urgent } else { &mut queue.later };
+        line.push_back(job);
         // The first jobs start the workers; `--help` needs none.
         let jobs = queue.urgent.len() + queue.later.len();
         if queue.workers < WORKERS && queue.idle < jobs {
@@ -162,17 +160,11 @@ impl World for Mac {
 
     fn read(&self, place: Place, name: &str) -> Result<Option<String>, Problem> {
         let path = self.folder(place).join(name);
-        let bad = |error: std::io::Error| {
-            Problem::new(format!("Cannot read {}", path.display())).because(error)
+        let text = match fs::read_to_string(&path) {
+            Err(error) if error.kind() == ErrorKind::NotFound => lost(&path).map_or(Ok(None), Err),
+            text => text.map(Some),
         };
-        match fs::read_to_string(&path) {
-            Ok(text) => Ok(Some(text)),
-            Err(error) if error.kind() == ErrorKind::NotFound => match lost(&path) {
-                Some(error) => Err(bad(error)),
-                None => Ok(None),
-            },
-            Err(error) => Err(bad(error)),
-        }
+        text.map_err(cannot("read", &path))
     }
 
     fn first_config(&self) -> Result<String, Problem> {
@@ -187,9 +179,7 @@ impl World for Mac {
             Place::User | Place::Cache => private(self.folder(place)),
         };
         let done = ready.and_then(|()| write(&path, text));
-        done.map_err(|error| {
-            Problem::new(format!("Cannot write {}", path.display())).because(error)
-        })
+        done.map_err(cannot("write", &path))
     }
 
     fn change(
@@ -199,21 +189,9 @@ impl World for Mac {
         change: &mut dyn FnMut(Option<String>) -> Result<String, Problem>,
     ) -> Result<(), Problem> {
         // The file itself is replaced by each write, so the lock is on one
-        // beside it. The system frees it when a program dies.
+        // beside it.
         let path = self.folder(place).join(format!("{name}.lock"));
-        let bad = |error: std::io::Error| {
-            Problem::new(format!("Cannot lock {}", path.display())).because(error)
-        };
-        if let Some(folder) = path.parent() {
-            fs::create_dir_all(folder).map_err(bad)?;
-        }
-        let lock = fs::OpenOptions::new()
-            .create(true)
-            .truncate(false)
-            .write(true)
-            .open(&path)
-            .map_err(bad)?;
-        lock.lock().map_err(bad)?;
+        let _lock = lock(&path).map_err(cannot("lock", &path))?;
         let text = change(self.read(place, name)?)?;
         self.write(place, name, &text)
     }
@@ -223,30 +201,16 @@ impl World for Mac {
         if fs::symlink_metadata(&to).is_ok() {
             return Ok(false);
         }
-        fs::copy(&from, &to).map_err(|error| {
-            Problem::new(format!("Cannot copy {}", from.display())).because(error)
-        })?;
-        Ok(true)
+        fs::copy(&from, &to).map(|_| true).map_err(cannot("copy", &from))
     }
 
     fn list(&self, place: Place, folder: &str) -> Result<Vec<String>, Problem> {
         let path = self.folder(place).join(folder);
-        let bad = |error: std::io::Error| {
-            Problem::new(format!("Cannot list {}", path.display())).because(error)
-        };
-        let entries = match fs::read_dir(&path) {
-            Ok(entries) => entries,
-            Err(error) if error.kind() == ErrorKind::NotFound => return Ok(Vec::new()),
-            Err(error) => return Err(bad(error)),
-        };
-        let mut names = Vec::new();
-        for entry in entries {
-            let entry = entry.map_err(bad)?;
-            // A link to a file counts as one: many keep their files elsewhere.
-            if let (true, Ok(name)) = (entry.path().is_file(), entry.file_name().into_string()) {
-                names.push(name);
-            }
-        }
+        let entries = paths::entries(&path).map_err(cannot("list", &path))?;
+        // A link to a file counts as one: many keep their files elsewhere.
+        let files = entries.iter().filter(|entry| entry.path().is_file());
+        let mut names =
+            files.filter_map(|file| file.file_name().into_string().ok()).collect::<Vec<_>>();
         names.sort();
         Ok(names)
     }
@@ -262,16 +226,10 @@ impl World for Mac {
 
     fn clear_cache(&self) -> Result<(), Problem> {
         let folder = self.folder(Place::Cache);
-        let bad = |error: std::io::Error| {
+        let bad = |error: io::Error| {
             Problem::new("Cannot clear the cache").because(format!("{}: {error}", folder.display()))
         };
-        let entries = match fs::read_dir(folder) {
-            Ok(entries) => entries,
-            Err(error) if error.kind() == ErrorKind::NotFound => return Ok(()),
-            Err(error) => return Err(bad(error)),
-        };
-        for entry in entries {
-            let entry = entry.map_err(bad)?;
+        for entry in paths::entries(folder).map_err(bad)? {
             // The files beside the folders are the socket and the lock of the
             // app that runs.
             if entry.file_type().map_err(bad)?.is_dir() {
@@ -296,12 +254,25 @@ impl World for Mac {
     }
 
     fn show_path(&self, path: &str) -> String {
-        match Path::new(path).strip_prefix(&self.home) {
-            Ok(rest) if rest.as_os_str().is_empty() => "~".to_string(),
-            Ok(rest) => format!("~/{}", rest.display()),
-            Err(_) => path.to_string(),
-        }
+        paths::show_in(&self.home, Path::new(path))
     }
+}
+
+/// What did not work with this file.
+pub(crate) fn cannot<'a>(
+    what: &'a str,
+    path: &'a Path,
+) -> impl Fn(io::Error) -> Problem + Copy + 'a {
+    move |error| Problem::new(format!("Cannot {what} {}", path.display())).because(error)
+}
+
+/// Wait until no other program has this file open like this. The system frees
+/// it when the program that has it dies.
+fn lock(path: &Path) -> io::Result<fs::File> {
+    fs::create_dir_all(path.parent().ok_or(ErrorKind::InvalidInput)?)?;
+    let file = fs::OpenOptions::new().create(true).truncate(false).write(true).open(path)?;
+    file.lock()?;
+    Ok(file)
 }
 
 /// All files below a folder. What cannot be read counts as nothing.
@@ -317,17 +288,14 @@ fn size(folder: &Path) -> u64 {
 
 /// Why a link leads nowhere. Its target can be on a disk that is not there now,
 /// so this is not the same as no file.
-fn lost(path: &Path) -> Option<std::io::Error> {
+fn lost(path: &Path) -> Option<io::Error> {
     let target = fs::read_link(path).ok()?;
-    let gone = !path.exists();
-    gone.then(|| {
-        let text = format!("It is a link to {}, which is not there", target.display());
-        std::io::Error::new(ErrorKind::NotFound, text)
-    })
+    let text = format!("It is a link to {}, which is not there", target.display());
+    (!path.exists()).then(|| io::Error::new(ErrorKind::NotFound, text))
 }
 
 /// A folder of ours that no other account of this Mac can look into.
-fn private(folder: &Path) -> std::io::Result<()> {
+fn private(folder: &Path) -> io::Result<()> {
     fs::DirBuilder::new().recursive(true).mode(0o700).create(folder)?;
     let mode = fs::metadata(folder)?.permissions().mode();
     if mode & 0o077 != 0 {
@@ -338,7 +306,7 @@ fn private(folder: &Path) -> std::io::Result<()> {
 
 /// Write next to the file, then move it into place. A link, such as a config
 /// that lives in a dotfiles repo, stays a link.
-fn write(path: &Path, text: &str) -> std::io::Result<()> {
+fn write(path: &Path, text: &str) -> io::Result<()> {
     static NEXT: AtomicU64 = AtomicU64::new(0);
     if let Some(error) = lost(path) {
         return Err(error);
@@ -348,7 +316,7 @@ fn write(path: &Path, text: &str) -> std::io::Result<()> {
     // Moving a new file into its place would work, but its owner said no.
     if old.as_ref().is_some_and(fs::Permissions::readonly) {
         let text = "The file is read-only";
-        return Err(std::io::Error::new(ErrorKind::PermissionDenied, text));
+        return Err(io::Error::new(ErrorKind::PermissionDenied, text));
     }
     let folder = path.parent().ok_or(ErrorKind::InvalidInput)?;
     fs::create_dir_all(folder)?;
