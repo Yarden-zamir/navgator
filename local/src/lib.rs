@@ -12,6 +12,7 @@ pub mod first;
 pub mod folders;
 pub mod git;
 pub mod github;
+mod html;
 pub mod icons;
 pub mod run;
 pub mod watch;

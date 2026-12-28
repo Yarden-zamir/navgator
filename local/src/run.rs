@@ -248,6 +248,7 @@ fn path() -> OsString {
         PathBuf::from("/opt/homebrew/bin"),
         PathBuf::from("/usr/local/bin"),
         home.join(".local/bin"),
+        home.join(".nix-profile/bin"),
         PathBuf::from("/usr/bin"),
         PathBuf::from("/bin"),
     ] {

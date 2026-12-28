@@ -1,7 +1,7 @@
 //! Which web addresses lead into this Mac or its network. A page or a README
 //! of a stranger must never make us ask something there.
 
-use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
+use std::net::IpAddr;
 use url::{Host, Url};
 
 /// Only web pages; `file:`, `javascript:` and the like are no website.
@@ -40,7 +40,7 @@ pub fn private_ip(ip: IpAddr) -> bool {
                 // Shared addresses, which VPNs such as Tailscale use.
                 || (a == 100 && (64..128).contains(&b))
         }
-        IpAddr::V6(ip) => match mapped(ip) {
+        IpAddr::V6(ip) => match ip.to_ipv4_mapped() {
             Some(ip) => private_ip(IpAddr::V4(ip)),
             None => {
                 let first = ip.segments()[0];
@@ -53,41 +53,35 @@ pub fn private_ip(ip: IpAddr) -> bool {
     }
 }
 
-fn mapped(ip: Ipv6Addr) -> Option<Ipv4Addr> {
-    ip.to_ipv4_mapped()
-}
-
 /// The same places as patterns for the content blocker of WebKit, which knows
 /// no `|`. WebKit writes each address in its normal form before it compares.
 pub fn private_patterns() -> Vec<String> {
-    let start = "^[a-z]+://([^/@]*@)?";
-    let end = "[:/]";
-    let mut hosts = vec![
-        r"localhost\.?".to_string(),
-        r"[^/:]*\.localhost\.?".to_string(),
-        r"[^/:]*\.local\.?".to_string(),
-        r"[^/:]*\.internal\.?".to_string(),
-        r"[^/:]*\.lan\.?".to_string(),
-        r"[^/:]*\.home\.arpa\.?".to_string(),
+    let hosts = [
+        r"localhost\.?",
+        r"[^/:]*\.localhost\.?",
+        r"[^/:]*\.local\.?",
+        r"[^/:]*\.internal\.?",
+        r"[^/:]*\.lan\.?",
+        r"[^/:]*\.home\.arpa\.?",
         // One word, such as a router.
-        r"[^/:.\[]+".to_string(),
-        r"0\.[0-9.]+".to_string(),
-        r"127\.[0-9.]+".to_string(),
-        r"10\.[0-9]+\.[0-9]+\.[0-9]+".to_string(),
-        r"192\.168\.[0-9.]+".to_string(),
-        r"169\.254\.[0-9.]+".to_string(),
-        r"172\.1[6-9]\.[0-9.]+".to_string(),
-        r"172\.2[0-9]\.[0-9.]+".to_string(),
-        r"172\.3[01]\.[0-9.]+".to_string(),
-        r"100\.6[4-9]\.[0-9.]+".to_string(),
-        r"100\.[7-9][0-9]\.[0-9.]+".to_string(),
-        r"100\.1[01][0-9]\.[0-9.]+".to_string(),
-        r"100\.12[0-7]\.[0-9.]+".to_string(),
+        r"[^/:.\[]+",
+        r"0\.[0-9.]+",
+        r"127\.[0-9.]+",
+        r"10\.[0-9]+\.[0-9]+\.[0-9]+",
+        r"192\.168\.[0-9.]+",
+        r"169\.254\.[0-9.]+",
+        r"172\.1[6-9]\.[0-9.]+",
+        r"172\.2[0-9]\.[0-9.]+",
+        r"172\.3[01]\.[0-9.]+",
+        r"100\.6[4-9]\.[0-9.]+",
+        r"100\.[7-9][0-9]\.[0-9.]+",
+        r"100\.1[01][0-9]\.[0-9.]+",
+        r"100\.12[0-7]\.[0-9.]+",
+        r"\[::[0-9a-f:.]*\]",
+        r"\[f[cd][0-9a-f][0-9a-f]:[0-9a-f:.]*\]",
+        r"\[fe[89ab][0-9a-f]:[0-9a-f:.]*\]",
     ];
-    for start in ["::", "f[cd][0-9a-f][0-9a-f]:", "fe[89ab][0-9a-f]:"] {
-        hosts.push(format!(r"\[{start}[0-9a-f:.]*\]"));
-    }
-    hosts.into_iter().map(|host| format!("{start}{host}{end}")).collect()
+    hosts.map(|host| format!("^[a-z]+://([^/@]*@)?{host}[:/]")).into()
 }
 
 #[cfg(test)]

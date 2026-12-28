@@ -3546,12 +3546,15 @@ dependencies = [
 name = "navgator-local"
 version = "0.0.0"
 dependencies = [
+ "base64",
+ "jiff 1.1.1",
  "libc",
  "navgator-core",
  "objc2 0.6.5",
  "objc2-app-kit 0.3.2",
  "objc2-foundation 0.3.2",
  "objc2-uniform-type-identifiers",
+ "percent-encoding",
  "pulldown-cmark",
  "schemars 0.8.22",
  "serde",

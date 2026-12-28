@@ -1,355 +1,282 @@
 use super::super::{
-    api::Api,
-    tape::{desk, hear, reply, Desk, Heard, Tape},
+    tape::{node, reply, Room},
     wire::Broken,
 };
 use super::*;
-use navgator_core::{item::ItemId, plugin::Cancel};
-use std::sync::Arc;
+use base64::{prelude::BASE64_STANDARD, Engine};
+use navgator_core::item::ItemId;
 
 const REPO: &str = "repos/acorn/tidepool";
+const README: &str = "repos/acorn/tidepool/readme";
+const RUNS: &str = "repos/acorn/tidepool/commits/feat%2Fmoon/check-runs?per_page=100";
+const STATES: &str = "repos/acorn/tidepool/commits/feat%2Fmoon/status?per_page=100";
 
 fn item(kind: &str) -> Item {
-    let mut item = Item::new(ItemId::path("/code/tidepool"), kind, "tidepool");
-    item.url = Some("https://github.com/acorn/tidepool".to_string());
-    item.about = Some("From the list".to_string());
-    item.facts.insert("branch".to_string(), "feat/moon".to_string());
-    item
-}
-
-struct Room {
-    tape: Tape,
-    api: Arc<Api>,
-    desk: Arc<Desk>,
-    pictures: tempfile::TempDir,
-}
-
-fn room() -> Room {
-    let tape = Tape::default();
-    let (api, desk) = desk(&tape);
-    let pictures = tempfile::tempdir().expect("a folder");
-    Room { tape, api, desk, pictures }
+    Item {
+        url: Some("https://github.com/acorn/tidepool".to_string()),
+        about: Some("From the list".to_string()),
+        facts: [("branch".to_string(), "feat/moon".to_string())].into(),
+        ..Item::new(ItemId::path("/code/tidepool"), kind, "tidepool")
+    }
 }
 
 impl Room {
-    fn look(&self, item: &Item, tab: &str) -> Heard<Doc> {
-        hear(&Cancel::default(), |sink| {
-            let options = Options::default();
-            let folder = self.pictures.path();
-            sink.done(preview(&self.api, &options, folder, item, tab, &sink));
-        })
+    /// Everything that a tab showed, when all went well.
+    fn docs(&self, kind: &str, tab: &str) -> Vec<Doc> {
+        let heard = self.look(&item(kind), tab);
+        assert_eq!(heard.end(), &Ok(()));
+        heard.items
+    }
+
+    fn last(&self, kind: &str, tab: &str) -> Doc {
+        self.docs(kind, tab).pop().expect("a document")
+    }
+
+    fn has_readme(&self, text: &str) {
+        let page = "https://github.com/acorn/tidepool/blob/main/README.md";
+        let content = BASE64_STANDARD.encode(text);
+        self.says(README, json!({"path": "README.md", "html_url": page, "content": content}));
     }
 }
 
-fn answer(body: Value) -> impl Fn(&super::super::wire::Call) -> super::super::wire::Reply {
-    move |_| reply(200, &body.to_string())
-}
-
-/// All words of a document, to look for some.
-fn words(doc: &Doc) -> String {
+fn text(doc: &Doc) -> String {
     serde_json::to_string(doc).expect("our own types are JSON")
 }
 
-fn readme(text: &str) -> Value {
-    const LETTERS: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-    let mut content = String::new();
-    for three in text.as_bytes().chunks(3) {
-        let bits = three
-            .iter()
-            .chain(&[0, 0])
-            .take(3)
-            .fold(0_u32, |bits, byte| bits << 8 | u32::from(*byte));
-        for at in 0..=three.len() {
-            content.push(LETTERS[(bits >> (18 - 6 * at) & 63) as usize] as char);
-        }
-    }
-    json!({
-        "path": "README.md",
-        "html_url": "https://github.com/acorn/tidepool/blob/main/README.md",
-        "content": content,
-    })
-}
-
-#[test]
-fn the_page_shows_what_is_known_and_grows() {
-    let room = room();
-    let repo = json!({"description": "Tide charts", "language": "Rust", "stargazers_count": 7,
-        "default_branch": "main", "topics": ["sea"], "homepage": "tides.example.com",
-        "license": {"spdx_id": "MIT"}, "private": false});
-    room.tape.on(REPO, answer(repo));
-    room.tape.on(&format!("{REPO}/readme"), answer(readme("# Tides\n![a](x.png)")));
-    let heard = room.look(&item("repo"), PAGE);
-    assert_eq!(heard.end(), &Ok(()));
-    assert!(words(&heard.items[0]).contains("From the list"), "before any answer");
-    assert_eq!(heard.items.len(), 3, "each answer shows when it is here");
-    let last = words(&heard.items[2]);
-    for word in
-        ["acorn/tidepool", "Tide charts", "MIT", "#sea", "tides.example.com", "/raw/main/x.png"]
-    {
-        assert!(last.contains(word), "{word} is in {last}");
-    }
-    // The next time it is all there at once, and young: no question.
-    room.tape.forget_calls();
-    let again = room.look(&item("repo"), PAGE);
-    assert_eq!(again.items, [heard.items[2].clone()]);
-    assert!(room.tape.calls().is_empty());
-    // Later it asks, and the same answer draws nothing new.
-    room.desk.wait(100);
-    let later = room.look(&item("repo"), PAGE);
-    assert_eq!((later.items.len(), room.tape.calls().len()), (1, 2));
-    // Without a connection the page stays, with the reason.
-    room.desk.wait(100);
-    room.tape.break_with(Some(Broken::Network("offline".to_string())));
-    let broken = room.look(&item("repo"), PAGE);
-    assert_eq!(broken.items[0], again.items[0]);
-    assert_eq!(broken.end(), &Ok(()), "what is known is no failure");
-    let said = words(&broken.items[1]);
-    assert!(said.contains("No connection to GitHub: offline. This is from 1m ago."));
-    assert!(said.contains("MIT"), "{said}");
-}
-
-/// REST says that it takes no more, and for how long.
-fn used_up(room: &Room, paths: &[String]) {
-    let until = (room.api.now() + 2_280).to_string();
-    for path in paths {
-        let until = until.clone();
-        room.tape.on(path, move |_| {
-            let mut reply = reply(403, r#"{"message":"API rate limit exceeded for user ID 1."}"#);
-            reply.heads = vec![
-                ("x-ratelimit-remaining".to_string(), "0".to_string()),
-                ("x-ratelimit-reset".to_string(), until.clone()),
-            ];
-            reply
-        });
+fn says(doc: &Doc, words: &[&str]) {
+    let text = text(doc);
+    for word in words {
+        assert!(text.contains(word), "{word} is in {text}");
     }
 }
 
-#[test]
-fn the_page_and_the_checks_have_a_second_way() {
-    let room = room();
-    let commit = format!("{REPO}/commits/feat%2Fmoon");
-    used_up(
-        &room,
-        &[
-            REPO.to_string(),
-            format!("{REPO}/readme"),
-            format!("{commit}/check-runs?per_page=100"),
-            format!("{commit}/status?per_page=100"),
-        ],
-    );
-    room.tape.on("graphql", |call| {
-        let query = call.body.as_ref().expect("a question")["query"].to_string();
-        let part = if query.contains("statusCheckRollup") {
-            json!({"object": {"oid": "1", "statusCheckRollup": {"contexts": {"totalCount": 2, "nodes": [
-                {"__typename": "CheckRun", "name": "test", "status": "COMPLETED", "conclusion": "FAILURE"},
-                {"__typename": "StatusContext", "context": "deploy", "state": "SUCCESS"},
-            ]}}}})
-        } else if query.contains("isTruncated") {
-            json!({"url": "https://github.com/acorn/tidepool", "defaultBranchRef": {"name": "main"},
-                "f0": null, "f1": {"text": "# Tides\n![a](x.png)", "isTruncated": false}})
-        } else {
-            json!({"description": "Tide charts", "stargazerCount": 7, "licenseInfo": {"spdxId": "MIT"},
-                "issues": {"totalCount": 2}, "pullRequests": {"totalCount": 1}, "isPrivate": false,
-                "repositoryTopics": {"nodes": [{"topic": {"name": "sea"}}]}})
-        };
-        reply(200, &json!({"data": {"repository": part}}).to_string())
-    });
-    let heard = room.look(&item("repo"), PAGE);
-    assert_eq!(heard.end(), &Ok(()));
-    let last = words(heard.items.last().expect("a page"));
-    for word in ["Tide charts", "MIT", "#sea", "\"3\"", "# Tides", "/raw/main/x.png"] {
-        assert!(last.contains(word), "{word} is in {last}");
-    }
-    assert!(!last.contains("no more requests"), "{last}");
-    let heard = room.look(&item("worktree"), CHECKS);
-    assert_eq!(heard.end(), &Ok(()));
-    let rows = rows(&heard.items[0]);
-    let names = rows[0].1.iter().map(|row| row.text.as_str());
-    assert_eq!(names.collect::<Vec<_>>(), ["test", "deploy"]);
-}
-
-#[test]
-fn with_both_ways_closed_the_page_says_so_quietly() {
-    let room = room();
-    let paths = [REPO, &format!("{REPO}/readme"), "graphql"].map(str::to_string);
-    used_up(&room, &paths);
-    let heard = room.look(&item("repo"), PAGE);
-    assert_eq!(heard.end(), &Ok(()));
-    let last = words(heard.items.last().expect("a page"));
-    assert!(last.contains("From the list"), "{last}");
-    assert!(last.contains("GitHub takes no more requests for 38 minutes\""), "{last}");
-    // A list that nobody has seen yet cannot show anything else.
-    assert!(room.look(&item("repo"), PULLS).end().is_err());
-}
-
-#[test]
-fn a_repo_without_a_readme_says_so() {
-    let room = room();
-    room.tape.on(REPO, answer(json!({"private": false})));
-    let heard = room.look(&item("repo"), PAGE);
-    assert_eq!(heard.end(), &Ok(()));
-    let last = heard.items.last().expect("a page");
-    assert!(words(last).contains("No README"));
-}
-
-#[test]
-fn pictures_of_a_private_repo_come_from_the_disk() {
-    let room = room();
-    room.tape.on(REPO, answer(json!({"private": true})));
-    let text = "![a](docs/tide.png) ![b](gone.png)";
-    room.tape.on(&format!("{REPO}/readme"), answer(readme(text)));
-    room.tape.on("repos/acorn/tidepool/contents/docs/tide.png", |call| {
-        assert_eq!(call.accept, Some("application/vnd.github.raw"));
-        reply(200, "picture")
-    });
-    let heard = room.look(&item("repo"), PAGE);
-    assert_eq!(heard.end(), &Ok(()));
-    let last = words(heard.items.last().expect("a page"));
-    let start = last.find("file://").expect("a picture on this disk") + 7;
-    let end = start + last[start..].find(')').expect("the end of the link");
-    assert_eq!(fs::read_to_string(&last[start..end]).expect("the file"), "picture");
-    assert!(last.contains("/raw/main/gone.png"), "a missing one stays as it is");
-}
-
-fn pull(number: u64, more: Value) -> Value {
-    let mut pull = json!({
-        "number": number, "title": "Moon", "url": format!("https://example.com/{number}"),
-        "state": "OPEN", "isDraft": false, "viewerDidAuthor": false,
-        "updatedAt": "2026-12-26T13:46:40Z", "author": {"login": "bo"},
-        "commits": {"nodes": [{"commit": {"statusCheckRollup": null}}]}
-    });
-    let more = more.as_object().expect("an object").clone();
-    pull.as_object_mut().expect("an object").extend(more);
-    pull
-}
-
-fn rows(doc: &Doc) -> Vec<(Option<&str>, Vec<&Row>)> {
+/// The title of each block of rows and what its rows say.
+fn rows(doc: &Doc) -> Vec<(&str, Vec<String>)> {
     let blocks = doc.blocks.iter().filter_map(|block| match block {
-        Block::Rows { title, rows } => Some((title.as_deref(), rows.iter().collect())),
+        Block::Rows { title, rows } => {
+            let rows = rows.iter().map(|row| join([Some(&*row.text), row.about.as_deref()]));
+            Some((title.as_deref().unwrap_or_default(), rows.collect()))
+        }
         _ => None,
     });
     blocks.collect()
 }
 
 #[test]
+fn the_page_shows_what_is_known_and_grows() {
+    let room = Room::new();
+    room.says(
+        REPO,
+        json!({"description": "Tide charts", "language": "Rust", "stargazers_count": 7,
+            "default_branch": "main", "topics": ["sea"], "homepage": "tides.example.com",
+            "license": {"spdx_id": "MIT"}, "private": false, "parent": {"full_name": "bo/tide"}}),
+    );
+    room.has_readme("# Tides\n![a](x.png)");
+    let docs = room.docs("repo", PAGE);
+    says(&docs[0], &["From the list"]);
+    assert_eq!(docs.len(), 3, "each answer shows when it is here");
+    says(
+        &docs[2],
+        &[
+            "acorn/tidepool",
+            "Tide charts",
+            "MIT",
+            "#sea",
+            "tides.example.com",
+            "bo/tide",
+            "/raw/main/x.png",
+        ],
+    );
+    // The next time it is all there at once, and young: no question.
+    room.calls();
+    assert_eq!(room.docs("repo", PAGE), docs[2..]);
+    assert!(room.calls().is_empty());
+    // Later it asks, and the same answer draws nothing new.
+    room.wait(100);
+    assert_eq!(room.docs("repo", PAGE), docs[2..]);
+    assert_eq!(room.calls().len(), 2);
+    // Without a connection the page stays, with the reason.
+    room.wait(100);
+    room.break_with(Broken::Network("offline".to_string()));
+    let still = room.docs("repo", PAGE);
+    assert_eq!(still[0], docs[2]);
+    says(&still[1], &["No connection to GitHub: offline. This is from 1m ago.", "MIT"]);
+}
+
+#[test]
+fn the_page_and_the_checks_have_a_second_way() {
+    let room = Room::new();
+    for path in [REPO, README, RUNS, STATES] {
+        room.used_up(path);
+    }
+    room.on("graphql", |call| {
+        let query = call.body.as_ref().expect("a question")["query"].to_string();
+        let part = if query.contains("statusCheckRollup") {
+            let nodes = json!([
+                {"name": "test", "status": "COMPLETED", "conclusion": "FAILURE"},
+                {"context": "deploy", "state": "SUCCESS"},
+                {"context": "review", "state": "EXPECTED"},
+            ]);
+            let all = json!({"totalCount": 3, "nodes": nodes});
+            json!({"object": {"oid": "1", "statusCheckRollup": {"contexts": all}}})
+        } else if query.contains("isTruncated") {
+            json!({"url": "https://github.com/acorn/tidepool", "defaultBranchRef": {"name": "main"},
+                "f0": null, "f1": {"text": "# Tides\n![a](x.png)", "isTruncated": false}})
+        } else {
+            json!({"description": "Tide charts", "language": {"name": "Rust"},
+                "issues": {"totalCount": 2}, "pulls": {"totalCount": 1},
+                "topics": {"nodes": [{"topic": {"name": "sea"}}]}})
+        };
+        reply(200, &json!({"data": {"repository": part}}).to_string())
+    });
+    let page = room.last("repo", PAGE);
+    says(&page, &["Tide charts", "\"Rust\"", "#sea", "\"3\"", "# Tides", "/raw/main/x.png"]);
+    assert!(!text(&page).contains("no more requests"));
+    let checks = ["test", "review", "deploy"].map(str::to_string).to_vec();
+    assert_eq!(rows(&room.last("worktree", CHECKS)), [("", checks)]);
+}
+
+#[test]
+fn with_both_ways_closed_the_page_says_so_quietly() {
+    let room = Room::new();
+    for path in [REPO, README, "graphql"] {
+        room.used_up(path);
+    }
+    let page = room.last("repo", PAGE);
+    says(&page, &["From the list", "GitHub takes no more requests for 38 minutes\""]);
+    // A list that nobody has seen yet cannot show anything else.
+    assert!(room.look(&item("repo"), PULLS).end().is_err());
+}
+
+#[test]
+fn a_readme_can_be_missing_or_have_private_pictures() {
+    let room = Room::new();
+    room.says(REPO, json!({"private": true}));
+    says(&room.last("repo", PAGE), &["No README"]);
+    room.has_readme("![a](docs/tide.png) ![b](gone.png)");
+    room.on("repos/acorn/tidepool/contents/docs/tide.png", |call| {
+        assert_eq!(call.accept, Some("application/vnd.github.raw"));
+        reply(200, "picture")
+    });
+    let page = text(&room.last("repo", PAGE));
+    let (_, file) = page.split_once("file://").expect("a picture on this disk");
+    let (file, _) = file.split_once(')').expect("the end of the link");
+    assert_eq!(std::fs::read_to_string(file).expect("the file"), "picture");
+    assert!(page.contains("/raw/main/gone.png"), "a missing one stays as it is");
+    room.calls();
+    room.wait(100);
+    room.docs("repo", PAGE);
+    let asked = room.calls().into_iter().filter(|call| call.path.contains("/contents/"));
+    let asked = asked.map(|call| call.path).collect::<Vec<_>>();
+    assert_eq!(asked, ["repos/acorn/tidepool/contents/gone.png"], "the other one is young");
+}
+
+fn pull(number: u64, more: Value) -> Value {
+    let mut pull = json!({"number": number, "title": "Moon", "state": "OPEN",
+        "updatedAt": "2026-12-26T13:46:40Z", "author": {"login": "bo"}});
+    let more = more.as_object().expect("an object").clone();
+    pull.as_object_mut().expect("an object").extend(more);
+    pull
+}
+
+#[test]
 fn the_pull_request_of_the_branch_comes_first() {
-    let room = room();
+    let room = Room::new();
     let fails = json!({"nodes": [{"commit": {"statusCheckRollup": {"state": "FAILURE"}}}]});
     let mine = pull(4, json!({"commits": fails, "reviewDecision": "APPROVED"}));
-    let body = json!({"data": {"repository": {
-        "here": {"nodes": [
-            pull(9, json!({"isCrossRepository": true})),
-            pull(8, json!({"state": "CLOSED"})),
-            mine.clone(),
-        ]},
-        "open": {"totalCount": 45, "nodes": [
-            pull(5, json!({})), mine, pull(6, json!({"viewerDidAuthor": true, "isDraft": true}))
-        ]}
-    }}});
-    room.tape.on("graphql", answer(body));
-    let heard = room.look(&item("worktree"), PULLS);
-    assert_eq!(heard.end(), &Ok(()));
-    let rows = rows(&heard.items[0]);
-    let titles = rows.iter().map(|(title, rows)| (*title, rows.len()));
-    let expected = [(Some("This branch"), 1), (Some("Yours"), 1), (Some("Open"), 1), (None, 1)];
-    assert_eq!(titles.collect::<Vec<_>>(), expected);
-    let first = rows[0].1[0];
-    assert_eq!((first.text.as_str(), first.tone), ("#4 Moon", Tone::Bad));
-    assert_eq!(first.about.as_deref(), Some("checks fail · approved · bo · 2h"));
-    assert_eq!(rows[1].1[0].about.as_deref(), Some("draft · bo · 2h"));
-    assert_eq!(rows[3].1[0].text, "42 more on GitHub");
-    let asked = room.tape.calls()[0].body.clone().expect("a question");
-    assert_eq!(asked["variables"]["branch"], "feat/moon");
+    let here = [
+        pull(9, json!({"isCrossRepository": true})),
+        pull(8, json!({"state": "CLOSED"})),
+        mine.clone(),
+    ];
+    let yours = pull(6, json!({"viewerDidAuthor": true, "isDraft": true}));
+    let open = json!({"totalCount": 45, "nodes": [pull(5, json!({})), mine, yours]});
+    room.says("graphql", json!({"data": {"repository": {"here": {"nodes": here}, "open": open}}}));
+    let doc = room.last("worktree", PULLS);
+    let expected = [
+        ("This branch", "#4 Moon · checks fail · approved · bo · 2h"),
+        ("Yours", "#6 Moon · draft · bo · 2h"),
+        ("Open", "#5 Moon · bo · 2h"),
+        ("", "42 more on GitHub"),
+    ];
+    assert_eq!(rows(&doc), expected.map(|(title, row)| (title, vec![row.to_string()])));
     // A repo stands for no branch.
-    room.look(&item("repo"), PULLS);
-    let asked = room.tape.calls()[1].body.clone().expect("a question");
-    assert_eq!(asked["variables"]["one"], false);
+    room.docs("repo", PULLS);
+    let asked = room.calls().into_iter().map(|call| {
+        let variables = call.body.expect("a question")["variables"].take();
+        (variables["branch"].clone(), variables["one"].clone())
+    });
+    let expected = [(json!("feat/moon"), json!(true)), (json!(""), json!(false))];
+    assert_eq!(asked.collect::<Vec<_>>(), expected);
 }
 
 #[test]
 fn issues_show_or_say_why_not() {
-    let room = room();
-    let issue = json!({"number": 9, "title": "Wet", "url": "https://example.com/9",
-        "updatedAt": "2026-12-26T13:46:40Z", "author": null, "comments": {"totalCount": 1},
-        "labels": {"nodes": [{"name": "bug"}]}, "assignees": {"nodes": []}});
-    let with = |repo: Value| answer(json!({"data": {"repository": repo}}));
-    let list = json!({"hasIssuesEnabled": true, "issues": {"totalCount": 1, "nodes": [issue]}});
-    room.tape.on("graphql", with(list));
-    let heard = room.look(&item("repo"), ISSUES);
-    let rows = rows(&heard.items[0]);
-    assert_eq!(rows[0].1[0].about.as_deref(), Some("bug · 1 comment · 2h"));
-    room.desk.wait(100);
-    room.tape.on("graphql", with(json!({"hasIssuesEnabled": false})));
-    let heard = room.look(&item("repo"), ISSUES);
-    assert!(words(&heard.items[1]).contains("no issues page"));
+    let room = Room::new();
+    let has = |repo: Value| room.says("graphql", json!({"data": {"repository": repo}}));
+    let issue = json!({"number": 9, "title": "Wet", "updatedAt": "2026-12-26T13:46:40Z",
+        "comments": {"totalCount": 1}, "labels": {"nodes": [{"name": "bug"}]}});
+    has(json!({"hasIssuesEnabled": true, "issues": {"totalCount": 1, "nodes": [issue]}}));
+    let open = vec!["#9 Wet · bug · 1 comment · 2h".to_string()];
+    assert_eq!(rows(&room.last("repo", ISSUES)), [("Open", open)]);
+    for (repo, why) in [
+        (json!({"hasIssuesEnabled": false}), "This repo has no issues page"),
+        (json!({"issues": {"totalCount": 0}}), "No open issues"),
+    ] {
+        room.wait(100);
+        has(repo);
+        assert_eq!(room.last("repo", ISSUES), Doc::of([Block::note(why)]));
+    }
 }
 
 #[test]
 fn failed_checks_come_first() {
-    let room = room();
-    let commit = format!("{REPO}/commits/feat%2Fmoon");
-    let run = |name: &str, status: &str, conclusion: Value| {
+    let room = Room::new();
+    let gone = room.last("worktree", CHECKS);
+    assert_eq!(gone, Doc::of([Block::note("The branch feat/moon is not on GitHub")]));
+    let run = |name: &str, status: &str, conclusion: &str| {
         json!({"name": name, "status": status, "conclusion": conclusion,
             "started_at": "2026-12-26T13:00:00Z", "completed_at": "2026-12-26T13:02:05Z"})
     };
-    let runs = json!({"total_count": 104, "check_runs": [
-        run("fmt", "completed", json!("success")),
-        run("docs", "completed", json!("skipped")),
-        run("lint", "in_progress", Value::Null),
-        run("test", "completed", json!("failure")),
-    ]});
-    let states =
-        json!({"statuses": [{"state": "success", "context": "deploy", "description": "ok"}]});
-    room.tape.on(&format!("{commit}/check-runs?per_page=100"), answer(runs));
-    room.tape.on(&format!("{commit}/status?per_page=100"), answer(states));
-    let heard = room.look(&item("worktree"), CHECKS);
-    assert_eq!(heard.end(), &Ok(()));
-    let rows = rows(&heard.items[0]);
-    assert_eq!(rows[1].1[0].text, "100 more on GitHub");
-    let names = rows[0].1.iter().map(|row| row.text.as_str()).collect::<Vec<_>>();
-    assert_eq!(names, ["test", "lint", "fmt", "deploy", "docs"]);
-    assert_eq!(rows[0].1[0].about.as_deref(), Some("2m 5s"));
-    let all = words(&heard.items[0]);
-    for word in ["1 failed", "1 running", "2 passed", "1 skipped"] {
-        assert!(all.contains(word), "{word}");
-    }
-    room.tape.forget_calls();
-    assert_eq!(room.look(&item("worktree"), CHECKS).items, heard.items);
-    assert!(room.tape.calls().is_empty(), "young");
-}
-
-#[test]
-fn a_branch_that_was_never_pushed_has_no_checks() {
-    let room = room();
-    let heard = room.look(&item("worktree"), CHECKS);
-    assert_eq!(heard.end(), &Ok(()));
-    assert!(words(&heard.items[0]).contains("feat/moon is not on GitHub"));
+    let runs = [
+        run("fmt", "completed", "success"),
+        run("docs", "completed", "skipped"),
+        run("lint", "in_progress", ""),
+        run("test", "completed", "failure"),
+    ];
+    room.says(RUNS, json!({"total_count": 104, "check_runs": runs}));
+    let deploy = json!({"state": "success", "context": "deploy", "description": "ok"});
+    room.says(STATES, json!({"statuses": [deploy]}));
+    let doc = room.last("worktree", CHECKS);
+    let names = ["test · 2m 5s", "lint · 2m 5s", "fmt · 2m 5s", "deploy · ok", "docs · 2m 5s"];
+    let more = vec!["100 more on GitHub".to_string()];
+    assert_eq!(rows(&doc), [("", names.map(str::to_string).to_vec()), ("", more)]);
+    says(&doc, &["1 failed", "1 running", "2 passed", "1 skipped"]);
+    room.calls();
+    assert_eq!(room.docs("worktree", CHECKS), [doc]);
+    assert!(room.calls().is_empty(), "young");
 }
 
 #[test]
 fn an_owner_shows_its_latest_repos() {
-    let room = room();
-    let repo = super::super::repo::tests::node("acorn", "tidepool", "2026-12-26T13:46:40Z");
-    room.tape.on(
-        "graphql",
-        answer(json!({"data": {"repositoryOwner": {
-            "login": "acorn", "name": "Acorn", "description": "Trees",
-            "repositories": {"totalCount": 80, "nodes": [repo]}
-        }}})),
-    );
+    let room = Room::new();
+    let repos = json!({"totalCount": 80, "nodes": [node("acorn/tidepool 2026-12-26")]});
+    let owner = json!({"login": "acorn", "description": "Trees", "repositories": repos});
+    room.says("graphql", json!({"data": {"repositoryOwner": owner}}));
     let mut group = Item::new(ItemId::new("github:acorn"), "group", "acorn");
     group.url = Some("https://github.com/acorn".to_string());
-    assert_eq!(tabs(&group).len(), 1);
-    let heard = room.look(&group, PAGE);
-    assert_eq!(heard.end(), &Ok(()));
-    let all = words(&heard.items[0]);
-    assert!(all.contains("Trees") && all.contains("80 repos"), "{all}");
-    let url = Link::Url("https://github.com/acorn/tidepool".to_string());
-    assert_eq!(rows(&heard.items[0])[0].1[0].to, Some(url), "it is not in the list");
+    let page = room.look(&group, PAGE).last().expect("a page");
+    // It is not in the list, so it opens on GitHub.
+    says(&page, &["Trees", "80 repos", "https://github.com/acorn/tidepool"]);
 }
 
 #[test]
 fn only_things_on_github_have_these_tabs() {
-    assert_eq!(tabs(&item("worktree")).len(), 4);
-    assert!(tabs(&Item::new(ItemId::path("/x"), "repo", "x")).is_empty());
+    let ids = |item: &Item| tabs(item).into_iter().map(|tab| tab.id).collect::<Vec<_>>();
+    assert_eq!(ids(&item("worktree")), [PAGE, PULLS, ISSUES, CHECKS]);
+    let mut other = item("group");
+    other.url = Some("https://github.com/acorn".to_string());
+    assert_eq!(ids(&other), [PAGE]);
+    other.url = None;
+    assert!(ids(&other).is_empty());
 }

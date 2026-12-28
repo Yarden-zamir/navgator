@@ -3,17 +3,22 @@
 use super::{
     api::Api,
     wire::{Broken, Call, Reply, Wire},
+    Github,
 };
 use navgator_core::{
-    plugin::{Cancel, Event, Sink},
+    doc::Doc,
+    item::Item,
+    memory::{hear, Heard, Memory, NOW},
+    plugin::{Batch, Cancel, Outcome, Plugin, Scan, Step, Values},
     problem::Problem,
-    world::{Job, Place, World},
+    sync::Held,
 };
+use serde_json::{json, Value};
 use std::{
     collections::HashMap,
     sync::{
         atomic::{AtomicI64, Ordering},
-        Arc, Mutex,
+        Arc, Mutex, RwLock,
     },
 };
 
@@ -26,33 +31,10 @@ struct Reel {
     broken: Option<Broken>,
 }
 
-#[derive(Clone, Default)]
-pub struct Tape(Arc<Mutex<Reel>>);
-
-impl Tape {
-    /// How GitHub answers for this path from now on.
-    pub fn on(&self, path: &str, answer: impl Fn(&Call) -> Reply + Send + Sync + 'static) {
-        let mut reel = self.0.lock().expect("the lock is fine");
-        reel.answers.insert(path.to_string(), Arc::new(answer));
-    }
-
-    pub fn break_with(&self, broken: Option<Broken>) {
-        self.0.lock().expect("the lock is fine").broken = broken;
-    }
-
-    pub fn calls(&self) -> Vec<Call> {
-        self.0.lock().expect("the lock is fine").calls.clone()
-    }
-
-    pub fn forget_calls(&self) {
-        self.0.lock().expect("the lock is fine").calls.clear();
-    }
-}
-
-impl Wire for Tape {
+impl Wire for Mutex<Reel> {
     fn send(&self, call: &Call, cancel: &Cancel) -> Result<Reply, Broken> {
         let answer = {
-            let mut reel = self.0.lock().expect("the lock is fine");
+            let mut reel = self.held();
             reel.calls.push(call.clone());
             if let Some(broken) = &reel.broken {
                 return Err(broken.clone());
@@ -60,10 +42,10 @@ impl Wire for Tape {
             reel.answers.get(&call.path).cloned()
         };
         let reply = answer.map_or_else(|| reply(404, "{}"), |answer| answer(call));
-        if cancel.is_cancelled() {
-            return Err(Broken::Cancelled);
+        match cancel.is_cancelled() {
+            true => Err(Broken::Cancelled),
+            false => Ok(reply),
         }
-        Ok(reply)
     }
 }
 
@@ -71,66 +53,109 @@ pub fn reply(status: u16, body: &str) -> Reply {
     Reply { status, heads: Vec::new(), body: body.as_bytes().to_vec() }
 }
 
-/// Files in memory and a clock.
-#[derive(Default)]
-pub struct Desk {
-    files: Mutex<HashMap<(Place, String), String>>,
-    later: AtomicI64,
+impl Reply {
+    pub fn with(mut self, head: &str, value: impl ToString) -> Self {
+        self.heads.push((head.to_string(), value.to_string()));
+        self
+    }
 }
 
-impl Desk {
+/// The variables of a GraphQL question.
+pub fn variables(call: &Call) -> &Value {
+    &call.body.as_ref().expect("a question")["variables"]
+}
+
+/// The plugin with a GitHub that answers from the tape.
+pub struct Room {
+    pub github: Github,
+    reel: Arc<Mutex<Reel>>,
+    clock: Arc<AtomicI64>,
+    _pictures: tempfile::TempDir,
+}
+
+impl Room {
+    pub fn new() -> Self {
+        let reel = Arc::<Mutex<Reel>>::default();
+        let clock = Arc::new(AtomicI64::new(NOW));
+        let time = Arc::clone(&clock);
+        let world = Memory::new(|job| job()).clock(move || time.load(Ordering::SeqCst));
+        let pictures = tempfile::tempdir().expect("a folder");
+        let github = Github {
+            api: Api::new(Arc::clone(&reel) as _, Arc::new(world)),
+            pictures: pictures.path().to_path_buf(),
+            options: RwLock::default(),
+        };
+        Self { github, reel, clock, _pictures: pictures }
+    }
+
     pub fn wait(&self, seconds: i64) {
-        self.later.fetch_add(seconds, Ordering::SeqCst);
+        self.clock.fetch_add(seconds, Ordering::SeqCst);
     }
-}
 
-impl World for Desk {
-    fn now(&self) -> i64 {
-        1_798_300_000 + self.later.load(Ordering::SeqCst)
+    /// How GitHub answers for this path from now on.
+    pub fn on(&self, path: &str, answer: impl Fn(&Call) -> Reply + Send + Sync + 'static) {
+        self.reel.held().answers.insert(path.to_string(), Arc::new(answer));
     }
-    fn spawn(&self, _: bool, job: Job) {
-        job();
-    }
-    fn read(&self, place: Place, name: &str) -> Result<Option<String>, Problem> {
-        let files = self.files.lock().expect("the lock is fine");
-        Ok(files.get(&(place, name.to_string())).cloned())
-    }
-    fn write(&self, place: Place, name: &str, text: &str) -> Result<(), Problem> {
-        let mut files = self.files.lock().expect("the lock is fine");
-        files.insert((place, name.to_string()), text.to_string());
-        Ok(())
-    }
-}
 
-pub fn desk(tape: &Tape) -> (Arc<Api>, Arc<Desk>) {
-    let desk = Arc::new(Desk::default());
-    let api = Api::new(Arc::new(tape.clone()), Arc::clone(&desk) as _);
-    (Arc::new(api), desk)
-}
-
-/// Everything that a call sends, and how it ends.
-pub struct Heard<T> {
-    pub items: Vec<T>,
-    pub ends: Vec<Result<(), Problem>>,
-}
-
-impl<T> Heard<T> {
-    pub fn end(&self) -> &Result<(), Problem> {
-        assert_eq!(self.ends.len(), 1, "a call ends exactly once");
-        &self.ends[0]
+    pub fn says(&self, path: &str, body: Value) {
+        self.on(path, move |_| reply(200, &body.to_string()));
     }
-}
 
-pub fn hear<T: Send + 'static>(cancel: &Cancel, ask: impl FnOnce(Sink<T>)) -> Heard<T> {
-    let heard = Arc::new(Mutex::new((Vec::new(), Vec::new())));
-    let ear = Arc::clone(&heard);
-    ask(Sink::new(cancel.clone(), move |event| {
-        let mut heard = ear.lock().expect("the lock is fine");
-        match event {
-            Event::Item(item) => heard.0.push(item),
-            Event::Done(end) => heard.1.push(end),
+    /// For `path`, GitHub takes no more in the next 38 minutes.
+    pub fn used_up(&self, path: &str) {
+        let refusal = reply(403, r#"{"message":"API rate limit exceeded for user ID 1."}"#)
+            .with("x-ratelimit-remaining", 0)
+            .with("x-ratelimit-reset", self.github.api.now() + 38 * 60);
+        self.on(path, move |_| refusal.clone());
+    }
+
+    pub fn break_with(&self, broken: Broken) {
+        self.reel.held().broken = Some(broken);
+    }
+
+    /// The calls since the last time.
+    pub fn calls(&self) -> Vec<Call> {
+        std::mem::take(&mut self.reel.held().calls)
+    }
+
+    pub fn scan(&self, scan: &Scan) -> Heard<Batch> {
+        hear(&Cancel::default(), |sink| self.github.scan(scan, sink))
+    }
+
+    /// Everything that a source with these options brings.
+    pub fn list(&self, options: Value) -> Heard<Batch> {
+        self.scan(&Scan { options, ..Scan::default() })
+    }
+
+    pub fn look(&self, item: &Item, tab: &str) -> Heard<Doc> {
+        hear(&Cancel::default(), |sink| self.github.preview(item, tab, sink))
+    }
+
+    pub fn act(&self, item: Option<&Item>, id: &str, with: &Values) -> Result<Outcome, Problem> {
+        let heard = hear(&Cancel::default(), |sink| self.github.run(item, id, with, sink));
+        match heard.last()? {
+            Step::Finished(outcome) => Ok(outcome),
+            other => panic!("it ends with an outcome: {other:?}"),
         }
-    }));
-    let (items, ends) = std::mem::take(&mut *heard.lock().expect("the lock is fine"));
-    Heard { items, ends }
+    }
+}
+
+/// A repo in the words of GraphQL, from `owner/name 2026-12-20`, its last push.
+pub fn node(about: &str) -> Value {
+    let (full, pushed) = about.split_once(' ').expect("a name and a day");
+    let (owner, name) = full.split_once('/').expect("an owner and a name");
+    json!({
+        "name": name, "description": " Tide charts ", "homepageUrl": "tides.example.com",
+        "pushedAt": format!("{pushed}T00:00:00Z"), "createdAt": "2025-01-01T00:00:00Z",
+        "isPrivate": true, "viewerHasStarred": true, "stargazerCount": 12,
+        "primaryLanguage": {"name": "Rust"}, "owner": {"login": owner},
+    })
+}
+
+/// Who the user is.
+pub fn viewer() -> Value {
+    let ferry =
+        json!({"login": "Ferry", "name": "Ferry Lines", "viewerCanCreateRepositories": true});
+    let dull = json!({"login": "dull"});
+    json!({"data": {"viewer": {"login": "Ada", "organizations": {"nodes": [ferry, dull]}}}})
 }

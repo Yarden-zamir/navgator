@@ -3,10 +3,12 @@
 use navgator_core::plugin::Suggestion;
 use std::{
     env,
-    fs::{File, OpenOptions},
+    fs::{self, File, OpenOptions},
     io::{self, ErrorKind, Read},
     os::unix::fs::OpenOptionsExt,
     path::{Component, Path, PathBuf},
+    process,
+    sync::atomic::{AtomicU64, Ordering},
     time::{SystemTime, UNIX_EPOCH},
 };
 
@@ -68,6 +70,21 @@ pub fn read(path: &Path, most: u64) -> io::Result<Vec<u8>> {
         return Err(io::Error::new(ErrorKind::FileTooLarge, "It is too large"));
     }
     Ok(bytes)
+}
+
+/// Write next to the file, then move it into place, so that nobody sees a half
+/// of it. Others may write the same file now.
+pub fn replace(path: &Path, bytes: &[u8]) -> io::Result<()> {
+    static NEXT: AtomicU64 = AtomicU64::new(0);
+    fs::create_dir_all(path.parent().ok_or(ErrorKind::InvalidInput)?)?;
+    let number = NEXT.fetch_add(1, Ordering::Relaxed);
+    let new = path.with_extension(format!("{}-{number}.new", process::id()));
+    let done = fs::write(&new, bytes).and_then(|()| fs::rename(&new, path));
+    if done.is_err() {
+        // The first error counts; this only cleans up.
+        let _ = fs::remove_file(&new);
+    }
+    done
 }
 
 /// The real path of something in `folder`, after all links. `None` when it is
@@ -169,7 +186,7 @@ pub fn pipe(path: &Path) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::{fs, os::unix::fs::symlink};
+    use std::os::unix::fs::symlink;
 
     #[test]
     fn only_a_normal_file_of_a_sensible_size_is_read() {
