@@ -1,6 +1,9 @@
 //! Items from what a walk found.
 
-use super::walk::{Kind, Node, Walk};
+use super::{
+    options::like,
+    walk::{Kind, Node, Walk},
+};
 use crate::{
     files::paths,
     git::{
@@ -218,66 +221,61 @@ fn look_inside(item: &mut Item, folder: &Path) {
     fact(item, "files", &names.join("\n"));
 }
 
-/// The names are those of GitHub. With signs of two languages there is none,
-/// and another source can say it better.
+/// The files that tell the language, by the name that GitHub has for it.
+const LANGUAGES: [(&str, &str); 13] = [
+    ("Rust", "Cargo.toml"),
+    ("JavaScript", "package.json deno.json"),
+    ("Go", "go.mod"),
+    ("Python", "pyproject.toml setup.py requirements.txt"),
+    ("Java", "pom.xml build.gradle"),
+    ("Kotlin", "build.gradle.kts"),
+    ("Ruby", "Gemfile"),
+    ("Swift", "Package.swift *.xcodeproj"),
+    ("C#", "*.sln *.csproj"),
+    ("Elixir", "mix.exs"),
+    ("PHP", "composer.json"),
+    ("Zig", "build.zig"),
+    ("C++", "CMakeLists.txt"),
+];
+
+/// With signs of two languages there is none, and another source can say it
+/// better.
 fn language(names: &[String]) -> Option<&'static str> {
-    let has = |name: &str| names.iter().any(|have| have == name);
-    let ends = |end: &str| names.iter().any(|have| have.ends_with(end));
-    let script = if has("tsconfig.json") || has("deno.json") { "TypeScript" } else { "JavaScript" };
-    let signs = [
-        (has("Cargo.toml"), "Rust"),
-        (has("package.json") || has("deno.json"), script),
-        (has("go.mod"), "Go"),
-        (has("pyproject.toml") || has("setup.py") || has("requirements.txt"), "Python"),
-        (has("pom.xml") || has("build.gradle"), "Java"),
-        (has("build.gradle.kts"), "Kotlin"),
-        (has("Gemfile"), "Ruby"),
-        (has("Package.swift") || ends(".xcodeproj"), "Swift"),
-        (ends(".sln") || ends(".csproj"), "C#"),
-        (has("mix.exs"), "Elixir"),
-        (has("composer.json"), "PHP"),
-        (has("build.zig"), "Zig"),
-        (has("CMakeLists.txt"), "C++"),
-    ];
-    let mut found = signs.iter().filter(|(there, _)| *there);
-    let (_, lang) = found.next()?;
-    found.next().is_none().then_some(*lang)
+    let has = |sign: &str| names.iter().any(|name| like(sign, name));
+    let mut found = LANGUAGES.iter().filter(|(_, signs)| signs.split(' ').any(has));
+    match (found.next()?.0, found.next()) {
+        (_, Some(_)) => None,
+        ("JavaScript", _) if has("tsconfig.json") || has("deno.json") => Some("TypeScript"),
+        (language, _) => Some(language),
+    }
 }
 
 /// Say what is in each group, and which owner on the web it stands for.
 fn count_groups(items: &mut [Item]) {
-    #[derive(Default)]
-    struct Group {
-        repos: usize,
-        others: usize,
-        owners: HashSet<Option<String>>,
-    }
-    let mut groups = HashMap::<ItemId, Group>::new();
+    let mut inside = HashMap::<ItemId, Vec<Option<String>>>::new();
     for item in items.iter() {
-        let Some(parent) = &item.parent else { continue };
-        let group = groups.entry(parent.clone()).or_default();
-        if item.kind != kind::REPO {
-            group.others += 1;
-            continue;
+        if let Some(parent) = &item.parent {
+            // `git:github.com/acorn` of `git:github.com/acorn/tidepool`
+            let owner = item.same_as.first().and_then(|name| name.rsplit_once('/'));
+            let owner = owner.map_or(String::new(), |(owner, _)| owner.to_string());
+            let repo = (item.kind == kind::REPO).then_some(owner);
+            inside.entry(parent.clone()).or_default().push(repo);
         }
-        group.repos += 1;
-        // `git:github.com/acorn` of `git:github.com/acorn/tidepool`
-        let name = item.same_as.first();
-        let owner = name.and_then(|name| Some(name.rsplit_once('/')?.0.to_string()));
-        group.owners.insert(owner);
     }
     for item in items.iter_mut().filter(|item| item.kind == kind::GROUP) {
-        let Some(group) = groups.remove(&item.id) else {
+        let Some(inside) = inside.remove(&item.id) else {
             continue;
         };
-        let word = if group.repos > 0 { "other" } else { "folder" };
-        let parts = [(group.repos, "repo"), (group.others, word)];
-        let parts = parts.into_iter().filter(|(count, _)| *count > 0);
-        let parts = parts.map(|(count, word)| paths::count(count, word)).collect::<Vec<_>>();
-        item.about = Some(parts.join(", "));
+        let all = inside.len();
+        let owners = inside.into_iter().flatten().collect::<Vec<_>>();
+        let (repos, others) = (owners.len(), all - owners.len());
+        item.about = Some(match (repos, others) {
+            (0, _) => paths::count(others, "folder"),
+            (_, 0) => paths::count(repos, "repo"),
+            _ => format!("{}, {}", paths::count(repos, "repo"), paths::count(others, "other")),
+        });
         // The folder has the name of an owner, and holds a repo of that owner.
         let end = format!("/{}", item.name.to_lowercase());
-        let owner = group.owners.into_iter().flatten();
-        item.same_as = owner.filter(|owner| owner.ends_with(&end)).take(1).collect();
+        item.same_as = owners.into_iter().find(|owner| owner.ends_with(&end)).into_iter().collect();
     }
 }

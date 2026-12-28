@@ -397,8 +397,7 @@ impl Repo {
 
     pub fn has_ref(&self, name: &str) -> bool {
         if self.uses_reftable() {
-            let args = ["show-ref", "--verify", "--quiet", name];
-            return Git::at(&self.common).read(&args).is_ok();
+            return self.refs(name).iter().any(|have| have == name);
         }
         self.common.join(name).is_file() || self.packed().iter().any(|have| have == name)
     }

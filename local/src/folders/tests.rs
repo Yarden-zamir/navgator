@@ -127,6 +127,27 @@ fn owners_are_groups_and_worktrees_belong_to_their_repo() {
 }
 
 #[test]
+fn the_files_tell_the_language_when_they_leave_no_doubt() {
+    let desk = Desk::new();
+    for (names, lang) in [
+        ("package.json", Some("JavaScript")),
+        ("package.json tsconfig.json", Some("TypeScript")),
+        ("deno.json", Some("TypeScript")),
+        ("build.gradle.kts", Some("Kotlin")),
+        ("Tide.xcodeproj notes.md", Some("Swift")),
+        ("Cargo.toml package.json", None),
+        ("notes.md", None),
+    ] {
+        let folder = desk.folder(names);
+        for name in names.split(' ') {
+            desk.write(folder.join(name), "");
+        }
+        let host = Host::new(json!({ "path": folder }));
+        assert_eq!(host.get(&folder).fact("lang"), lang, "{names}");
+    }
+}
+
+#[test]
 fn a_source_can_be_one_thing() {
     let desk = Desk::new();
     desk.clone_of("acorn/tidepool");

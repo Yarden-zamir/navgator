@@ -317,20 +317,18 @@ impl Plugin for Git {
 
     fn outlook(&self, item: Option<&Item>, action: &str, values: &Values) -> Outlook {
         let settings = self.settings();
-        let of_repo = |look: &dyn Fn(&Repo) -> Result<PathBuf, (&'static str, String)>| {
-            // The action itself says why there is no repo.
-            At::of(item).map_or_else(|_| Ok(PathBuf::new()), |at| look(&at.repo))
-        };
         let result = match action {
             "clone" | "new" => new::target(&settings, item, action, values),
-            "worktree" | "open" => of_repo(&|repo| {
-                let plan = worktree::Plan::new(repo, &settings, values)?;
-                Ok(plan.open.map_or(plan.path, |open| open.path))
-            }),
-            "switch" => of_repo(&|repo| {
-                let want = want::Want::read(repo, text(values, "branch"));
-                want.map(|_| PathBuf::new()).map_err(|wrong| ("branch", wrong))
-            }),
+            "worktree" | "open" | "switch" => match At::of(item) {
+                // The action itself says why there is no repo.
+                Err(_) => return Outlook::default(),
+                Ok(At { repo, .. }) if action == "switch" => {
+                    let want = want::Want::read(&repo, text(values, "branch"));
+                    want.map(|_| PathBuf::new()).map_err(|wrong| ("branch", wrong))
+                }
+                Ok(At { repo, .. }) => worktree::Plan::new(&repo, &settings, values)
+                    .map(|plan| plan.open.map_or(plan.path, |open| open.path)),
+            },
             _ => return Outlook::default(),
         };
         match result {

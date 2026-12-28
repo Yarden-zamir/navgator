@@ -69,12 +69,11 @@ pub fn overwritten(checkout: &Checkout, to: &str, cancel: &Cancel) -> Result<Vec
     let to = format!("{to}^{{commit}}");
     let list = git.names(&["diff", "--name-status", "--no-renames", "-z", "HEAD", &to])?;
     let (mut added, mut touched, mut gone) = (Vec::new(), HashSet::new(), HashSet::new());
-    for pair in list.chunks_exact(2) {
-        let (sign, file) = (pair[0].as_str(), pair[1].as_str());
+    for [sign, file] in list.as_chunks().0 {
         if sign == "A" {
             added.push(file);
         } else {
-            touched.insert(file);
+            touched.insert(file.as_str());
         }
         if sign == "D" {
             gone.insert(file.to_lowercase());

@@ -107,20 +107,20 @@ fn a_program_can_make_the_worktrees() {
 fn a_switch_never_overwrites_a_change() {
     let at = Project::new();
     let file = at.path.join("file.txt");
-    // Git was told not to look at the last two.
-    for (hide, show) in [
-        ("status", "status"),
-        ("update-index --skip-worktree", "update-index --no-skip-worktree"),
-        ("update-index --assume-unchanged", "update-index --no-assume-unchanged"),
-    ] {
-        at.git(&format!("{hide} file.txt"));
+    let stays = |says: &str| {
         at.desk.write(&file, "mine");
-        let problem = at.switch("feat/reef").expect_err(hide).to_string();
-        assert!(problem.contains("file.txt"), "{problem}");
+        let problem = at.switch("feat/reef").expect_err(says).to_string();
+        assert!(problem.contains(says), "{problem}");
         assert_eq!(at.desk.read(&file), "mine");
-        at.git(&format!("{show} file.txt"));
-        at.git("checkout -q file.txt");
+    };
+    stays("file.txt");
+    // Git was told not to look.
+    for mark in ["skip-worktree", "assume-unchanged"] {
+        at.git(&format!("update-index --{mark} file.txt"));
+        stays("only here: file.txt");
+        at.git(&format!("update-index --no-{mark} file.txt"));
     }
+    at.git("checkout -q file.txt");
     assert_eq!(at.switch("feat/reef").expect("switched"), "tidepool is on feat/reef");
     assert_eq!(at.desk.read(&file), "reef");
 }
@@ -413,7 +413,7 @@ fn commits_without_a_branch_stay_after_the_worktree() {
     at.desk.git(&tree, "checkout -q fix");
     let name = format!("{KEPT}/{}", last[0]);
     assert!(gone(&tree).contains(&name));
-    assert_eq!(at.repo().refs(KEPT), [name.clone()], "one leads to both");
+    assert_eq!(at.repo().refs(KEPT).join(" "), name, "one leads to both");
     assert_eq!(at.desk.id(&at.path, &name), last[0]);
     // Now the third one is only there. Nothing goes while nobody can say so.
     let commondir = at.path.join(".git/worktrees/tidepool.other/commondir");
@@ -611,8 +611,8 @@ fn a_commit_after_the_comparison_stays_on_its_branch() {
     let at = Project::new();
     let tree = at.tree("old");
     at.work(&Cancel::default(), &|_| {}, |work| {
-        let new = Pull { new: "refs/remotes/origin/feat/reef".to_string(), old: None };
-        let compared = work.compare("old", &new).expect("compared");
+        let reef = "refs/remotes/origin/feat/reef";
+        let compared = work.compare("old", reef, None).expect("compared");
         assert_eq!(compared.state, Forward::Behind);
         let mine = at.desk.commit(&tree, "mine");
         let open = super::open(&at.repo(), "old").expect("readable");

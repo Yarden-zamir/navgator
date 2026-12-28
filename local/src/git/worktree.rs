@@ -98,12 +98,6 @@ struct Got {
     notes: Vec<String>,
 }
 
-/// The last version of a pull request, and the one that was here before.
-struct Pull {
-    new: String,
-    old: Option<String>,
-}
-
 /// How a branch here stands to the pull request it came from.
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Forward {
@@ -217,9 +211,8 @@ impl Work<'_> {
         said.extend(notes);
         self.follow(&plan.want, &branch);
         if let Want::Pull { number, .. } = plan.want {
-            let new = format!("{PULLS}/{number}");
             // A branch from before can have commits of the user.
-            match self.compare(&branch, &Pull { new, old: None })?.state {
+            match self.compare(&branch, &format!("{PULLS}/{number}"), None)?.state {
                 Forward::Differs => said.push(Forward::Differs.say().to_string()),
                 Forward::Same | Forward::Behind => self.followed(number),
             }
@@ -272,14 +265,14 @@ impl Work<'_> {
             }
             Want::Remote { remote, branch } => self.latest(remote, branch)?,
             Want::Pull { remote, number } => {
-                let pull = self.fetch_pull(remote, *number)?;
+                let (new, old) = self.fetch_pull(remote, *number)?;
                 let branch = want.branch();
                 if repo.has_branch(&branch) {
                     // It is here from before. Nobody has it open, so it can move.
-                    self.bring_forward(&branch, &pull, None)?;
+                    self.bring_forward(&branch, &new, old, None)?;
                     return Ok(Got::default());
                 }
-                pull.new
+                new
             }
             Want::New(_) => match base.split_once('/') {
                 Some((remote, branch))
@@ -340,7 +333,7 @@ impl Work<'_> {
         if repo.has_ref(&to) {
             // Without an old version: when the remote started over, the commits
             // from before can be nowhere but here.
-            match self.bring_forward(branch, &Pull { new: to.clone(), old: None }, None) {
+            match self.bring_forward(branch, &to, None, None) {
                 Ok(Forward::Same) => {}
                 Ok(Forward::Behind) => {
                     notes.push(format!("It follows {name} to its last version"));
@@ -369,15 +362,17 @@ impl Work<'_> {
         branch: &str,
         open: &Checkout,
     ) -> Result<String, Problem> {
-        let pull = self.fetch_pull(remote, number)?;
-        let state = self.bring_forward(branch, &pull, Some(open))?;
+        let (new, old) = self.fetch_pull(remote, number)?;
+        let state = self.bring_forward(branch, &new, old, Some(open))?;
         if state != Forward::Differs {
             self.followed(number);
         }
         Ok(state.say().to_string())
     }
 
-    fn fetch_pull(&self, remote: &str, number: u64) -> Result<Pull, Problem> {
+    /// Get a pull request. The result is its name here, and the commit that was
+    /// its last version before.
+    fn fetch_pull(&self, remote: &str, number: u64) -> Result<(String, Option<String>), Problem> {
         (self.say)(&format!("Fetching pull request {number}"));
         let git = self.git();
         let new = format!("{PULLS}/{number}");
@@ -386,7 +381,7 @@ impl Work<'_> {
         let what = format!("+{}:{new}", self.repo.pull_ref(number));
         fetch::one(&git, remote, &what, self.say)
             .map_err(|failed| failed.so(format!("Cannot get pull request {number}")))?;
-        Ok(Pull { new, old })
+        Ok((new, old))
     }
 
     /// The branch has nothing of an older version any more, or has this one.
@@ -397,14 +392,14 @@ impl Work<'_> {
         let _ = self.last_step().set(&["update-ref", &name, &new]);
     }
 
-    fn compare(&self, branch: &str, pull: &Pull) -> Result<Compared, Problem> {
+    fn compare(&self, branch: &str, new: &str, old: Option<String>) -> Result<Compared, Problem> {
         let compare = || {
             let git = self.last_step();
-            let (here, new) = (git.commit(&branch_ref(branch))?, git.commit(&pull.new)?);
+            let (here, new) = (git.commit(&branch_ref(branch))?, git.commit(new)?);
             // A pull request can start over with other commits. Those of its
             // last version are not the work of the user.
             let mut own = vec![here.as_str(), "--not", &new];
-            own.extend(pull.old.as_deref());
+            own.extend(old.as_deref());
             let state = if git.count(&[&new, "--not", &here])? == 0 {
                 // It has all of it, and maybe more that the user added.
                 Forward::Same
@@ -425,10 +420,11 @@ impl Work<'_> {
     fn bring_forward(
         &self,
         branch: &str,
-        pull: &Pull,
+        new: &str,
+        old: Option<String>,
         open: Option<&Checkout>,
     ) -> Result<Forward, Problem> {
-        let compared = self.compare(branch, pull)?;
+        let compared = self.compare(branch, new, old)?;
         if compared.state == Forward::Behind {
             self.replace(branch, &compared, open)
                 .map_err(|failed| failed.so(format!("{branch} is still the old version")))?;
