@@ -146,7 +146,8 @@ commands! {
     Open "open" "Open" "\u{f08e}" List ["enter"];
     Actions "actions" "Actions" "\u{f0e7}" Always ["cmd+k", "ctrl+enter"];
     Create "create" "New" "\u{f067}" Always ["cmd+n", "ctrl+n"];
-    CopyPath "copy-path" "Copy path" "\u{f0c5}" Always ["cmd+shift+c", "ctrl+y"];
+    Copy "copy" "Copy this" "\u{f0c5}" Always ["cmd+c"];
+    CopyPath "copy-path" "Copy path" "\u{f0c5}" Always ["cmd+shift+c"];
     OpenPage "open-page" "Open page in the browser" "\u{f09b}" Always ["cmd+o"];
     EditTags "edit-tags" "Edit tags" "\u{f02b}" Always ["ctrl+t"];
     EditNote "edit-note" "Edit note" "\u{f249}" Always ["cmd+shift+n"];
@@ -154,9 +155,8 @@ commands! {
     Hide "hide" "Hide from the list" "\u{f070}" Always [];
     Up "up" "Up" "\u{f062}" List ["up"];
     Down "down" "Down" "\u{f063}" List ["down"];
-    Fold "fold" "Fold, or go to the parent" "\u{f104}" List ["left", "alt+left"];
-    Unfold "unfold" "Unfold, or go inside" "\u{f105}" List ["alt+right"];
-    LookInside "look-inside" "Go into the preview" "\u{f061}" List ["right"];
+    Fold "fold" "Fold, or go to the parent" "\u{f104}" List ["left"];
+    LookInside "look-inside" "Unfold, or go into the preview" "\u{f105}" List ["right"];
     SelectUp "select-up" "Select the one above too" "\u{f062}" List ["shift+up"];
     SelectDown "select-down" "Select the one below too" "\u{f063}" List ["shift+down"];
     PreviousSibling "previous-sibling" "Previous on this level" "\u{f102}" List ["alt+up"];

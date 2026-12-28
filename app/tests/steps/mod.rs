@@ -24,8 +24,12 @@ pub const STEPS: &[Step] = &[
     ("left and right walk the tree", walk::tree),
     ("option jumps over what is inside", walk::siblings),
     (
-        "right goes into the preview and left comes back",
+        "right unfolds, then goes into the preview, and left comes back",
         walk::into_the_preview,
+    ),
+    (
+        "letters, copy and enter work in the preview too",
+        walk::from_the_preview,
     ),
     (
         "the right button has a menu for what is under it",

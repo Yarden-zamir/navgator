@@ -651,6 +651,7 @@ impl Shell {
                 cx.notify();
             }
             PreviewEvent::Menu(spot, place) => self.show_context(spot, Some(*place), window, cx),
+            PreviewEvent::Open => self.open_shown(window, cx),
             PreviewEvent::Go(id) => {
                 let id = id.clone();
                 self.go(id, window, cx);

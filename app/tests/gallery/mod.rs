@@ -23,7 +23,7 @@ pub fn draw(theme: &str) {
                 }
                 let mut ui = Ui::open(&look, size(px(width), px(height)));
                 let name = |what: &str| format!("{theme}-{mode}-{width}-{density}-{what}");
-                ui.keys("alt-right down");
+                ui.keys("right down");
                 ui.picture(&name("list"));
                 // One size is enough for what does not depend on it.
                 if width != 1280. || density != "normal" {

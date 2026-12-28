@@ -426,7 +426,7 @@ impl Shell {
                 .chain([
                     named(Command::Actions, "For all of them"),
                     named(Command::EditTags, "Tags"),
-                    named(Command::CopyPath, "Copy paths"),
+                    named(Command::Copy, "Copy paths"),
                     named(Command::Back, "Select only one"),
                 ])
                 .collect();
@@ -452,21 +452,25 @@ impl Shell {
             hints.push(own(Command::Actions));
         }
         hints.push(own(Command::Create));
-        if self.pane == PaneId::List {
-            match list.row_at(list.at).and_then(|row| row.open) {
-                Some(true) => hints.push(named(Command::Fold, "Fold")),
-                Some(false) => hints.push(named(Command::Unfold, "Unfold")),
-                None => {}
-            }
+        let open = list.row_at(list.at).and_then(|row| row.open);
+        if self.pane == PaneId::List && open == Some(true) {
+            hints.push(named(Command::Fold, "Fold"));
         }
         if target.is_some() {
             if self.pane == PaneId::List {
-                hints.push(named(Command::LookInside, "Preview"));
+                let label = match open {
+                    Some(false) => "Unfold",
+                    _ => "Preview",
+                };
+                hints.push(named(Command::LookInside, label));
             } else {
                 hints.push(own(Command::NextTab));
             }
             if target.is_some_and(|item| item.path.is_some() || item.url.is_some()) {
-                hints.push(own(Command::CopyPath));
+                let row = self.pane != PaneId::List
+                    && self.preview_of(self.pane).read(cx).row_text().is_some();
+                let label = if row { "Copy the row" } else { "Copy path" };
+                hints.push(named(Command::Copy, label));
             }
             hints.push(named(Command::EditTags, "Tags"));
         }

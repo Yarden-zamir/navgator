@@ -49,7 +49,10 @@ pub const KEYS: &[(&str, &[&str])] = &[
     ("Next or last row, or scroll", &["up", "down"]),
     ("Scroll by a page", &["pageup", "pagedown", "space"]),
     ("Go to the start or the end", &["cmd+up", "cmd+down"]),
-    ("Open the row, or use the website", &["enter"]),
+    (
+        "Open the row, use the website, or open the item",
+        &["enter"],
+    ),
     ("Unfold, or go to the next preview", &["right"]),
     (
         "Fold, or go to the previous preview and the list",
@@ -74,6 +77,8 @@ pub enum PreviewEvent {
     Rows,
     /// The right button was pressed on this.
     Menu(Spot, Point<Pixels>),
+    /// Do what Enter does in the list.
+    Open,
     /// Select this item in the list.
     Go(ItemId),
     /// Open this address in the browser.
@@ -846,6 +851,15 @@ impl PreviewPane {
         }
     }
 
+    /// What the selected row leads to, else its text.
+    pub fn row_text(&self) -> Option<String> {
+        match self.spot_at(self.cursor?)? {
+            Spot::Link(Link::Url(url), ..) => Some(url),
+            Spot::Link(_, text, _) | Spot::Text(text, _) => Some(text),
+            _ => None,
+        }
+    }
+
     fn enter(&mut self, cx: &mut Context<Self>) {
         self.strip.stay();
         if self.agree(cx) {
@@ -856,6 +870,11 @@ impl PreviewPane {
         } else if self.page().is_some() {
             // `hand_over` gives it the keyboard.
             self.inside = self.sites.read(cx).focus_handle(cx).is_some();
+        } else if self.strip.active().is_none_or(|slot| {
+            // One that still loads can become a website, which Enter goes into.
+            slot.phase == Phase::Done && slot.site().is_none()
+        }) {
+            cx.emit(PreviewEvent::Open);
         }
     }
 

@@ -226,7 +226,7 @@ pub fn hidden_preview(ui: &mut Ui) {
     ui.keys("down");
     seen(ui);
     // The next session starts at the top, where nobody looks yet.
-    ui.keys("cmd-a backspace alt-right alt-right");
+    ui.keys("cmd-a backspace right down");
     ui.settle();
     seen(ui);
     ui.with(|shell, window, cx| {

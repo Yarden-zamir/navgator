@@ -68,6 +68,7 @@ pub(super) fn is_about_items(command: Command) -> bool {
         Command::Open
             | Command::Actions
             | Command::Create
+            | Command::Copy
             | Command::CopyPath
             | Command::OpenPage
             | Command::EditTags

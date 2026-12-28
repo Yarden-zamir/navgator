@@ -126,7 +126,8 @@ pub fn edit_ends(ui: &mut Ui) {
 }
 
 pub fn no_groups(ui: &mut Ui) {
-    ui.keys("cmd-g alt-right alt-right cmd-up");
+    ui.keys("cmd-g");
+    ui.keys("cmd-up right down right cmd-up");
     let rows = ui.rows();
     let count = rows.len().min(8);
     for _ in 1..count {
