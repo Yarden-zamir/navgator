@@ -28,8 +28,7 @@ pub fn keep(repo: &Repo, going: &[PathBuf]) -> Result<Option<String>, Failed> {
             Head::Branch(_) => String::new(),
         };
         // Its own log, and with it those of all branches.
-        let logs = ["rev-list", "--no-walk", "--single-worktree", "--ignore-missing", "--reflog"];
-        let ids = Git::at(gitdir).given(&head).read(&[&logs[..], &["--stdin"]].concat())?;
+        let ids = list(gitdir, &["--no-walk", "--ignore-missing", "--stdin", "--reflog"], &head)?;
         only.extend(ids.lines().map(str::to_string));
     }
     // What a branch, a tag or a log leads to is safe, with all below it.
@@ -56,10 +55,9 @@ pub fn keep(repo: &Repo, going: &[PathBuf]) -> Result<Option<String>, Failed> {
 /// The last commits of what `ids` lead to, but no ref and no log that counts in
 /// this git folder.
 fn beyond(gitdir: &Path, ids: &BTreeSet<String>) -> Result<BTreeSet<String>, Failed> {
-    let which = ["--single-worktree", "--ignore-missing", "--stdin", "--not", "--all", "--reflog"];
-    let args = [&["rev-list", "--parents"][..], &which].concat();
     let ids = Vec::from_iter(ids.iter().map(String::as_str)).join("\n");
-    let list = Git::at(gitdir).given(&ids).read(&args)?;
+    let args = ["--parents", "--ignore-missing", "--stdin", "--not", "--all", "--reflog"];
+    let list = list(gitdir, &args, &ids)?;
     let (mut found, mut below) = (BTreeSet::new(), BTreeSet::new());
     for line in list.lines() {
         let mut ids = line.split(' ').map(str::to_string);
@@ -67,4 +65,11 @@ fn beyond(gitdir: &Path, ids: &BTreeSet<String>) -> Result<BTreeSet<String>, Fai
         below.extend(ids);
     }
     Ok(&found - &below)
+}
+
+/// Ask only this git folder. Git would look for another one when it is broken,
+/// and nobody would hear that its log is missing.
+fn list(gitdir: &Path, args: &[&str], ids: &str) -> Result<String, Failed> {
+    let only_it = ["--git-dir=.", "rev-list", "--single-worktree"];
+    Git::at(gitdir).given(ids).read(&[&only_it, args].concat())
 }
