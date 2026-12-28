@@ -36,6 +36,7 @@ pub struct State {
 }
 
 /// The items of one `[[sources]]` entry.
+#[derive(Default)]
 pub struct Found {
     /// Never changes and never comes back, also when the config moves the entry.
     pub(super) number: u64,
@@ -150,19 +151,7 @@ impl Host {
         let known = snapshot.is_some();
         let items = snapshot.into_iter().flat_map(|snapshot| snapshot.items);
         let items = items.map(|item| (item.id.clone(), item)).collect::<BTreeMap<_, _>>();
-        Found {
-            number,
-            source: source.clone(),
-            cancel: Cancel::default(),
-            known,
-            looked: 0,
-            items,
-            seen: HashSet::new(),
-            unsure: HashSet::new(),
-            loading: false,
-            problem: None,
-            unsaved: false,
-        }
+        Found { number, source: source.clone(), known, items, ..Found::default() }
     }
 
     /// Look at the sources again. With `changed`, only at these paths.

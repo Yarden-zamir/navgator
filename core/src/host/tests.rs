@@ -1,903 +1,619 @@
-use super::{items::PATIENCE, *};
+use super::{items::PATIENCE, layout::Level, *};
 use crate::{
     catalog::Mark,
-    config::{Source, FILE},
+    config::{Arrangement, Source, FILE},
     doc::{Block, Doc},
-    item::{kind, Item, ItemId},
-    plugin::{Action, Batch, Event, Scan, Step, Tab, Values},
+    item::{kind, Item, ItemId, Tier},
+    memory::{Memory, NOW},
+    plugin::{Action, Batch, Field, FieldKind, Look, Outcome, Scan, Step, Tab, Values},
     world::Job,
 };
-use marks::Kept;
-use std::{
-    collections::{HashMap, HashSet},
-    sync::{
-        atomic::{AtomicUsize, Ordering},
-        MutexGuard,
-    },
-};
+use serde_json::json;
+use std::sync::atomic::{AtomicI64, Ordering::SeqCst};
 
-fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
-    mutex.held()
-}
+const ONE: &str = "[[sources]]\nplugin = \"fake\"\n";
 
-/// Runs every job at once or when told, and keeps files in memory.
-#[derive(Default)]
-struct Desk {
-    files: Mutex<HashMap<(Place, String), String>>,
-    jobs: Mutex<Vec<Job>>,
-    full: AtomicBool,
-    /// Seconds since the start of the test.
-    later: AtomicUsize,
-}
-
-impl Desk {
-    fn work(&self) {
-        loop {
-            let jobs = std::mem::take(&mut *lock(&self.jobs));
-            if jobs.is_empty() {
-                return;
-            }
-            for job in jobs {
-                job();
-            }
-        }
-    }
-}
-
-impl World for Desk {
-    fn now(&self) -> i64 {
-        1_000 + self.later.load(Ordering::SeqCst) as i64
-    }
-    fn spawn(&self, _: bool, job: Job) {
-        lock(&self.jobs).push(job);
-    }
-    fn read(&self, place: Place, name: &str) -> Result<Option<String>, Problem> {
-        Ok(lock(&self.files).get(&(place, name.to_string())).cloned())
-    }
-    fn write(&self, place: Place, name: &str, text: &str) -> Result<(), Problem> {
-        if self.full.load(Ordering::SeqCst) {
-            return Err(Problem::new("The disk is full"));
-        }
-        lock(&self.files).insert((place, name.to_string()), text.to_string());
-        Ok(())
-    }
-}
-
-/// Brings the names in `names`, or fails when there are none.
+/// A plugin with one of everything. It brings `names`, and fails when there are
+/// none.
 #[derive(Default)]
 struct Fake {
+    info: Info,
     names: Mutex<Vec<&'static str>>,
-    /// Full looks so far.
-    looks: AtomicUsize,
-    folder: Option<String>,
+    /// What it was asked to look at since the last time that the test asked.
+    looks: Mutex<Vec<Scan>>,
+    /// Do not answer by itself, but leave that to the test.
+    waits: bool,
+    sinks: Mutex<Vec<Sink<Batch>>>,
+    /// It offers one more action after a look.
+    known: Arc<AtomicBool>,
+}
+
+fn fake(id: &str, names: &[&'static str]) -> Fake {
+    let info = Info { id: id.to_string(), paths: true, ..Info::default() };
+    Fake { info, names: Mutex::new(names.to_vec()), ..Fake::default() }
+}
+
+fn waiting() -> Fake {
+    Fake { waits: true, ..fake("fake", &[]) }
+}
+
+impl Fake {
+    fn bring(&self, names: &[&'static str]) {
+        *self.names.held() = names.to_vec();
+    }
+
+    fn looks(&self) -> usize {
+        std::mem::take(&mut *self.looks.held()).len()
+    }
+}
+
+fn id(name: &str) -> ItemId {
+    ItemId::new(format!("fake:{name}"))
+}
+
+fn item(name: &str) -> Item {
+    Item::new(id(name), "repo", name)
 }
 
 impl Plugin for Fake {
     fn info(&self) -> Info {
-        Info { id: "fake".to_string(), folder: self.folder.clone(), paths: true, ..Info::default() }
+        self.info.clone()
     }
     fn scan(&self, scan: &Scan, sink: Sink<Batch>) {
-        if !scan.trial && scan.search.is_none() && scan.changed.is_empty() {
-            self.looks.fetch_add(1, Ordering::SeqCst);
+        self.looks.held().push(scan.clone());
+        if self.waits {
+            return self.sinks.held().push(sink);
         }
-        let item = |name: &str| Item::new(ItemId::new(format!("fake:{name}")), "repo", name);
         if let Some(text) = &scan.search {
-            sink.put(Batch::Put(vec![item(text)]));
-            return sink.done(Ok(()));
+            return sink.end(Ok(Batch::Put(vec![item(text)])));
         }
-        let names = lock(&self.names).clone();
+        let names = self.names.held().clone();
         if names.is_empty() {
             sink.put(Batch::Put(vec![item("half")]));
             return sink.done(Err(Problem::new("No network")));
         }
         sink.put(Batch::Put(names.into_iter().map(item).collect()));
-        sink.put(Batch::Complete);
-        sink.done(Ok(()));
+        sink.end(Ok(Batch::Complete));
     }
     fn tabs(&self, _: &Item) -> Vec<Tab> {
-        vec![Tab {
-            id: "about".to_string(),
-            title: "About".to_string(),
-            icon: None,
-            rank: 0,
-            ..Tab::default()
-        }]
-    }
-    fn creators(&self, _: Option<&Item>) -> Vec<Action> {
-        let mut action = Action::new("clone", "Clone", "x");
-        action.fields =
-            vec![crate::plugin::Field { id: "address".to_string(), ..Default::default() }];
-        vec![action]
+        vec![Tab::new("about", "About", "")]
     }
     fn preview(&self, item: &Item, _: &str, sink: Sink<Doc>) {
-        let count = lock(&self.names).len();
-        if count == 0 {
-            return sink.done(Ok(()));
+        match self.names.held().len() {
+            0 => sink.done(Ok(())),
+            count => sink.end(Ok(Doc::of([Block::note(format!("{} {count}", item.name))]))),
         }
-        let text = format!("{} {count}", item.name);
-        sink.put(Doc::of([Block::Note { text }]));
-        sink.done(Ok(()));
+    }
+    fn actions(&self, _: &Item) -> Vec<Action> {
+        let known = self.known.load(SeqCst).then(|| Action::new("known", "Known", ""));
+        let all = [Action::new("first", "First", "").rank(20), Action::new("next", "Next", "")];
+        all.into_iter().chain(known).collect()
+    }
+    fn look(&self, _: &Item) -> Option<Look> {
+        let known = Arc::clone(&self.known);
+        Some(Box::new(move || !known.swap(true, SeqCst)))
+    }
+    fn creators(&self, _: Option<&Item>) -> Vec<Action> {
+        let address = Field::new("address", "Address", FieldKind::Text);
+        vec![Action::new("clone", "Clone", "").fields([address])]
+    }
+    fn run(&self, _: Option<&Item>, _: &str, _: &Values, sink: Sink<Step>) {
+        sink.finish(Ok(Outcome::default().changed(["fleet:one".to_string()])));
     }
 }
 
-fn host(desk: &Arc<Desk>, fake: &Arc<Fake>) -> Arc<Host> {
-    lock(&desk.files)
-        .entry((Place::Config, FILE.to_string()))
-        .or_insert_with(|| "[[sources]]\nplugin = \"fake\"\n".to_string());
-    let host = Host::start(Arc::clone(desk) as _, vec![Arc::clone(fake) as _]);
-    desk.work();
-    host
+/// A host in a world where jobs wait until the test lets them run.
+struct Scene {
+    world: Arc<Memory>,
+    jobs: Arc<Mutex<Vec<Job>>>,
+    clock: Arc<AtomicI64>,
+    fakes: Vec<Arc<Fake>>,
+    host: Arc<Host>,
+}
+
+impl Scene {
+    fn new(config: &str, fakes: impl IntoIterator<Item = Fake>) -> Self {
+        let jobs = Arc::new(Mutex::new(Vec::new()));
+        let clock = Arc::new(AtomicI64::new(NOW));
+        let (queue, time) = (Arc::clone(&jobs), Arc::clone(&clock));
+        let world = Memory::new(move |job| queue.held().push(job))
+            .clock(move || time.load(SeqCst))
+            .with(Place::Config, FILE, config);
+        let world = Arc::new(world);
+        let fakes = fakes.into_iter().map(Arc::new).collect::<Vec<_>>();
+        let host = Host::start(Arc::clone(&world) as _, plugins(&fakes));
+        let scene = Self { world, jobs, clock, fakes, host };
+        scene.work();
+        scene
+    }
+
+    /// The app starts once more, and no job ran yet.
+    fn again(&self) -> Arc<Host> {
+        Host::start(Arc::clone(&self.world) as _, plugins(&self.fakes))
+    }
+
+    fn work(&self) {
+        loop {
+            let jobs = std::mem::take(&mut *self.jobs.held());
+            if jobs.is_empty() {
+                return;
+            }
+            jobs.into_iter().for_each(|job| job());
+        }
+    }
+
+    fn names(&self) -> Vec<String> {
+        self.work();
+        names(&self.host)
+    }
+
+    fn file(&self, place: Place, name: &str) -> String {
+        self.world.read(place, name).expect("it reads").expect("it is there")
+    }
+}
+
+fn plugins(fakes: &[Arc<Fake>]) -> Vec<Arc<dyn Plugin>> {
+    fakes.iter().map(|fake| Arc::clone(fake) as _).collect()
 }
 
 fn names(host: &Host) -> Vec<String> {
-    let catalog = host.catalog();
-    let entries = catalog.entries.iter();
-    entries.map(|entry| entry.item.name.clone()).collect()
+    host.catalog().entries.iter().map(|entry| entry.item.name.clone()).collect()
+}
+
+/// A function that remembers what it hears.
+fn ear<T: Send + 'static>() -> (Arc<Mutex<Vec<T>>>, impl Fn(T) + Send + Sync + 'static) {
+    let heard = Arc::new(Mutex::new(Vec::new()));
+    let put = Arc::clone(&heard);
+    (heard, move |news| put.held().push(news))
+}
+
+/// Everything that changed since then.
+fn news(host: &Host) -> Arc<Mutex<Vec<Change>>> {
+    let (heard, hear) = ear();
+    host.on_change(move |change| hear(change.clone()));
+    heard
 }
 
 #[test]
-fn a_failed_look_loses_nothing() {
-    let (desk, fake) = (Arc::new(Desk::default()), Arc::new(Fake::default()));
-    *lock(&fake.names) = vec!["reef", "tide"];
-    let first = host(&desk, &fake);
-    assert_eq!(names(&first), ["reef", "tide"]);
-
+fn a_look_that_fails_loses_nothing() {
+    let scene = Scene::new(ONE, [fake("fake", &["reef", "tide"])]);
+    let fake = &scene.fakes[0];
     // The next start has no network. It shows the last list and says why.
-    lock(&fake.names).clear();
-    let second = host(&desk, &fake);
-    assert_eq!(names(&second), ["half", "reef", "tide"]);
-    let status = &second.catalog().sources[0];
-    assert!(!status.loading && status.problem.is_some());
-
-    *lock(&fake.names) = vec!["tide"];
-    second.refresh(&[]);
-    desk.work();
-    assert_eq!(names(&second), ["tide"], "a complete list removes the rest");
-    *lock(&fake.names) = vec!["reef"];
-    second.refresh(&["/one/path".to_string()]);
-    desk.work();
-    assert_eq!(names(&second), ["reef", "tide"], "a small look removes nothing");
-    assert!(second.catalog().sources[0].problem.is_none());
-}
-
-#[test]
-fn a_small_look_without_news_is_quiet() {
-    let (desk, fake) = (Arc::new(Desk::default()), Arc::new(Fake::default()));
-    *lock(&fake.names) = vec!["reef"];
-    let host = host(&desk, &fake);
-    let version = host.catalog().version;
-    let look = || {
-        host.refresh(&["/one/path".to_string()]);
-        desk.work();
-        host.catalog().version
-    };
-    assert_eq!(look(), version);
-    lock(&fake.names).push("tide");
-    assert!(look() > version);
-    assert_eq!(names(&host), ["reef", "tide"]);
-    let again = Host::start(Arc::clone(&desk) as _, vec![Arc::clone(&fake) as _]);
-    assert_eq!(names(&again), ["reef", "tide"], "it was saved");
-}
-
-#[test]
-fn what_a_scan_could_not_see_stays() {
-    let (desk, slow) = (Arc::new(Desk::default()), Arc::new(Slow::default()));
-    let config = "[[sources]]\nplugin = \"slow\"\n".to_string();
-    lock(&desk.files).insert((Place::Config, FILE.to_string()), config);
-    let host = Host::start(Arc::clone(&desk) as _, vec![Arc::clone(&slow) as _]);
-    let item = |id: &str, parent: Option<&str>| {
-        let mut item = Item::new(ItemId::new(id), "folder", id);
-        item.parent = parent.map(ItemId::new);
-        item
-    };
-    let all = [
-        item("a", None),
-        item("a/b", Some("a")),
-        item("a/b/c", Some("a/b")),
-        item("d", None),
-        item("e", Some("e")),
-    ];
-    let look = |batches: Vec<Batch>| {
-        host.refresh(&[]);
-        desk.work();
-        let (_, sink) = lock(&slow.0).pop().expect("it looks");
-        batches.into_iter().chain([Batch::Complete]).for_each(|batch| sink.put(batch));
-        sink.done(Ok(()));
-        desk.work();
+    fake.bring(&[]);
+    let host = scene.again();
+    assert_eq!(names(&host), ["reef", "tide"], "before any plugin ran");
+    let source = || host.catalog().sources[0].clone();
+    assert!(source().loading && source().items == 2);
+    let after = || {
+        scene.work();
         names(&host)
     };
-    assert_eq!(look(vec![Batch::Put(all.to_vec())]).len(), 5);
-    let seen = || Batch::Put(vec![all[0].clone()]);
-    assert_eq!(look(vec![seen(), Batch::Unsure(vec![ItemId::new("a")])]), ["a", "a/b", "a/b/c"]);
+    assert_eq!(after(), ["half", "reef", "tide"], "what it did find is true");
+    assert!(!source().loading && source().problem.is_some());
+    assert_eq!(names(&scene.again()), ["half", "reef", "tide"], "it is saved");
+
+    let small = || host.refresh(&["/one/path".to_string()]);
+    fake.bring(&["gull"]);
+    small();
+    assert_eq!(after(), ["gull", "half", "reef", "tide"], "a small look removes nothing");
+    assert!(source().problem.is_some(), "and hides no problem");
+    fake.bring(&["tide"]);
+    host.refresh(&[]);
+    assert_eq!(after(), ["tide"], "a complete list removes the rest");
+    assert!(source().problem.is_none());
+    let version = host.catalog().version;
+    small();
+    scene.work();
+    assert_eq!(host.catalog().version, version, "no news, no change");
+}
+
+#[test]
+fn what_a_look_could_not_see_stays() {
+    let scene = Scene::new(ONE, [waiting()]);
+    let below = |name: &str, parent: &str| Item { parent: Some(id(parent)), ..item(name) };
+    let all = vec![item("a"), below("b", "a"), below("c", "b"), item("d"), below("e", "e")];
+    let look = |batches: Vec<Batch>| {
+        scene.host.refresh(&[]);
+        scene.work();
+        let sink = scene.fakes[0].sinks.held().pop().expect("it looks");
+        batches.into_iter().chain([Batch::Complete]).for_each(|batch| sink.put(batch));
+        sink.done(Ok(()));
+        scene.names()
+    };
+    assert_eq!(look(vec![Batch::Put(all)]).len(), 5);
+    let seen = || Batch::Put(vec![item("a")]);
+    assert_eq!(look(vec![seen(), Batch::Unsure(vec![id("a")])]), ["a", "b", "c"]);
     assert_eq!(look(vec![seen()]), ["a"]);
 }
 
 #[test]
-fn the_last_list_shows_before_any_plugin_ran() {
-    let (desk, fake) = (Arc::new(Desk::default()), Arc::new(Fake::default()));
-    *lock(&fake.names) = vec!["reef"];
-    host(&desk, &fake);
-    let again = Host::start(Arc::clone(&desk) as _, vec![Arc::clone(&fake) as _]);
-    assert_eq!(names(&again), ["reef"]);
-    assert_eq!(again.catalog().sources[0].items, 1);
-}
-
-#[test]
-fn marks_survive_and_need_a_disk() {
-    let (desk, fake) = (Arc::new(Desk::default()), Arc::new(Fake::default()));
-    *lock(&fake.names) = vec!["reef"];
-    let id = ItemId::new("fake:reef");
-    let first = host(&desk, &fake);
-    first.mark(&id, |mark| mark.tags = Some(vec!["sea".to_string()])).expect("it saves");
-    first.opened(&id).expect("it saves");
-    let second = host(&desk, &fake);
-    let catalog = second.catalog();
-    let item = &catalog.get(&id).expect("it is there").item;
-    assert_eq!((item.tags.as_slice(), item.opened), (&["sea".to_string()][..], Some(1_000)));
-
-    desk.full.store(true, Ordering::SeqCst);
-    assert!(second.mark(&id, |mark| mark.tags = None).is_err());
-    assert!(second.marked(&id).tags.is_some(), "nothing changed");
-}
-
-#[test]
-fn a_live_search_joins_and_leaves() {
-    let (desk, fake) = (Arc::new(Desk::default()), Arc::new(Fake::default()));
-    *lock(&fake.names) = vec!["reef"];
-    let host = host(&desk, &fake);
-    host.search("whale");
-    host.search("shark");
-    assert!(host.searching());
-    desk.work();
-    assert!(!host.searching());
-    assert_eq!(names(&host), ["reef", "shark"], "only the last search counts");
-    host.search("");
-    desk.work();
-    assert_eq!(names(&host), ["reef"]);
-
-    // Those of the last search stay until the new one has its answer.
-    host.search("whale");
-    desk.work();
-    host.search("shark");
-    host.rebuild();
-    assert_eq!(names(&host), ["reef", "whale"]);
-    assert_eq!(host.live(), HashSet::from([ItemId::new("fake:whale")]));
-    desk.work();
-    assert_eq!(names(&host), ["reef", "shark"]);
-    host.search("");
-    desk.work();
-
-    // What the user opened stays, also after a restart.
-    host.search("whale");
-    desk.work();
-    host.opened(&ItemId::new("fake:whale")).expect("it saves");
-    host.search("");
-    desk.work();
-    assert_eq!(names(&host), ["reef", "whale"]);
-    let again = Host::start(Arc::clone(&desk) as _, vec![Arc::clone(&fake) as _]);
-    assert_eq!(names(&again), ["reef", "whale"]);
-}
-
-#[test]
-fn an_opened_branch_does_not_outlive_its_use() {
-    let (desk, fake) = (Arc::new(Desk::default()), Arc::new(Fake::default()));
-    *lock(&fake.names) = vec!["reef", "tide"];
-    let id = ItemId::new("branch:whale");
-    let mut whale = Item::new(id.clone(), kind::BRANCH, "whale");
-    whale.parent = Some(ItemId::new("fake:reef"));
-    let kept = Kept::from([(id.clone(), ("fake".to_string(), whale))]);
-    let kept = serde_json::to_string(&kept).expect("our own types are JSON");
-    lock(&desk.files).insert((Place::User, KEPT.to_string()), kept);
-    let host = host(&desk, &fake);
-    host.opened(&id).expect("it saves");
-    desk.work();
-    assert_eq!(names(&host), ["reef", "tide"], "it has a checkout now");
-
-    let tag = |mark: &mut Mark| mark.tags = Some(vec!["sea".to_string()]);
-    host.mark(&id, tag).expect("it saves");
-    desk.work();
-    assert_eq!(names(&host), ["reef", "tide", "whale"]);
-
-    *lock(&fake.names) = vec!["tide"];
-    host.refresh(&[]);
-    desk.work();
-    assert_eq!(names(&host), ["tide"], "its repo is gone");
-}
-
-#[test]
-fn the_closest_level_says_which_previews_show() {
-    use crate::{config::Arrangement, host::layout::Level};
-    let (desk, fake) = (Arc::new(Desk::default()), Arc::new(Fake::default()));
-    *lock(&fake.names) = vec!["reef", "tide"];
-    let host = host(&desk, &fake);
-    let item = |name: &str| Item::new(ItemId::new(format!("fake:{name}")), "repo", name);
-    let (reef, tide) = (item("reef"), item("tide"));
-    let off = |key: &str| Arrangement { off: vec![key.to_string()], ..Arrangement::default() };
-    let level = |item: &Item| host.layout(item).0;
-    assert_eq!(level(&reef), Level::All);
-    host.set_layout(&reef, &Level::Item, Some(off("fake/about"))).expect("it saves");
-    desk.work();
-    assert!(host.tabs(&reef).is_empty() && host.tabs(&tide).len() == 1);
-    let [_, (like, name), _] = host.levels(&reef);
-    assert_eq!(name, "Repos elsewhere");
-    // A wider level takes over: the item says nothing any more.
-    host.use_level(&reef, &like, Some(off("fake/about"))).expect("it saves");
-    desk.work();
-    assert_eq!((level(&reef), level(&tide)), (like.clone(), like.clone()));
-    assert!(host.tabs(&tide).is_empty());
-    let config = lock(&desk.files)[&(Place::Config, FILE.to_string())].clone();
-    assert!(config.contains("[[preview.layouts]]"), "{config}");
-    let mut folder = tide.clone();
-    folder.kind = "folder".to_string();
-    assert_eq!(level(&folder), Level::All);
-    host.use_level(&reef, &Level::All, None).expect("it saves");
-    desk.work();
-    assert_eq!(level(&tide), Level::All);
-    assert_eq!(host.tabs(&tide).len(), 1);
-}
-
-#[test]
-fn the_user_turns_a_preview_off() {
-    let (desk, fake) = (Arc::new(Desk::default()), Arc::new(Fake::default()));
-    *lock(&fake.names) = vec!["reef"];
-    let host = host(&desk, &fake);
-    let item = host.catalog().entries[0].item.clone();
-    assert_eq!(host.tabs(&item).len(), 1);
-    let off = serde_json::json!(["fake/about"]);
-    host.set_config("preview.off", &off).expect("valid");
-    assert!(host.tabs(&item).is_empty());
-    assert_eq!(host.all_tabs(&item).len(), 1);
-}
-
-#[test]
-fn a_preview_shows_what_it_knew_first() {
-    let (desk, fake) = (Arc::new(Desk::default()), Arc::new(Fake::default()));
-    *lock(&fake.names) = vec!["reef"];
-    let host = host(&desk, &fake);
-    let item = host.catalog().entries[0].item.clone();
-    let tab = host.tabs(&item).remove(0);
-    let look = || {
-        let seen = Arc::new(Mutex::new(Vec::new()));
-        let put = Arc::clone(&seen);
-        host.preview(&item, &tab, move |answer| {
-            if let Preview::Doc { doc, fresh } = answer {
-                let Block::Note { text } = &doc.blocks[0] else {
-                    panic!("a note");
-                };
-                lock(&put).push((text.clone(), fresh));
-            }
-        });
-        desk.work();
-        let seen = lock(&seen).clone();
-        seen
-    };
-    assert_eq!(look(), [("reef 1".to_string(), true)]);
-    lock(&fake.names).push("tide");
-    assert_eq!(look(), [("reef 1".to_string(), false), ("reef 2".to_string(), true)]);
-}
-
-#[test]
-fn a_preview_that_is_gone_does_not_come_back() {
-    let (desk, fake) = (Arc::new(Desk::default()), Arc::new(Fake::default()));
-    *lock(&fake.names) = vec!["reef"];
-    let host = host(&desk, &fake);
-    let item = host.catalog().entries[0].item.clone();
-    let tab = host.tabs(&item).remove(0);
-    let look = || {
-        let count = Arc::new(Mutex::new(0));
-        let seen = Arc::clone(&count);
-        host.preview(&item, &tab, move |answer| {
-            *lock(&seen) += usize::from(matches!(answer, Preview::Doc { .. }));
-        });
-        desk.work();
-        let count = *lock(&count);
-        count
-    };
-    assert_eq!(look(), 1);
-    lock(&fake.names).clear();
-    assert_eq!(look(), 1, "the last known state");
-    assert_eq!(look(), 0);
-}
-
-#[test]
-fn what_came_before_a_failure_is_kept_and_a_small_look_hides_no_problem() {
-    let (desk, fake) = (Arc::new(Desk::default()), Arc::new(Fake::default()));
-    let first = host(&desk, &fake);
-    assert!(first.catalog().sources[0].problem.is_some());
-    let again = Host::start(Arc::clone(&desk) as _, vec![Arc::clone(&fake) as _]);
-    assert_eq!(names(&again), ["half"], "it shows before any plugin ran");
-    assert!(again.catalog().sources[0].loading);
-    desk.work();
-    *lock(&fake.names) = vec!["reef"];
-    again.refresh(&["/one/path".to_string()]);
-    desk.work();
-    assert_eq!(names(&again), ["half", "reef"]);
-    assert!(again.catalog().sources[0].problem.is_some());
-}
-
-#[test]
-fn a_short_action_gets_its_fields() {
-    let (desk, fake) = (Arc::new(Desk::default()), Arc::new(Fake::default()));
-    let host = host(&desk, &fake);
-    let mut short =
-        Action { id: "clone".to_string(), plugin: "fake".to_string(), ..Action::default() };
-    short.values = [("address", "x/y"), ("more", "1")]
-        .map(|(key, value)| (key.to_string(), value.to_string()))
-        .into();
-    let whole = host.complete(None, &short).expect("the plugin offers it");
-    assert_eq!((whole.label.as_str(), whole.fields.len()), ("Clone", 1));
-    assert_eq!(whole.fields[0].value, "x/y");
-    assert_eq!(whole.values.len(), 1, "a field is no fixed value");
-    short.id = "other".to_string();
-    assert!(host.complete(None, &short).is_none());
-}
-
-#[test]
-fn only_a_new_source_is_looked_at() {
-    let (desk, fake) = (Arc::new(Desk::default()), Arc::new(Fake::default()));
-    *lock(&fake.names) = vec!["reef"];
-    let host = host(&desk, &fake);
-    let looks = |change: &str| {
-        let text = format!("{change}\n[[sources]]\nplugin = \"fake\"\n");
-        host.write_config(&text).expect("valid");
-        desk.work();
-        fake.looks.swap(0, Ordering::SeqCst)
-    };
-    looks("");
-    assert_eq!(looks("[look]\nsize = 20\n"), 0, "a theme brings no items");
-    assert_eq!(looks("[plugins.fake]\ndeep = true\n"), 1);
-    assert_eq!(looks("[[sources]]\nplugin = \"fake\"\nname = \"two\"\n"), 2);
-    host.reload_config().expect("valid");
-    desk.work();
-    assert_eq!(fake.looks.load(Ordering::SeqCst), 0, "nothing is new");
-}
-
-#[test]
-fn a_source_on_trial_changes_nothing() {
-    let (desk, fake) = (Arc::new(Desk::default()), Arc::new(Fake::default()));
-    *lock(&fake.names) = vec!["reef", "tide"];
-    let host = host(&desk, &fake);
-    host.write_config("sources = []\n").expect("valid");
-    desk.work();
-    let found = Arc::new(Mutex::new((0, false)));
-    let seen = Arc::clone(&found);
-    let source = Source {
-        plugin: "fake".to_string(),
-        name: None,
-        off: false,
-        options: serde_json::Map::new(),
-    };
-    host.try_source(&source, move |event| match event {
-        Event::Item(items) => lock(&seen).0 += items.len(),
-        Event::Done(result) => lock(&seen).1 = result.is_ok(),
-    });
-    desk.work();
-    assert_eq!(*lock(&found), (2, true));
-    assert!(names(&host).is_empty());
-}
-
-#[test]
-fn a_plugin_from_a_folder_can_change() {
-    let (desk, fake) = (Arc::new(Desk::default()), Arc::new(Fake::default()));
-    *lock(&fake.names) = vec!["reef"];
-    let at = Some("/plugins/fake".to_string());
-    let first = Arc::new(Fake { folder: at.clone(), ..Fake::default() });
-    *lock(&first.names) = vec!["reef"];
-    let host = host(&desk, &first);
-    assert_eq!(names(&host), ["reef"]);
-    let news = Arc::new(Mutex::new(Vec::new()));
-    let heard = Arc::clone(&news);
-    host.on_change(move |change| lock(&heard).push(change.clone()));
-    let next = Arc::new(Fake { folder: at, ..Fake::default() });
-    *lock(&next.names) = vec!["tide"];
-    host.use_folder_plugins(vec![next]);
-    desk.work();
-    assert_eq!(names(&host), ["tide"]);
-    assert!(lock(&news).contains(&Change::Plugins));
-    assert_eq!(host.plugins().filter(|info| info.id == "fake").count(), 1);
-    host.use_folder_plugins(Vec::new());
-    desk.work();
-    assert!(host.catalog().sources[0].problem.is_some());
-    assert_eq!(names(&host), ["tide"], "what it brought stays");
-}
-
-#[test]
-fn a_cleared_cache_fills_again() {
-    let (desk, fake) = (Arc::new(Desk::default()), Arc::new(Fake::default()));
-    *lock(&fake.names) = vec!["reef"];
-    let host = host(&desk, &fake);
-    lock(&desk.files).retain(|(place, _), _| *place != Place::Cache);
-    host.clear_cache().expect("it clears");
-    desk.work();
-    let saved =
-        |(place, name): &(Place, String)| *place == Place::Cache && name.starts_with("items/");
-    assert!(lock(&desk.files).keys().any(saved));
-}
-
-#[test]
-fn a_bad_config_changes_nothing() {
-    let (desk, fake) = (Arc::new(Desk::default()), Arc::new(Fake::default()));
-    *lock(&fake.names) = vec!["reef"];
-    let host = host(&desk, &fake);
-    assert!(host.write_config("[look]\nthem = 1\n").is_err());
-    assert_eq!(names(&host), ["reef"]);
-    host.write_config("sources = []\n").expect("valid");
-    desk.work();
-    assert!(names(&host).is_empty());
-}
-
-#[test]
-fn action_overrides_hide_and_reorder_plugin_actions() {
-    struct Two;
-    impl Plugin for Two {
-        fn info(&self) -> Info {
-            Info { id: "two".to_string(), ..Info::default() }
-        }
-        fn actions(&self, _: &Item) -> Vec<Action> {
-            vec![
-                Action { rank: 20, ..Action::new("first", "First", "") },
-                Action { rank: 10, ..Action::new("second", "Second", "") },
-            ]
-        }
-    }
-    let desk = Arc::new(Desk::default());
-    let config = r#"
-[action_overrides."two:first"]
-hide = true
-
-[action_overrides."two:second"]
-rank = 50
-"#;
-    lock(&desk.files).insert((Place::Config, FILE.to_string()), config.to_string());
-    let host = Host::start(Arc::clone(&desk) as _, vec![Arc::new(Two)]);
-    desk.work();
-    let item = Item::new(ItemId::new("x:1"), "repo", "x");
-    let visible = host.actions(&item);
-    assert_eq!(visible.len(), 1);
-    assert_eq!(visible[0].id, "second");
-    assert_eq!(visible[0].rank, 50);
-    let all = host.all_actions(&item);
-    assert_eq!(all.len(), 2);
-    assert!(!all[0].1 && all[0].0.id == "second");
-    assert!(all[1].1 && all[1].0.id == "first");
-}
-
-#[test]
-fn actions_follow_what_a_plugin_looks_up_in_a_job() {
-    /// Knows its action after a look.
-    #[derive(Default)]
-    struct Slow(Arc<AtomicBool>);
-    impl Plugin for Slow {
-        fn info(&self) -> Info {
-            Info { id: "slow".to_string(), ..Info::default() }
-        }
-        fn actions(&self, _: &Item) -> Vec<Action> {
-            let known = self.0.load(Ordering::SeqCst);
-            let action = known.then(|| Action::new("go", "Go", ""));
-            action.into_iter().collect()
-        }
-        fn look(&self, _: &Item) -> Option<crate::plugin::Look> {
-            let known = Arc::clone(&self.0);
-            Some(Box::new(move || !known.swap(true, Ordering::SeqCst)))
-        }
-    }
-    let desk = Arc::new(Desk::default());
-    let host = Host::start(Arc::clone(&desk) as _, vec![Arc::new(Slow::default())]);
-    desk.work();
-    let news = Arc::new(Mutex::new(0));
-    let count = Arc::clone(&news);
-    host.on_change(move |change| *lock(&count) += usize::from(*change == Change::Actions));
-    let item = Item::new(ItemId::new("x:1"), "repo", "x");
-    host.learn(&item);
-    assert!(host.actions(&item).is_empty(), "it only runs in a job");
-    desk.work();
-    assert_eq!((host.actions(&item).len(), *lock(&news)), (1, 1));
-    let done = Arc::new(AtomicBool::new(false));
-    let end = Arc::clone(&done);
-    host.learn_then(&item, move || end.store(true, Ordering::SeqCst));
-    assert!(!done.load(Ordering::SeqCst), "one still looks");
-    desk.work();
-    assert!(done.load(Ordering::SeqCst));
-    assert_eq!(*lock(&news), 1, "nothing is new");
-}
-
-#[test]
 fn two_programs_keep_the_marks_of_each_other() {
-    let (desk, fake) = (Arc::new(Desk::default()), Arc::new(Fake::default()));
-    *lock(&fake.names) = vec!["reef", "tide"];
-    let (app, shell) = (host(&desk, &fake), host(&desk, &fake));
-    let (reef, tide) = (ItemId::new("fake:reef"), ItemId::new("fake:tide"));
-    let tags = Some(vec!["focus".to_string()]);
-    shell.mark(&reef, |mark| mark.tags.clone_from(&tags)).expect("it saves");
-    app.opened(&tide).expect("it saves");
-    assert_eq!(app.marked(&reef).tags, tags);
-    assert_eq!(app.marked(&tide).opened, Some(1_000));
+    let scene = Scene::new(ONE, [fake("fake", &["reef", "tide"])]);
+    let (app, shell) = (&scene.host, scene.again());
+    let tags = Some(vec!["sea".to_string()]);
+    shell.mark(&id("reef"), |mark| mark.tags.clone_from(&tags)).expect("it saves");
+    app.opened(&id("tide")).expect("it saves");
+    assert_eq!(app.marked(&id("reef")).tags, tags);
     shell.reload_user().expect("it reads");
-    assert_eq!(shell.marked(&tide).opened, Some(1_000));
+    assert_eq!(shell.marked(&id("tide")).opened, Some(NOW));
+    let next = scene.again();
+    assert_eq!(Some(next.catalog().get(&id("reef")).expect("reef").item.tags.clone()), tags);
 }
 
 #[test]
 fn marks_that_nobody_can_read_stay_and_someone_hears_of_it() {
-    let (desk, fake) = (Arc::new(Desk::default()), Arc::new(Fake::default()));
-    *lock(&fake.names) = vec!["reef"];
+    let scene = Scene::new(ONE, [fake("fake", &["reef"])]);
     let old = "{\"fake:tide\": {\"note\": \"precious\"},}";
-    let file = (Place::User, MARKS.to_string());
-    lock(&desk.files).insert(file.clone(), old.to_string());
-    let host = host(&desk, &fake);
+    scene.world.write(Place::User, MARKS, old).expect("it writes");
+    let host = scene.again();
     // It happened before anyone could listen.
-    let heard = Arc::new(Mutex::new(Vec::new()));
-    let put = Arc::clone(&heard);
-    host.on_change(move |change| lock(&put).push(change.clone()));
-    assert!(matches!(&lock(&heard)[..], [Change::Trouble(_)]));
-    let problem = host.opened(&ItemId::new("fake:reef")).expect_err("no");
+    assert!(matches!(&news(&host).held()[..], [Change::Trouble(_)]));
+    let problem = host.opened(&id("reef")).expect_err("no");
     assert!(problem.to_string().contains(MARKS), "{problem}");
-    assert_eq!(lock(&desk.files)[&file], old);
-}
-
-/// Waits with every answer until the test gives it.
-#[derive(Default)]
-struct Slow(Mutex<Vec<(String, Sink<Batch>)>>);
-
-impl Plugin for Slow {
-    fn info(&self) -> Info {
-        Info { id: "slow".to_string(), ..Info::default() }
-    }
-    fn scan(&self, scan: &Scan, sink: Sink<Batch>) {
-        let path = scan.options["path"].as_str().unwrap_or_default();
-        lock(&self.0).push((path.to_string(), sink));
-    }
-}
-
-impl Slow {
-    fn answer(&self, desk: &Desk) {
-        for (path, sink) in std::mem::take(&mut *lock(&self.0)) {
-            let id = ItemId::new(format!("slow:{path}"));
-            sink.put(Batch::Put(vec![Item::new(id, "repo", path)]));
-            sink.put(Batch::Complete);
-            sink.done(Ok(()));
-        }
-        desk.work();
-    }
-}
-
-#[test]
-fn sources_do_not_mix_when_the_config_changes_during_a_scan() {
-    let (desk, slow) = (Arc::new(Desk::default()), Arc::new(Slow::default()));
-    let config = |paths: &[&str]| {
-        let source = |path| format!("[[sources]]\nplugin = \"slow\"\npath = \"{path}\"\n");
-        paths.iter().map(source).collect::<String>()
-    };
-    let file = (Place::Config, FILE.to_string());
-    lock(&desk.files).insert(file, config(&["a", "b", "c"]));
-    let host = Host::start(Arc::clone(&desk) as _, vec![Arc::clone(&slow) as _]);
-    desk.work();
-    slow.answer(&desk);
-    assert_eq!(names(&host), ["a", "b", "c"]);
-    host.refresh(&[]);
-    desk.work();
-    host.write_config(&config(&["c", "b"])).expect("valid");
-    desk.work();
-    slow.answer(&desk);
-    assert_eq!(names(&host), ["c", "b"]);
-    assert!(host.catalog().sources.iter().all(|one| !one.loading));
-    let again = Host::start(Arc::clone(&desk) as _, Vec::new());
-    assert_eq!(names(&again), ["c", "b"], "the cache does not mix them");
+    assert_eq!(scene.file(Place::User, MARKS), old);
+    assert_eq!(host.marked(&id("reef")), Mark::default(), "nothing changed");
 }
 
 #[test]
 fn a_note_stays_when_the_clone_comes_and_goes() {
-    let (desk, slow) = (Arc::new(Desk::default()), Arc::new(Slow::default()));
-    let config = "[[sources]]\nplugin = \"slow\"\n";
-    lock(&desk.files).insert((Place::Config, FILE.to_string()), config.to_string());
-    let host = Host::start(Arc::clone(&desk) as _, vec![Arc::clone(&slow) as _]);
-    desk.work();
-    let item = |id: &str, tier| {
-        let mut item = Item::new(ItemId::new(id), "repo", "tide");
-        item.tier = tier;
-        item.same_as = vec!["git:x/tide".to_string()];
-        item
-    };
-    let page = item("github:x/tide", crate::item::Tier::Mine);
-    let clone = item("path:/c/tide", crate::item::Tier::Here);
-    let (_, sink) = lock(&slow.0).remove(0);
+    let scene = Scene::new(ONE, [waiting()]);
+    let host = &scene.host;
+    let sink = scene.fakes[0].sinks.held().remove(0);
     let put = |batch| {
         sink.put(batch);
-        desk.work();
+        scene.work();
     };
+    let same = |name: &str, tier| Item { tier, same_as: vec!["git:x".to_string()], ..item(name) };
+    let (page, clone) = (same("page", Tier::Mine), same("clone", Tier::Here));
     put(Batch::Put(vec![page.clone()]));
     let note = Some("precious".to_string());
     host.mark(&page.id, |mark| mark.note.clone_from(&note)).expect("it saves");
     put(Batch::Put(vec![clone.clone()]));
     host.opened(&clone.id).expect("it saves");
-    desk.work();
+    scene.work();
     let shown = |id: &ItemId| host.catalog().get(id).expect("it is there").note.clone();
-    assert_eq!(shown(&clone.id), note);
-    assert_eq!(host.marked(&clone.id).note, note);
+    assert_eq!((shown(&clone.id), host.marked(&clone.id).note), (note.clone(), note.clone()));
     put(Batch::Gone(vec![clone.id.clone()]));
-    assert_eq!(shown(&page.id), note);
-    assert_eq!(host.marked(&page.id).opened, Some(1_000));
+    assert_eq!((shown(&page.id), host.marked(&page.id).opened), (note, Some(NOW)));
+}
+
+#[test]
+fn a_live_search_joins_and_leaves() {
+    let scene = Scene::new(ONE, [fake("fake", &["reef"])]);
+    let host = &scene.host;
+    host.search("whale");
+    host.search("shark");
+    assert!(host.searching());
+    assert_eq!(scene.names(), ["reef", "shark"], "only the last search counts");
+    assert!(!host.searching());
+    // Those of the last search stay until the new one has its answer.
+    host.search("whale");
+    host.rebuild();
+    assert_eq!(names(host), ["reef", "shark"]);
+    assert_eq!(host.live(), [id("shark")].into());
+    assert_eq!(scene.names(), ["reef", "whale"]);
+    // What the user opened stays, also after a restart.
+    host.opened(&id("whale")).expect("it saves");
+    host.search("shark");
+    scene.work();
+    host.search("");
+    assert_eq!(scene.names(), ["reef", "whale"]);
+    assert_eq!(names(&scene.again()), ["reef", "whale"]);
+}
+
+#[test]
+fn an_opened_branch_does_not_outlive_its_use() {
+    let scene = Scene::new(ONE, [fake("fake", &["reef", "tide"])]);
+    let branch = Item { parent: Some(id("reef")), ..Item::new(id("whale"), kind::BRANCH, "whale") };
+    let kept = json!({ "fake:whale": ["fake", branch] }).to_string();
+    scene.world.write(Place::User, KEPT, &kept).expect("it writes");
+    let host = scene.again();
+    let after = || {
+        scene.work();
+        names(&host)
+    };
+    host.opened(&id("whale")).expect("it saves");
+    assert_eq!(after(), ["reef", "tide"], "it has a checkout now");
+    host.mark(&id("whale"), |mark| mark.note = Some("mine".to_string())).expect("it saves");
+    assert_eq!(after(), ["reef", "tide", "whale"]);
+    scene.fakes[0].bring(&["tide"]);
+    host.refresh(&[]);
+    assert_eq!(after(), ["tide"], "its repo is gone");
+}
+
+#[test]
+fn the_closest_level_says_which_previews_show() {
+    let scene = Scene::new(ONE, [fake("fake", &["reef", "tide"])]);
+    let host = &scene.host;
+    let (reef, tide) = (item("reef"), item("tide"));
+    let off = || Some(Arrangement { off: vec!["fake/about".to_string()], ..Default::default() });
+    let level = |item: &Item| host.layout(item).0;
+    let shown = || [&reef, &tide].map(|item| host.tabs(item).len());
+    assert_eq!((level(&reef), shown()), (Level::All, [1, 1]));
+    host.set_layout(&reef, &Level::Item, off()).expect("it saves");
+    assert_eq!((level(&reef), shown()), (Level::Item, [0, 1]));
+    assert_eq!(host.all_tabs(&reef).len(), 1, "it is only turned off");
+    // A wider level takes over: the item says nothing any more.
+    let [_, (like, name), _] = host.levels(&reef);
+    assert_eq!(name, "Repos elsewhere");
+    host.use_level(&reef, &like, off()).expect("it saves");
+    assert_eq!((level(&reef), level(&tide), shown()), (like.clone(), like, [0, 0]));
+    assert!(scene.file(Place::Config, FILE).contains("[[preview.layouts]]"));
+    let folder = Item { kind: "folder".to_string(), ..tide.clone() };
+    assert_eq!(level(&folder), Level::All);
+    host.use_level(&reef, &Level::All, None).expect("it saves");
+    assert_eq!((level(&tide), shown()), (Level::All, [1, 1]));
+}
+
+#[test]
+fn a_preview_shows_what_it_knew_first() {
+    let scene = Scene::new(ONE, [fake("fake", &["reef"])]);
+    let tab = scene.host.tabs(&item("reef")).remove(0);
+    let look = |names: &[&'static str]| {
+        scene.fakes[0].bring(names);
+        // From the cache.
+        *scene.host.docs.held() = Docs::default();
+        let (heard, hear) = ear();
+        scene.host.preview(&item("reef"), &tab, move |answer| {
+            if let Preview::Doc { doc, fresh } = answer {
+                hear((doc, fresh));
+            }
+        });
+        scene.work();
+        let heard = std::mem::take(&mut *heard.held());
+        heard.into_iter().map(|(doc, fresh)| match &doc.blocks[0] {
+            Block::Note { text } => (text.clone(), fresh),
+            other => panic!("no note: {other:?}"),
+        })
+    };
+    let (one, two) = ("reef 1".to_string(), "reef 2".to_string());
+    assert!(look(&["reef"]).eq([(one.clone(), true)]));
+    assert!(look(&["reef", "tide"]).eq([(one, false), (two.clone(), true)]));
+    assert!(look(&[]).eq([(two, false)]), "the last known state");
+    assert!(look(&[]).eq([]), "what is gone does not come back");
+}
+
+#[test]
+fn a_short_action_gets_its_fields() {
+    let scene = Scene::new(ONE, [fake("fake", &["reef"])]);
+    let short = |id: &str| Action::new(id, "", "").of("fake").value("address", "x/y");
+    let whole = scene.host.complete(None, &short("clone").value("more", "1"));
+    let whole = whole.expect("the plugin offers it");
+    assert_eq!((whole.label.as_str(), whole.fields[0].value.as_str()), ("Clone", "x/y"));
+    assert!(whole.values.keys().eq(["more"]), "a field is no fixed value");
+    assert!(scene.host.complete(None, &short("other")).is_none());
+}
+
+#[test]
+fn only_a_new_source_is_looked_at() {
+    let scene = Scene::new(ONE, [fake("fake", &["reef"])]);
+    let looks = |change: &str| {
+        scene.host.write_config(&format!("{change}\n{ONE}")).expect("valid");
+        scene.work();
+        scene.fakes[0].looks()
+    };
+    looks("");
+    assert_eq!(looks("[look]\nsize = 20\n"), 0, "a theme brings no items");
+    assert_eq!(looks("[plugins.fake]\ndeep = true\n"), 1);
+    assert_eq!(looks("[[sources]]\nplugin = \"fake\"\nname = \"two\"\n"), 2);
+    scene.host.reload_config().expect("valid");
+    scene.work();
+    assert_eq!(scene.fakes[0].looks(), 0, "nothing is new");
+    assert!(scene.host.write_config("[look]\nthem = 1\n").is_err());
+    assert_eq!(scene.names(), ["reef"], "a bad config changes nothing");
+}
+
+#[test]
+fn a_source_on_trial_changes_nothing() {
+    let scene = Scene::new("sources = []\n", [fake("fake", &["reef", "tide"])]);
+    let source = Source { plugin: "fake".to_string(), ..Source::default() };
+    let (heard, hear) = ear();
+    scene.host.try_source(&source, move |event| match event {
+        Event::Item(items) => hear(items.len()),
+        Event::Done(result) => result.expect("it works"),
+    });
+    assert!(scene.names().is_empty());
+    assert_eq!(heard.held()[..], [2]);
+    assert!(scene.fakes[0].looks.held()[0].trial);
+}
+
+#[test]
+fn a_plugin_from_a_folder_can_change() {
+    let from_folder = |name| {
+        let mut fake = fake("fake", &[name]);
+        fake.info.folder = Some("/plugins/fake".to_string());
+        fake
+    };
+    let scene = Scene::new(ONE, [from_folder("reef")]);
+    let news = news(&scene.host);
+    scene.host.use_folder_plugins(vec![Arc::new(from_folder("tide"))]);
+    assert_eq!(scene.names(), ["tide"]);
+    assert!(news.held().contains(&Change::Plugins));
+    assert_eq!(scene.host.plugins().filter(|info| info.id == "fake").count(), 1);
+    scene.host.use_folder_plugins(Vec::new());
+    assert_eq!(scene.names(), ["tide"], "what it brought stays");
+    assert!(scene.host.catalog().sources[0].problem.is_some());
+}
+
+#[test]
+fn a_cleared_cache_fills_again() {
+    let scene = Scene::new(ONE, [fake("fake", &["reef"])]);
+    let saved = || scene.world.list(Place::Cache, "items").expect("it lists").len();
+    scene.host.clear_cache().expect("it clears");
+    assert_eq!(saved(), 0);
+    scene.work();
+    assert_eq!(saved(), 1);
+}
+
+#[test]
+fn the_user_hides_and_moves_actions() {
+    let own = "[action_overrides.\"fake:first\"]\nhide = true\n\
+               [action_overrides.next]\nrank = 50\n";
+    let scene = Scene::new(own, [fake("fake", &["reef"])]);
+    let actions = scene.host.actions(&item("reef"));
+    assert_eq!((actions.len(), actions[0].id.as_str(), actions[0].rank), (1, "next", 50));
+    let all = scene.host.all_actions(&item("reef"));
+    assert!(all
+        .iter()
+        .map(|(action, hidden)| (action.id.as_str(), *hidden))
+        .eq([("next", false), ("first", true)]));
+}
+
+#[test]
+fn actions_follow_what_a_plugin_looks_up_in_a_job() {
+    let scene = Scene::new("sources = []\n", [fake("fake", &["reef"])]);
+    let news = news(&scene.host);
+    scene.host.learn(&item("reef"));
+    assert_eq!(scene.host.actions(&item("reef")).len(), 2, "it only runs in a job");
+    scene.work();
+    assert_eq!(scene.host.actions(&item("reef")).len(), 3);
+    let (ended, end) = ear();
+    scene.host.learn_then(&item("reef"), move || end(()));
+    assert!(ended.held().is_empty(), "one still looks");
+    scene.work();
+    assert_eq!(ended.held().len(), 1);
+    assert_eq!(news.held()[..], [Change::Actions], "the second look found nothing new");
+}
+
+#[test]
+fn sources_do_not_mix_when_the_config_changes_during_a_look() {
+    let config = |paths: &[&str]| {
+        let source = |path| format!("{ONE}path = \"{path}\"\n");
+        paths.iter().map(source).collect::<String>()
+    };
+    let scene = Scene::new(&config(&["a", "b", "c"]), [waiting()]);
+    let answer = || {
+        let fake = &scene.fakes[0];
+        let looks = std::mem::take(&mut *fake.looks.held());
+        for (scan, sink) in looks.iter().zip(fake.sinks.held().drain(..)) {
+            let path = scan.options["path"].as_str().expect("a path");
+            sink.put(Batch::Put(vec![item(path)]));
+            sink.end(Ok(Batch::Complete));
+        }
+        scene.names()
+    };
+    assert_eq!(answer(), ["a", "b", "c"]);
+    scene.host.refresh(&[]);
+    scene.work();
+    scene.host.write_config(&config(&["c", "b"])).expect("valid");
+    scene.work();
+    assert_eq!(answer(), ["c", "b"]);
+    assert!(scene.host.catalog().sources.iter().all(|one| !one.loading));
+    assert_eq!(names(&scene.again()), ["c", "b"], "the cache does not mix them");
 }
 
 #[test]
 fn a_recipe_without_a_value_runs_nothing() {
-    let desk = Arc::new(Desk::default());
-    let config = "sources = []\n[[create]]\nid = \"r\"\nlabel = \"R\"\n\
-                  run = [\"tool\", \"--in\", \"{path}\"]\n";
-    lock(&desk.files).insert((Place::Config, FILE.to_string()), config.to_string());
-    let host = Host::start(Arc::clone(&desk) as _, Vec::new());
-    desk.work();
-    let recipes = host.creators(None);
-    let recipe = recipes.iter().find(|one| one.id == "r").expect("ours");
-    let heard = Arc::new(Mutex::new(Vec::new()));
-    let put = Arc::clone(&heard);
-    host.run(None, recipe, &Values::new(), move |event| {
-        lock(&put).push(match event {
-            Event::Item(step) => format!("{step:?}"),
-            Event::Done(result) => result.expect_err("no value").to_string(),
-        });
+    let config = "[[create]]\nid = \"r\"\nlabel = \"R\"\nrun = [\"tool\", \"{path}\"]\n";
+    let scene = Scene::new(config, []);
+    let recipe = scene.host.creators(None).remove(0);
+    let (heard, hear) = ear();
+    scene.host.run(None, &recipe, &Values::new(), move |event| match event {
+        Event::Item(step) => panic!("{step:?}"),
+        Event::Done(result) => hear(result.expect_err("no value").to_string()),
     });
-    desk.work();
-    assert!(matches!(&lock(&heard)[..], [only] if only.contains("{path}")));
+    scene.work();
+    assert!(matches!(&heard.held()[..], [only] if only.contains("{path}")));
 }
 
 #[test]
 fn an_action_can_ask_where_an_item_comes_from() {
-    let (desk, fake) = (Arc::new(Desk::default()), Arc::new(Fake::default()));
-    *lock(&fake.names) = vec!["reef"];
-    let action = |id: &str, when: &str| {
-        format!("[[actions]]\nid = \"{id}\"\nlabel = \"x\"\nwhen = \"{when}\"\nrun = [\"x\"]\n")
+    let action = |(id, when): (&str, &str)| {
+        format!("[[actions]]\nid = \"{id}\"\nwhen = \"{when}\"\nrun = [\"x\"]\n")
     };
-    let config = format!(
-        "[[sources]]\nplugin = \"fake\"\n{}{}{}",
-        action("here", "in:fake"),
-        action("not-here", "in:other"),
-        action("old", "opened:<7d"),
-    );
-    lock(&desk.files).insert((Place::Config, FILE.to_string()), config);
-    let host = host(&desk, &fake);
-    let ids = || {
-        let item = host.catalog().entries[0].item.clone();
-        let actions = host.actions(&item).into_iter();
-        actions.map(|action| action.id).collect::<Vec<_>>()
+    let actions = [("here", "in:fake"), ("not-here", "in:other"), ("old", "opened:<7d")];
+    let config = format!("{ONE}{}", actions.map(action).concat());
+    let scene = Scene::new(&config, [fake("fake", &["reef"])]);
+    let own = || {
+        scene.work();
+        let actions = scene.host.actions(&scene.host.catalog().entries[0].item);
+        let own = actions.into_iter().filter(|action| action.plugin == crate::user::ID);
+        own.map(|action| action.id).collect::<Vec<_>>()
     };
-    assert_eq!(ids(), ["here"]);
-    host.opened(&ItemId::new("fake:reef")).expect("it saves");
-    desk.work();
-    assert_eq!(ids(), ["here", "old"]);
-}
-
-/// Counts its looks, and says whether it lives from files.
-struct Counting {
-    id: &'static str,
-    paths: bool,
-    looks: Mutex<Vec<Vec<String>>>,
-}
-
-impl Plugin for Counting {
-    fn info(&self) -> Info {
-        Info { id: self.id.to_string(), paths: self.paths, ..Info::default() }
-    }
-    fn scan(&self, scan: &Scan, sink: Sink<Batch>) {
-        lock(&self.looks).push(scan.changed.clone());
-        sink.done(Ok(()));
-    }
-    fn run(&self, _: Option<&Item>, _: &str, _: &Values, sink: Sink<Step>) {
-        sink.put(Step::Finished(crate::plugin::Outcome {
-            changed: vec!["fleet:one".to_string()],
-            ..Default::default()
-        }));
-        sink.done(Ok(()));
-    }
+    assert_eq!(own(), ["here"]);
+    scene.host.opened(&id("reef")).expect("it saves");
+    assert_eq!(own(), ["here", "old"]);
 }
 
 #[test]
 fn only_those_who_live_from_files_hear_of_the_disk() {
-    let plugin = |id, paths| Arc::new(Counting { id, paths, looks: Mutex::default() });
-    let (files, fleet, other) =
-        (plugin("files", true), plugin("fleet", false), plugin("other", false));
-    let desk = Arc::new(Desk::default());
-    let config = ["files", "fleet", "other"].map(|id| format!("[[sources]]\nplugin = \"{id}\"\n"));
-    lock(&desk.files).insert((Place::Config, FILE.to_string()), config.concat());
-    let all = [&files, &fleet, &other];
-    let host = Host::start(Arc::clone(&desk) as _, all.map(|one| Arc::clone(one) as _).to_vec());
-    desk.work();
+    let ids = ["files", "fleet", "other"];
+    let fakes = ids.map(|id| {
+        let mut fake = fake(id, &["reef"]);
+        fake.info.paths = id == "files";
+        fake
+    });
+    let config = ids.map(|id| format!("[[sources]]\nplugin = \"{id}\"\n")).concat();
+    let scene = Scene::new(&config, fakes);
     let looks = || {
-        desk.work();
-        all.map(|one| std::mem::take(&mut *lock(&one.looks)).len())
+        scene.work();
+        scene.fakes.iter().map(|fake| fake.looks()).collect::<Vec<_>>()
     };
     assert_eq!(looks(), [1, 1, 1]);
-    host.refresh(&["/code/reef".to_string()]);
+    scene.host.refresh(&["/code/reef".to_string()]);
     assert_eq!(looks(), [1, 0, 0]);
     // Its own action changed one of its items.
-    let action = Action { plugin: "fleet".to_string(), ..Action::default() };
-    host.run(None, &action, &Values::new(), |_| {});
+    scene.host.run(None, &Action::new("x", "", "").of("fleet"), &Values::new(), |_| {});
     assert_eq!(looks(), [1, 1, 0]);
 
-    host.due();
+    scene.host.due();
     assert_eq!(looks(), [0, 0, 0], "the last look is fresh");
-    desk.later.store(PATIENCE as usize + 1, Ordering::SeqCst);
-    host.due();
+    scene.clock.fetch_add(PATIENCE + 1, SeqCst);
+    scene.host.due();
     assert_eq!(looks(), [0, 1, 1], "the watcher follows the files");
-    host.due();
+    // A look that failed is due again soon, but not at once.
+    scene.fakes[2].bring(&[]);
+    scene.clock.fetch_add(PATIENCE + 1, SeqCst);
+    scene.host.due();
+    looks();
+    scene.host.due();
     assert_eq!(looks(), [0, 0, 0]);
+    scene.clock.fetch_add(40, SeqCst);
+    scene.host.due();
+    assert_eq!(looks(), [0, 0, 1]);
 }
 
 #[test]
 fn an_old_config_has_a_way_out() {
-    let (desk, fake) = (Arc::new(Desk::default()), Arc::new(Fake::default()));
     let old = "[paths]\nindex_folders = [\"/code\"]\n[actions]\ninclude_defaults = true\n";
-    let file = |name: &str| (Place::Config, name.to_string());
-    lock(&desk.files).insert(file(FILE), old.to_string());
-    lock(&desk.files).insert(file("config.old.toml"), "older".to_string());
-    let host = Host::start(Arc::clone(&desk) as _, vec![Arc::clone(&fake) as _]);
-    let heard = Arc::new(Mutex::new(Vec::new()));
-    let put = Arc::clone(&heard);
-    host.on_change(move |change| lock(&put).push(change.clone()));
-    let Some(Change::Trouble(problem)) = lock(&heard).first().cloned() else {
+    let scene = Scene::new(old, []);
+    scene.world.write(Place::Config, "config.old.toml", "older").expect("it writes");
+    let heard = news(&scene.host);
+    let Some(Change::Trouble(problem)) = heard.held().first().cloned() else {
         panic!("it says so");
     };
     assert_eq!(problem.fixes[0].id, "fresh-config");
-    let name = host.fresh_config().expect("it works");
+    let name = scene.host.fresh_config().expect("it works");
     assert_eq!(name.as_deref(), Some("config.old-2.toml"));
-    assert_eq!(lock(&desk.files)[&file("config.old-2.toml")], old);
-    host.set_config("look.size", &serde_json::json!(20)).expect("settings work again");
-}
-
-#[test]
-fn a_failed_look_is_due_again_soon() {
-    // Nobody watches this source, and its plugin is not there.
-    let desk = Arc::new(Desk::default());
-    let config = "[[sources]]\nplugin = \"gone\"\n".to_string();
-    lock(&desk.files).insert((Place::Config, FILE.to_string()), config);
-    let host = Host::start(Arc::clone(&desk) as _, Vec::new());
-    desk.work();
-    let looks = |after: usize| {
-        desk.later.store(after, Ordering::SeqCst);
-        let before = host.catalog().version;
-        host.due();
-        desk.work();
-        host.catalog().version > before
-    };
-    assert!(!looks(10), "not at once");
-    assert!(looks(40));
-    assert!(!looks(50));
+    assert_eq!(scene.file(Place::Config, "config.old-2.toml"), old);
+    scene.host.set_config("look.size", &json!(20)).expect("settings work again");
 }
 
 #[test]
 fn a_stopped_run_that_finished_says_so() {
-    let fleet = Arc::new(Counting { id: "fleet", paths: false, looks: Mutex::default() });
-    let desk = Arc::new(Desk::default());
-    let host = Host::start(Arc::clone(&desk) as _, vec![fleet]);
-    let action = Action { plugin: "fleet".to_string(), ..Action::default() };
-    let heard = Arc::new(Mutex::new(Vec::new()));
-    let put = Arc::clone(&heard);
-    let cancel = host.run(None, &action, &Values::new(), move |event| {
-        lock(&put).push(matches!(event, Event::Item(Step::Finished(_))));
+    let scene = Scene::new("sources = []\n", [fake("fake", &["reef"])]);
+    let (heard, hear) = ear();
+    let action = Action::new("x", "", "").of("fake");
+    let cancel = scene.host.run(None, &action, &Values::new(), move |event| {
+        hear(matches!(event, Event::Item(Step::Finished(_))));
     });
     cancel.cancel();
-    desk.work();
-    assert_eq!(lock(&heard)[..], [true, false]);
+    scene.work();
+    assert_eq!(heard.held()[..], [true, false]);
 }
 
 #[test]
 fn a_glance_does_not_wait_again_for_a_source_with_nothing() {
-    struct Empty(AtomicUsize);
-    impl Plugin for Empty {
-        fn info(&self) -> Info {
-            Info { id: "empty".to_string(), slow: true, ..Info::default() }
-        }
-        fn scan(&self, _: &Scan, sink: Sink<Batch>) {
-            self.0.fetch_add(1, Ordering::SeqCst);
-            sink.put(Batch::Complete);
-            sink.done(Ok(()));
-        }
-    }
-    let (desk, empty) = (Arc::new(Desk::default()), Arc::new(Empty(0.into())));
-    let config = "[[sources]]\nplugin = \"empty\"\n".to_string();
-    lock(&desk.files).insert((Place::Config, FILE.to_string()), config);
-    for _ in 0..3 {
-        Host::glance(Arc::clone(&desk) as _, vec![Arc::clone(&empty) as _]);
-        desk.work();
-    }
-    assert_eq!(empty.0.load(Ordering::SeqCst), 1);
+    let mut slow = waiting();
+    slow.info.slow = true;
+    let scene = Scene::new(ONE, [slow]);
+    let fake = &scene.fakes[0];
+    let glance = || {
+        Host::glance(Arc::clone(&scene.world) as _, plugins(&scene.fakes));
+        scene.work();
+        fake.looks()
+    };
+    assert_eq!(glance(), 2, "the start and the glance: nobody knows it yet");
+    fake.sinks.held().remove(0).end(Ok(Batch::Complete));
+    assert_eq!(glance(), 0, "it has nothing, and that is known");
 }

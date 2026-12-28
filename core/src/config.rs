@@ -261,7 +261,7 @@ impl Arrangement {
 }
 
 /// One place to get items from. The other keys belong to the plugin.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct Source {
     /// The plugin that knows how to list it, such as folders or github.
     pub plugin: String,
