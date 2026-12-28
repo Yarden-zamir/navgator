@@ -41,3 +41,18 @@ type = "object"
     world.write(Place::Config, &format!("{folder}/plugin.toml"), &manifest)?;
     Ok(folder)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::memory::Memory;
+
+    #[test]
+    fn a_new_plugin_takes_the_place_of_none() {
+        let world = Memory::new(|job| job());
+        assert_eq!(create(&world, "tide"), Ok("plugins/tide".to_string()));
+        for id in ["tide", "../tide", ""] {
+            assert!(create(&world, id).is_err(), "{id:?}");
+        }
+    }
+}

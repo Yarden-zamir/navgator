@@ -1,0 +1,399 @@
+//! Where the items of the list come from: the sources of the config, what they
+//! brought last time, and the live search.
+
+use super::{cache_name, marks::Kept, Change, Host};
+use crate::{
+    catalog::{self, Marks, Status},
+    config::Source,
+    item::{Item, ItemId},
+    plugin::{Batch, Cancel, Event, Info, Scan, Sink},
+    problem::Problem,
+    sync::{Held, Shared},
+    world::Place,
+};
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+use std::{
+    collections::{BTreeMap, HashSet},
+    sync::{atomic::Ordering, Arc},
+};
+
+/// Seconds until a source that nobody watches is worth another look.
+pub(super) const PATIENCE: i64 = 600;
+/// The same after a look that failed. After waking, the network needs a moment.
+const RETRY: i64 = 30;
+
+#[derive(Default)]
+pub struct State {
+    pub(super) found: Vec<Found>,
+    /// The number of the last source.
+    pub(super) next: u64,
+    pub(super) marks: Marks,
+    /// Items of a live search that the user opened or marked.
+    pub(super) kept: Kept,
+    live: Live,
+    version: u64,
+}
+
+/// The items of one `[[sources]]` entry.
+#[derive(Default)]
+pub struct Found {
+    /// Never changes and never comes back, also when the config moves the entry.
+    pub(super) number: u64,
+    pub(super) source: Source,
+    /// Stops the full look that runs now.
+    pub(super) cancel: Cancel,
+    /// A good look ended once, now or before the start. It can have found
+    /// nothing.
+    pub(super) known: bool,
+    /// When the last full look began.
+    looked: i64,
+    items: BTreeMap<ItemId, Item>,
+    /// What that look has found so far.
+    seen: HashSet<ItemId>,
+    /// What it could not look into.
+    unsure: HashSet<ItemId>,
+    loading: bool,
+    /// The last look failed. The items are those of the last good one.
+    problem: Option<Problem>,
+    /// The snapshot does not have the last changes.
+    unsaved: bool,
+}
+
+/// The live search and what it found. The items of the one before stay until
+/// the source has answered the new one, so that a list never empties on a key.
+#[derive(Default)]
+struct Live {
+    /// The number of the search.
+    turn: u64,
+    cancel: Cancel,
+    /// Sources that still look.
+    open: usize,
+    /// With the source and the search that brought them.
+    items: BTreeMap<ItemId, (String, u64, Item)>,
+}
+
+/// The items of a source from the last time, in the cache.
+#[derive(Serialize, Deserialize)]
+struct Snapshot {
+    /// The entry that brought them. Another entry must not use them.
+    source: Source,
+    items: Vec<Item>,
+}
+
+/// By what the entry says, so that it stays when others come and go.
+fn snapshot_name(source: &Source) -> String {
+    let options = Value::Object(source.options.clone());
+    cache_name("items", &format!("{} {options} {}", source.plugin, source.name()))
+}
+
+impl State {
+    pub(super) fn is_listed(&self, id: &ItemId) -> bool {
+        self.found.iter().any(|found| found.items.contains_key(id))
+    }
+
+    /// An item that only the live search found, with its source.
+    pub(super) fn found_live(&self, id: &ItemId) -> Option<(String, Item)> {
+        let (source, _, item) = self.live.items.get(id)?;
+        Some((source.clone(), item.clone()))
+    }
+}
+
+impl Found {
+    /// It sits below something that the look could not look into.
+    fn is_unsure(&self, id: &ItemId) -> bool {
+        let parent = |id: &&ItemId| self.items.get(*id)?.parent.as_ref();
+        // A circle of parents ends too.
+        let mut above = std::iter::successors(Some(id), parent).take(32);
+        above.any(|id| self.unsure.contains(id))
+    }
+
+    /// Take in what a look said. Gives whether the items changed.
+    fn take(&mut self, batch: Batch, partial: bool) -> bool {
+        match batch {
+            // A look at a few paths cannot know that the rest is gone.
+            Batch::Complete | Batch::Unsure(_) if partial => false,
+            Batch::Put(items) => {
+                let mut changed = false;
+                for item in items {
+                    if !partial {
+                        self.seen.insert(item.id.clone());
+                    }
+                    changed |= self.items.get(&item.id) != Some(&item);
+                    self.items.insert(item.id.clone(), item);
+                }
+                changed
+            }
+            Batch::Gone(ids) => {
+                let gone = ids.iter().filter_map(|id| self.items.remove(id));
+                gone.count() > 0
+            }
+            Batch::Unsure(ids) => {
+                self.unsure.extend(ids);
+                false
+            }
+            Batch::Complete => {
+                let missing = self.items.keys().filter(|id| !self.seen.contains(*id));
+                let gone = missing.filter(|id| !self.is_unsure(id)).cloned().collect();
+                self.take(Batch::Gone(gone), partial)
+            }
+        }
+    }
+}
+
+impl Host {
+    /// A source with the items of the last time.
+    pub(super) fn last_known(&self, number: u64, source: &Source) -> Found {
+        // A cache that cannot be read is no cache.
+        let text = self.world.read(Place::Cache, &snapshot_name(source)).ok().flatten();
+        let snapshot = text.and_then(|text| serde_json::from_str::<Snapshot>(&text).ok());
+        let snapshot = snapshot.filter(|snapshot| snapshot.source == *source);
+        let known = snapshot.is_some();
+        let items = snapshot.into_iter().flat_map(|snapshot| snapshot.items);
+        let items = items.map(|item| (item.id.clone(), item)).collect::<BTreeMap<_, _>>();
+        Found { number, source: source.clone(), known, items, ..Found::default() }
+    }
+
+    /// Look at the sources again. With `changed`, only at these paths.
+    pub fn refresh(self: &Arc<Self>, changed: &[String]) {
+        let all = changed.is_empty();
+        // A source without a plugin says so when it is asked.
+        self.look(changed, false, |_, info| all || info.is_none_or(|info| info.paths));
+        if all {
+            // The list says that it loads.
+            self.later();
+        }
+    }
+
+    /// Look at everything, also where a plugin thinks that it knows enough.
+    pub fn renew(self: &Arc<Self>) {
+        self.look(&[], true, |_, _| true);
+        self.later();
+    }
+
+    /// The user is here: look again where nobody tells us of changes and the
+    /// last look is some time ago.
+    pub fn due(self: &Arc<Self>) {
+        let old = self.world.now() - PATIENCE;
+        self.look(&[], false, |found, info| {
+            found.looked < old && info.is_none_or(|info| !info.paths)
+        });
+    }
+
+    /// Throw the cache away and fill it again. The list stays as it is
+    /// meanwhile.
+    pub fn clear_cache(self: &Arc<Self>) -> Result<(), Problem> {
+        self.world.clear_cache()?;
+        *self.docs.held() = Default::default();
+        for found in &mut self.state.held().found {
+            // Without a change nobody would write the list again.
+            found.unsaved = true;
+        }
+        self.renew();
+        Ok(())
+    }
+
+    /// Look again at the sources that `wants` picks, with their plugin.
+    pub(super) fn look(
+        self: &Arc<Self>,
+        changed: &[String],
+        fresh: bool,
+        wants: impl Fn(&Found, Option<&Info>) -> bool,
+    ) {
+        let plugins = self.all_plugins();
+        let infos = || plugins.iter().map(|(info, _)| info);
+        let wants =
+            |found: &&Found| wants(found, infos().find(|info| info.id == found.source.plugin));
+        let state = self.state.held();
+        let numbers = state.found.iter().filter(wants).map(|found| found.number);
+        let numbers = numbers.collect::<Vec<_>>();
+        drop(state);
+        for number in numbers {
+            self.scan(number, changed, fresh);
+        }
+    }
+
+    fn scan(self: &Arc<Self>, number: u64, changed: &[String], fresh: bool) {
+        let mut state = self.state.held();
+        // Another thread may have used a config without it meanwhile.
+        let Some(found) = state.found.iter_mut().find(|found| found.number == number) else {
+            return;
+        };
+        let partial = !changed.is_empty();
+        // A full look replaces the one before; a small one runs beside it.
+        if !partial {
+            found.cancel.cancel();
+            found.cancel = Cancel::default();
+            found.loading = true;
+            found.looked = self.world.now();
+            found.seen.clear();
+            found.unsure.clear();
+        }
+        let scan = Scan { changed: changed.to_vec(), fresh, ..found.source.scan() };
+        let (plugin, cancel) = (found.source.plugin.clone(), found.cancel.clone());
+        drop(state);
+        let (host, stopped) = (Arc::clone(self), cancel.clone());
+        let sink = Sink::new(cancel, move |event| {
+            if !stopped.is_cancelled() {
+                host.scanned(number, partial, event);
+            }
+        });
+        let missing = format!("There is no plugin {plugin:?} for this source");
+        self.send(&plugin, &missing, false, sink, move |plugin, sink| plugin.scan(&scan, sink));
+    }
+
+    fn scanned(self: &Arc<Self>, number: u64, partial: bool, event: Event<Batch>) {
+        let mut state = self.state.held();
+        let Some(found) = state.found.iter_mut().find(|found| found.number == number) else {
+            return;
+        };
+        // Something to show, or to take away.
+        let mut news = !partial;
+        let done = matches!(event, Event::Done(_));
+        match event {
+            Event::Item(batch) => {
+                let changed = found.take(batch, partial);
+                found.unsaved |= changed;
+                news |= changed;
+            }
+            // A good look at one path does not undo what went wrong with the
+            // whole list, but a bad one counts.
+            Event::Done(Err(problem)) if partial => {
+                news = found.problem.as_ref() != Some(&problem);
+                found.problem = Some(problem);
+            }
+            Event::Done(_) if partial => {}
+            Event::Done(result) => {
+                found.loading = false;
+                found.problem = result.err();
+                if found.problem.is_some() {
+                    found.looked = self.world.now() - PATIENCE + RETRY;
+                } else {
+                    // Also save that there is nothing.
+                    found.unsaved |= !found.known;
+                    found.known = true;
+                }
+            }
+        }
+        // What a failed look did find is true all the same.
+        let save = done && std::mem::take(&mut found.unsaved);
+        let snapshot = save.then(|| Snapshot {
+            source: found.source.clone(),
+            items: found.items.values().cloned().collect(),
+        });
+        drop(state);
+        if news {
+            self.later();
+        }
+        if let Some(snapshot) = snapshot {
+            self.cache(&snapshot_name(&snapshot.source), &snapshot);
+        }
+    }
+
+    /// Search beyond the lists, for example on GitHub. What it finds joins the
+    /// catalog until the next search. An empty text ends the search.
+    pub fn search(self: &Arc<Self>, text: &str) {
+        let mut state = self.state.held();
+        let sources = state.found.iter().map(|found| found.source.clone());
+        let mut sources = sources.collect::<Vec<_>>();
+        sources.retain(|source| !text.is_empty() && self.plugin(&source.plugin).is_some());
+        let live = &mut state.live;
+        live.cancel.cancel();
+        live.cancel = Cancel::default();
+        live.turn += 1;
+        live.open = sources.len();
+        let (turn, cancel) = (live.turn, live.cancel.clone());
+        let had = text.is_empty() && !std::mem::take(&mut live.items).is_empty();
+        drop(state);
+        if had {
+            self.later();
+        }
+        for source in sources {
+            let scan = Scan { search: Some(text.to_string()), ..source.scan() };
+            let (host, name) = (Arc::clone(self), scan.source.clone());
+            let sink = Sink::new(cancel.clone(), move |event| host.found_live(turn, &name, event));
+            self.send(&source.plugin, "", true, sink, move |plugin, sink| plugin.scan(&scan, sink));
+        }
+    }
+
+    fn found_live(self: &Arc<Self>, turn: u64, source: &str, event: Event<Batch>) {
+        let mut state = self.state.held();
+        let live = &mut state.live;
+        // Nobody waits for a search that was replaced.
+        if live.turn != turn {
+            return;
+        }
+        let result = match event {
+            Event::Item(Batch::Put(items)) => {
+                let items = items.into_iter();
+                let items = items.map(|item| (item.id.clone(), (source.to_string(), turn, item)));
+                live.items.extend(items);
+                Ok(())
+            }
+            Event::Item(_) => return,
+            Event::Done(result) => {
+                live.open -= 1;
+                if result.is_ok() {
+                    live.items.retain(|_, (from, then, _)| from != source || *then == turn);
+                }
+                result
+            }
+        };
+        let ended = live.open == 0;
+        // A world may run the next job at once.
+        drop(state);
+        // At the end, the front end stops to say that it searches.
+        if self.or_tell(result).is_some() || ended {
+            self.later();
+        }
+    }
+
+    /// The items that are only there because of the live search.
+    pub fn live(&self) -> HashSet<ItemId> {
+        let state = self.state.held();
+        let live = state.live.items.keys();
+        live.filter(|id| !state.stays(id) && !state.is_listed(id)).cloned().collect()
+    }
+
+    /// A live search still runs. A change of the catalog follows its end.
+    pub fn searching(&self) -> bool {
+        self.state.held().live.open > 0
+    }
+
+    /// Build the catalog soon. Many calls in a row build it once.
+    pub(super) fn later(self: &Arc<Self>) {
+        if !self.building.swap(true, Ordering::SeqCst) {
+            let host = Arc::clone(self);
+            self.world.spawn(true, Box::new(move || host.rebuild()));
+        }
+    }
+
+    pub(super) fn rebuild(&self) {
+        self.building.store(false, Ordering::SeqCst);
+        let config = self.config();
+        let mut state = self.state.held();
+        state.version += 1;
+        let listed = state.found.iter().flat_map(|found| {
+            let name = found.source.name();
+            found.items.values().map(move |item| (name, item))
+        });
+        let live = state.live.items.values().map(|(source, _, item)| (source.as_str(), item));
+        let kept = state.kept.iter().filter(|(id, _)| state.stays(id));
+        let kept = kept.map(|(_, (source, item))| (source.as_str(), item));
+        let all = listed.chain(live).chain(kept);
+        let mut catalog = catalog::build(all, &state.marks, &config.rules, self.world.now());
+        catalog.version = state.version;
+        let sources = state.found.iter().map(|found| Status {
+            source: found.source.name().to_string(),
+            plugin: found.source.plugin.clone(),
+            items: found.items.len(),
+            loading: found.loading,
+            problem: found.problem.clone(),
+        });
+        catalog.sources = sources.collect();
+        // Inside the lock, so an older build never replaces a newer one.
+        *self.catalog.changed() = Arc::new(catalog);
+        drop(state);
+        self.tell(&Change::Catalog);
+    }
+}

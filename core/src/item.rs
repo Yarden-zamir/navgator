@@ -121,25 +121,25 @@ pub struct Item {
     pub id: ItemId,
     /// The logical parent: a worktree belongs to its repo, wherever its folder
     /// is. An unknown parent makes the item a root.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub parent: Option<ItemId>,
     /// One of `kind` or a word of the plugin.
     pub kind: String,
     pub name: String,
     /// A quiet part before the name, such as the owner of a repo.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub prefix: Option<String>,
     /// One line that says what this is.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub about: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub icon: Option<Icon>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub path: Option<String>,
     /// Its page, such as the repo on GitHub.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub url: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub site: Option<Site>,
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     pub flags: BTreeSet<String>,
@@ -149,11 +149,11 @@ pub struct Item {
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub facts: BTreeMap<String, String>,
     /// Unix seconds.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub changed: Option<i64>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub created: Option<i64>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub opened: Option<i64>,
     #[serde(default)]
     pub tier: Tier,
@@ -219,18 +219,20 @@ impl Item {
         if self.tier == Tier::Here {
             self.flags.remove(flag::REMOTE);
         }
-        for tag in &other.tags {
-            if !self.tags.contains(tag) {
-                self.tags.push(tag.clone());
-            }
-        }
         for (key, value) in &other.facts {
             self.facts.entry(key.clone()).or_insert_with(|| value.clone());
         }
-        for name in &other.same_as {
-            if !self.same_as.contains(name) {
-                self.same_as.push(name.clone());
-            }
+        add_new(&mut self.tags, &other.tags);
+        add_new(&mut self.same_as, &other.same_as);
+        add_new(&mut self.sources, &other.sources);
+    }
+}
+
+/// Add what is not there yet.
+pub(crate) fn add_new(all: &mut Vec<String>, more: &[String]) {
+    for one in more {
+        if !all.contains(one) {
+            all.push(one.clone());
         }
     }
 }
@@ -253,6 +255,8 @@ mod tests {
             assert_eq!(item.other_branch(), None, "no branch");
             item.facts.insert("branch".to_string(), branch.to_string());
             assert_eq!(item.other_branch(), other.then_some(branch), "{name}");
+            item.kind = kind::REPO.to_string();
+            assert_eq!(item.other_branch(), None, "a repo has many");
         }
     }
 }

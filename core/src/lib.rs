@@ -20,7 +20,7 @@ pub mod memory;
 pub mod plugin;
 pub mod problem;
 pub mod query;
-pub mod rank;
+mod rank;
 pub mod rebind;
 pub mod remote;
 pub mod starter;
@@ -29,3 +29,10 @@ pub mod theme;
 pub mod user;
 mod user_preview;
 pub mod world;
+
+/// This name, or the first of `name-2`, `name-3` and so on that is not taken.
+fn free_name(name: &str, taken: impl Fn(&str) -> bool) -> String {
+    let mut all =
+        std::iter::once(name.to_string()).chain((2_u32..).map(|number| format!("{name}-{number}")));
+    all.find(|name| !taken(name)).unwrap_or_default()
+}

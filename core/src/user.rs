@@ -8,46 +8,55 @@ use crate::{
     item::{Item, ItemId},
     plugin::{Action, Effect, Info, Outcome, Outlook, Plugin, Sink, Step, Suggestion, Tab, Values},
     problem::Problem,
-    query::{Around, Query},
     user_preview,
 };
-use std::sync::{Arc, OnceLock, RwLock, Weak};
+use std::sync::{Arc, Weak};
 
 pub use crate::user_preview::{new_preview, NEW_PREVIEW};
 
 pub const ID: &str = "yours";
 
-#[derive(Default)]
-pub struct Yours {
-    config: RwLock<Arc<Config>>,
-    /// Runs programs and writes the config for it.
-    host: OnceLock<Weak<Host>>,
-}
+/// The host has the config, runs programs and knows the time.
+pub(crate) struct Yours(pub(crate) Weak<Host>);
 
 impl Yours {
-    pub(crate) fn serve(&self, host: &Arc<Host>) {
-        // A second host would be a mistake in the code; the first one stays.
-        let _ = self.host.set(Arc::downgrade(host));
+    fn host(&self) -> Result<Arc<Host>, Problem> {
+        self.0.upgrade().ok_or_else(|| Problem::new("The app is about to end"))
     }
 
-    pub(crate) fn host(&self) -> Result<Arc<Host>, Problem> {
-        let host = self.host.get().and_then(Weak::upgrade);
-        host.ok_or_else(|| Problem::new("The app is about to end"))
+    fn config(&self) -> Arc<Config> {
+        self.host().map(|host| host.config()).unwrap_or_default()
     }
 
-    /// The item knows its sources and what is above it.
-    pub(crate) fn applies(&self, when: &str, item: &Item) -> bool {
+    fn applies(&self, when: &str, item: &Item) -> bool {
         let now = self.host().map_or(0, |host| host.world().now());
-        let around = Around { now, ..Around::default() };
-        Query::parse(when).matches(item, around)
+        config::when(when).matches(item, now)
     }
 
-    pub fn set(&self, config: Arc<Config>) {
-        *self.config.write().expect("the lock is fine") = config;
-    }
-
-    pub(crate) fn config(&self) -> Arc<Config> {
-        Arc::clone(&self.config.read().expect("the lock is fine"))
+    fn outcome(&self, item: Option<&Item>, id: &str, values: &Values) -> Result<Outcome, Problem> {
+        if id == NEW_PREVIEW {
+            return user_preview::add(&self.host()?, values);
+        }
+        let config = self.config();
+        let action = config.actions.iter().find(|action| action.id == id);
+        if let (Some(action), Some(item)) = (action, item) {
+            let missing = || Problem::new(format!("{} does not fit this item", action.label));
+            return Ok(Outcome::default().then(action.effect(item).ok_or_else(missing)?));
+        }
+        let recipe = config.create.iter().find(|recipe| recipe.id == id);
+        let recipe = recipe.ok_or_else(|| Problem::new(format!("There is no action {id:?}")))?;
+        let fill = |text: &String| try_fill(text, item, values);
+        let mut parts = recipe.run.iter().map(fill).collect::<Result<Vec<_>, _>>()?.into_iter();
+        let folder = recipe.folder.as_ref().map(fill).transpose()?;
+        let empty = || Problem::new(format!("{} has nothing to run", recipe.label));
+        let program = parts.next().ok_or_else(empty)?;
+        let result = recipe.result(item, values);
+        Ok(Outcome {
+            select: result.as_deref().map(ItemId::path),
+            changed: result.into_iter().collect(),
+            then: Some(Effect::Launch { program, args: parts.collect(), folder }),
+            ..Outcome::default()
+        })
     }
 }
 
@@ -86,6 +95,11 @@ fn try_fill(text: &str, item: Option<&Item>, values: &Values) -> Result<String, 
     Ok(out)
 }
 
+/// All parts of a command.
+pub(crate) fn fill_all(parts: &[String], item: Option<&Item>) -> Option<Vec<String>> {
+    parts.iter().map(|part| fill(part, item, &Values::new())).collect()
+}
+
 fn value(key: &str, item: Option<&Item>, values: &Values) -> Option<String> {
     if let Some(value) = values.get(key) {
         return Some(value.clone());
@@ -104,52 +118,32 @@ fn value(key: &str, item: Option<&Item>, values: &Values) -> Option<String> {
 
 impl UserAction {
     pub fn effect(&self, item: &Item) -> Option<Effect> {
-        let fill = |text: &str| fill(text, Some(item), &Values::new());
+        let fill = |text: &String| fill(text, Some(item), &Values::new());
         if let Some(url) = &self.open {
             return Some(Effect::OpenUrl(fill(url)?));
         }
-        let mut parts = self.run.iter().map(|part| fill(part));
-        let program = parts.next()??;
-        let args = parts.collect::<Option<Vec<_>>>()?;
+        let mut args = fill_all(&self.run, Some(item))?.into_iter();
+        let program = args.next()?;
+        let args = args.collect();
         let folder = match &self.folder {
             Some(folder) => Some(fill(folder)?),
             None => item.path.clone(),
         };
-        Some(if self.terminal {
-            Effect::Terminal { program: Some(program), args, folder }
-        } else {
-            Effect::Launch { program, args, folder }
+        Some(match self.terminal {
+            true => Effect::Terminal { program: Some(program), args, folder },
+            false => Effect::Launch { program, args, folder },
         })
     }
 }
 
-impl UserPreview {
-    fn tab(&self) -> Tab {
-        Tab {
-            id: self.id.clone(),
-            title: self.title.clone(),
-            icon: self.icon.as_deref().map(config::icon),
-            rank: self.rank.unwrap_or(0),
-            promote: self.site.is_some(),
-            ..Tab::default()
-        }
-    }
-}
-
 impl Recipe {
-    fn action(&self) -> Action {
-        Action {
-            id: self.id.clone(),
-            label: self.label.clone(),
-            icon: self.icon.as_deref().map(config::icon),
-            fields: self.fields.clone(),
-            ..Action::default()
-        }
-    }
-
     fn result(&self, near: Option<&Item>, values: &Values) -> Option<String> {
         fill(self.result.as_ref()?, near, values)
     }
+}
+
+fn action(id: &str, label: &str, icon: Option<&String>) -> Action {
+    Action { icon: icon.map(|icon| config::icon(icon)), ..Action::new(id, label, "") }
 }
 
 impl Plugin for Yours {
@@ -163,98 +157,54 @@ impl Plugin for Yours {
     }
 
     fn tabs(&self, item: &Item) -> Vec<Tab> {
-        self.config()
-            .previews
-            .iter()
-            .filter(|preview| self.applies(&preview.when, item) && preview.fits(item))
-            .map(UserPreview::tab)
-            .collect()
+        let config = self.config();
+        let previews = config.previews.iter();
+        let fit = previews.filter(|own| self.applies(&own.when, item) && own.fits(item));
+        let tabs = fit.map(|own| Tab {
+            icon: own.icon.as_deref().map(config::icon),
+            rank: own.rank.unwrap_or(0),
+            promote: own.site.is_some(),
+            ..Tab::new(&own.id, &own.title, "")
+        });
+        tabs.collect()
     }
 
     fn preview(&self, item: &Item, tab: &str, sink: Sink<Doc>) {
         let config = self.config();
-        let preview = config.previews.iter().find(|preview| preview.id == tab);
-        let doc = match preview {
-            Some(preview) => {
-                self.host().and_then(|host| preview.look(item, host.world().as_ref(), &sink.cancel))
-            }
-            None => Err(Problem::new("This preview is not in the config any more")),
-        };
-        sink.done(doc.map(|doc| sink.put(doc)));
+        let own = config.previews.iter().find(|own: &&UserPreview| own.id == tab);
+        let doc = own
+            .ok_or_else(|| Problem::new("This preview is not in the config any more"))
+            .and_then(|own| own.look(item, self.host()?.world().as_ref(), &sink.cancel));
+        sink.end(doc);
     }
 
     fn actions(&self, item: &Item) -> Vec<Action> {
         let config = self.config();
-        let count = config.actions.len() as i32;
-        config
-            .actions
-            .iter()
-            .enumerate()
-            .filter(|(_, action)| self.applies(&action.when, item) && action.effect(item).is_some())
-            .map(|(index, action)| Action {
-                id: action.id.clone(),
-                label: action.label.clone(),
-                icon: action.icon.as_deref().map(config::icon),
-                // Before those of the plugins, in the order of the file.
-                rank: action.rank.unwrap_or(1_000 + count - index as i32),
-                confirm: action.confirm.clone(),
-                ..Action::default()
-            })
-            .collect()
+        // Before those of the plugins, in the order of the file.
+        let ranks = (1_001..=1_000 + config.actions.len() as i32).rev();
+        let all = config.actions.iter().zip(ranks);
+        let fit =
+            all.filter(|(own, _)| self.applies(&own.when, item) && own.effect(item).is_some());
+        let actions = fit.map(|(own, rank)| Action {
+            rank: own.rank.unwrap_or(rank),
+            confirm: own.confirm.clone(),
+            ..action(&own.id, &own.label, own.icon.as_ref())
+        });
+        actions.collect()
     }
 
     fn creators(&self, near: Option<&Item>) -> Vec<Action> {
-        self.config()
-            .create
-            .iter()
-            .filter(|recipe| {
-                recipe.when.is_empty() || near.is_some_and(|item| self.applies(&recipe.when, item))
-            })
-            .map(Recipe::action)
-            .collect()
+        let config = self.config();
+        let fit = config.create.iter().filter(|own| {
+            own.when.is_empty() || near.is_some_and(|item| self.applies(&own.when, item))
+        });
+        let actions = fit
+            .map(|own| action(&own.id, &own.label, own.icon.as_ref()).fields(own.fields.clone()));
+        actions.collect()
     }
 
     fn run(&self, item: Option<&Item>, id: &str, values: &Values, sink: Sink<Step>) {
-        if id == NEW_PREVIEW {
-            let added = self.add_preview(values);
-            return sink.done(added.map(|say| {
-                sink.put(Step::Finished(Outcome { say, ..Outcome::default() }));
-            }));
-        }
-        let config = self.config();
-        let action = config.actions.iter().find(|action| action.id == id);
-        if let (Some(action), Some(item)) = (action, item) {
-            let result = match action.effect(item) {
-                Some(effect) => {
-                    sink.put(Step::Finished(Outcome { then: Some(effect), ..Outcome::default() }));
-                    Ok(())
-                }
-                None => Err(Problem::new(format!("{} does not fit this item", action.label))),
-            };
-            return sink.done(result);
-        }
-        let Some(recipe) = config.create.iter().find(|recipe| recipe.id == id) else {
-            return sink.done(Err(Problem::new(format!("There is no action {id:?}"))));
-        };
-        let fill = |text: &String| try_fill(text, item, values);
-        let parts = recipe.run.iter().map(fill).collect::<Result<Vec<_>, _>>();
-        let folder = recipe.folder.as_ref().map(fill).transpose();
-        let (mut parts, folder) = match (parts, folder) {
-            (Ok(parts), Ok(folder)) => (parts.into_iter(), folder),
-            (Err(problem), _) | (_, Err(problem)) => return sink.done(Err(problem)),
-        };
-        let Some(program) = parts.next() else {
-            let problem = Problem::new(format!("{} has nothing to run", recipe.label));
-            return sink.done(Err(problem));
-        };
-        let result = recipe.result(item, values);
-        sink.put(Step::Finished(Outcome {
-            select: result.as_deref().map(ItemId::path),
-            changed: result.into_iter().collect(),
-            then: Some(Effect::Launch { program, args: parts.collect(), folder }),
-            ..Outcome::default()
-        }));
-        sink.done(Ok(()));
+        sink.finish(self.outcome(item, id, values));
     }
 
     fn suggest(
@@ -276,18 +226,16 @@ impl Plugin for Yours {
             return user_preview::outlook(item, values);
         }
         let config = self.config();
-        let result = config
-            .create
-            .iter()
-            .find(|recipe| recipe.id == id)
-            .and_then(|recipe| recipe.result(item, values));
-        Outlook { result: result.unwrap_or_default(), wrong: Vec::new() }
+        let recipe = config.create.iter().find(|recipe| recipe.id == id);
+        let result = recipe.and_then(|recipe| recipe.result(item, values)).unwrap_or_default();
+        Outlook { result, ..Outlook::default() }
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::{memory::Memory, world::Place};
 
     #[test]
     fn texts_take_the_values_of_the_item() {
@@ -303,7 +251,6 @@ mod tests {
 
     #[test]
     fn an_action_shows_only_where_it_works() {
-        let yours = Yours::default();
         let text = r#"
 [[actions]]
 id = "code"
@@ -320,12 +267,12 @@ when = "lang:rust"
 run = ["cargo", "test"]
 terminal = true
 "#;
-        yours.set(Arc::new(Config::parse(text).expect("valid")));
+        let world = Memory::new(|job| job()).with(Place::Config, config::FILE, text);
+        let host = Host::start(Arc::new(world), Vec::new());
         let mut item = Item::new(ItemId::path("/c/tide"), "repo", "tide");
         item.path = Some("/c/tide".to_string());
         let ids = |item: &Item| {
-            let mut actions = yours.actions(item);
-            actions.sort_by_key(|action| -action.rank);
+            let actions = host.actions(item);
             actions.into_iter().map(|action| action.id).collect::<Vec<_>>()
         };
         assert_eq!(ids(&item), ["code"]);

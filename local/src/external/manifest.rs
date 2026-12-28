@@ -3,7 +3,7 @@ use navgator_core::{
     config,
     item::{Icon, Item},
     plugin::{Action, Info, Outlook, Tab, Values, PROTOCOL},
-    query::{Around, Query},
+    query::Query,
     starter::valid_id,
     user::fill,
 };
@@ -67,9 +67,7 @@ pub(super) fn fitting<'a, T: Clone + 'a>(
     entries: impl IntoIterator<Item = &'a Entry<T>>,
     item: Option<&Item>,
 ) -> Vec<T> {
-    let around = Around { now: now(), ..Around::default() };
-    let fits =
-        |when: &Query| when.is_empty() || item.is_some_and(|item| when.matches(item, around));
+    let fits = |when: &Query| when.is_empty() || item.is_some_and(|item| when.matches(item, now()));
     let entries = entries.into_iter().filter(|entry| fits(&entry.when));
     entries.map(|entry| entry.value.clone()).collect()
 }

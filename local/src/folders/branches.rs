@@ -6,7 +6,7 @@ use crate::git::read::{Layout, Repo};
 use navgator_core::{
     item::{flag, kind, Item, ItemId},
     plugin::Cancel,
-    query::{Around, Query, Test},
+    query::Query,
 };
 use std::{
     cmp::Reverse,
@@ -27,15 +27,12 @@ pub fn search(
 ) -> Vec<Item> {
     let query = Query::parse(text);
     let words = query.words().map(str::to_lowercase).collect::<Vec<_>>();
-    let asked = query.terms.iter().filter(|term| !term.not).any(|term| match &term.test {
-        Test::Kind(kinds) => kinds.iter().any(|one| one == kind::BRANCH),
-        Test::Is(one) => one == kind::BRANCH,
-        _ => false,
+    let asked = query.terms.iter().any(|term| {
+        !term.not && ["is:", "kind:"].iter().any(|key| term.test.asks(key, kind::BRANCH))
     });
     if !asked && !words.iter().any(|word| word.chars().count() >= LETTERS) {
         return Vec::new();
     }
-    let sources = [source.to_string()];
     let mut found = Vec::new();
     // Two clones of one repo share their branches: a branch that is open in
     // one of them needs no worktree in the other. The clone where the user
@@ -67,7 +64,6 @@ pub fn search(
         };
         let prefix = parent.prefix.as_ref().map(|prefix| prefix.trim_end_matches('/').to_string());
         let above = Vec::from_iter(prefix.into_iter().chain([parent.name.clone()]));
-        let around = Around { now: 0, sources: &sources, above: &above };
         let place = above.join("/").to_lowercase();
         let fits = |branch: &str| {
             let branch = branch.to_lowercase();
@@ -80,8 +76,10 @@ pub fn search(
             if !fits(&branch) || seen.contains(&branch) {
                 continue;
             }
-            let item = item(repo, parent, remote.as_deref(), &branch);
-            if query.filters(&item, around) {
+            let mut item = item(repo, parent, remote.as_deref(), &branch);
+            item.sources.push(source.to_string());
+            item.above.clone_from(&above);
+            if query.filters(&item, 0) {
                 found.push(item);
                 seen.insert(branch);
             }

@@ -34,8 +34,8 @@ fn words(query: &Query) -> Option<(String, Vec<String>)> {
                     false => text.clone(),
                 });
             }
-            Test::Below(owner) => owners.push(owner.clone()),
-            Test::Fact { key, op: Op::Is, values } if key == "lang" => {
+            Test::Says { key, values, .. } if key == "@" => owners.extend(values.clone()),
+            Test::Says { key, op: Op::Is, values } if key == "lang:" => {
                 words.extend(values.iter().map(|lang| format!("language:\"{lang}\"")));
             }
             // The list itself applies the rest.

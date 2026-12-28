@@ -31,11 +31,10 @@ pub enum Block {
     /// `base` completes relative links and pictures.
     Markdown {
         text: String,
-        #[serde(default)]
         base: Option<String>,
         /// The folder on this disk whose files the text may show as pictures.
         /// Without one it shows no file at all, whatever it names.
-        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[serde(skip_serializing_if = "Option::is_none")]
         pictures: Option<String>,
     },
     /// Short pairs in one line, such as language and stars.
@@ -48,7 +47,6 @@ pub enum Block {
     },
     /// Rows that lead somewhere.
     Rows {
-        #[serde(default)]
         title: Option<String>,
         rows: Vec<Row>,
     },
@@ -85,7 +83,6 @@ impl Block {
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Fact {
-    #[serde(default)]
     pub icon: Option<Icon>,
     pub text: String,
 }
@@ -138,14 +135,11 @@ pub enum Tone {
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct Row {
-    #[serde(default)]
     pub icon: Option<Icon>,
     pub text: String,
-    #[serde(default)]
     pub about: Option<String>,
     #[serde(default)]
     pub tone: Tone,
-    #[serde(default)]
     pub to: Option<Link>,
 }
 
@@ -190,7 +184,6 @@ impl Link {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Node {
     pub name: String,
-    #[serde(default)]
     pub path: Option<String>,
     #[serde(default)]
     pub folder: bool,

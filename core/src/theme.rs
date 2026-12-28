@@ -20,38 +20,21 @@ const BUILTIN_TOML: &[&str] = &[
 
 /// An opaque sRGB color, written as `#RRGGBB` in TOML.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
-pub struct Color {
-    pub r: u8,
-    pub g: u8,
-    pub b: u8,
-}
+pub struct Color(u32);
 
 impl Color {
-    pub const fn rgb(r: u8, g: u8, b: u8) -> Self {
-        Self { r, g, b }
-    }
-
-    pub const fn from_u32(value: u32) -> Self {
-        Self {
-            r: ((value >> 16) & 0xFF) as u8,
-            g: ((value >> 8) & 0xFF) as u8,
-            b: (value & 0xFF) as u8,
-        }
-    }
-
-    pub const fn to_u32(self) -> u32 {
-        ((self.r as u32) << 16) | ((self.g as u32) << 8) | (self.b as u32)
+    pub fn to_u32(self) -> u32 {
+        self.0
     }
 
     pub fn parse(hex: &str) -> Result<Self, String> {
         let digits =
             hex.strip_prefix('#').ok_or_else(|| format!("color {hex:?} must start with '#'"))?;
-        if digits.len() != 6 || !digits.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+        if digits.len() != 6 || digits.starts_with('+') {
             return Err(format!("color {hex:?} must be #RRGGBB"));
         }
-        let value = u32::from_str_radix(digits, 16)
-            .map_err(|_| format!("color {hex:?} is not valid hex"))?;
-        Ok(Self::from_u32(value))
+        let value = u32::from_str_radix(digits, 16);
+        value.map(Self).map_err(|_| format!("color {hex:?} must be #RRGGBB"))
     }
 
     /// Relative luminance per WCAG 2.1.
@@ -64,7 +47,8 @@ impl Color {
                 ((value + 0.055) / 1.055).powf(2.4)
             }
         };
-        0.2126 * channel(self.r) + 0.7152 * channel(self.g) + 0.0722 * channel(self.b)
+        let [_, red, green, blue] = self.0.to_be_bytes().map(channel);
+        0.2126 * red + 0.7152 * green + 0.0722 * blue
     }
 
     /// WCAG 2.1 contrast ratio of two opaque colors (1.0 to 21.0).
@@ -77,7 +61,7 @@ impl Color {
 
 impl fmt::Display for Color {
     fn fmt(&self, out: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(out, "#{:02X}{:02X}{:02X}", self.r, self.g, self.b)
+        write!(out, "#{:06X}", self.0)
     }
 }
 
@@ -281,14 +265,7 @@ pub fn copy(theme: &Theme, id: &str, name: &str) -> Result<String, Problem> {
 
 /// A free name for a copy of `id`: `quiet-copy`, then `quiet-copy-2`.
 pub fn copy_id(id: &str, taken: impl Fn(&str) -> bool) -> String {
-    let first = format!("{id}-copy");
-    if !taken(&first) {
-        return first;
-    }
-    (2..)
-        .map(|number| format!("{first}-{number}"))
-        .find(|id| !taken(id))
-        .expect("there is always another number")
+    crate::free_name(&format!("{id}-copy"), taken)
 }
 
 /// Parse a theme from TOML text.
@@ -309,10 +286,8 @@ pub fn find(id: &str) -> Option<Theme> {
 
 /// Find a theme by id in `custom` first, then built-ins, falling back to Quiet.
 pub fn resolve(id: &str, custom: &[Theme]) -> Theme {
-    if let Some(theme) = custom.iter().find(|theme| theme.id.eq_ignore_ascii_case(id)) {
-        return theme.clone();
-    }
-    find(id).unwrap_or_else(|| parse(BUILTIN_TOML[0]).expect("quiet theme is valid"))
+    let own = custom.iter().find(|theme| theme.id.eq_ignore_ascii_case(id));
+    own.cloned().or_else(|| find(id)).unwrap_or_else(|| builtin().remove(0))
 }
 
 /// The hue of a tag (0.0..1.0): FNV-1a over its bytes, matching the other front ends.
@@ -328,72 +303,46 @@ mod tests {
     use super::*;
 
     #[test]
-    fn all_five_builtin_themes_parse_and_roundtrip() {
+    fn the_built_in_themes_are_whole_and_easy_to_read() {
         let themes = builtin();
-        let ids: Vec<&str> = themes.iter().map(|theme| theme.id.as_str()).collect();
-        assert_eq!(ids, ["quiet", "neo-brutalism", "console", "catppuccin", "tokyo-night"]);
+        let ids = themes.iter().map(|theme| theme.id.as_str());
+        assert!(ids.eq(["quiet", "neo-brutalism", "console", "catppuccin", "tokyo-night"]));
         for theme in &themes {
-            assert!(!theme.name.is_empty(), "{} has a name", theme.id);
-            assert!(!theme.license.is_empty(), "{} has a license", theme.id);
-            let serialized = toml::to_string(theme).expect("serializes");
-            let parsed = parse(&serialized).expect("re-parses");
-            assert_eq!(&parsed, theme, "roundtrip {}", theme.id);
+            assert!(!theme.name.is_empty() && !theme.license.is_empty(), "{}", theme.id);
+            assert_eq!(faint(theme), [], "{}", theme.id);
         }
-    }
-
-    #[test]
-    fn text_has_enough_contrast_in_every_builtin_theme() {
-        for theme in builtin() {
-            for dark in [false, true] {
-                let palette = theme.palette(dark);
-                for (name, text, fill) in palette.text_pairs() {
-                    let ratio = text.contrast(fill);
-                    assert!(
-                        ratio >= 4.5,
-                        "{} {name} dark={dark} is {ratio:.2} ({text} on {fill})",
-                        theme.id
-                    );
-                }
-            }
-        }
-    }
-
-    #[test]
-    fn resolve_prefers_custom_and_falls_back_to_quiet() {
-        let mut custom = find("catppuccin").expect("catppuccin exists");
-        custom.id = "custom-pastel".to_string();
-        custom.name = "Custom Pastel".to_string();
-
-        assert_eq!(resolve("custom-pastel", &[custom.clone()]).id, "custom-pastel");
-        assert_eq!(resolve("TOKYO-NIGHT", &[custom.clone()]).id, "tokyo-night");
-        assert_eq!(resolve("missing-theme", &[custom]).id, "quiet");
     }
 
     #[test]
     fn a_copy_is_a_theme_of_its_own() {
-        let quiet = find("quiet").expect("it is built in");
-        let taken = ["quiet-copy"];
-        let id = copy_id("quiet", |id| taken.contains(&id));
-        assert_eq!(id, "quiet-copy-2");
-        let mut copy = parse(&copy(&quiet, &id, "Mine").expect("it writes")).expect("it reads");
-        assert_eq!((copy.id.as_str(), copy.name.as_str()), (&*id, "Mine"));
-        assert_eq!((&copy.light, &copy.shape), (&quiet.light, &quiet.shape));
-        assert!(faint(&copy).is_empty());
-        copy.dark.muted = copy.dark.surface;
+        let quiet = find("Quiet").expect("it is built in");
+        assert_eq!(copy_id("quiet", |id| id == "quiet-copy"), "quiet-copy-2");
+        let text = copy(&quiet, "mine", "Mine").expect("it writes");
+        let mut copy = parse(&text).expect("it reads");
+        assert_eq!((copy.id.as_str(), copy.name.as_str()), ("mine", "Mine"));
+        assert_eq!(
+            (&copy.light, &copy.dark, &copy.shape),
+            (&quiet.light, &quiet.dark, &quiet.shape)
+        );
+        for (id, found) in [("mine", "mine"), ("TOKYO-NIGHT", "tokyo-night"), ("gone", "quiet")] {
+            assert_eq!(resolve(id, std::slice::from_ref(&copy)).id, found);
+        }
+        // A contrast of 4.
+        copy.dark.surface = Color(0xFFFFFF);
+        copy.dark.muted = Color(0x808080);
         assert!(faint(&copy).iter().any(|(name, dark, _)| *name == "muted/surface" && *dark));
     }
 
     #[test]
-    fn invalid_color_or_toml_returns_problem() {
-        assert!(Color::parse("123456").is_err());
-        assert!(Color::parse("#12345").is_err());
-        assert!(Color::parse("#ZZZZZZ").is_err());
-        let problem = parse("id = 42").expect_err("invalid theme");
-        assert!(problem.title.contains("theme"));
+    fn a_tag_keeps_its_color() {
+        assert_eq!((tag_hue("maps") * 360.0).round(), 126.0);
     }
 
     #[test]
-    fn tag_hue_matches_fnv1a() {
-        assert_eq!(tag_hue("a"), (0xe40c_292c_u32 % 360) as f32 / 360.0);
+    fn a_mistake_in_a_theme_says_so() {
+        for color in ["123456", "#12345", "#ZZZZZZ", "#+12345"] {
+            assert!(Color::parse(color).is_err(), "{color}");
+        }
+        assert!(parse("id = 42").expect_err("no theme").title.contains("theme"));
     }
 }

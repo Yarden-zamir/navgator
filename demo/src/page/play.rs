@@ -10,7 +10,7 @@ use navgator_core::{
         Action, Batch, Info, Outcome, Outlook, Plugin, Scan, Sink, Step, Suggestion, Tab, Values,
     },
     problem::Problem,
-    query::{Around, Query},
+    query::Query,
     user::fill,
 };
 use serde::Deserialize;
@@ -48,8 +48,9 @@ struct Entry<T> {
 impl<T> Entry<T> {
     fn fits(&self, item: &Item) -> bool {
         let start = item.id.as_str().split(':').next().unwrap_or_default();
-        let around = Around { now: NOW, sources: &[start.to_string()], ..Around::default() };
-        Query::parse(&self.when).matches(item, around)
+        // A new item can have no source yet.
+        let item = Item { sources: vec![start.to_string()], ..item.clone() };
+        Query::parse(&self.when).matches(&item, NOW)
     }
 }
 

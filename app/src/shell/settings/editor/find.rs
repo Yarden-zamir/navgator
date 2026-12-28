@@ -98,7 +98,7 @@ impl Editor {
                 Some(HiddenReason::UserMark) => "you hid it".to_string(),
                 Some(HiddenReason::Below(above)) => format!("{above} is hidden"),
                 None if entry.hidden => String::new(),
-                None => match entry.above.last() {
+                None => match entry.item.above.last() {
                     Some(above) => format!("it shows, inside {above}"),
                     None => "it shows".to_string(),
                 },

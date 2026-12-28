@@ -166,7 +166,6 @@ fn of_item(mac: Mac, cmd: &str, args: &[String], fresh: bool) -> Said {
             let mut data = json!(item);
             data["note"] = json!(entry.note);
             data["hidden"] = json!(entry.hidden);
-            data["sources"] = json!(entry.sources);
             Some(data.to_string())
         }
         ("actions", []) => Some(serde_json::to_string(&action::all(host, Some(item)))?),
@@ -223,7 +222,7 @@ fn rows(host: &Host, text: String) -> Vec<Value> {
         _ => None,
     });
     entries
-        .filter(|e| query.filters(&e.item, e.around(ask.now)) && (!e.hidden || !query.is_empty()))
+        .filter(|e| query.filters(&e.item, ask.now) && (!e.hidden || !query.is_empty()))
         .map(|e| json!(&e.item))
         .collect()
 }

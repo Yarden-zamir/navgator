@@ -120,7 +120,7 @@ impl Shell {
             return self.say("Nothing is selected", window, cx);
         };
         let above =
-            self.host.catalog().get(&target.id).and_then(|entry| entry.above.last().cloned());
+            self.host.catalog().get(&target.id).and_then(|entry| entry.item.above.last().cloned());
         let title = match above {
             Some(above) => format!("{above} / {}", target.name),
             None => target.name.clone(),

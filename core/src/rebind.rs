@@ -3,7 +3,7 @@
 
 pub use crate::command::Bound;
 use crate::command::{Chord, Command, Keymap, Where};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 pub type Keys = BTreeMap<String, String>;
 
@@ -33,6 +33,14 @@ pub struct Owner {
     pub bound: Bound,
     /// It keeps the key in its place, whoever else gets it.
     pub stays: bool,
+}
+
+/// An action has none.
+fn built_in(bound: &Bound) -> Vec<Chord> {
+    match bound {
+        Bound::Command(command) => Keymap::built_in(*command),
+        Bound::Action(_) | Bound::Off => Vec::new(),
+    }
 }
 
 /// Commands of everywhere that also work in menus, forms and the settings.
@@ -100,9 +108,7 @@ fn forget(keys: &mut Keys, chord: &Chord) {
 /// Give a key to a command or an action. Who had it before loses it.
 pub fn bind(keys: &mut Keys, chord: &Chord, wanted: &Bound) {
     forget(keys, chord);
-    let known =
-        matches!(wanted, Bound::Command(command) if Keymap::built_in(*command).contains(chord));
-    if !known {
+    if !built_in(wanted).contains(chord) {
         keys.insert(chord.to_string(), name(wanted).to_string());
     }
 }
@@ -110,12 +116,7 @@ pub fn bind(keys: &mut Keys, chord: &Chord, wanted: &Bound) {
 /// Whether [`unbind`] can do it. "off" does not reach into menus and forms, so
 /// their built-in keys stay.
 pub fn can_unbind(chord: &Chord, from: &Bound) -> bool {
-    match from {
-        Bound::Command(command) if command.place().is_above() => {
-            !Keymap::built_in(*command).contains(chord)
-        }
-        _ => true,
-    }
+    !place(from).is_above() || !built_in(from).contains(chord)
 }
 
 /// Take a key away from what has it.
@@ -134,26 +135,18 @@ pub fn unbind(keys: &mut Keys, chord: &Chord, from: &Bound) {
     }
 }
 
-/// Back to the built-in keys. An action has none.
+/// Back to the built-in keys.
 pub fn reset(keys: &mut Keys, bound: &Bound) {
     keys.retain(|_, have| have != name(bound));
-    if let Bound::Command(command) = bound {
-        for chord in Keymap::built_in(*command) {
-            forget(keys, &chord);
-        }
+    for chord in built_in(bound) {
+        forget(keys, &chord);
     }
 }
 
 /// It has other keys than the built-in ones.
 pub fn is_changed(keymap: &Keymap, bound: &Bound) -> bool {
-    let mut now = keymap.chords(bound).into_iter().cloned().collect::<Vec<_>>();
-    let mut before = match bound {
-        Bound::Command(command) => Keymap::built_in(*command),
-        _ => Vec::new(),
-    };
-    now.sort();
-    before.sort();
-    now != before
+    let before = built_in(bound);
+    keymap.chords(bound).into_iter().collect::<BTreeSet<_>>() != before.iter().collect()
 }
 
 #[cfg(test)]
@@ -170,72 +163,62 @@ mod tests {
         chords.into_iter().map(Chord::to_string).collect()
     }
 
+    /// Who has the key, and whether it stays there.
+    fn who(keys: &Keys, key: &str, wanted: &Bound) -> Vec<(String, bool)> {
+        let owners = taken(keys, &chord(key), wanted).into_iter();
+        owners.map(|owner| (name(&owner.bound).to_string(), owner.stays)).collect()
+    }
+
     #[test]
     fn a_key_moves_and_comes_back() {
         let mut keys = Keys::new();
         let themes = Bound::Command(Command::Themes);
-        let key = chord("cmd+k");
-        let owner = |at, command, stays| Owner { at, bound: Bound::Command(command), stays };
-        assert_eq!(
-            taken(&keys, &key, &themes),
-            [owner(Where::Always, Command::Actions, false)],
-            "the other side of the conflict"
-        );
-        bind(&mut keys, &key, &themes);
+        bind(&mut keys, &chord("cmd+k"), &themes);
         assert_eq!(shown(&keys, Command::Themes), ["cmd+k", "cmd+t"]);
         assert_eq!(shown(&keys, Command::Actions), ["ctrl+enter"]);
-        let keymap = Keymap::with(&keys).expect("valid");
-        assert!(is_changed(&keymap, &themes));
-
+        assert!(is_changed(&Keymap::with(&keys).expect("valid"), &themes));
         reset(&mut keys, &Bound::Command(Command::Actions));
         assert!(keys.is_empty(), "{keys:?}");
-        assert_eq!(shown(&keys, Command::Themes), ["cmd+t"]);
+        assert!(!is_changed(&Keymap::default(), &themes));
     }
 
     #[test]
     fn a_built_in_key_goes_only_with_a_word() {
+        let (actions, themes) = (Command::Actions, Bound::Command(Command::Themes));
         let mut keys = Keys::from([("Command+J".to_string(), "actions".to_string())]);
-        unbind(&mut keys, &chord("cmd+j"), &Bound::Command(Command::Actions));
+        unbind(&mut keys, &chord("cmd+j"), &Bound::Command(actions));
         assert!(keys.is_empty(), "it was only in the config");
-        unbind(&mut keys, &chord("cmd+t"), &Bound::Command(Command::Themes));
+        unbind(&mut keys, &chord("cmd+t"), &themes);
         assert_eq!(keys["cmd+t"], "off");
         assert!(shown(&keys, Command::Themes).is_empty());
-        bind(&mut keys, &chord("cmd+t"), &Bound::Command(Command::Themes));
+        bind(&mut keys, &chord("cmd+t"), &themes);
         assert!(keys.is_empty(), "the built-in key needs no word");
-    }
-
-    #[test]
-    fn places_that_never_meet_share_a_key() {
-        let keys = Keys::new();
         let menu = Bound::Command(Command::MenuPick);
-        assert!(taken(&keys, &chord("cmd+k"), &menu).is_empty());
-        let open = Bound::Action("open-t3".to_string());
-        let enter = taken(&keys, &chord("enter"), &open);
-        assert_eq!(enter.len(), 1, "{enter:?}");
-        assert_eq!((enter[0].at, &enter[0].bound), (Where::List, &Bound::Command(Command::Open)));
-        assert!(!can_unbind(&chord("enter"), &menu));
-        assert!(can_unbind(&chord("ctrl+m"), &menu));
+        assert!(!can_unbind(&chord("enter"), &menu) && can_unbind(&chord("ctrl+m"), &menu));
     }
 
     #[test]
-    fn places_that_meet_say_who_stays() {
+    fn a_key_says_who_loses_it_and_who_stays() {
         let command = Bound::Command;
-        let who = |keys: &Keys, key: &str, wanted: Command| {
-            let all = taken(keys, &chord(key), &command(wanted)).into_iter();
-            all.map(|one| (name(&one.bound).to_string(), one.stays)).collect::<Vec<_>>()
-        };
-        let one = |name: &str, stays| vec![(name.to_string(), stays)];
-        let none = Keys::new();
-        // The settings take the keys of a menu, and theirs win.
-        assert_eq!(who(&none, "cmd+z", Command::MenuUp), one("undo", true));
-        assert_eq!(who(&none, "cmd+e", Command::Undo), one("edit-entry", true));
-        // The zoom works above the panes too.
-        assert_eq!(who(&none, "cmd+-", Command::MenuUp), one("smaller", true));
-        assert_eq!(who(&none, "cmd+z", Command::Bigger), one("undo", true));
-        // The config has one word for a key, so the one before loses it.
         let undo = Keys::from([("cmd+t".to_string(), "undo".to_string())]);
-        assert_eq!(who(&undo, "cmd+t", Command::Sort)[0].0, "themes");
-        assert!(who(&undo, "cmd+t", Command::Sort).contains(&("undo".into(), false)));
+        let none = Keys::new();
+        for (keys, key, wanted, owners) in [
+            (&none, "cmd+k", command(Command::Themes), vec![("actions", false)]),
+            (&none, "enter", Bound::Action("open-t3".to_string()), vec![("open", false)]),
+            // Places that never meet share a key.
+            (&none, "cmd+k", command(Command::MenuPick), vec![]),
+            // The settings take the keys of a menu, and theirs win.
+            (&none, "cmd+z", command(Command::MenuUp), vec![("undo", true)]),
+            (&none, "cmd+e", command(Command::Undo), vec![("edit-entry", true)]),
+            // The zoom works above the panes too.
+            (&none, "cmd+-", command(Command::MenuUp), vec![("smaller", true)]),
+            (&none, "cmd+z", command(Command::Bigger), vec![("undo", true)]),
+            // The config has one word for a key, so the one before loses it.
+            (&undo, "cmd+t", command(Command::Sort), vec![("themes", false), ("undo", false)]),
+        ] {
+            let owners = owners.into_iter().map(|(name, stays)| (name.to_string(), stays));
+            assert!(who(keys, key, &wanted).into_iter().eq(owners), "{key} for {wanted:?}");
+        }
         // Taking it away again leaves the panes their key.
         let mut keys = undo;
         unbind(&mut keys, &chord("cmd+t"), &command(Command::Undo));
@@ -244,15 +227,15 @@ mod tests {
 
     #[test]
     fn a_keystroke_counts_under_each_of_its_names() {
-        let both = [chord("cmd+shift+="), chord("cmd++")];
-        let themes = Bound::Command(Command::Themes);
-        let (key, owners) = pick(&Keys::new(), &both, &themes).expect("a name");
-        assert_eq!((key, owners.len()), (chord("cmd++"), 1));
         let off = Keys::from([("cmd+shift+=".to_string(), OFF.to_string())]);
-        let (key, owners) = pick(&off, &both, &themes).expect("a name");
-        assert_eq!((key, owners.len()), (chord("cmd+shift+="), 0));
-        let free = [chord("cmd+shift+8"), chord("cmd+*")];
-        let (key, owners) = pick(&Keys::new(), &free, &themes).expect("a name");
-        assert_eq!((key, owners.len()), (chord("cmd+shift+8"), 0));
+        for (keys, names, picked, owners) in [
+            (Keys::new(), ["cmd+shift+=", "cmd++"], "cmd++", 1),
+            (off, ["cmd+shift+=", "cmd++"], "cmd+shift+=", 0),
+            (Keys::new(), ["cmd+shift+8", "cmd+*"], "cmd+shift+8", 0),
+        ] {
+            let themes = Bound::Command(Command::Themes);
+            let (key, taken) = pick(&keys, &names.map(chord), &themes).expect("a name");
+            assert_eq!((key, taken.len()), (chord(picked), owners));
+        }
     }
 }

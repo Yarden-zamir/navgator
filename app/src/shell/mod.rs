@@ -882,13 +882,12 @@ impl Shell {
         let query = Query::parse(&text);
         let letters = query.words().collect::<Vec<_>>().join(" ").chars().count();
         // An owner is enough: the sources know what else they have.
-        let owner = |term: &Term| !term.not && matches!(term.test, Test::Below(_));
+        let owner =
+            |term: &Term| !term.not && matches!(&term.test, Test::Says { key, .. } if key == "@");
         let asks = letters >= SHORTEST || query.terms.iter().any(owner);
         // Checkouts that nobody used for long get their look when the user asks
         // for changes. Nothing on GitHub has any, so the rest stays out of it.
-        let changes = query.terms.into_iter().find(
-            |term| matches!(&term.test, Test::Is(flag) if flag.eq_ignore_ascii_case(flag::DIRTY)),
-        );
+        let changes = query.terms.into_iter().find(|term| term.test.asks("is:", flag::DIRTY));
         let changes = changes.map(|term| term.to_string());
         self._live = Some(cx.spawn_in(window, async move |this, cx| {
             cx.background_executor().timer(Duration::from_millis(300)).await;
