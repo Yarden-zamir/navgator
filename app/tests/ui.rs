@@ -325,6 +325,8 @@ impl Ui {
         {
             self.config("");
         }
+        // What a check left running shows in the footer.
+        take(&self.plugin.waiting).iter().for_each(|sink| end(sink, Outcome::default()));
         self.hold(Modifiers::default());
         self.with(|shell, window, cx| {
             shell.overlay = None;
