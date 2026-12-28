@@ -161,13 +161,15 @@ impl Strip {
         }
     }
 
-    /// Fill in what is known about each tab, before any of them is selected.
+    /// Fill in what is known about each tab. One after the other, so the first
+    /// tab that shows is selected, and one that is known comes beside it.
     pub fn know(&mut self, known: impl Fn(&TabOf) -> Option<Arc<Doc>>) {
-        self.change(|strip| {
-            for slot in &mut strip.slots {
+        for at in 0..self.slots.len() {
+            self.change(|strip| {
+                let slot = &mut strip.slots[at];
                 slot.doc = known(&slot.of);
-            }
-        });
+            });
+        }
     }
 
     pub fn change_slot(&mut self, key: &str, change: impl FnOnce(&mut Slot)) {
@@ -375,6 +377,13 @@ mod tests {
         strip.pick(1);
         answer(&mut strip, "p/maybe2", None, true);
         assert_eq!(show(&strip), "*readme", "the neighbor of a tab that is gone");
+    }
+
+    #[test]
+    fn a_known_tab_does_not_take_the_place_of_the_first_one() {
+        let mut strip = Strip::new(["maybe", "maybe2", "readme"].map(tab).into());
+        strip.know(|of| Some(Arc::new(Doc::of(note().filter(|_| of.tab.id == "maybe2")))));
+        assert_eq!(show(&strip), "maybe2 *readme");
     }
 
     #[test]

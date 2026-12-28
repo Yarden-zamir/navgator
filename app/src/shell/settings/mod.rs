@@ -31,6 +31,7 @@ use keymap::Recording;
 use later::Later;
 use navgator_core::{
     command::Chord,
+    config::Config,
     host::{Brings, Host},
     item::{Item, ItemId},
     plugin::Effect,
@@ -118,6 +119,8 @@ pub struct Page {
     pub search: Entity<InputState>,
     text: String,
     pub parts: Vec<Part>,
+    /// The config that the parts show.
+    shown: Arc<Config>,
     /// The part with the selected row.
     pub at: usize,
     pub editor: Option<Entity<Editor>>,
@@ -179,6 +182,7 @@ impl Page {
             search,
             text: String::new(),
             parts: Vec::new(),
+            shown: Arc::default(),
             at: 0,
             editor: None,
             edited: Row::default(),
@@ -289,6 +293,7 @@ impl Page {
     /// form.
     pub fn refresh(&mut self, cx: &mut Context<Self>) {
         let selected = self.row().cloned();
+        self.shown = self.host.config();
         self.parts = if self.searches() { self.found() } else { self.build(self.section) };
         let known = selected.and_then(|row| self.again(&row));
         let near = || self.next(self.at, 1).or_else(|| self.next(self.at, -1));
@@ -403,7 +408,8 @@ impl Page {
         let Some(Entry { list, at, was }) = self.row().and_then(|row| row.entry.clone()) else {
             return;
         };
-        let all = entries(&self.host.config(), list);
+        // The neighbor that the user sees, which can be gone by now.
+        let all = entries(&self.shown, list);
         let Some(other) = at.checked_add_signed(by).and_then(|at| all.get(at)) else {
             return;
         };

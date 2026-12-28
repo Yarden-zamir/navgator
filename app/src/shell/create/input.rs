@@ -51,8 +51,8 @@ pub fn classify(text: &str) -> Detected {
     let text = text.trim();
     let is = |badge, kinds: &[InputKind]| Detected { kinds: kinds.to_vec(), badge: Some(badge) };
     if let Some(("http" | "https" | "ssh" | "git", rest)) = text.split_once("://") {
-        let rest = rest.to_ascii_lowercase();
-        let has = |parts: &[&str]| parts.iter().any(|part| rest.contains(part));
+        let (whole, rest) = (text.to_ascii_lowercase(), rest.to_ascii_lowercase());
+        let has = |parts: &[&str]| parts.iter().any(|part| whole.contains(part));
         return if has(&["/pull/", "/pulls/", "/merge_requests/"]) {
             is("Pull request", &[Pull, Url, Repo])
         } else if has(&["/issues/"]) {
@@ -148,6 +148,8 @@ mod tests {
             ("https://github.com/acorn/tidepool/pull/12", &[Pull, Url, Repo][..], 0),
             ("https://github.com/acorn/tidepool/issues/7", &[Issue, Url, Repo], 2),
             ("https://github.com/acorn/tidepool", &[Repo, Url], 2),
+            ("https://pull/7", &[Pull, Url, Repo], 0),
+            ("https://issues/7", &[Issue, Url, Repo], 2),
             ("https://acorn.dev/tidepool", &[Url], 2),
             ("https://acorn.dev/tidepool.git", &[Repo, Url], 2),
             ("git@github.com:acorn/tidepool.git", &[Repo, Url], 2),

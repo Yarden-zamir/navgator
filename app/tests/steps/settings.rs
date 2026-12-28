@@ -601,6 +601,19 @@ pub fn hidden(_: &mut Ui) {
     assert_eq!(look(&mut page, "submarine"), "No source brings this: see the sources");
     page.keys("enter");
     assert_eq!(page.section(), Section::Sources);
+
+    // Enter does what the answer on the screen says, also when it is old.
+    page.open(Section::Rules);
+    page.go("lookup", "enter");
+    look(&mut page, "wre");
+    page.keys("enter");
+    assert_eq!(look(&mut page, "wre"), "harbor-labs/wreck: it shows");
+    let wreck = page.form(|form| ItemId::new(&form.fields.suggestions.all[0].value));
+    page.host.mark(&wreck, |mark| mark.hidden = None).expect("it writes");
+    page.settle();
+    assert!(!page.lists("wreck"));
+    page.keys("enter");
+    assert_eq!(page.host.marked(&wreck).hidden, None);
 }
 
 pub fn own(_: &mut Ui) {
@@ -929,6 +942,15 @@ pub fn another_order(_: &mut Ui) {
     // Once the app hears of it, the selection is where its entry is.
     page.saved_elsewhere(&more, true);
     assert_eq!(page.selected(), "source:2");
+
+    // The app knows of another neighbor, but the rows on the screen do not.
+    let mut page = at(Section::Sources);
+    page.go("source:1", "");
+    let other = CONFIG.replacen("plugin = \"demo\"", "plugin = \"harbor\"\npath = \"~/other\"", 1);
+    page.saved_elsewhere(&other, false);
+    page.host.reload_config().expect("valid");
+    page.keys("alt-up");
+    assert_eq!(page.file(), other);
 }
 
 pub fn keys_of_others(_: &mut Ui) {

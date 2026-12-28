@@ -25,10 +25,14 @@ pub struct Trial {
     turn: u64,
     pub loading: bool,
     pub problem: Option<Problem>,
-    items: Vec<Item>,
-    seen: BTreeSet<ItemId>,
+    /// Counted as they come, since a large source brings many and each drawing
+    /// tells about them.
+    kinds: BTreeMap<String, BTreeSet<ItemId>>,
     /// What the list has already.
     known: BTreeSet<ItemId>,
+    /// What it does not have, and the names of the first ones.
+    new: BTreeSet<ItemId>,
+    names: Vec<String>,
     cancel: Cancel,
 }
 
@@ -45,9 +49,10 @@ impl Trial {
             turn: TURN.fetch_add(1, Ordering::Relaxed),
             loading: true,
             problem: None,
-            items: Vec::new(),
-            seen: BTreeSet::new(),
+            kinds: BTreeMap::new(),
             known,
+            new: BTreeSet::new(),
+            names: Vec::new(),
             cancel: Cancel::default(),
         }
     }
@@ -55,8 +60,14 @@ impl Trial {
     fn hear(&mut self, answer: Event<Vec<Item>>) {
         match answer {
             Event::Item(items) => {
-                let new = items.into_iter().filter(|item| self.seen.insert(item.id.clone()));
-                self.items.extend(new);
+                for item in items {
+                    let is_new = !self.known.contains(&item.id) && self.new.insert(item.id.clone());
+                    // The names of worktrees say little without their repo.
+                    if is_new && item.parent.is_none() && self.names.len() < NAMES {
+                        self.names.push(item.prefix.unwrap_or_default() + &item.name);
+                    }
+                    self.kinds.entry(item.kind).or_default().insert(item.id);
+                }
             }
             Event::Done(result) => {
                 self.loading = false;
@@ -66,18 +77,14 @@ impl Trial {
     }
 
     pub fn is_empty(&self) -> bool {
-        self.items.is_empty()
+        self.kinds.is_empty()
     }
 
     /// "168 repos, 12 groups".
     pub fn found(&self) -> String {
-        let mut kinds = BTreeMap::<_, usize>::new();
-        for item in &self.items {
-            *kinds.entry(&item.kind).or_default() += 1;
-        }
-        let mut kinds = kinds.into_iter().collect::<Vec<_>>();
-        kinds.sort_by_key(|(_, some)| std::cmp::Reverse(*some));
-        let kinds = kinds.into_iter().map(|(kind, some)| count(some, kind));
+        let mut kinds = self.kinds.iter().collect::<Vec<_>>();
+        kinds.sort_by_key(|(_, ids)| std::cmp::Reverse(ids.len()));
+        let kinds = kinds.into_iter().map(|(kind, ids)| count(ids.len(), kind));
         let kinds = kinds.collect::<Vec<_>>().join(", ");
         match (self.is_empty(), self.loading) {
             (true, true) => "Looking".to_string(),
@@ -89,16 +96,13 @@ impl Trial {
 
     /// "12 are new, such as acorn/reef".
     pub fn news(&self) -> String {
-        let new = self.items.iter().filter(|item| !self.known.contains(&item.id));
-        // The names of worktrees say little without their repo.
-        let names = new.clone().filter(|item| item.parent.is_none()).take(NAMES);
-        let names = names.map(|item| item.prefix.clone().unwrap_or_default() + &item.name);
-        let names = names.collect::<Vec<_>>().join(", ");
-        match new.count() {
+        let all = self.kinds.values().map(BTreeSet::len).sum::<usize>();
+        let names = self.names.join(", ");
+        match self.new.len() {
             0 if self.is_empty() || self.loading => String::new(),
             0 => "Other sources have all of it already".to_string(),
             new if names.is_empty() => format!("{new} new"),
-            new if new == self.items.len() => format!("Such as {names}"),
+            new if new == all => format!("Such as {names}"),
             new => format!("{new} new, such as {names}"),
         }
     }
@@ -157,9 +161,9 @@ mod tests {
         tree.parent = Some(ItemId::new("tide"));
         trial.hear(Event::Item(vec![item("reef", "repo"), item("tide", "repo"), tree]));
         assert_eq!(trial.found(), "2 repos, 1 worktree so far");
-        trial.hear(Event::Item(vec![item("tide", "repo")]));
+        trial.hear(Event::Item(vec![item("tide", "repo"), item("tide", "group")]));
         trial.hear(Event::Done(Ok(())));
-        assert_eq!(trial.found(), "2 repos, 1 worktree");
+        assert_eq!(trial.found(), "2 repos, 1 group, 1 worktree");
         assert_eq!(trial.news(), "2 new, such as tide");
     }
 }

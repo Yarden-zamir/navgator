@@ -27,6 +27,7 @@ use crate::shell::{
 use gpui::{App, Context, Entity, EventEmitter, ScrollHandle, Task, Window};
 use gpui_component::input::InputState;
 use navgator_core::{
+    catalog::Catalog,
     command::{Bound, Chord, Command},
     config::{Config, UserAction},
     host::Host,
@@ -124,6 +125,8 @@ pub struct Editor {
     pub(super) about: Vec<(&'static str, String)>,
     pub problem: Option<Problem>,
     pub trial: Option<Trial>,
+    /// The list that the answers of the lookup come from.
+    looked: Arc<Catalog>,
     /// What the search in the form finds.
     pub matches: Option<Matches>,
     /// `false` when its owner has a place for them.
@@ -161,6 +164,7 @@ impl Editor {
             about: Vec::new(),
             problem: None,
             trial: None,
+            looked: Arc::default(),
             matches: None,
             has_buttons: true,
             sure: false,
@@ -339,7 +343,8 @@ impl Filled for Editor {
             return self.refocus(window, cx);
         }
         let (id, name) = (ItemId::new(&one.value), one.label);
-        match self.host.catalog().get(&id) {
+        // What the answer said counts, not what is true by now.
+        match self.looked.get(&id) {
             None => cx.emit(EditorEvent::Sources),
             Some(entry) if entry.hidden => {
                 // The word of the user is stronger than every rule.

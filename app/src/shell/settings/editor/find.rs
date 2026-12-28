@@ -41,7 +41,10 @@ impl Editor {
         let cursor = field.input.as_ref().map_or(0, |input| input.read(cx).cursor());
         let cursor = cursor.min(text.len());
         let all = match (self.edit.plugin(), &field.plan.shape) {
-            _ if self.edit == Edit::Lookup => self.look_up(&text),
+            _ if self.edit == Edit::Lookup => {
+                self.looked = self.host.catalog();
+                self.look_up(&text)
+            }
             (_, Shape::Query) => complete(&self.host, &text, cursor),
             (_, Shape::Icon) => signs(&text),
             (Some(plugin), _) if field.plan.suggests => {
@@ -79,10 +82,9 @@ impl Editor {
     /// that is what the user misses. The value is the id, or nothing when no
     /// source brings it.
     fn look_up(&self, text: &str) -> Vec<Suggestion> {
-        let catalog = self.host.catalog();
         let text = text.to_lowercase();
         let words = text.split_whitespace().collect::<Vec<_>>();
-        let named = catalog.entries.iter().filter_map(|entry| {
+        let named = self.looked.entries.iter().filter_map(|entry| {
             let name = entry.item.prefix.clone().unwrap_or_default() + &entry.item.name;
             let lower = name.to_lowercase();
             let fits = words.iter().all(|word| lower.contains(word));
