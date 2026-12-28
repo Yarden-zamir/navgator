@@ -43,16 +43,18 @@ pub fn score(entry: &Entry, words: &[Word<'_>], typos: bool, now: i64) -> Option
         let mut best = None;
         for (at, place) in places(entry).enumerate() {
             let fit = if word.exact { Fit::Run } else { place.fit };
-            if let Some(found) = find(word.text, place.text, fit).filter(|_| !typos || at == 0) {
+            if let Some(found) = find(word.text, place.text, fit) {
                 best = best.max(Some(found.score + place.worth));
                 all.own |= place.own;
-                if at == 0 && !typos {
+                if at == 0 {
                     all.hits.extend(found.hits);
                 }
             }
             if let Some(worth) = place.typo.filter(|_| typos && !word.exact) {
-                let found = find(word.text, place.text, Fit::Typo);
-                best = best.max(found.map(|found| found.score + worth));
+                if let Some(found) = find(word.text, place.text, Fit::Typo) {
+                    best = best.max(Some(found.score + worth));
+                    all.own |= place.own;
+                }
             }
         }
         all.score += best?;

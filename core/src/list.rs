@@ -152,7 +152,7 @@ fn fitting(
     let own = |fit: &Option<Match>| fit.as_ref().is_some_and(|fit| fit.own);
     let owns = fits.iter().map(own).collect::<Vec<_>>();
     for (at, fit) in fits.iter_mut().enumerate() {
-        if !typos && !owns[at] && catalog.above(at).any(|above| owns[above]) {
+        if !owns[at] && catalog.above(at).any(|above| owns[above]) {
             *fit = None;
         }
     }

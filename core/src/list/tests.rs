@@ -171,6 +171,11 @@ fn typo_fallback_shows_did_you_mean_and_respects_filters() {
     assert_eq!(view.rows.first(), Some(&Row::Title("Did you mean".to_string())));
     assert!(row_ids(&catalog, &view).iter().any(|(name, _)| *name == "tidepool"));
 
+    // One word is right and one is not.
+    let both =
+        View::of(&catalog, &Ask { text: "acorn tdie".to_string(), now: NOW, ..Ask::default() });
+    assert_eq!(row_ids(&catalog, &both)[0].0, "tidepool");
+
     // Filters still hold in typo fallback: `#web` excludes `tidepool`.
     let filtered =
         View::of(&catalog, &Ask { text: "tdie #web".to_string(), now: NOW, ..Ask::default() });
