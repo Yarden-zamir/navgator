@@ -2,106 +2,72 @@
 //! key order. Pure string/JSON transforms so it works on native and wasm32.
 
 use crate::problem::Problem;
-use serde_json::{Map, Value};
+use serde_json::{json, Map, Value};
+use std::fmt::Display;
 use toml_edit::{Array, ArrayOfTables, DocumentMut, InlineTable, Item, Table, TableLike};
+
+fn not_toml(error: impl Display) -> Problem {
+    Problem::new("The config file is not valid TOML").because(error)
+}
 
 /// Parse TOML text into a JSON value.
 pub fn toml_to_json(text: &str) -> Result<Value, Problem> {
-    toml::from_str::<Value>(text)
-        .map_err(|error| Problem::new("The config file is not valid TOML").because(error))
+    toml::from_str(text).map_err(not_toml)
 }
 
 /// Rewrite `text` so that it holds `values`. Values that do not change keep
-/// their text, comments and position.
+/// their text, comments and position. A key that is null goes.
 pub fn apply_values(text: &str, values: &Value) -> Result<String, Problem> {
-    let Value::Object(new) = values else {
-        return Err(Problem::new("Settings values must be a table"));
-    };
-    let mut document: DocumentMut = text
-        .parse()
-        .map_err(|error| Problem::new("The config file is not valid TOML").because(error))?;
-    let old = toml_to_json(text)?;
-    let empty = Map::new();
-    merge_table(document.as_table_mut(), old.as_object().unwrap_or(&empty), new, false)?;
+    let new = values.as_object();
+    let new = new.ok_or_else(|| Problem::new("Settings values must be a table"))?;
+    let mut document = text.parse::<DocumentMut>().map_err(not_toml)?;
+    change_table(document.as_table_mut(), &toml_to_json(text)?, new, false)?;
     Ok(document.to_string())
 }
 
 /// Set (or remove, when `value` is `Value::Null`) a single dotted key path such
 /// as `"look.theme"` or `"app.hotkey"`, keeping all other values and comments.
 pub fn set_path(text: &str, path: &str, value: &Value) -> Result<String, Problem> {
-    let parts: Vec<&str> = path.split('.').filter(|part| !part.is_empty()).collect();
-    if parts.is_empty() {
+    let path = path.split('.').filter(|part| !part.is_empty()).collect::<Vec<_>>();
+    if path.is_empty() {
         return Err(Problem::new("The setting path is empty"));
     }
     let mut values = toml_to_json(text)?;
-    let Some(root) = values.as_object_mut() else {
-        return Err(Problem::new("The config file must be a table"));
-    };
-    let mut current = root;
-    for &key in &parts[..parts.len() - 1] {
-        let entry = current.entry(key.to_string()).or_insert_with(|| Value::Object(Map::new()));
-        if !entry.is_object() {
-            *entry = Value::Object(Map::new());
+    let mut place = &mut values;
+    for key in &path {
+        if !place.is_object() {
+            *place = json!({});
         }
-        current = entry.as_object_mut().expect("inserted or replaced with object");
+        place = &mut place[*key];
     }
-    let leaf = parts[parts.len() - 1];
+    *place = value.clone();
     if value.is_null() {
-        current.remove(leaf);
-        for depth in (1..parts.len()).rev() {
-            if !has_comment(text, &parts[..depth])? {
-                prune(&mut values, &parts[..depth]);
+        // Take out the tables that have nothing in them any more.
+        for depth in (1..path.len()).rev() {
+            let table = path[..depth].iter().fold(&mut values, |table, key| &mut table[*key]);
+            let rest = table.as_object().into_iter().flat_map(Map::values);
+            if rest.into_iter().all(Value::is_null) && !has_comment(text, &path[..depth])? {
+                *table = Value::Null;
             }
         }
-    } else {
-        current.insert(leaf.to_string(), value.clone());
     }
     apply_values(text, &values)
 }
 
-/// Take out a table that has nothing in it any more.
-fn prune(values: &mut Value, path: &[&str]) {
-    let Some((leaf, parents)) = path.split_last() else {
-        return;
-    };
-    let parent = parents.iter().try_fold(values, |table, key| table.get_mut(*key));
-    if let Some(parent) = parent.and_then(Value::as_object_mut) {
-        let is_empty = |value: &Value| value.as_object().is_some_and(Map::is_empty);
-        if parent.get(*leaf).is_some_and(is_empty) {
-            parent.remove(*leaf);
-        }
-    }
-}
-
 /// The user wrote a comment at this value or table, which goes when it goes.
 pub fn has_comment(text: &str, path: &[&str]) -> Result<bool, Problem> {
-    let document: DocumentMut = text
-        .parse()
-        .map_err(|error| Problem::new("The config file is not valid TOML").because(error))?;
+    let document = text.parse::<DocumentMut>().map_err(not_toml)?;
     let Some((leaf, parents)) = path.split_last() else {
         return Ok(false);
     };
-    let mut table: &dyn TableLike = document.as_table();
-    for key in parents {
-        match table.get(key).and_then(Item::as_table_like) {
-            Some(child) => table = child,
-            None => return Ok(false),
-        }
-    }
-    let Some((key, item)) = table.get_key_value(leaf) else {
-        return Ok(false);
-    };
-    let own = match item {
-        Item::Table(table) => Some(table.decor()),
-        Item::Value(value) => Some(value.decor()),
-        _ => None,
-    };
-    let around = own.into_iter().chain([key.leaf_decor()]);
-    let mut around = around.flat_map(|decor| [decor.prefix(), decor.suffix()]);
-    Ok(around.any(|text| {
-        let text = text.and_then(|text| text.as_str());
-        text.is_some_and(|text| text.contains('#'))
-    }))
+    let parent = parents.iter().try_fold(document.as_item(), |table, key| table.get(*key));
+    let found = parent.and_then(Item::as_table_like).and_then(|table| table.get_key_value(leaf));
+    let around = found.into_iter().flat_map(|(key, item)| {
+        let value = item.as_value().map(toml_edit::Value::decor);
+        [Some(key.leaf_decor()), item.as_table().map(Table::decor), value]
+    });
+    let mut texts = around.flatten().flat_map(|decor| [decor.prefix(), decor.suffix()]).flatten();
+    Ok(texts.any(|text| text.as_str().is_some_and(|text| text.contains('#'))))
 }
 
 /// Take back the change from `before` to `after` in the text of now. What
@@ -118,17 +84,20 @@ pub fn undo(before: &str, after: &str, now: &str) -> Result<String, Problem> {
 /// key, and one that is not there is an empty one. Any other value that changed
 /// on both sides is a conflict.
 pub fn rebase(base: &Value, current: &Value, edited: &Value) -> Result<Value, Problem> {
-    merge(base, current, edited, "", &|at| {
-        Err(Problem::new(format!("{at} changed on disk")).because(
+    let mut conflicts = Vec::new();
+    let merged = merge(base, current, edited, "", &mut conflicts);
+    match conflicts.first() {
+        None => Ok(merged),
+        Some(at) => Err(Problem::new(format!("{at} changed on disk")).because(
             "It changed after you opened the settings, and you changed it too. Open the settings again to see the new value.",
-        ))
-    })
+        )),
+    }
 }
 
 /// As [`rebase`], but on a conflict the edit wins. For an open form, which
 /// shows the result to the user before it is saved.
 pub fn rebase_draft(base: &Value, current: &Value, draft: &Value) -> Value {
-    merge(base, current, draft, "", &|_| Ok(())).expect("no conflict is an error")
+    merge(base, current, draft, "", &mut Vec::new())
 }
 
 fn merge(
@@ -136,173 +105,128 @@ fn merge(
     current: &Value,
     edited: &Value,
     at: &str,
-    clash: &dyn Fn(&str) -> Result<(), Problem>,
-) -> Result<Value, Problem> {
-    if base == current || current == edited {
-        return Ok(edited.clone());
-    }
+    conflicts: &mut Vec<String>,
+) -> Value {
     if base == edited {
-        return Ok(current.clone());
+        return current.clone();
     }
-    let none = Map::new();
-    let table = |value| match value {
-        &Value::Null => Some(&none),
-        value => Value::as_object(value),
-    };
-    let gone = current.is_null() || edited.is_null();
-    let (Some(base), Some(current), Some(edited)) = (table(base), table(current), table(edited))
-    else {
-        clash(at)?;
-        return Ok(edited.clone());
-    };
+    if base == current || current == edited {
+        return edited.clone();
+    }
+    let sides = [base, current, edited];
+    if !sides.iter().all(|side| side.is_object() || side.is_null()) {
+        conflicts.push(at.to_string());
+        return edited.clone();
+    }
     let mut merged = Map::new();
-    let keys = current.keys().chain(edited.keys().filter(|key| !current.contains_key(*key)));
-    for key in keys {
-        let side = |map: &Map<String, Value>| map.get(key).cloned().unwrap_or(Value::Null);
+    for key in [current, edited].into_iter().filter_map(Value::as_object).flat_map(Map::keys) {
         let at = if at.is_empty() { key.clone() } else { format!("{at}.{key}") };
-        let value = merge(&side(base), &side(current), &side(edited), &at, clash)?;
-        if !value.is_null() {
+        let [base, current, edited] = sides.map(|side| side.get(key).unwrap_or(&Value::Null));
+        if !merged.contains_key(key) {
+            let value = merge(base, current, edited, &at, conflicts);
             merged.insert(key.clone(), value);
         }
     }
-    if gone && merged.is_empty() {
-        return Ok(Value::Null);
+    merged.retain(|_, value| !value.is_null());
+    if merged.is_empty() && (current.is_null() || edited.is_null()) {
+        return Value::Null;
     }
-    Ok(Value::Object(merged))
+    Value::Object(merged)
 }
 
-/// `inline` is true inside an inline table or array, where TOML allows only
-/// inline values.
-fn merge_table(
+/// Make a table that held `old` hold `new`. `inline` is true inside an inline
+/// table or array, where TOML allows only inline values.
+fn change_table(
     table: &mut dyn TableLike,
-    old: &Map<String, Value>,
+    old: &Value,
     new: &Map<String, Value>,
     inline: bool,
 ) -> Result<(), Problem> {
-    let removed = table
-        .iter()
-        .map(|(key, _)| key.to_string())
-        .filter(|key| new.get(key).is_none_or(Value::is_null))
-        .collect::<Vec<_>>();
-    for key in removed {
-        table.remove(&key);
+    let keys = table.iter().map(|(key, _)| key.to_string()).collect::<Vec<_>>();
+    for key in keys {
+        if new.get(&key).is_none_or(Value::is_null) {
+            table.remove(&key);
+        }
     }
-    for (key, value) in new {
-        if value.is_null() {
+    for (key, value) in new.iter().filter(|(_, value)| !value.is_null()) {
+        let old = old.get(key).unwrap_or(&Value::Null);
+        if old == value {
             continue;
         }
-        let was_empty = old.get(key).and_then(Value::as_array);
-        if !inline && old.get(key) != Some(value) && was_empty.is_some_and(Vec::is_empty) {
+        if !inline && *old == json!([]) {
             // An empty list says nothing about how the user writes tables, and
             // its place among the first keys is wrong for them.
             table.remove(key);
         }
-        match (table.get_mut(key), old.get(key)) {
-            (Some(item), Some(old_value)) => merge_item(item, old_value, value, inline)?,
-            _ => {
-                table.insert(key, new_item(value, inline)?);
-            }
+        match table.get_mut(key) {
+            Some(item) => change_item(item, old, value, inline)?,
+            None => drop(table.insert(key, new_item(value, inline)?)),
         }
     }
     Ok(())
 }
 
-fn merge_item(item: &mut Item, old: &Value, new: &Value, inline: bool) -> Result<(), Problem> {
-    if old == new {
-        return Ok(());
-    }
+fn change_item(item: &mut Item, old: &Value, new: &Value, inline: bool) -> Result<(), Problem> {
     let inline = inline || item.is_value();
-    match (old, new) {
-        (Value::Object(old_map), Value::Object(new_map)) => {
-            if let Some(table) = item.as_table_like_mut() {
-                return merge_table(table, old_map, new_map, inline);
-            }
-        }
-        (Value::Array(old_items), Value::Array(new_items)) => {
-            if let Some(tables) = item.as_array_of_tables_mut() {
-                // Without its last table, nothing would be left in the file, and
-                // a missing list means the default one. That needs a `[]`.
-                if tables.len() == old_items.len() && !new_items.is_empty() {
-                    return merge_array_of_tables(tables, old_items, new_items);
-                }
-            }
-        }
-        _ => {}
+    if let (Some(table), Value::Object(new)) = (item.as_table_like_mut(), new) {
+        return change_table(table, old, new, inline);
     }
-    let mut replacement = new_item(new, inline)?;
+    if let (Some(tables), Value::Array(old), Value::Array(new)) =
+        (item.as_array_of_tables_mut(), old, new)
+    {
+        // Without its last table, nothing would be left in the file, and a
+        // missing list means the default one. That needs a `[]`.
+        if !new.is_empty() {
+            return change_tables(tables, old, new);
+        }
+    }
+    let mut new = new_item(new, inline)?;
     // Keep a comment after the old value, for example `key = 1 # note`.
-    if let (Some(old_value), Item::Value(new_value)) = (item.as_value(), &mut replacement) {
-        *new_value.decor_mut() = old_value.decor().clone();
+    if let (Some(old), Some(new)) = (item.as_value(), new.as_value_mut()) {
+        *new.decor_mut() = old.decor().clone();
     }
-    *item = replacement;
+    *item = new;
     Ok(())
 }
 
 /// Reuse an old table for each new element, so its comments move with it:
 /// an equal old element first, then one with the same `id`, then the one at
 /// the same position.
-fn merge_array_of_tables(
-    tables: &mut ArrayOfTables,
-    old: &[Value],
-    new: &[Value],
-) -> Result<(), Problem> {
-    let mut unused: Vec<Option<Table>> = tables.iter().cloned().map(Some).collect();
-    let mut merged = ArrayOfTables::new();
+fn change_tables(tables: &mut ArrayOfTables, old: &[Value], new: &[Value]) -> Result<(), Problem> {
+    let mut picks = vec![None; new.len()];
     // Sure matches first: a new table must not take the place, and with it the
     // comments, of a table that comes later.
-    let mut picks: Vec<Option<usize>> = vec![None; new.len()];
-    let same_id = |old: &Value, new: &Value| {
-        let id = new.get("id").filter(|id| !id.is_null());
-        id.is_some() && old.get("id") == id
+    let same_id = |from: usize, to: usize| {
+        let id = new[to].get("id").filter(|id| !id.is_null());
+        id.is_some() && old[from].get("id") == id
     };
-    let mut claim = |fits: &dyn Fn(usize, usize) -> bool| {
-        for index in 0..new.len() {
-            if picks[index].is_none() {
-                picks[index] = (0..old.len()).find(|candidate| {
-                    !picks.contains(&Some(*candidate)) && fits(*candidate, index)
-                });
-            }
+    let ways: [&dyn Fn(usize, usize) -> bool; 3] =
+        [&|from, to| old[from] == new[to], &same_id, &|from, to| from == to];
+    for fits in ways {
+        for to in 0..new.len() {
+            let mut free = (0..old.len()).filter(|from| !picks.contains(&Some(*from)));
+            picks[to] = picks[to].or_else(|| free.find(|from| fits(*from, to)));
         }
-    };
-    claim(&|candidate, index| old[candidate] == new[index]);
-    claim(&|candidate, index| same_id(&old[candidate], &new[index]));
-    claim(&|candidate, index| candidate == index);
-
-    let mut last_pick = None;
-    let mut reordered = false;
-    for (value, pick) in new.iter().zip(picks) {
-        let Value::Object(new_map) = value else {
-            return Err(Problem::new("A list of tables can hold only tables"));
-        };
-        let table = match pick.and_then(|candidate| Some((candidate, unused[candidate].take()?))) {
-            Some((candidate, mut table)) => {
-                reordered |= last_pick.is_some_and(|last| candidate < last);
-                last_pick = Some(candidate);
-                let empty = Map::new();
-                let old_map = old[candidate].as_object().unwrap_or(&empty);
-                merge_table(&mut table, old_map, new_map, false)?;
-                table
-            }
-            None => {
-                let mut table = Table::new();
-                merge_table(&mut table, &Map::new(), new_map, false)?;
-                table
-            }
-        };
-        merged.push(table);
     }
-    if reordered {
+    let mut changed = ArrayOfTables::new();
+    for (new, pick) in new.iter().zip(&picks) {
+        let new = new.as_object();
+        let new = new.ok_or_else(|| Problem::new("A list of tables can hold only tables"))?;
+        let mut table = pick.and_then(|from| tables.get(from)).cloned().unwrap_or_default();
+        let old = pick.map_or(&Value::Null, |from| &old[from]);
+        change_table(&mut table, old, new, false)?;
+        changed.push(table);
+    }
+    if !picks.iter().flatten().is_sorted() {
         // The writer sorts tables by their old place in the file. Put the
         // first one at the start of the list and let the others follow it.
         let start = tables.iter().filter_map(Table::position).min();
-        for (index, table) in merged.iter_mut().enumerate() {
-            forget_positions(table);
-            if index == 0 {
-                table.set_position(start);
-            }
+        changed.iter_mut().for_each(forget_positions);
+        if let Some(first) = changed.get_mut(0) {
+            first.set_position(start);
         }
     }
-    *tables = merged;
+    *tables = changed;
     Ok(())
 }
 
@@ -320,60 +244,39 @@ fn forget_positions(table: &mut Table) {
 /// A new TOML item for `value`. Outside inline context, tables become
 /// `[table]` sections and lists of tables become `[[table]]` sections.
 fn new_item(value: &Value, inline: bool) -> Result<Item, Problem> {
-    if !inline {
-        match value {
-            Value::Object(map) => {
-                let mut table = Table::new();
-                merge_table(&mut table, &Map::new(), map, false)?;
-                // A table that holds only tables needs no `[header]` line.
-                let only_tables =
-                    table.iter().all(|(_, item)| item.is_table() || item.is_array_of_tables());
-                table.set_implicit(only_tables);
-                return Ok(Item::Table(table));
-            }
-            Value::Array(items) if !items.is_empty() && items.iter().all(Value::is_object) => {
-                let mut tables = ArrayOfTables::new();
-                for item in items {
-                    let Item::Table(table) = new_item(item, false)? else {
-                        unreachable!("a JSON object becomes a table");
-                    };
-                    tables.push(table);
-                }
-                return Ok(Item::ArrayOfTables(tables));
-            }
-            _ => {}
+    match value {
+        Value::Object(new) if !inline => {
+            let mut table = Table::new();
+            change_table(&mut table, &Value::Null, new, false)?;
+            // A table that holds only tables needs no `[header]` line.
+            let only_tables =
+                table.iter().all(|(_, item)| item.is_table() || item.is_array_of_tables());
+            table.set_implicit(only_tables);
+            Ok(table.into())
         }
+        Value::Array(new) if !inline && !new.is_empty() && new.iter().all(Value::is_object) => {
+            let mut tables = ArrayOfTables::new();
+            change_tables(&mut tables, &[], new)?;
+            Ok(tables.into())
+        }
+        _ => new_value(value).map(Item::Value),
     }
-    Ok(Item::Value(toml_value(value)?))
 }
 
-fn toml_value(value: &Value) -> Result<toml_edit::Value, Problem> {
+fn new_value(value: &Value) -> Result<toml_edit::Value, Problem> {
     Ok(match value {
         Value::Null => return Err(Problem::new("A list cannot hold an empty value")),
         Value::Bool(value) => (*value).into(),
-        Value::Number(number) => match number.as_i64() {
-            Some(integer) => integer.into(),
-            None => number
-                .as_f64()
-                .ok_or_else(|| Problem::new(format!("{number} is not a TOML number")))?
-                .into(),
+        Value::Number(number) => match (number.as_i64(), number.as_f64()) {
+            (Some(integer), _) => integer.into(),
+            (None, float) => float.unwrap_or_default().into(),
         },
-        Value::String(text) => text.as_str().into(),
-        Value::Array(items) => {
-            let mut array = Array::new();
-            for item in items {
-                array.push(toml_value(item)?);
-            }
-            array.into()
-        }
+        Value::String(text) => text.into(),
+        Value::Array(items) => items.iter().map(new_value).collect::<Result<Array, _>>()?.into(),
         Value::Object(map) => {
-            let mut table = InlineTable::new();
-            for (key, item) in map {
-                if !item.is_null() {
-                    table.insert(key, toml_value(item)?);
-                }
-            }
-            table.into()
+            let items = map.iter().filter(|(_, item)| !item.is_null());
+            let items = items.map(|(key, item)| Ok((key, new_value(item)?)));
+            items.collect::<Result<InlineTable, Problem>>()?.into()
         }
     })
 }
