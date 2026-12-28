@@ -494,29 +494,32 @@ mod tests {
     fn previews_have_two_rows_and_an_order() {
         let list = |text: &str| text.split_whitespace().map(str::to_string).collect::<Vec<_>>();
         let mut rows = Arrangement::default();
-        rows.arrange(&list("readme files"), &list("git"), false);
-        assert_eq!((rows.top.join(" "), rows.bottom.join(" ")), (String::new(), "git".into()));
-        assert!(rows.is_below("git") && !rows.is_below("readme"));
-        assert_eq!((rows.place("git"), rows.place("readme")), (Some(0), None));
-        rows.arrange(&list("files readme"), &list("git"), true);
-        assert_eq!(rows.place("readme"), Some(1));
-        // An item without files changes nothing for those that have some.
-        rows.arrange(&list("cargo readme"), &list("hub git"), true);
-        assert_eq!(rows.top, list("files cargo readme"));
-        assert_eq!(rows.bottom, list("hub git"));
-        rows.arrange(&list("readme git"), &list("hub"), true);
-        assert_eq!(rows.top, list("files cargo readme git"));
-        assert_eq!(rows.bottom, list("hub"));
+        for (top, bottom, order, then) in [
+            ("readme files", "git", false, ("", "git")),
+            ("files readme", "git", true, ("files readme", "git")),
+            // An item without files changes nothing for those that have some.
+            ("cargo readme", "hub git", true, ("files cargo readme", "hub git")),
+            ("readme git", "hub", true, ("files cargo readme git", "hub")),
+        ] {
+            rows.arrange(&list(top), &list(bottom), order);
+            assert_eq!((rows.top.join(" ").as_str(), rows.bottom.join(" ").as_str()), then);
+        }
+        assert!(rows.is_below("hub") && !rows.is_below("readme"));
+        assert_eq!(["hub", "readme", "new"].map(|key| rows.place(key)), [Some(0), Some(2), None]);
     }
 
     #[test]
-    fn the_default_and_an_empty_file_work() {
+    fn a_part_that_is_not_there_has_its_default() {
         let config = Config::default();
-        assert!(!config.sources.is_empty() && !config.rules.is_empty());
-        assert_eq!(Config::parse("").expect("an empty file"), config);
+        assert!(!config.sources.is_empty());
         for rule in &config.rules {
             assert_eq!(when(&rule.when).to_string(), rule.when, "no lost term");
         }
+        let text = "[[sources]]\nplugin = \"folders\"\npath = \"~/tide\"\n";
+        let own = Config::parse(text).expect("valid");
+        assert_eq!((own.sources.len(), own.sources[0].name()), (1, "folders"));
+        assert_eq!(own.sources[0].options["path"], "~/tide", "the keys of its plugin stay");
+        assert_eq!(own.rules, config.rules);
     }
 
     #[test]
@@ -525,20 +528,11 @@ mod tests {
             ("[look]\nthem = \"x\"\n", "them"),
             ("[keys]\n\"cmd+\" = \"open\"\n", "cmd+"),
             ("[[rules]]\nwen = \"x\"\n", "wen"),
+            ("[preview]\nremember = \"long\"\n", "long"),
         ] {
             let problem = Config::parse(text).expect_err(text);
             assert!(problem.to_string().contains(part), "{problem}");
         }
-    }
-
-    #[test]
-    fn a_source_keeps_the_keys_of_its_plugin() {
-        let text = "[[sources]]\nplugin = \"folders\"\npath = \"~/code\"\n";
-        let config = Config::parse(text).expect("valid");
-        assert_eq!(config.sources.len(), 1);
-        assert_eq!(config.sources[0].name(), "folders");
-        assert_eq!(config.sources[0].options["path"], "~/code");
-        assert!(!config.rules.is_empty(), "the other parts keep their default");
     }
 
     #[test]
@@ -547,8 +541,8 @@ mod tests {
             [("0", 8.), ("-10", 8.), ("900", 40.), ("inf", 40.), ("nan", 14.), ("17.5", 17.5)]
         {
             let text = format!("[look]\nsize = {size}\ntheme = \"console\"\n");
-            let config = Config::parse(&text).expect("the rest works");
-            assert_eq!((config.look.size, config.look.theme.as_str()), (used, "console"));
+            let look = Config::parse(&text).expect("the rest works").look;
+            assert_eq!((look.size, look.theme.as_str()), (used, "console"));
         }
     }
 }

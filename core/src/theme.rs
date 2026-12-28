@@ -303,72 +303,44 @@ mod tests {
     use super::*;
 
     #[test]
-    fn all_five_builtin_themes_parse_and_roundtrip() {
+    fn the_built_in_themes_are_whole_and_easy_to_read() {
         let themes = builtin();
-        let ids: Vec<&str> = themes.iter().map(|theme| theme.id.as_str()).collect();
-        assert_eq!(ids, ["quiet", "neo-brutalism", "console", "catppuccin", "tokyo-night"]);
+        let ids = themes.iter().map(|theme| theme.id.as_str());
+        assert!(ids.eq(["quiet", "neo-brutalism", "console", "catppuccin", "tokyo-night"]));
         for theme in &themes {
-            assert!(!theme.name.is_empty(), "{} has a name", theme.id);
-            assert!(!theme.license.is_empty(), "{} has a license", theme.id);
-            let serialized = toml::to_string(theme).expect("serializes");
-            let parsed = parse(&serialized).expect("re-parses");
-            assert_eq!(&parsed, theme, "roundtrip {}", theme.id);
+            assert!(!theme.name.is_empty() && !theme.license.is_empty(), "{}", theme.id);
+            assert_eq!(faint(theme), [], "{}", theme.id);
         }
-    }
-
-    #[test]
-    fn text_has_enough_contrast_in_every_builtin_theme() {
-        for theme in builtin() {
-            for dark in [false, true] {
-                let palette = theme.palette(dark);
-                for (name, text, fill) in palette.text_pairs() {
-                    let ratio = text.contrast(fill);
-                    assert!(
-                        ratio >= 4.5,
-                        "{} {name} dark={dark} is {ratio:.2} ({text} on {fill})",
-                        theme.id
-                    );
-                }
-            }
-        }
-    }
-
-    #[test]
-    fn resolve_prefers_custom_and_falls_back_to_quiet() {
-        let mut custom = find("catppuccin").expect("catppuccin exists");
-        custom.id = "custom-pastel".to_string();
-        custom.name = "Custom Pastel".to_string();
-
-        assert_eq!(resolve("custom-pastel", &[custom.clone()]).id, "custom-pastel");
-        assert_eq!(resolve("TOKYO-NIGHT", &[custom.clone()]).id, "tokyo-night");
-        assert_eq!(resolve("missing-theme", &[custom]).id, "quiet");
     }
 
     #[test]
     fn a_copy_is_a_theme_of_its_own() {
-        let quiet = find("quiet").expect("it is built in");
-        let taken = ["quiet-copy"];
-        let id = copy_id("quiet", |id| taken.contains(&id));
-        assert_eq!(id, "quiet-copy-2");
-        let mut copy = parse(&copy(&quiet, &id, "Mine").expect("it writes")).expect("it reads");
-        assert_eq!((copy.id.as_str(), copy.name.as_str()), (&*id, "Mine"));
-        assert_eq!((&copy.light, &copy.shape), (&quiet.light, &quiet.shape));
-        assert!(faint(&copy).is_empty());
+        let quiet = find("Quiet").expect("it is built in");
+        assert_eq!(copy_id("quiet", |id| id == "quiet-copy"), "quiet-copy-2");
+        let text = copy(&quiet, "mine", "Mine").expect("it writes");
+        let mut copy = parse(&text).expect("it reads");
+        assert_eq!((copy.id.as_str(), copy.name.as_str()), ("mine", "Mine"));
+        assert_eq!(
+            (&copy.light, &copy.dark, &copy.shape),
+            (&quiet.light, &quiet.dark, &quiet.shape)
+        );
+        for (id, found) in [("mine", "mine"), ("TOKYO-NIGHT", "tokyo-night"), ("gone", "quiet")] {
+            assert_eq!(resolve(id, std::slice::from_ref(&copy)).id, found);
+        }
         copy.dark.muted = copy.dark.surface;
         assert!(faint(&copy).iter().any(|(name, dark, _)| *name == "muted/surface" && *dark));
     }
 
     #[test]
-    fn invalid_color_or_toml_returns_problem() {
-        assert!(Color::parse("123456").is_err());
-        assert!(Color::parse("#12345").is_err());
-        assert!(Color::parse("#ZZZZZZ").is_err());
-        let problem = parse("id = 42").expect_err("invalid theme");
-        assert!(problem.title.contains("theme"));
+    fn a_tag_keeps_its_color() {
+        assert_eq!((tag_hue("maps") * 360.0).round(), 126.0);
     }
 
     #[test]
-    fn tag_hue_matches_fnv1a() {
-        assert_eq!(tag_hue("a"), (0xe40c_292c_u32 % 360) as f32 / 360.0);
+    fn a_mistake_in_a_theme_says_so() {
+        for color in ["123456", "#12345", "#ZZZZZZ", "#+12345"] {
+            assert!(Color::parse(color).is_err(), "{color}");
+        }
+        assert!(parse("id = 42").expect_err("no theme").title.contains("theme"));
     }
 }

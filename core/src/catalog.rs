@@ -281,60 +281,68 @@ impl Catalog {
 mod tests {
     use super::*;
 
-    fn item(id: &str, parent: Option<&str>, tier: Tier, same: &str) -> Item {
-        let mut item = Item::new(ItemId::new(id), "repo", id.rsplit('/').next().expect("a name"));
-        item.parent = parent.map(ItemId::new);
+    /// `same` is the other name of the thing, or empty.
+    fn item(id: &str, parent: &str, tier: Tier, same: &str) -> Item {
+        let mut item = Item::new(ItemId::new(id), "repo", id.rsplit(':').next().expect("a name"));
+        item.parent = Some(ItemId::new(parent));
         item.tier = tier;
-        if !same.is_empty() {
-            item.same_as.push(same.to_string());
-        }
+        item.same_as.extend((!same.is_empty()).then(|| same.to_string()));
         item
+    }
+
+    fn list(items: &[Item], marks: &Marks, rules: &[Rule]) -> Catalog {
+        let source =
+            |item: &Item| item.id.as_str().split(':').next().expect("a source").to_string();
+        let found = items.iter().map(|item| (source(item), item)).collect::<Vec<_>>();
+        build(found.iter().map(|(source, item)| (source.as_str(), *item)), marks, rules, 0)
     }
 
     #[test]
     fn a_clone_and_its_page_become_one() {
-        let clone = item("path:/c/tide", None, Tier::Here, "git:x/tide");
-        let second = item("path:/d/tide", None, Tier::Here, "git:x/tide");
-        let tree = item("path:/c/tide.fix", Some("path:/c/tide"), Tier::Here, "");
-        let mut page = item("github:x/tide", None, Tier::Mine, "git:x/tide");
+        let mut page = item("web:tide", "", Tier::Mine, "git:tide");
         page.about = Some("Tides".to_string());
         page.flags.insert("remote".to_string());
-        let issue = item("github:x/tide#1", Some("github:x/tide"), Tier::Mine, "");
-        let found = [
-            ("github", &page),
-            ("github", &issue),
-            ("code", &clone),
-            ("code", &second),
-            ("code", &tree),
+        let items = [
+            page,
+            item("web:issue", "web:tide", Tier::Mine, ""),
+            item("disk:tide", "", Tier::Here, "git:tide"),
+            item("disk:second", "", Tier::Here, "git:tide"),
+            item("disk:tree", "disk:tide", Tier::Here, ""),
         ];
-        let catalog = build(found, &Marks::new(), &[], 0);
+        let catalog = list(&items, &Marks::new(), &[]);
+        let get = |at: usize| catalog.get(&items[at].id).expect("it is there");
+        let clone = get(0);
+        assert_eq!(clone.item.id, items[2].id, "the page leads to the clone");
+        assert_eq!(clone.item.about.as_deref(), Some("Tides"));
+        assert!(!clone.item.is("remote"));
+        assert_eq!(clone.item.sources, ["disk", "web"]);
+        assert_eq!(clone.children.len(), 2, "the worktree and the issue");
+        assert_eq!((catalog.entries.len(), catalog.roots.len()), (4, 2), "two clones stay two");
+        assert!(get(3).item.about.is_some());
+        assert_eq!(get(4).item.above, ["tide"]);
+    }
 
-        assert_eq!(catalog.entries.len(), 4);
-        let entry = catalog.get(&page.id).expect("the page leads to the clone");
-        assert_eq!(entry.item.id, clone.id);
-        assert_eq!(entry.item.about.as_deref(), Some("Tides"));
-        assert!(!entry.item.is("remote"));
-        assert_eq!(entry.item.sources, ["code", "github"]);
-        assert_eq!(entry.children.len(), 2, "the worktree and the issue");
-        assert_eq!(catalog.roots.len(), 2, "two clones stay two");
-        assert!(catalog.get(&second.id).is_some_and(|entry| entry.item.about.is_some()));
-        assert_eq!(catalog.get(&tree.id).expect("it is there").item.above, ["tide"]);
+    #[test]
+    fn the_nearest_of_two_pages_keeps_its_id() {
+        let page = |id, tier| item(id, "", tier, "git:tide");
+        let items = [page("a:x", Tier::Others), page("b:x", Tier::Mine), page("c:x", Tier::Mine)];
+        let catalog = list(&items, &Marks::new(), &[]);
+        assert_eq!(catalog.entries.len(), 1);
+        assert_eq!(catalog.entries[0].item.id, items[1].id);
+        assert_eq!(catalog.names(&items[0].id).len(), 3);
     }
 
     #[test]
     fn a_circle_of_parents_ends() {
-        let one = item("a:1", Some("a:2"), Tier::Here, "");
-        let two = item("a:2", Some("a:1"), Tier::Here, "");
-        let selfish = item("a:3", Some("a:3"), Tier::Here, "");
-        let found = [("a", &one), ("a", &two), ("a", &selfish)];
-        let catalog = build(found, &Marks::new(), &[], 0);
-        assert_eq!(catalog.roots.len(), 2);
+        let item = |id, parent| item(id, parent, Tier::Here, "");
+        let items = [item("a:1", "a:2"), item("a:2", "a:1"), item("a:3", "a:3")];
+        assert_eq!(list(&items, &Marks::new(), &[]).roots.len(), 2);
     }
 
     #[test]
-    fn rules_and_marks_change_what_shows() {
-        let tide = item("path:/c/tide", None, Tier::Here, "");
-        let reef = item("path:/c/reef", None, Tier::Here, "");
+    fn the_user_wins_over_the_rules() {
+        let near = item("disk:tide", "", Tier::Here, "git:tide");
+        let far = item("web:tide", "", Tier::Mine, "git:tide");
         let rule = |when: &str, hide, boost| Rule {
             when: when.to_string(),
             hide,
@@ -342,54 +350,30 @@ mod tests {
             tags: vec!["seen".to_string()],
             ..Rule::default()
         };
-        let rules = [rule("tide", Some(true), None), rule("in:code", None, Some(3))];
-        let mark = Mark {
-            hidden: Some(false),
-            name: Some("Tides".to_string()),
-            opened: Some(9),
-            ..Mark::default()
-        };
-        let marks = Marks::from([(tide.id.clone(), mark)]);
-        let found = [("code", &tide), ("code", &reef)];
-        let ruled = build(found, &Marks::new(), &rules, 0);
-        assert!(ruled.get(&tide.id).is_some_and(|entry| entry.hidden));
-        let catalog = build(found, &marks, &rules, 0);
-        let entry = catalog.get(&tide.id).expect("it is there");
-        assert!(!entry.hidden, "the user wins");
-        assert_eq!((entry.item.name.as_str(), entry.boost), ("Tides", 3));
-        assert_eq!(entry.item.recent(), Some(9));
-        assert_eq!(entry.item.tags, ["seen"], "a tag comes once");
-    }
-
-    #[test]
-    fn the_first_name_of_a_thing_counts_most() {
-        let clone = item("path:/c/tide", None, Tier::Here, "git:x/tide");
-        let page = item("web:x/tide", None, Tier::Mine, "git:x/tide");
-        let mark = |text: &str, hidden| Mark {
-            note: Some(text.to_string()),
-            hidden: Some(hidden),
-            ..Mark::default()
-        };
-        let mut far = mark("far", true);
-        far.tags = Some(vec!["sea".to_string()]);
-        let marks = Marks::from([(clone.id.clone(), mark("near", false)), (page.id.clone(), far)]);
-        let catalog = build([("code", &clone), ("web", &page)], &marks, &[], 0);
-        let entry = catalog.get(&clone.id).expect("it is there");
-        let said = Mark::of(&catalog.names(&clone.id), &marks);
-        assert_eq!((&entry.note, Some(entry.hidden)), (&said.note, said.hidden));
-        assert_eq!(entry.note.as_deref(), Some("near"));
-        assert_eq!(entry.item.tags, ["sea"], "the other name fills the gaps");
-    }
-
-    #[test]
-    fn the_nearest_of_two_pages_keeps_its_id() {
-        let theirs = item("a:tide", None, Tier::Others, "git:x/tide");
-        let mine = item("b:tide", None, Tier::Mine, "git:x/tide");
-        let same = item("c:tide", None, Tier::Mine, "git:x/tide");
-        let found = [("a", &theirs), ("b", &mine), ("c", &same)];
-        let catalog = build(found, &Marks::new(), &[], 0);
-        assert_eq!(catalog.entries.len(), 1);
-        let entry = catalog.get(&theirs.id).expect("it is there");
-        assert_eq!((&entry.item.id, entry.item.tier), (&mine.id, Tier::Mine));
+        let rules = [rule("tide", Some(true), None), rule("in:disk", None, Some(3))];
+        let items = [near.clone(), far.clone()];
+        let ruled = &list(&items, &Marks::new(), &rules).entries[0];
+        assert_eq!((ruled.hidden, ruled.boost), (true, 3));
+        assert_eq!(ruled.item.tags, ["seen"], "a tag comes once");
+        // The first name of a thing counts most, the other one fills the gaps.
+        let marks = Marks::from([
+            (near.id, Mark { hidden: Some(false), opened: Some(9), ..Mark::default() }),
+            (
+                far.id,
+                Mark {
+                    hidden: Some(true),
+                    opened: Some(3),
+                    name: Some("Tides".to_string()),
+                    note: Some("far".to_string()),
+                    ..Mark::default()
+                },
+            ),
+        ]);
+        let catalog = list(&items, &marks, &rules);
+        let entry = &catalog.entries[0];
+        assert_eq!((entry.hidden, entry.item.recent()), (false, Some(9)));
+        assert_eq!((entry.item.name.as_str(), entry.note.as_deref()), ("Tides", Some("far")));
+        let said = Mark::of(&catalog.names(&entry.item.id), &marks);
+        assert_eq!((said.hidden, said.note), (Some(false), entry.note.clone()), "the edit agrees");
     }
 }

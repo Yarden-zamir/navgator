@@ -191,32 +191,34 @@ pub(crate) fn add(host: &Arc<Host>, values: &Values) -> Result<Outcome, Problem>
 mod tests {
     use super::*;
     use crate::{
+        config::FILE,
+        host::Preview,
         item::ItemId,
-        plugin::Event,
+        memory::Memory,
+        plugin::{values, Event},
+        sync::Held,
         world::{Job, Place},
     };
-    use std::sync::{Arc, Mutex};
+    use std::sync::Mutex;
 
-    /// Runs jobs at once and answers with the command.
-    #[derive(Default)]
-    struct Echo(Mutex<String>);
+    /// Its programs print how they were called.
+    struct Echo(Memory);
 
     impl World for Echo {
+        fn inner(&self) -> Option<&dyn World> {
+            Some(&self.0)
+        }
         fn now(&self) -> i64 {
             0
         }
         fn spawn(&self, _: bool, job: Job) {
             job();
         }
-        fn read(&self, place: Place, _: &str) -> Result<Option<String>, Problem> {
-            let text = self.0.lock().expect("the lock is fine").clone();
-            Ok((place == Place::Config).then_some(text))
+        fn read(&self, place: Place, name: &str) -> Result<Option<String>, Problem> {
+            self.0.read(place, name)
         }
-        fn write(&self, place: Place, _: &str, text: &str) -> Result<(), Problem> {
-            if place == Place::Config {
-                *self.0.lock().expect("the lock is fine") = text.to_string();
-            }
-            Ok(())
+        fn write(&self, place: Place, name: &str, text: &str) -> Result<(), Problem> {
+            self.0.write(place, name, text)
         }
         fn output(
             &self,
@@ -230,7 +232,7 @@ mod tests {
     }
 
     fn tidepool() -> Item {
-        let mut item = Item::new(ItemId::path("/code/tidepool"), "repo", "tidepool");
+        let mut item = Item::new(ItemId::new("x"), "repo", "tidepool");
         item.path = Some("/code/tidepool".to_string());
         item
     }
@@ -238,18 +240,13 @@ mod tests {
     #[test]
     fn a_new_preview_goes_into_the_config_and_shows() {
         let start = "# mine\nsources = []\n";
-        let world = Arc::new(Echo(Mutex::new(start.to_string())));
+        let world = Arc::new(Echo(Memory::new(|job| job()).with(Place::Config, FILE, start)));
         let host = Host::start(Arc::clone(&world) as _, Vec::new());
         let item = tidepool();
         let action = new_preview(&item, true);
-        let values = [("title", "Last work"), ("run", "git log '{name} x'")]
-            .map(|(id, value)| (id.to_string(), value.to_string()));
-        let mut all = action
-            .fields
-            .iter()
-            .map(|field| (field.id.clone(), field.value.clone()))
-            .collect::<Values>();
-        all.extend(values);
+        let fields = action.fields.iter().map(|field| (field.id.clone(), field.value.clone()));
+        let mut all = fields.collect::<Values>();
+        all.extend(values([("title", "Last work"), ("run", "git log '{name} x'")]));
         assert!(host.outlook(Some(&item), &action, &all).wrong.is_empty());
         for _ in 0..2 {
             host.run(Some(&item), &action, &all, |event| {
@@ -258,40 +255,36 @@ mod tests {
                 }
             });
         }
-        assert!(world.0.lock().expect("fine").starts_with("# mine\n"));
+        let config = world.read(Place::Config, FILE).expect("it reads").expect("a config");
+        assert!(config.starts_with("# mine\n"));
         let tabs = host.tabs(&item);
-        let keys = tabs.iter().map(|tab| tab.key()).collect::<Vec<_>>();
-        assert_eq!(keys, ["yours/last-work", "yours/last-work-2"]);
-        let doc = Arc::new(Mutex::new(None));
-        let put = Arc::clone(&doc);
+        assert!(tabs.iter().map(|tab| tab.key()).eq(["yours/last-work", "yours/last-work-2"]));
+        let shown = Arc::new(Mutex::new(Vec::new()));
+        let put = Arc::clone(&shown);
         host.preview(&item, &tabs[0], move |answer| {
-            if let crate::host::Preview::Doc { doc, .. } = answer {
-                *put.lock().expect("fine") = Some(doc);
+            if let Preview::Doc { doc, .. } = answer {
+                put.held().extend(doc.blocks.clone());
             }
         });
-        let doc = doc.lock().expect("fine").clone().expect("a doc");
-        let Block::Lines { lines } = &doc.blocks[0] else {
-            panic!("lines: {doc:?}");
-        };
         let said = "git [\"log\", \"tidepool x\"] in Some(\"/code/tidepool\")";
-        assert_eq!(lines[0][0].text, said);
+        assert_eq!(shown.held()[..], [show(said)]);
     }
 
     #[test]
     fn the_form_says_what_is_wrong() {
         let item = tidepool();
-        let wrong = |id: &str, text: &str, kind: &str| {
-            let values =
-                [("kind", kind), (id, text)].map(|(id, value)| (id.to_string(), value.to_string()));
-            let outlook = outlook(Some(&item), &values.into());
-            outlook.wrong.into_iter().map(|(id, _)| id).next()
-        };
-        assert_eq!(wrong("site", "https://x.example/{name}", "site"), None);
-        assert_eq!(wrong("site", "{url}", "site").as_deref(), Some("site"));
-        assert_eq!(wrong("site", "x.example", "site").as_deref(), Some("site"));
-        assert_eq!(wrong("run", "ssh {host}", "run").as_deref(), Some("run"));
-        assert_eq!(wrong("when", "lang:rust", "run").as_deref(), Some("when"));
-        assert!(places(&item).iter().all(|place| config::when(&place.value).matches(&item, 0)));
+        for (id, text, kind, wrong) in [
+            ("site", "https://x.example/{name}", "site", None),
+            ("site", "{url}", "site", Some("site")),
+            ("site", "x.example", "site", Some("site")),
+            ("run", "ssh {host}", "run", Some("run")),
+            ("when", "lang:rust", "run", Some("when")),
+        ] {
+            let outlook = outlook(Some(&item), &values([("kind", kind), (id, text)]));
+            assert_eq!(outlook.wrong.first().map(|(id, _)| id.as_str()), wrong, "{text}");
+        }
+        let finds = |place: &Suggestion| config::when(&place.value).matches(&item, 0);
+        assert!(places(&item).iter().all(finds));
     }
 
     #[test]
