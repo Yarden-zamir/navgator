@@ -6,13 +6,13 @@
 //! finds them and the command line shows them too.
 
 use super::run::{Failed, Git};
-use navgator_core::plugin::Cancel;
+use navgator_core::{plugin::Cancel, sync::Held};
 use serde::{Deserialize, Serialize};
 use std::{
     collections::{BTreeMap, HashSet},
     env, fs,
     path::{Path, PathBuf},
-    sync::{Condvar, Mutex, MutexGuard, OnceLock},
+    sync::{Condvar, Mutex, MutexGuard, OnceLock, PoisonError},
     time::Duration,
 };
 
@@ -81,19 +81,14 @@ pub fn look(checkout: &Path, cancel: &Cancel) -> Result<bool, Failed> {
 impl Flags {
     pub fn at(file: Option<PathBuf>) -> Self {
         // A cache that cannot be read is no cache.
-        let kept = file
-            .as_ref()
-            .and_then(|file| fs::read(file).ok())
-            .and_then(|text| serde_json::from_slice(&text).ok());
-        Self {
-            file,
-            state: Mutex::new(State { kept: kept.unwrap_or_default(), ..State::default() }),
-            bell: Condvar::new(),
-        }
+        let text = file.as_ref().and_then(|file| fs::read(file).ok());
+        let kept = text.and_then(|text| serde_json::from_slice(&text).ok()).unwrap_or_default();
+        let state = Mutex::new(State { kept, ..State::default() });
+        Self { file, state, bell: Condvar::new() }
     }
 
     fn lock(&self) -> MutexGuard<'_, State> {
-        self.state.lock().unwrap_or_else(|bad| bad.into_inner())
+        self.state.held()
     }
 
     pub fn get(&self, checkout: &str) -> Option<Known> {
@@ -121,9 +116,9 @@ impl Flags {
         let new = Known { dirty, changed: (!old).then_some(changed) };
         let before = state.kept.checkouts.insert(checkout.to_string(), new.clone());
         state.unsaved |= before.as_ref() != Some(&new);
+        drop(state);
         if before.is_some_and(|before| before.dirty) != dirty {
-            state.rings += 1;
-            self.bell.notify_all();
+            self.ring();
         }
     }
 
@@ -142,11 +137,10 @@ impl Flags {
         state.edited.insert(checkout.to_string());
         let known = state.kept.checkouts.entry(checkout.to_string());
         let known = known.or_insert(Known { dirty: false, changed: Some(0) });
-        if known.changed.take().is_some() {
-            state.unsaved = true;
-        }
-        state.rings += 1;
-        self.bell.notify_all();
+        let was_new = known.changed.take().is_some();
+        state.unsaved |= was_new;
+        drop(state);
+        self.ring();
     }
 
     /// The system lost count below `folder`.
@@ -193,7 +187,7 @@ impl Flags {
     pub fn wait(&self, rings: u64, limit: Duration) -> u64 {
         let state = self.lock();
         let waited = self.bell.wait_timeout_while(state, limit, |state| state.rings == rings);
-        waited.unwrap_or_else(|bad| bad.into_inner()).0.rings
+        waited.unwrap_or_else(PoisonError::into_inner).0.rings
     }
 
     /// Keep the answers for the next start. A checkout that is gone goes.
@@ -210,17 +204,14 @@ impl Flags {
             path.exists() || !path.parent().is_some_and(Path::exists)
         });
         state.unsaved = false;
-        let text = serde_json::to_vec(&state.kept);
+        let text = serde_json::to_vec(&state.kept).expect("it is JSON");
         drop(state);
         let new = file.with_extension(format!("{}.new", std::process::id()));
-        let saved = text.map_err(Into::into).and_then(|text| {
-            fs::create_dir_all(file.parent().unwrap_or(Path::new("/")))?;
-            fs::write(&new, text)?;
-            fs::rename(&new, file)
-        });
+        let saved = fs::create_dir_all(file.parent().unwrap_or(Path::new("/")))
+            .and_then(|()| fs::write(&new, text))
+            .and_then(|()| fs::rename(&new, file));
         if let Err(error) = saved {
             // Only the next start is slower. The app has the answers.
-            let error: std::io::Error = error;
             eprintln!("navgator: cannot keep what changed: {error}");
         }
     }

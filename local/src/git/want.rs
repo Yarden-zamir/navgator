@@ -1,6 +1,10 @@
 //! What the text in the branch field means.
 
-use super::{read::Repo, remote::Remote, run::Git};
+use super::{
+    read::{branch_ref, remote_ref, Repo},
+    remote::Remote,
+    run::Git,
+};
 use std::path::Path;
 
 #[derive(Clone, Debug, PartialEq)]
@@ -23,24 +27,20 @@ impl Want {
         if text.is_empty() {
             return Err("Name a branch, or a pull request such as #12".to_string());
         }
-        let remote = || repo.remote_name().map(str::to_string);
+        let names = || repo.remote_name().into_iter().chain(repo.remote_names());
         // Someone can call a branch `pr/12` too.
-        let is_branch = || {
-            repo.has_ref(&format!("refs/heads/{text}"))
-                || repo
-                    .remote_names()
-                    .any(|remote| repo.has_ref(&format!("refs/remotes/{remote}/{text}")))
-        };
+        let is_branch =
+            || repo.has_branch(text) || names().any(|name| repo.has_ref(&remote_ref(name, text)));
         let number = pull_number(text).filter(|_| !text.starts_with("pr/") || !is_branch());
         if let Some(number) = number {
-            let remote = remote().ok_or("This repo has no remote, so it has no pull requests")?;
+            let remote = repo.remote_name();
+            let remote = remote.ok_or("This repo has no remote, so it has no pull requests")?;
             if let Some((theirs, ours)) = Remote::parse(text).zip(repo.remote()) {
-                let theirs = theirs.same_as();
-                if !theirs.starts_with(&format!("{}/", ours.same_as())) {
+                if !theirs.same_as().starts_with(&format!("{}/", ours.same_as())) {
                     return Err(format!("That pull request is not of {}", ours.path));
                 }
             }
-            return Ok(Self::Pull { remote, number });
+            return Ok(Self::Pull { remote: remote.to_string(), number });
         }
         // The page of a branch.
         let text = match (text.starts_with("https://"), text.split_once("/tree/")) {
@@ -52,31 +52,22 @@ impl Want {
         check(&branch)?;
         let here = |branch: &str| repo.find_branch("refs/heads/", branch);
         let there = |remote: &str, branch: &str| {
-            repo.find_branch(&format!("refs/remotes/{remote}/"), branch)
+            let branch = repo.find_branch(&remote_ref(remote, ""), branch)?;
+            Some(Self::Remote { remote: remote.to_string(), branch })
         };
         if let Some(branch) = here(&branch) {
             return Ok(Self::Local(branch));
         }
-        if let Some((remote, rest)) = branch.split_once('/') {
-            if repo.remote_names().any(|name| name == remote) {
-                // `origin/x` always means the one there.
-                return Ok(match here(rest) {
-                    Some(branch) => Self::Local(branch),
-                    None => Self::Remote {
-                        remote: remote.to_string(),
-                        branch: there(remote, rest).unwrap_or_else(|| rest.to_string()),
-                    },
-                });
-            }
+        // `origin/x` always means the one there.
+        let named =
+            branch.split_once('/').filter(|(remote, _)| names().any(|name| name == *remote));
+        if let Some((remote, branch)) = named {
+            let new = || Self::Remote { remote: remote.to_string(), branch: branch.to_string() };
+            let have = here(branch).map(Self::Local).or_else(|| there(remote, branch));
+            return Ok(have.unwrap_or_else(new));
         }
-        let mut names = Vec::from_iter(repo.remote_name());
-        names.extend(repo.remote_names());
-        let found =
-            names.iter().find_map(|remote| Some((remote.to_string(), there(remote, &branch)?)));
-        Ok(match found {
-            Some((remote, branch)) => Self::Remote { remote, branch },
-            None => Self::New(branch),
-        })
+        let found = names().find_map(|remote| there(remote, &branch));
+        Ok(found.unwrap_or(Self::New(branch)))
     }
 
     /// The branch here.
@@ -90,13 +81,10 @@ impl Want {
     /// A new name can be a branch that someone pushed a minute ago. Making
     /// another one with the same name would end in a mess at the first push.
     pub fn ask_the_remote(self, repo: &Repo, git: &Git) -> Self {
-        let Self::New(branch) = &self else {
+        let (Self::New(branch), Some(remote)) = (&self, repo.remote_name()) else {
             return self;
         };
-        let Some(remote) = repo.remote_name() else {
-            return self;
-        };
-        let name = format!("refs/heads/{branch}");
+        let name = branch_ref(branch);
         match git.read(&["ls-remote", "--heads", remote, &name]) {
             Ok(found) if found.contains(&name) => {
                 Self::Remote { remote: remote.to_string(), branch: branch.clone() }
@@ -126,25 +114,24 @@ fn check(branch: &str) -> Result<(), String> {
     if let Some(ch) = branch.chars().find(|ch| ch.is_control() || "~^:?*[\\".contains(*ch)) {
         return bad(&format!("have {ch:?}"));
     }
-    if branch.starts_with('-') {
-        return bad("start with a dash");
-    }
-    if branch.contains("..") || branch.contains("@{") || branch == "@" {
-        return bad("have \"..\" or \"@{\"");
-    }
-    if branch.ends_with('.') || branch.ends_with('/') {
-        return bad("end with a dot or a slash");
-    }
-    for part in branch.split('/') {
-        if part.is_empty()
+    let odd = |part: &str| {
+        part.is_empty()
             || part.starts_with('.')
             || Path::new(part).extension() == Some("lock".as_ref())
-        {
-            return bad("have an empty part, a part that starts with a dot, or \".lock\"");
+    };
+    for (wrong, what) in [
+        (branch.starts_with('-'), "start with a dash"),
+        (branch.contains("..") || branch.contains("@{") || branch == "@", "have \"..\" or \"@{\""),
+        (branch.ends_with(['.', '/']), "end with a dot or a slash"),
+        (
+            branch.split('/').any(odd),
+            "have an empty part, a part that starts with a dot, or \".lock\"",
+        ),
+        (branch == "HEAD", "be HEAD"),
+    ] {
+        if wrong {
+            return bad(what);
         }
-    }
-    if branch == "HEAD" {
-        return bad("be HEAD");
     }
     Ok(())
 }

@@ -5,6 +5,26 @@ fn repo(path: &Path) -> Repo {
     Repo::around(path).expect("readable").expect("a repo")
 }
 
+fn add(
+    repo: &Repo,
+    settings: &Settings,
+    values: &Values,
+    cancel: &Cancel,
+    say: &dyn Fn(&str),
+) -> Result<Outcome, Problem> {
+    Work { repo, cancel, say }.add(settings, values)
+}
+
+fn switch(
+    repo: &Repo,
+    checkout: &Checkout,
+    text: &str,
+    cancel: &Cancel,
+    say: &dyn Fn(&str),
+) -> Result<Outcome, Problem> {
+    Work { repo, cancel, say }.switch(checkout, text)
+}
+
 fn values(pairs: &[(&str, &str)]) -> Values {
     let pairs = pairs.iter();
     pairs.map(|(key, value)| (key.to_string(), value.to_string())).collect()
@@ -812,14 +832,14 @@ fn a_commit_after_the_comparison_stays_on_its_branch() {
     let tree = plain(&clone, "old").expect("a worktree");
     let head = || desk.git_in(&tree, &["rev-parse", "HEAD"]);
     let new = Pull { new: "refs/remotes/origin/feat/reef".to_string(), old: None };
-    let compared = compare(&repo(&clone), "old", &new).expect("compared");
+    let (repo, cancel) = (repo(&clone), Cancel::default());
+    let work = Work { repo: &repo, cancel: &cancel, say: &|_| {} };
+    let compared = work.compare("old", &new).expect("compared");
     assert_eq!(compared.state, Forward::Behind);
     desk.commit(&tree, "mine");
     let mine = head();
-    let open = open(&repo(&clone), "old").expect("readable");
-    let go = |open: Option<&Checkout>| {
-        replace(&repo(&clone), "old", &compared, open, &Cancel::default())
-    };
+    let open = open(&repo, "old").expect("readable");
+    let go = |open: Option<&Checkout>| work.replace("old", &compared, open);
     go(open.as_ref()).expect_err("the branch is another one now");
     assert_eq!(desk.git_in(&clone, &["rev-parse", "old"]), mine);
     // The same when nobody has it open.

@@ -5,8 +5,8 @@
 //! ignore, and the repos of others inside.
 
 use super::{
-    read::Repo,
-    run::{Failed, Git},
+    read::{Checkout, Repo},
+    run::{go_on, Failed, Git, PART},
 };
 use navgator_core::plugin::Cancel;
 use std::{
@@ -17,7 +17,7 @@ use std::{
 };
 
 /// Paths are relative to the checkout, except for `inside`.
-#[derive(Debug, Default, PartialEq)]
+#[derive(Debug, Default)]
 pub struct OnlyHere {
     /// Other than in the last commit.
     pub changed: Vec<String>,
@@ -32,14 +32,9 @@ pub struct OnlyHere {
 }
 
 /// Everything that goes when the folder goes.
-pub fn all(
-    repo: &Repo,
-    checkout: &Path,
-    gitdir: &Path,
-    cancel: &Cancel,
-) -> Result<OnlyHere, Failed> {
-    let git = Git::at(checkout).until(cancel);
-    let status = git.read(&[
+pub fn all(repo: &Repo, checkout: &Checkout, cancel: &Cancel) -> Result<OnlyHere, Failed> {
+    let folder = &checkout.path;
+    let status = Git::at(folder).until(cancel).names(&[
         "status",
         "--porcelain=v1",
         "-z",
@@ -47,22 +42,20 @@ pub fn all(
         "--untracked-files=all",
         "--ignored=matching",
     ])?;
-    let mut only = OnlyHere::default();
-    for line in status.split('\0').filter(|line| line.len() > 3) {
+    let mut only = OnlyHere { hidden: hidden(checkout, cancel)?, ..OnlyHere::default() };
+    for line in status.iter().filter(|line| line.len() > 3) {
         let (sign, file) = line.split_at(3);
         match sign.trim() {
             "??" => only.new.push(file.to_string()),
-            "!!" if checkout.join(file).is_symlink() => {}
+            "!!" if folder.join(file).is_symlink() => {}
             "!!" => only.ignored.push(file.to_string()),
             _ => only.changed.push(file.to_string()),
         }
     }
-    only.hidden = hidden(checkout, gitdir, cancel)?;
-    let (linked, _) = repo.linked().map_err(failed)?;
-    let linked = linked.into_iter().map(|one| one.path);
-    only.inside = linked.filter(|path| path != checkout && path.starts_with(checkout)).collect();
+    let linked = repo.linked()?.0.into_iter().map(|one| one.path);
+    only.inside = linked.filter(|path| path != folder && path.starts_with(folder)).collect();
     for file in only.new.iter().chain(&only.ignored) {
-        repos_below(&checkout.join(file), &mut only.inside, cancel)?;
+        repos_below(folder.join(file), &mut only.inside, cancel)?;
     }
     only.inside.sort();
     only.inside.dedup();
@@ -71,44 +64,34 @@ pub fn all(
 
 /// The files that get lost when the checkout goes to the commit `to`. Git
 /// itself refuses for changes that it knows of, so they are not among them.
-pub fn overwritten(
-    checkout: &Path,
-    gitdir: &Path,
-    to: &str,
-    cancel: &Cancel,
-) -> Result<Vec<String>, Failed> {
-    let git = Git::at(checkout).until(cancel);
+pub fn overwritten(checkout: &Checkout, to: &str, cancel: &Cancel) -> Result<Vec<String>, Failed> {
+    let git = Git::at(&checkout.path).until(cancel);
     let to = format!("{to}^{{commit}}");
-    let list = git.read(&["diff", "--name-status", "--no-renames", "-z", "HEAD", &to])?;
-    let mut parts = list.split('\0');
-    let (mut added, mut touched) = (Vec::new(), HashSet::new());
-    let mut gone = HashSet::new();
-    while let (Some(sign), Some(file)) = (parts.next(), parts.next()) {
-        match sign {
-            "A" => added.push(file),
-            "D" => {
-                gone.insert(file.to_lowercase());
-                touched.insert(file);
-            }
-            _ => {
-                touched.insert(file);
-            }
+    let list = git.names(&["diff", "--name-status", "--no-renames", "-z", "HEAD", &to])?;
+    let (mut added, mut touched, mut gone) = (Vec::new(), HashSet::new(), HashSet::new());
+    for pair in list.chunks_exact(2) {
+        let (sign, file) = (pair[0].as_str(), pair[1].as_str());
+        if sign == "A" {
+            added.push(file);
+        } else {
+            touched.insert(file);
+        }
+        if sign == "D" {
+            gone.insert(file.to_lowercase());
         }
     }
     // A new name in another case is the same file on most Macs.
-    let added = added.into_iter().filter(|file| !gone.contains(&file.to_lowercase()));
-    let ways = added.filter_map(|file| in_the_way(checkout, file)).collect::<Vec<_>>();
+    added.retain(|file| !gone.contains(&file.to_lowercase()));
+    let ways = added.iter().filter_map(|file| in_the_way(&checkout.path, file));
+    let ways = ways.collect::<Vec<_>>();
     // What git tracks is not only here, also when a folder becomes a file.
-    let git = Git::at(checkout).until(cancel);
     let mut lost = Vec::new();
-    for part in ways.chunks(500) {
+    for part in ways.chunks(PART) {
         let mut args = vec!["--literal-pathspecs", "ls-files", "--others", "-z", "--"];
         args.extend(part.iter().map(String::as_str));
-        let list = git.read(&args)?;
-        let files = list.split('\0').filter(|file| !file.is_empty());
-        lost.extend(files.map(str::to_string));
+        lost.extend(git.names(&args)?);
     }
-    let hidden = hidden(checkout, gitdir, cancel)?.into_iter();
+    let hidden = hidden(checkout, cancel)?.into_iter();
     lost.extend(hidden.filter(|file| touched.contains(file.as_str())));
     lost.sort();
     lost.dedup();
@@ -132,66 +115,55 @@ fn in_the_way(checkout: &Path, file: &str) -> Option<String> {
 
 /// Changed files that `git status` leaves out, because someone marked them
 /// with `--skip-worktree` or `--assume-unchanged`.
-fn hidden(checkout: &Path, gitdir: &Path, cancel: &Cancel) -> Result<Vec<String>, Failed> {
-    let git = Git::at(checkout).until(cancel);
-    let list = git.read(&["ls-files", "-v", "-z"])?;
+fn hidden(checkout: &Checkout, cancel: &Cancel) -> Result<Vec<String>, Failed> {
+    let git = Git::at(&checkout.path).until(cancel);
+    let list = git.names(&["ls-files", "-v", "-z"])?;
     let marked = list
-        .split('\0')
+        .iter()
         .filter_map(|line| line.split_once(' '))
         // `S` is skipped, and a small letter is assumed to be unchanged.
         .filter(|(sign, _)| *sign == "S" || sign.chars().all(|ch| ch.is_ascii_lowercase()))
         .map(|(_, file)| file)
         // A sparse checkout marks what it does not put on the disk.
-        .filter(|file| checkout.join(file).symlink_metadata().is_ok())
+        .filter(|file| checkout.path.join(file).symlink_metadata().is_ok())
         .collect::<Vec<_>>();
     if marked.is_empty() {
         return Ok(Vec::new());
     }
     // Take the marks off in a copy of the index. Then git compares as always.
-    let copy = Copy::of(&gitdir.join("index")).map_err(failed)?;
+    let copy = Copy::of(&checkout.gitdir.join("index"))?;
     let git = git.with_index(&copy.0);
-    for part in marked.chunks(500) {
+    for part in marked.chunks(PART) {
         for mark in ["--no-skip-worktree", "--no-assume-unchanged"] {
-            let mut args = vec!["update-index", mark, "--"];
-            args.extend(part);
-            git.read(&args)?;
+            git.set(&[&["update-index", mark, "--"], part].concat())?;
         }
     }
-    let changed = git.read(&["diff", "--name-only", "-z", "--no-ext-diff"])?;
-    let names = changed.split('\0').filter(|name| !name.is_empty());
-    Ok(names.map(str::to_string).collect())
+    git.names(&["diff", "--name-only", "-z", "--no-ext-diff"])
 }
 
 /// Every repo and worktree at or below `path`. A folder that nobody can read
 /// is an error: nobody knows what is in it.
-fn repos_below(path: &Path, found: &mut Vec<PathBuf>, cancel: &Cancel) -> Result<(), Failed> {
-    let mut open = vec![path.to_path_buf()];
+fn repos_below(path: PathBuf, found: &mut Vec<PathBuf>, cancel: &Cancel) -> Result<(), Failed> {
+    let mut open = vec![path];
     while let Some(folder) = open.pop() {
-        if cancel.is_cancelled() {
-            return Err(Failed { cause: "Stopped".to_string(), cancelled: true });
-        }
+        go_on(cancel)?;
         // A link leads out of the checkout, and what is there stays.
         if !folder.symlink_metadata().is_ok_and(|info| info.is_dir()) {
             continue;
         }
-        let entries = fs::read_dir(&folder).map_err(failed)?;
-        let entries = entries.collect::<Result<Vec<_>, _>>().map_err(failed)?;
+        let entries = fs::read_dir(&folder)?.collect::<Result<Vec<_>, _>>()?;
         let has = |name: &str| entries.iter().any(|entry| entry.file_name() == name);
         if has(".git") || has(".bare") || has("HEAD") && has("objects") && has("refs") {
             found.push(folder);
             continue;
         }
         for entry in entries {
-            if entry.file_type().map_err(failed)?.is_dir() {
+            if entry.file_type()?.is_dir() {
                 open.push(entry.path());
             }
         }
     }
     Ok(())
-}
-
-fn failed(error: std::io::Error) -> Failed {
-    Failed { cause: error.to_string(), cancelled: false }
 }
 
 /// A copy of a file that goes with this value. It stands beside the original,

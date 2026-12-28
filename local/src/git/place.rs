@@ -48,16 +48,15 @@ impl Settings {
         };
         let settings = serde_json::from_value::<Self>(value.clone())
             .map_err(|error| bad(error.to_string()))?;
-        for (key, text) in [("worktrees", &settings.worktrees), ("repos", &settings.repos)] {
+        for (key, needs, text) in
+            [("worktrees", "{branch}", &settings.worktrees), ("repos", "{name}", &settings.repos)]
+        {
             let Some(text) = text else { continue };
             if !text.starts_with("{repo}") && paths::full(text).is_none() {
                 return Err(bad(format!("{key} must start with / or ~/")));
             }
-            if key == "worktrees" && !text.contains("{branch}") {
-                return Err(bad("worktrees needs {branch}, or two worktrees collide".into()));
-            }
-            if key == "repos" && !text.contains("{name}") {
-                return Err(bad("repos needs {name}, or two repos collide".into()));
+            if !text.contains(needs) {
+                return Err(bad(format!("{key} needs {needs}, or two {key} collide")));
             }
         }
         Ok(settings)
