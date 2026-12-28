@@ -11,7 +11,7 @@ use crate::{
 };
 use gpui::{
     div, prelude::*, px, relative, rems, Animation, AnimationExt, AnyElement, App, Context,
-    CursorStyle, DragMoveEvent, Entity, FontWeight, Pixels, StyleRefinement, Window,
+    CursorStyle, DragMoveEvent, Entity, Pixels, StyleRefinement, Window,
 };
 use navgator_core::{
     command::{Bound, Command, Where},
@@ -76,7 +76,7 @@ impl Render for Shell {
             .track_focus(&self.root)
             .on_modifiers_changed(cx.listener(Self::modifiers))
             .on_any_mouse_down(cx.listener(|this, _, window, cx| this.keep_focus(window, cx)))
-            .when(palette.cards, |page| page.child(dots(palette).absolute().inset_0()))
+            .when(palette.cards, |page| page.child(dots(palette).cover()))
             .child(self.panes(rem, palette, cx))
             .child(self.footer(&ui, cx))
             .children(self.above(&ui, window, cx))
@@ -106,7 +106,6 @@ impl Shell {
         let list_width = if alone { self.page } else { self.list_width(rem) };
         self.list.update(cx, |list, _| {
             list.width = list_width / rem;
-            list.narrow = narrow;
         });
         let shows = |list: bool| !alone || (self.pane == PaneId::List) == list;
         div()
@@ -442,9 +441,7 @@ impl Shell {
             _ => Vec::new(),
         };
         let card = toast(note.text.clone(), matches!(note.lead, Lead::Problem(_)), ui)
-            .children(leads.map(|text| {
-                div().flex_none().font_weight(FontWeight::BOLD).underline().child(text)
-            }))
+            .children(leads.map(|text| div().flex_none().bold().underline().child(text)))
             .children(levels)
             .on_click(cx.listener(|this, _, window, cx| this.read_toast(window, cx)));
         // Above the footer, also that of the settings.
@@ -483,8 +480,7 @@ impl Shell {
         let cover = div().absolute().bg(palette.canvas);
         div()
             .id("beside")
-            .absolute()
-            .inset_0()
+            .cover()
             .block_mouse_except_scroll()
             .on_click(|_, window, cx| Ui::run(&Command::Back.into(), window, cx))
             // Nothing of the preview peeks out around the card.

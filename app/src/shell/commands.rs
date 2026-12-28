@@ -256,7 +256,7 @@ impl Shell {
             }
             Pick::Filter { off, on } => {
                 let search = self.list.read(cx).search.clone();
-                search.update(cx, |search, cx| search.swap(off, on, window, cx));
+                search.update(cx, |search, cx| search.swap(off, on, cx));
             }
             Pick::Tab(pane, item, key, what) => {
                 let shows = &self.preview_of(pane).read(cx).item;

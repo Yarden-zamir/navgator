@@ -3,8 +3,12 @@
 use crate::{demo, steps::settings, Ui};
 use gpui::{px, size, Modifiers};
 
+/// `NAVGATOR_MODE` names light or dark, so that two processes can share the
+/// work.
 pub fn draw(theme: &str) {
-    for mode in ["light", "dark"] {
+    let only = std::env::var("NAVGATOR_MODE").ok();
+    let modes = ["light", "dark"].into_iter();
+    for mode in modes.filter(|mode| only.as_ref().is_none_or(|only| only == mode)) {
         for (width, height) in [(1280., 800.), (1728., 1080.), (3440., 1400.)] {
             for density in ["compact", "normal", "roomy"] {
                 let look = format!(

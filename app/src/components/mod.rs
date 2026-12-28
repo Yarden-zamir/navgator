@@ -1,5 +1,6 @@
 //! The parts that every view is made of. They know the [`Ui`](crate::ui::Ui)
-//! and nothing of the app: no host, no items that change.
+//! and nothing of the app: no host, no items that change. How a part of a view
+//! looks is said with the words of [`Shapes`](crate::theme::Shapes).
 
 mod button;
 mod dialog;
@@ -17,14 +18,14 @@ mod toast;
 
 pub use button::{Button, Kind};
 pub use dialog::{scrim, Dialog};
-pub use field::{field, input, Field};
-pub use icon::{glyph, icon, item_icon, language, tile};
+pub use field::{field, input, wrong_text, Field};
+pub use icon::{file_language, glyph, icon, item_icon};
 pub use keycap::{keycap, tip};
 pub use menu::{menu, MenuRow, ROW};
 pub use pane::Pane;
 pub use problem::problem_card;
-pub use row::row;
+pub use row::{mark, row, still_row};
 pub use spinner::spinner;
-pub use tabs::{Drop, TabDrag, TabState, TabStrip, TabView};
+pub use tabs::{Drop, TabDrag, TabMoves, TabState, TabStrip, TabView};
 pub use tag::tag;
 pub use toast::toast;

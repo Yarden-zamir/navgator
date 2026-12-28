@@ -1,18 +1,18 @@
-//! Inline editing in the list pane: rename in the row (F2), tags with
-//! completion and removal (Ctrl+T), and notes (Cmd+Shift+N) directly under
-//! the selected row.
+//! Edits in the list: the name in its row, the tags with completions and the
+//! note right below it.
 //!
-//! Esc puts back, Enter saves, and a failed save keeps the text and shows why.
+//! Esc puts back, Enter saves, and a save that failed keeps the text and shows
+//! why.
 
 use super::{ListEvent, ListPane};
 use crate::{
-    components::{glyph, input, row, tag, Button, Kind},
+    components::{glyph, input, row, tag, wrong_text, Button, Kind},
     theme::Shapes,
     ui::Ui,
 };
 use gpui::{
-    div, prelude::*, rems, AnyElement, Context, CursorStyle, Entity, FontWeight, Subscription,
-    Window,
+    div, prelude::*, rems, AnyElement, App, Context, Div, Entity, MouseButton, SharedString,
+    Subscription, Window,
 };
 use gpui_component::input::{InputEvent, InputState};
 use navgator_core::{
@@ -21,9 +21,10 @@ use navgator_core::{
 };
 use std::collections::BTreeMap;
 
-/// Rows rendered above and below the edited row when the inline editor pushes
-/// rows down inside the list.
-const EDIT_WINDOW: usize = 40;
+/// Rows above and below an open editor. The list with an editor in it draws
+/// each of its rows.
+const AROUND: usize = 40;
+const SUGGESTED: usize = 7;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum EditKind {
@@ -36,29 +37,31 @@ pub struct InlineEdit {
     pub id: ItemId,
     pub kind: EditKind,
     pub input: Entity<InputState>,
-    /// Current tags while editing tags.
-    pub tags: Vec<String>,
+    tags: Vec<String>,
     /// All items that it is for, when they are several, with their tags.
-    pub others: Vec<(ItemId, Vec<String>)>,
+    others: Vec<(ItemId, Vec<String>)>,
     /// The tags that all of them had.
     common: Vec<String>,
-    /// Known tag completions `(tag, item_count)` matching the typed prefix.
-    pub suggestions: Vec<(String, usize)>,
-    pub picked: Option<usize>,
-    /// Last save error; when `Some`, the editor stays open and keeps its text.
-    pub problem: Option<String>,
-    _sub: Subscription,
+    /// Known tags that fit the text, and how many items have them.
+    suggestions: Vec<(String, usize)>,
+    picked: Option<usize>,
+    /// Why the last save failed.
+    pub problem: Option<SharedString>,
+    _changes: Subscription,
 }
 
 impl InlineEdit {
-    pub fn text(&self, cx: &gpui::App) -> String {
+    pub fn text(&self, cx: &App) -> String {
         self.input.read(cx).value().to_string()
     }
 
-    /// Whether this edit opens a panel directly under the selected row.
-    pub fn opens_under_row(&self) -> bool {
-        matches!(self.kind, EditKind::Tags | EditKind::Note)
-            || (self.kind == EditKind::Name && self.problem.is_some())
+    /// It has something to show below the row.
+    pub(super) fn opens_under_row(&self) -> bool {
+        self.kind != EditKind::Name || self.problem.is_some()
+    }
+
+    fn clear(&self, window: &mut Window, cx: &mut Context<ListPane>) {
+        self.input.update(cx, |input, cx| input.set_value("", window, cx));
     }
 }
 
@@ -75,45 +78,41 @@ impl ListPane {
         cx: &mut Context<Self>,
     ) {
         let marked = self.host.marked(&item.id);
-        let (initial, placeholder, tags) = match kind {
+        let (mut tags, mut others) = (Vec::new(), Vec::new());
+        let (text, hint) = match kind {
             EditKind::Name => (
                 marked.name.unwrap_or_else(|| item.name.clone()),
-                "Empty restores its own name",
-                Vec::new(),
+                "Empty restores its own name".to_string(),
             ),
-            EditKind::Tags => (String::new(), "Add a tag…", item.tags.clone()),
             EditKind::Note => {
-                (marked.note.unwrap_or_default(), "Write a note (searchable)…", Vec::new())
+                (marked.note.unwrap_or_default(), "Write a note (searchable)…".to_string())
+            }
+            EditKind::Tags => {
+                let had = |id: ItemId| Some((self.catalog.get(&id)?.item.tags.clone(), id));
+                let had = self.chosen_ids().into_iter().filter_map(had);
+                others = had.map(|(tags, id)| (id, tags)).collect();
+                let hint = match others.first() {
+                    None => {
+                        tags.clone_from(&item.tags);
+                        "Add a tag…".to_string()
+                    }
+                    Some((_, first)) => {
+                        // Tags that only some of them have stay as they are.
+                        let all = |tag: &&String| others.iter().all(|(_, have)| have.contains(tag));
+                        tags = first.iter().filter(all).cloned().collect();
+                        format!("Add a tag to {} items…", others.len())
+                    }
+                };
+                (String::new(), hint)
             }
         };
-        let mut others = Vec::new();
-        let (mut tags, mut placeholder) = (tags, placeholder.to_string());
-        if kind == EditKind::Tags {
-            let had = self.chosen_ids().into_iter().filter_map(|id| {
-                let tags = self.catalog.get(&id)?.item.tags.clone();
-                Some((id, tags))
-            });
-            others = had.collect();
-        }
-        if let Some((_, first)) = others.first() {
-            // Tags that only some of them have stay as they are.
-            tags.clone_from(first);
-            tags.retain(|tag| others.iter().all(|(_, have)| have.contains(tag)));
-            placeholder = format!("Add a tag to {} items…", others.len());
-        }
-        let input = cx.new(|cx| {
-            let mut state = InputState::new(window, cx).placeholder(placeholder);
-            if !initial.is_empty() {
-                state.set_value(initial, window, cx);
-            }
-            state
-        });
-        let sub = cx.subscribe_in(&input, window, |this, _, event, window, cx| {
+        let input = cx.new(|cx| InputState::new(window, cx).placeholder(hint).default_value(text));
+        let changes = cx.subscribe_in(&input, window, |this, _, event, window, cx| {
             if matches!(event, InputEvent::Change) {
                 this.edit_changed(window, cx);
             }
         });
-        let focus_input = input.clone();
+        input.update(cx, |input, cx| input.focus(window, cx));
         self.edit = Some(InlineEdit {
             id: item.id.clone(),
             kind,
@@ -124,280 +123,172 @@ impl ListPane {
             suggestions: Vec::new(),
             picked: None,
             problem: None,
-            _sub: sub,
+            _changes: changes,
         });
-        self.update_tag_suggestions(cx);
-        self.scroll_to_inline_editor();
-        focus_input.update(cx, |input, cx| input.focus(window, cx));
-        cx.notify();
+        self.tags_changed(cx);
     }
 
-    /// Scroll the inline-edit list so the editor panel directly below `self.at`
-    /// (including suggestions and when `self.at` is the last row) is fully in view.
-    fn scroll_to_inline_editor(&self) {
+    /// The editor below the row has to be in sight, also below the last one.
+    fn show_editor(&self) {
         if self.edit.as_ref().is_some_and(InlineEdit::opens_under_row) {
-            let start = self.at.saturating_sub(EDIT_WINDOW);
-            let editor_child_index = (self.at - start) + 1;
-            self.edit_scroll.scroll_to_item(editor_child_index);
+            self.edit_scroll.scroll_to_item(self.at.min(AROUND) + 1);
         }
     }
 
+    fn close_edit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.edit = None;
+        let search = self.search.read(cx).input.clone();
+        search.update(cx, |input, cx| input.focus(window, cx));
+        cx.notify();
+    }
+
     pub fn cancel_edit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.edit.take().is_some() {
-            let search = self.search.read(cx).input.clone();
-            search.update(cx, |input, cx| input.focus(window, cx));
-            cx.notify();
+        if self.edit.is_some() {
+            self.close_edit(window, cx);
         }
     }
 
     fn edit_changed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(edit) = &mut self.edit else {
-            return;
-        };
+        let Some(edit) = &mut self.edit else { return };
+        let text = edit.text(cx);
+        // A space or a comma ends a tag.
+        if edit.kind == EditKind::Tags && text.ends_with([' ', ',']) {
+            add_tags(&text, &mut edit.tags);
+            edit.clear(window, cx);
+        }
+        self.tags_changed(cx);
+    }
+
+    /// The text or the tags are others now, so what goes with them is too.
+    fn tags_changed(&mut self, cx: &mut Context<Self>) {
+        let Some(edit) = &mut self.edit else { return };
         edit.problem = None;
         if edit.kind == EditKind::Tags {
-            let text = edit.input.read(cx).value().to_string();
-            // Space or comma commits the typed tag into a chip immediately.
-            if text.ends_with(' ') || text.ends_with(',') {
-                let rest = commit_tag_tokens(&text, &mut edit.tags);
-                edit.input.update(cx, |input, cx| input.set_value(rest, window, cx));
+            let needle = edit.text(cx).trim().trim_start_matches('#').to_lowercase();
+            let mut counts = BTreeMap::<&String, usize>::new();
+            let known = self.catalog.entries.iter().flat_map(|entry| &entry.item.tags);
+            let fits =
+                |tag: &&String| !edit.tags.contains(tag) && tag.to_lowercase().contains(&needle);
+            for tag in known.filter(fits) {
+                *counts.entry(tag).or_default() += 1;
             }
-            self.update_tag_suggestions(cx);
-            self.scroll_to_inline_editor();
-        }
-        cx.notify();
-    }
-
-    fn update_tag_suggestions(&mut self, cx: &mut Context<Self>) {
-        let Some(edit) = &mut self.edit else {
-            return;
-        };
-        if edit.kind != EditKind::Tags {
-            edit.suggestions.clear();
+            let mut found = counts.into_iter().collect::<Vec<_>>();
+            // The sort is stable, so equal ones keep the order of the alphabet.
+            found.sort_by_key(|(_, count)| std::cmp::Reverse(*count));
+            let found = found.into_iter().take(SUGGESTED);
+            edit.suggestions = found.map(|(tag, count)| (tag.clone(), count)).collect();
             edit.picked = None;
-            return;
+            self.show_editor();
         }
-        let needle = edit.input.read(cx).value().trim().trim_start_matches('#').to_lowercase();
-        let mut counts = BTreeMap::<String, usize>::new();
-        for tag_name in self.catalog.entries.iter().flat_map(|entry| &entry.item.tags) {
-            if edit.tags.contains(tag_name) {
-                continue;
-            }
-            if needle.is_empty() || tag_name.to_lowercase().contains(&needle) {
-                *counts.entry(tag_name.clone()).or_default() += 1;
-            }
-        }
-        let mut list = counts.into_iter().collect::<Vec<_>>();
-        list.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
-        list.truncate(7);
-        edit.suggestions = list;
-        edit.picked = None;
-    }
-
-    pub fn remove_edit_tag(&mut self, index: usize, cx: &mut Context<Self>) {
-        if let Some(edit) = &mut self.edit {
-            if index < edit.tags.len() {
-                edit.tags.remove(index);
-                edit.problem = None;
-            }
-        }
-        self.update_tag_suggestions(cx);
-        self.scroll_to_inline_editor();
         cx.notify();
     }
 
-    pub fn accept_tag_suggestion(
-        &mut self,
-        index: usize,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let Some(edit) = &mut self.edit else {
-            return;
-        };
-        let Some((name, _)) = edit.suggestions.get(index).cloned() else {
-            return;
-        };
-        if !edit.tags.contains(&name) {
-            edit.tags.push(name);
+    fn accept_tag(&mut self, at: usize, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(edit) = &mut self.edit else { return };
+        if let Some((name, _)) = edit.suggestions.get(at) {
+            edit.tags.push(name.clone());
+            edit.clear(window, cx);
+            self.tags_changed(cx);
         }
-        edit.problem = None;
-        edit.input.update(cx, |input, cx| input.set_value(String::new(), window, cx));
-        self.update_tag_suggestions(cx);
-        self.scroll_to_inline_editor();
-        cx.notify();
     }
 
     pub fn commit_edit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(edit) = &mut self.edit else {
-            return;
-        };
-        let id = edit.id.clone();
-        let kind = edit.kind;
-        let raw = edit.input.read(cx).value().to_string();
-        let result = match kind {
-            EditKind::Name => {
-                let trimmed = raw.trim();
-                let name = (!trimmed.is_empty()).then(|| trimmed.to_string());
-                self.host.mark(&id, |mark| mark.name = name)
-            }
-            EditKind::Note => {
-                let trimmed = raw.trim();
-                let note = (!trimmed.is_empty()).then(|| trimmed.to_string());
-                self.host.mark(&id, |mark| mark.note = note)
-            }
+        let Some(edit) = &mut self.edit else { return };
+        let text = edit.text(cx);
+        let line = Some(text.trim().to_string()).filter(|text| !text.is_empty());
+        let saved = match edit.kind {
+            EditKind::Name => self.host.mark(&edit.id, |mark| mark.name = line),
+            EditKind::Note => self.host.mark(&edit.id, |mark| mark.note = line),
             EditKind::Tags => {
                 let mut tags = edit.tags.clone();
-                commit_tag_tokens(&raw, &mut tags);
-                let saved = if edit.others.is_empty() {
-                    self.host.mark(&id, |mark| mark.tags = Some(tags.clone()))
+                add_tags(&text, &mut tags);
+                if edit.others.is_empty() {
+                    self.host.mark(&edit.id, |mark| mark.tags = Some(tags))
                 } else {
                     let gone = |tag: &String| edit.common.contains(tag) && !tags.contains(tag);
                     edit.others.iter().try_for_each(|(id, had)| {
-                        let mut all = had.clone();
-                        all.retain(|tag| !gone(tag));
-                        for tag in &tags {
-                            if !all.contains(tag) {
-                                all.push(tag.clone());
-                            }
-                        }
-                        self.host.mark(id, |mark| mark.tags = Some(all))
+                        let new = tags.iter().filter(|tag| !had.contains(tag));
+                        let all = had.iter().filter(|tag| !gone(tag)).chain(new).cloned();
+                        self.host.mark(id, |mark| mark.tags = Some(all.collect()))
                     })
-                };
-                if saved.is_ok() {
-                    edit.tags = tags;
                 }
-                saved
             }
         };
-        match result {
-            Ok(()) => {
-                self.edit = None;
-                let search = self.search.read(cx).input.clone();
-                search.update(cx, |input, cx| input.focus(window, cx));
-                self.refresh(cx);
-                cx.emit(ListEvent::Selected);
-            }
-            Err(problem) => {
-                if let Some(edit) = &mut self.edit {
-                    edit.problem = Some(problem.title);
-                }
-                self.scroll_to_inline_editor();
-                cx.notify();
-            }
+        if let Err(problem) = saved {
+            edit.problem = Some(problem.title.into());
+            self.show_editor();
+            return cx.notify();
         }
+        self.close_edit(window, cx);
+        self.refresh(cx);
+        cx.emit(ListEvent::Selected);
     }
 
-    /// Handle a keystroke while an inline editor is open.
-    /// Returns `true` if handled; `false` lets the text input handle it.
+    /// `false` lets the text field have the key.
     pub fn edit_key(&mut self, chord: &Chord, window: &mut Window, cx: &mut Context<Self>) -> bool {
-        let Some(edit) = &mut self.edit else {
+        let Some(edit) = self.edit.as_mut().filter(|_| chord.mods == Mods::default()) else {
             return false;
         };
-        let plain = chord.mods == Mods::default();
-        let kind = edit.kind;
-        let count = edit.suggestions.len();
-        let picked = edit.picked;
-        let empty_input = edit.input.read(cx).value().is_empty();
-
-        match chord.key.as_str() {
-            "escape" if plain => {
-                if picked.is_some() {
-                    edit.picked = None;
-                    cx.notify();
-                } else {
-                    self.cancel_edit(window, cx);
-                }
-                true
-            }
-            "enter" if plain => {
-                if kind == EditKind::Tags {
-                    if let Some(at) = picked {
-                        self.accept_tag_suggestion(at, window, cx);
-                        return true;
-                    }
-                }
-                self.commit_edit(window, cx);
-                true
-            }
-            "tab" if plain && kind == EditKind::Tags && count > 0 => {
-                let at = picked.unwrap_or(0);
-                self.accept_tag_suggestion(at, window, cx);
-                true
-            }
-            "down" if plain && kind == EditKind::Tags && count > 0 => {
+        // Only tags have suggestions.
+        let (count, picked) = (edit.suggestions.len(), edit.picked);
+        match (chord.key.as_str(), picked) {
+            ("escape", Some(_)) => edit.picked = None,
+            ("escape", None) => self.close_edit(window, cx),
+            ("enter", None) => self.commit_edit(window, cx),
+            ("enter" | "tab", Some(at)) => self.accept_tag(at, window, cx),
+            ("tab", None) if count > 0 => self.accept_tag(0, window, cx),
+            ("down", _) if count > 0 => {
                 edit.picked = Some(picked.map_or(0, |at| (at + 1) % count));
-                cx.notify();
-                true
             }
-            "up" if plain && kind == EditKind::Tags && picked.is_some() => {
-                edit.picked = picked.and_then(|at| at.checked_sub(1));
-                cx.notify();
-                true
-            }
-            "backspace"
-                if plain && kind == EditKind::Tags && empty_input && !edit.tags.is_empty() =>
-            {
+            ("up", Some(at)) => edit.picked = at.checked_sub(1),
+            ("backspace", _) if !edit.tags.is_empty() && edit.text(cx).is_empty() => {
                 edit.tags.pop();
-                edit.problem = None;
-                self.update_tag_suggestions(cx);
-                self.scroll_to_inline_editor();
-                cx.notify();
-                true
+                self.tags_changed(cx);
             }
-            _ => false,
+            _ => return false,
         }
+        cx.notify();
+        true
     }
 
-    /// Inline name editor rendered directly inside the selected row.
-    pub(super) fn inline_name_input(&self, ui: &Ui) -> Option<AnyElement> {
-        let edit = self.edit.as_ref()?;
-        if edit.kind != EditKind::Name {
-            return None;
-        }
+    /// The field for a name, in its row.
+    pub(super) fn inline_name_input(&self, edit: &InlineEdit, ui: &Ui) -> Div {
         let palette = ui.palette;
-        Some(
-            div()
-                .flex_1()
-                .min_w(rems(8.))
-                .h(rems((ui.size.row - 0.25).max(1.25)))
-                .px(rems(0.35))
-                .flex()
-                .items_center()
-                .bg(palette.surface)
-                .text_color(palette.ink)
-                .border_1()
-                .border_color(if edit.problem.is_some() {
-                    palette.error_ink
-                } else {
-                    palette.accent
-                })
-                .rounded(palette.corner())
-                .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                .child(input(&edit.input))
-                .into_any_element(),
-        )
+        div()
+            .flex_1()
+            .min_w(rems(8.))
+            .h(rems((ui.size.row - 0.25).max(1.25)))
+            .px(rems(0.35))
+            .flex()
+            .items_center()
+            .bg(palette.surface)
+            .text_color(palette.ink)
+            .border_1()
+            .border_color(edit_line(edit, ui))
+            .rounded(palette.corner())
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .child(input(&edit.input))
     }
 
-    /// Render the list with the inline editor inserted directly beneath the
-    /// selected row, pushing rows below it down, and scrollable so even the
-    /// last row's editor is completely visible.
+    /// The list with the editor below the selected row. The rows after it move
+    /// down.
     pub(super) fn body_with_inline_editor(
         &self,
         edit: &InlineEdit,
         ui: &Ui,
-        cx: &mut Context<Self>,
+        cx: &Context<Self>,
     ) -> AnyElement {
-        let count = self.lines.len();
-        let at = self.at.min(count.saturating_sub(1));
-        let start = at.saturating_sub(EDIT_WINDOW);
-        let end = (at + EDIT_WINDOW + 1).min(count);
-        let depth = self.row_at(at).map_or(0, |row| row.depth);
-
-        let before = (start..=at).map(|i| self.line(i, ui, cx)).collect::<Vec<_>>();
-        let editor = self.inline_under_row(edit, depth, ui, cx);
-        let after = ((at + 1)..end).map(|i| self.line(i, ui, cx)).collect::<Vec<_>>();
-
+        let depth = self.row_at(self.at).map_or(0, |row| row.depth);
+        let editor = div()
+            .id("inline-editor-slot")
+            .flex_none()
+            .pl(rems(ui.size.side + ui.size.indent * depth as f32))
+            .pr(rems(ui.size.side))
+            .py(rems(0.3))
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .child(self.editor(edit, ui, cx));
+        let line = |at: usize| self.line(at, ui, cx);
+        let end = (self.at + AROUND + 1).min(self.lines.len());
         div()
             .id("rows-edit")
             .size_full()
@@ -407,60 +298,45 @@ impl ListPane {
             .pb(rems(0.5))
             .flex()
             .flex_col()
-            .children(before)
+            .children((self.at.saturating_sub(AROUND)..=self.at).map(line))
             .child(editor)
-            .children(after)
+            .children((self.at + 1..end).map(line))
             .into_any_element()
     }
 
-    fn inline_under_row(
-        &self,
-        edit: &InlineEdit,
-        depth: usize,
-        ui: &Ui,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
+    fn editor(&self, edit: &InlineEdit, ui: &Ui, cx: &Context<Self>) -> Div {
         let palette = ui.palette;
-        let indent = ui.size.side + ui.size.indent * depth as f32;
-        let card = match edit.kind {
-            EditKind::Name => div()
-                .px(rems(0.5))
-                .py(rems(0.3))
-                .rounded(palette.corner())
-                .bg(palette.error)
-                .text_color(palette.error_ink)
-                .text_size(rems(ui.size.small))
-                .child(edit.problem.clone().unwrap_or_default())
-                .into_any_element(),
-            EditKind::Tags => self.inline_tags_panel(edit, ui, cx),
-            EditKind::Note => self.inline_note_panel(edit, ui, cx),
-        };
-        div()
-            .id("inline-editor-slot")
-            .flex_none()
-            .pl(rems(indent))
-            .pr(rems(ui.size.side))
-            .py(rems(0.3))
-            .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation())
-            .child(card)
-            .into_any_element()
-    }
-
-    fn edit_header(
-        &self,
-        sign: &'static str,
-        title: &'static str,
-        ui: &Ui,
-        cx: &Context<Self>,
-    ) -> AnyElement {
-        let palette = ui.palette;
-        div()
+        let problem = edit.problem.clone();
+        let field = div()
+            .min_h(rems(1.8))
             .flex()
             .items_center()
-            .gap(rems(0.4))
-            .text_size(rems(ui.size.small))
+            .bg(palette.surface)
+            .outlined(&palette)
+            .border_color(edit_line(edit, ui));
+        let (sign, title, field) = match edit.kind {
+            EditKind::Name => {
+                return wrong_text(problem.unwrap_or_default(), ui)
+                    .pad(0.5, 0.3)
+                    .rounded(palette.corner())
+                    .bg(palette.error)
+            }
+            EditKind::Note => ("\u{f249}", "Note", field.px(rems(0.45)).child(input(&edit.input))),
+            EditKind::Tags => {
+                let field = field
+                    .pad(0.4, 0.25)
+                    .flex_wrap()
+                    .gap(rems(0.3))
+                    .children(self.edited_tags(edit, ui, cx))
+                    .child(div().flex_1().min_w(rems(6.)).child(input(&edit.input)));
+                ("\u{f02b}", "Tags", field)
+            }
+        };
+        let header = div()
+            .across(0.4)
+            .small(ui)
             .child(glyph(sign, ui).text_color(palette.accent))
-            .child(div().font_weight(FontWeight::BOLD).child(title))
+            .child(div().bold().child(title))
             .child(div().flex_1())
             .child(
                 Button::of(Command::Confirm, Kind::Hint)
@@ -471,145 +347,89 @@ impl ListPane {
                 Button::of(Command::Back, Kind::Hint)
                     .label("Cancel")
                     .on_click(cx.listener(|this, _, window, cx| this.cancel_edit(window, cx))),
-            )
-            .into_any_element()
+            );
+        div()
+            .p(rems(0.45))
+            .down(0.35)
+            .bg(palette.raised)
+            .outlined(&palette)
+            .border_color(palette.accent)
+            .child(header)
+            .child(field)
+            .children(problem.map(|problem| wrong_text(problem, ui)))
+            .when(!edit.suggestions.is_empty(), |panel| {
+                panel.child(self.suggested_tags(edit, ui, cx))
+            })
     }
 
-    fn inline_tags_panel(&self, edit: &InlineEdit, ui: &Ui, cx: &mut Context<Self>) -> AnyElement {
-        let palette = ui.palette;
-        let chips = edit.tags.iter().enumerate().map(|(index, name)| {
+    /// A click takes a tag away.
+    fn edited_tags(&self, edit: &InlineEdit, ui: &Ui, cx: &Context<Self>) -> Vec<impl IntoElement> {
+        let one = |(at, name): (usize, &String)| {
             tag(name, true, ui)
-                .id(("edit-tag-chip", index))
+                .id(("edit-tag-chip", at))
                 .child("×")
-                .cursor(CursorStyle::PointingHand)
+                .cursor_pointer()
                 .hover(|style| style.opacity(0.75))
                 .on_click(cx.listener(move |this, _, _, cx| {
                     cx.stop_propagation();
-                    this.remove_edit_tag(index, cx);
+                    if let Some(edit) = this.edit.as_mut().filter(|edit| at < edit.tags.len()) {
+                        edit.tags.remove(at);
+                    }
+                    this.tags_changed(cx);
                 }))
-                .into_any_element()
-        });
-        let suggestions = edit.suggestions.iter().enumerate().map(|(index, (name, count))| {
-            row(("edit-tag-opt", index), edit.picked == Some(index), true, ui)
-                .child(tag(name, false, ui))
-                .child(
-                    div()
-                        .flex_1()
-                        .text_right()
-                        .text_size(rems(ui.size.small))
-                        .opacity(0.8)
-                        .child(format!("{count}")),
-                )
-                .on_click(cx.listener(move |this, _, window, cx| {
-                    cx.stop_propagation();
-                    this.accept_tag_suggestion(index, window, cx);
-                }))
-        });
-        div()
-            .p(rems(0.45))
-            .flex()
-            .flex_col()
-            .gap(rems(0.35))
-            .bg(palette.raised)
-            .outlined(&palette)
-            .border_color(palette.accent)
-            .child(self.edit_header("\u{f02b}", "Tags", ui, cx))
-            .child(
-                div()
-                    .px(rems(0.4))
-                    .py(rems(0.25))
-                    .min_h(rems(1.8))
-                    .flex()
-                    .flex_wrap()
-                    .items_center()
-                    .gap(rems(0.3))
-                    .bg(palette.surface)
-                    .outlined(&palette)
-                    .border_color(if edit.problem.is_some() {
-                        palette.error_ink
-                    } else {
-                        palette.accent
-                    })
-                    .children(chips)
-                    .child(div().flex_1().min_w(rems(6.)).child(input(&edit.input))),
-            )
-            .children(edit.problem.as_ref().map(|problem| {
-                div()
-                    .text_size(rems(ui.size.small))
-                    .text_color(palette.error_ink)
-                    .child(problem.clone())
-            }))
-            .when(!edit.suggestions.is_empty(), |bar| {
-                bar.child(
-                    div()
-                        .id("edit-tag-suggestions")
-                        .max_h(rems(ui.size.row * 4.5))
-                        .overflow_y_scroll()
-                        .outlined(&palette)
-                        .border_color(palette.hairline)
-                        .bg(palette.surface)
-                        .children(suggestions),
-                )
-            })
-            .into_any_element()
+        };
+        edit.tags.iter().enumerate().map(one).collect()
     }
 
-    fn inline_note_panel(&self, edit: &InlineEdit, ui: &Ui, cx: &mut Context<Self>) -> AnyElement {
-        let palette = ui.palette;
+    fn suggested_tags(&self, edit: &InlineEdit, ui: &Ui, cx: &Context<Self>) -> impl IntoElement {
+        let one = |(at, (name, count)): (usize, &(String, usize))| {
+            let count = div().flex_1().text_right().small(ui).opacity(0.8).child(count.to_string());
+            row(("edit-tag-opt", at), edit.picked == Some(at), true, ui)
+                .child(tag(name, false, ui))
+                .child(count)
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    cx.stop_propagation();
+                    this.accept_tag(at, window, cx);
+                }))
+        };
         div()
-            .p(rems(0.45))
-            .flex()
-            .flex_col()
-            .gap(rems(0.35))
-            .bg(palette.raised)
-            .outlined(&palette)
-            .border_color(palette.accent)
-            .child(self.edit_header("\u{f249}", "Note", ui, cx))
-            .child(
-                div()
-                    .px(rems(0.45))
-                    .min_h(rems(1.8))
-                    .flex()
-                    .items_center()
-                    .bg(palette.surface)
-                    .outlined(&palette)
-                    .border_color(if edit.problem.is_some() {
-                        palette.error_ink
-                    } else {
-                        palette.accent
-                    })
-                    .child(input(&edit.input)),
-            )
-            .children(edit.problem.as_ref().map(|problem| {
-                div()
-                    .text_size(rems(ui.size.small))
-                    .text_color(palette.error_ink)
-                    .child(problem.clone())
-            }))
-            .into_any_element()
+            .id("edit-tag-suggestions")
+            .max_h(rems(ui.size.row * 4.5))
+            .overflow_y_scroll()
+            .outlined(&ui.palette)
+            .border_color(ui.palette.hairline)
+            .bg(ui.palette.surface)
+            .children(edit.suggestions.iter().enumerate().map(one))
     }
 }
 
-/// Split space/comma-separated tokens from `text` into `tags`, deduplicating
-/// and stripping leading `#`. Returns any trailing incomplete token (empty).
-fn commit_tag_tokens(text: &str, tags: &mut Vec<String>) -> String {
-    for part in text.split([',', ' ']) {
-        let clean = part.trim().trim_start_matches('#');
-        if !clean.is_empty() && !tags.iter().any(|have| have == clean) {
-            tags.push(clean.to_string());
+/// The border of its field.
+fn edit_line(edit: &InlineEdit, ui: &Ui) -> gpui::Hsla {
+    if edit.problem.is_some() {
+        ui.palette.error_ink
+    } else {
+        ui.palette.accent
+    }
+}
+
+/// Take the words of a text as tags, each one once and without its `#`.
+fn add_tags(text: &str, tags: &mut Vec<String>) {
+    for word in text.split([',', ' ']) {
+        let name = word.trim().trim_start_matches('#');
+        if !name.is_empty() && !tags.iter().any(|have| have == name) {
+            tags.push(name.to_string());
         }
     }
-    String::new()
 }
 
 #[cfg(test)]
 mod tests {
-    use super::commit_tag_tokens;
+    use super::add_tags;
 
     #[test]
-    fn tag_tokens_dedup_and_strip_hash() {
+    fn a_text_becomes_tags() {
         let mut tags = vec!["mac".to_string()];
-        commit_tag_tokens(" #tea, tea  rust ", &mut tags);
+        add_tags(" #tea, tea  rust ", &mut tags);
         assert_eq!(tags, ["mac", "tea", "rust"]);
     }
 }

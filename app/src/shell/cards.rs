@@ -16,7 +16,7 @@ use crate::{
 };
 use gpui::{
     anchored, div, prelude::*, px, rems, AnyElement, App, ClickEvent, Context, CursorStyle, Div,
-    FontWeight, MouseButton, SharedString, Window,
+    MouseButton, SharedString, Window,
 };
 use navgator_core::{
     command::{Bound, Chord, Command, Where},
@@ -74,7 +74,7 @@ impl Shell {
         cx: &Context<Self>,
     ) -> AnyElement {
         let palette = ui.palette;
-        let quiet = if selected { palette.select_ink.opacity(0.85) } else { palette.muted };
+        let quiet = palette.quiet(selected);
         let (action, hidden) = match pick {
             Pick::Does(Does::Action(action, _)) => (&**action, false),
             Pick::Action(ActionDo::Hide(action, _)) => (action, true),
@@ -181,8 +181,7 @@ impl Shell {
         let away = |window: &mut Window, cx: &mut App| Ui::run(&Command::Back.into(), window, cx);
         div()
             .id("context-scrim")
-            .absolute()
-            .inset_0()
+            .cover()
             .occlude()
             .on_click(move |_, window, cx| away(window, cx))
             .on_mouse_down(MouseButton::Right, move |_, window, cx| away(window, cx))
@@ -440,10 +439,7 @@ pub(super) fn segments(
             .when(index + 1 == labels.len(), |part| part.rounded_r(palette.corner()))
             .cursor(CursorStyle::PointingHand)
             .map(|part| match Some(index) == now {
-                true => part
-                    .bg(palette.select)
-                    .text_color(palette.select_ink)
-                    .font_weight(FontWeight::BOLD),
+                true => part.bg(palette.select).text_color(palette.select_ink).bold(),
                 false => part.hover(move |style| style.bg(palette.raised)),
             })
             .child(label.clone())
@@ -490,6 +486,6 @@ pub(super) fn sample(palette: &Palette) -> Div {
         .font_family(palette.sans())
         .text_color(palette.ink)
         .text_size(rems(0.8))
-        .when(palette.cards, |page| page.child(dots(*palette).absolute().inset_0()))
+        .when(palette.cards, |page| page.child(dots(*palette).cover()))
         .child(card)
 }

@@ -79,8 +79,7 @@ fn follow(fields: &Fields) -> impl IntoElement {
         },
         |_, _, _, _| {},
     )
-    .absolute()
-    .inset_0()
+    .cover()
 }
 
 fn one(fields: &Fields, at: usize, hear: &Hear, ui: &Ui, cx: &App) -> AnyElement {

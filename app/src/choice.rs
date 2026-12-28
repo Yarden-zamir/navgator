@@ -73,17 +73,18 @@ pub struct Choice {
 }
 
 pub fn sign(glyph: &str) -> Option<Icon> {
-    Some(Icon::Glyph(glyph.to_string()))
+    Icon::glyph(glyph)
 }
 
 impl Choice {
     pub fn new(icon: &str, label: impl Into<SharedString>, pick: Pick) -> Self {
-        let row = MenuRow { icon: sign(icon), label: label.into(), ..MenuRow::default() };
+        let row = MenuRow { icon: Icon::glyph(icon), label: label.into(), ..MenuRow::default() };
         Self { row, pick }
     }
 
-    fn set(icon: &str, label: &str, key: &'static str, value: Value, on: bool) -> Self {
-        let mut choice = Self::new(icon, label.to_string(), Pick::Set(key, value));
+    /// One value of a setting. `on` when it holds now.
+    fn set(icon: &str, label: &str, key: &'static str, value: impl Into<Value>, on: bool) -> Self {
+        let mut choice = Self::new(icon, label.to_string(), Pick::Set(key, value.into()));
         choice.row.on = on;
         choice
     }
@@ -97,13 +98,8 @@ impl Choice {
     /// A command, or an action for an item, whatever is selected by now.
     pub fn of(does: impl Into<Does>, ui: &Ui) -> Self {
         let does = does.into();
-        let row = MenuRow {
-            icon: does.icon(),
-            label: does.title(),
-            key: ui.key(&does),
-            ..MenuRow::default()
-        };
-        Self { row, pick: Pick::Does(does) }
+        let (icon, label, key) = (does.icon(), does.title(), ui.key(&does));
+        Self { row: MenuRow { icon, label, key, ..MenuRow::default() }, pick: Pick::Does(does) }
     }
 
     /// The same one in a newer list.
@@ -117,61 +113,48 @@ impl Choice {
     }
 }
 
+/// The values of a setting: each one with its icon, its label and its name in
+/// the config.
+fn values<T: PartialEq, const N: usize>(
+    key: &'static str,
+    now: T,
+    all: [(T, &str, &str, &str); N],
+) -> Vec<Choice> {
+    let choices = all.map(|(one, icon, label, id)| Choice::set(icon, label, key, id, one == now));
+    choices.into()
+}
+
 pub fn sorts(now: Sort) -> Vec<Choice> {
-    [
+    let all = [
         (Sort::Recent, "\u{f017}", "Recent", "recent"),
         (Sort::Opened, "\u{f08e}", "Opened here", "opened"),
         (Sort::Changed, "\u{f044}", "Changed", "changed"),
         (Sort::Created, "\u{f271}", "Created", "created"),
         (Sort::Name, "\u{f15d}", "Name", "name"),
-    ]
-    .into_iter()
-    .map(|(sort, icon, label, id)| {
-        let value = Value::from(id);
-        Choice::set(icon, label, "list.sort", value, sort == now)
-    })
-    .collect()
+    ];
+    values("list.sort", now, all)
 }
 
 pub fn sort_icon(sort: Sort) -> Option<Icon> {
-    sorts(sort).into_iter().find(|choice| choice.row.on).and_then(|choice| choice.row.icon)
+    sorts(sort).into_iter().find(|choice| choice.row.on)?.row.icon
 }
 
 pub fn densities(now: Density) -> Vec<Choice> {
-    [
-        (Density::Compact, "Compact", "compact"),
-        (Density::Normal, "Normal", "normal"),
-        (Density::Roomy, "Roomy", "roomy"),
-    ]
-    .into_iter()
-    .map(|(density, label, id)| {
-        let value = Value::from(id);
-        Choice::set("\u{f0c9}", label, "look.density", value, density == now)
-    })
-    .collect()
+    let all = [
+        (Density::Compact, "\u{f0c9}", "Compact", "compact"),
+        (Density::Normal, "\u{f0c9}", "Normal", "normal"),
+        (Density::Roomy, "\u{f0c9}", "Roomy", "roomy"),
+    ];
+    values("look.density", now, all)
 }
 
 pub fn modes(now: Mode) -> Vec<Choice> {
-    [
+    let all = [
         (Mode::Auto, "\u{f042}", "Like the system", "auto"),
         (Mode::Light, "\u{f185}", "Light", "light"),
         (Mode::Dark, "\u{f186}", "Dark", "dark"),
-    ]
-    .into_iter()
-    .map(|(mode, icon, label, id)| {
-        let value = Value::from(id);
-        Choice::set(icon, label, "look.mode", value, mode == now)
-    })
-    .collect()
-}
-
-fn themes(all: &[Theme], now: &str) -> Vec<Choice> {
-    all.iter()
-        .map(|theme| {
-            let value = Value::from(theme.id.as_str());
-            Choice::set("\u{f1fc}", &theme.name, "look.theme", value, theme.id == now)
-        })
-        .collect()
+    ];
+    values("look.mode", now, all)
 }
 
 /// Everything that `>` finds: what the app can do, what can be done with the
@@ -206,27 +189,22 @@ pub fn commands(
             choice
         }));
     }
-    let named = |choices: Vec<Choice>, about: &'static str| {
-        choices.into_iter().map(move |choice| choice.about(about))
+    let mut named = |about: &'static str, group: Vec<Choice>| {
+        choices.extend(group.into_iter().map(|choice| choice.about(about)));
     };
-    choices.extend(named(themes(all, &config.look.theme), "Theme"));
-    choices.extend(named(modes(config.look.mode), "Light or dark"));
-    choices.extend(named(densities(config.look.density), "Row height"));
-    choices.extend(named(sorts(config.list.sort), "Sort by"));
-    choices.extend(Section::ALL.map(|section| {
-        Choice::new(section.icon(), section.title(), Pick::Settings(section)).about("Settings")
-    }));
+    let theme = |theme: &Theme| {
+        let on = theme.id == config.look.theme;
+        Choice::set("\u{f1fc}", &theme.name, "look.theme", theme.id.as_str(), on)
+    };
+    named("Theme", all.iter().map(theme).collect());
+    named("Light or dark", modes(config.look.mode));
+    named("Row height", densities(config.look.density));
+    named("Sort by", sorts(config.list.sort));
+    let section = |one: Section| Choice::new(one.icon(), one.title(), Pick::Settings(one));
+    named("Settings", Section::ALL.map(section).into());
     let blur = config.app.hide_on_blur;
-    choices.push(
-        Choice::set(
-            "\u{f2d1}",
-            "Hide when another window takes the keyboard",
-            "app.hide_on_blur",
-            Value::Bool(!blur),
-            blur,
-        )
-        .about("Setting"),
-    );
+    let hide = "Hide when another window takes the keyboard";
+    named("Setting", vec![Choice::set("\u{f2d1}", hide, "app.hide_on_blur", !blur, blur)]);
     choices
 }
 
@@ -234,34 +212,23 @@ pub fn commands(
 pub fn find(choices: &[Choice], text: &str) -> Vec<usize> {
     let text = text.to_lowercase();
     let words = text.split_whitespace().collect::<Vec<_>>();
-    let mut found = choices
-        .iter()
-        .enumerate()
-        .filter_map(|(index, choice)| {
-            let label = choice.row.label.to_lowercase();
-            let about = choice.row.about.to_lowercase();
-            let mut cost = 0;
-            for word in &words {
-                let starts = |text: &str| {
-                    text.split(|ch: char| !ch.is_alphanumeric()).any(|part| part.starts_with(word))
-                };
-                cost += if label.starts_with(word) {
-                    0
-                } else if starts(&label) {
-                    1
-                } else if starts(&about) {
-                    2
-                } else if label.contains(word) {
-                    3
-                } else {
-                    return None;
-                };
-            }
-            Some((cost, index))
-        })
-        .collect::<Vec<_>>();
+    let cost = |choice: &Choice| {
+        let label = choice.row.label.to_lowercase();
+        let about = choice.row.about.to_lowercase();
+        let one = |word: &&str| {
+            let starts = |text: &str| {
+                text.split(|ch: char| !ch.is_alphanumeric()).any(|part| part.starts_with(word))
+            };
+            let ranks =
+                [label.starts_with(word), starts(&label), starts(&about), label.contains(word)];
+            ranks.iter().position(|fits| *fits)
+        };
+        words.iter().map(one).sum::<Option<usize>>()
+    };
+    let costs = choices.iter().enumerate().filter_map(|(at, choice)| Some((cost(choice)?, at)));
+    let mut found = costs.collect::<Vec<_>>();
     found.sort();
-    found.into_iter().map(|(_, index)| index).collect()
+    found.into_iter().map(|(_, at)| at).collect()
 }
 
 #[cfg(test)]

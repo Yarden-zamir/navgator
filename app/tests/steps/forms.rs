@@ -207,7 +207,7 @@ pub fn failed_save(_: &mut Ui) {
         let edit = shell.list.read(cx).editing().expect("the field stays open");
         (edit.text(cx), edit.problem.clone())
     });
-    assert_eq!(kept, ("Unsaved Name".to_string(), Some("Disk is read-only".to_string())));
+    assert_eq!(kept, ("Unsaved Name".to_string(), Some("Disk is read-only".into())));
 }
 
 /// The fields stand below their row and in sight, wherever that is.

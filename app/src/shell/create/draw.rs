@@ -10,7 +10,7 @@ use crate::{
     theme::Shapes,
     ui::Ui,
 };
-use gpui::{div, prelude::*, rems, Context, CursorStyle, Div, FontWeight};
+use gpui::{div, prelude::*, rems, Context, CursorStyle, Div};
 use navgator_core::command::Command;
 
 impl Shell {
@@ -31,7 +31,7 @@ impl Shell {
                         .bg(palette.select)
                         .border_color(palette.accent)
                         .text_color(palette.select_ink)
-                        .font_weight(FontWeight::BOLD),
+                        .bold(),
                     false => pill
                         .bg(palette.surface)
                         .border_color(palette.line)

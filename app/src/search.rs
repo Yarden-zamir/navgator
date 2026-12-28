@@ -2,13 +2,13 @@
 //! can follow at the cursor.
 
 use crate::{
-    components::{glyph, input, tag},
-    theme::Shapes,
+    components::{glyph, input, row, tag},
+    theme::{Presses, Shapes},
     ui::Ui,
 };
 use gpui::{
-    div, prelude::*, px, rems, AnyElement, Context, CursorStyle, Entity, EventEmitter, MouseButton,
-    MouseDownEvent, Pixels, Point, SharedString, Subscription, Window,
+    div, prelude::*, px, rems, AnyElement, Context, Entity, EventEmitter, Pixels, Point,
+    SharedString, Subscription, Window,
 };
 use gpui_component::input::{InputEvent, InputState};
 use navgator_core::{
@@ -46,15 +46,12 @@ impl Search {
             InputState::new(window, cx).placeholder("Search   # tag   @ folder   > command")
         });
         let changes = cx.subscribe_in(&input, window, |this, input, event, window, cx| {
-            if matches!(event, InputEvent::Change) {
-                let typed = input.read(cx).value().to_string();
-                if typed != this.typed {
-                    this.typed = typed;
-                    this.settle(window, cx);
-                    this.suggest(cx);
-                    cx.emit(Changed);
-                    cx.notify();
-                }
+            let typed = input.read(cx).value().to_string();
+            if matches!(event, InputEvent::Change) && typed != this.typed {
+                this.typed = typed;
+                this.settle(window, cx);
+                this.suggest(cx);
+                this.changed(cx);
             }
         });
         Self {
@@ -68,15 +65,18 @@ impl Search {
         }
     }
 
+    fn changed(&self, cx: &mut Context<Self>) {
+        cx.emit(Changed);
+        cx.notify();
+    }
+
     pub fn set_catalog(&mut self, catalog: &Arc<Catalog>) {
         self.catalog = Arc::clone(catalog);
     }
 
     /// The whole query.
     pub fn text(&self) -> String {
-        let mut text = self.before();
-        text.push_str(&self.typed);
-        text
+        self.before() + &self.typed
     }
 
     /// What the list looks for. A filter that the user only begins, such as
@@ -121,34 +121,24 @@ impl Search {
     }
 
     /// Add a filter, or take it away when it is there.
-    pub fn toggle(&mut self, term: &str, window: &mut Window, cx: &mut Context<Self>) {
-        match self.chips.iter().position(|chip| chip == term) {
-            Some(at) => {
-                self.chips.remove(at);
-            }
-            None => self.chips.push(term.to_string()),
-        }
-        self.options.clear();
-        let _ = window;
-        cx.emit(Changed);
-        cx.notify();
+    pub fn toggle(&mut self, term: &str, cx: &mut Context<Self>) {
+        let had = self.chips.contains(&term.to_string());
+        self.swap(Some(term.to_string()), (!had).then(|| term.to_string()), cx);
     }
 
     /// Take a filter away and add another one, unless it is there.
-    pub fn swap(
-        &mut self,
-        off: Option<String>,
-        on: Option<String>,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
+    pub fn swap(&mut self, off: Option<String>, on: Option<String>, cx: &mut Context<Self>) {
         self.chips.retain(|chip| Some(chip) != off.as_ref());
-        if let Some(on) = on.filter(|on| !self.chips.contains(on)) {
-            self.toggle(&on, window, cx);
-        } else {
-            self.options.clear();
-            cx.emit(Changed);
-            cx.notify();
+        self.add(on);
+        self.options.clear();
+        self.changed(cx);
+    }
+
+    fn add(&mut self, chips: impl IntoIterator<Item = String>) {
+        for chip in chips {
+            if !self.chips.contains(&chip) {
+                self.chips.push(chip);
+            }
         }
     }
 
@@ -158,15 +148,10 @@ impl Search {
             return;
         }
         let (chips, rest) = split(&self.typed);
-        if chips.is_empty() {
-            return;
+        if !chips.is_empty() {
+            self.add(chips);
+            self.set_typed(rest, window, cx);
         }
-        for chip in chips {
-            if !self.chips.contains(&chip) {
-                self.chips.push(chip);
-            }
-        }
-        self.set_typed(rest, window, cx);
     }
 
     fn suggest(&mut self, cx: &mut Context<Self>) {
@@ -206,8 +191,7 @@ impl Search {
         self.set_typed(typed, window, cx);
         self.settle(window, cx);
         self.suggest(cx);
-        cx.emit(Changed);
-        cx.notify();
+        self.changed(cx);
     }
 
     /// Keys that the box needs before the list gets them.
@@ -229,8 +213,7 @@ impl Search {
                 self.picked = self.picked.checked_sub(1).unwrap_or(self.options.len() - 1);
             }
             "down" if plain && choosing => self.picked = (self.picked + 1) % self.options.len(),
-            "tab" if plain && choosing => self.accept(self.picked, window, cx),
-            "enter" if plain && choosing => self.accept(self.picked, window, cx),
+            "tab" | "enter" if plain && choosing => self.accept(self.picked, window, cx),
             "escape" if plain && choosing => self.options.clear(),
             _ => return false,
         }
@@ -243,102 +226,68 @@ impl Search {
         if !self.choosing() {
             return None;
         }
-        let ui = Ui::get(cx).clone();
-        let palette = ui.palette;
+        let ui = Ui::get(cx);
         let rows = self.options.iter().enumerate().map(|(index, option)| {
-            crate::components::row(("option", index), index == self.picked, true, &ui)
+            let about = div().flex_1().text_right().small(ui).opacity(0.8);
+            row(("option", index), index == self.picked, true, ui)
                 .child(match option.text.trim_start_matches('!').strip_prefix('#') {
-                    Some(name) => tag(name, false, &ui).into_any_element(),
-                    None => div().child(option.text.clone()).into_any_element(),
+                    Some(name) => tag(name, false, ui),
+                    None => div().child(option.text.clone()),
                 })
-                .child(
-                    div()
-                        .flex_1()
-                        .text_right()
-                        .text_size(rems(ui.size.small))
-                        .opacity(0.8)
-                        .child(option.about.clone()),
-                )
+                .child(about.child(option.about.clone()))
                 .on_click(cx.listener(move |this, _, window, cx| {
                     cx.stop_propagation();
                     this.accept(index, window, cx);
                 }))
         });
-        Some(
-            div()
-                .id("options")
-                .occlude()
-                .w(rems(22.))
-                .card(&palette)
-                .py(rems(0.25))
-                .children(rows)
-                .into_any_element(),
-        )
+        let list = div().id("options").occlude().w(rems(22.)).card(&ui.palette).py(rems(0.25));
+        Some(list.children(rows).into_any_element())
     }
 
-    fn chip(&self, index: usize, ui: &Ui, cx: &mut Context<Self>) -> AnyElement {
+    fn chip(&self, index: usize, ui: &Ui, cx: &Context<Self>) -> impl IntoElement {
         let palette = ui.palette;
-        let text = &self.chips[index];
-        let body = match text.strip_prefix('#') {
+        let term = self.chips[index].clone();
+        let body = match term.strip_prefix('#') {
             Some(name) => tag(name, true, ui),
             None => div()
-                .flex()
-                .items_center()
-                .gap(rems(0.3))
+                .across(0.3)
                 .px(rems(0.4))
-                .text_size(rems(ui.size.small))
+                .small(ui)
                 .rounded(palette.corner())
                 .bg(palette.hit)
                 .text_color(palette.ink)
-                .child(text.clone()),
+                .child(term.clone()),
         };
+        let menu = term.clone();
         body.child("×")
             .id(SharedString::from(format!("chip-{index}")))
-            .cursor(CursorStyle::PointingHand)
+            .cursor_pointer()
             .hover(|style| style.opacity(0.75))
-            .on_mouse_down(
-                MouseButton::Right,
-                cx.listener(move |this, event: &MouseDownEvent, _, cx| {
-                    cx.stop_propagation();
-                    if let Some(term) = this.chips.get(index).cloned() {
-                        cx.emit(ChipMenu(term, event.position));
-                    }
-                }),
-            )
-            .on_click(cx.listener(move |this, _, window, cx| {
-                cx.stop_propagation();
-                if let Some(term) = this.chips.get(index).cloned() {
-                    this.toggle(&term, window, cx);
-                }
+            .on_right(cx.listener(move |_, place, _, cx| {
+                cx.emit(ChipMenu(menu.clone(), *place));
             }))
-            .into_any_element()
+            .on_click(cx.listener(move |this, _, _, cx| {
+                cx.stop_propagation();
+                this.toggle(&term, cx);
+            }))
     }
 }
 
 impl Render for Search {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let ui = Ui::get(cx).clone();
-        let palette = ui.palette;
-        let chips =
-            (0..self.chips.len()).map(|index| self.chip(index, &ui, cx)).collect::<Vec<_>>();
+        let ui = Ui::get(cx);
+        let chips = (0..self.chips.len()).map(|index| self.chip(index, ui, cx));
+        let field = div().flex_1().min_w(px(60.)).text_size(rems(ui.size.text + 0.1));
         div()
             .size_full()
             .min_w_0()
-            .flex()
-            .items_center()
-            .gap(rems(0.3))
-            .text_color(palette.ink)
+            .across(0.3)
+            .text_color(ui.palette.ink)
             .when(self.is_empty(), |field| {
-                field.child(glyph("\u{f002}", &ui).text_color(palette.muted))
+                field.child(glyph("\u{f002}", ui).text_color(ui.palette.muted))
             })
             .children(chips)
-            .child(
-                div()
-                    .flex_1()
-                    .min_w(px(60.))
-                    .text_size(rems(ui.size.text + 0.1))
-                    .child(input(&self.input)),
-            )
+            .child(field.child(input(&self.input)))
     }
 }
 

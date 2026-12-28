@@ -92,7 +92,6 @@ pub struct ListPane {
     pub busy: bool,
     /// The sources look for more than their lists hold.
     pub beyond: bool,
-    pub narrow: bool,
     /// The width of the pane in rems.
     pub width: f32,
     pub edit: Option<InlineEdit>,
@@ -139,7 +138,6 @@ impl ListPane {
             focused: true,
             busy: false,
             beyond: false,
-            narrow: false,
             width: 40.,
             edit: None,
             edit_scroll: ScrollHandle::new(),
@@ -199,7 +197,7 @@ impl ListPane {
         let same = |line: &Line| matches!(line, Line::Choice(at) if self.choices[*at].id() == had);
         if let Some(at) = self.lines.iter().position(same) {
             self.at = at;
-            self.scroll.scroll_to_item(at, ScrollStrategy::Center);
+            self.show_row(ScrollStrategy::Center);
         }
     }
 
@@ -224,20 +222,14 @@ impl ListPane {
     }
 
     pub fn rebuild(&mut self, cx: &mut Context<Self>) {
-        if let Some(text) = self.search.read(cx).command().map(str::to_string) {
-            let item = self.acting.clone();
-            self.choices = choice::commands(
-                &self.host.config(),
-                &self.themes,
-                &self.actions,
-                item,
-                Ui::get(cx),
-            );
-            self.lines = choice::find(&self.choices, &text).into_iter().map(Line::Choice).collect();
+        if let Some(text) = self.search.read(cx).command() {
+            let (config, item) = (self.host.config(), self.acting.clone());
+            self.choices =
+                choice::commands(&config, &self.themes, &self.actions, item, Ui::get(cx));
+            self.lines = choice::find(&self.choices, text).into_iter().map(Line::Choice).collect();
             self.at = self.at.min(self.lines.len().saturating_sub(1));
-            self.scroll.scroll_to_item(self.at, ScrollStrategy::Center);
-            cx.notify();
-            return;
+            self.show_row(ScrollStrategy::Center);
+            return cx.notify();
         }
         if let Some(id) = self.wanted.clone() {
             if self.catalog.at(&id).is_some() {
@@ -246,15 +238,11 @@ impl ListPane {
             }
         }
         self.view = View::of(&self.catalog, &self.ask);
-        self.lines.clear();
-        self.lines.extend((0..self.view.rows.len()).map(Line::Row));
+        self.lines = (0..self.view.rows.len()).map(Line::Row).collect();
         if self.ask.text.is_empty() && !self.catalog.entries.is_empty() {
             self.lines.push(Line::Add);
         }
-        let known = self
-            .selected
-            .as_ref()
-            .and_then(|id| self.lines.iter().position(|line| self.is(line, id)));
+        let known = self.selected.as_ref().and_then(|id| self.place(id));
         // An item without a row, such as a hidden one, stays wanted: then it is
         // the selected one, and no row is.
         if known.is_some() && self.wanted == self.selected {
@@ -269,9 +257,23 @@ impl ListPane {
         self.settled(self.at != before || self.at == 0, cx);
     }
 
-    fn is(&self, line: &Line, id: &ItemId) -> bool {
-        let Line::Row(at) = line else { return false };
-        matches!(&self.view.rows[*at], Row::Item(row) if self.catalog.entries[row.entry].item.id == *id)
+    fn item_of(&self, entry: usize) -> &Item {
+        &self.catalog.entries[entry].item
+    }
+
+    /// The line of an item.
+    fn place(&self, id: &ItemId) -> Option<usize> {
+        (0..self.lines.len()).find(|&at| self.item_at(at).is_some_and(|item| item.id == *id))
+    }
+
+    fn show_row(&self, how: ScrollStrategy) {
+        self.scroll.scroll_to_item(self.at, how);
+    }
+
+    /// Others are selected, or the same with news.
+    fn changed(&self, cx: &mut Context<Self>) {
+        cx.emit(ListEvent::Selected);
+        cx.notify();
     }
 
     /// Open everything above an item, so that its row exists.
@@ -287,15 +289,12 @@ impl ListPane {
     fn settled(&mut self, scroll: bool, cx: &mut Context<Self>) {
         // A command is no item. It is for the one from before.
         if self.choice().is_none() {
-            let here = self.row_at(self.at);
-            let here = here.map(|row| self.catalog.entries[row.entry].item.id.clone());
-            self.selected = self.wanted.clone().or(here);
+            self.selected = self.wanted.clone().or_else(|| self.id_at(self.at));
         }
         if scroll {
-            self.scroll.scroll_to_item(self.at, ScrollStrategy::Center);
+            self.show_row(ScrollStrategy::Center);
         }
-        cx.emit(ListEvent::Selected);
-        cx.notify();
+        self.changed(cx);
     }
 
     /// The selection can rest here.
@@ -306,20 +305,12 @@ impl ListPane {
     /// `by` lines on, without the titles. It stops at the ends, so that a held
     /// key does not start over.
     fn step(&self, by: isize) -> usize {
-        let (mut here, mut best) = (self.at, self.at);
-        let mut left = by.unsigned_abs();
-        while left > 0 {
-            let next = here.checked_add_signed(by.signum());
-            let Some(next) = next.filter(|next| *next < self.lines.len()) else {
-                break;
-            };
-            here = next;
-            if self.rests(here) {
-                best = here;
-                left -= 1;
-            }
-        }
-        best
+        let lines = self.lines.len();
+        let ahead: Box<dyn Iterator<Item = usize>> = match by > 0 {
+            true => Box::new(self.at + 1..lines),
+            false => Box::new((0..self.at.min(lines)).rev()),
+        };
+        ahead.filter(|&at| self.rests(at)).take(by.unsigned_abs()).last().unwrap_or(self.at)
     }
 
     /// The next one of the same level. Behind the last one, go on with the
@@ -383,12 +374,9 @@ impl ListPane {
     /// What Enter opens. A folded repo stands for the worktree that its row
     /// names; unfold it to open the repo itself.
     pub fn target(&self) -> Option<&Item> {
-        let shown = self
-            .row_at(self.at)
-            .filter(|_| self.wanted.is_none())
-            .and_then(|row| self.stands_for(row))
-            .map(|at| &self.catalog.entries[at].item);
-        shown.or_else(|| self.item())
+        let row = self.row_at(self.at).filter(|_| self.wanted.is_none());
+        let shown = row.and_then(|row| self.stands_for(row));
+        shown.map(|at| self.item_of(at)).or_else(|| self.item())
     }
 
     /// The child that a folded row speaks for: the one that made it recent,
@@ -397,24 +385,16 @@ impl ListPane {
         let entry = &self.catalog.entries[row.entry];
         // A search unfolds by itself. That must not change what Enter opens.
         let by_hand = self.ask.open.get(&entry.item.id) == Some(&true);
-        if row.open.is_none() || by_hand {
+        if row.open.is_none() || by_hand || entry.item.kind == kind::GROUP {
             return None;
         }
-        if entry.item.kind == kind::GROUP {
-            return None;
-        }
-        let checkouts = entry
-            .children
-            .iter()
-            .copied()
-            .filter(|&at| self.catalog.entries[at].item.kind == kind::WORKTREE)
-            .filter(|&at| entry.hidden || !self.catalog.entries[at].hidden);
-        row.because.filter(|&at| self.catalog.entries[at].item.kind == kind::WORKTREE).or_else(
-            || {
-                let bare = entry.item.facts.get("layout").is_some_and(|layout| layout == "bare");
-                checkouts.max_by_key(|&at| self.catalog.entries[at].item.recent()).filter(|_| bare)
-            },
-        )
+        let is_worktree = |at: &usize| self.item_of(*at).kind == kind::WORKTREE;
+        row.because.filter(is_worktree).or_else(|| {
+            let shows = |at: &usize| entry.hidden || !self.catalog.entries[*at].hidden;
+            let checkouts = entry.children.iter().copied().filter(is_worktree).filter(shows);
+            let last = checkouts.max_by_key(|at| self.item_of(*at).recent());
+            last.filter(|_| entry.item.fact("layout") == Some("bare"))
+        })
     }
 
     pub fn choice(&self) -> Option<&Choice> {
@@ -440,23 +420,24 @@ impl ListPane {
         self.anchor = None;
         let many = !std::mem::take(&mut self.chosen).is_empty();
         if many {
-            cx.emit(ListEvent::Selected);
-            cx.notify();
+            self.changed(cx);
         }
         many
     }
 
+    fn item_at(&self, at: usize) -> Option<&Item> {
+        self.row_at(at).map(|row| self.item_of(row.entry))
+    }
+
     pub fn id_at(&self, at: usize) -> Option<ItemId> {
-        let row = self.row_at(at)?;
-        Some(self.catalog.entries[row.entry].item.id.clone())
+        self.item_at(at).map(|item| item.id.clone())
     }
 
     /// The item of a row that can be one of several. A group is not: what is
     /// done with it would be for all that it holds.
     fn single_at(&self, at: usize) -> Option<ItemId> {
-        let row = self.row_at(at)?;
-        let item = &self.catalog.entries[row.entry].item;
-        (item.kind != kind::GROUP).then(|| item.id.clone())
+        let item = self.item_at(at).filter(|item| item.kind != kind::GROUP);
+        item.map(|item| item.id.clone())
     }
 
     /// Everything from where the selection began to this line.
@@ -468,15 +449,12 @@ impl ListPane {
         // While the selected item has no row, the range begins right here.
         let start = if self.wanted.is_some() { at } else { self.at };
         let anchor = self.anchor.clone().or_else(|| self.id_at(start));
-        let from =
-            anchor.as_ref().and_then(|id| self.lines.iter().position(|line| self.is(line, id)));
-        let from = from.unwrap_or(start);
+        let from = anchor.as_ref().and_then(|id| self.place(id)).unwrap_or(start);
         self.anchor = anchor;
         self.go_to(at, cx);
         let (first, last) = (from.min(self.at), from.max(self.at));
         self.chosen = (first..=last).filter_map(|at| self.single_at(at)).collect();
-        cx.emit(ListEvent::Selected);
-        cx.notify();
+        self.changed(cx);
     }
 
     /// Take this line into the selection, or out of it.
@@ -497,13 +475,11 @@ impl ListPane {
             if self.chosen.len() == 1 {
                 self.chosen.clear();
                 self.anchor = None;
-                cx.emit(ListEvent::Selected);
-                return cx.notify();
+                return self.changed(cx);
             }
         }
         self.anchor = Some(id);
-        cx.emit(ListEvent::Selected);
-        cx.notify();
+        self.changed(cx);
     }
 
     pub fn is_chosen(&self, at: usize) -> bool {
@@ -521,7 +497,7 @@ impl ListPane {
 
     pub fn chosen_ids(&self) -> Vec<ItemId> {
         let rows = self.chosen_rows().into_iter();
-        rows.map(|row| self.catalog.entries[row.entry].item.id.clone()).collect()
+        rows.map(|row| self.item_of(row.entry).id.clone()).collect()
     }
 
     /// What an action for all selected items is for.
@@ -532,7 +508,7 @@ impl ListPane {
         let all = rows
             .map(|row| self.stands_for(row).unwrap_or(row.entry))
             .filter(|at| seen.insert(*at))
-            .map(|at| self.catalog.entries[at].item.clone())
+            .map(|at| self.item_of(at).clone())
             .collect::<Vec<_>>();
         // Two rows of one thing are one item.
         if all.len() < 2 {
@@ -548,7 +524,7 @@ impl ListPane {
             self.touched = true;
             self.at = at;
             self.settled(false, cx);
-            self.scroll.scroll_to_item(at, ScrollStrategy::Nearest);
+            self.show_row(ScrollStrategy::Nearest);
         }
     }
 
@@ -556,7 +532,7 @@ impl ListPane {
     pub fn want(&mut self, id: ItemId, cx: &mut Context<Self>) {
         self.wanted = Some(id);
         self.rebuild(cx);
-        self.scroll.scroll_to_item(self.at, ScrollStrategy::Center);
+        self.show_row(ScrollStrategy::Center);
     }
 
     /// Nobody brings it. `false` when it came or the user went on.
@@ -574,10 +550,8 @@ impl ListPane {
     /// search.
     pub fn found_here(&self) -> usize {
         let live = self.host.live();
-        let live = self.view.rows.iter().filter(|row| match row {
-            Row::Item(row) => live.contains(&self.catalog.entries[row.entry].item.id),
-            _ => false,
-        });
+        let is_live = |row: &&Row| matches!(row, Row::Item(row) if live.contains(&self.item_of(row.entry).id));
+        let live = self.view.rows.iter().filter(is_live);
         self.view.found.saturating_sub(live.count())
     }
 
@@ -631,16 +605,14 @@ impl ListPane {
         }
         // The rows can stand elsewhere now.
         let id = id?;
-        self.lines.iter().position(|line| self.is(line, &id))
+        self.place(&id)
     }
 
     pub fn toggle(&mut self, at: usize, cx: &mut Context<Self>) {
         self.select(at, cx);
         match self.row_at(at).and_then(|row| row.open) {
             Some(open) => self.fold(!open, cx),
-            None => {
-                self.show_more(cx);
-            }
+            None => drop(self.show_more(cx)),
         }
     }
 
@@ -649,7 +621,7 @@ impl ListPane {
         let Some(Row::More { parent, .. }) = self.row(self.at) else {
             return false;
         };
-        let id = self.catalog.entries[*parent].item.id.clone();
+        let id = self.item_of(*parent).id.clone();
         self.ask.all.insert(id);
         // Stay at this place, where the first hidden one shows now.
         self.selected = None;
@@ -670,11 +642,11 @@ impl ListPane {
                 top = self.catalog.entries[entry].parent.map(|parent| (parent, depth - 1));
             }
             if let Some((entry, _)) = top {
-                self.selected = Some(self.catalog.entries[entry].item.id.clone());
+                self.selected = Some(self.item_of(entry).id.clone());
             }
         }
         self.rebuild(cx);
-        self.scroll.scroll_to_item(self.at, ScrollStrategy::Center);
+        self.show_row(ScrollStrategy::Center);
     }
 
     /// Rows that fit on the screen, less one, so that a page overlaps.
@@ -691,6 +663,7 @@ impl ListPane {
     /// Commands that move through the list. `false` when it is none of them.
     pub fn command(&mut self, command: Command, cx: &mut Context<Self>) -> bool {
         let count = self.lines.len() as isize;
+        let open = self.row_at(self.at).and_then(|row| row.open);
         let to = match command {
             Command::Up => self.step(-1),
             Command::Down => self.step(1),
@@ -702,33 +675,23 @@ impl ListPane {
                 self.lines.len().saturating_sub(2)
             }
             Command::Last => self.step(count),
-            Command::SelectUp | Command::SelectDown => {
-                let by = if command == Command::SelectUp { -1 } else { 1 };
-                self.select_to(self.step(by), cx);
-                return true;
-            }
             Command::PreviousSibling => self.sibling(false),
             Command::NextSibling => self.sibling(true),
-            Command::Fold => match self.row_at(self.at).and_then(|row| row.open) {
-                Some(true) => {
-                    self.fold(false, cx);
-                    return true;
-                }
-                _ => self.view.parent_row(self.at).unwrap_or(self.at),
-            },
+            Command::Fold if open != Some(true) => self.view.parent_row(self.at).unwrap_or(self.at),
             // The preview is behind what is open already.
-            Command::LookInside => {
-                if self.row_at(self.at).and_then(|row| row.open) != Some(false) {
-                    return self.show_more(cx);
+            Command::LookInside if open != Some(false) => return self.show_more(cx),
+            _ => {
+                match command {
+                    Command::SelectUp => self.select_to(self.step(-1), cx),
+                    Command::SelectDown => self.select_to(self.step(1), cx),
+                    Command::Fold => self.fold(false, cx),
+                    Command::LookInside => self.fold(true, cx),
+                    Command::FoldAll => self.fold_all(false, cx),
+                    Command::UnfoldAll => self.fold_all(true, cx),
+                    _ => return false,
                 }
-                self.fold(true, cx);
                 return true;
             }
-            Command::FoldAll | Command::UnfoldAll => {
-                self.fold_all(command == Command::UnfoldAll, cx);
-                return true;
-            }
-            _ => return false,
         };
         self.select(to, cx);
         true
