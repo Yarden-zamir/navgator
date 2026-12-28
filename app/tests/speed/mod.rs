@@ -38,6 +38,17 @@ fn key(ui: &mut Ui, frames: &Cell<usize>, key: &str) -> Duration {
     took
 }
 
+fn until_drawn(ui: &mut Ui, work: impl FnOnce(&mut Ui)) -> Duration {
+    let start = Instant::now();
+    work(ui);
+    ui.cx.run_until_parked();
+    start.elapsed()
+}
+
+fn open(ui: &mut Ui, section: Section) {
+    ui.with(|shell, window, cx| shell.open_settings(section, window, cx));
+}
+
 /// The same with the real host, once its lists are complete or 40 s went by.
 pub fn real() {
     let start = Instant::now();
@@ -63,10 +74,7 @@ pub fn real() {
     ui.keys("escape");
     let mut opened = Vec::new();
     for section in Section::ALL {
-        let start = Instant::now();
-        ui.with(|shell, window, cx| shell.open_settings(section, window, cx));
-        ui.cx.run_until_parked();
-        opened.push(start.elapsed());
+        opened.push(until_drawn(&mut ui, |ui| open(ui, section)));
         // The plugins look around in the background.
         std::thread::sleep(Duration::from_millis(900));
         ui.settle();
@@ -80,15 +88,9 @@ pub fn real() {
 pub fn measure(host: std::sync::Arc<navgator_core::host::Host>) {
     let mut ui = Ui::on(host, demo::Handle::default(), size(px(1728.), px(1080.)));
     let frames = frames(&mut ui);
-    let mut typed = Vec::new();
-    let mut moved = Vec::new();
-    let mut shown = Vec::new();
-    let mut settings = Vec::new();
+    let [mut typed, mut moved, mut shown, mut settings] = [const { Vec::new() }; 4];
     for section in Section::ALL.into_iter().cycle().take(45) {
-        let start = Instant::now();
-        ui.with(|shell, window, cx| shell.open_settings(section, window, cx));
-        ui.cx.run_until_parked();
-        settings.push(start.elapsed());
+        settings.push(until_drawn(&mut ui, |ui| open(ui, section)));
     }
     ui.keys("escape");
     for _ in 0..20 {
@@ -101,23 +103,21 @@ pub fn measure(host: std::sync::Arc<navgator_core::host::Host>) {
         }
         ui.with(|shell, window, cx| shell.dismiss(true, window, cx));
         ui.settle();
-        let start = Instant::now();
-        ui.with(|shell, window, cx| {
-            shell.show(window, cx);
-            window.refresh();
-        });
-        ui.cx.run_until_parked();
-        shown.push(start.elapsed());
+        shown.push(until_drawn(&mut ui, |ui| {
+            ui.with(|shell, window, cx| {
+                shell.show(window, cx);
+                window.refresh();
+            });
+        }));
         ui.settle();
     }
     // What comes after the wait for a held modifier.
     let mut held = Vec::new();
     for _ in 0..40 {
         for mods in [Some(navgator_core::command::Mods { cmd: true, ..Default::default() }), None] {
-            let start = Instant::now();
-            ui.with(|_, _, cx| navgator_app::ui::Ui::change(cx, |ui| ui.held = mods));
-            ui.cx.run_until_parked();
-            held.push(start.elapsed());
+            held.push(until_drawn(&mut ui, |ui| {
+                ui.with(|_, _, cx| navgator_app::ui::Ui::change(cx, |ui| ui.held = mods));
+            }));
         }
     }
     report("show or hide the keys", held);

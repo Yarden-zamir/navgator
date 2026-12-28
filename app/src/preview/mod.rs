@@ -14,21 +14,21 @@ mod strip;
 #[cfg(target_family = "wasm")]
 mod web;
 
-use crate::{context::Spot, ui::Ui};
+use crate::{components::TabState, context::Spot, ui::Ui};
 use gpui::{
-    prelude::*, px, Context, EventEmitter, FocusHandle, Focusable, KeyDownEvent, ListOffset,
-    ListState, Pixels, Point, ScrollHandle, Size, Subscription, Task, Window,
+    prelude::*, px, size, App, Context, EventEmitter, FocusHandle, Focusable, KeyDownEvent,
+    ListOffset, ListState, Pixels, Point, ScrollHandle, Size, Subscription, Task, Window,
 };
 use live::Sites;
 use navgator_core::{
     command::Command,
-    doc::Link,
+    doc::{Link, Row},
     host::{Change, Host, Preview, TabOf},
     item::{Item, ItemId},
     plugin::{Action, Load},
     problem::Problem,
 };
-use pieces::{Folds, Piece};
+use pieces::{Branch, Folds, Piece};
 use rows::Moved;
 use std::{
     cell::{Cell, RefCell},
@@ -145,7 +145,7 @@ impl EventEmitter<PreviewEvent> for PreviewPane {}
 
 impl Focusable for PreviewPane {
     /// Once the user goes into a page, it takes the keyboard itself.
-    fn focus_handle(&self, cx: &gpui::App) -> FocusHandle {
+    fn focus_handle(&self, cx: &App) -> FocusHandle {
         let page =
             self.page().filter(|_| self.inside).and_then(|_| self.sites.read(cx).focus_handle(cx));
         page.unwrap_or_else(|| self.focus.clone())
@@ -213,7 +213,7 @@ impl PreviewPane {
             visible: false,
             next: None,
             stopped: false,
-            room: Rc::new(Cell::new(gpui::size(px(700.), px(600.)))),
+            room: Rc::new(Cell::new(size(px(700.), px(600.)))),
             held: None,
             turn: 0,
             news,
@@ -296,10 +296,8 @@ impl PreviewPane {
         if item == self.item {
             return;
         }
-        let same = match (&item, &self.item) {
-            (Some(new), Some(old)) => new.id == old.id,
-            _ => false,
-        };
+        let id = |item: &Option<Arc<Item>>| item.as_ref().map(|item| item.id.clone());
+        let same = id(&item) == id(&self.item);
         self.item = item;
         if same {
             return self.refresh_tabs(cx);
@@ -308,21 +306,15 @@ impl PreviewPane {
         self.inside = false;
         self.folds.clear();
         self.from = None;
-        let item = self.item.clone();
-        let tabs = item.as_ref().map(|item| self.tabs(item));
-        // The old one stops its loads when it goes.
-        self.strip = Strip::new(tabs.unwrap_or_default());
-        self.strip.change(|strip| {
-            // What is known shows in this frame, without a "Loading".
-            let keys = strip.slots().iter().map(|slot| slot.key.clone());
-            for key in keys.collect::<Vec<_>>() {
-                strip.change_slot(&key, |slot| {
-                    if let Some(item) = &item {
-                        slot.doc = self.host.known_preview(item, &slot.of);
-                    }
-                });
+        self.strip = match &self.item {
+            Some(item) => {
+                let mut strip = Strip::new(self.tabs(item));
+                // What is known shows in this frame, without a "Loading".
+                strip.know(|of| self.host.known_preview(item, of));
+                strip
             }
-        });
+            None => Strip::default(),
+        };
         if let Some(key) = self.chosen_before() {
             self.strip.wish(&key);
         }
@@ -436,9 +428,7 @@ impl PreviewPane {
         self.stopped = self._rest.take().is_some_and(|rest| !rest.is_ready());
         self.turn += 1;
         let turn = self.turn;
-        let loading = self.strip.slots().iter();
-        let loading = loading.filter(|slot| slot.phase == Phase::Loading);
-        for key in loading.map(|slot| slot.key.clone()).collect::<Vec<_>>() {
+        for key in self.strip.keys(|slot| slot.phase == Phase::Loading) {
             self.stopped = true;
             self.strip.change_slot(&key, |slot| {
                 slot.cancel.cancel();
@@ -460,8 +450,7 @@ impl PreviewPane {
         if self.focused == focused {
             return;
         }
-        let waits = |slot: &&Slot| self.waits_for_look(slot);
-        let waits = self.strip.active().filter(waits);
+        let waits = self.strip.active().filter(|slot| self.waits_for_look(slot));
         let key = waits.map(|slot| slot.key.clone());
         self.focused = focused;
         self.inside &= focused;
@@ -483,10 +472,7 @@ impl PreviewPane {
             Command::ReloadPreview => self.reload(cx),
             Command::AddPreview => {
                 cx.emit(PreviewEvent::Focus);
-                self.offers = match self.offers {
-                    Some(_) => None,
-                    None => Some(0),
-                };
+                self.offers = self.offers.is_none().then_some(0);
             }
             Command::ForgetSites => self.forget_sites(cx),
             _ => return false,
@@ -520,8 +506,7 @@ impl PreviewPane {
 
     /// The keys of the tabs that the user sees, in order.
     pub fn shown(&self) -> Vec<String> {
-        let shown = self.strip.visible().into_iter();
-        shown.map(|slot| slot.key.clone()).collect()
+        self.strip.visible().iter().map(|slot| slot.key.clone()).collect()
     }
 
     pub fn title_of(&self, key: &str) -> gpui::SharedString {
@@ -577,7 +562,7 @@ impl PreviewPane {
 
     /// The pane has the keyboard and does something with arrows and letters, or
     /// a page in it does.
-    pub fn takes_keys(&self, window: &Window, cx: &gpui::App) -> bool {
+    pub fn takes_keys(&self, window: &Window, cx: &App) -> bool {
         self.focus.contains_focused(window, cx)
     }
 
@@ -614,11 +599,8 @@ impl PreviewPane {
             self.chosen.insert(item.id.clone(), (key, now));
         }
         self.layout();
-        let load = self.strip.active().and_then(|slot| {
-            let wanted = slot.phase == Phase::Waiting && self.may_ask(slot);
-            wanted.then(|| slot.key.clone())
-        });
-        if let Some(key) = load {
+        let waits = |slot: &&Slot| slot.phase == Phase::Waiting && self.may_ask(slot);
+        if let Some(key) = self.strip.active().filter(waits).map(|slot| slot.key.clone()) {
             self.load(&key, cx);
         }
         self.load_sites(cx);
@@ -636,25 +618,17 @@ impl PreviewPane {
     /// What loads by itself, the tab on the screen first, and what loaded
     /// before.
     fn load_all(&mut self, cx: &mut Context<Self>) {
-        let active = self.strip.active().map(|slot| slot.key.clone());
-        let mut keys = self
-            .strip
-            .slots()
-            .iter()
-            .filter(|slot| {
-                let here = Some(&slot.key) == active.as_ref();
-                match slot.of.tab.load {
+        let active = self.tab();
+        let mut keys = self.strip.keys(|slot| {
+            let here = Some(&slot.key) == active.as_ref();
+            slot.phase != Phase::Waiting
+                || match slot.of.tab.load {
                     Load::Auto => true,
-                    Load::OnOpen => {
-                        let opened = here && !self.waits_for_look(slot);
-                        opened || slot.phase != Phase::Waiting
-                    }
+                    Load::OnOpen => here && !self.waits_for_look(slot),
                     // The user agreed before, and is back on this tab.
-                    Load::OnConfirm => slot.phase != Phase::Waiting || here && self.may_ask(slot),
+                    Load::OnConfirm => here && self.may_ask(slot),
                 }
-            })
-            .map(|slot| slot.key.clone())
-            .collect::<Vec<_>>();
+        });
         keys.sort_by_key(|key| Some(key) != active.as_ref());
         for key in keys {
             self.load(&key, cx);
@@ -726,9 +700,7 @@ impl PreviewPane {
 
     fn reload(&mut self, cx: &mut Context<Self>) {
         self.strip.touched = true;
-        let Some(slot) = self.strip.active() else {
-            return;
-        };
+        let Some(slot) = self.strip.active() else { return };
         let key = slot.key.clone();
         if let Some(url) = slot.site().map(|site| site.url.clone()) {
             self.sites.update(cx, |sites, cx| sites.reload(&url, cx));
@@ -853,15 +825,14 @@ impl PreviewPane {
         if self.agree(cx) {
             return;
         }
+        // One that still loads can become a website, which Enter goes into.
+        let ends = |slot: &Slot| slot.phase == Phase::Done && slot.site().is_none();
         if let Some(at) = self.cursor {
             self.follow(at, cx);
         } else if self.page().is_some() {
             // `hand_over` gives it the keyboard.
             self.inside = self.sites.read(cx).focus_handle(cx).is_some();
-        } else if self.strip.active().is_none_or(|slot| {
-            // One that still loads can become a website, which Enter goes into.
-            slot.phase == Phase::Done && slot.site().is_none()
-        }) {
+        } else if self.strip.active().is_none_or(ends) {
             cx.emit(PreviewEvent::Open);
         }
     }
@@ -869,48 +840,41 @@ impl PreviewPane {
     /// Do what the row at this place says.
     fn follow(&mut self, at: usize, cx: &mut Context<Self>) {
         self.cursor = Some(at);
-        let pieces = Rc::clone(&self.pieces);
-        match pieces.get(at) {
-            Some(Piece::Node(branch)) => {
-                if let Some(open) = branch.open {
-                    self.folds.insert(branch.key.clone(), !open);
-                    self.layout();
-                }
+        match self.pieces.get(at) {
+            Some(Piece::Node(Branch { open: Some(open), key, .. })) => {
+                self.folds.insert(key.clone(), !open);
+                self.layout();
             }
-            Some(piece) => match (piece.link(), &self.item) {
-                (Some(Link::Item(id)), _) => cx.emit(PreviewEvent::Go(id.clone())),
-                (Some(Link::Url(url)), _) => cx.emit(PreviewEvent::Url(url.clone())),
-                (Some(link @ Link::Action(_)), Some(item)) => {
-                    if let Link::Action(action) = self.whole(link) {
-                        cx.emit(PreviewEvent::Run(action, Arc::clone(item)));
-                    }
+            Some(Piece::Row(Row { to: Some(to), .. })) => match (self.whole(to), &self.item) {
+                (Link::Item(id), _) => cx.emit(PreviewEvent::Go(id)),
+                (Link::Url(url), _) => cx.emit(PreviewEvent::Url(url)),
+                (Link::Action(action), Some(item)) => {
+                    cx.emit(PreviewEvent::Run(action, Arc::clone(item)));
                 }
-                _ => {}
+                (Link::Action(_), None) => {}
             },
-            None => {}
+            _ => {}
         }
         cx.notify();
     }
 
     /// Open or close the folder under the cursor. `false` when there is none.
     fn fold(&mut self, open: bool) -> bool {
-        let Some(Piece::Node(branch)) = self.cursor.and_then(|at| self.pieces.get(at)) else {
-            return false;
-        };
-        if branch.open.is_none_or(|is| is == open) {
-            return false;
+        match self.cursor.and_then(|at| self.pieces.get(at)) {
+            Some(Piece::Node(Branch { open: Some(is), key, .. })) if *is != open => {
+                self.folds.insert(key.clone(), open);
+                self.layout();
+                true
+            }
+            _ => false,
         }
-        self.folds.insert(branch.key.clone(), open);
-        self.layout();
-        true
     }
 }
 
 /// What the user sees, in words, for the checks.
 impl PreviewPane {
     /// `*` is selected, `!` has news, `~` loads and `?` failed.
-    pub fn describe_tabs(&self, cx: &gpui::App) -> String {
-        use crate::components::TabState;
+    pub fn describe_tabs(&self, cx: &App) -> String {
         let at = self.strip.at();
         let shown = self.strip.visible().into_iter().enumerate();
         let tabs = shown.map(|(index, slot)| {
@@ -927,7 +891,7 @@ impl PreviewPane {
     }
 
     /// The selected row, or what stands in place of a document.
-    pub fn describe_body(&self, _: &gpui::App) -> String {
+    pub fn describe_body(&self) -> String {
         if let Some(url) = self.asks() {
             return format!("asks {url}");
         }
@@ -950,15 +914,15 @@ impl PreviewPane {
         let end = self.list.viewport_bounds().bottom();
         let last = self.pieces.len().saturating_sub(1);
         let last = self.list.bounds_for_item(last);
-        last.is_some_and(|row| row.bottom() <= end + gpui::px(1.))
+        last.is_some_and(|row| row.bottom() <= end + px(1.))
     }
 
     /// A website is on the screen now.
-    pub fn paints_page(&self, cx: &gpui::App) -> bool {
+    pub fn paints_page(&self, cx: &App) -> bool {
         self.visible && self.sites.read(cx).focus_handle(cx).is_some()
     }
 
-    pub fn has_page_focus(&self, cx: &gpui::App) -> bool {
+    pub fn has_page_focus(&self, cx: &App) -> bool {
         self.focus_handle(cx) != self.focus
     }
 }

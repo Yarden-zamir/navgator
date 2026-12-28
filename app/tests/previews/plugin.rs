@@ -24,17 +24,8 @@ pub struct Handle {
 
 pub struct Looks(pub Handle);
 
-fn glyph(sign: &str) -> Option<Icon> {
-    Some(Icon::Glyph(sign.to_string()))
-}
-
-fn span(text: &str, tone: Tone) -> Span {
-    Span { text: text.to_string(), tone, bold: false }
-}
-
-fn row(sign: &str, text: &str, about: &str, tone: Tone, to: Option<Link>) -> Row {
-    Row { icon: glyph(sign), text: text.to_string(), about: Some(about.to_string()), tone, to }
-}
+/// Where a row of the overview leads.
+pub const PAGE: &str = "https://github.com/acorn/tidepool/pull/12";
 
 fn node(name: &str, children: Option<Vec<Node>>) -> Node {
     Node {
@@ -78,72 +69,59 @@ tide watch --port 4000
 "##;
 
 impl Handle {
-    fn blocks(&self) -> Vec<Block> {
-        let action = Action {
-            id: "worktree".to_string(),
-            label: "New worktree".to_string(),
-            ..Action::default()
-        };
-        let item = Link::Item(ItemId::path("/code/acorn/tidepool/moon-phase"));
-        let page = Link::Url("https://github.com/acorn/tidepool/pull/12".to_string());
-        vec![
-            Block::Title {
-                text: "Everything at once".to_string(),
-            },
-            Block::Facts {
-                facts: [("\u{e7a8}", "Rust"), ("\u{f005}", "1.8k"), ("\u{f126}", "main")]
-                    .map(|(sign, text)| Fact {
-                        icon: glyph(sign),
-                        text: text.to_string(),
-                    })
-                    .to_vec(),
-            },
-            Block::Note {
-                text: "Two changes are not committed, and the branch is one behind.".to_string(),
-            },
-            Block::Lines {
-                lines: vec![
-                    vec![
-                        span("M ", Tone::Yellow),
-                        span("src/tides.rs   ", Tone::Plain),
-                        span("+12 ", Tone::Good),
-                        span("-3", Tone::Bad),
-                    ],
-                    vec![span("? ", Tone::Quiet), span("notes.md", Tone::Cyan)],
-                    vec![Span {
-                        bold: true,
-                        ..span("a long line that has to go on in the next row because no pane is wide enough for it, however wide the screen of the user may be, and then some more words", Tone::Purple)
-                    }],
-                ],
-            },
-            Block::Rows {
-                title: Some("Worktrees".to_string()),
-                rows: vec![
-                    row("\u{e725}", "moon-phase", "2 hours ago", Tone::Plain, Some(item)),
-                    row("\u{f407}", "#12 Show the moon", "ready to merge", Tone::Good, Some(page)),
-                    row("\u{f00d}", "tests on macOS", "failed", Tone::Bad, None),
-                    row(
-                        "\u{f067}",
-                        "New worktree",
-                        "",
-                        Tone::Accent,
-                        Some(Link::Action(Box::new(action))),
-                    ),
-                ],
-            },
-            Block::Tree {
-                nodes: vec![
-                    node(
-                        "src",
-                        Some(vec![node("main.rs", None), node("tides.rs", None)]),
-                    ),
-                    node("web", Some(vec![node("index.ts", None)])),
-                    node("Cargo.toml", None),
-                    node("README.md", None),
-                ],
-            },
-        ]
+    /// Answer the preview that waited last.
+    pub fn answer(&self, doc: Option<Doc>) {
+        let sink = self.waiting.lock().unwrap().pop().expect("it waits");
+        if let Some(doc) = doc {
+            sink.put(doc);
+        }
+        sink.done(Ok(()));
     }
+}
+
+fn overview() -> Vec<Block> {
+    let item = Link::Item(ItemId::path("/code/acorn/tidepool/moon-phase"));
+    let action = Link::action(Action::new("worktree", "New worktree", ""));
+    let long = "a long line that has to go on in the next row because no pane is wide enough for it, however wide the screen of the user may be, and then some more words";
+    let lines = vec![
+        vec![
+            Span::new("M ", Tone::Yellow),
+            Span::new("src/tides.rs   ", Tone::Plain),
+            Span::new("+12 ", Tone::Good),
+            Span::new("-3", Tone::Bad),
+        ],
+        vec![Span::new("? ", Tone::Quiet), Span::new("notes.md", Tone::Cyan)],
+        vec![Span::new(long, Tone::Purple).bold()],
+    ];
+    let nodes = vec![
+        node("src", Some(vec![node("main.rs", None), node("tides.rs", None)])),
+        node("web", Some(vec![node("index.ts", None)])),
+        node("Cargo.toml", None),
+        node("README.md", None),
+    ];
+    vec![
+        Block::title("Everything at once"),
+        Block::facts([
+            Fact::new("\u{e7a8}", "Rust"),
+            Fact::new("\u{f005}", "1.8k"),
+            Fact::new("\u{f126}", "main"),
+        ]),
+        Block::note("Two changes are not committed, and the branch is one behind."),
+        Block::Lines { lines },
+        Block::rows(
+            "Worktrees",
+            [
+                Row::new("\u{e725}", "moon-phase").about("2 hours ago").to(item),
+                Row::new("\u{f407}", "#12 Show the moon")
+                    .about("ready to merge")
+                    .tone(Tone::Good)
+                    .to(Link::url(PAGE)),
+                Row::new("\u{f00d}", "tests on macOS").about("failed").tone(Tone::Bad),
+                Row::new("\u{f067}", "New worktree").tone(Tone::Accent).to(action),
+            ],
+        ),
+        Block::Tree { nodes },
+    ]
 }
 
 impl Plugin for Looks {
@@ -152,40 +130,26 @@ impl Plugin for Looks {
     }
 
     fn tabs(&self, item: &Item) -> Vec<Tab> {
-        if item.name == "kettle" {
+        let tab =
+            |id: &str, title: &str, sign: &str, rank: i32| Tab::new(id, title, sign).rank(rank);
+        match item.name.as_str() {
+            "tidepool" => vec![
+                tab("all", "Overview", "\u{f05a}", 90),
+                tab("readme", "README", "\u{f48a}", 80),
+                tab("code", "Code", "\u{f121}", 70),
+                tab("picture", "Picture", "\u{f03e}", 60),
+                Tab { promote: true, ..tab("site", "Website", "\u{f0ac}", 50).maybe() },
+                Tab {
+                    promote: true,
+                    ..tab("stranger", "Stranger", "\u{f0ac}", 40).load(Load::OnConfirm)
+                },
+                tab("fail", "Broken", "\u{f0ad}", 30).load(Load::OnOpen),
+                tab("wait", "Slow", "\u{f252}", 20).load(Load::OnOpen),
+            ],
             // The first one, so it is on the screen without a choice.
-            return vec![Tab {
-                id: "wait".to_string(),
-                title: "Servers".to_string(),
-                rank: 5,
-                load: Load::OnOpen,
-                ..Tab::default()
-            }];
+            "kettle" => vec![tab("wait", "Servers", "", 5).load(Load::OnOpen)],
+            _ => Vec::new(),
         }
-        if item.name != "tidepool" {
-            return Vec::new();
-        }
-        let tab = |id: &str, title: &str, sign: &str, rank: i32| Tab {
-            id: id.to_string(),
-            title: title.to_string(),
-            icon: glyph(sign),
-            rank,
-            ..Tab::default()
-        };
-        vec![
-            tab("all", "Overview", "\u{f05a}", 90),
-            tab("readme", "README", "\u{f48a}", 80),
-            tab("code", "Code", "\u{f121}", 70),
-            tab("picture", "Picture", "\u{f03e}", 60),
-            Tab { promote: true, maybe: true, ..tab("site", "Website", "\u{f0ac}", 50) },
-            Tab {
-                load: Load::OnConfirm,
-                promote: true,
-                ..tab("stranger", "Stranger", "\u{f0ac}", 40)
-            },
-            Tab { load: Load::OnOpen, ..tab("fail", "Broken", "\u{f0ad}", 30) },
-            Tab { load: Load::OnOpen, ..tab("wait", "Slow", "\u{f252}", 20) },
-        ]
     }
 
     fn preview(&self, _: &Item, tab: &str, sink: Sink<Doc>) {
@@ -195,7 +159,7 @@ impl Plugin for Looks {
             url.map(|url| Block::Site(Site { url, trusted }))
         };
         let blocks = match tab {
-            "all" => handle.blocks(),
+            "all" => overview(),
             "readme" => {
                 let picture = handle.picture.lock().unwrap().clone();
                 let folder = picture.rsplit_once('/').map(|(folder, _)| folder.to_string());
@@ -208,9 +172,9 @@ impl Plugin for Looks {
             "code" => {
                 let line = |n: usize| {
                     vec![
-                        span(&format!("{n:>4}  "), Tone::Quiet),
-                        span("let ", Tone::Purple),
-                        span(&format!("tide_{n} = {n};"), Tone::Plain),
+                        Span::new(format!("{n:>4}  "), Tone::Quiet),
+                        Span::new("let ", Tone::Purple),
+                        Span::new(format!("tide_{n} = {n};"), Tone::Plain),
                     ]
                 };
                 vec![Block::Lines { lines: (1..=3000).map(line).collect() }]
@@ -225,7 +189,7 @@ impl Plugin for Looks {
                 return sink.done(Err(problem.try_again()));
             }
             "wait" => return handle.waiting.lock().unwrap().push(sink),
-            _ => vec![Block::Note { text: "It works again".to_string() }],
+            _ => vec![Block::note("It works again")],
         };
         if !blocks.is_empty() {
             sink.put(Doc::of(blocks));
@@ -235,9 +199,7 @@ impl Plugin for Looks {
 
     fn run(&self, item: Option<&Item>, action: &str, _: &Values, sink: Sink<Step>) {
         let name = item.map_or("-", |item| &item.name);
-        let ran = format!("{action} {name}");
-        self.0.ran.lock().unwrap().push(ran);
-        sink.put(Step::Finished(Outcome::default()));
-        sink.done(Ok(()));
+        self.0.ran.lock().unwrap().push(format!("{action} {name}"));
+        sink.finish(Ok(Outcome::default()));
     }
 }

@@ -103,7 +103,6 @@ impl Shell {
         let list_width = if alone { self.page } else { self.list_width(rem) };
         self.list.update(cx, |list, _| {
             list.width = list_width / rem;
-            list.narrow = narrow;
         });
         let shows = |list: bool| !alone || (self.pane == PaneId::List) == list;
         div()

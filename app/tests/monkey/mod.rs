@@ -28,78 +28,15 @@ impl Dice {
     }
 }
 
-const KEYS: &[&str] = &[
-    "up",
-    "down",
-    "down",
-    "left",
-    "right",
-    "right",
-    "enter",
-    "escape",
-    "tab",
-    "shift-tab",
-    "shift-down",
-    "shift-up",
-    "shift-down",
-    "cmd-c",
-    "alt-up",
-    "alt-down",
-    "alt-1",
-    "alt-2",
-    "alt-3",
-    "alt-9",
-    "backspace",
-    "delete",
-    "space",
-    "home",
-    "end",
-    "pageup",
-    "pagedown",
-    "cmd-up",
-    "cmd-down",
-    "cmd-1",
-    "cmd-2",
-    "cmd-a",
-    "cmd-d",
-    "cmd-f",
-    "cmd-g",
-    "cmd-j",
-    "cmd-k",
-    "cmd-n",
-    "cmd-o",
-    "cmd-p",
-    "cmd-r",
-    "cmd-s",
-    "cmd-t",
-    "cmd-w",
-    "cmd-z",
-    "cmd-shift-z",
-    "cmd-,",
-    "cmd-/",
-    "cmd-=",
-    "cmd--",
-    "cmd-0",
-    "cmd-shift-]",
-    "cmd-shift-[",
-    "cmd-shift-enter",
-    "cmd-shift-c",
-    "cmd-shift-n",
-    "cmd-shift-p",
-    "cmd-shift-r",
-    "cmd-shift-left",
-    "cmd-shift-right",
-    "ctrl-enter",
-    "ctrl-n",
-    "ctrl-o",
-    "ctrl-t",
-    "ctrl-tab",
-    "f1",
-    "f2",
-    "shift-f10",
-    "cmd-e",
-    "cmd-backspace",
-];
+/// Some are here more than once, because people press them more often.
+const KEYS: &str = "\
+    up down down left right right enter escape tab shift-tab shift-down shift-up shift-down \
+    cmd-c alt-up alt-down alt-1 alt-2 alt-3 alt-9 backspace delete space home end pageup \
+    pagedown cmd-up cmd-down cmd-1 cmd-2 cmd-a cmd-d cmd-f cmd-g cmd-j cmd-k cmd-n cmd-o \
+    cmd-p cmd-r cmd-s cmd-t cmd-w cmd-z cmd-shift-z cmd-, cmd-/ cmd-= cmd-- cmd-0 \
+    cmd-shift-] cmd-shift-[ cmd-shift-enter cmd-shift-c cmd-shift-n cmd-shift-p cmd-shift-r \
+    cmd-shift-left cmd-shift-right ctrl-enter ctrl-n ctrl-o ctrl-t ctrl-tab f1 f2 shift-f10 \
+    cmd-e cmd-backspace";
 const TEXTS: &[&str] = &[
     "t",
     "tide",
@@ -149,7 +86,7 @@ fn act(ui: &mut Ui, dice: &mut Dice) -> String {
     let window = ui.window;
     let what = match dice.roll(100) {
         0..=54 => {
-            let key = dice.pick(KEYS);
+            let key = dice.pick(&KEYS.split(' ').collect::<Vec<_>>());
             ui.cx.simulate_keystrokes(window, key);
             format!("key {key}")
         }

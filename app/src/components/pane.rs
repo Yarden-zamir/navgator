@@ -33,12 +33,8 @@ impl Pane {
         header: impl IntoElement,
         body: impl IntoElement,
     ) -> Self {
-        Self {
-            id: id.into(),
-            focused,
-            header: header.into_any_element(),
-            body: body.into_any_element(),
-        }
+        let (header, body) = (header.into_any_element(), body.into_any_element());
+        Self { id: id.into(), focused, header, body }
     }
 }
 
@@ -47,15 +43,15 @@ impl RenderOnce for Pane {
         let ui = Ui::get(cx);
         let palette = ui.palette;
         let focused = self.focused;
-        let tint =
-            palette.surface.blend(palette.accent.opacity(if palette.dark { 0.14 } else { 0.1 }));
+        let tint = palette.accent.opacity(if palette.dark { 0.14 } else { 0.1 });
         let (fill, ink) = match (focused, palette.focus) {
             (true, _) if palette.teeth => (palette.bar, palette.bar_ink),
             (true, FocusStyle::Invert) => (palette.raised, palette.ink),
-            (true, _) => (tint, palette.ink),
+            (true, _) => (palette.surface.blend(tint), palette.ink),
             (false, _) => (palette.surface, palette.muted),
         };
-        let frame = px(if palette.cards { 3. } else { 2. });
+        let header = div().flex_none().h(rems(ui.size.header)).bg(fill).text_color(ink);
+        let edge = theme::edge(palette, focused);
         let content = div()
             .relative()
             .size_full()
@@ -63,48 +59,37 @@ impl RenderOnce for Pane {
             .flex_col()
             .bg(palette.surface)
             .overflow_hidden()
+            .child(header.child(self.header))
             .child(
                 div()
-                    .flex_none()
-                    .h(rems(ui.size.header))
-                    .bg(fill)
-                    .text_color(ink)
-                    .child(self.header),
+                    .relative()
+                    .flex_1()
+                    .min_h_0()
+                    .child(self.body)
+                    .child(edge.absolute().top_0().left_0().right_0().h(rems(TOOTH))),
             )
-            .child(div().relative().flex_1().min_h_0().child(self.body).child(
-                theme::edge(palette, focused).absolute().top_0().left_0().right_0().h(rems(TOOTH)),
-            ))
-            .children(focused.then(|| {
-                div()
-                    .absolute()
-                    .inset_0()
-                    .border(frame)
-                    .border_color(palette.accent)
-                    .with_animation(
-                        self.id.clone(),
-                        Animation::new(Duration::from_millis(110)),
-                        |frame, t| frame.opacity(t),
-                    )
-            }));
+            .when(focused, |content| {
+                let frame = px(if palette.cards { 3. } else { 2. });
+                let frame = div().cover().border(frame).border_color(palette.accent);
+                let quick = Animation::new(Duration::from_millis(110));
+                content.child(frame.with_animation(self.id, quick, |frame, t| frame.opacity(t)))
+            });
         if !palette.cards {
             return content.into_any_element();
         }
+        let shade = if focused { palette.shade } else { palette.shade.opacity(0.35) };
+        let card = content
+            .outlined(&palette)
+            .rounded(palette.card_corner())
+            .shadow(palette.hard_shadow(palette.shadow_offset, shade))
+            .when(!focused, |card| card.border_color(palette.line.opacity(0.55)));
         div()
             .size_full()
             .p(rems(GUTTER))
             // The shadow falls to the right and down.
             .pr(rems(GUTTER * 1.6))
             .pb(rems(GUTTER * 1.6))
-            .child(
-                content
-                    .outlined(&palette)
-                    .rounded(palette.card_corner())
-                    .shadow(palette.hard_shadow(
-                        palette.shadow_offset,
-                        if focused { palette.shade } else { palette.shade.opacity(0.35) },
-                    ))
-                    .when(!focused, |card| card.border_color(palette.line.opacity(0.55))),
-            )
+            .child(card)
             .into_any_element()
     }
 }

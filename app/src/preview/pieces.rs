@@ -3,7 +3,7 @@
 
 use gpui::SharedString;
 use navgator_core::{
-    doc::{Block, Doc, Fact, Link, Node, Row, Span},
+    doc::{Block, Doc, Fact, Node, Row, Span},
     item::Icon,
     problem::Problem,
 };
@@ -62,13 +62,6 @@ impl Piece {
             Self::Row(row) => row.to.is_some(),
             Self::Node(branch) => branch.open.is_some(),
             _ => false,
-        }
-    }
-
-    pub fn link(&self) -> Option<&Link> {
-        match self {
-            Self::Row(row) => row.to.as_ref(),
-            _ => None,
         }
     }
 }
