@@ -25,6 +25,13 @@ def inventory_row(line)
   [env, host, services]
 end
 
+# One odd line, such as a quote without its end, hides no other host.
+def words(text)
+  Shellwords.split(text)
+rescue ArgumentError
+  text.split
+end
+
 def scan(inventory)
   hosts = {}
   config = File.expand_path("~/.ssh/config")
@@ -32,7 +39,7 @@ def scan(inventory)
     File.foreach(config) do |line|
       aliases = line.sub(/#.*/, "").match(/^\s*Host(?:\s*=\s*|\s+)(.*)/i)
       next unless aliases
-      Shellwords.split(aliases[1]).each do |name|
+      words(aliases[1]).each do |name|
         # Patterns, and names that nobody can pass to ssh safely.
         next unless HOST.match?(name)
         hosts[name] = ["ssh", []]
@@ -71,7 +78,7 @@ def add_host(inventory, values)
   File.open(inventory, File::RDWR | File::CREAT | File::APPEND, 0600) do |file|
     raise "Inventory is busy" unless file.flock(File::LOCK_EX)
     contents = file.read
-    raise "Host already in inventory" if contents.lines.any? { |line| line.split[1] == host }
+    raise "Host already in inventory" if contents.lines.any? { |line| line.sub(/#.*/, "").split[1] == host }
     file.write((contents.empty? || contents.end_with?("\n") ? "" : "\n") + "#{env} #{host}\n")
   end
   send_answer(finished: {say: "Added #{host}", select: "ssh:#{host}", changed: [inventory]})
@@ -100,7 +107,8 @@ begin
   request = JSON.parse(STDIN.readline)
   raise "Expected protocol 1" unless request["protocol"] == 1
   settings = request["settings"] || {}
-  inventory = settings["inventory"] && File.expand_path(settings["inventory"])
+  inventory = settings["inventory"].to_s.strip
+  inventory = inventory.empty? ? nil : File.expand_path(inventory)
   item = request["item"] || {}
   values = request["values"] || {}
   case request.fetch("ask")

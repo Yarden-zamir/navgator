@@ -38,8 +38,9 @@ pub enum Pick {
     Many(String, String),
     /// Select only the item that the keyboard is on.
     One,
-    /// Something with a tab of the preview, by its key.
-    Tab(PaneId, String, TabDo),
+    /// Something with a tab of the preview, by its key, while it shows this
+    /// item.
+    Tab(PaneId, ItemId, String, TabDo),
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -48,6 +49,8 @@ pub enum TabDo {
     Move(To),
     /// Leave it out for every item.
     Hide,
+    /// Keep it in the lower row, or let it go.
+    Pin,
 }
 
 #[derive(Clone, Debug)]

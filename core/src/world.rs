@@ -49,6 +49,20 @@ pub trait World: Send + Sync + 'static {
         self.write(place, name, &text)
     }
 
+    /// Copy a file as it is, also one that is no text. `false` when `to` is
+    /// there already.
+    fn copy(&self, place: Place, from: &str, to: &str) -> Result<bool, Problem> {
+        if let Some(inner) = self.inner() {
+            return inner.copy(place, from, to);
+        }
+        if self.read(place, to)?.is_some() {
+            return Ok(false);
+        }
+        let text = self.read(place, from)?.unwrap_or_default();
+        self.write(place, to, &text)?;
+        Ok(true)
+    }
+
     /// The config for a place that has none yet.
     fn first_config(&self) -> Result<String, Problem> {
         self.inner().map_or(Ok(String::new()), World::first_config)

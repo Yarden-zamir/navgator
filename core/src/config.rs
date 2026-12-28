@@ -432,6 +432,12 @@ impl Config {
         if !given.contains_key("rules") {
             config.rules = default.rules;
         }
+        // As with a theme that is not there, the rest still works.
+        let size = &mut config.look.size;
+        *size = match size.is_nan() {
+            true => Look::default().size,
+            false => size.clamp(8., 40.),
+        };
         let remember = &config.preview.remember;
         if remember != "off" && config.preview.remembers().is_none() {
             return Err(bad(format!(
@@ -548,5 +554,24 @@ mod tests {
             !config.rules.is_empty(),
             "the other parts keep their default"
         );
+    }
+
+    #[test]
+    fn a_text_size_that_nobody_can_read_keeps_the_rest() {
+        for (size, used) in [
+            ("0", 8.),
+            ("-10", 8.),
+            ("900", 40.),
+            ("inf", 40.),
+            ("nan", 14.),
+            ("17.5", 17.5),
+        ] {
+            let text = format!("[look]\nsize = {size}\ntheme = \"console\"\n");
+            let config = Config::parse(&text).expect("the rest works");
+            assert_eq!(
+                (config.look.size, config.look.theme.as_str()),
+                (used, "console")
+            );
+        }
     }
 }

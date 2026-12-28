@@ -231,6 +231,17 @@ impl World for Mac {
         self.write(place, name, &text)
     }
 
+    fn copy(&self, place: Place, from: &str, to: &str) -> Result<bool, Problem> {
+        let [from, to] = [from, to].map(|name| self.folder(place).join(name));
+        if fs::symlink_metadata(&to).is_ok() {
+            return Ok(false);
+        }
+        fs::copy(&from, &to).map_err(|error| {
+            Problem::new(format!("Cannot copy {}", from.display())).because(error)
+        })?;
+        Ok(true)
+    }
+
     fn list(&self, place: Place, folder: &str) -> Result<Vec<String>, Problem> {
         let path = self.folder(place).join(folder);
         let bad = |error: std::io::Error| {
@@ -353,6 +364,12 @@ fn write(path: &Path, text: &str) -> std::io::Result<()> {
         return Err(error);
     }
     let path = fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+    let old = fs::metadata(&path).ok().map(|facts| facts.permissions());
+    // Moving a new file into its place would work, but its owner said no.
+    if old.as_ref().is_some_and(fs::Permissions::readonly) {
+        let text = "The file is read-only";
+        return Err(std::io::Error::new(ErrorKind::PermissionDenied, text));
+    }
     let folder = path.parent().ok_or(ErrorKind::InvalidInput)?;
     fs::create_dir_all(folder)?;
     let number = NEXT.fetch_add(1, Ordering::Relaxed);
@@ -360,8 +377,8 @@ fn write(path: &Path, text: &str) -> std::io::Result<()> {
     let result = fs::File::create(&new)
         .and_then(|mut file| {
             // A file that only its owner may read stays like that.
-            if let Ok(old) = fs::metadata(&path) {
-                file.set_permissions(old.permissions())?;
+            if let Some(old) = old {
+                file.set_permissions(old)?;
             }
             file.write_all(text.as_bytes())
         })
@@ -568,5 +585,43 @@ mod tests {
             .recv_timeout(Duration::from_secs(5))
             .expect("the urgent job ran");
         drop(stop);
+    }
+
+    #[test]
+    fn a_file_that_nobody_may_change_stays() {
+        let folder = tempfile::tempdir().expect("a folder");
+        let mac = mac(folder.path());
+        fs::create_dir_all(mac.folder(Place::Config)).expect("a folder");
+        let real = folder.path().join("nav.toml");
+        fs::write(&real, "mine").expect("written");
+        fs::set_permissions(&real, fs::Permissions::from_mode(0o444)).expect("changed");
+        let link = mac.folder(Place::Config).join("config.toml");
+        std::os::unix::fs::symlink(&real, &link).expect("a link");
+        let problem = mac
+            .write(Place::Config, "config.toml", "new")
+            .expect_err("it is read-only");
+        assert!(problem.to_string().contains("read-only"), "{problem}");
+        assert_eq!(fs::read_to_string(&real).expect("readable"), "mine");
+    }
+
+    #[test]
+    fn a_config_that_is_no_text_can_go_aside() {
+        let folder = tempfile::tempdir().expect("a folder");
+        let mac = mac(folder.path());
+        let aside = || navgator_core::host::start_over(&mac).expect("it goes aside");
+        assert_eq!(aside(), None, "there was none");
+        let config = mac.folder(Place::Config);
+        fs::create_dir_all(config).expect("a folder");
+        for (bytes, name) in [
+            (b"\xff\xfe\x80", "config.old.toml"),
+            (b"\xff\xfe\x81", "config.old-2.toml"),
+            (b"abc", "config.old-3.toml"),
+        ] {
+            fs::write(config.join("config.toml"), bytes).expect("written");
+            assert_eq!(aside().as_deref(), Some(name));
+            assert_eq!(fs::read(config.join(name)).expect("readable"), bytes);
+            let new = fs::read_to_string(config.join("config.toml"));
+            assert_eq!(new.expect("a text"), mac.first_config().expect("one"));
+        }
     }
 }

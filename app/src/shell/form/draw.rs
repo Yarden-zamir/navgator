@@ -501,6 +501,7 @@ impl Shell {
         )
         .footer(
             Button::of(Command::Confirm, Kind::Primary)
+                .within(form.fields.sends())
                 .label(if form.kinds.is_some() {
                     "Create"
                 } else {

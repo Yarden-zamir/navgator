@@ -1,6 +1,6 @@
 //! Actions that run, and what comes out of them.
 
-use super::{Again, Lead, News, Overlay, Shell};
+use super::{make::For, Again, Lead, News, Overlay, Shell};
 use crate::platform;
 use gpui::{Context, Window};
 use navgator_core::{
@@ -13,7 +13,7 @@ use navgator_core::{
 use std::{sync::Arc, time::Duration};
 
 /// Shorter work shows nothing but its result.
-const QUIET: Duration = Duration::from_millis(180);
+pub(super) const QUIET: Duration = Duration::from_millis(180);
 
 /// How long the app waits for its runs when it quits, and how often it looks.
 const LAST_WORDS: Duration = Duration::from_secs(3);
@@ -25,7 +25,7 @@ pub struct Run {
     pub item: Option<Arc<Item>>,
     pub values: Values,
     pub messages: Vec<String>,
-    cancel: Cancel,
+    pub(super) cancel: Cancel,
     outcome: Option<Outcome>,
     /// It makes something for a shell, which goes there itself.
     for_shell: bool,
@@ -47,7 +47,7 @@ impl Shell {
                 None => self.say("It does not fit all selected items", window, cx),
             };
         }
-        let item = self.list.read(cx).item().map(|item| Arc::new(item.clone()));
+        let item = self.about(cx);
         let mut found = self
             .actions
             .iter()
@@ -93,7 +93,12 @@ impl Shell {
         if action.confirm.is_some() {
             return self.show_overlay(Overlay::Confirm(action, item, Values::new()), window, cx);
         }
-        self.start_now(action, item, Values::new(), window, cx);
+        // The next step of what a shell waits for asks nothing more.
+        let who = match std::mem::take(&mut self.handed_over) {
+            true => For::Shell,
+            false => For::Nobody,
+        };
+        self.start_now(action, item, Values::new(), who, window, cx);
     }
 
     pub(super) fn start_now(
@@ -101,13 +106,14 @@ impl Shell {
         action: Action,
         item: Option<Arc<Item>>,
         values: Values,
+        who: For,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         let id = self.next_id();
         let began = (self.list.read(cx).deeds, self.visible);
         let for_shell = match &mut self.making {
-            Some(making) if making.run.is_none() => {
+            Some(making) if who == For::Shell && making.run.is_none() => {
                 making.run = Some(id);
                 true
             }
@@ -155,12 +161,20 @@ impl Shell {
         self.runs.get(&id)
     }
 
+    /// Its action is done, and the program that it opened still runs.
+    pub(super) fn is_performing(&self, id: u64) -> bool {
+        self.runs.get(&id).is_some_and(|run| run.performing)
+    }
+
     pub fn busy(&self) -> bool {
         !self.runs.is_empty()
     }
 
     /// Stop the run that the dialog shows.
     pub fn stop_shown(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(Overlay::Batch(id)) = self.overlay {
+            return self.stop_many(id, window, cx);
+        }
         if let Some(Overlay::Progress(id)) = self.overlay {
             if let Some(run) = self.runs.get(&id) {
                 run.cancel.cancel();
@@ -190,7 +204,11 @@ impl Shell {
                     Some(Effect::Action(next)) => self.go_on(id, *next, window, cx),
                     Some(effect) if !stopped && !run.for_shell => {
                         run.performing = true;
+                        let batch = run.batch;
                         self.perform_for(id, effect, window, cx);
+                        if let Some(batch) = batch {
+                            self.go_on_beside(batch, id, window, cx);
+                        }
                     }
                     _ => self.finished(id, String::new(), window, cx),
                 }
@@ -207,10 +225,9 @@ impl Shell {
             return;
         };
         if let Some(batch) = run.batch {
-            let name = run.item.as_ref().map(|item| item.name.clone());
             let problem = Problem::new(format!("It asks for more: {}", next.label))
                 .because("Run it for this one alone.");
-            let failed = Some((name.unwrap_or_default(), problem));
+            let failed = run.item.map(|item| (problem, (run.action, item)));
             return self.job_done(batch, failed, window, cx);
         }
         let awaited = self.is_awaited(id, &run, cx);
@@ -220,10 +237,14 @@ impl Shell {
         // The next one makes it for the shell.
         if let Some(making) = self.making.as_mut().filter(|one| one.run == Some(id)) {
             making.run = None;
+            self.handed_over = true;
         }
         let label = next.label.clone();
         match self.host.complete(run.item.as_deref(), &next) {
-            Some(next) if awaited => self.start(next, run.item, window, cx),
+            Some(next) if awaited => {
+                self.start(next, run.item, window, cx);
+                self.handed_over = false;
+            }
             Some(next) => {
                 let text = format!("{} can go on: {}", run.action.label, next.label);
                 self.set_toast(text, Lead::Start(next, run.item), window, cx);
@@ -274,6 +295,9 @@ impl Shell {
             return;
         };
         let outcome = run.outcome.take();
+        if let Some(batch) = run.batch.filter(|_| run.cancel.is_cancelled()) {
+            return self.job_done(batch, None, window, cx);
+        }
         if run.cancel.is_cancelled() {
             // It stopped, as the user knows, or the stop came too late.
             if let Some(outcome) = outcome {
@@ -389,11 +413,22 @@ impl Shell {
     /// dialog of the run shows or nothing was typed or selected since it
     /// began. Else its end is only a message.
     fn is_awaited(&self, id: u64, run: &Run, cx: &Context<Self>) -> bool {
-        let list = self.list.read(cx);
-        let (deeds, visible) = run.began;
-        let idle = self.overlay.is_none() && list.editing().is_none() && deeds == list.deeds;
         let stopped = run.cancel.is_cancelled();
-        !stopped && visible == self.visible && (self.shows(id) || idle)
+        // A shell that waits for a path must not lose the panel.
+        !stopped
+            && run.began.1 == self.visible
+            && self.picking.is_none()
+            && (self.shows(id) || self.is_idle(run.began, cx))
+    }
+
+    /// Nothing was typed, selected or opened since then, and the panel is there
+    /// as it was.
+    pub(super) fn is_idle(&self, began: (u64, bool), cx: &Context<Self>) -> bool {
+        let list = self.list.read(cx);
+        self.overlay.is_none()
+            && list.editing().is_none()
+            && began == (list.deeds, self.visible)
+            && self.picking.is_none()
     }
 
     fn failed(&mut self, id: u64, problem: Problem, window: &mut Window, cx: &mut Context<Self>) {
@@ -401,9 +436,9 @@ impl Shell {
             return;
         };
         if let Some(batch) = run.batch {
-            let name = run.item.as_ref().map(|item| item.name.clone());
-            let failed = Some((name.unwrap_or_default(), problem));
-            return self.job_done(batch, failed, window, cx);
+            let stopped = run.cancel.is_cancelled();
+            let failed = run.item.map(|item| (problem, (run.action, item)));
+            return self.job_done(batch, failed.filter(|_| !stopped), window, cx);
         }
         // The user stopped it and knows.
         if run.cancel.is_cancelled() {
@@ -480,11 +515,16 @@ impl Shell {
         let action = form.action.clone();
         let item = form.item.clone();
         let id = self.counter + 1;
-        // Also a second try is for the shell.
-        if let Some(making) = &mut self.making {
-            making.run = None;
-        }
-        self.start_now(action, item, values, window, cx);
+        // Also a second try is for the shell. A dialog that something else opened
+        // meanwhile is not.
+        let who = match &mut self.making {
+            Some(making) => {
+                making.run = None;
+                For::Shell
+            }
+            None => For::Nobody,
+        };
+        self.start_now(action, item, values, who, window, cx);
         if let Some(form) = self.form() {
             form.running = Some(id);
             form.problem = None;

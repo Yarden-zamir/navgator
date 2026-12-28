@@ -1,11 +1,14 @@
 //! What can lie above the panes, and how it opens, closes and takes keys.
 
-use super::{many::Job, ActionMenu, CreateSheet, Form, Page, Shell};
-use crate::choice::{self, Choice};
+use super::{make::For, many::Job, ActionMenu, CreateSheet, Form, Page, Shell};
+use crate::{
+    choice::{self, Choice, Pick},
+    ui::Does,
+};
 use gpui::{px, Context, Entity, Keystroke, Pixels, Point, SharedString, Window};
 use navgator_core::{
     command::{Chord, Command},
-    item::Item,
+    item::{Item, ItemId},
     plugin::{Action, Values},
     problem::Problem,
 };
@@ -19,6 +22,8 @@ pub struct Menu {
     /// The choices that fit the text.
     pub shown: Vec<usize>,
     pub at: usize,
+    /// The items that the menu is about. News can change the selection below it.
+    pub about: Vec<ItemId>,
     /// At the pointer. Without it, it is a dialog.
     pub place: Option<Point<Pixels>>,
 }
@@ -27,6 +32,8 @@ pub struct Menu {
 #[derive(Clone)]
 pub enum Again {
     Run(Action, Option<Arc<Item>>),
+    /// Those of several that failed.
+    Many(Vec<Job>),
     /// Ask the sources again.
     Look,
     No,
@@ -44,12 +51,32 @@ pub enum Overlay {
     /// The same before an action for several items.
     Many(Vec<Job>),
     Progress(u64),
+    /// The same for an action for several items.
+    Batch(u64),
     /// With the item that it is about. The fixes are for that one.
     Problem(Problem, Option<Arc<Item>>, Again),
     /// With the names of the actions, by their ids.
     Keys(BTreeMap<String, String>),
     /// Beside the list and not above it, so that each change shows.
     Settings(Entity<Page>),
+}
+
+/// Commands that do something with the selected item.
+pub(super) fn is_about_items(command: Command) -> bool {
+    matches!(
+        command,
+        Command::Open
+            | Command::Actions
+            | Command::Create
+            | Command::CopyPath
+            | Command::OpenPage
+            | Command::EditTags
+            | Command::EditNote
+            | Command::Rename
+            | Command::Hide
+            | Command::Pin
+            | Command::ContextMenu
+    )
 }
 
 impl Menu {
@@ -138,9 +165,48 @@ impl Shell {
             choices,
             text: String::new(),
             at: on.unwrap_or(0),
+            about: Vec::new(),
             place: None,
         };
         self.show_overlay(Overlay::Menu(menu), window, cx);
+    }
+
+    /// What was chosen in a menu is for the items that the menu names. Select
+    /// them again when something else is by now, or do nothing.
+    fn is_still_about(
+        &mut self,
+        pick: &Pick,
+        about: &[ItemId],
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let counts = match pick {
+            Pick::Many(..) => true,
+            Pick::Does(Does::Command(command)) => is_about_items(*command),
+            _ => false,
+        };
+        let list = self.list.read(cx);
+        let same = match about {
+            [] => true,
+            [one] => list.item().is_some_and(|item| item.id == *one) && self.many.is_empty(),
+            many => list.chosen_ids() == many,
+        };
+        if !counts || same {
+            return true;
+        }
+        if let [one] = about {
+            if self.host.catalog().at(one).is_some() {
+                self.go(one.clone(), window, cx);
+                self.selected(window, cx);
+                return true;
+            }
+        }
+        self.say(
+            "The list changed meanwhile, so nothing was done",
+            window,
+            cx,
+        );
+        false
     }
 
     pub(super) fn show_themes(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -165,9 +231,11 @@ impl Shell {
         let Some(choice) = menu.shown.get(at).map(|&at| &menu.choices[at]) else {
             return;
         };
-        let pick = choice.pick.clone();
+        let (pick, about) = (choice.pick.clone(), menu.about.clone());
         self.close(window, cx);
-        self.pick(pick, window, cx);
+        if self.is_still_about(&pick, &about, window, cx) {
+            self.pick(pick, window, cx);
+        }
     }
 
     /// Keys of every dialog but a form.
@@ -249,6 +317,7 @@ impl Shell {
     pub(super) fn again(&mut self, again: Again, window: &mut Window, cx: &mut Context<Self>) {
         match again {
             Again::Run(action, item) => self.start(action, item, window, cx),
+            Again::Many(jobs) => self.run_many(jobs, window, cx),
             Again::Look => self.command(Command::Refresh, window, cx),
             Again::No => {}
         }
@@ -263,7 +332,11 @@ impl Shell {
         }
         if let Some(Overlay::Confirm(action, item, values)) = self.overlay.take() {
             self.close(window, cx);
-            self.start_now(action, item, values, window, cx);
+            let who = match std::mem::take(&mut self.handed_over) {
+                true => For::Shell,
+                false => For::Nobody,
+            };
+            self.start_now(action, item, values, who, window, cx);
         }
     }
 }

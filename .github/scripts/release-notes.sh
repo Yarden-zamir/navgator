@@ -3,16 +3,15 @@
 set -euo pipefail
 
 tag="${1:?tag required}"
+# shellcheck source=release-tags.sh
+. "$(dirname "${BASH_SOURCE[0]}")/release-tags.sh"
+is_release_tag "$tag" || {
+    echo "The tag \"$tag\" is no release." >&2
+    exit 1
+}
 
-# The tag immediately below $tag in version order, or empty when $tag is the
-# first release.
-previous_tag=""
-while IFS= read -r candidate; do
-    if [ "$candidate" = "$tag" ]; then
-        break
-    fi
-    previous_tag="$candidate"
-done < <(git tag --list 'v*' --sort=v:refname)
+# The release immediately below $tag, or empty when $tag is the first one.
+previous_tag="$(release_tags | awk -v tag="$tag" 'found == 1 { print; found = 2 } $0 == tag { found = 1 }')"
 
 if [ -n "$previous_tag" ]; then
     range="${previous_tag}..${tag}"

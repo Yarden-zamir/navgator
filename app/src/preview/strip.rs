@@ -26,6 +26,8 @@ pub struct Slot {
     pub doc: Option<Arc<Doc>>,
     /// The document is of this load and not from the last time.
     pub fresh: bool,
+    /// The load that runs now, or ran last, brought something.
+    pub came: bool,
     pub phase: Phase,
     /// The user looked at it since the item was selected.
     pub opened: bool,
@@ -45,6 +47,7 @@ impl Slot {
             of,
             doc: None,
             fresh: false,
+            came: false,
             phase: Phase::Waiting,
             opened: false,
             news: false,
@@ -104,10 +107,12 @@ impl Strip {
                 .into_iter()
                 .map(
                     |of| match old.iter().position(|slot| slot.key == of.key()) {
-                        Some(at) => Slot {
-                            of,
-                            ..old.remove(at)
-                        },
+                        Some(at) => {
+                            let slot = old.remove(at);
+                            // Where the user put it counts more than the front.
+                            let front = slot.front.filter(|_| !of.fixed);
+                            Slot { of, front, ..slot }
+                        }
                         None => Slot::new(of),
                     },
                 )
@@ -184,10 +189,16 @@ impl Strip {
         });
     }
 
-    /// The user goes to the tab at this place.
-    pub fn pick(&mut self, at: usize) {
+    /// The user reads or does something in the tab on the screen, so none takes
+    /// its place any more.
+    pub fn stay(&mut self) {
         self.touched = true;
         self.wish = None;
+    }
+
+    /// The user goes to the tab at this place.
+    pub fn pick(&mut self, at: usize) {
+        self.stay();
         self.active = self.visible().get(at).map(|slot| slot.key.clone());
         if let Some(key) = self.active.clone() {
             self.change_slot(&key, |slot| slot.news = false);
@@ -353,6 +364,11 @@ mod tests {
         strip.wish("p/gone");
         strip.pick(1);
         assert_eq!(show(&strip), "readme *git maybe-site");
+        answer(&mut strip, "p/maybe-site", None, true);
+        strip.wish("p/maybe-site");
+        strip.stay();
+        answer(&mut strip, "p/maybe-site", site(), true);
+        assert_eq!(show(&strip), "readme *git maybe-site", "they read by now");
     }
 
     #[test]
@@ -367,6 +383,14 @@ mod tests {
         assert_eq!(show(&last), "*readme site-fixed!");
         assert!(last.turn(1) && !last.turn(1), "it has an end");
         assert!(last.turn(-1) && !last.turn(-1));
+        // One that came to the front goes where the user puts it.
+        let mut moved = strip(&["readme", "git", "site"]);
+        moved.ready("p/site");
+        assert_eq!(show(&moved), "*site readme git");
+        let mut fixed = tab("site");
+        fixed.fixed = true;
+        moved.update(vec![tab("readme"), fixed, tab("git")]);
+        assert_eq!(show(&moved), "readme *site git");
     }
 
     #[test]

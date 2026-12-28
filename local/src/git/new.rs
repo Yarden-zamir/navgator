@@ -254,16 +254,7 @@ pub fn clone(
         let git = Git::at(&bare).until(cancel);
         git.read(&["remote", "add", "--", "origin", url])?;
         git.work(&["fetch", "--progress", "origin"], say)?;
-        // Asks the remote for its default branch. An empty repo has none.
-        let known = git
-            .read(&["remote", "set-head", "origin", "--auto"])
-            .is_ok();
-        let head = git.read(&["symbolic-ref", "--short", "refs/remotes/origin/HEAD"]);
-        let Some(branch) = head
-            .ok()
-            .filter(|_| known)
-            .and_then(|name| Some(name.trim().strip_prefix("origin/")?.to_string()))
-        else {
+        let Some(branch) = default_branch(&git)? else {
             return first_worktree(&git, &first_branch(&git), say);
         };
         git.read(&["symbolic-ref", "HEAD", &format!("refs/heads/{branch}")])?;
@@ -299,6 +290,47 @@ pub fn create(
     })?;
     reconnect(&made)?;
     finish(&made, format!("Made {}", paths::show(&made)))
+}
+
+/// The branch to start with after a fetch. An empty repo has none.
+fn default_branch(git: &Git) -> Result<Option<String>, Failed> {
+    let list = git.read(&[
+        "for-each-ref",
+        "--format=%(refname)",
+        "refs/remotes/origin/",
+    ])?;
+    let names = list
+        .lines()
+        .filter_map(|name| name.strip_prefix("refs/remotes/origin/"))
+        .filter(|name| *name != "HEAD")
+        .collect::<Vec<_>>();
+    if names.is_empty() {
+        return Ok(None);
+    }
+    let asked = git.read(&["remote", "set-head", "origin", "--auto"]);
+    let failed = asked.err();
+    if let Some(failed) = failed.clone().filter(|failed| failed.cancelled) {
+        return Err(failed);
+    }
+    // Without an answer, the fetch can have said it already.
+    let head = git.read(&["symbolic-ref", "refs/remotes/origin/HEAD"]);
+    let head = head.unwrap_or_default();
+    let head = head.trim().strip_prefix("refs/remotes/origin/");
+    let usual = [head, Some("main"), Some("master")];
+    let found = usual
+        .into_iter()
+        .flatten()
+        .find(|name| names.contains(name));
+    match (found, failed) {
+        (Some(name), _) => Ok(Some(name.to_string())),
+        // The remote answered, and it has no default branch.
+        (None, Some(failed))
+            if names.len() > 1 && !failed.cause.contains("determine remote HEAD") =>
+        {
+            Err(failed)
+        }
+        (None, _) => Ok(Some(names[0].to_string())),
+    }
 }
 
 /// What the user calls the first branch.
@@ -408,6 +440,56 @@ mod tests {
                 .contains("already"));
             assert!(files.join("README.md").is_file(), "it is untouched");
         }
+    }
+
+    #[test]
+    fn a_connection_that_breaks_after_the_download_makes_no_empty_clone() {
+        let desk = Desk::new();
+        let origin = desk.origin("acorn/tidepool");
+        let from = origin.to_str().expect("text");
+        let bare = desk.path("bare");
+        desk.git(".", &["init", "-q", "--bare", "bare"]);
+        desk.git_in(&bare, &["remote", "add", "origin", from]);
+        let git = Git::at(&bare);
+        assert_eq!(default_branch(&git), Ok(None), "nothing is there");
+        desk.git_in(&bare, &["fetch", "-q", "origin"]);
+        let main = Ok(Some("main".to_string()));
+        assert_eq!(default_branch(&git), main);
+        fs::remove_dir_all(&origin).expect("offline");
+        assert_eq!(default_branch(&git), main, "the fetch said it");
+        desk.git_in(&bare, &["remote", "set-head", "origin", "--delete"]);
+        assert_eq!(default_branch(&git), main, "the usual name");
+        let drop = |name: &str| {
+            let name = format!("refs/remotes/origin/{name}");
+            desk.git_in(&bare, &["update-ref", "-d", &name]);
+        };
+        let copy = [
+            "update-ref",
+            "refs/remotes/origin/tide",
+            "refs/remotes/origin/main",
+        ];
+        desk.git_in(&bare, &copy);
+        drop("main");
+        assert!(default_branch(&git).is_err(), "nobody can say which");
+        drop("feat/reef");
+        assert_eq!(default_branch(&git), Ok(Some("tide".to_string())));
+    }
+
+    /// The server works, but its HEAD names a branch that is not there.
+    #[test]
+    fn a_remote_without_a_default_branch_can_be_cloned() {
+        let desk = Desk::new();
+        let origin = desk.origin("acorn/tidepool");
+        desk.git_in(&origin, &["branch", "-m", "main", "tide"]);
+        desk.git_in(&origin, &["symbolic-ref", "HEAD", "refs/heads/nowhere"]);
+        let values = values(&[
+            ("url", origin.to_str().expect("text")),
+            ("inside", desk.path("code").to_str().expect("text")),
+            ("layout", "bare"),
+        ]);
+        let usual = Settings::default();
+        clone(&usual, None, &values, &Cancel::default(), &|_| {}).expect("a clone");
+        assert!(desk.path("code/tidepool/feat-reef/README.md").exists());
     }
 
     #[test]

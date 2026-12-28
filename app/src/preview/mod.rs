@@ -31,7 +31,7 @@ use navgator_core::{
 use pieces::{Folds, Piece};
 use rows::Moved;
 use std::{
-    cell::Cell,
+    cell::{Cell, RefCell},
     collections::{BTreeSet, HashMap},
     rc::Rc,
     sync::Arc,
@@ -58,6 +58,9 @@ pub const KEYS: &[(&str, &[&str])] = &[
     ("Back and forward in a website", &["cmd+[", "cmd+]"]),
 ];
 
+/// Websites of strangers that the user agreed to load. Both rows know it.
+pub type Agreed = Rc<RefCell<BTreeSet<String>>>;
+
 /// What the preview asks of the shell. Commands go through `Ui::run`.
 #[derive(Clone, Debug, PartialEq)]
 pub enum PreviewEvent {
@@ -67,6 +70,8 @@ pub enum PreviewEvent {
     Beyond(isize),
     /// The user moved a preview or turned it off. With what to say about it.
     Moved(Moved, String),
+    /// Other previews are in the rows now.
+    Rows,
     /// The right button was pressed on this.
     Menu(Spot, Point<Pixels>),
     /// Select this item in the list.
@@ -118,8 +123,7 @@ pub struct PreviewPane {
     /// The page that turns previews on and off, with its selected row.
     offers: Option<usize>,
     sites: gpui::Entity<Sites>,
-    /// Websites of strangers that the user agreed to load.
-    agreed: BTreeSet<String>,
+    agreed: Agreed,
     /// The website has the keyboard, not only the pane around it.
     inside: bool,
     /// The panel is on the screen.
@@ -153,7 +157,13 @@ impl Focusable for PreviewPane {
 
 impl PreviewPane {
     /// `below` makes the lower row.
-    pub fn new(host: Arc<Host>, below: bool, window: &mut Window, cx: &mut Context<Self>) -> Self {
+    pub fn new(
+        host: Arc<Host>,
+        below: bool,
+        agreed: Agreed,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
         let (news, incoming) = unbounded_channel();
         let send = news.clone();
         host.on_change(move |change| {
@@ -201,7 +211,7 @@ impl PreviewPane {
             tabs_scroll: ScrollHandle::new(),
             offers: None,
             sites,
-            agreed: BTreeSet::new(),
+            agreed,
             inside: false,
             visible: false,
             next: None,
@@ -319,9 +329,17 @@ impl PreviewPane {
         if let Some(key) = self.chosen_before() {
             self.strip.wish(&key);
         }
+        self.hide_pages(cx);
         self.layout();
         self.load_soon(cx);
         cx.notify();
+    }
+
+    /// Nobody draws a row without tabs, and a page in it would play on.
+    fn hide_pages(&mut self, cx: &mut Context<Self>) {
+        if !self.has_tabs() {
+            self.sites.update(cx, |sites, _| sites.hide());
+        }
     }
 
     /// The tab that the user chose for this item, when that is not long ago.
@@ -376,10 +394,16 @@ impl PreviewPane {
         !self.strip.visible().is_empty()
     }
 
+    /// It has nothing to show but the name of the item.
+    pub fn is_bare(&self) -> bool {
+        self.item.is_some() && !self.has_tabs() && self.offers.is_none()
+    }
+
     /// The same item can have other tabs now, and other things in them.
     pub fn refresh_tabs(&mut self, cx: &mut Context<Self>) {
         let Some(item) = &self.item else { return };
         self.strip.update(self.tabs(item));
+        self.hide_pages(cx);
         self.layout();
         if self.visible {
             self.load_soon(cx);
@@ -431,7 +455,7 @@ impl PreviewPane {
     /// shows in half the time, and the panel does not stop for it.
     #[cfg(target_os = "macos")]
     pub fn warm_up(&mut self, cx: &mut Context<Self>) {
-        self.sites.update(cx, |sites, _| sites.warm_up());
+        self.sites.update(cx, |sites, cx| sites.warm_up(cx));
     }
 
     /// The keyboard comes or goes. With it, the user looks at the tab.
@@ -512,7 +536,14 @@ impl PreviewPane {
     /// The menu for what the keyboard is on: the row, else the tab.
     pub fn spot(&self) -> Option<Spot> {
         let row = self.cursor.and_then(|at| self.spot_at(at));
-        row.or_else(|| Some(Spot::Tab(self.strip.active()?.key.clone())))
+        row.or_else(|| Some(self.tab_spot(&self.strip.active()?.key)))
+    }
+
+    fn tab_spot(&self, key: &str) -> Spot {
+        Spot::Tab {
+            below: self.below,
+            key: key.to_string(),
+        }
     }
 
     /// What the right button can do with a piece.
@@ -559,7 +590,7 @@ impl PreviewPane {
 
     /// Scroll by lines while the preview has the keyboard.
     pub fn scroll_by(&mut self, lines: f32, window: &Window, cx: &mut Context<Self>) {
-        self.strip.touched = true;
+        self.strip.stay();
         if let Some(url) = self.page().map(|site| site.url.clone()) {
             self.sites.read(cx).scroll(&url, lines);
         } else if lines.abs() > 1e5 {
@@ -648,6 +679,7 @@ impl PreviewPane {
         // The host can answer before it returns, so the turn must be known.
         self.strip.change_slot(key, |slot| {
             slot.phase = Phase::Loading;
+            slot.came = false;
             slot.turn = turn;
             slot.opened = true;
         });
@@ -666,14 +698,17 @@ impl PreviewPane {
             return;
         }
         self.strip.change_slot(key, |slot| match answer {
+            // What is on the screen is as new as what is known.
+            Preview::Doc { fresh: false, .. } if slot.fresh => {}
             Preview::Doc { doc, fresh } => {
                 slot.doc = Some(doc);
                 slot.fresh = fresh;
+                slot.came |= fresh;
             }
             Preview::Done(Ok(())) => {
                 slot.phase = Phase::Done;
                 // Nothing came, so what was known is not true any more.
-                if !slot.fresh {
+                if !slot.came {
                     slot.doc = None;
                 }
                 slot.fresh = true;
@@ -782,7 +817,7 @@ impl PreviewPane {
 
     /// To the next row that leads somewhere when it is near, else scroll.
     fn walk(&mut self, by: isize, window: &Window, cx: &mut Context<Self>) {
-        self.strip.touched = true;
+        self.strip.stay();
         let is_link = |at: &usize| self.pieces.get(*at).is_some_and(Piece::is_link);
         let next = match (self.cursor, by > 0) {
             (None, true) => (0..self.pieces.len()).find(is_link),
@@ -812,7 +847,7 @@ impl PreviewPane {
     }
 
     fn enter(&mut self, cx: &mut Context<Self>) {
-        self.strip.touched = true;
+        self.strip.stay();
         if self.agree(cx) {
             return;
         }

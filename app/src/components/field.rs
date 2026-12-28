@@ -1,16 +1,28 @@
 //! A field of a form: its name, the control, and what is wrong with it.
 
-use crate::{theme::Shapes, ui::Ui};
-use gpui::{div, prelude::*, rems, AnyElement, Div, Entity, FontWeight, SharedString};
-use gpui_component::input::{Input, InputState};
+use crate::{platform, theme::Shapes, ui::Ui};
+use gpui::{div, prelude::*, rems, AnyElement, Div, Entity, FontWeight, MouseButton, SharedString};
+use gpui_component::{
+    input::{Input, InputState},
+    native_menu::NativeMenu,
+};
 
 /// A bare text field, for a place that draws its own border.
-pub fn input(state: &Entity<InputState>) -> Input {
-    Input::new(state)
+/// The right button opens the menu of the system for text, and no other one.
+pub fn input(state: &Entity<InputState>) -> Div {
+    let input = Input::new(state)
         .appearance(false)
         .bordered(false)
         .focus_bordered(false)
         .px_0()
+        // Nobody could close it in a test, and it would show on the screen.
+        .when(platform::is_offscreen(), |input| {
+            input.context_menu(|_, _, _| NativeMenu::new())
+        });
+    div()
+        .w_full()
+        .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation())
+        .child(input)
 }
 
 #[derive(Default)]

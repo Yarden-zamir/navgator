@@ -6,7 +6,7 @@ use navgator_core::{
     item::Icon,
     problem::Problem,
 };
-use std::{fs::File, io::Read, path::Path};
+use std::{io::Read, path::Path};
 
 /// More than anyone reads in a preview.
 const BYTES: u64 = 256 * 1024;
@@ -28,7 +28,7 @@ pub fn of(path: &Path) -> Result<Doc, Problem> {
         let icon = Icon::File(path.to_string_lossy().into_owned());
         return Ok(Doc::of([Block::Image { icon }]));
     }
-    let file = File::open(path).map_err(no)?;
+    let file = paths::open(path).map_err(no)?;
     let size = file.metadata().map_err(no)?.len();
     let mut bytes = Vec::new();
     file.take(BYTES).read_to_end(&mut bytes).map_err(no)?;
@@ -45,6 +45,7 @@ pub fn of(path: &Path) -> Result<Doc, Problem> {
         blocks.push(Block::Markdown {
             text: text.into_owned(),
             base,
+            pictures: paths::project(path).map(|top| top.to_string_lossy().into_owned()),
         });
     } else {
         let mut lines = text.lines();
@@ -88,7 +89,12 @@ mod tests {
             fs::write(&path, content).expect("written");
             of(&path).expect("a preview").blocks
         };
-        let Block::Markdown { text, base } = &show("a.md", b"# Tide")[0] else {
+        let Block::Markdown {
+            text,
+            base,
+            pictures,
+        } = &show("a.md", b"# Tide")[0]
+        else {
             panic!("Markdown");
         };
         assert_eq!(text, "# Tide");
@@ -96,6 +102,8 @@ mod tests {
             base.as_deref(),
             Some(format!("{}/", folder.path().display()).as_str())
         );
+        let here = folder.path().to_str().map(str::to_string);
+        assert_eq!(pictures, &here, "no pictures from elsewhere");
         assert!(matches!(&show("a.rs", b"a\nb")[..], [Block::Lines { lines }] if lines.len() == 2));
         assert!(matches!(show("a.bin", b"a\0b")[0], Block::Note { .. }));
         assert!(matches!(show("a.png", b"\0")[0], Block::Image { .. }));
@@ -104,5 +112,17 @@ mod tests {
         let huge = show("huge.md", "é".repeat(BYTES as usize).as_bytes());
         assert_eq!(huge.len(), 2);
         assert!(of(&folder.path().join("missing")).is_err());
+    }
+
+    #[test]
+    fn a_pipe_with_the_name_of_a_readme_holds_up_nobody() {
+        let folder = tempfile::tempdir().expect("a folder");
+        let path = folder.path().join("README.md");
+        paths::pipe(&path);
+        let (send, answer) = std::sync::mpsc::channel();
+        std::thread::spawn(move || send.send(of(&path)));
+        let answer = answer.recv_timeout(std::time::Duration::from_secs(20));
+        let problem = answer.expect("an answer").expect_err("it is no text");
+        assert!(problem.to_string().contains("not a normal file"));
     }
 }

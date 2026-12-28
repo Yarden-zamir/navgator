@@ -6,13 +6,16 @@ use super::{
 };
 use crate::{
     platform,
-    shell::form::recorder::{self, name_of, place, Heard, Taken},
+    shell::{
+        config::Now,
+        form::recorder::{self, name_of, place, Heard, Taken},
+    },
 };
 use gpui::{Context, SharedString, Window};
 use navgator_core::{
     command::{Bound, Chord, Command, Keymap, Where},
     problem::Problem,
-    rebind,
+    rebind::{self, Owner},
 };
 use std::collections::BTreeMap;
 
@@ -170,7 +173,11 @@ impl Page {
         if rebind::is_changed(keymap, &bound) && matches!(bound, Bound::Command(_)) {
             row = row.more("Built-in keys", move |page, _, cx| {
                 let what = format!("Built-in keys: {}", name_of(&page.host, &bound));
-                page.edit_keys(&what, |keys| rebind::reset(keys, &bound), cx);
+                let reset = |now: &mut Now| {
+                    now.keys(|keys| rebind::reset(keys, &bound));
+                    Ok(())
+                };
+                page.change(&what, reset, cx);
             });
         }
         Some(row)
@@ -213,16 +220,21 @@ impl Page {
         }
     }
 
-    pub(super) fn recorded(&mut self, chord: Chord, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn recorded(
+        &mut self,
+        chords: &[Chord],
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         match self.recording.take() {
             Some(Recording::For(wanted)) => {
                 let name = name_of(&self.host, &wanted);
-                match recorder::hear(&self.host, &chord, &wanted, &name) {
+                match recorder::hear(&self.host, chords, &wanted, &name) {
                     Heard::Stop => {}
                     Heard::Refused(problem) => {
                         self.finish(Err(problem));
                     }
-                    Heard::Free(chord) => self.bind(&chord, &wanted, cx),
+                    Heard::Free(chord) => self.bind(&chord, &wanted, &[], cx),
                     Heard::Taken(taken) => {
                         self.recording = Some(Recording::Taken { taken, wanted });
                         // The question hangs below the row.
@@ -230,9 +242,12 @@ impl Page {
                     }
                 }
             }
-            Some(Recording::Hotkey) => self.use_hotkey(&chord, cx),
+            Some(Recording::Hotkey) => self.use_hotkey(&chords[0], cx),
             Some(Recording::Find) => {
-                self.pressed = Some(chord);
+                let keymap = self.host.config().keymap().unwrap_or_default();
+                // The app takes the first name that it knows too.
+                let known = |chord: &&Chord| keymap.all().any(|(_, have, _)| have == *chord);
+                self.pressed = chords.iter().find(known).or(chords.first()).cloned();
                 self.refresh(cx);
             }
             other => self.recording = other,
@@ -244,7 +259,7 @@ impl Page {
     /// Yes, take the key from what had it.
     pub(super) fn take_key(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(Recording::Taken { taken, wanted }) = self.recording.take() {
-            self.bind(&taken.chord, &wanted, cx);
+            self.bind(&taken.chord, &wanted, &taken.owners, cx);
         }
         self.focus(window, cx);
     }
@@ -268,32 +283,26 @@ impl Page {
 
     // ------------------------------------------------------------- changes
 
-    fn edit_keys(
-        &mut self,
-        what: &str,
-        edit: impl FnOnce(&mut rebind::Keys),
-        cx: &mut Context<Self>,
-    ) {
-        let mut keys = self.host.config().keys.clone();
-        edit(&mut keys);
-        let result = serde_json::to_value(&keys)
-            .map_err(|error| Problem::new("Cannot save the keys").because(error))
-            .and_then(|keys| {
-                self.edits.change(what, |all| {
-                    all.insert("keys".to_string(), keys);
-                })
-            });
-        self.finish(result);
-        self.refresh(cx);
-    }
-
-    fn bind(&mut self, chord: &Chord, wanted: &Bound, cx: &mut Context<Self>) {
+    /// `seen` is who had the key when the user said so.
+    fn bind(&mut self, chord: &Chord, wanted: &Bound, seen: &[Owner], cx: &mut Context<Self>) {
         let what = format!("{} for {}", chord.signs(), name_of(&self.host, wanted));
-        self.edit_keys(&what, |keys| rebind::bind(keys, chord, wanted), cx);
+        let host = self.host.clone();
+        let bind = |now: &mut Now| now.bind(chord, wanted, seen, |bound| name_of(&host, bound));
+        self.change(&what, bind, cx);
     }
 
     fn unbind(&mut self, chord: &Chord, from: &Bound, cx: &mut Context<Self>) {
-        let what = format!("No {} for {}", chord.signs(), name_of(&self.host, from));
-        self.edit_keys(&what, |keys| rebind::unbind(keys, chord), cx);
+        let (key, name) = (chord.signs(), name_of(&self.host, from));
+        let unbind = |now: &mut Now| {
+            let keymap = now.config.keymap().unwrap_or_default();
+            if !keymap.chords(from).contains(&chord) {
+                let title = format!("{key} does not belong to “{name}” any more");
+                let why = "Another program changed the config, so nothing was saved.";
+                return Err(Problem::new(title).because(why));
+            }
+            now.keys(|keys| rebind::unbind(keys, chord, from));
+            Ok(())
+        };
+        self.change(&format!("No {key} for {name}"), unbind, cx);
     }
 }

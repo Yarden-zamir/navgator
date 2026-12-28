@@ -71,6 +71,8 @@ pub struct ListPane {
     selected: Option<ItemId>,
     /// All selected items, when they are more than one.
     chosen: BTreeSet<ItemId>,
+    /// What the first click of a double click was on.
+    clicked: Option<ItemId>,
     /// Where the selection of several began.
     anchor: Option<ItemId>,
     /// Select this item as soon as it is there.
@@ -124,6 +126,7 @@ impl ListPane {
             selected: None,
             chosen: BTreeSet::new(),
             anchor: None,
+            clicked: None,
             wanted: None,
             choices: Vec::new(),
             actions: Vec::new(),
@@ -222,12 +225,10 @@ impl ListPane {
             cx.notify();
             return;
         }
-        if let Some(id) = self.wanted.take() {
+        if let Some(id) = self.wanted.clone() {
             if self.catalog.at(&id).is_some() {
                 self.reveal(&id);
                 self.selected = Some(id);
-            } else {
-                self.wanted = Some(id);
             }
         }
         self.view = View::of(&self.catalog, &self.ask);
@@ -240,6 +241,11 @@ impl ListPane {
             .selected
             .as_ref()
             .and_then(|id| self.lines.iter().position(|line| self.is(line, id)));
+        // An item without a row, such as a hidden one, stays wanted: then it is
+        // the selected one, and no row is.
+        if known.is_some() && self.wanted == self.selected {
+            self.wanted = None;
+        }
         // Without its item, the selection stays at its place.
         let before = self.at;
         let from = self.at.min(self.lines.len().saturating_sub(1));
@@ -271,9 +277,9 @@ impl ListPane {
     }
 
     fn settled(&mut self, scroll: bool, cx: &mut Context<Self>) {
-        self.selected = self
-            .row_at(self.at)
-            .map(|row| self.catalog.entries[row.entry].item.id.clone());
+        let here = self.row_at(self.at);
+        let here = here.map(|row| self.catalog.entries[row.entry].item.id.clone());
+        self.selected = self.wanted.clone().or(here);
         if scroll {
             self.scroll.scroll_to_item(self.at, ScrollStrategy::Center);
         }
@@ -342,15 +348,16 @@ impl ListPane {
         }
     }
 
-    /// An item that a source has yet to bring takes the selection when it
-    /// comes. Until then nothing is selected: Enter must not open another one.
+    /// An item that has no row (yet). When the catalog knows it, it is the
+    /// selected one. One that a source has yet to bring takes the selection when
+    /// it comes. Until then nothing is selected: Enter must not open another one.
     pub fn waiting(&self) -> Option<&ItemId> {
         self.wanted.as_ref()
     }
 
     pub fn entry(&self) -> Option<&Entry> {
-        if self.wanted.is_some() {
-            return None;
+        if let Some(id) = &self.wanted {
+            return self.catalog.get(id);
         }
         self.row_at(self.at)
             .and_then(|row| self.catalog.entries.get(row.entry))
@@ -394,7 +401,8 @@ impl ListPane {
             .children
             .iter()
             .copied()
-            .filter(|&at| self.catalog.entries[at].item.kind == kind::WORKTREE);
+            .filter(|&at| self.catalog.entries[at].item.kind == kind::WORKTREE)
+            .filter(|&at| entry.hidden || !self.catalog.entries[at].hidden);
         row.because
             .filter(|&at| self.catalog.entries[at].item.kind == kind::WORKTREE)
             .or_else(|| {
@@ -433,35 +441,61 @@ impl ListPane {
         many
     }
 
-    fn id_at(&self, at: usize) -> Option<ItemId> {
+    pub fn id_at(&self, at: usize) -> Option<ItemId> {
         let row = self.row_at(at)?;
         Some(self.catalog.entries[row.entry].item.id.clone())
     }
 
+    /// The item of a row that can be one of several. A group is not: what is
+    /// done with it would be for all that it holds.
+    fn single_at(&self, at: usize) -> Option<ItemId> {
+        let row = self.row_at(at)?;
+        let item = &self.catalog.entries[row.entry].item;
+        (item.kind != kind::GROUP).then(|| item.id.clone())
+    }
+
     /// Everything from where the selection began to this line.
     pub fn select_to(&mut self, at: usize, cx: &mut Context<Self>) {
-        let anchor = self.anchor.clone().or_else(|| self.id_at(self.at));
+        // Below the last item is only a button.
+        if self.row_at(at).is_none() {
+            return;
+        }
+        // While the selected item has no row, the range begins right here.
+        let start = if self.wanted.is_some() { at } else { self.at };
+        let anchor = self.anchor.clone().or_else(|| self.id_at(start));
         let from = anchor
             .as_ref()
             .and_then(|id| self.lines.iter().position(|line| self.is(line, id)));
-        let from = from.unwrap_or(self.at);
+        let from = from.unwrap_or(start);
         self.anchor = anchor;
         self.go_to(at, cx);
         let (first, last) = (from.min(self.at), from.max(self.at));
-        self.chosen = (first..=last).filter_map(|at| self.id_at(at)).collect();
+        self.chosen = (first..=last).filter_map(|at| self.single_at(at)).collect();
         cx.emit(ListEvent::Selected);
         cx.notify();
     }
 
     /// Take this line into the selection, or out of it.
     pub fn select_too(&mut self, at: usize, cx: &mut Context<Self>) {
-        let Some(id) = self.id_at(at) else { return };
-        if self.chosen.is_empty() {
-            self.chosen.extend(self.id_at(self.at));
+        let Some(id) = self.single_at(at) else { return };
+        if self.chosen.is_empty() && self.wanted.is_none() {
+            self.chosen.extend(self.single_at(self.at));
         }
         if !self.chosen.remove(&id) {
             self.chosen.insert(id.clone());
             self.go_to(at, cx);
+        } else {
+            // The cursor never rests on one that is out.
+            let near = (0..self.lines.len()).filter(|&row| self.is_chosen(row));
+            if let Some(near) = near.min_by_key(|row| row.abs_diff(at)) {
+                self.go_to(near, cx);
+            }
+            if self.chosen.len() == 1 {
+                self.chosen.clear();
+                self.anchor = None;
+                cx.emit(ListEvent::Selected);
+                return cx.notify();
+            }
         }
         self.anchor = Some(id);
         cx.emit(ListEvent::Selected);
@@ -492,10 +526,16 @@ impl ListPane {
         let rows = self.chosen_rows().into_iter();
         let mut seen = BTreeSet::new();
         // A repo can stand for a worktree that is selected itself.
-        rows.map(|row| self.stands_for(row).unwrap_or(row.entry))
+        let all = rows
+            .map(|row| self.stands_for(row).unwrap_or(row.entry))
             .filter(|at| seen.insert(*at))
             .map(|at| self.catalog.entries[at].item.clone())
-            .collect()
+            .collect::<Vec<_>>();
+        // Two rows of one thing are one item.
+        if all.len() < 2 {
+            return Vec::new();
+        }
+        all
     }
 
     fn go_to(&mut self, at: usize, cx: &mut Context<Self>) {
@@ -518,7 +558,8 @@ impl ListPane {
 
     /// Nobody brings it. `false` when it came or the user went on.
     pub fn give_up(&mut self, id: &ItemId, cx: &mut Context<Self>) -> bool {
-        let waits = self.wanted.as_ref() == Some(id) && !self.busy;
+        let known = self.catalog.at(id).is_some();
+        let waits = self.wanted.as_ref() == Some(id) && !self.busy && !known;
         if waits {
             self.wanted = None;
             self.settled(false, cx);
@@ -566,6 +607,32 @@ impl ListPane {
             self.ask.open.insert(id, open);
             self.rebuild(cx);
         }
+    }
+
+    /// The user goes to another row while they edit something. What they typed
+    /// is saved, as by Enter. Gives the place of that row now, or `None` when it
+    /// could not be saved and the editor stays.
+    pub fn leave_edit(
+        &mut self,
+        at: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<usize> {
+        let id = self.id_at(at);
+        if self
+            .edit
+            .as_ref()
+            .is_none_or(|edit| Some(&edit.id) == id.as_ref())
+        {
+            return Some(at);
+        }
+        self.commit_edit(window, cx);
+        if self.edit.is_some() {
+            return None;
+        }
+        // The rows can stand elsewhere now.
+        let id = id?;
+        self.lines.iter().position(|line| self.is(line, &id))
     }
 
     pub fn toggle(&mut self, at: usize, cx: &mut Context<Self>) {

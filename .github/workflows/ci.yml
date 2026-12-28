@@ -58,3 +58,17 @@ jobs:
       contents: read
       # The deploy job of site.yml asks for it, and never runs from here.
       id-token: write
+
+  # The browser build ended after the Mac: now the commit can become a version.
+  # When the Mac still works, this does nothing, and kitshn starts it later.
+  release:
+    needs: web
+    # `web` contains a deploy that is always skipped here. Without a condition,
+    # GitHub could skip this one too. The script looks at the browser build.
+    if: ${{ !cancelled() && github.event_name == 'push' && needs.web.result != 'failure' }}
+    uses: ./.github/workflows/release.yml
+    permissions:
+      contents: write
+      checks: read
+    with:
+      sha: ${{ github.sha }}

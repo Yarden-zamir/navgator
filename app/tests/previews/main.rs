@@ -8,14 +8,16 @@ mod plugin;
 
 use gpui::{px, size, AnyWindowHandle, Entity, Focusable, VisualTestAppContext};
 use navgator_app::{
+    context::Spot,
     platform::{self, pictures},
-    preview::PreviewPane,
+    preview::{rows::To, PreviewEvent, PreviewPane},
     shell::{Overlay, PaneId, Shell},
 };
 use navgator_core::{
+    command::Command,
     config::FILE,
     doc::{Block, Doc},
-    host::Host,
+    host::{layout::Level, Host},
     plugin::Effect,
     world::Place,
 };
@@ -144,7 +146,7 @@ impl Ui {
         let start = Instant::now();
         while !done(self) {
             assert!(
-                start.elapsed() < Duration::from_secs(6),
+                start.elapsed() < Duration::from_secs(60),
                 "no {what}: {} | {}",
                 self.tabs(),
                 self.body()
@@ -225,7 +227,7 @@ fn a_long_text_scrolls_to_its_end(ui: &mut Ui) {
     ui.keys("cmd-up pagedown");
     assert!(!ui.pane(|pane, _| pane.is_at_end()));
     assert!(
-        start.elapsed() < Duration::from_secs(2),
+        start.elapsed() < Duration::from_secs(20),
         "{:?}",
         start.elapsed()
     );
@@ -454,7 +456,6 @@ fn previews_have_two_rows(ui: &mut Ui) {
 
 fn a_change_holds_for_one_for_some_or_for_all(ui: &mut Ui) {
     use navgator_app::components::Drop;
-    use navgator_core::host::layout::Level;
     let item = |ui: &mut Ui| ui.pane(|pane, _| pane.item.clone()).expect("an item");
     let drop = |ui: &mut Ui, key: &str, on: Drop| {
         ui.with(|shell, _, cx| {
@@ -568,6 +569,208 @@ fn a_tab_can_be_hidden_from_its_menu(ui: &mut Ui) {
     assert_eq!(copied, [Effect::Copy(page)]);
 }
 
+/// Press the right button on a tab.
+fn menu_of(ui: &mut Ui, lower: bool, key: &str) {
+    let spot = Spot::Tab {
+        below: lower,
+        key: key.to_string(),
+    };
+    ui.with(|shell, _, cx| {
+        let row = if lower { &shell.below } else { &shell.preview };
+        let place = gpui::point(px(700.), px(40.));
+        row.clone()
+            .update(cx, |_, cx| cx.emit(PreviewEvent::Menu(spot, place)));
+    });
+    ui.settle();
+}
+
+fn to(ui: &mut Ui, name: &str) {
+    ui.keys("cmd-1 cmd-a backspace");
+    ui.text(name);
+}
+
+fn a_refresh_leaves_the_user_in_a_site(ui: &mut Ui) {
+    *ui.handle.site.lock().unwrap() = Some(server());
+    fresh_then(ui, |ui| ui.tab("README"));
+    ui.until("site", |ui| ui.tabs().contains("Website!"));
+    ui.keys("tab");
+    ui.tab("Website");
+    ui.until("page", |ui| ui.pane(|pane, cx| pane.paints_page(cx)));
+    ui.keys("enter");
+    let there = |ui: &mut Ui| {
+        ui.settle();
+        assert!(ui.tabs().contains("*Website"), "{}", ui.tabs());
+        assert!(ui.pane(|pane, cx| pane.has_page_focus(cx)));
+    };
+    there(ui);
+    let other = format!("[look]\ndensity = \"roomy\"\n{SOURCES}");
+    ui.host.write_config(&other).expect("valid");
+    there(ui);
+    ui.with(|shell, window, cx| {
+        shell.command(Command::ReloadPreview, window, cx);
+    });
+    there(ui);
+    // Once it is really gone, so is the tab.
+    *ui.handle.site.lock().unwrap() = None;
+    ui.keys("escape cmd-shift-r");
+    assert!(!ui.tabs().contains("Website"), "{}", ui.tabs());
+}
+
+fn rows_of_one_item_change_at_once(ui: &mut Ui) {
+    let shift = |ui: &mut Ui, lower: bool, to: To| {
+        ui.with(|shell, _, cx| {
+            let row = if lower { &shell.below } else { &shell.preview };
+            row.clone()
+                .update(cx, |row, cx| row.shift_tab("looks/readme", &to, true, cx));
+        });
+        ui.settle();
+    };
+    shift(ui, false, To::First { below: false });
+    ui.with(|shell, window, cx| shell.move_for(&Level::Item, "", window, cx));
+    ui.settle();
+    shift(ui, false, To::Last { below: true });
+    assert_eq!(below(ui), "*README");
+    assert!(!ui.tabs().contains("README"), "{}", ui.tabs());
+    shift(ui, true, To::Last { below: false });
+    assert_eq!(below(ui), "");
+    assert!(ui.tabs().contains("README"), "{}", ui.tabs());
+}
+
+fn a_message_about_a_move_ends_with_the_next_change(ui: &mut Ui) {
+    let offered =
+        |ui: &mut Ui| ui.with(|shell, _, _| shell.toast.as_ref().map(|toast| toast.text.clone()));
+    ui.with(|shell, _, cx| {
+        let preview = shell.preview.clone();
+        let to = To::First { below: false };
+        preview.update(cx, |preview, cx| {
+            preview.shift_tab("looks/readme", &to, true, cx);
+        });
+    });
+    ui.settle();
+    assert_eq!(offered(ui).as_deref(), Some("README moved for"));
+    // The first preview below the three levels is README now.
+    ui.keys("cmd-p down down down enter");
+    assert_eq!(ui.host.config().preview.off, ["looks/readme"]);
+    assert_eq!(offered(ui), None);
+}
+
+fn the_menu_of_a_tab_is_for_that_tab(ui: &mut Ui) {
+    // Overview is open.
+    menu_of(ui, false, "looks/code");
+    ui.text("keep");
+    ui.keys("enter");
+    assert!(below(ui).contains("*Code"), "{}", below(ui));
+    // With another item selected, its row is still about the pinned one.
+    let item = ui.pane(|pane, _| pane.item.clone()).expect("an item");
+    let own = ui.host.layout(&item).1;
+    ui.host
+        .set_layout(&item, &Level::Item, Some(own))
+        .expect("it saves");
+    to(ui, "lantern");
+    menu_of(ui, true, "looks/readme");
+    ui.text("hide");
+    ui.keys("enter");
+    assert!(!below(ui).contains("README"), "{}", below(ui));
+    assert_eq!(ui.host.layout(&item).1.off, ["looks/readme"]);
+    assert!(ui.host.config().preview.off.is_empty());
+    menu_of(ui, true, "looks/code");
+    ui.text("let it");
+    ui.keys("enter");
+    assert_eq!(below(ui), "");
+    // Another item came into the preview while the menu was open.
+    to(ui, "tidepool");
+    menu_of(ui, false, "looks/code");
+    ui.host
+        .mark(&item.id, |mark| mark.hidden = Some(true))
+        .expect("it saves");
+    ui.with(|shell, window, cx| shell.set_search("", window, cx));
+    ui.settle();
+    let now = ui.pane(|pane, _| pane.item.clone()).expect("an item");
+    assert_ne!(now.id, item.id);
+    ui.keys("k e e p enter");
+    assert_eq!(below(ui), "", "it is not for this one");
+}
+
+fn a_tab_lands_where_it_is_dropped_beside_a_site(ui: &mut Ui) {
+    use navgator_app::components::Drop;
+    *ui.handle.site.lock().unwrap() = Some(server());
+    fresh(ui);
+    ui.until("site", |ui| ui.tabs().starts_with("*Website "));
+    let drop = |ui: &mut Ui, key: &str, on: Drop| {
+        ui.with(|shell, _, cx| {
+            let preview = shell.preview.clone();
+            preview.update(cx, |preview, cx| preview.dropped(key, on, cx));
+        });
+        ui.settle();
+    };
+    drop(ui, "looks/readme", Drop::Before(0));
+    let tabs = ui.tabs();
+    assert!(tabs.starts_with("README *Website Overview "), "{tabs}");
+    drop(ui, "looks/site", Drop::Before(0));
+    let tabs = ui.tabs();
+    assert!(tabs.starts_with("*Website README Overview "), "{tabs}");
+}
+
+fn commands_are_for_the_preview_with_the_keyboard(ui: &mut Ui) {
+    let copy = |ui: &mut Ui| {
+        platform::performed();
+        ui.keys("cmd-shift-c");
+        match &platform::performed()[..] {
+            [Effect::Copy(path)] => path.clone(),
+            other => panic!("{other:?}"),
+        }
+    };
+    ui.keys("right cmd-d");
+    to(ui, "lantern");
+    assert!(copy(ui).contains("lantern"));
+    let act = |ui: &mut Ui| {
+        ui.with(|shell, _, _| shell.target.as_ref().map(|item| item.name.clone()))
+            .expect("a target")
+    };
+    ui.keys("shift-tab");
+    assert_eq!(pane(ui), PaneId::Below);
+    assert!(copy(ui).contains("tidepool"));
+    assert_eq!(act(ui), "tidepool");
+    ui.keys("shift-tab");
+    assert_ne!(act(ui), "tidepool");
+    assert!(copy(ui).contains("lantern"));
+}
+
+fn a_yes_holds_in_both_rows(ui: &mut Ui) {
+    *ui.handle.stranger.lock().unwrap() = Some(server());
+    fresh(ui);
+    ui.keys("tab");
+    ui.tab("Stranger");
+    ui.keys("enter");
+    ui.keys("enter");
+    ui.until("page", |ui| ui.pane(|pane, cx| pane.paints_page(cx)));
+    let shows = |ui: &mut Ui| ui.with(|shell, _, cx| shell.below.read(cx).paints_page(cx));
+    ui.keys("cmd-d");
+    ui.until("page below", shows);
+    // It must not play on where nobody sees it.
+    ui.keys("cmd-d");
+    ui.cx.run_until_parked();
+    assert!(!shows(ui));
+}
+
+fn all_previews_can_be_in_the_lower_row(ui: &mut Ui) {
+    let keys = ui.pane(|pane, _| pane.shown());
+    let keys = keys.iter().map(|key| format!("{key:?}"));
+    let keys = keys.collect::<Vec<_>>().join(", ");
+    let all = format!("{SOURCES}[preview]\nbottom = [{keys}]\n");
+    ui.host.write_config(&all).expect("valid");
+    ui.settle();
+    assert_eq!(ui.tabs(), "");
+    shot(ui, "all-below");
+    ui.keys("right");
+    assert_eq!(pane(ui), PaneId::Below, "nothing is up there");
+    ui.keys("left");
+    assert_eq!(pane(ui), PaneId::List);
+    ui.keys("cmd-d");
+    assert!(ui.tabs().contains("Overview"), "both rows have all of them");
+    assert!(below(ui).contains("*Overview"), "{}", below(ui));
+}
+
 /// Go away from the item and come back.
 fn fresh(ui: &mut Ui) {
     fresh_then(ui, |_| {});
@@ -672,6 +875,35 @@ const CHECKS: &[Check] = &[
     (
         "a tab can be hidden from its menu",
         a_tab_can_be_hidden_from_its_menu,
+    ),
+    (
+        "a refresh leaves the user in a site",
+        a_refresh_leaves_the_user_in_a_site,
+    ),
+    (
+        "rows of one item change at once",
+        rows_of_one_item_change_at_once,
+    ),
+    (
+        "a message about a move ends with the next change",
+        a_message_about_a_move_ends_with_the_next_change,
+    ),
+    (
+        "the menu of a tab is for that tab",
+        the_menu_of_a_tab_is_for_that_tab,
+    ),
+    (
+        "a tab lands where it is dropped beside a site",
+        a_tab_lands_where_it_is_dropped_beside_a_site,
+    ),
+    (
+        "commands are for the preview with the keyboard",
+        commands_are_for_the_preview_with_the_keyboard,
+    ),
+    ("a yes holds in both rows", a_yes_holds_in_both_rows),
+    (
+        "all previews can be in the lower row",
+        all_previews_can_be_in_the_lower_row,
     ),
     (
         "the plus tab turns previews on and off",

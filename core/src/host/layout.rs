@@ -5,7 +5,7 @@
 use super::Host;
 use crate::{
     catalog::Mark,
-    config::{self, Arrangement, Layout},
+    config::{self, Arrangement, Config, Layout, PreviewSettings},
     item::{flag, kind, Item},
     problem::Problem,
 };
@@ -49,6 +49,27 @@ fn fits(layout: &Layout, item: &Item) -> bool {
     config::when(&layout.when).matches(item, Default::default())
 }
 
+/// Write these rows down for a level of the config, or say nothing there.
+fn say(preview: &mut PreviewSettings, level: &Level, rows: Option<Arrangement>) {
+    let Level::Like(when) = level else {
+        return preview.set(rows.unwrap_or_default());
+    };
+    let at = preview.layouts.iter().position(|one| one.when == *when);
+    match (at, rows) {
+        (Some(at), Some(rows)) => preview.layouts[at].set(rows),
+        (None, Some(rows)) => {
+            let mut layout = Layout {
+                when: when.clone(),
+                ..Layout::default()
+            };
+            layout.set(rows);
+            preview.layouts.push(layout);
+        }
+        (Some(at), None) => drop(preview.layouts.remove(at)),
+        (None, None) => {}
+    }
+}
+
 impl Host {
     /// The levels of an item with their names, the closest first.
     pub fn levels(&self, item: &Item) -> [(Level, String); 3] {
@@ -89,32 +110,19 @@ impl Host {
         level: &Level,
         rows: Option<Arrangement>,
     ) -> Result<(), Problem> {
-        let mut preview = self.config().preview.clone();
-        match level {
-            Level::Item => return self.mark(&item.id, |mark: &mut Mark| mark.previews = rows),
-            Level::Like(when) => {
-                let at = preview.layouts.iter().position(|one| one.when == *when);
-                match (at, rows) {
-                    (Some(at), Some(rows)) => preview.layouts[at].set(rows),
-                    (None, Some(rows)) => {
-                        let mut layout = Layout {
-                            when: when.clone(),
-                            ..Layout::default()
-                        };
-                        layout.set(rows);
-                        preview.layouts.push(layout);
-                    }
-                    (Some(at), None) => drop(preview.layouts.remove(at)),
-                    (None, None) => return Ok(()),
-                }
+        if *level == Level::Item {
+            return self.mark(&item.id, |mark: &mut Mark| mark.previews = rows);
+        }
+        // From the file: the user or another program can have changed it.
+        self.edit_config(&mut |text| {
+            let mut preview = Config::parse(text)?.preview;
+            say(&mut preview, level, rows.clone());
+            let mut value = json!(preview);
+            if let (true, Value::Object(value)) = (preview.off.is_empty(), &mut value) {
+                value.remove("off");
             }
-            Level::All => preview.set(rows.unwrap_or_default()),
-        }
-        let mut value = json!(preview);
-        if let (true, Value::Object(value)) = (preview.off.is_empty(), &mut value) {
-            value.remove("off");
-        }
-        self.set_config("preview", &value)
+            crate::edit::set_path(text, "preview", &value)
+        })
     }
 
     /// Let a level decide for this item, with these rows. What is closer to the
@@ -125,25 +133,19 @@ impl Host {
         level: &Level,
         rows: Option<Arrangement>,
     ) -> Result<(), Problem> {
-        for (closer, _) in self.levels(item) {
-            if closer < *level && self.has_level(item, &closer) {
-                self.set_layout(item, &closer, None)?;
+        if *level > Level::Item && self.marked(&item.id).previews.is_some() {
+            self.set_layout(item, &Level::Item, None)?;
+        }
+        if *level == Level::All {
+            // Several can fit, and each of them would hide the change.
+            let config = self.config();
+            for layout in config.preview.layouts.iter().filter(|one| fits(one, item)) {
+                self.set_layout(item, &Level::Like(layout.when.clone()), None)?;
             }
         }
         match rows {
             Some(rows) => self.set_layout(item, level, Some(rows)),
             None => Ok(()),
-        }
-    }
-
-    fn has_level(&self, item: &Item, level: &Level) -> bool {
-        match level {
-            Level::Item => self.marked(&item.id).previews.is_some(),
-            Level::Like(when) => {
-                let config = self.config();
-                config.preview.layouts.iter().any(|one| one.when == *when)
-            }
-            Level::All => true,
         }
     }
 }

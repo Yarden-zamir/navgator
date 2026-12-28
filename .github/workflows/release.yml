@@ -1,9 +1,14 @@
 name: release
 
 # A commit on main that passed its checks becomes a version, unless only the
-# website changed since the last one. kitshn starts this (`release` in
-# kitshn.recipe.ts). It makes the version commit and its tag, and the tag starts
-# the build of the app and the command (`mac_app`).
+# website changed since the last one. It needs two checks, which end in any
+# order: the one of the Mac ("kitshn / main", also when GitHub did it) and the
+# browser build ("web / build" of ci.yml). Each starts this when it passed:
+# kitshn with `release` in kitshn.recipe.ts, and ci.yml with its last job. The
+# first one finds the other check open and makes nothing, so nobody waits.
+#
+# It makes the version commit and its tag, and the tag starts the build of the
+# app and the command (`mac_app`).
 #
 # The pushes of the token of a run start no other workflow, but kitshn hears
 # them. The same tag starts sync-formula.yml in the Homebrew tap, so this repo
@@ -13,16 +18,23 @@ on:
   workflow_dispatch:
     inputs:
       sha:
-        description: The commit on main that passed its checks
+        description: The commit on main that passed the checks of the Mac
         type: string
         required: true
+      mac:
+        description: The Mac passed it
+        type: boolean
+        default: true
+  workflow_call:
+    inputs:
+      sha:
+        type: string
+        required: true
+      mac:
+        type: boolean
+        default: false
 
 permissions: {}
-
-# Never let two releases race: each pushes a version commit to main.
-concurrency:
-  group: release
-  cancel-in-progress: false
 
 jobs:
   # Derives the next version from the commits since the last tag, commits the
@@ -31,25 +43,26 @@ jobs:
   version:
     if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-24.04
+    # Never let two releases race: each pushes a version commit to main. It is
+    # on the job, because ci.yml calls this workflow and has runs of its own.
+    concurrency:
+      group: release
+      cancel-in-progress: false
     permissions:
       contents: write
+      checks: read
     steps:
       - uses: actions/checkout@v4
         with:
           ref: main
           fetch-depth: 0
       - env:
+          GH_TOKEN: ${{ github.token }}
           SHA: ${{ inputs.sha }}
+          MAC: ${{ inputs.mac }}
         run: |
-          set -euo pipefail
-          if [ "$(git rev-parse HEAD)" != "$SHA" ]; then
-            echo "main has a newer commit, which starts this again once it passed."
-            exit 0
+          if [ "$MAC" = true ]; then
+            bash .github/scripts/make-version.sh "web / build" "kitshn / main?"
+          else
+            bash .github/scripts/make-version.sh "web / build" "kitshn / main"
           fi
-          # The website has its own way out: site.yml.
-          last="$(git tag --list 'v*' --sort=-v:refname | head -n1)"
-          if [ -n "$last" ] && git diff --quiet "$last" HEAD -- . ':!site' ':!scripts/site-*'; then
-            echo "Nothing but the website changed since $last."
-            exit 0
-          fi
-          bash .github/scripts/bump-version.sh navgator

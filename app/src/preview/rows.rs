@@ -93,11 +93,31 @@ fn change(
     Ok(Moved { level, before, now })
 }
 
-/// Move a preview at the level that counts for the item.
-pub fn shift(host: &Arc<Host>, item: &Item, key: &str, to: &To) -> Result<Moved, Problem> {
+/// Put those that the user sees in the order in which they see them. A website
+/// that came to the front is elsewhere in the config.
+fn as_seen(row: &mut [String], seen: &[String]) {
+    let mut order = seen.iter().filter(|key| row.contains(key));
+    let order = order.by_ref().cloned().collect::<Vec<_>>();
+    let places = row.iter_mut().filter(|key| seen.contains(key));
+    for (place, key) in places.zip(order) {
+        *place = key;
+    }
+}
+
+/// Move a preview at the level that counts for the item. `seen` has the tabs of
+/// a row as they are on the screen.
+pub fn shift(
+    host: &Arc<Host>,
+    item: &Item,
+    key: &str,
+    to: &To,
+    seen: &[String],
+) -> Result<Moved, Problem> {
     let rows = Rows::of(host, item);
     let keys = |row: &[TabOf]| row.iter().map(TabOf::key).collect::<Vec<_>>();
     let (mut top, mut bottom) = (keys(&rows.top), keys(&rows.bottom));
+    as_seen(&mut top, seen);
+    as_seen(&mut bottom, seen);
     top.retain(|have| have != key);
     bottom.retain(|have| have != key);
     let rest = top.clone();
@@ -134,6 +154,10 @@ pub fn switch(host: &Arc<Host>, item: &Item, key: &str, on: bool) -> Result<Move
 
 /// Say the same for another level than the one where it was said.
 pub fn instead(host: &Arc<Host>, item: &Item, moved: &Moved, level: &Level) -> Result<(), Problem> {
+    if host.layout(item) != (moved.level.clone(), moved.now.clone()) {
+        return Err(Problem::new("The rows are others by now")
+            .because("Something changed them after the move, and that stays."));
+    }
     if *level < moved.level {
         // The others go back to what they had.
         host.set_layout(item, &moved.level, Some(moved.before.clone()))?;

@@ -26,16 +26,17 @@ use find::Found;
 use gpui::{App, Context, Entity, EventEmitter, ScrollHandle, Task, Window};
 use gpui_component::input::InputState;
 use navgator_core::{
-    command::{Bound, Chord, Command, Where},
+    command::{Bound, Chord, Command},
     config::UserAction,
     host::Host,
     item::{Item, ItemId},
     list::{self, Matches},
     plugin::{Effect, Suggestion},
     problem::Problem,
+    rebind::Owner,
 };
 use serde_json::{json, Map, Value};
-use std::sync::Arc;
+use std::{collections::BTreeMap, sync::Arc};
 use tokio::sync::mpsc::{unbounded_channel, UnboundedSender};
 
 /// What the form is for. `at` is the place of the entry in its list, `None` for
@@ -92,6 +93,10 @@ pub struct Editor {
     pub fields: Fields,
     /// The entry as it was.
     old: Map<String, Value>,
+    /// Where it is in its list since it was saved.
+    pub place: Option<usize>,
+    /// Who had the new keys when the user gave them to this action.
+    seen: BTreeMap<Chord, Vec<Owner>>,
     /// What an action can be tried on.
     item: Option<Arc<Item>>,
     /// Quiet lines above the fields.
@@ -186,6 +191,8 @@ impl Editor {
             edit: start.edit,
             fields,
             old: start.old,
+            place: None,
+            seen: BTreeMap::new(),
             item: start.item,
             about: start.about,
             problem: None,
@@ -212,10 +219,10 @@ impl Editor {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Took {
-        let command = command_at(&[Where::Form, Where::Always], chords, cx);
+        let command = command_at(recorder::IN_FORMS, chords, cx);
         match self.fields.asks.clone() {
             Some(Ask::Press) => {
-                self.record(&chords[0], cx);
+                self.record(chords, cx);
                 return Took::Yes;
             }
             Some(Ask::Taken(_)) => {
@@ -275,23 +282,24 @@ impl Editor {
         self.fields.values(cx).remove(key).unwrap_or_default()
     }
 
-    fn record(&mut self, chord: &Chord, cx: &mut Context<Self>) {
+    fn record(&mut self, chords: &[Chord], cx: &mut Context<Self>) {
         self.fields.asks = None;
         self.problem = None;
         let name = match self.text("label", cx) {
             name if name.is_empty() => "this action".to_string(),
             name => name,
         };
-        match recorder::hear(&self.host, chord, &self.bound(), &name) {
+        match recorder::hear(&self.host, chords, &self.bound(), &name) {
             Heard::Stop => {}
             Heard::Refused(problem) => self.problem = Some(problem),
-            Heard::Free(chord) => self.add_key(&chord),
+            Heard::Free(chord) => self.add_key(&chord, Vec::new()),
             Heard::Taken(taken) => self.fields.asks = Some(Ask::Taken(taken)),
         }
         cx.notify();
     }
 
-    fn add_key(&mut self, chord: &Chord) {
+    fn add_key(&mut self, chord: &Chord, seen: Vec<Owner>) {
+        self.seen.insert(chord.clone(), seen);
         let active = self.fields.active;
         let field = &mut self.fields.all[active];
         let mut keys = field.value.as_array().cloned().unwrap_or_default();
@@ -380,7 +388,9 @@ impl Filled for Editor {
 
     fn press(&mut self, at: usize, _: &mut Window, cx: &mut Context<Self>) {
         match (&self.fields.all[at].plan.shape, self.fields.asks.take()) {
-            (Shape::Keys, Some(Ask::Taken(taken))) => self.add_key(&taken.chord),
+            (Shape::Keys, Some(Ask::Taken(taken))) => {
+                self.add_key(&taken.chord, taken.owners);
+            }
             (Shape::Keys, Some(Ask::Press)) => {}
             (Shape::Keys, None) => {
                 self.problem = None;

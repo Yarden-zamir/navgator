@@ -244,7 +244,10 @@ impl ListPane {
 
     /// One click selects, two open, the right button shows a menu.
     fn clicks(&self, at: usize, row: Stateful<Div>, cx: &mut Context<Self>) -> Stateful<Div> {
-        row.on_click(cx.listener(move |this, event: &ClickEvent, _, cx| {
+        row.on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
+            let Some(at) = this.leave_edit(at, window, cx) else {
+                return;
+            };
             cx.emit(ListEvent::Focus);
             let held = event.modifiers();
             if held.shift {
@@ -256,14 +259,21 @@ impl ListPane {
             this.select(at, cx);
             // One click is enough where there is nothing to look at.
             let single = this.row_at(at).is_none();
-            if event.click_count() == 2 || single {
+            // Between two clicks, news can put another item here.
+            let here = this.id_at(at);
+            let same = this.clicked == here;
+            this.clicked = here;
+            if event.click_count() == 2 && same || single {
                 cx.emit(ListEvent::Open);
             }
         }))
         .on_mouse_down(
             MouseButton::Right,
-            cx.listener(move |this, event: &MouseDownEvent, _, cx| {
+            cx.listener(move |this, event: &MouseDownEvent, window, cx| {
                 cx.stop_propagation();
+                let Some(at) = this.leave_edit(at, window, cx) else {
+                    return;
+                };
                 cx.emit(ListEvent::Focus);
                 let spot = match this.row_at(at) {
                     // The menu is for all of them.
@@ -454,10 +464,12 @@ impl ListPane {
             .text_size(rems(ui.size.icon * 0.85))
             .child(sign)
             .when(row.open.is_some(), |chevron| {
-                chevron.on_click(cx.listener(move |this, _, _, cx| {
+                chevron.on_click(cx.listener(move |this, _, window, cx| {
                     cx.stop_propagation();
                     cx.emit(ListEvent::Focus);
-                    this.toggle(at, cx);
+                    if let Some(at) = this.leave_edit(at, window, cx) {
+                        this.toggle(at, cx);
+                    }
                 }))
             })
     }

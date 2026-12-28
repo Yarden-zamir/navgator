@@ -5,9 +5,12 @@ use super::{
     parts::{sign, title, Control, Part, Row},
     Page,
 };
-use crate::shell::form::{
-    plan::{Pair, Plan, Shape},
-    words::count,
+use crate::shell::{
+    config::entries,
+    form::{
+        plan::{Pair, Plan, Shape},
+        words::count,
+    },
 };
 use gpui::{Context, SharedString, Window};
 use navgator_core::{
@@ -83,6 +86,7 @@ impl Page {
             "Your rules".into(),
             "a later one wins over an earlier one".into(),
         )];
+        let all = entries(&config, "rules");
         for (at, rule) in config.rules.iter().enumerate() {
             let found = list::rule_matches(&catalog, &rule.when, now, 3);
             let about = match names(&found) {
@@ -93,16 +97,17 @@ impl Page {
                 "" => "everything".to_string(),
                 when => when.to_string(),
             };
-            let what = label.clone();
+            let (what, was) = (label.clone(), all[at].clone());
             let mut row = Row::new(format!("rule:{at}"), label)
+                .entry(was.clone())
                 .icon(sign(glyph(rule)))
                 .about(about)
                 .value(count(found.count, "item"))
                 .words("rule filter hide")
                 .enter(move |page, window, cx| page.edit_rule(Some(at), window, cx))
-                .remove(move |page, _, cx| page.take_out("rules", at, "", &what, cx));
+                .remove(move |page, _, cx| page.take_out("rules", &was, &what, cx));
             row.code = true;
-            row.shift = Some(self.shift("rules", at));
+            row.shift = Some(Self::shift("rules", at, &all));
             parts.push(row.into());
         }
         if config.rules.is_empty() {
@@ -130,8 +135,7 @@ impl Page {
                 .words(format!("suggestion rule {}", idea.rule.when))
                 .control(Control::Button("Hide".into()))
                 .enter(move |page, _, cx| {
-                    let rule = rule.clone();
-                    page.edit_list(&label, "rules", |all| all.push(rule), cx);
+                    page.add(&label, "rules", rule.clone(), cx);
                 })
                 .into()
         }));

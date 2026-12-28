@@ -4,14 +4,17 @@
 use super::Shell;
 use gpui::{Context, Window};
 use navgator_core::{
-    config::FILE,
+    command::{Chord, Command},
+    config::{Config, FILE},
     edit::{self, apply_values, toml_to_json},
     host::Host,
     item::ItemId,
+    plugin::Action,
     problem::Problem,
+    rebind::{self, Keys, Owner},
     world::Place,
 };
-use serde_json::{Map, Value};
+use serde_json::{json, Map, Value};
 use std::{cell::RefCell, rc::Rc, sync::Arc};
 
 /// Enough for a long evening of trying themes.
@@ -42,6 +45,164 @@ struct Past {
     undone: Vec<Step>,
 }
 
+/// The config as the file has it at this moment. The app may not have heard of
+/// all of it yet, so a change starts here and never from [`Host::config`].
+pub struct Now {
+    values: Map<String, Value>,
+    pub config: Config,
+}
+
+impl Now {
+    fn read(text: &str) -> Result<Self, Problem> {
+        let config = Config::parse(text)?;
+        let values = match toml_to_json(text)? {
+            Value::Object(values) => values,
+            _ => Map::new(),
+        };
+        Ok(Self { values, config })
+    }
+
+    /// A part such as `plugins`.
+    pub fn part(&mut self, name: &str) -> Result<&mut Map<String, Value>, Problem> {
+        let part = self.values.entry(name).or_insert_with(|| json!({}));
+        let bad = || Problem::new(format!("{name} is no table in the config"));
+        part.as_object_mut().ok_or_else(bad)
+    }
+
+    /// A list such as `rules`. A file without it uses the default one, so that
+    /// comes along.
+    pub fn list(&mut self, name: &str) -> Result<&mut Vec<Value>, Problem> {
+        if !self.values.contains_key(name) {
+            let known = entries(&self.config, name);
+            self.values.insert(name.to_string(), Value::Array(known));
+        }
+        let list = self.values.get_mut(name).and_then(Value::as_array_mut);
+        list.ok_or_else(|| Problem::new(format!("{name} is no list in the config")))
+    }
+
+    /// The place of the entry that the user saw, wherever it is by now.
+    pub fn find(&self, list: &str, was: &Value) -> Result<usize, Problem> {
+        let all = entries(&self.config, list);
+        let places = |fits: &dyn Fn(&Value) -> bool| {
+            let fit = all.iter().enumerate().filter(|(_, one)| fits(one));
+            fit.map(|(at, _)| at).collect::<Vec<_>>()
+        };
+        let mut found = places(&|one| is_same(list, was, one));
+        if found.len() > 1 {
+            found = places(&|one| one == was);
+        }
+        match found[..] {
+            [only] => Ok(only),
+            [] => Err(lost()),
+            _ => Err(Problem::new("The config has this entry more than once")
+                .because("It is not clear which one you mean, so nothing was saved.")
+                .fix(Action::command(Command::OpenConfig))),
+        }
+    }
+
+    pub fn keys(&mut self, edit: impl FnOnce(&mut Keys)) {
+        let before = self.config.keys.clone();
+        edit(&mut self.config.keys);
+        if self.config.keys != before {
+            let keys = json!(self.config.keys);
+            self.values.insert("keys".to_string(), keys);
+        }
+    }
+
+    /// Give a key to something. `seen` is who had it when the user said so.
+    pub fn bind(
+        &mut self,
+        chord: &Chord,
+        wanted: &rebind::Bound,
+        seen: &[Owner],
+        name: impl Fn(&rebind::Bound) -> String,
+    ) -> Result<(), Problem> {
+        let owners = rebind::taken(&self.config.keys, chord, wanted);
+        if let Some(new) = owners.iter().find(|owner| !seen.contains(owner)) {
+            let (key, name) = (chord.signs(), name(&new.bound));
+            return Err(Problem::new(format!("{key} belongs to “{name}” by now"))
+                .because("Another program changed the config, so nothing was saved. Press the key again to choose."));
+        }
+        self.keys(|keys| rebind::bind(keys, chord, wanted));
+        Ok(())
+    }
+}
+
+/// What the user saw is not in the file as it is now.
+pub fn lost() -> Problem {
+    Problem::new("This entry is not in the config any more")
+        .because("Another program changed it or took it out, so nothing was saved.")
+        .fix(Action::command(Command::OpenConfig))
+}
+
+/// The entries of a list, all written the same way.
+pub fn entries(config: &Config, list: &str) -> Vec<Value> {
+    let config = serde_json::to_value(config).unwrap_or_default();
+    config[list].as_array().cloned().unwrap_or_default()
+}
+
+/// Whether it is the entry that the user saw. Actions and previews have an id
+/// for that; the others are what they say.
+pub fn is_same(list: &str, was: &Value, now: &Value) -> bool {
+    let id = |entry: &Value| {
+        let id = entry["id"].as_str().filter(|id| !id.is_empty());
+        id.map(str::to_string)
+    };
+    match id(was).filter(|_| matches!(list, "actions" | "previews")) {
+        Some(was) => id(now).is_some_and(|now| now == was),
+        None => was == now,
+    }
+}
+
+/// Change the file as it is at this moment, while no other program does. Gives
+/// the text before and after, or `None` when it stays as it is. The host does
+/// not know it yet.
+fn rewrite(
+    host: &Host,
+    change: impl FnOnce(Option<&str>) -> Result<String, Problem>,
+) -> Result<Option<(String, String)>, Problem> {
+    let (mut change, mut texts, mut same) = (Some(change), None, false);
+    let result = host.world().change(Place::Config, FILE, &mut |text| {
+        let stop = || Problem::new("The config stays as it is");
+        let after = change.take().ok_or_else(stop)?(text.as_deref())?;
+        let before = text.unwrap_or_default();
+        if after == before {
+            // Only a failure leaves the file alone.
+            same = true;
+            return Err(stop());
+        }
+        Config::parse(&after)?;
+        texts = Some((before, after.clone()));
+        Ok(after)
+    });
+    if same {
+        return Ok(None);
+    }
+    result.map(|()| texts)
+}
+
+/// Make the config file when there is none yet, with a word on what it is for.
+pub fn ensure(host: &Arc<Host>) -> Result<(), Problem> {
+    let new = "# The config of navgator. What you leave out has its default, and what you\n# save here shows at once. `navgator config schema` lists every setting.\n";
+    rewrite(host, |text| Ok(text.unwrap_or(new).to_string()))?;
+    host.reload_config()
+}
+
+/// The text with this value in it. A default needs no words, but one with a
+/// comment keeps its place.
+fn with_value(text: &str, path: &str, value: &Value) -> Result<String, Problem> {
+    let with = edit::set_path(text, path, value)?;
+    let parts = path.split('.').collect::<Vec<_>>();
+    if value.is_null() || edit::has_comment(text, &parts)? {
+        return Ok(with);
+    }
+    let without = edit::set_path(text, path, &Value::Null)?;
+    match (Config::parse(&with), Config::parse(&without)) {
+        (Ok(some), Ok(none)) if some == none => Ok(without),
+        _ => Ok(with),
+    }
+}
+
 /// Every change of a setting goes through here, so that it can be taken back.
 /// The clones share one past.
 #[derive(Clone)]
@@ -58,11 +219,6 @@ impl Edits {
         }
     }
 
-    fn text(&self) -> Result<String, Problem> {
-        let text = self.host.world().read(Place::Config, FILE)?;
-        Ok(text.unwrap_or_default())
-    }
-
     fn done(&self, what: &str, change: Change) {
         let mut past = self.past.borrow_mut();
         past.undone.clear();
@@ -75,66 +231,52 @@ impl Edits {
         }
     }
 
-    /// Change the values of the config.
-    pub fn change(
+    /// Change the text of the file, and remember what it was.
+    fn save(
         &self,
         what: &str,
-        edit: impl FnOnce(&mut Map<String, Value>),
+        change: impl FnOnce(&str) -> Result<String, Problem>,
     ) -> Result<(), Problem> {
-        let before = self.text()?;
-        let mut values = toml_to_json(&before)?;
-        if let Some(values) = values.as_object_mut() {
-            edit(values);
-        }
-        let after = apply_values(&before, &values)?;
-        if after != before {
-            self.host.write_config(&after)?;
+        let texts = rewrite(&self.host, |text| change(text.unwrap_or_default()))?;
+        if let Some((before, after)) = texts {
             self.done(what, Change::Config { before, after });
+            self.host.reload_config()?;
         }
         Ok(())
+    }
+
+    /// Change the config as it is at this moment. When `edit` does not find what
+    /// it is for, it says why and nothing is written.
+    pub fn change<R>(
+        &self,
+        what: &str,
+        edit: impl FnOnce(&mut Now) -> Result<R, Problem>,
+    ) -> Result<R, Problem> {
+        let mut result = None;
+        self.save(what, |text| {
+            let mut now = Now::read(text)?;
+            result = Some(edit(&mut now)?);
+            apply_values(text, &Value::Object(now.values))
+        })?;
+        result.ok_or_else(|| Problem::new("Cannot change the config"))
     }
 
     /// Set one value. `path` is a part and a name, such as `look.theme`. Null
     /// brings the default back.
     pub fn set(&self, what: &str, path: &str, value: &Value) -> Result<(), Problem> {
-        let before = self.text()?;
-        let after = edit::set_path(&before, path, value)?;
-        if after != before {
-            self.host.write_config(&after)?;
-            self.done(what, Change::Config { before, after });
-        }
-        Ok(())
+        self.save(what, |text| with_value(text, path, value))
     }
 
-    /// Change a list such as `rules`. A file without it uses the default one,
-    /// so that comes along.
-    pub fn list(
+    /// Set one value that follows from the one of this moment.
+    pub fn adjust(
         &self,
         what: &str,
-        key: &str,
-        edit: impl FnOnce(&mut Vec<Value>),
+        path: &str,
+        value: impl FnOnce(&Config) -> Result<Value, Problem>,
     ) -> Result<(), Problem> {
-        self.change(what, |values| {
-            if let Some(list) = self.list_in(values, key) {
-                edit(list);
-            }
+        self.save(what, |text| {
+            with_value(text, path, &value(&Config::parse(text)?)?)
         })
-    }
-
-    /// A list in the values of the config, or the one that holds without it.
-    pub fn list_in<'a>(
-        &self,
-        values: &'a mut Map<String, Value>,
-        key: &str,
-    ) -> Option<&'a mut Vec<Value>> {
-        let known = || {
-            let config = serde_json::to_value(&*self.host.config()).ok()?;
-            config.get(key).cloned()
-        };
-        let list = values
-            .entry(key)
-            .or_insert_with(|| known().unwrap_or(Value::Array(Vec::new())));
-        list.as_array_mut()
     }
 
     /// `Some(false)` shows an item whatever the rules say, `None` leaves it to
@@ -175,7 +317,10 @@ impl Edits {
             &mut past.undone
         };
         to.push(step);
-        result.map(|()| Some(what))
+        drop(past);
+        result?;
+        self.host.reload_config()?;
+        Ok(Some(what))
     }
 
     fn apply(&self, change: &Change, again: bool) -> Result<(), Problem> {
@@ -186,8 +331,8 @@ impl Edits {
                 } else {
                     (after, before)
                 };
-                let text = edit::undo(to, from, &self.text()?)?;
-                self.host.write_config(&text)
+                let undo = |now: Option<&str>| edit::undo(to, from, now.unwrap_or_default());
+                rewrite(&self.host, undo).map(|_| ())
             }
             Change::Hidden { id, before, after } => {
                 let hidden = if again { *after } else { *before };

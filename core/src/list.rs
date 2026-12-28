@@ -314,6 +314,10 @@ impl Build<'_> {
         let mut best: Option<(i64, usize)> = None;
         for i in 0..len {
             let child = self.catalog.entries[at].children[i];
+            // Nobody expects Enter to open what they hid.
+            if self.catalog.entries[child].hidden && !self.catalog.entries[at].hidden {
+                continue;
+            }
             let child_time = self.time(child).0;
             if best.is_none_or(|(prev, _)| child_time > prev) {
                 best = Some((child_time, child));
@@ -402,13 +406,17 @@ impl Build<'_> {
             }
         }
         let fit = matching_children.len();
-        let has_children = total_children > 0;
+        // Without a search, the hidden ones do not come when it unfolds.
+        let has_children = fit > 0 || self.searching && total_children > 0;
         let default_open = self.searching && (fit > 0 || self.fits[at]);
         let open = has_children.then(|| {
             let id = &self.catalog.entries[at].item.id;
             self.ask.open.get(id).copied().unwrap_or(default_open)
         });
-        let because = self.time(at).1.filter(|_| open == Some(false));
+        // Also when only the search opened it: that must not change what the row
+        // stands for.
+        let by_hand = self.ask.open.get(&self.catalog.entries[at].item.id) == Some(&true);
+        let because = self.time(at).1.filter(|_| has_children && !by_hand);
         let item_hits = std::mem::take(&mut self.hits[at]);
 
         rows.push(Row::Item(ItemRow {

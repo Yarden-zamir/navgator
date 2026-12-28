@@ -91,6 +91,11 @@ pub fn from_config(ui: &mut Ui) {
 }
 
 pub fn commands(ui: &mut Ui) {
+    ui.text(">nothing like it");
+    ui.keys("enter");
+    assert!(ui.plugin.ran.lock().unwrap().is_empty(), "nothing opens");
+    assert!(ui.visible());
+    ui.keys("escape");
     ui.text(">dens comp");
     assert!(ui.rows().is_empty(), "the menu says row height");
     ui.keys("escape");

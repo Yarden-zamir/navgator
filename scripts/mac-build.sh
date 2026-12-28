@@ -17,6 +17,11 @@ mode="${1:?checks or release}"
 case "$mode" in checks | release) ;; *) echo "checks or release, not $mode" >&2; exit 2 ;; esac
 cd "$(dirname "$0")/.."
 checkout="$(pwd -P)"
+# All that this makes for a tag gets public. By hand, there is no tag and nothing goes up.
+if [ "$mode" = release ] && [ -n "${KITSHN_TAG:-}" ]; then
+    . .github/scripts/release-tags.sh
+    check_release_tag "$KITSHN_TAG"
+fi
 home="$(cd "$HOME" && pwd -P)"
 # Releases have a cache of their own, so that nothing of a branch gets into them. All branches share the other one.
 shared="$home/Library/Caches/navgator-build"

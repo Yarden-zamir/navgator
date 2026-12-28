@@ -588,6 +588,44 @@ rank = 50
 }
 
 #[test]
+fn actions_follow_what_a_plugin_looks_up_in_a_job() {
+    /// Knows its action after a look.
+    #[derive(Default)]
+    struct Slow(Arc<AtomicBool>);
+    impl Plugin for Slow {
+        fn info(&self) -> Info {
+            Info {
+                id: "slow".to_string(),
+                ..Info::default()
+            }
+        }
+        fn actions(&self, _: &Item) -> Vec<Action> {
+            let known = self.0.load(Ordering::SeqCst);
+            let action = known.then(|| Action::new("go", "Go", ""));
+            action.into_iter().collect()
+        }
+        fn look(&self, _: &Item) -> Option<crate::plugin::Look> {
+            let known = Arc::clone(&self.0);
+            Some(Box::new(move || !known.swap(true, Ordering::SeqCst)))
+        }
+    }
+    let desk = Arc::new(Desk::default());
+    let host = Host::start(Arc::clone(&desk) as _, vec![Arc::new(Slow::default())]);
+    desk.work();
+    let news = Arc::new(Mutex::new(0));
+    let count = Arc::clone(&news);
+    host.on_change(move |change| *lock(&count) += usize::from(*change == Change::Actions));
+    let item = Item::new(ItemId::new("x:1"), "repo", "x");
+    host.learn(&item);
+    assert!(host.actions(&item).is_empty(), "it only runs in a job");
+    desk.work();
+    assert_eq!((host.actions(&item).len(), *lock(&news)), (1, 1));
+    host.learn(&item);
+    desk.work();
+    assert_eq!(*lock(&news), 1, "nothing is new");
+}
+
+#[test]
 fn two_programs_keep_the_marks_of_each_other() {
     let (desk, fake) = (Arc::new(Desk::default()), Arc::new(Fake::default()));
     *lock(&fake.names) = vec!["reef", "tide"];

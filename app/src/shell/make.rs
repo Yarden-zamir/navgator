@@ -14,6 +14,14 @@ pub(super) struct Making {
     pub run: Option<u64>,
 }
 
+/// Which run a shell may wait for: the one of the sheet that it opened, and the
+/// next step of that one. Never another one that starts meanwhile.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum For {
+    Shell,
+    Nobody,
+}
+
 impl Shell {
     pub(super) fn make(
         &mut self,

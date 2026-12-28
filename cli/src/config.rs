@@ -1,12 +1,13 @@
 use crate::Result;
 use navgator_core::{
     config::{Config, FILE},
-    host::put_aside,
+    host::start_over,
+    problem::Problem,
     world::{Place, World},
 };
 use navgator_local::world::Mac;
 use serde_json::Value as Json;
-use toml_edit::{ArrayOfTables, DocumentMut, Item, Table, Value};
+use toml_edit::{ArrayOfTables, DocumentMut, Item, Table, TableLike, Value};
 
 fn value(s: &str) -> Value {
     s.parse::<Value>().unwrap_or_else(|_| Value::from(s))
@@ -14,7 +15,7 @@ fn value(s: &str) -> Value {
 
 fn set(doc: &mut DocumentMut, key: &str, v: Value) -> Result<()> {
     let mut path = key.split('.').peekable();
-    let mut table = doc.as_table_mut();
+    let mut table: &mut dyn TableLike = doc.as_table_mut();
     while let Some(part) = path.next() {
         if part.is_empty() {
             return Err("empty key".into());
@@ -31,7 +32,7 @@ fn set(doc: &mut DocumentMut, key: &str, v: Value) -> Result<()> {
         table = table
             .entry(part)
             .or_insert(Item::Table(Table::new()))
-            .as_table_mut()
+            .as_table_like_mut()
             .ok_or("expected a table in key path")?;
     }
     Ok(())
@@ -103,20 +104,18 @@ pub fn command(mac: &Mac, cmd: &str, args: &[String]) -> Result<()> {
     let (op, args) = args.split_first().ok_or("missing subcommand")?;
     match (cmd, op.as_str(), args) {
         ("config", "path", []) => {
-            println!("{}", mac.folder(Place::Config).join(FILE).display());
+            say!("{}", mac.folder(Place::Config).join(FILE).display());
             return Ok(());
         }
         // Works also when the old one cannot be read.
         ("config", "fresh", []) => {
-            let new = mac.first_config()?;
-            if let Some(name) = put_aside(mac)? {
-                println!("The old config is in {name}");
+            if let Some(name) = start_over(mac)? {
+                say!("The old config is in {name}");
             }
-            mac.write(Place::Config, FILE, &new)?;
             return Ok(());
         }
         ("config", "schema", []) => {
-            println!("{}", Config::json_schema());
+            say!("{}", Config::json_schema());
             return Ok(());
         }
         _ => (),
@@ -125,10 +124,9 @@ pub fn command(mac: &Mac, cmd: &str, args: &[String]) -> Result<()> {
     let text = mac.read(Place::Config, FILE)?.unwrap_or_default();
     let config = Config::parse(&text)?;
     let key = format!("{cmd}s");
-    let mut doc = text.parse::<DocumentMut>()?;
     match (cmd, op.as_str(), args) {
         ("config", "check", []) => {
-            println!("OK");
+            say!("OK");
             return Ok(());
         }
         ("config", "get", [] | [_]) => {
@@ -143,21 +141,35 @@ pub fn command(mac: &Mac, cmd: &str, args: &[String]) -> Result<()> {
                     .ok_or_else(|| format!("no config key {path}"))?;
                 }
             }
-            println!("{node}");
+            say!("{node}");
             return Ok(());
         }
-        ("config", "set", [path, v]) => set(&mut doc, path, value(v))?,
+        ("config", "set", [_, _]) => (),
         ("config", _, _) => {
             return Err("use config path|check|schema|get [KEY]|set KEY VALUE".into())
         }
         (_, "list", []) => {
-            println!("{}", serde_json::to_value(config)?[&key]);
+            say!("{}", serde_json::to_value(config)?[&key]);
             return Ok(());
         }
-        _ => edit(&mut doc, &key, op, args)?,
+        _ => (),
     }
-    let changed = doc.to_string();
-    Config::parse(&changed)?;
-    mac.write(Place::Config, FILE, &changed)?;
+    // From what is saved now: another program can change the config too.
+    mac.change(Place::Config, FILE, &mut |text| {
+        let text = text.unwrap_or_default();
+        Config::parse(&text)?;
+        changed(&text, cmd, &key, op, args).map_err(|e| Problem::new(e.to_string()))
+    })?;
     Ok(())
+}
+
+fn changed(text: &str, cmd: &str, key: &str, op: &str, args: &[String]) -> Result<String> {
+    let mut doc = text.parse::<DocumentMut>()?;
+    match (cmd, args) {
+        ("config", [path, v]) => set(&mut doc, path, value(v))?,
+        _ => edit(&mut doc, key, op, args)?,
+    }
+    let text = doc.to_string();
+    Config::parse(&text)?;
+    Ok(text)
 }

@@ -78,6 +78,15 @@ impl ActionMenu {
         }
     }
 
+    /// The rows on the screen. Those that are no action have no name.
+    pub fn describe(&self) -> Vec<String> {
+        let rows = self.shown.iter().map(|at| match &self.entries[*at] {
+            ActionEntry::Action { action, .. } => action.label.clone(),
+            _ => "-".to_string(),
+        });
+        rows.collect()
+    }
+
     /// The row of an own action.
     fn select(&mut self, id: &str) {
         let is = |entry: &ActionEntry| {
@@ -109,6 +118,8 @@ impl Shell {
             Some(above) => format!("{above} / {}", target.name),
             None => target.name.clone(),
         };
+        // The files of its project can say something else by now.
+        self.host.learn(&target);
         let entries = self.build_action_entries(&target, false);
         let mut menu = ActionMenu {
             title: title.into(),
@@ -140,6 +151,34 @@ impl Shell {
         }
         entries.push(ActionEntry::Add);
         entries
+    }
+
+    /// A plugin knows more. With `below`, it goes to the end, also after what
+    /// belongs there, because the user may be about to press a row.
+    pub(in crate::shell) fn more_in_action_menu(&mut self, below: bool, cx: &mut Context<Self>) {
+        let (item, show_hidden) = match &self.overlay {
+            Some(Overlay::Actions(menu)) => (Arc::clone(&menu.item), menu.show_hidden),
+            _ => return,
+        };
+        let mut entries = self.build_action_entries(&item, show_hidden);
+        let Some(Overlay::Actions(menu)) = &mut self.overlay else {
+            return;
+        };
+        if below {
+            let id = |entry: &ActionEntry| match entry {
+                ActionEntry::Action { action, .. } => {
+                    Some((action.plugin.clone(), action.id.clone()))
+                }
+                _ => None,
+            };
+            let known = menu.entries.iter().map(id).collect::<Vec<_>>();
+            entries.retain(|entry| !known.contains(&id(entry)));
+            menu.entries.append(&mut entries);
+        } else {
+            menu.entries = entries;
+        }
+        menu.filter();
+        cx.notify();
     }
 
     pub(super) fn refresh_action_menu(&mut self, cx: &mut Context<Self>) {

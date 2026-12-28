@@ -3,8 +3,9 @@
 use crate::address;
 use navgator_core::{
     item::{kind, Icon, Item},
-    plugin::{Action, Effect, Info, Outcome, Plugin, Sink, Step, Values},
+    plugin::{Action, Effect, Info, Look, Outcome, Plugin, Sink, Step, Values},
     problem::Problem,
+    world::{Place, World},
 };
 use objc2::rc::autoreleasepool;
 use objc2_app_kit::NSWorkspace;
@@ -14,8 +15,7 @@ use serde::Deserialize;
 use serde_json::{json, Value};
 use std::{
     path::{Path, PathBuf},
-    sync::{Arc, Condvar, Mutex},
-    thread,
+    sync::{Arc, Mutex, MutexGuard},
     time::{Duration, Instant},
 };
 
@@ -190,7 +190,7 @@ struct Settings {
     hide: Vec<String>,
 }
 
-/// Which apps this Mac has, in the order of the actions.
+/// Which apps this Mac has, and those that the settings name.
 fn look(settings: &Settings) -> Vec<Found> {
     autoreleasepool(|_| {
         let workspace = NSWorkspace::sharedWorkspace();
@@ -235,12 +235,12 @@ fn look(settings: &Settings) -> Vec<Found> {
                         role: Role::Other,
                         take: Take::Document,
                         usual: false,
-                        first: true,
+                        first: false,
                     }
                 }));
             }
         }
-        order(found, settings)
+        found
     })
 }
 
@@ -258,6 +258,24 @@ fn order(mut found: Vec<Found>, settings: &Settings) -> Vec<Found> {
 }
 
 impl Found {
+    fn save(&self) -> Saved {
+        let path = self.path.clone();
+        (self.id.clone(), self.name.clone(), path, self.usual)
+    }
+
+    fn load((id, name, path, usual): Saved) -> Self {
+        let known = APPS.iter().find(|app| app.id == id);
+        Self {
+            role: known.map_or(Role::Other, |app| app.role),
+            take: known.map_or(Take::Document, |app| app.take),
+            id,
+            name,
+            path,
+            usual,
+            first: false,
+        }
+    }
+
     fn is(&self, name: &str) -> bool {
         let stem = self.path.file_stem().and_then(|stem| stem.to_str());
         [Some(self.id.as_str()), Some(&self.name), stem]
@@ -289,55 +307,71 @@ fn launch(args: Vec<String>) -> Effect {
     }
 }
 
-#[derive(Default)]
+/// The last list, for the start of the app. The path of an app says nothing
+/// about the user, but the cache is for them alone anyway.
+const LIST: &str = "apps.json";
+
+/// One app in it: id, name, path, and whether macOS opens things with it.
+type Saved = (String, String, PathBuf, bool);
+
 struct State {
     settings: Settings,
-    apps: Option<Arc<Vec<Found>>>,
+    /// In the order of the table, with the hidden ones.
+    apps: Vec<Found>,
     looked: Option<Instant>,
     looking: bool,
 }
 
-type Shared = Arc<(Mutex<State>, Condvar)>;
-
-#[derive(Default)]
+/// macOS can take its time for the first question, or wait until the user
+/// allows something. So only [`Plugin::look`] and `run` ask, on a worker, and
+/// the actions come from the last list.
 pub struct Apps {
-    state: Shared,
+    world: Arc<dyn World>,
+    state: Arc<Mutex<State>>,
+}
+
+fn lock(state: &Mutex<State>) -> MutexGuard<'_, State> {
+    state.lock().expect("no thread panics with the lock")
+}
+
+/// Ask macOS, and keep the answer. Whether it is another one.
+fn look_again(world: &dyn World, state: &Mutex<State>) -> bool {
+    let settings = lock(state).settings.clone();
+    let found = look(&settings);
+    let saved = found.iter().map(Found::save).collect::<Vec<_>>();
+    // Without the file, the next start only knows less for a moment.
+    if let Ok(text) = serde_json::to_string(&saved) {
+        let _ = world.write(Place::Cache, LIST, &text);
+    }
+    let mut state = lock(state);
+    let news = state.apps != found;
+    state.apps = found;
+    // With other settings since then, this answer is old already.
+    state.looked = (state.settings == settings).then(Instant::now);
+    state.looking = false;
+    news
 }
 
 impl Apps {
-    /// Look on a thread of its own: the first question to macOS can be slow.
-    fn look_again(state: &Shared) {
-        let shared = Arc::clone(state);
-        thread::spawn(move || loop {
-            let (lock, news) = &*shared;
-            let settings = lock.lock().expect("the lock is fine").settings.clone();
-            let found = look(&settings);
-            let mut state = lock.lock().expect("the lock is fine");
-            // The settings changed meanwhile, so this answer is old.
-            if state.settings != settings {
-                continue;
-            }
-            state.apps = Some(Arc::new(found));
-            state.looked = Some(Instant::now());
-            state.looking = false;
-            news.notify_all();
-            return;
-        });
+    pub fn new(world: Arc<dyn World>) -> Self {
+        let text = world.read(Place::Cache, LIST).ok().flatten();
+        let saved = text.and_then(|text| serde_json::from_str::<Vec<Saved>>(&text).ok());
+        let apps = saved.into_iter().flatten().map(Found::load).collect();
+        let state = State {
+            settings: Settings::default(),
+            apps,
+            looked: None,
+            looking: false,
+        };
+        Self {
+            world,
+            state: Arc::new(Mutex::new(state)),
+        }
     }
 
-    fn apps(&self) -> Arc<Vec<Found>> {
-        let (lock, news) = &*self.state;
-        let mut state = lock.lock().expect("the lock is fine");
-        let old = state.looked.is_none_or(|at| at.elapsed() > FRESH);
-        if old && !state.looking {
-            state.looking = true;
-            Self::look_again(&self.state);
-        }
-        // Only the very first question waits, and not for long.
-        let (state, _) = news
-            .wait_timeout_while(state, Duration::from_secs(2), |state| state.apps.is_none())
-            .expect("the lock is fine");
-        state.apps.clone().unwrap_or_default()
+    fn apps(&self) -> Vec<Found> {
+        let state = lock(&self.state);
+        order(state.apps.clone(), &state.settings)
     }
 }
 
@@ -461,12 +495,11 @@ impl Plugin for Apps {
                 Problem::new("The settings of the apps have a mistake").because(error)
             })?
         };
-        let mut state = self.state.0.lock().expect("the lock is fine");
-        let changed = state.settings != settings;
-        state.settings = settings;
-        if (changed || state.apps.is_none()) && !state.looking {
-            state.looking = true;
-            Self::look_again(&self.state);
+        let mut state = lock(&self.state);
+        if state.settings != settings {
+            state.settings = settings;
+            // They can name an app that is not in the list.
+            state.looked = None;
         }
         Ok(())
     }
@@ -475,7 +508,21 @@ impl Plugin for Apps {
         actions(item, &self.apps())
     }
 
+    fn look(&self, _: &Item) -> Option<Look> {
+        let mut state = lock(&self.state);
+        let fresh = state.looked.is_some_and(|at| at.elapsed() < FRESH);
+        if fresh || state.looking {
+            return None;
+        }
+        state.looking = true;
+        let (world, state) = (Arc::clone(&self.world), Arc::clone(&self.state));
+        Some(Box::new(move || look_again(&*world, &state)))
+    }
+
     fn run(&self, item: Option<&Item>, action: &str, _: &Values, sink: Sink<Step>) {
+        if lock(&self.state).apps.is_empty() {
+            look_again(&*self.world, &self.state);
+        }
         let result = item
             .ok_or_else(|| Problem::new("There is nothing to open"))
             .and_then(|item| effect(item, action, &self.apps()));
@@ -608,25 +655,42 @@ mod tests {
 
     #[test]
     fn this_mac_has_a_finder_and_a_terminal() {
-        let apps = Apps::default();
-        let found = apps.actions(&repo());
-        for name in ["Open in Finder", "Open in Terminal"] {
-            assert!(found.iter().any(|action| action.label == name), "{name}");
+        let folder = tempfile::tempdir().expect("a folder");
+        let place = |name: &str| folder.path().join(name);
+        let new = || {
+            let mac = crate::world::Mac::at(
+                place("home"),
+                place("config"),
+                place("user"),
+                place("cache"),
+            );
+            Apps::new(Arc::new(mac))
+        };
+        let has = |apps: &Apps, label: &str| {
+            let found = apps.actions(&repo());
+            found.iter().any(|action| action.label == label)
+        };
+        let apps = new();
+        assert!(apps.actions(&repo()).is_empty(), "nobody asked macOS yet");
+        let look = apps.look(&repo()).expect("there is something to ask");
+        assert!(apps.look(&repo()).is_none(), "one question is enough");
+        assert!(look(), "there is news");
+        assert!(apps.look(&repo()).is_none(), "it is fresh");
+        for label in ["Open in Finder", "Open in Terminal"] {
+            assert!(has(&apps, label), "{label}");
         }
         assert_eq!(find("no.such.app"), None);
+        // The next start knows them before anyone asks.
+        let next = new();
+        assert!(has(&next, "Open in Finder"));
+        assert!(!next.look(&repo()).expect("the list is old")());
         let bad = json!({ "frist": [] });
         assert!(apps.configure(&bad).is_err());
-        let settings = json!({ "first": ["Finder", "Calculator"] });
+        let settings = json!({ "first": ["Finder", "Calculator"], "hide": ["Terminal"] });
         apps.configure(&settings).expect("valid");
-        // The old list stays until the new one is there.
-        let start = Instant::now();
-        while !apps
-            .actions(&repo())
-            .iter()
-            .any(|action| action.label.contains("Calculator"))
-        {
-            assert!(start.elapsed() < Duration::from_secs(20));
-            thread::sleep(Duration::from_millis(5));
-        }
+        assert_eq!(apps.actions(&repo())[0].label, "Open in Finder");
+        assert!(!has(&apps, "Open in Terminal"), "this needs no look");
+        assert!(apps.look(&repo()).expect("one app is new")());
+        assert!(has(&apps, "Open in Calculator"));
     }
 }

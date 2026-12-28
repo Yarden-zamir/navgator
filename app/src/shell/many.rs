@@ -1,7 +1,7 @@
 //! One action for several items. It runs for a few of them at a time, and one
 //! message says how it went.
 
-use super::{Again, Lead, Overlay, Shell};
+use super::{make::For, tasks::QUIET, Again, Lead, Overlay, Shell};
 use crate::{
     choice::{sign, Choice, Pick},
     components::MenuRow,
@@ -15,10 +15,13 @@ use navgator_core::{
     plugin::{Action, Values},
     problem::Problem,
 };
-use std::{collections::VecDeque, sync::Arc};
+use std::{collections::VecDeque, sync::Arc, time::Duration};
 
 /// More at once would keep this Mac or a server busy.
 const AT_ONCE: usize = 4;
+/// A program that runs for longer is one that the user works in, such as an
+/// editor that ends when its window closes. The next item does not wait for it.
+const OPENED: Duration = Duration::from_secs(3);
 /// Nobody wants more windows than this without a question.
 const SURE: usize = 6;
 /// So many names fit in a message.
@@ -31,10 +34,11 @@ pub struct Batch {
     all: usize,
     done: usize,
     waits: VecDeque<Job>,
-    failed: Vec<(String, Problem)>,
+    failed: Vec<(Problem, Job)>,
     stay: bool,
-    /// What the user had done when it began.
-    deeds: u64,
+    stopped: bool,
+    /// What the user had done when it began, and whether they saw the panel.
+    began: (u64, bool),
 }
 
 impl Shell {
@@ -81,7 +85,7 @@ impl Shell {
 
     pub(super) fn run_many(&mut self, jobs: Vec<Job>, window: &mut Window, cx: &mut Context<Self>) {
         let Some((first, _)) = jobs.first() else {
-            return;
+            return self.say("None of them has this action now", window, cx);
         };
         let batch = Batch {
             label: first.label.clone(),
@@ -90,13 +94,44 @@ impl Shell {
             done: 0,
             failed: Vec::new(),
             waits: jobs.into(),
-            deeds: self.list.read(cx).deeds,
+            stopped: false,
+            began: (self.list.read(cx).deeds, self.visible),
         };
         let id = self.next_id();
         self.batches.insert(id, batch);
         for _ in 0..AT_ONCE {
             self.next_job(id, window, cx);
         }
+        cx.spawn_in(window, async move |this, cx| {
+            cx.background_executor().timer(QUIET).await;
+            let _ = this.update_in(cx, |this, window, cx| {
+                let began = this.batches.get(&id).map(|batch| batch.began);
+                if began.is_some_and(|began| this.is_idle(began, cx)) {
+                    this.show_overlay(Overlay::Batch(id), window, cx);
+                }
+            });
+        })
+        .detach();
+    }
+
+    /// What runs stops, and nothing more starts.
+    pub(super) fn stop_many(&mut self, id: u64, window: &mut Window, cx: &mut Context<Self>) {
+        self.close(window, cx);
+        let Some(batch) = self.batches.get_mut(&id) else {
+            return;
+        };
+        batch.stopped = true;
+        batch.all -= batch.waits.len();
+        batch.waits.clear();
+        for run in self.runs.values().filter(|run| run.batch == Some(id)) {
+            run.cancel.cancel();
+        }
+    }
+
+    /// How far it is: what runs, how many are done, and of how many.
+    pub(super) fn batch_progress(&self, id: u64) -> Option<(&str, usize, usize)> {
+        let batch = self.batches.get(&id)?;
+        Some((&batch.label, batch.done, batch.all))
     }
 
     fn next_job(&mut self, id: u64, window: &mut Window, cx: &mut Context<Self>) {
@@ -104,18 +139,37 @@ impl Shell {
         let Some((action, item)) = batch.and_then(|batch| batch.waits.pop_front()) else {
             return;
         };
-        self.start_now(action, Some(item), Values::new(), window, cx);
+        self.start_now(action, Some(item), Values::new(), For::Nobody, window, cx);
         let run = self.counter;
         if let Some(run) = self.runs.get_mut(&run) {
             run.batch = Some(id);
         }
     }
 
+    /// This run opened a program. Start the next one also when it stays open.
+    pub(super) fn go_on_beside(
+        &mut self,
+        id: u64,
+        run: u64,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        cx.spawn_in(window, async move |this, cx| {
+            cx.background_executor().timer(OPENED).await;
+            let _ = this.update_in(cx, |this, window, cx| {
+                if this.is_performing(run) {
+                    this.next_job(id, window, cx);
+                }
+            });
+        })
+        .detach();
+    }
+
     /// One of them ended.
     pub(super) fn job_done(
         &mut self,
         id: u64,
-        failed: Option<(String, Problem)>,
+        failed: Option<(Problem, Job)>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -125,29 +179,41 @@ impl Shell {
         batch.done += 1;
         batch.failed.extend(failed);
         if batch.done < batch.all {
+            cx.notify();
             return self.next_job(id, window, cx);
         }
         let Some(batch) = self.batches.remove(&id) else {
             return;
         };
+        let shown = matches!(self.overlay, Some(Overlay::Batch(shown)) if shown == id);
+        let awaited = shown && self.visible == batch.began.1 || self.is_idle(batch.began, cx);
+        if shown {
+            self.close(window, cx);
+        }
         let (label, all) = (batch.label, batch.all);
         if !batch.failed.is_empty() {
-            let lines = batch.failed.iter().take(NAMED).map(|(name, problem)| {
+            let lines = batch.failed.iter().take(NAMED).map(|(problem, (_, item))| {
                 let why = problem.cause.as_deref().unwrap_or_default();
-                format!("{name}: {} {why}", problem.title)
+                format!("{}: {} {why}", item.name, problem.title)
                     .trim()
                     .to_string()
             });
             let lines = lines.collect::<Vec<_>>().join("\n");
             let count = batch.failed.len();
-            let problem =
-                Problem::new(format!("{label} failed for {count} of {all}")).because(lines);
-            let lead = Lead::Problem(problem.clone(), None, Again::No);
+            let problem = Problem::new(format!("{label} failed for {count} of {all}"))
+                .because(lines)
+                .try_again();
+            let jobs = batch.failed.into_iter().map(|(_, job)| job).collect();
+            let lead = Lead::Problem(problem.clone(), None, Again::Many(jobs));
             return self.set_toast(problem.title, lead, window, cx);
         }
-        self.say(format!("{label}: {all} done"), window, cx);
-        let idle = self.overlay.is_none() && self.list.read(cx).deeds == batch.deeds;
-        if !batch.stay && idle && self.visible && !platform::ALWAYS_THERE {
+        let end = if batch.stopped {
+            "then stopped"
+        } else {
+            "done"
+        };
+        self.say(format!("{label}: {all} {end}"), window, cx);
+        if !batch.stay && !batch.stopped && awaited && self.visible && !platform::ALWAYS_THERE {
             self.dismiss(true, window, cx);
         }
     }
@@ -189,9 +255,10 @@ impl Shell {
     ) {
         let title = format!("{} items", self.many.len());
         let choices = self.many_choices(cx);
+        let about = self.list.read(cx).chosen_ids();
         self.show_menu(&title, choices, window, cx);
         if let Some(Overlay::Menu(menu)) = &mut self.overlay {
-            menu.place = place;
+            (menu.place, menu.about) = (place, about);
         }
     }
 
@@ -212,6 +279,8 @@ impl Shell {
             "back in the list."
         };
         self.say(format!("{} items are {what}", ids.len()), window, cx);
+        // They have no rows any more.
+        self.list.update(cx, |list, cx| list.choose_one(cx));
     }
 }
 

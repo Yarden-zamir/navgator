@@ -34,7 +34,7 @@ impl PreviewPane {
     }
 
     fn may_load(&self, site: &Site) -> bool {
-        site.trusted || self.agreed.contains(&site.url)
+        site.trusted || self.agreed.borrow().contains(&site.url)
     }
 
     /// Load the page on the screen, and those that want to come to the front.
@@ -93,7 +93,7 @@ impl PreviewPane {
 
     /// The plugin may look for the preview without a yes of the user.
     pub(super) fn may_ask(&self, slot: &Slot) -> bool {
-        slot.of.tab.load != Load::OnConfirm || self.agreed.contains(&self.name_of(slot))
+        slot.of.tab.load != Load::OnConfirm || self.agreed.borrow().contains(&self.name_of(slot))
     }
 
     /// Such a tab can ask a server. Being the first one is no choice of the
@@ -132,11 +132,11 @@ impl PreviewPane {
         let Some(url) = self.asks() else {
             return false;
         };
-        self.agreed.insert(url);
+        self.agreed.borrow_mut().insert(url);
         if let Some(name) = self.strip.active().map(|slot| self.name_of(slot)) {
-            self.agreed.insert(name);
+            self.agreed.borrow_mut().insert(name);
         }
-        self.strip.touched = true;
+        self.strip.stay();
         let key = self.strip.active().map(|slot| slot.key.clone());
         let waits = |slot: &Slot| !slot.fresh;
         match key {
@@ -148,7 +148,7 @@ impl PreviewPane {
     }
 
     pub(super) fn forget_sites(&mut self, cx: &mut Context<Self>) {
-        self.agreed.clear();
+        self.agreed.borrow_mut().clear();
         let this = cx.weak_entity();
         let mut later = cx.to_async();
         self.sites.update(cx, |sites, cx| {

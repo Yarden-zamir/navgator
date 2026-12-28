@@ -2,14 +2,16 @@
 
 use navgator_core::{plugin::Cancel, problem::Problem};
 use std::{
+    collections::VecDeque,
     env,
     ffi::{OsStr, OsString},
     io::{self, ErrorKind, Read, Write},
-    os::unix::{fs::PermissionsExt, process::CommandExt},
+    os::{
+        fd::{AsRawFd, RawFd},
+        unix::{fs::PermissionsExt, process::CommandExt},
+    },
     path::{Path, PathBuf},
-    process::{Child, Command, ExitStatus, Stdio},
-    sync::mpsc::{self, RecvTimeoutError},
-    thread,
+    process::{Child, ChildStderr, ChildStdin, ChildStdout, Command, ExitStatus, Stdio},
     time::{Duration, Instant},
 };
 
@@ -17,6 +19,8 @@ use std::{
 const PATIENCE: Duration = Duration::from_secs(20);
 /// More than anyone reads.
 const LARGEST: usize = 1 << 20;
+/// Of one line of messages. A person reads the start of it.
+const LONGEST: usize = 4 << 10;
 /// Only nice. The background class of macOS slows the disk down so much that a
 /// `git status` of half a second needs more than 40 on a busy Mac.
 const NICE: i32 = 10;
@@ -118,14 +122,9 @@ pub enum End {
     Bad {
         status: ExitStatus,
         out: Vec<u8>,
-        /// The lines of its messages.
+        /// The last lines of its messages, 1 MiB at most.
         said: Vec<String>,
     },
-}
-
-enum News {
-    Out(Vec<u8>),
-    Err(Vec<u8>),
 }
 
 impl Task<'_> {
@@ -162,16 +161,10 @@ impl Task<'_> {
             // SAFETY: a plain system call about our own child.
             unsafe { libc::setpriority(libc::PRIO_PROCESS, child.id(), NICE) };
         }
-        if let Some(mut pipe) = child.stdin.take() {
-            // On a thread of its own, because a program that never reads would
-            // hold it up. It ends with the program.
-            thread::spawn(move || pipe.write_all(&self.input));
-        }
-        let (send, news) = mpsc::channel();
-        let out = child.stdout.take().expect("stdout is piped");
-        let err = child.stderr.take().expect("stderr is piped");
-        listen(out, send.clone(), News::Out);
-        listen(err, send, News::Err);
+        let mut pipes = Pipes::of(&mut child, self.input).map_err(|error| {
+            stop(&mut child);
+            End::NotStarted(error)
+        })?;
 
         let end = Instant::now() + self.limit;
         let (mut out, mut err) = (Vec::new(), Lines::default());
@@ -179,31 +172,28 @@ impl Task<'_> {
         // the end of the program itself counts, after a short grace.
         let mut ended: Option<Instant> = None;
         loop {
-            match news.recv_timeout(Duration::from_millis(20)) {
-                Ok(News::Out(bytes)) => {
-                    out.extend(bytes);
-                    if (self.enough)(&out) {
-                        if ended.is_none() {
-                            stop(&mut child);
-                        }
-                        return Ok(out);
-                    }
+            // Without output, usually the end is there, but a program can close
+            // it early.
+            let open = pipes.are_open();
+            pipes.wait(if open { 20 } else { 1 });
+            pipes.write();
+            if pipes.read(
+                |bytes| out.extend_from_slice(bytes),
+                |bytes| err.add(bytes, self.say),
+            ) && (self.enough)(&out)
+            {
+                if ended.is_none() {
+                    stop(&mut child);
                 }
-                Ok(News::Err(bytes)) => err.add(&bytes, self.say),
-                Err(RecvTimeoutError::Disconnected) => {
-                    // Usually the end, but a program can close its output early.
-                    if ended.is_some() || matches!(child.try_wait(), Ok(Some(_))) {
-                        break;
-                    }
-                    thread::sleep(Duration::from_millis(1));
-                }
-                Err(RecvTimeoutError::Timeout) => {}
+                return Ok(out);
             }
             if ended.is_none() && matches!(child.try_wait(), Ok(Some(_))) {
                 ended = Some(Instant::now());
+                // What it wrote last can still be on its way.
+                continue;
             }
             if let Some(ended) = ended {
-                if ended.elapsed() > Duration::from_millis(300) {
+                if !pipes.are_open() || ended.elapsed() > Duration::from_millis(300) {
                     break;
                 }
                 // Its number can belong to another program now: never stop it.
@@ -219,11 +209,12 @@ impl Task<'_> {
             }
         }
         let status = child.wait().map_err(End::NotStarted)?;
+        // The last line can miss its end.
+        err.add(b"\n", self.say);
         if status.success() {
             return Ok(out);
         }
-        err.add(b"\n", &|_| {});
-        let said = err.all;
+        let said = err.all.into();
         Err(End::Bad { status, out, said })
     }
 }
@@ -273,16 +264,115 @@ fn path() -> OsString {
     env::join_paths(folders).unwrap_or_default()
 }
 
-fn listen(mut from: impl Read + Send + 'static, to: mpsc::Sender<News>, wrap: fn(Vec<u8>) -> News) {
-    thread::spawn(move || {
-        let mut buffer = [0; 16 * 1024];
-        while let Ok(count @ 1..) = from.read(&mut buffer) {
-            if to.send(wrap(buffer[..count].to_vec())).is_err() {
-                // Nobody listens any more.
-                return;
+/// The ends of a program that are ours. One thread serves all of them, so
+/// nothing waits for a helper that keeps them open after the program ended.
+struct Pipes {
+    input: Option<ChildStdin>,
+    /// What the program has yet to read.
+    rest: Vec<u8>,
+    out: Option<ChildStdout>,
+    err: Option<ChildStderr>,
+}
+
+impl Pipes {
+    fn of(child: &mut Child, rest: Vec<u8>) -> io::Result<Self> {
+        let pipes = Self {
+            input: child.stdin.take(),
+            rest,
+            out: child.stdout.take(),
+            err: child.stderr.take(),
+        };
+        for pipe in pipes.numbers() {
+            // SAFETY: plain system calls about a pipe that we own.
+            let done = unsafe {
+                let flags = libc::fcntl(pipe, libc::F_GETFL);
+                libc::fcntl(pipe, libc::F_SETFL, flags | libc::O_NONBLOCK)
+            };
+            if done == -1 {
+                return Err(io::Error::last_os_error());
             }
         }
-    });
+        Ok(pipes)
+    }
+
+    /// The number of each open pipe: input, output, messages.
+    fn all(&self) -> [Option<RawFd>; 3] {
+        [
+            self.input.as_ref().map(AsRawFd::as_raw_fd),
+            self.out.as_ref().map(AsRawFd::as_raw_fd),
+            self.err.as_ref().map(AsRawFd::as_raw_fd),
+        ]
+    }
+
+    fn numbers(&self) -> impl Iterator<Item = RawFd> {
+        self.all().into_iter().flatten()
+    }
+
+    /// The program can still say something.
+    fn are_open(&self) -> bool {
+        self.out.is_some() || self.err.is_some()
+    }
+
+    /// Until one of them has something to do, or for so many milliseconds.
+    fn wait(&self, most: i32) {
+        let [input, out, err] = self.all();
+        let ask = |pipe: Option<RawFd>, events| libc::pollfd {
+            // The system leaves out what is below zero.
+            fd: pipe.unwrap_or(-1),
+            events,
+            revents: 0,
+        };
+        let mut all = [
+            ask(input, libc::POLLOUT),
+            ask(out, libc::POLLIN),
+            ask(err, libc::POLLIN),
+        ];
+        // SAFETY: the list has this many entries. An error only means that we
+        // look earlier.
+        unsafe { libc::poll(all.as_mut_ptr(), all.len() as libc::nfds_t, most) };
+    }
+
+    fn write(&mut self) {
+        let Some(input) = &mut self.input else {
+            return;
+        };
+        match input.write(&self.rest) {
+            Ok(count) => drop(self.rest.drain(..count)),
+            Err(error) if waits(&error) => return,
+            // The program does not want more.
+            Err(_) => self.rest.clear(),
+        }
+        if self.rest.is_empty() {
+            // It sees the end of its input.
+            self.input = None;
+        }
+    }
+
+    /// Some of what is there, so that nothing keeps us from the time limit.
+    /// Whether there was output.
+    fn read(&mut self, out: impl FnOnce(&[u8]), err: impl FnOnce(&[u8])) -> bool {
+        let said = next(&mut self.out, out);
+        next(&mut self.err, err);
+        said
+    }
+}
+
+fn next(from: &mut Option<impl Read>, to: impl FnOnce(&[u8])) -> bool {
+    let mut buffer = [0; 64 * 1024];
+    match from.as_mut().map(|from| from.read(&mut buffer)) {
+        Some(Ok(count @ 1..)) => {
+            to(&buffer[..count]);
+            return true;
+        }
+        Some(Err(error)) if waits(&error) => {}
+        // The end.
+        _ => *from = None,
+    }
+    false
+}
+
+fn waits(error: &io::Error) -> bool {
+    matches!(error.kind(), ErrorKind::WouldBlock | ErrorKind::Interrupted)
 }
 
 fn stop(child: &mut Child) {
@@ -295,10 +385,13 @@ fn stop(child: &mut Child) {
     let _ = child.wait();
 }
 
-/// The messages of a program, line by line.
+/// The messages of a program, line by line. A program can write without an
+/// end, so only the last ones stay.
 #[derive(Default)]
 struct Lines {
-    all: Vec<String>,
+    all: VecDeque<String>,
+    /// Of `all`.
+    bytes: usize,
     rest: Vec<u8>,
 }
 
@@ -307,16 +400,24 @@ impl Lines {
         for &byte in bytes {
             // Progress goes back to the start of the same line.
             if byte != b'\n' && byte != b'\r' {
-                self.rest.push(byte);
+                if self.rest.len() < LONGEST {
+                    self.rest.push(byte);
+                }
                 continue;
             }
             let line = String::from_utf8_lossy(&self.rest).trim().to_string();
             self.rest.clear();
-            if !line.is_empty() {
-                say(&line);
-                if byte == b'\n' {
-                    self.all.push(line);
-                }
+            if line.is_empty() {
+                continue;
+            }
+            say(&line);
+            if byte == b'\n' {
+                self.bytes += line.len();
+                self.all.push_back(line);
+            }
+            while self.bytes > LARGEST {
+                let first = self.all.pop_front();
+                self.bytes -= first.map_or(self.bytes, |line| line.len());
             }
         }
     }
@@ -409,5 +510,61 @@ mod tests {
         let endless = sh("yes", None, PATIENCE).expect("enough to read");
         assert_eq!(endless.len(), LARGEST);
         assert!(start.elapsed() < Duration::from_secs(10));
+    }
+
+    /// Someone who listens on would need a thread for as long as the helper
+    /// lives.
+    #[test]
+    fn nobody_listens_to_a_helper_that_stays() {
+        let folder = tempfile::tempdir().expect("a folder");
+        let place = folder.path().to_str().expect("a path");
+        let helper = "trap '' PIPE; until test -f go; do sleep 0.05; done; \
+                      echo tide; echo $? > new; mv new told";
+        sh(&format!("({helper}) &"), Some(place), PATIENCE).expect("it works");
+        std::fs::write(folder.path().join("go"), "").expect("writable");
+        let start = Instant::now();
+        let told = loop {
+            if let Ok(told) = std::fs::read_to_string(folder.path().join("told")) {
+                break told;
+            }
+            assert!(start.elapsed() < Duration::from_secs(60), "it ends");
+            std::thread::sleep(Duration::from_millis(20));
+        };
+        assert_ne!(told.trim(), "0", "someone still reads its output");
+    }
+
+    #[test]
+    fn a_program_gets_all_of_a_long_input() {
+        let cancel = Cancel::default();
+        let task = |program: &str, input: Vec<u8>| Task {
+            command: Command::new(program),
+            limit: PATIENCE,
+            cancel: Some(&cancel),
+            say: &|_| {},
+            enough: &|_| false,
+            behind: false,
+            input,
+        };
+        let long = (0..1 << 20).map(|n| (n % 251) as u8).collect::<Vec<_>>();
+        assert!(task("cat", long.clone()).run().expect("it reads") == long);
+        assert!(task("true", long)
+            .run()
+            .expect("it reads nothing")
+            .is_empty());
+    }
+
+    #[test]
+    fn endless_messages_do_not_fill_the_memory() {
+        let mut lines = Lines::default();
+        let line = [&[b'a'; 99][..], b"\n"].concat();
+        for _ in 0..3 * LARGEST / line.len() {
+            lines.add(&line, &|_| {});
+        }
+        lines.add(b"last\n", &|_| {});
+        let kept = lines.all.iter().map(String::len).sum::<usize>();
+        assert!(kept <= LARGEST && kept > LARGEST / 2, "{kept}");
+        assert_eq!(lines.all.back().map(String::as_str), Some("last"));
+        lines.add(&vec![b'a'; 3 * LARGEST], &|_| {});
+        assert_eq!(lines.rest.len(), LONGEST);
     }
 }

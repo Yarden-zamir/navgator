@@ -14,10 +14,12 @@ One key opens a list of everything you can open: folders, repos, worktrees, GitH
 
 - `core/`, `demo/` and `app/` outside `platform/macos` build for the browser: no files, processes, threads or clocks. The host gets them through `core::world::World`.
 - The app talks to `core::host::Host` only. A plugin knows no other plugin.
+- Nothing that reads the folders of the user, asks macOS or starts a program runs on the main thread: macOS can hold up each of these until the user answers a question. `Plugin::actions` says what is known, and `Plugin::look` finds out the rest on a worker.
+- A picture in a text comes from the web or from the folder that `Block::Markdown` names: the checkout or folder of a file on this Mac, or the pictures that navgator got from GitHub. Links count by where they lead. Only a normal file up to a limit is read, here and in every preview.
 - Tags, notes and names are the user's. They are never treated as cache, and never lost with a source that fails.
 - A website that is not the user's own loads only after a yes.
 - Nothing of a stranger reaches the user's own network. A download looks a name up, checks the addresses and asks exactly those. Known limit: in the website preview, WebKit looks names up itself. There the addresses and names that are private by themselves are blocked, but not a public name that leads to a private address.
-- Nothing is deleted or overwritten that exists only here, such as uncommitted changes, ignored files or another worktree inside a worktree. `git::only_here` lists it, and everything that removes or changes a checkout asks it first.
+- Nothing is deleted or overwritten that exists only here, such as uncommitted changes, ignored files or another worktree inside a worktree. `git::only_here` lists it, and everything that removes or changes a checkout asks it first. Commits that only the log of a worktree leads to are kept under `refs/navgator/kept/` when it goes, and the message says so. A worktree whose disk or parent folder is away, or that is locked, is never forgotten.
 - Every form is `app`'s `shell::form::Fields`: the same keys, suggestions, key recorder and drawing for an action, the create sheet and the settings. An editor changes what the user edited in an entry and nothing else.
 
 What the app does in detail, by number:
@@ -29,12 +31,12 @@ What the app does in detail, by number:
 3. `app.hotkey` shows and hides the panel from every app. The default is `alt+space`; `off` turns it off. When macOS refuses a key, the old one stays and the app says so.
 4. The panel hides when another window takes the keyboard, unless `app.hide_on_blur` is false, or a form, a run or the settings are open.
 5. After Esc or an action, the next session starts at the top, folded, with an empty search. After the hotkey or a lost keyboard, the search stays.
-6. One process runs. `navgator-app show|toggle|actions|create|settings|quit` and `navgator pick|create|open` talk to it over `core::remote::SOCKET` in the cache folder. A pick answers when the user chooses, or with `Cancelled`. A create does the same with the path of what was made: the panel hides and nothing opens, because the shell goes there. Quit stops all runs and waits up to 3 seconds for them, so none ends in the middle of a step.
+6. One process runs. `navgator-app show|toggle|actions|create|settings|quit` and `navgator pick|create|open` talk to it over `core::remote::SOCKET` in the cache folder. A pick answers when the user chooses, or with `Cancelled`. A create does the same with the path of what was made: the panel hides and nothing opens, because the shell goes there. Quit stops all runs and waits up to 3 seconds for them, so none ends in the middle of a step. A program that an action opened, such as an editor, is no part of its run: it goes on without the app, no time limit ends it, and nothing waits for it.
 
 ## List
 
 7. The list is a tree of any depth. Option+Right unfolds, then goes inside. Left folds, else goes to the parent. Right goes into the preview. Option with an arrow goes to the next item of the same level. A key never wraps around the ends.
-8. A folded repo names the worktree that made it recent, or its last worktree when it is bare, with the time of that worktree. Enter, the actions and Copy path are for that worktree. Unfold the repo by hand to act on the repo itself. A search that unfolds it changes nothing.
+8. A folded repo names the worktree that made it recent, or its last worktree when it is bare, with the time of that worktree. Enter, the actions and Copy path are for that worktree. One that the user or a rule hides is never that worktree. Unfold the repo by hand to act on the repo itself. A search that unfolds it changes nothing.
 9. Enter on a group folds or unfolds it.
 10. Folds during a search belong to that search.
 11. New results never move the selection to another item while the panel shows. An item that a scan has yet to bring gets the selection when it comes; until then Enter opens nothing in its place.
@@ -61,10 +63,10 @@ What the app does in detail, by number:
 ## Preview
 
 - The list, the upper row of tabs and the lower one are one path for Left and Right. They fold and unfold first when the cursor is on a folder. Tab visits each pane.
-- `preview.top` and `preview.bottom` name previews by plugin and id. `bottom` makes the lower row, and both give the order. What they do not name follows in the order of the plugins. The lower row shows only while it has something, and the line above it can be dragged.
-- There are three levels of rows: for one item, for items like it, and for all. The closest one that says anything counts as a whole. A change goes to the level that counts now, and the message about it offers the other two. A closer level then takes over the change alone, and a wider one replaces what is closer. The first is kept with the tags and notes, the others are `[preview]` and `[[preview.layouts]]` with a `when`, of which the last that fits counts.
+- `preview.top` and `preview.bottom` name previews by plugin and id. `bottom` makes the lower row, and both give the order. What they do not name follows in the order of the plugins. The lower row shows only while it has something, and the line above it can be dragged. With all previews down there, only the header of the upper row is left.
+- There are three levels of rows: for one item, for items like it, and for all. The closest one that says anything counts as a whole. A change goes to the level that counts now, and the message about it offers the other two. A closer level then takes over the change alone, and a wider one replaces what is closer. The message goes with the next change of the rows. The first is kept with the tags and notes, the others are `[preview]` and `[[preview.layouts]]` with a `when`, of which the last that fits counts.
 - Tabs can be dragged in their row, to the other one, and to the place of a second row while there is none.
-- A pinned preview stays in the lower row while the user goes on in the list. The upper row then has the previews of both. Esc out of the panel or an action lets it go.
+- A pinned preview stays in the lower row while the user goes on in the list. The upper row then has the previews of both. Esc out of the panel or an action lets it go. While the keyboard is in it, commands and actions are for the pinned item.
 - An item shows the tab that the user chose last for `preview.remember`, an hour by default. Only the running app remembers it.
 - Option with a number goes to a tab, counted through both rows. The tabs show the numbers while Option is down.
 - A website that becomes ready comes to the front by itself, unless the user gave it a place. Then it shows only in place of a later tab.
@@ -79,13 +81,15 @@ What the app does in detail, by number:
 26. After an action the panel hides, unless the action says that it stays or selects something.
 27. A failure shows what did not happen, why, and buttons that fix it.
 
+- An action that a plugin finds after the selection takes its place at once. When the user had time to read the others, it goes to the end, so that no key and no row changes its meaning.
+
 ## Settings
 
 28. The settings lie beside the list and never over it, so each change shows on the real thing at once.
-29. Every change goes through `shell::config::Edits` and can be undone, also after the page closed. Undo leaves alone what another program wrote meanwhile. The config keeps its comments and gets no value that is the default.
+29. Every change goes through `shell::config::Edits` and can be undone, also after the page closed. A change starts from the file as it is at that moment, under the lock of the `navgator` command, and finds its entry by what it was. When the entry is gone or there twice, nothing is written and the reason shows. Undo leaves alone what another program wrote meanwhile. The config keeps its comments and gets no value that is the default.
 30. A row says what each key does with it, once. The mouse, the keyboard, the search and the hints read it from there.
 31. A source shows what it finds before it is saved. A rule shows how many items it finds, and which.
-32. A key that belongs to something else moves only after the user saw both sides.
+32. A key that belongs to something else moves only after the user saw both sides. That counts for each name of a keystroke, such as `cmd+shift+=` and `cmd++`, and for menus and the settings, which share their keys: there the settings win. A hint shows only a key that works where it stands.
 33. The page knows no plugin. Forms come from the JSON schemas in `Info`, suggestions from `Plugin::suggest`.
 34. The config, the themes folder and the plugin manifests are followed while the app runs. A file with a mistake changes nothing and shows its reason.
 

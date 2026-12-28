@@ -158,7 +158,6 @@ fn start(args: &[String], request: remote::Request) -> Result<(), Problem> {
         drop(requests.send(first));
     }
     socket::listen(&socket, requests.clone())?;
-    let host = navgator_local::start_with(mac);
 
     let application = gpui_platform::application();
     // A click on the app in Finder or Spotlight while it runs.
@@ -169,10 +168,15 @@ fn start(args: &[String], request: remote::Request) -> Result<(), Problem> {
     application.run(move |cx: &mut App| {
         // No Dock icon and no menu bar: the panel floats over the other apps.
         cx.set_activation_policy(gpui::ActivationPolicy::Accessory);
+        // The first look at the folders can make macOS ask the user. AppKit
+        // asks macOS about permissions too when it starts, and would wait for
+        // the user then, so it goes first.
+        let host = navgator_local::start_with(mac);
         crate::init(&host.config(), cx);
         super::pictures::install(Arc::clone(host.world()), &cache_folder(), cx);
         if let Err(problem) = hotkey::listen(requests) {
-            alert(&problem);
+            // It starts a program, which can take its time.
+            std::thread::spawn(move || alert(&problem));
         }
         let options = window_options(cx);
         let opening = cx.open_window(options, move |window, cx| crate::open(host, window, cx));

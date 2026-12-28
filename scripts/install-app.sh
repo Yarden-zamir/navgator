@@ -105,25 +105,18 @@ echo "Installed $target ($version)"
 agent="$HOME/Library/LaunchAgents/com.yarden-zamir.navgator.plist"
 if $login; then
     mkdir -p "$(dirname "$agent")"
-    cat >"$agent" <<PLIST
-<?xml version="1.0" encoding="UTF-8"?>
-<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
-<plist version="1.0">
-<dict>
-  <key>Label</key><string>com.yarden-zamir.navgator</string>
-  <key>ProgramArguments</key>
-  <array>
-    <string>/usr/bin/open</string>
-    <string>-g</string>
-    <string>$target</string>
-    <string>--args</string>
-    <string>start</string>
-  </array>
-  <key>RunAtLoad</key><true/>
-  <key>LimitLoadToSessionType</key><string>Aqua</string>
-</dict>
-</plist>
-PLIST
+    # plutil writes the XML, so the folder can have any name. The old file stays
+    # until the new one is whole.
+    new="$stage/agent.plist"
+    /usr/bin/plutil -create xml1 "$new"
+    /usr/bin/plutil -insert Label -string com.yarden-zamir.navgator "$new"
+    /usr/bin/plutil -insert ProgramArguments -array "$new"
+    for word in /usr/bin/open -g "$target" --args start; do
+        /usr/bin/plutil -insert ProgramArguments -string "$word" -append "$new"
+    done
+    /usr/bin/plutil -insert RunAtLoad -bool true "$new"
+    /usr/bin/plutil -insert LimitLoadToSessionType -string Aqua "$new"
+    mv "$new" "$agent"
     echo "Starts at login: $agent"
 fi
 if $start; then

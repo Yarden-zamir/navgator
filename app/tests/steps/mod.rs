@@ -1,6 +1,7 @@
 //! The checks, one for each thing that the user does.
 
 mod actions;
+mod aim;
 mod forms;
 mod keys;
 mod late;
@@ -39,6 +40,29 @@ pub const STEPS: &[Step] = &[
     ("an action that needs a yes asks once for all", many::asks),
     ("what failed for some says for which", many::fails),
     ("a tab can be dragged with the mouse", many::drag_a_tab),
+    (
+        "a request for a hidden item is not for the first row",
+        aim::no_row,
+    ),
+    (
+        "a command of the search is for the item from before",
+        aim::found_command,
+    ),
+    ("the one that is left is the selected one", aim::one_is_left),
+    ("a click elsewhere ends an edit", aim::edit_ends),
+    ("a range leaves out the groups", aim::no_groups),
+    ("a range ends at the last item", aim::past_the_end),
+    ("a search does not change what opens", aim::search_keeps),
+    ("many runs can be stopped", aim::stop),
+    (
+        "the end of many runs leaves work alone",
+        aim::batch_leaves_work_alone,
+    ),
+    ("the end of a run leaves a pick alone", aim::pick_is_safe),
+    (
+        "a changed config changes the actions",
+        aim::config_changes_them,
+    ),
     ("fold all keeps the place", walk::fold_all),
     ("owners are groups that unfold", walk::groups),
     ("a folded repo opens its last worktree", walk::stands_for),
@@ -87,6 +111,11 @@ pub const STEPS: &[Step] = &[
     ),
     ("quit stops the runs and waits for them", late::quit),
     ("quit does not wait for ever", late::quit_anyway),
+    (
+        "actions that come late take no place away",
+        late::more_actions,
+    ),
+    ("an open editor holds up nothing", late::open_editor),
     ("a new worktree is what Enter opens", late::new_worktree),
     ("a link leads to its item", late::link),
     ("Enter waits for what is on its way", late::on_its_way),
@@ -179,4 +208,28 @@ pub const STEPS: &[Step] = &[
     ("cache and login", settings::app),
     ("the mouse does what the keys do", settings::mouse),
     ("a narrow window shows the settings alone", settings::narrow),
+    ("a menu fits into a low window", walk::low_menu),
+    ("a low window shows the open section", settings::low_sidebar),
+    ("a default leaves no value", settings::defaults_go),
+    ("a form saves the entry it opened", settings::same_entry),
+    ("a lost entry changes nothing", settings::lost_entry),
+    ("a moved entry is found", settings::moved_entry),
+    (
+        "a move after a deletion says why",
+        settings::move_after_a_deletion,
+    ),
+    ("a new key keeps the others", settings::keys_of_others),
+    (
+        "undo leaves the rest of a new section",
+        settings::undo_in_a_new_section,
+    ),
+    (
+        "a key counts under both its names",
+        settings::both_names_of_a_key,
+    ),
+    (
+        "a menu key says when the settings win",
+        settings::menu_key_in_the_settings,
+    ),
+    ("the hints of a form are true", settings::hints_of_a_form),
 ];

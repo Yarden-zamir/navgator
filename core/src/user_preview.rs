@@ -2,7 +2,7 @@
 
 use crate::{
     ansi,
-    config::{self, UserPreview},
+    config::{self, Config, UserPreview},
     doc::{Block, Doc, Span},
     item::{kind, Item, Site},
     plugin::{Action, Cancel, Field, FieldKind, Outlook, Suggestion, Values},
@@ -10,6 +10,7 @@ use crate::{
     user::{self, fill, Yours},
     world::World,
 };
+use serde_json::json;
 
 /// The action that adds one to the config.
 pub const NEW_PREVIEW: &str = "new-preview";
@@ -69,7 +70,11 @@ fn show(text: &str) -> Doc {
     let start = text.trim_start();
     if start.starts_with("# ") || start.starts_with("## ") {
         let text = text.to_string();
-        return Doc::of([Block::Markdown { text, base: None }]);
+        return Doc::of([Block::Markdown {
+            text,
+            base: None,
+            pictures: None,
+        }]);
     }
     let lines = text.lines().map(|line| {
         vec![Span {
@@ -232,25 +237,25 @@ impl Yours {
         if preview.title.is_empty() {
             return Err(Problem::new("The preview needs a title"));
         }
-        let mut previews = self.config().previews.clone();
         let name = preview.title.to_lowercase();
         let name = name
             .split(|ch: char| !ch.is_alphanumeric())
             .filter(|part| !part.is_empty())
             .collect::<Vec<_>>()
             .join("-");
-        let taken = |id: &str| previews.iter().any(|preview| preview.id == id);
-        let ids = (1..).map(|number| match number {
-            1 => name.clone(),
-            number => format!("{name}-{number}"),
-        });
-        preview.id = ids.into_iter().find(|id| !taken(id)).unwrap_or_default();
-        let say = format!("Added {}", preview.title);
-        previews.push(preview);
-        let previews = serde_json::to_value(previews)
-            .map_err(|error| Problem::new("Cannot add the preview").because(error))?;
-        self.host()?.set_config("previews", &previews)?;
-        Ok(say)
+        self.host()?.edit_config(&mut |text| {
+            // From the file: another program can have added one.
+            let mut previews = Config::parse(text)?.previews;
+            let taken = |id: &str| previews.iter().any(|preview| preview.id == id);
+            let mut ids = (1..).map(|number| match number {
+                1 => name.clone(),
+                number => format!("{name}-{number}"),
+            });
+            preview.id = ids.find(|id| !taken(id)).unwrap_or_default();
+            previews.push(preview.clone());
+            crate::edit::set_path(text, "previews", &json!(previews))
+        })?;
+        Ok(format!("Added {}", preview.title))
     }
 }
 

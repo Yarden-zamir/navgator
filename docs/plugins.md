@@ -68,7 +68,7 @@ A successful response ends at exit code zero. The final `"done"` line is optiona
 
 Use `{"failed":{"title":"Could not read inventory","cause":"Choose an existing file"}}` to report failure. Keep item ids stable and use `parent` for a hierarchy. Send `"complete"` only after a full listing. A partial update can send `{"gone":["acorn:ferry"]}` for known removals. When a listing could not look below an item, send `{"unsure":["acorn"]}` before `"complete"`: what was there stays. The host commits scan batches after a successful exit. Preview documents and progress stream immediately.
 
-On timeout or cancellation the host kills the process group. Keep stdout within 64 MiB and stderr within 1 MiB. The last stderr line can appear in an error, so keep credentials out of diagnostics. See [the protocol](../core/src/plugin.rs), [items](../core/src/item.rs) and [preview blocks](../core/src/doc.rs) for full JSON shapes.
+On timeout or cancellation the host kills the process group. A helper that the program leaves behind after a normal exit goes on, but nobody reads its output any more: start it with its output closed. Keep stdout within 64 MiB. Of stderr, navgator keeps the last 1 MiB and the first 4 KiB of each line. The last stderr line can appear in an error, so keep credentials out of diagnostics. A `markdown` block shows files of this disk as pictures only from the folder in its `pictures` key, and none without it. See [the protocol](../core/src/plugin.rs), [items](../core/src/item.rs) and [preview blocks](../core/src/doc.rs) for full JSON shapes.
 
 ## SSH Fleet
 
@@ -104,4 +104,8 @@ Listing makes no connections. Opening the status tab uses noninteractive SSH wit
 
 `list --json` returns an array of items. TSV columns are id, kind, name and path, without a header. `show ID` adds note, hidden and sources. Actions, plugins, sources and rules list as JSON arrays. `config get` uses dotted keys and zero-based array indices. To remove a source, action or rule use its **one-based** position, for example `navgator rule remove 1`. Review the list immediately before removing.
 
-`pick [QUERY]` prints a chosen path. `create [TEXT]` opens the create dialog near the current folder and prints the path of what the user made; the `then` of the action does not run, unless it hands over to another action. Pick, create and open require a running app with the same cache directory. Exit codes are 0 for success, 1 for errors and 130 for a cancelled socket request. List can return cached items alongside a nonzero exit and diagnostics on stderr.
+`pick [QUERY]` prints a chosen path. `create [TEXT]` opens the create dialog near the current folder and prints the path of what the user made; the `then` of the action does not run, unless it hands over to another action. Pick, create and open require a running app with the same cache directory. In the text of pick, create and `note`, a word such as `--fresh` is only a word. Put `--` before a text or an ID that can be anything: after it, nothing is an option.
+
+`run ID ACTION --yes` answers the question of that action. When it hands over to another one, that one gets the values of its `then` and none of yours. If it asks a question of its own or misses a value, the command ends with 1, says what is done, and prints the command that goes on from there. `list` without `--json` fails before it prints anything when an ID has a tab or a line break, and with `--tsv` also when a path has one.
+
+Exit codes are 0 for success, 1 for errors and 130 for a cancelled socket request. List can return cached items alongside a nonzero exit and diagnostics on stderr.

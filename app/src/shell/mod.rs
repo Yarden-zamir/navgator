@@ -28,7 +28,7 @@ use crate::{
     platform,
     preview::{
         rows::{instead, Moved},
-        PreviewEvent, PreviewPane,
+        Agreed, PreviewEvent, PreviewPane,
     },
     theme::{self, Palette},
     ui::{Metrics, Ui},
@@ -51,7 +51,7 @@ use navgator_core::{
     world::Place,
 };
 use settings::SettingsEvent;
-use std::{collections::BTreeMap, sync::Arc, time::Duration};
+use std::{collections::BTreeMap, rc::Rc, sync::Arc, time::Duration};
 use tokio::sync::mpsc::{unbounded_channel, UnboundedReceiver, UnboundedSender};
 
 const FADE: Duration = Duration::from_millis(90);
@@ -59,6 +59,8 @@ const FADE: Duration = Duration::from_millis(90);
 const BREATH: Duration = Duration::from_millis(60);
 /// Wait this long for a scan to bring a new item.
 const PATIENCE: Duration = Duration::from_secs(4);
+/// Nobody reads the actions of a new selection and presses a key before that.
+const SETTLED: Duration = Duration::from_millis(300);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PaneId {
@@ -175,6 +177,8 @@ pub struct Shell {
     pub closing: bool,
     /// The preview takes the whole width.
     pub wide: bool,
+    /// The user drags a line between two panes.
+    sizing: bool,
     /// The actions of what Enter opens, best first.
     pub actions: Vec<Action>,
     /// All selected items, when they are more than one, and what each of them
@@ -182,6 +186,8 @@ pub struct Shell {
     pub many: Vec<Arc<Item>>,
     pub common: Vec<Action>,
     batches: BTreeMap<u64, many::Batch>,
+    /// What starts next goes on with what a shell waits for.
+    handed_over: bool,
     /// What Enter opens.
     pub target: Option<Arc<Item>>,
     pub saved: Saved,
@@ -198,12 +204,16 @@ pub struct Shell {
     making: Option<make::Making>,
     /// The app ends as soon as its runs have.
     quitting: bool,
+    /// The user had time to read the actions of the selected item. From then
+    /// on, new ones go to the end.
+    settled: bool,
     counter: u64,
     /// The last width of the window, for the drag of the line.
     page: Pixels,
-    overlay_scroll: ScrollHandle,
+    pub overlay_scroll: ScrollHandle,
     /// The chosen theme that is not there, as the user knows by now.
     lost_theme: Option<String>,
+    _settle: Option<Task<()>>,
     _live: Option<Task<()>>,
     /// The live search goes on when the panel shows.
     live_later: bool,
@@ -220,8 +230,11 @@ impl Shell {
             let _ = send.send(News::Changed(change.clone()));
         });
         let list = cx.new(|cx| ListPane::new(Arc::clone(&host), window, cx));
-        let preview = cx.new(|cx| PreviewPane::new(Arc::clone(&host), false, window, cx));
-        let below = cx.new(|cx| PreviewPane::new(Arc::clone(&host), true, window, cx));
+        let agreed = Agreed::default();
+        let [preview, below] = [false, true].map(|below| {
+            let (host, agreed) = (Arc::clone(&host), Rc::clone(&agreed));
+            cx.new(|cx| PreviewPane::new(host, below, agreed, window, cx))
+        });
         let this = cx.weak_entity();
         Ui::on_run(cx, move |does, window, cx| {
             // Without the shell, nobody can do anything.
@@ -277,10 +290,12 @@ impl Shell {
             visible: false,
             closing: false,
             wide: false,
+            sizing: false,
             actions: Vec::new(),
             many: Vec::new(),
             common: Vec::new(),
             batches: BTreeMap::new(),
+            handed_over: false,
             target: None,
             saved,
             themes: settings::Themes::default(),
@@ -293,10 +308,12 @@ impl Shell {
             picking: None,
             making: None,
             quitting: false,
+            settled: false,
             counter: 0,
             page: gpui::px(0.),
             overlay_scroll: ScrollHandle::new(),
             lost_theme: None,
+            _settle: None,
             _live: None,
             live_later: false,
             _settings: None,
@@ -337,12 +354,20 @@ impl Shell {
                     }
                     if changed(&Change::Plugins) {
                         this.ask_plugins_again(window, cx);
+                    } else if changed(&Change::Config) {
+                        // It can hide an action, or put another one first.
+                        this.forget_actions();
+                        this.selected(window, cx);
+                    }
+                    if changed(&Change::Actions) {
+                        this.more_actions(cx);
                     }
                     if changed(&Change::Catalog) || changed(&Change::Config) {
                         this.list.update(cx, |list, cx| list.refresh(cx));
                     }
                     if let Some(page) = this.settings() {
-                        let (themes, plugins) = (this.themes.clone(), changed(&Change::Plugins));
+                        let plugins = changed(&Change::Plugins) || changed(&Change::Actions);
+                        let themes = this.themes.clone();
                         page.update(cx, |page, cx| page.news(themes, plugins, cx));
                     }
                     for news in all {
@@ -493,11 +518,18 @@ impl Shell {
 
     /// Another plugin may do other things with the selected item.
     fn ask_plugins_again(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.target = None;
+        self.forget_actions();
         for preview in [self.preview.clone(), self.below.clone()] {
             preview.update(cx, |preview, cx| preview.show(None, window, cx));
         }
         self.selected(window, cx);
+    }
+
+    /// Ask for the actions of the selection again.
+    fn forget_actions(&mut self) {
+        self.target = None;
+        self.many.clear();
+        self.common.clear();
     }
 
     /// Install the theme that the user looks at in the menu, else the chosen
@@ -559,6 +591,7 @@ impl Shell {
             PreviewEvent::Beyond(by) => match (*from == self.below, *by > 0) {
                 (false, true) if self.has_below(cx) => self.focus(PaneId::Below, window, cx),
                 (false, false) => self.focus(PaneId::List, window, cx),
+                (true, false) if self.skips_upper(cx) => self.focus(PaneId::List, window, cx),
                 (true, false) => self.focus(PaneId::Preview, window, cx),
                 _ => {}
             },
@@ -567,6 +600,18 @@ impl Shell {
                     let lead = Lead::Moved(moved.clone(), item);
                     self.set_toast(format!("{said} for"), lead, window, cx);
                 }
+            }
+            PreviewEvent::Rows => {
+                // What it offers is about the rows from before.
+                let old =
+                    matches!(&self.toast, Some(toast) if matches!(toast.lead, Lead::Moved(..)));
+                self.toast.take_if(|_| old);
+                let other = match *from == self.below {
+                    true => self.preview.clone(),
+                    false => self.below.clone(),
+                };
+                other.update(cx, |other, cx| other.refresh_tabs(cx));
+                cx.notify();
             }
             PreviewEvent::Menu(spot, place) => self.show_context(spot, Some(*place), window, cx),
             PreviewEvent::Go(id) => {
@@ -596,7 +641,8 @@ impl Shell {
                 if gone {
                     this.say("No source of the list brings it", window, cx);
                 }
-                this.list.read(cx).waiting() == Some(&id)
+                let list = this.list.read(cx);
+                list.waiting() == Some(&id) && list.item().is_none()
             });
             // It came, the user went on, or the window is gone.
             if !waits.unwrap_or(false) {
@@ -610,13 +656,27 @@ impl Shell {
     fn selected(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let list = self.list.read(cx);
         let item = list.item().map(|item| Arc::new(item.clone()));
-        let target = list.target().map(|item| Arc::new(item.clone()));
-        let many = list.targets().into_iter().map(Arc::new).collect::<Vec<_>>();
+        let pinned = self.about_pinned(cx);
+        let (target, many) = match pinned {
+            Some(pinned) => (Some(pinned), Vec::new()),
+            None => (
+                list.target().map(|item| Arc::new(item.clone())),
+                list.targets().into_iter().map(Arc::new).collect::<Vec<_>>(),
+            ),
+        };
         if many != self.many {
             self.common = self.common_actions(&many);
+            for item in &many {
+                self.host.learn(item);
+            }
             self.many = many;
+            self.settle_soon(cx);
         }
         if target != self.target {
+            if let Some(item) = &target {
+                self.host.learn(item);
+            }
+            self.settle_soon(cx);
             self.actions = target
                 .as_ref()
                 .map(|item| self.host.actions(item))
@@ -635,11 +695,75 @@ impl Shell {
         cx.notify();
     }
 
+    fn pinned<'a>(&self, cx: &'a gpui::App) -> Option<&'a Arc<Item>> {
+        self.below.read(cx).pinned()
+    }
+
+    /// The pinned item, while the keyboard is in its preview. Commands are for
+    /// it then and not for the selected one.
+    fn about_pinned(&self, cx: &gpui::App) -> Option<Arc<Item>> {
+        let pinned = self.pinned(cx).filter(|_| self.pane == PaneId::Below);
+        pinned.cloned()
+    }
+
+    /// The item that a command is for.
+    fn about(&self, cx: &gpui::App) -> Option<Arc<Item>> {
+        let selected = || self.list.read(cx).item().map(|item| Arc::new(item.clone()));
+        self.about_pinned(cx).or_else(selected)
+    }
+
+    /// All previews of the item are in the lower row.
+    fn skips_upper(&self, cx: &gpui::App) -> bool {
+        self.has_below(cx) && self.preview.read(cx).is_bare()
+    }
+
+    fn settle_soon(&mut self, cx: &mut Context<Self>) {
+        self.settled = false;
+        self._settle = Some(cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(SETTLED).await;
+            let _ = this.update(cx, |this, _| this.settled = true);
+        }));
+    }
+
+    /// A plugin knows more about an item now. Nothing moves away from under the
+    /// hand of the user: what they saw already keeps its place.
+    fn more_actions(&mut self, cx: &mut Context<Self>) {
+        let settled = self.settled;
+        let add = |have: &mut Vec<Action>, now: Vec<Action>| {
+            if !settled {
+                *have = now;
+                return;
+            }
+            for one in now {
+                let same = |old: &Action| (&old.plugin, &old.id) == (&one.plugin, &one.id);
+                if !have.iter().any(same) {
+                    have.push(one);
+                }
+            }
+        };
+        let common = self.common_actions(&self.many);
+        add(&mut self.common, common);
+        if let Some(target) = &self.target {
+            let now = self.host.actions(target);
+            add(&mut self.actions, now);
+            let actions = self.actions.clone();
+            self.list.update(cx, |list, _| list.actions = actions);
+        }
+        self.more_in_action_menu(settled, cx);
+    }
+
     pub fn focus(&mut self, pane: PaneId, window: &mut Window, cx: &mut Context<Self>) {
         if pane == PaneId::List {
             self.wide = false;
         }
-        self.pane = pane;
+        let before = self.about_pinned(cx);
+        self.pane = match pane {
+            PaneId::Preview if self.skips_upper(cx) => PaneId::Below,
+            pane => pane,
+        };
+        if self.about_pinned(cx) != before {
+            self.selected(window, cx);
+        }
         self.mark_panes(cx);
         self.apply_focus(window, cx);
         cx.notify();
@@ -816,6 +940,8 @@ impl Shell {
             return;
         }
         self.visible = false;
+        // The next time is another session, also when it looks the same.
+        self.list.update(cx, |list, _| list.deeds += 1);
         self.stop_search(cx);
         self.stop_recording(cx);
         // Without a choice, the shell that waits gets no path.
@@ -864,13 +990,26 @@ impl Shell {
 
     /// Another window took the keyboard. The panel stays while it holds work
     /// that would be lost from sight.
-    fn blurred(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub fn blurred(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.unhold(cx);
         self.stop_recording(cx);
+        // Such as an editor that the user started, and that has the keyboard
+        // now. Its run ends when the user closes it.
+        let opened = match &self.overlay {
+            Some(Overlay::Progress(id)) => self.is_performing(*id),
+            _ => false,
+        };
+        if opened && self.config.app.hide_on_blur {
+            self.close(window, cx);
+        }
         let work = matches!(
             self.overlay,
             Some(
-                Overlay::Form(_) | Overlay::Create(_) | Overlay::Progress(_) | Overlay::Settings(_)
+                Overlay::Form(_)
+                    | Overlay::Create(_)
+                    | Overlay::Progress(_)
+                    | Overlay::Batch(_)
+                    | Overlay::Settings(_)
             )
         ) || matches!(
             &self.overlay,

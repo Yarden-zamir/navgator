@@ -4,7 +4,7 @@
 use super::{
     filled::{Did, Filled},
     plan::{is_switch, Plan, Shape},
-    recorder::Ask,
+    recorder::{Ask, IN_FORMS},
     suggest::Suggestions,
     words::{join_list, join_words, split_list, split_words},
 };
@@ -12,9 +12,9 @@ use crate::components::input;
 use gpui::{
     prelude::*, App, Context, Entity, EntityId, ScrollHandle, SharedString, Subscription, Window,
 };
-use gpui_component::input::{Input, InputEvent, InputState};
+use gpui_component::input::{InputEvent, InputState};
 use navgator_core::{
-    command::{Chord, Command, Mods},
+    command::{Chord, Command, Mods, Where},
     plugin::Values,
 };
 use serde_json::{json, Map, Value};
@@ -119,7 +119,7 @@ impl Field {
         self.now(cx) != self.before
     }
 
-    pub fn control(&self) -> Option<Input> {
+    pub fn control(&self) -> Option<gpui::Div> {
         self.input.as_ref().map(input)
     }
 
@@ -390,6 +390,26 @@ impl Fields {
             self.asks = None;
         }
         new.is_some()
+    }
+
+    /// What Enter does now when it does not send the form.
+    pub fn enters(&self) -> Option<&'static str> {
+        let shape = self.field().map(|field| &field.plan.shape);
+        match shape {
+            _ if self.suggestions.picked.is_some() => Some("Take it"),
+            Some(Shape::Keys) => Some("Record a key"),
+            Some(Shape::Press) => Some("Try it"),
+            _ => None,
+        }
+    }
+
+    /// Where the key of the button that sends the form counts: nowhere while
+    /// Enter does something else.
+    pub fn sends(&self) -> &'static [Where] {
+        match self.asks.is_none() && self.enters().is_none() {
+            true => IN_FORMS,
+            false => &[],
+        }
     }
 
     /// What a key does in a form. The same everywhere.

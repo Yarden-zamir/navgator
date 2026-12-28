@@ -5,10 +5,13 @@ use super::{
     parts::{act, sign, title, Control, Part, Row},
     News, Page,
 };
-use crate::shell::form::{
-    plan::{Plan, Shape},
-    schema::plans,
-    words::join_list,
+use crate::shell::{
+    config::{entries, Now},
+    form::{
+        plan::{Plan, Shape},
+        schema::plans,
+        words::join_list,
+    },
 };
 use gpui::{Context, SharedString, Window};
 use navgator_core::{
@@ -58,11 +61,12 @@ impl Page {
         let catalog = self.host.catalog();
         let mut live = catalog.sources.iter();
         let mut parts = vec![title("Your sources")];
+        let all = entries(&config, "sources");
         for (at, source) in config.sources.iter().enumerate() {
             // The states come in the order of the entries that are on.
             let status = (!source.off).then(|| live.next()).flatten();
             let status = status.filter(|status| status.plugin == source.plugin);
-            parts.push(self.source_row(at, source, status).into());
+            parts.push(self.source_row(at, source, &all, status).into());
         }
         if config.sources.is_empty() {
             parts.push(Part::Note(
@@ -81,9 +85,8 @@ impl Page {
                 .enter(move |page, _, cx| {
                     let source = json!({ "plugin": plugin, field.clone(): value });
                     let what = format!("Add {value}");
-                    if page.edit_list(&what, "sources", |all| all.push(source), cx) {
-                        let last = page.host.config().sources.len() - 1;
-                        page.select(&format!("source:{last}"), cx);
+                    if let Some(at) = page.add(&what, "sources", source, cx) {
+                        page.select(&format!("source:{at}"), cx);
                     }
                 })
                 .into()
@@ -115,6 +118,7 @@ impl Page {
         &self,
         at: usize,
         source: &Source,
+        all: &[Value],
         status: Option<&navgator_core::catalog::Status>,
     ) -> Row {
         let info = self.info(&source.plugin);
@@ -144,8 +148,9 @@ impl Page {
             _ => "".into(),
         };
         let (id, off, what) = (source.plugin.clone(), source.off, name.clone());
-        let turned = name.clone();
+        let (turned, was, gone) = (name.clone(), all[at].clone(), all[at].clone());
         let mut row = Row::new(format!("source:{at}"), name)
+            .entry(all[at].clone())
             .icon(info.and_then(|info| info.icon).or_else(|| sign("\u{f1c0}")))
             .about(about)
             .value(value)
@@ -154,23 +159,26 @@ impl Page {
                 on: !off,
                 turn: act(move |page, _, cx| {
                     let what = format!("{turned}: {}", if off { "on" } else { "off" });
-                    let set = |all: &mut Vec<Value>| {
-                        let Some(entry) = all.get_mut(at).and_then(Value::as_object_mut) else {
-                            return;
-                        };
-                        if off {
-                            entry.remove("off");
-                        } else {
-                            entry.insert("off".to_string(), json!(true));
+                    let set = |now: &mut Now| {
+                        let at = now.find("sources", &was)?;
+                        if let Some(entry) = now.list("sources")?[at].as_object_mut() {
+                            if off {
+                                entry.remove("off");
+                            } else {
+                                entry.insert("off".to_string(), json!(true));
+                            }
                         }
+                        Ok(at)
                     };
-                    page.edit_list(&what, "sources", set, cx);
+                    if let Some(at) = page.change(&what, set, cx) {
+                        page.select(&format!("source:{at}"), cx);
+                    }
                 }),
             })
             .enter(move |page, window, cx| page.edit_source(Some(at), &id, window, cx))
-            .remove(move |page, _, cx| page.take_out("sources", at, "", &what, cx));
+            .remove(move |page, _, cx| page.take_out("sources", &gone, &what, cx));
         row.off = off;
-        row.shift = Some(self.shift("sources", at));
+        row.shift = Some(Self::shift("sources", at, all));
         if let Some(status) = status {
             row.loading = status.loading;
             row.problem = status.problem.clone();

@@ -35,6 +35,10 @@ pub enum Block {
         text: String,
         #[serde(default)]
         base: Option<String>,
+        /// The folder on this disk whose files the text may show as pictures.
+        /// Without one it shows no file at all, whatever it names.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        pictures: Option<String>,
     },
     /// Short pairs in one line, such as language and stars.
     Facts {

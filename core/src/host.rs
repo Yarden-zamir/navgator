@@ -51,6 +51,8 @@ pub enum Change {
     Config,
     /// Read [`Host::plugins`] again, and ask again for actions and tabs.
     Plugins,
+    /// A plugin knows more about an item: ask again for its actions.
+    Actions,
     /// A file in the themes folder changed.
     Themes,
     /// Something in the background failed that no other place shows.
@@ -350,16 +352,34 @@ impl Host {
     /// Change one value of the config, such as `look.theme`. The rest of the
     /// file stays as the user wrote it.
     pub fn set_config(self: &Arc<Self>, path: &str, value: &Value) -> Result<(), Problem> {
-        let text = self.world.read(Place::Config, FILE)?.unwrap_or_default();
-        self.write_config(&crate::edit::set_path(&text, path, value)?)
+        self.edit_config(&mut |text| crate::edit::set_path(text, path, value))
+    }
+
+    /// Change the config from what is in the file now, while no other program
+    /// does the same. When `change` fails, or its result is no config, the file
+    /// stays as it is.
+    pub fn edit_config(
+        self: &Arc<Self>,
+        change: &mut dyn FnMut(&str) -> Result<String, Problem>,
+    ) -> Result<(), Problem> {
+        let mut config = None;
+        self.world.change(Place::Config, FILE, &mut |text| {
+            let text = change(&text.unwrap_or_default())?;
+            config = Some(Config::parse(&text)?);
+            Ok(text)
+        })?;
+        if let Some(config) = config {
+            self.change_config(config);
+        }
+        Ok(())
     }
 
     /// Put the config aside and start with a new one. Gives the name of the old
     /// file.
     pub fn fresh_config(self: &Arc<Self>) -> Result<Option<String>, Problem> {
-        let new = self.world.first_config()?;
-        let aside = put_aside(&*self.world)?;
-        self.write_config(&new)?;
+        let aside = start_over(&*self.world)?;
+        let text = self.world.read(Place::Config, FILE)?;
+        self.change_config(Config::parse(text.as_deref().unwrap_or_default())?);
         Ok(aside)
     }
 
@@ -1033,6 +1053,23 @@ impl Host {
             .collect()
     }
 
+    /// Let the plugins look up what they do not know about the actions of this
+    /// item. [`Change::Actions`] follows when that makes a difference.
+    pub fn learn(self: &Arc<Self>, item: &Item) {
+        for (_, plugin) in self.all_plugins().iter() {
+            let Some(look) = plugin.look(item) else {
+                continue;
+            };
+            let host = Arc::clone(self);
+            let job = move || {
+                if look() {
+                    host.tell(&Change::Actions);
+                }
+            };
+            self.world.spawn(true, Box::new(job));
+        }
+    }
+
     /// All actions for an item, with whether the user hid each plugin action.
     pub fn all_actions(&self, item: &Item) -> Vec<(Action, bool)> {
         let config = self.config();
@@ -1173,18 +1210,37 @@ fn file_name(text: &str) -> String {
     format!("{name}-{hash:016x}")
 }
 
-/// Copy the config to a file of its own. Gives its name, `None` without one.
-pub fn put_aside(world: &dyn World) -> Result<Option<String>, Problem> {
-    let Some(old) = world.read(Place::Config, FILE)? else {
+/// Put the config aside and write the first one again, while no other program
+/// changes it. Gives the name of the old file. It works also when the old one
+/// cannot be read.
+pub fn start_over(world: &dyn World) -> Result<Option<String>, Problem> {
+    let new = world.first_config()?;
+    let mut aside = None;
+    if world.read(Place::Config, FILE).is_err() {
+        // Nobody can be in the middle of a change of it.
+        aside = put_aside(world)?;
+        world.write(Place::Config, FILE, &new)?;
+    } else {
+        world.change(Place::Config, FILE, &mut |_| {
+            aside = put_aside(world)?;
+            Ok(new.clone())
+        })?;
+    }
+    Ok(aside)
+}
+
+/// Copy the config to a file of its own, also one that nobody can read. Gives
+/// its name, `None` without one.
+fn put_aside(world: &dyn World) -> Result<Option<String>, Problem> {
+    if matches!(world.read(Place::Config, FILE), Ok(None)) {
         return Ok(None);
-    };
+    }
     let mut name = "config.old.toml".to_string();
     let mut at = 1;
-    while world.read(Place::Config, &name)?.is_some() {
+    while !world.copy(Place::Config, FILE, &name)? {
         at += 1;
         name = format!("config.old-{at}.toml");
     }
-    world.write(Place::Config, &name, &old)?;
     Ok(Some(name))
 }
 
