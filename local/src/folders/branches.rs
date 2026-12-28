@@ -5,7 +5,7 @@ use crate::git::read::{Layout, Repo};
 use navgator_core::{
     item::{flag, kind, Item, ItemId},
     plugin::Cancel,
-    query::{Query, Test},
+    query::Query,
 };
 use std::{
     cmp::Reverse,
@@ -27,8 +27,7 @@ pub fn search(
     let query = Query::parse(text);
     let words = query.words().map(str::to_lowercase).collect::<Vec<_>>();
     let asked = query.terms.iter().any(|term| {
-        !term.not && matches!(&term.test, Test::Kind(kinds) if kinds.iter().any(|one| one == kind::BRANCH))
-            || !term.not && matches!(&term.test, Test::Is(one) if one == kind::BRANCH)
+        !term.not && ["is:", "kind:"].iter().any(|key| term.test.asks(key, kind::BRANCH))
     });
     if !asked && !words.iter().any(|word| word.chars().count() >= LETTERS) {
         return Vec::new();

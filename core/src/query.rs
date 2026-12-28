@@ -28,21 +28,10 @@ pub struct Term {
 #[derive(Clone, Debug, PartialEq)]
 pub enum Test {
     /// `exact` asks for the words as they are, not for something like them.
-    Text {
-        text: String,
-        exact: bool,
-    },
-    Below(String),
-    Tag(String),
-    Is(String),
-    Kind(Vec<String>),
-    In(Vec<String>),
-    Has(String),
-    Fact {
-        key: String,
-        op: Op,
-        values: Vec<String>,
-    },
+    Text { text: String, exact: bool },
+    /// The item says one of these values about a key: `#`, `@`, or a word with
+    /// its colon, such as `lang:`.
+    Says { key: String, op: Op, values: Vec<String> },
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -90,69 +79,77 @@ impl Term {
 }
 
 impl Test {
+    /// It asks for this value, as `is:dirty` does.
+    pub fn asks(&self, wanted: &str, value: &str) -> bool {
+        matches!(self, Self::Says { key, values, .. }
+            if key == wanted && values.iter().any(|one| one.eq_ignore_ascii_case(value)))
+    }
+
     fn holds(&self, item: &Item, now: i64) -> bool {
-        let same = |left: &str, right: &str| left.eq_ignore_ascii_case(right);
-        match self {
+        let (key, op, values) = match self {
             Self::Text { text, .. } => {
                 let text = text.to_lowercase();
                 let says = [&item.name].into_iter().chain(&item.prefix).chain(&item.about);
-                says.chain(&item.tags).any(|says| says.to_lowercase().contains(&text))
+                return says.chain(&item.tags).any(|says| says.to_lowercase().contains(&text));
             }
-            Self::Below(name) => {
-                let owner = item.prefix.iter().map(|prefix| prefix.trim_end_matches('/'));
-                let folder = item.path.as_deref().and_then(|path| path.rsplit_once('/'));
-                let folders = folder.into_iter().flat_map(|(folder, _)| folder.split('/'));
-                let above = item.above.iter().map(String::as_str);
-                above.chain(owner).chain(folders).any(|above| same(above, name))
+            Self::Says { key, op, values } => (key.as_str(), *op, values),
+        };
+        let mut have = says(item, key);
+        let time = match key {
+            "changed:" => item.changed,
+            "created:" => item.created,
+            "opened:" => item.opened,
+            "recent:" => item.recent(),
+            _ => {
+                if key == "@" {
+                    let folder = item.path.as_deref().and_then(|path| path.rsplit_once('/'));
+                    have.extend(folder.into_iter().flat_map(|(folder, _)| folder.split('/')));
+                } else if key == "is:" {
+                    have.push(&item.kind);
+                }
+                return have
+                    .iter()
+                    .any(|have| values.iter().any(|value| op.fits(key, have, value)));
             }
-            Self::Tag(tag) => item.tags.iter().any(|have| {
-                // `#lang` finds `lang/rust` too.
-                let start = have.split_at_checked(tag.len());
-                start.is_some_and(|(start, rest)| {
-                    same(start, tag) && (rest.is_empty() || rest.starts_with('/'))
+        };
+        // `changed:<7d`: the change is less than seven days old.
+        time.zip(seconds(&values[0])).is_some_and(|(time, age)| match op {
+            Op::More => now - time > age,
+            _ => now - time < age,
+        })
+    }
+}
+
+impl Op {
+    fn fits(self, key: &str, have: &str, value: &str) -> bool {
+        let number = |text: &str| text.parse::<f64>().ok();
+        let numbers = || number(have).zip(number(value));
+        match self {
+            // `#lang` finds `lang/rust` too.
+            Self::Is if key == "#" => {
+                have.split_at_checked(value.len()).is_some_and(|(start, rest)| {
+                    start.eq_ignore_ascii_case(value) && (rest.is_empty() || rest.starts_with('/'))
                 })
-            }),
-            Self::Is(flag) => {
-                same(&item.kind, flag) || item.flags.iter().any(|have| same(have, flag))
             }
-            Self::Kind(kinds) => kinds.iter().any(|kind| same(kind, &item.kind)),
-            Self::In(sources) => {
-                item.sources.iter().any(|have| sources.iter().any(|source| same(have, source)))
-            }
-            Self::Has(file) => {
-                let mut files = item.fact("files").into_iter().flat_map(|files| files.split('\n'));
-                files.any(|have| same(have, file))
-            }
-            Self::Fact { key, op, values } => fact(item, key, *op, values, now),
+            Self::Is => have.eq_ignore_ascii_case(value),
+            Self::Less => numbers().is_some_and(|(have, value)| have < value),
+            Self::More => numbers().is_some_and(|(have, value)| have > value),
         }
     }
 }
 
-fn fact(item: &Item, key: &str, op: Op, values: &[String], now: i64) -> bool {
-    let time = match key {
-        "changed" => item.changed,
-        "created" => item.created,
-        "opened" => item.opened,
-        "recent" => item.recent(),
-        _ => {
-            let Some(have) = item.fact(key) else { return false };
-            if op == Op::Is {
-                return values.iter().any(|value| have.eq_ignore_ascii_case(value));
-            }
-            let number = |text: &str| text.parse::<f64>().ok();
-            let value = values.first().and_then(|value| number(value));
-            return number(have).zip(value).is_some_and(|(have, value)| match op {
-                Op::More => have > value,
-                _ => have < value,
-            });
-        }
-    };
-    // `changed:<7d`: the change is less than seven days old.
-    let age = values.first().and_then(|value| seconds(value));
-    time.zip(age).is_some_and(|(time, age)| match op {
-        Op::More => now - time > age,
-        _ => now - time < age,
-    })
+/// What an item says about a key, for the search box to offer.
+pub(crate) fn says<'a>(item: &'a Item, key: &str) -> Vec<&'a str> {
+    let owner = item.prefix.iter().map(|prefix| prefix.trim_end_matches('/'));
+    match key {
+        "#" => item.tags.iter().map(String::as_str).collect(),
+        "@" => item.above.iter().map(String::as_str).chain(owner).collect(),
+        "is:" => item.flags.iter().map(String::as_str).collect(),
+        "in:" => item.sources.iter().map(String::as_str).collect(),
+        "kind:" => vec![&item.kind],
+        "has:" => item.fact("files").map_or(Vec::new(), |files| files.split('\n').collect()),
+        fact => item.fact(fact.trim_end_matches(':')).into_iter().collect(),
+    }
 }
 
 /// `90d`, `2w`, `12h`, `6mo` or `1y`.
@@ -204,29 +201,22 @@ pub(crate) fn term(text: &str) -> Option<Term> {
     let body = text.strip_prefix(['!', '-']);
     let not = body.is_some();
     let body = body.unwrap_or(text);
-    let some = |text: &str| Some(text.replace('"', "")).filter(|text| !text.is_empty());
-    let list = |text: &str| {
-        let text = text.replace('"', "");
-        let values = text.split('|').filter(|value| !value.is_empty());
-        Some(values.map(str::to_string).collect::<Vec<_>>()).filter(|values| !values.is_empty())
+    let (key, value) = split_key(body).unwrap_or(("", body));
+    let (op, value) = match (key, value.split_at_checked(1)) {
+        ("" | "#" | "@" | "is:" | "kind:" | "in:" | "has:", _) => (Op::Is, value),
+        (_, Some(("<", value))) => (Op::Less, value),
+        (_, Some((">", value))) => (Op::More, value),
+        _ => (Op::Is, value),
     };
-    let test = match split_key(body) {
-        None => Test::Text { text: some(body)?, exact: body.starts_with('"') },
-        Some(("@", name)) => Test::Below(some(name)?),
-        Some(("#", tag)) => Test::Tag(some(tag)?),
-        Some(("is:", flag)) => Test::Is(some(flag)?),
-        Some(("kind:", kinds)) => Test::Kind(list(kinds)?),
-        Some(("in:", sources)) => Test::In(list(sources)?),
-        Some(("has:", file)) => Test::Has(some(file)?),
-        Some((key, value)) => {
-            let (op, value) = match value.split_at_checked(1) {
-                Some(("<", value)) => (Op::Less, value),
-                Some((">", value)) => (Op::More, value),
-                _ => (Op::Is, value),
-            };
-            let key = key.trim_end_matches(':').to_string();
-            Test::Fact { key, op, values: list(value)? }
-        }
+    let value = value.replace('"', "");
+    let values = match key.ends_with(':') {
+        true => value.split('|').filter(|value| !value.is_empty()).map(str::to_string).collect(),
+        false => Vec::from_iter((!value.is_empty()).then_some(value)),
+    };
+    let first = values.first()?;
+    let test = match key {
+        "" => Test::Text { text: first.clone(), exact: body.starts_with('"') },
+        key => Test::Says { key: key.to_string(), op, values },
     };
     Some(Term { not, test })
 }
@@ -242,25 +232,17 @@ pub(crate) fn quoted(text: &str) -> String {
 
 impl fmt::Display for Term {
     fn fmt(&self, out: &mut fmt::Formatter<'_>) -> fmt::Result {
-        if self.not {
-            out.write_str("!")?;
-        }
+        out.write_str(if self.not { "!" } else { "" })?;
         match &self.test {
             Test::Text { text, exact: true } => write!(out, "\"{text}\""),
             Test::Text { text, .. } => out.write_str(text),
-            Test::Below(name) => write!(out, "@{}", quoted(name)),
-            Test::Tag(tag) => write!(out, "#{}", quoted(tag)),
-            Test::Is(flag) => write!(out, "is:{}", quoted(flag)),
-            Test::Kind(kinds) => write!(out, "kind:{}", quoted(&kinds.join("|"))),
-            Test::In(sources) => write!(out, "in:{}", quoted(&sources.join("|"))),
-            Test::Has(file) => write!(out, "has:{}", quoted(file)),
-            Test::Fact { key, op, values } => {
+            Test::Says { key, op, values } => {
                 let op = match op {
                     Op::Is => "",
                     Op::Less => "<",
                     Op::More => ">",
                 };
-                write!(out, "{key}:{op}{}", quoted(&values.join("|")))
+                write!(out, "{key}{op}{}", quoted(&values.join("|")))
             }
         }
     }

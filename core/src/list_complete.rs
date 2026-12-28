@@ -1,8 +1,8 @@
 //! What can follow in the search box, and which of its filters are finished.
 
 use crate::{
-    catalog::{Catalog, Entry},
-    query::{self, places, quoted, split_key, Test},
+    catalog::Catalog,
+    query::{self, places, quoted, says, split_key, Test},
     rank::{self, Fit},
 };
 use std::{
@@ -56,7 +56,7 @@ pub fn complete(catalog: &Catalog, text: &str, cursor: usize) -> Vec<Completion>
     let mut counts = BTreeMap::<&str, usize>::new();
     for entry in &catalog.entries {
         let mut seen = HashSet::new();
-        for value in values(entry, key) {
+        for value in says(&entry.item, key) {
             if !value.is_empty() && seen.insert(value.to_lowercase()) {
                 *counts.entry(value).or_default() += 1;
             }
@@ -77,21 +77,6 @@ pub fn complete(catalog: &Catalog, text: &str, cursor: usize) -> Vec<Completion>
         about: format!("{count} item{}", if count == 1 { "" } else { "s" }),
     });
     found.collect()
-}
-
-/// What an entry says about a key.
-fn values<'a>(entry: &'a Entry, key: &str) -> Vec<&'a str> {
-    let item = &entry.item;
-    let owner = item.prefix.iter().map(|prefix| prefix.trim_end_matches('/'));
-    match key {
-        "#" => item.tags.iter().map(String::as_str).collect(),
-        "@" => item.above.iter().map(String::as_str).chain(owner).collect(),
-        "is:" => item.flags.iter().map(String::as_str).collect(),
-        "in:" => item.sources.iter().map(String::as_str).collect(),
-        "kind:" => vec![&item.kind],
-        "has:" => item.fact("files").map_or(Vec::new(), |files| files.split('\n').collect()),
-        fact => item.fact(fact.trim_end_matches(':')).into_iter().collect(),
-    }
 }
 
 #[cfg(test)]

@@ -24,7 +24,7 @@ use navgator_core::{
         Values, SOURCE,
     },
     problem::Problem,
-    query::{Query, Test},
+    query::Query,
 };
 use options::Options;
 pub use places::with_repos;
@@ -109,7 +109,7 @@ impl Folders {
 fn asks_for_changes(text: &str) -> bool {
     let query = Query::parse(text);
     let mut terms = query.terms.iter();
-    terms.any(|term| matches!(&term.test, Test::Is(word) if word.eq_ignore_ascii_case(flag::DIRTY)))
+    terms.any(|term| term.test.asks("is:", flag::DIRTY))
 }
 
 enum Touched {
