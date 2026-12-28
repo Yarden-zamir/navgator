@@ -283,217 +283,95 @@ fn new_value(value: &Value) -> Result<toml_edit::Value, Problem> {
 
 #[cfg(test)]
 mod tests {
-    use super::{apply_values, has_comment, rebase, rebase_draft, set_path, toml_to_json, undo};
-    use serde_json::json;
+    use super::*;
 
     const CONFIG: &str = r#"# My navgator config
-[paths]
-index_folders = ["/a"] # main folder
+[look]
+theme = "quiet" # calm
 
-# Sort settings
-[sort]
-default = "recents"
+# How to sort
+[list]
+sort = "recent"
 
 # First action
-[[actions.items]]
+[[actions]]
 id = "one"
 label = "One"
-type = "navigate"
+
+[[actions.fields]]
+name = "a"
 
 # Second action
-[[actions.items]]
+[[actions]]
 id = "two"
 label = "Two"
-type = "navigate"
+
+[keys]
+"cmd+j" = "actions"
 "#;
 
-    fn edit(change: impl FnOnce(&mut serde_json::Value)) -> String {
+    /// Every edit holds exactly the new values.
+    fn edit(change: impl FnOnce(&mut Value)) -> String {
         let mut values = toml_to_json(CONFIG).expect("valid config");
         change(&mut values);
-        let text = apply_values(CONFIG, &values).expect("edit applies");
-        assert_eq!(toml_to_json(&text).expect("valid result"), values);
+        let text = apply_values(CONFIG, &values).expect("the edit applies");
+        assert_eq!(toml_to_json(&text).expect("valid result"), values, "{text}");
         text
     }
 
+    fn set(text: &str, path: &str, value: Value) -> String {
+        set_path(text, path, &value).expect("the edit applies")
+    }
+
+    fn actions(values: &mut Value) -> &mut Vec<Value> {
+        values["actions"].as_array_mut().expect("a list")
+    }
+
     #[test]
-    fn unchanged_values_keep_the_text() {
+    fn an_edit_keeps_the_rest_of_the_text() {
         assert_eq!(edit(|_| {}), CONFIG);
+        let new = CONFIG.replace("\"quiet\"", "\"console\"");
+        assert_eq!(set(CONFIG, "look.theme", json!("console")), new);
+        let own = set(CONFIG, "plugins.tide.deep", json!(true));
+        assert!(own.starts_with(CONFIG) && own.contains("[plugins.tide]"), "{own}");
+        assert!(!own.contains("[plugins]\n"), "a table of tables needs no header");
     }
 
     #[test]
-    fn a_changed_value_keeps_the_comments() {
-        let text = edit(|values| values["paths"]["index_folders"] = json!(["/a", "/b"]));
-        assert!(text.contains("# My navgator config"));
-        assert!(text.contains("# main folder"));
-        assert!(text.contains("# Sort settings"));
-    }
-
-    #[test]
-    fn set_path_updates_and_removes_one_value() {
-        let text = set_path(CONFIG, "look.theme", &json!("catppuccin")).expect("set");
-        assert!(text.contains("# My navgator config"));
-        assert!(text.contains("theme = \"catppuccin\""));
-
-        let removed = set_path(&text, "sort.default", &json!(null)).expect("remove");
-        assert!(!removed.contains("recents"));
-        assert!(removed.contains("theme = \"catppuccin\""));
-    }
-
-    #[test]
-    fn null_removes_a_key_and_new_tables_get_sections() {
-        let text = edit(|values| {
-            values["sort"].as_object_mut().expect("sort table").remove("default");
-            values["ui"] = json!({ "theme": "dark" });
+    fn comments_move_with_their_entry() {
+        let places = |text: &str| {
+            let parts =
+                ["# First", "id = \"one\"", "name = \"a\"", "# Second", "id = \"two\"", "[keys]"];
+            parts.map(|part| text.find(part))
+        };
+        let swapped = edit(|values| actions(values).swap(0, 1));
+        let [first, one, field, second, two, keys] = places(&swapped);
+        assert!([second, two, first, one, field, keys].is_sorted(), "{swapped}");
+        let doubled = edit(|values| {
+            let mut copy = actions(values)[0].clone();
+            copy["id"] = json!("copy");
+            actions(values).insert(1, copy);
         });
-        assert!(!text.contains("recents"));
-        assert!(text.contains("[ui]"));
-    }
-
-    #[test]
-    fn a_table_of_tables_gets_no_empty_header() {
-        let text = edit(|values| {
-            values["keybindings"] = json!({ "navigator": { "ctrl+k": "copy-path" } });
-        });
-        assert!(text.contains("[keybindings.navigator]"));
-        assert!(!text.contains("[keybindings]\n"));
-    }
-
-    #[test]
-    fn moved_list_tables_keep_their_new_order_and_nested_tables() {
-        let config = r#"[sort]
-default = "recents"
-
-# First recipe
-[[create.items]]
-label = "One"
-shell = "true"
-success_path = "/"
-
-[[create.items.prompts]]
-name = "a"
-label = "A"
-
-# Second recipe
-[[create.items]]
-label = "Two"
-shell = "true"
-success_path = "/"
-
-[[create.items.prompts]]
-name = "b"
-label = "B"
-
-[ui]
-theme = "dark"
-"#;
-        let mut values = toml_to_json(config).expect("valid config");
-        values["create"]["items"].as_array_mut().expect("items").swap(0, 1);
-        let text = apply_values(config, &values).expect("the edit applies");
-        assert_eq!(toml_to_json(&text).expect("valid result"), values, "{text}");
-        let place = |needle: &str| text.find(needle).expect(needle);
-        assert!(place("# Second recipe") < place("# First recipe"));
-        assert!(place("[sort]") < place("[[create.items]]"));
-        assert!(place("# First recipe") < place("[ui]"));
-    }
-
-    #[test]
-    fn an_edit_keeps_what_another_program_wrote_meanwhile() {
-        let base = json!({ "sort": { "default": "match" }, "ui": { "theme": "dark" } });
-        let mut edited = base.clone();
-        edited["ui"]["theme"] = json!("light");
-        let mut current = base.clone();
-        current["sort"]["pin_current_project"] = json!(false);
-        current["app"] = json!({ "hotkey": "none" });
-        assert_eq!(
-            rebase(&base, &current, &edited).expect("no conflict"),
-            json!({
-                "sort": { "default": "match", "pin_current_project": false },
-                "ui": { "theme": "light" },
-                "app": { "hotkey": "none" },
-            })
-        );
-        // A key that the edit removed goes, and a clash names the setting.
-        edited["sort"].as_object_mut().expect("a table").remove("default");
-        let merged = rebase(&base, &current, &edited).expect("no conflict");
-        assert_eq!(merged["sort"], json!({ "pin_current_project": false }));
-        current["ui"]["theme"] = json!("auto");
-        let error = rebase(&base, &current, &edited).expect_err("a conflict");
-        assert!(error.title.starts_with("ui.theme changed on disk"), "{error}");
-        // In a form, the clash keeps the edit and the rest still merges.
-        let draft = rebase_draft(&base, &current, &edited);
-        assert_eq!(draft["ui"]["theme"], json!("light"));
-        assert_eq!(draft["app"], json!({ "hotkey": "none" }));
-    }
-
-    #[test]
-    fn a_duplicate_leaves_the_comments_of_the_others_alone() {
-        let config = "# First\n[[actions.items]]\nid = \"a\"\nlabel = \"A\"\n\n# Second\n[[actions.items]]\nid = \"b\"\nlabel = \"B\"\n";
-        let mut values = toml_to_json(config).expect("valid config");
-        let items = values["actions"]["items"].as_array_mut().expect("items");
-        let mut copy = items[0].clone();
-        copy["id"] = json!("copy");
-        items.insert(1, copy);
-        let text = apply_values(config, &values).expect("the edit applies");
-        assert_eq!(toml_to_json(&text).expect("valid result"), values, "{text}");
-        assert!(text.contains("# Second\n[[actions.items]]\nid = \"b\""), "{text}");
-        assert!(text.contains("# First\n[[actions.items]]\nid = \"a\""), "{text}");
+        assert!(doubled.contains("# Second action\n[[actions]]\nid = \"two\""), "{doubled}");
+        assert!(places(&doubled).is_sorted(), "{doubled}");
+        let less = edit(|values| drop(actions(values).remove(0)));
+        assert!(!less.contains("# First") && less.contains("# Second"), "{less}");
     }
 
     #[test]
     fn a_list_can_get_empty_and_full_again() {
-        let text = "# Mine\n[look]\nsize = 14\n\n[[rules]]\nwhen = \"a\"\nhide = true\n";
-        let empty = set_path(text, "rules", &json!([])).expect("the edit applies");
-        assert_eq!(
-            toml_to_json(&empty).expect("valid")["rules"],
-            json!([]),
-            "a missing list would mean the default one: {empty}"
-        );
-        let rules = json!([{ "when": "b", "hide": true }]);
-        let full = set_path(&empty, "rules", &rules).expect("the edit applies");
-        assert_eq!(toml_to_json(&full).expect("valid")["rules"], rules);
-        assert!(full.contains("[[rules]]"), "{full}");
-        assert!(full.starts_with("# Mine"), "{full}");
-    }
-
-    #[test]
-    fn undo_leaves_the_work_of_others_alone() {
-        let after = set_path(CONFIG, "sort.default", &json!("name")).expect("set");
-        assert_eq!(undo(CONFIG, &after, &after).expect("undo"), CONFIG);
-        let later = format!("{after}\n# Later\n[app]\nhotkey = \"off\"\n");
-        let back = undo(CONFIG, &after, &later).expect("undo");
-        assert!(back.contains("default = \"recents\""), "{back}");
-        assert!(back.contains("# Later\n[app]"), "{back}");
-        let clash = set_path(&after, "sort.default", &json!("match")).expect("set");
-        assert!(undo(CONFIG, &after, &clash).is_err(), "it changed again");
-    }
-
-    #[test]
-    fn undo_of_a_new_section_keeps_what_others_put_there() {
-        let after = set_path("", "look.density", &json!("compact")).expect("set");
-        let now = format!("{after}mode = \"dark\"\n");
-        let back = undo("", &after, &now).expect("undo");
-        let values = toml_to_json(&back).expect("valid");
-        assert_eq!(values, json!({ "look": { "mode": "dark" } }), "{back}");
-        // Again, with the other setting still there.
-        let again = undo(&after, "", &back).expect("redo");
-        let values = toml_to_json(&again).expect("valid");
-        assert_eq!(values["look"]["density"], "compact");
-        assert_eq!(values["look"]["mode"], "dark");
-        // The same value of both is still a conflict.
-        let clash = now.replace("compact", "roomy");
-        assert!(undo("", &after, &clash).is_err());
-        // Without anything of others, the section goes too.
-        let noted = format!("{after}\n# Later\n[app]\nhotkey = \"off\"\n");
-        let back = undo("", &after, &noted).expect("undo");
-        assert!(!back.contains("[look]"), "{back}");
+        let empty = set(CONFIG, "actions", json!([]));
+        // A missing list would mean the default one.
+        assert_eq!(toml_to_json(&empty).expect("valid")["actions"], json!([]));
+        let full = set(&empty, "actions", json!([{ "id": "b" }]));
+        assert!(full.starts_with("# My navgator") && full.contains("[[actions]]"), "{full}");
     }
 
     #[test]
     fn an_empty_section_goes_unless_it_has_a_comment() {
-        let gone = |text: &str| set_path(text, "look.mode", &json!(null)).expect("it goes");
+        let gone = |text: &str| set(text, "look.mode", Value::Null);
         assert_eq!(gone("[look]\nmode = \"dark\"\n"), "");
-        let own = gone("# Mine\n[look]\nmode = \"dark\"\n");
-        assert!(own.contains("# Mine"), "{own}");
+        assert!(gone("# Mine\n[look]\nmode = \"dark\"\n").contains("# Mine"));
         assert!(gone("[look]\nmode = \"dark\"\nsize = 12\n").contains("[look]"));
         let text = "[look]\n# At night\nmode = \"dark\"\nsize = 12 # small\ntheme = \"x\"\n";
         for (path, has) in [("mode", true), ("size", true), ("theme", false)] {
@@ -502,12 +380,36 @@ theme = "dark"
     }
 
     #[test]
-    fn a_removed_list_table_takes_its_comment_along() {
-        let text = edit(|values| {
-            let items = values["actions"]["items"].as_array_mut().expect("items");
-            items.remove(0);
-        });
-        assert!(!text.contains("# First action"));
-        assert!(text.contains("# Second action"));
+    fn an_edit_keeps_what_another_program_wrote_meanwhile() {
+        let base = json!({ "list": { "sort": "name" }, "look": { "mode": "dark" } });
+        let edited = json!({ "list": {}, "look": { "mode": "light" } });
+        let mut now = json!({ "list": { "sort": "name", "group": true }, "look": { "mode": "dark" }, "app": {} });
+        let merged = json!({ "list": { "group": true }, "look": { "mode": "light" }, "app": {} });
+        assert_eq!(rebase(&base, &now, &edited).expect("no conflict"), merged);
+        now["look"]["mode"] = json!("auto");
+        let error = rebase(&base, &now, &edited).expect_err("a conflict");
+        assert!(error.title.starts_with("look.mode changed on disk"), "{error}");
+        assert_eq!(rebase_draft(&base, &now, &edited), merged, "in a form, the edit wins");
+    }
+
+    #[test]
+    fn undo_leaves_the_work_of_others_alone() {
+        let values = |text: &str| toml_to_json(text).expect("valid");
+        for before in [CONFIG, ""] {
+            let after = set(before, "look.density", json!("compact"));
+            assert_eq!(undo(before, &after, &after).expect("undo"), before);
+            // Also what they put into a section that is new.
+            let now = set(&after, "look.mode", json!("dark"));
+            let back = undo(before, &after, &now).expect("undo");
+            assert_eq!(values(&back), values(&set(before, "look.mode", json!("dark"))));
+            let again = undo(&after, before, &back).expect("redo");
+            assert_eq!(values(&again), values(&now));
+            let clash = set(&after, "look.density", json!("roomy"));
+            assert!(undo(before, &after, &clash).is_err(), "it changed again");
+        }
+        let after = set("", "look.density", json!("compact"));
+        let back = undo("", &after, &format!("{after}\n# Later\n[app]\nhotkey = \"off\"\n"));
+        let back = back.expect("undo");
+        assert!(!back.contains("[look]") && back.contains("# Later\n[app]"), "{back}");
     }
 }

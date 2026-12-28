@@ -85,93 +85,53 @@ mod tests {
     use crate::{
         catalog::{build, Marks},
         item::{kind, Item, ItemId},
+        query::Query,
     };
 
-    fn catalog() -> Catalog {
-        let mut a = Item::new(ItemId::path("/code/acorn/tidepool"), kind::REPO, "tidepool");
-        a.prefix = Some("acorn/".to_string());
-        a.tags = vec!["maps".to_string(), "lang/rust".to_string()];
-        a.flags.insert("dirty".to_string());
-        a.flags.insert("local".to_string());
-        a.facts.insert("lang".to_string(), "Rust".to_string());
-        a.facts.insert("files".to_string(), "Cargo.toml\nREADME.md".to_string());
-
-        let mut b = Item::new(ItemId::path("/code/acorn/lantern"), kind::REPO, "lantern");
-        b.prefix = Some("acorn/".to_string());
-        b.tags = vec!["web".to_string()];
-        b.flags.insert("local".to_string());
-        b.facts.insert("lang".to_string(), "TypeScript".to_string());
-
-        let mut c = Item::new(ItemId::path("/code/ferry/ferry-times"), kind::REPO, "ferry-times");
-        c.prefix = Some("ferry/".to_string());
-        c.tags = vec!["lang/rust".to_string()];
-        c.flags.insert("local".to_string());
-        c.facts.insert("lang".to_string(), "Rust".to_string());
-
-        build([("code", &a), ("code", &b), ("github", &c)], &Marks::new(), &[], 0)
-    }
-
     #[test]
-    fn completes_tags_scopes_flags_sources_kinds_and_facts_with_counts() {
-        let cat = catalog();
-
-        let tags = complete(&cat, "#", 1);
-        assert_eq!(tags[0].text, "#lang/rust");
-        assert_eq!(tags[0].about, "2 items");
-        assert_eq!(tags[0].range, 0..1);
-
-        let scopes = complete(&cat, "@", 1);
-        assert_eq!(scopes[0].text, "@acorn");
-        assert_eq!(scopes[0].about, "2 items");
-
-        let flags = complete(&cat, "is:d", 4);
-        assert_eq!(flags.len(), 1);
-        assert_eq!(flags[0].text, "is:dirty");
-        assert_eq!(flags[0].about, "1 item");
-
-        let sources = complete(&cat, "in:", 3);
-        assert_eq!(sources[0].text, "in:code");
-        assert_eq!(sources[0].about, "2 items");
-
-        let kinds = complete(&cat, "kind:", 5);
-        assert_eq!(kinds[0].text, "kind:repo");
-        assert_eq!(kinds[0].about, "3 items");
-
-        let langs = complete(&cat, "lang:r", 6);
-        assert_eq!(langs[0].text, "lang:Rust");
-        assert_eq!(langs[0].about, "2 items");
-
-        let multi = complete(&cat, "lang:Rust|t", 11);
-        assert_eq!(multi[0].text, "lang:Rust|TypeScript");
-
-        let neg = complete(&cat, "!is:d", 5);
-        assert_eq!(neg[0].text, "!is:dirty");
-
-        let files = complete(&cat, "has:c", 5);
-        assert_eq!(files[0].text, "has:Cargo.toml");
+    fn each_key_completes_with_counts() {
+        let repo = |name: &str, owner: &str, tags: &[&str], lang: &str| {
+            let mut item = Item::new(ItemId::new(name), kind::REPO, name);
+            item.prefix = Some(owner.to_string());
+            item.tags = tags.iter().map(ToString::to_string).collect();
+            item.flags.insert("local".to_string());
+            item.facts.insert("lang".to_string(), lang.to_string());
+            item.facts.insert("files".to_string(), "Cargo.toml\nREADME.md".to_string());
+            item
+        };
+        let mut items = [
+            repo("tidepool", "acorn/", &["maps", "lang/rust"], "Rust"),
+            repo("lantern", "acorn/", &["web"], "TypeScript"),
+            repo("ferry-times", "ferry/", &["lang/rust"], "Jupyter Notebook"),
+        ];
+        items[0].flags.insert("dirty".to_string());
+        let sources = ["My Projects", "My Projects", "github"];
+        let catalog = build(sources.into_iter().zip(&items), &Marks::new(), &[], 0);
+        for (typed, text, about) in [
+            ("#", "#lang/rust", "2 items"),
+            ("@", "@acorn", "2 items"),
+            ("is:d", "is:dirty", "1 item"),
+            ("!is:d", "!is:dirty", "1 item"),
+            ("kind:", "kind:repo", "3 items"),
+            ("has:c", "has:Cargo.toml", "3 items"),
+            ("lang:ru", "lang:Rust", "1 item"),
+            ("lang:Rust|t", "lang:Rust|TypeScript", "1 item"),
+            // A value with spaces stays one filter.
+            ("in:", "in:\"My Projects\"", "2 items"),
+            ("lang:Rust|jup", "lang:\"Rust|Jupyter Notebook\"", "1 item"),
+            ("lang:\"Visual Basic|jup", "lang:\"Visual Basic|Jupyter Notebook\"", "1 item"),
+        ] {
+            let found = &complete(&catalog, &format!("x {typed} y"), 2 + typed.len())[0];
+            assert_eq!((found.text.as_str(), found.about.as_str()), (text, about), "{typed}");
+            assert_eq!(found.range.start, 2);
+            assert_eq!(Query::parse(text).to_string(), text);
+        }
+        assert!(complete(&catalog, "tide", 4).is_empty());
     }
 
     #[test]
     fn a_filter_is_finished_with_a_space() {
-        assert_eq!(chips("@acorn !#old lang:rust tide in: \"two w\" #wip"), [0..6, 7..12, 13..22]);
-    }
-
-    #[test]
-    fn a_value_with_spaces_stays_one_filter() {
-        let mut item = Item::new(ItemId::path("/code/reef"), kind::REPO, "reef");
-        item.facts.insert("lang".to_string(), "Jupyter Notebook".to_string());
-        let cat = build([("My Projects", &item)], &Marks::new(), &[], 0);
-        for (typed, text) in [
-            ("in:My", "in:\"My Projects\""),
-            ("!lang:jup", "!lang:\"Jupyter Notebook\""),
-            ("lang:Rust|jup", "lang:\"Rust|Jupyter Notebook\""),
-            ("lang:\"Visual Basic|jup", "lang:\"Visual Basic|Jupyter Notebook\""),
-        ] {
-            let found = complete(&cat, typed, typed.len());
-            assert_eq!(found[0].text, text);
-            let query = crate::query::Query::parse(text);
-            assert_eq!(query.terms.len(), 1);
-            assert_eq!(query.to_string(), text);
-        }
+        let text = "@acorn !#old lang:rust tide in: \"two w\" #wip";
+        assert_eq!(chips(text), [0..6, 7..12, 13..22]);
     }
 }

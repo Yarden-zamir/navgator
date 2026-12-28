@@ -138,98 +138,71 @@ mod tests {
     use super::*;
     use crate::{
         catalog::build,
-        item::{kind, Item},
+        item::{kind, Item, Tier},
     };
+
+    const DAY: i64 = 86_400;
 
     #[test]
     fn suggestions_say_what_they_would_hide() {
-        let day = 86_400;
-        let repo = |name: &str, flags: &[&str], age: i64| {
-            let id = ItemId::new(format!("github:harbor/{name}"));
-            let mut item = Item::new(id, kind::REPO, name);
-            item.prefix = Some("harbor/".to_string());
-            item.flags = flags.iter().map(ToString::to_string).collect();
-            item.changed = Some(1_000 * day - age * day);
-            item
-        };
         let items = [
-            repo("reef", &["remote", "archived"], 10),
-            repo("tide", &["remote"], 200),
-            repo("kelp", &["remote"], 3),
-            repo("dune", &["remote", "starred"], 300),
-            repo("gull", &["remote"], 1),
-            repo("mast", &["local"], 400),
-        ];
-        let found = || items.iter().map(|item| ("github", item));
-        let now = 1_000 * day;
-        let catalog = build(found(), &Marks::new(), &[], now);
-        let ideas = suggest_rules(&catalog, &[], now);
-        let told = ideas
-            .iter()
-            .map(|idea| (idea.rule.when.as_str(), idea.hides.count))
-            .collect::<Vec<_>>();
-        assert_eq!(
-            told,
-            [
-                ("is:archived", 1),
-                ("is:remote kind:repo !is:mine !is:starred changed:>90d", 1),
-                ("@harbor is:remote", 5),
-            ],
-            "nothing for what finds nothing"
-        );
+            ("reef", "remote archived", 10),
+            ("tide", "remote", 200),
+            ("kelp", "remote", 3),
+            ("dune", "remote starred", 300),
+            ("gull", "remote", 1),
+            ("mast", "local", 400),
+        ]
+        .map(|(name, flags, age)| {
+            let mut item = Item::new(ItemId::new(name), kind::REPO, name);
+            item.prefix = Some("harbor/".to_string());
+            item.flags = flags.split(' ').map(str::to_string).collect();
+            item.changed = Some(-age * DAY);
+            item
+        });
+        let catalog = |rules: &[Rule]| {
+            build(items.iter().map(|item| ("github", item)), &Marks::new(), rules, 0)
+        };
+        let ideas = suggest_rules(&catalog(&[]), &[], 0);
+        let told = ideas.iter().map(|idea| (idea.rule.when.as_str(), idea.hides.count));
+        // Nothing for what finds nothing.
+        assert!(told.eq([
+            ("is:archived", 1),
+            ("is:remote kind:repo !is:mine !is:starred changed:>90d", 1),
+            ("@harbor is:remote", 5),
+        ]));
         assert_eq!(ideas[1].hides.names, ["harbor/tide"]);
 
         // A rule that is there, or has nothing left to hide, is no idea.
-        let rules = vec![ideas[0].rule.clone()];
-        let catalog = build(found(), &Marks::new(), &rules, now);
-        let ideas = suggest_rules(&catalog, &rules, now);
+        let rules = [ideas[0].rule.clone()];
+        let ideas = suggest_rules(&catalog(&rules), &rules, 0);
         assert!(!ideas.iter().any(|idea| idea.rule.when == "is:archived"));
-        let owner = rule_matches(&catalog, "@harbor", now, 2);
+        let owner = rule_matches(&catalog(&rules), "@harbor", 0, 2);
         assert_eq!((owner.count, owner.names.len()), (6, 2));
     }
 
     #[test]
-    fn rule_counts_and_why_hidden_match_catalog_semantics() {
-        let mut archived = Item::new(ItemId::new("github:acorn/old"), kind::REPO, "old");
-        archived.flags.insert("archived".to_string());
-        let active = Item::new(ItemId::new("github:acorn/live"), kind::REPO, "live");
-
-        let rules = [
-            Rule { when: "is:archived".to_string(), hide: Some(true), ..Rule::default() },
-            Rule { when: "in:github".to_string(), boost: Some(1), ..Rule::default() },
-        ];
-
-        let catalog = build([("github", &archived), ("github", &active)], &Marks::new(), &rules, 0);
-        let counts = rules.each_ref().map(|rule| rule_matches(&catalog, &rule.when, 0, 0).count);
-        assert_eq!(counts, [1, 2]);
-        assert_eq!(
-            why_hidden(&catalog, &archived.id, &Marks::new(), &rules, 0),
-            Some(HiddenReason::Rule { when: "is:archived".to_string() })
-        );
-        assert_eq!(why_hidden(&catalog, &active.id, &Marks::new(), &rules, 0), None);
-
-        // User mark overrides rules in both directions.
-        let mut marks = Marks::new();
-        marks.insert(archived.id.clone(), Mark { hidden: Some(false), ..Mark::default() });
-        marks.insert(active.id.clone(), Mark { hidden: Some(true), ..Mark::default() });
-        assert_eq!(why_hidden(&catalog, &archived.id, &marks, &rules, 0), None);
-        assert_eq!(
-            why_hidden(&catalog, &active.id, &marks, &rules, 0),
-            Some(HiddenReason::UserMark)
-        );
-    }
-
-    #[test]
-    fn a_mark_under_another_name_is_a_reason_too() {
+    fn the_strongest_reason_says_why_an_item_is_hidden() {
         let mut clone = Item::new(ItemId::path("/c/tide"), kind::REPO, "tide");
         clone.same_as = vec!["git:x/tide".to_string()];
-        let mut page = Item::new(ItemId::new("github:x/tide"), kind::REPO, "tide");
-        page.same_as.clone_from(&clone.same_as);
-        page.tier = crate::item::Tier::Mine;
-        let hide = Mark { hidden: Some(true), ..Mark::default() };
-        let marks = Marks::from([(page.id.clone(), hide)]);
-        let catalog = build([("code", &clone), ("github", &page)], &marks, &[], 0);
-        assert!(catalog.get(&clone.id).is_some_and(|entry| entry.hidden));
-        assert_eq!(why_hidden(&catalog, &clone.id, &marks, &[], 0), Some(HiddenReason::UserMark));
+        let mut page = clone.clone();
+        (page.id, page.tier) = (ItemId::new("github:x/tide"), Tier::Mine);
+        let rule = |when: &str, hide| Rule { when: when.to_string(), hide, ..Rule::default() };
+        let hide = rule("tide", Some(true));
+        let by_rule = Some(HiddenReason::Rule { when: "tide".to_string() });
+        for (rules, mark, why) in [
+            (vec![], None, None),
+            (vec![hide.clone(), rule("in:code", None)], None, by_rule),
+            (vec![hide.clone(), rule("in:code", Some(false))], None, None),
+            (vec![hide], Some(false), None),
+            // Under the other name of the thing.
+            (vec![], Some(true), Some(HiddenReason::UserMark)),
+        ] {
+            let mark = Mark { hidden: mark, ..Mark::default() };
+            let marks = Marks::from([(page.id.clone(), mark)]);
+            let catalog = build([("code", &clone), ("github", &page)], &marks, &rules, 0);
+            assert_eq!(why_hidden(&catalog, &clone.id, &marks, &rules, 0), why, "{rules:?}");
+            assert_eq!(catalog.entries[0].hidden, why.is_some(), "the list says the same");
+        }
     }
 }
