@@ -211,7 +211,10 @@ impl Plugin for Hands {
             action("slow", "Fetch", "\u{f019}", 40),
         ];
         let read = self.0.read.lock().unwrap();
-        actions.extend(read.iter().map(|name| action(name, name, "\u{f04b}", 85)));
+        actions.extend(read.iter().map(|name| {
+            let rank = if name.contains("first") { 95 } else { 85 };
+            action(name, name, "\u{f04b}", rank)
+        }));
         if item.kind == "worktree" {
             actions.push(Action {
                 rank: 10,

@@ -491,6 +491,14 @@ pub fn open_from_outside(ui: &mut Ui) {
     assert_eq!(open(ui, navgator_demo::id("acorn/kettle")), Reply::Opened);
     assert_eq!(ran(ui), ["code kettle"]);
     assert!(matches!(open(ui, ItemId::new("x:y")), Reply::Failed(_)));
+    // What a plugin finds out about an item that nobody looked at counts too.
+    *ui.plugin.scripts.lock().unwrap() = vec!["just first"];
+    let gravel = navgator_demo::id("acorn/gravel");
+    assert_eq!(open(ui, gravel), Reply::Opened);
+    let first = ran(ui);
+    *ui.plugin.scripts.lock().unwrap() = Vec::new();
+    ui.keys("down up");
+    assert_eq!(first, ["just first gravel"]);
 }
 
 pub fn trouble(ui: &mut Ui) {

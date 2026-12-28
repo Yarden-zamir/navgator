@@ -194,6 +194,20 @@ impl ListPane {
         cx.emit(ListEvent::Searched);
     }
 
+    /// While `>` searches commands, there can be others now. What the user is on
+    /// stays selected.
+    pub fn find_again(&mut self, cx: &mut Context<Self>) {
+        let Some(had) = self.choice().map(Choice::id) else {
+            return;
+        };
+        self.rebuild(cx);
+        let same = |line: &Line| matches!(line, Line::Choice(at) if self.choices[*at].id() == had);
+        if let Some(at) = self.lines.iter().position(same) {
+            self.at = at;
+            self.scroll.scroll_to_item(at, ScrollStrategy::Center);
+        }
+    }
+
     /// Read the catalog and the config again.
     pub fn refresh(&mut self, cx: &mut Context<Self>) {
         self.catalog = self.host.catalog();
@@ -203,6 +217,9 @@ impl ListPane {
             .update(cx, |search, _| search.set_catalog(&catalog));
         self.busy = self.catalog.sources.iter().any(|source| source.loading);
         self.beyond = self.host.searching();
+        if self.choice().is_some() {
+            return self.find_again(cx);
+        }
         self.rebuild(cx);
     }
 
@@ -277,9 +294,12 @@ impl ListPane {
     }
 
     fn settled(&mut self, scroll: bool, cx: &mut Context<Self>) {
-        let here = self.row_at(self.at);
-        let here = here.map(|row| self.catalog.entries[row.entry].item.id.clone());
-        self.selected = self.wanted.clone().or(here);
+        // A command is no item. It is for the one from before.
+        if self.choice().is_none() {
+            let here = self.row_at(self.at);
+            let here = here.map(|row| self.catalog.entries[row.entry].item.id.clone());
+            self.selected = self.wanted.clone().or(here);
+        }
         if scroll {
             self.scroll.scroll_to_item(self.at, ScrollStrategy::Center);
         }

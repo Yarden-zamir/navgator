@@ -60,6 +60,11 @@ pub const STEPS: &[Step] = &[
     ),
     ("the end of a run leaves a pick alone", aim::pick_is_safe),
     (
+        "an action that changed asks what it asks now",
+        aim::changed_action_asks,
+    ),
+    ("late actions come into a search too", aim::late_choices),
+    (
         "a changed config changes the actions",
         aim::config_changes_them,
     ),

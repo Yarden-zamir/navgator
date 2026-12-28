@@ -225,6 +225,71 @@ pub fn pick_is_safe(ui: &mut Ui) {
     assert_eq!(*said.lock().unwrap(), 1);
 }
 
+/// The menu and the question are open while another program changes the action.
+pub fn changed_action_asks(ui: &mut Ui) {
+    let own = |ui: &mut Ui, program: &str, confirm: &str| {
+        let own = format!(
+            "\n[[actions]]\nid = \"mine\"\nlabel = \"Mine {program}\"\nrun = [\"{program}\"]\nrank = 99\n{confirm}"
+        );
+        let config = format!("{}{own}", crate::demo::CONFIG);
+        ui.host.write_config(&config).expect("valid");
+        ui.settle();
+    };
+    let ask = "confirm = \"Really?\"\n";
+    own(ui, "ls", "");
+    ui.keys("down cmd-k");
+    ui.effects();
+    own(ui, "rm", ask);
+    let first = ui.with(|shell, _, _| match &shell.overlay {
+        Some(Overlay::Actions(menu)) => menu.describe()[menu.at].clone(),
+        _ => "no menu".to_string(),
+    });
+    assert_eq!(first, "Mine rm", "it says what it does now");
+    ui.keys("enter");
+    assert_eq!((ui.above(), ui.effects().len()), ("confirm", 0));
+    // A yes was for what the question said.
+    own(ui, "dd", ask);
+    assert_eq!(ui.above(), "nothing");
+    assert!(ui.toast().contains("changed"), "{}", ui.toast());
+    // Other changes of the config leave a question alone.
+    ui.keys("cmd-k enter");
+    assert_eq!(ui.above(), "confirm");
+    ui.host
+        .set_config("look.size", &15.into())
+        .expect("it saves");
+    ui.settle();
+    assert_eq!(ui.above(), "confirm");
+    ui.keys("enter");
+    assert_eq!(ui.effects().len(), 1);
+    ui.host.write_config(crate::demo::CONFIG).expect("valid");
+    ui.settle();
+}
+
+pub fn late_choices(ui: &mut Ui) {
+    ui.keys("down");
+    let item = ui.with(|shell, _, _| shell.target.clone().expect("it is selected"));
+    let scripts = |ui: &mut Ui, now: &[&'static str]| {
+        *ui.plugin.scripts.lock().unwrap() = now.to_vec();
+        ui.host.learn(&item);
+        ui.settle();
+    };
+    ui.keys("cmd-shift-p");
+    ui.text("t");
+    ui.keys("down");
+    let before = ui.selected();
+    let target = ui.with(|shell, _, _| shell.target.clone());
+    assert_eq!(target.as_ref(), Some(&item), "it is still for that one");
+    scripts(ui, &["just test"]);
+    assert_eq!(ui.selected(), before, "the user stays where they are");
+    assert!(
+        ui.rows().contains(&"just test".to_string()),
+        "{:?}",
+        ui.rows()
+    );
+    ui.keys("escape");
+    scripts(ui, &[]);
+}
+
 pub fn config_changes_them(ui: &mut Ui) {
     let firsts = |ui: &mut Ui| {
         ui.with(|shell, _, _| {

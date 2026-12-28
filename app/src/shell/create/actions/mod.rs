@@ -44,6 +44,16 @@ pub struct ActionMenu {
     _editor: Option<Subscription>,
 }
 
+impl ActionEntry {
+    /// The plugin and the id of an action. The other rows have none.
+    fn id(&self) -> Option<(String, String)> {
+        match self {
+            Self::Action { action, .. } => Some((action.plugin.clone(), action.id.clone())),
+            _ => None,
+        }
+    }
+}
+
 impl ActionMenu {
     pub fn input(&self, cx: &App) -> Option<Entity<InputState>> {
         self.editor.as_ref()?.read(cx).input()
@@ -165,14 +175,8 @@ impl Shell {
             return;
         };
         if below {
-            let id = |entry: &ActionEntry| match entry {
-                ActionEntry::Action { action, .. } => {
-                    Some((action.plugin.clone(), action.id.clone()))
-                }
-                _ => None,
-            };
-            let known = menu.entries.iter().map(id).collect::<Vec<_>>();
-            entries.retain(|entry| !known.contains(&id(entry)));
+            let known = menu.entries.iter().map(ActionEntry::id).collect::<Vec<_>>();
+            entries.retain(|entry| !known.contains(&entry.id()));
             menu.entries.append(&mut entries);
         } else {
             menu.entries = entries;
@@ -181,15 +185,21 @@ impl Shell {
         cx.notify();
     }
 
-    pub(super) fn refresh_action_menu(&mut self, cx: &mut Context<Self>) {
+    pub(in crate::shell) fn refresh_action_menu(&mut self, cx: &mut Context<Self>) {
         let (item, show_hidden) = match &self.overlay {
             Some(Overlay::Actions(menu)) => (Arc::clone(&menu.item), menu.show_hidden),
             _ => return,
         };
         let entries = self.build_action_entries(&item, show_hidden);
         if let Some(Overlay::Actions(menu)) = &mut self.overlay {
+            let had = menu.selected_entry().and_then(ActionEntry::id);
             menu.entries = entries;
             menu.filter();
+            // The user stays on the action that they are on.
+            let at = |at: &usize| menu.entries[*at].id() == had;
+            if let Some(row) = had.as_ref().and_then(|_| menu.shown.iter().position(at)) {
+                menu.at = row;
+            }
         }
         // The menu keeps its item while the list can go on to another one.
         if self.target.as_ref().is_some_and(|now| now.id == item.id) {

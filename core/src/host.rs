@@ -1056,15 +1056,31 @@ impl Host {
     /// Let the plugins look up what they do not know about the actions of this
     /// item. [`Change::Actions`] follows when that makes a difference.
     pub fn learn(self: &Arc<Self>, item: &Item) {
+        self.learn_then(item, || {});
+    }
+
+    /// The same, and `done` once nobody looks any more.
+    pub fn learn_then(self: &Arc<Self>, item: &Item, done: impl FnOnce() + Send + Sync + 'static) {
+        // The last job that goes says so, also when it broke.
+        struct Done<F: FnOnce()>(Option<F>);
+        impl<F: FnOnce()> Drop for Done<F> {
+            fn drop(&mut self) {
+                if let Some(done) = self.0.take() {
+                    done();
+                }
+            }
+        }
+        let done = Arc::new(Done(Some(done)));
         for (_, plugin) in self.all_plugins().iter() {
             let Some(look) = plugin.look(item) else {
                 continue;
             };
-            let host = Arc::clone(self);
+            let (host, done) = (Arc::clone(self), Arc::clone(&done));
             let job = move || {
                 if look() {
                     host.tell(&Change::Actions);
                 }
+                drop(done);
             };
             self.world.spawn(true, Box::new(job));
         }

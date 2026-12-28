@@ -24,6 +24,7 @@ pub use state::Saved;
 pub use tasks::Run;
 
 use crate::{
+    choice::Pick,
     list::{ListEvent, ListPane},
     platform,
     preview::{
@@ -47,7 +48,7 @@ use navgator_core::{
     problem::Problem,
     query::{Query, Term, Test},
     remote::{self, Reply},
-    theme as core_theme,
+    theme as core_theme, user,
     world::Place,
 };
 use settings::SettingsEvent;
@@ -61,6 +62,8 @@ const BREATH: Duration = Duration::from_millis(60);
 const PATIENCE: Duration = Duration::from_secs(4);
 /// Nobody reads the actions of a new selection and presses a key before that.
 const SETTLED: Duration = Duration::from_millis(300);
+/// A shell waits this long at most for what the plugins look up.
+const LEARNS: Duration = Duration::from_secs(3);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PaneId {
@@ -139,6 +142,8 @@ impl Request {
 /// What happened outside the main thread.
 enum News {
     Changed(Change),
+    /// The plugins know what they can do with the item that a shell opens.
+    Learned(u64),
     Step(u64, Event<Step>),
     Performed(u64, Result<String, Problem>),
     Suggested(u64, Vec<Suggestion>),
@@ -186,6 +191,8 @@ pub struct Shell {
     pub many: Vec<Arc<Item>>,
     pub common: Vec<Action>,
     batches: BTreeMap<u64, many::Batch>,
+    /// What shells asked to open, until the plugins know what fits.
+    opening: BTreeMap<u64, (Arc<Item>, Answer)>,
     /// What starts next goes on with what a shell waits for.
     handed_over: bool,
     /// What Enter opens.
@@ -295,6 +302,7 @@ impl Shell {
             many: Vec::new(),
             common: Vec::new(),
             batches: BTreeMap::new(),
+            opening: BTreeMap::new(),
             handed_over: false,
             target: None,
             saved,
@@ -350,7 +358,11 @@ impl Shell {
                             .any(|news| matches!(news, News::Changed(have) if have == change))
                     };
                     if changed(&Change::Config) || changed(&Change::Themes) {
+                        let before = Arc::clone(&this.config);
                         this.use_config(window, cx);
+                        if before.actions != this.config.actions {
+                            this.end_old_questions(window, cx);
+                        }
                     }
                     if changed(&Change::Plugins) {
                         this.ask_plugins_again(window, cx);
@@ -358,6 +370,7 @@ impl Shell {
                         // It can hide an action, or put another one first.
                         this.forget_actions();
                         this.selected(window, cx);
+                        this.refresh_action_menu(cx);
                     }
                     if changed(&Change::Actions) {
                         this.more_actions(cx);
@@ -386,10 +399,34 @@ impl Shell {
         .detach();
     }
 
+    /// The own actions are others now. What is open about one says what it did
+    /// before, and a yes would be for something else.
+    fn end_old_questions(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let own = |action: &Action| action.plugin == user::ID;
+        let old = match &self.overlay {
+            Some(Overlay::Confirm(action, ..)) => own(action),
+            Some(Overlay::Many(jobs)) => jobs.iter().any(|(action, _)| own(action)),
+            Some(Overlay::Menu(menu)) => menu
+                .choices
+                .iter()
+                .any(|choice| matches!(&choice.pick, Pick::Run(action, _) if own(action))),
+            _ => false,
+        };
+        if old {
+            if let Some(Overlay::Menu(menu)) = &mut self.overlay {
+                // Else this only empties its search.
+                menu.text.clear();
+            }
+            self.go_back(window, cx);
+            self.say("Your actions changed, so look again", window, cx);
+        }
+    }
+
     fn on_news(&mut self, news: News, window: &mut Window, cx: &mut Context<Self>) {
         match news {
             News::Changed(Change::Trouble(problem)) => self.trouble(problem, window, cx),
             News::Changed(_) => {}
+            News::Learned(id) => self.open_learned(id, window, cx),
             News::Step(run, event) => self.on_step(run, event, window, cx),
             News::Performed(run, result) => self.on_performed(run, result, window, cx),
             News::Suggested(turn, suggestions) => {
@@ -654,6 +691,8 @@ impl Shell {
 
     /// Another item is selected.
     fn selected(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        // Its news comes first, because the actions are for what it is now.
+        self.below.update(cx, |below, _| below.renew_pinned());
         let list = self.list.read(cx);
         let item = list.item().map(|item| Arc::new(item.clone()));
         let pinned = self.about_pinned(cx);
@@ -747,7 +786,10 @@ impl Shell {
             let now = self.host.actions(target);
             add(&mut self.actions, now);
             let actions = self.actions.clone();
-            self.list.update(cx, |list, _| list.actions = actions);
+            self.list.update(cx, |list, cx| {
+                list.actions = actions;
+                list.find_again(cx);
+            });
         }
         self.more_in_action_menu(settled, cx);
     }

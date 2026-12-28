@@ -620,8 +620,12 @@ fn actions_follow_what_a_plugin_looks_up_in_a_job() {
     assert!(host.actions(&item).is_empty(), "it only runs in a job");
     desk.work();
     assert_eq!((host.actions(&item).len(), *lock(&news)), (1, 1));
-    host.learn(&item);
+    let done = Arc::new(AtomicBool::new(false));
+    let end = Arc::clone(&done);
+    host.learn_then(&item, move || end.store(true, Ordering::SeqCst));
+    assert!(!done.load(Ordering::SeqCst), "one still looks");
     desk.work();
+    assert!(done.load(Ordering::SeqCst));
     assert_eq!(*lock(&news), 1, "nothing is new");
 }
 
