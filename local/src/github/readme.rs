@@ -5,7 +5,7 @@ use super::said::Said;
 use crate::html;
 use base64::{prelude::BASE64_STANDARD, Engine};
 use percent_encoding::{percent_decode_str, utf8_percent_encode, AsciiSet, NON_ALPHANUMERIC};
-use pulldown_cmark::{Event, LinkType, Options, Parser, Tag};
+use pulldown_cmark::{Event, LinkType, Options, Parser, Tag, TagEnd};
 use serde_json::Value;
 use std::{cmp::Reverse, collections::BTreeSet, ops::Range};
 
@@ -115,6 +115,8 @@ fn spots(text: &str) -> Vec<Spot> {
             spots.push(Spot { range, picture });
         }
     }
+    // How many are around it.
+    let mut quotes = 0;
     for (event, range) in parser.into_offset_iter() {
         match event {
             Event::Start(
@@ -129,11 +131,15 @@ fn spots(text: &str) -> Vec<Spot> {
                 }
             }
             Event::Start(Tag::HtmlBlock) | Event::InlineHtml(_) => {
-                let html = &text[..range.end];
-                for tag in html::tags(html, "").filter(|tag| range.contains(tag)) {
-                    spots.extend(html::attributes(html, tag).into_iter().filter_map(in_tag(html)));
-                }
+                let html = without_quotes(&text[range.clone()], quotes);
+                let found = html::tags(&html, "").flatten().filter_map(in_tag(&html));
+                spots.extend(found.map(|Spot { range: at, picture }| Spot {
+                    range: range.start + at.start..range.start + at.end,
+                    picture,
+                }));
             }
+            Event::Start(Tag::BlockQuote(_)) => quotes += 1,
+            Event::End(TagEnd::BlockQuote(_)) => quotes -= 1,
             _ => {}
         }
     }
@@ -151,6 +157,20 @@ fn address(text: &str, from: usize, to: usize) -> Range<usize> {
     }
     let end = part.find(char::is_whitespace).unwrap_or(part.len());
     start..start + end
+}
+
+/// In a quote, a line starts with a `>` that ends no tag. Spaces take their
+/// place, so everything else stays where it is.
+fn without_quotes(html: &str, quotes: usize) -> String {
+    let mut lines = html.split_inclusive('\n');
+    let mut plain = lines.next().unwrap_or_default().to_string();
+    for line in lines {
+        let rest = line.trim_start_matches([' ', '\t', '>']);
+        let start = &line[..line.len() - rest.len()];
+        plain += &start.replacen('>', " ", quotes);
+        plain += rest;
+    }
+    plain
 }
 
 /// The address in an attribute, when it has one that stands in quotes.
@@ -237,6 +257,14 @@ mod tests {
             (
                 "<p>\n<img\n  src=\"x.png\"\n>\n</p>",
                 format!("<p>\n<img\n  src=\"{RAW}/docs/x.png\"\n>\n</p>"),
+            ),
+            (
+                "> <p>\n> <img\n>   src=\"x.png\"\n> >\n> </p>",
+                format!("> <p>\n> <img\n>   src=\"{RAW}/docs/x.png\"\n> >\n> </p>"),
+            ),
+            (
+                "> > a <img\n> > src=\"x.png\">",
+                format!("> > a <img\n> > src=\"{RAW}/docs/x.png\">"),
             ),
             (
                 "<source srcset=\"x.png 2x\">",
