@@ -26,9 +26,10 @@ pub fn search(
 ) -> Vec<Item> {
     let query = Query::parse(text);
     let words = query.words().map(str::to_lowercase).collect::<Vec<_>>();
-    let asked = query.terms.iter().any(|term| {
-        !term.not && matches!(&term.test, Test::Kind(kinds) if kinds.iter().any(|one| one == kind::BRANCH))
-            || !term.not && matches!(&term.test, Test::Is(one) if one == kind::BRANCH)
+    let asked = query.terms.iter().filter(|term| !term.not).any(|term| match &term.test {
+        Test::Kind(kinds) => kinds.iter().any(|one| one == kind::BRANCH),
+        Test::Is(one) => one == kind::BRANCH,
+        _ => false,
     });
     if !asked && !words.iter().any(|word| word.chars().count() >= LETTERS) {
         return Vec::new();
@@ -63,10 +64,8 @@ pub fn search(
         let Some(parent) = items.get(id) else {
             continue;
         };
-        let mut above = Vec::from_iter(
-            parent.prefix.as_ref().map(|prefix| prefix.trim_end_matches('/').to_string()),
-        );
-        above.push(parent.name.clone());
+        let prefix = parent.prefix.as_ref().map(|prefix| prefix.trim_end_matches('/').to_string());
+        let above = Vec::from_iter(prefix.into_iter().chain([parent.name.clone()]));
         let around = Around { now: 0, sources: &sources, above: &above };
         let place = above.join("/").to_lowercase();
         let fits = |branch: &str| {

@@ -3,15 +3,17 @@
 use super::walk::{Kind, Node, Walk};
 use crate::{
     files::paths,
-    git::dirty,
-    git::read::{Checkout, Head, Layout, Repo},
+    git::{
+        dirty,
+        read::{modified, name, Checkout, Head, Layout, Repo},
+    },
 };
 use navgator_core::{
     item::{flag, kind, Item, ItemId},
     plugin::Cancel,
 };
 use std::{
-    collections::{HashMap, HashSet},
+    collections::{BTreeMap, HashMap, HashSet},
     fs,
     path::Path,
     sync::atomic::{AtomicUsize, Ordering},
@@ -55,17 +57,13 @@ pub fn all(walk: &Walk, cancel: &Cancel) -> Vec<Item> {
         }
         found
     };
-    let mut found = thread::scope(|scope| {
+    let found = thread::scope(|scope| {
         let readers = (0..READERS).map(|_| scope.spawn(work)).collect::<Vec<_>>();
-        let found = readers.into_iter().flat_map(|reader| {
-            // A panic here is a bug; do not turn it into a short list.
-            reader.join().expect("no reader panics")
-        });
-        found.collect::<Vec<_>>()
+        // A panic here is a bug; do not turn it into a short list.
+        let found = readers.into_iter().flat_map(|reader| reader.join().expect("no reader panics"));
+        found.collect::<BTreeMap<_, _>>()
     });
-    found.sort_by_key(|(at, _)| *at);
-    let items = found.into_iter().flat_map(|(_, items)| items);
-    let mut items = items.collect::<Vec<_>>();
+    let mut items = found.into_values().flatten().collect::<Vec<_>>();
     count_groups(&mut items);
     items
 }
@@ -116,11 +114,7 @@ pub fn of_repo(repo: &Repo, place: &Place) -> Vec<Item> {
     let mut checkouts = Vec::from_iter(repo.own());
     checkouts.extend(linked.unwrap_or_default());
 
-    let layout = match repo.layout {
-        Layout::Clone => "clone",
-        Layout::Container | Layout::Bare => "bare",
-    };
-    fact(&mut item, "layout", layout);
+    fact(&mut item, "layout", if repo.layout == Layout::Clone { "clone" } else { "bare" });
     if let Some(remote) = repo.remote() {
         item.url = remote.page();
         item.same_as = vec![remote.same_as()];
@@ -138,7 +132,7 @@ pub fn of_repo(repo: &Repo, place: &Place) -> Vec<Item> {
         // Its worktrees say when something changed. Without one, the last
         // fetch does.
         None if checkouts.is_empty() => {
-            item.changed = crate::git::read::modified(&repo.common);
+            item.changed = modified(&repo.common);
         }
         None => {}
     }
@@ -149,11 +143,7 @@ pub fn of_repo(repo: &Repo, place: &Place) -> Vec<Item> {
 }
 
 fn of_worktree(repo: &Repo, checkout: &Checkout) -> Item {
-    let place = Place {
-        name: crate::git::read::name(&checkout.path),
-        parent: Some(id(&repo.root)),
-        prefix: None,
-    };
+    let place = Place { name: name(&checkout.path), parent: Some(id(&repo.root)), prefix: None };
     let mut item = local(&checkout.path, kind::WORKTREE, &place);
     look_inside(&mut item, &checkout.path);
     on_checkout(&mut item, checkout);
@@ -161,11 +151,9 @@ fn of_worktree(repo: &Repo, checkout: &Checkout) -> Item {
         item.flags.insert("locked".to_string());
     }
     let remote = repo.remote();
-    let branch = checkout.branch().filter(|branch| {
-        // Only when the branch is there under this name.
-        let there = repo.upstream(branch);
-        there.is_some_and(|(_, there)| there == *branch)
-    });
+    // Only when the branch is there under this name.
+    let is_there = |branch: &&str| repo.upstream(branch).is_some_and(|(_, there)| there == *branch);
+    let branch = checkout.branch().filter(is_there);
     // Without a branch on the remote, it still belongs to its repo there.
     item.url = remote.and_then(|remote| match branch {
         Some(branch) => remote.branch_page(branch),
@@ -189,7 +177,7 @@ fn on_checkout(item: &mut Item, checkout: &Checkout) {
 
 pub fn of_folder(path: &Path, word: &str, place: &Place) -> Item {
     let mut item = local(path, word, place);
-    item.changed = crate::git::read::modified(path);
+    item.changed = modified(path);
     if word == kind::FOLDER {
         look_inside(&mut item, path);
     }
@@ -203,9 +191,8 @@ fn local(path: &Path, word: &str, place: &Place) -> Item {
     item.path = Some(path.to_string_lossy().into_owned());
     item.flags.insert(flag::LOCAL.to_string());
     let created = fs::metadata(path).and_then(|facts| facts.created()).ok();
-    item.created = created
-        .and_then(|time| time.duration_since(UNIX_EPOCH).ok())
-        .map(|time| time.as_secs() as i64);
+    let since = created.and_then(|time| time.duration_since(UNIX_EPOCH).ok());
+    item.created = since.map(|time| time.as_secs() as i64);
     item
 }
 
@@ -283,14 +270,10 @@ fn count_groups(items: &mut [Item]) {
         let Some(group) = groups.remove(&item.id) else {
             continue;
         };
-        let mut parts = Vec::new();
-        if group.repos > 0 {
-            parts.push(paths::count(group.repos, "repo"));
-        }
-        if group.others > 0 {
-            let word = if group.repos > 0 { "other" } else { "folder" };
-            parts.push(paths::count(group.others, word));
-        }
+        let word = if group.repos > 0 { "other" } else { "folder" };
+        let parts = [(group.repos, "repo"), (group.others, word)];
+        let parts = parts.into_iter().filter(|(count, _)| *count > 0);
+        let parts = parts.map(|(count, word)| paths::count(count, word)).collect::<Vec<_>>();
         item.about = Some(parts.join(", "));
         // The folder has the name of an owner, and holds a repo of that owner.
         let end = format!("/{}", item.name.to_lowercase());

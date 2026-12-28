@@ -19,6 +19,7 @@ use navgator_core::{
     host::Host,
     item::{flag, kind, Item},
     plugin::Cancel,
+    sync::Held,
 };
 use std::{
     collections::{HashMap, HashSet},
@@ -150,10 +151,7 @@ pub(super) fn follow(host: &Arc<Host>) {
     // Each works for itself, so a repo that takes long holds up nobody.
     for number in 0..AT_ONCE {
         let (host, desk) = (Arc::downgrade(host), Arc::clone(&desk));
-        thread::Builder::new()
-            .name(format!("navgator-status-{number}"))
-            .spawn(move || work(&host, flags, &desk))
-            .expect("the system starts a thread");
+        super::start(&format!("navgator-status-{number}"), move || work(&host, flags, &desk));
     }
 }
 
@@ -194,8 +192,10 @@ impl Desk {
         let plan = Plan::of(&host.catalog(), flags, &self.paces, &self.busy, now);
         self.tell(host, &plan);
         let clock = Instant::now();
-        if clock.saturating_duration_since(self.saved) >= SAVE {
-            let event = clock.saturating_duration_since(self.saved_event) >= SAVE_EVENT;
+        // The start can be a time to come.
+        let since = |time: Instant| clock.saturating_duration_since(time);
+        if since(self.saved) >= SAVE {
+            let event = since(self.saved_event) >= SAVE_EVENT;
             flags.save(event);
             self.saved = clock;
             if event {
@@ -248,15 +248,13 @@ impl Desk {
         self.next_tell = clock + TELL;
         let paths = new.iter().map(|(path, _)| path.clone());
         host.refresh(&paths.collect::<Vec<_>>());
-        let new = new.into_iter();
-        self.told.extend(new.map(|(path, dirty)| (path, (dirty, clock))));
+        self.told.extend(new.into_iter().map(|(path, dirty)| (path, (dirty, clock))));
     }
 
     /// `answer` has the flag and whether it is another one than before.
     fn put_back(&mut self, task: Task, answer: Option<(bool, bool)>) {
         self.busy.remove(&task.path);
-        let last = self.paces.get(&task.path);
-        let last = last.filter(|pace| pace.changed == task.changed);
+        let last = self.paces.get(&task.path).filter(|pace| pace.changed == task.changed);
         let double = last.map(|pace| pace.gap * 2);
         let gap = match answer {
             None => double.unwrap_or(DIRTY).clamp(DIRTY, FAILED),
@@ -271,18 +269,17 @@ impl Desk {
 
 fn work(host: &Weak<Host>, flags: &Flags, desk: &Mutex<Desk>) {
     // The start time says when the first look may be.
-    let lock = || desk.lock().unwrap_or_else(|bad| bad.into_inner());
-    thread::sleep(lock().next_tell.saturating_duration_since(Instant::now()));
+    thread::sleep(desk.held().next_tell.saturating_duration_since(Instant::now()));
     let mut rings = 0;
     loop {
         let next = match host.upgrade() {
-            Some(host) => lock().next(&host, flags),
+            Some(host) => desk.held().next(&host, flags),
             None => return flags.save(true),
         };
         match next {
             Next::Look(task) => {
                 let answer = look(&task, flags);
-                lock().put_back(task, answer);
+                desk.held().put_back(task, answer);
             }
             Next::Wait(limit) => rings = flags.wait(rings, limit),
         }
@@ -293,17 +290,12 @@ fn look(task: &Task, flags: &Flags) -> Option<(bool, bool)> {
     let before = flags.is_dirty(&task.path);
     let began = crate::files::paths::now();
     flags.begin(&task.path);
-    match dirty::look(Path::new(&task.path), &Cancel::default()) {
-        Ok(dirty) => {
-            flags.learn(&task.path, dirty, task.changed, began);
-            Some((dirty, dirty != before))
-        }
-        Err(_) => {
-            // The answer is as old as before.
-            flags.still_old(&task.path);
-            None
-        }
-    }
+    let Ok(dirty) = dirty::look(Path::new(&task.path), &Cancel::default()) else {
+        flags.still_old(&task.path);
+        return None;
+    };
+    flags.learn(&task.path, dirty, task.changed, began);
+    Some((dirty, dirty != before))
 }
 
 #[cfg(test)]

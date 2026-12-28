@@ -25,7 +25,7 @@ impl Host {
     fn ask(&mut self, changed: &[&Path], search: Option<&str>) -> Answer {
         let events = Arc::new(Mutex::new(Vec::new()));
         let put = Arc::clone(&events);
-        let sink = Sink::new(Cancel::default(), move |event| lock(&put).push(event));
+        let sink = Sink::new(Cancel::default(), move |event| put.held().push(event));
         let changed = changed.iter().map(|path| path.to_string_lossy().into_owned());
         let scan = Scan {
             source: "code".to_string(),
@@ -37,7 +37,7 @@ impl Host {
         self.folders.scan(&scan, sink);
         let mut answer = Answer { put: Vec::new(), gone: 0, problem: None };
         let mut done = false;
-        for event in std::mem::take(&mut *lock(&events)) {
+        for event in std::mem::take(&mut *events.held()) {
             match event {
                 Event::Item(Batch::Put(items)) => {
                     for item in items {
@@ -291,11 +291,11 @@ fn a_group_shows_its_projects() {
         let put = Arc::clone(&docs);
         let sink = Sink::new(Cancel::default(), move |event| {
             if let Event::Item(doc) = event {
-                lock(&put).push(doc);
+                put.held().push(doc);
             }
         });
         folders.preview(&group, "summary", sink);
-        let doc: Doc = lock(&docs).pop().expect("a preview");
+        let doc: Doc = docs.held().pop().expect("a preview");
         serde_json::to_string(&doc).expect("JSON")
     };
     let warm = show(&host.folders);

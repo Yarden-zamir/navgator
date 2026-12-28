@@ -1,7 +1,7 @@
 //! Follows the user's own files: the config, the themes, the plugins, and the
 //! tags and notes. What an editor or the command line saves there shows at once.
 
-use super::{events::Stream, Bell, News, LATENCY};
+use super::{events::Stream, start, watch, Bell, News};
 use crate::{external, files::paths};
 use navgator_core::{
     config::FILE,
@@ -18,7 +18,6 @@ use std::{
         mpsc::{self, Receiver, RecvTimeoutError, Sender},
         Arc, Weak,
     },
-    thread,
     time::Duration,
 };
 
@@ -71,19 +70,13 @@ fn folders(config: &Path, user: &Path) -> Vec<PathBuf> {
         near.map(Path::to_path_buf)
     };
     let file = paths::real(&config.join(FILE));
-    let mut all = BTreeSet::new();
-    all.extend(there(config));
-    all.extend(there(user));
-    all.extend(file.parent().and_then(there));
-    all.extend(there(&config.join("themes")));
-    all.extend(inside(&config.join("themes")).filter_map(|path| {
-        let real = paths::real(&path);
-        there(real.parent()?)
-    }));
+    let themes = config.join("themes");
+    let one = [there(config), there(user), file.parent().and_then(there), there(&themes)];
+    let mut all = BTreeSet::from_iter(one.into_iter().flatten());
+    all.extend(inside(&themes).filter_map(|path| there(paths::real(&path).parent()?)));
     all.extend(inside(&config.join(FOLDER)).filter_map(|path| there(&path)));
     // A folder covers what is below it.
-    let covered =
-        |path: &PathBuf| path.ancestors().skip(1).any(|above| all.contains(&above.to_path_buf()));
+    let covered = |path: &PathBuf| path.ancestors().skip(1).any(|above| all.contains(above));
     all.iter().filter(|path| !covered(path)).cloned().collect()
 }
 
@@ -100,23 +93,12 @@ pub fn follow_config(host: &Arc<Host>, config: &Path) {
     let places = (config, PathBuf::from(user));
     let watched = folders(&places.0, &places.1);
     let seen = Seen::now(&places.0, &places.1);
-    thread::Builder::new()
-        .name("navgator-config".to_string())
-        .spawn(move || {
-            let stream = watch(&watched, &send);
-            // Something can have changed before the stream was there.
-            let _ = send.send(News::Config);
-            work(&host, &places, &news, &send, (watched, stream), seen);
-        })
-        .expect("the system starts a thread");
-}
-
-fn watch(folders: &[PathBuf], send: &Sender<News>) -> Option<Stream> {
-    let send = send.clone();
-    Stream::new(folders, LATENCY, None, move |events| {
-        // The thread is gone only when nobody needs the news.
-        let _ = send.send(News::Changed(events));
-    })
+    start("navgator-config", move || {
+        let stream = watch(&watched, None, &send);
+        // Something can have changed before the stream was there.
+        let _ = send.send(News::Config);
+        work(&host, &places, &news, &send, (watched, stream), seen);
+    });
 }
 
 fn work(
@@ -160,7 +142,7 @@ fn work(
         seen = now;
         let folders = folders(config, user);
         if folders != watched {
-            stream = watch(&folders, send);
+            stream = watch(&folders, None, send);
             watched = folders;
             // What changed before the new stream began came to nobody.
             let _ = send.send(News::Config);
@@ -174,7 +156,7 @@ mod tests {
     use super::*;
     use crate::world::Mac;
     use navgator_core::starter;
-    use std::{sync::Mutex, time::Instant};
+    use std::{sync::Mutex, thread, time::Instant};
 
     fn until(what: &str, done: impl Fn() -> bool) {
         let start = Instant::now();
