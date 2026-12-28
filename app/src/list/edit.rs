@@ -178,8 +178,8 @@ impl ListPane {
             let found = found.into_iter().take(SUGGESTED);
             edit.suggestions = found.map(|(tag, count)| (tag.clone(), count)).collect();
             edit.picked = None;
-            self.show_editor();
         }
+        self.show_editor();
         cx.notify();
     }
 

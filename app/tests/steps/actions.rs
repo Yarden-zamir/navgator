@@ -107,6 +107,17 @@ rank = 7
     }
 }
 
+pub fn edits_a_hidden_one(ui: &mut Ui) {
+    let own = "[[actions]]\nid = \"deploy\"\nlabel = \"Deploy\"\nrun = [\"ls\"]";
+    ui.config(&format!("\n{own}\n\n[action_overrides.\"yours:deploy\"]\nhide = true\n"));
+    ui.keys("cmd-k");
+    ui.with(|shell, window, cx| shell.do_action(ActionDo::ShowHidden, window, cx));
+    ui.settle();
+    ui.text("deploy");
+    ui.keys("cmd-e");
+    assert!(editing(ui), "{}", ui.toast());
+}
+
 pub fn action_editor(ui: &mut Ui) {
     let field =
         |ui: &mut Ui| editor(ui, |editor| editor.fields.field().expect("a field").plan.key.clone());

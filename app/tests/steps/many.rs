@@ -2,7 +2,10 @@
 
 use crate::{end, take, Ui};
 use gpui::{point, px, Modifiers, MouseButton};
-use navgator_core::plugin::{Effect, Outcome};
+use navgator_core::{
+    plugin::{Effect, Outcome, Sink, Step},
+    problem::Problem,
+};
 use navgator_demo::id;
 
 /// Let every action that waits come to its end.
@@ -131,6 +134,37 @@ pub fn fails(ui: &mut Ui) {
     ui.read_toast();
     ui.keys("enter");
     assert_eq!(ui.ran().len(), 2, "both once more");
+}
+
+/// What failed before the user stopped the rest stays a failure, and a second
+/// try for the one that is left is still one for a batch.
+pub fn fails_in_part(ui: &mut Ui) {
+    let start = |ui: &mut Ui| {
+        ui.fresh();
+        ui.keys("down shift-down");
+        ui.start("slow");
+        take(&ui.plugin.waiting)
+    };
+    let fail = |sink: &Sink<Step>| sink.done(Err(Problem::new("No network")));
+    let runs = start(ui);
+    fail(&runs[0]);
+    ui.settle();
+    ui.with(|shell, window, cx| shell.stop_shown(window, cx));
+    end(&runs[1], Outcome::default());
+    ui.settle();
+    assert_eq!(ui.toast(), "Fetch failed for 1 of 2");
+
+    let runs = start(ui);
+    fail(&runs[0]);
+    end(&runs[1], Outcome::default());
+    ui.settle();
+    ui.read_toast();
+    ui.keys("enter");
+    let again = take(&ui.plugin.waiting);
+    assert_eq!(again.len(), 1);
+    fail(&again[0]);
+    ui.settle();
+    assert_eq!(ui.toast(), "Fetch failed for 1 of 1");
 }
 
 pub fn stop(ui: &mut Ui) {

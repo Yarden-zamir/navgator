@@ -320,7 +320,8 @@ impl Shell {
                 .title("Read why")
                 .on_click(cx.listener(move |this, _, window, cx| {
                     let again = vec![Job::new(Action::command(Command::Refresh), None)];
-                    let failure = Failure { problem: problem.clone(), item: None, again };
+                    let failure =
+                        Failure { problem: problem.clone(), item: None, again, together: false };
                     this.show_overlay(Overlay::Problem(failure), window, cx);
                 }))
         };

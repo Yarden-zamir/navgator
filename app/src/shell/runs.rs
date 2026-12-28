@@ -88,6 +88,8 @@ pub struct Run {
     /// What the user had done when it began, and whether they saw the panel.
     began: (u64, bool),
     stopped: bool,
+    /// For several items, or for those of them that failed.
+    together: bool,
     /// The form that started it, for another try. The dialog of the run took
     /// its place.
     form: Option<Box<Form>>,
@@ -209,15 +211,17 @@ impl Shell {
     pub(super) fn try_again(
         &mut self,
         mut jobs: Vec<Job>,
+        together: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        match jobs.len() {
-            0 => {}
-            1 => self.start(jobs.remove(0), window, cx),
-            _ => {
-                self.run_jobs(jobs, window, cx);
+        if together {
+            let id = self.run_jobs(jobs, window, cx);
+            if let Some(run) = self.runs.get_mut(&id) {
+                run.together = true;
             }
+        } else if let Some(job) = jobs.pop() {
+            self.start(job, window, cx);
         }
     }
 
@@ -232,11 +236,13 @@ impl Shell {
             self.say("None of them has this action now", cx);
             return id;
         }
+        let count = jobs.len();
         let tasks = jobs.into_iter().map(|job| Task { job, ..Task::default() });
         let run = Run {
             tasks: tasks.collect(),
             began: (self.list.read(cx).deeds, self.visible),
             stopped: false,
+            together: count > 1,
             form: None,
         };
         self.runs.insert(id, run);
@@ -282,7 +288,7 @@ impl Shell {
     ) {
         let (run, at) = id;
         let Some(run) = self.runs.get_mut(&run) else { return };
-        let (alone, stopped) = (run.tasks.len() == 1, run.stopped);
+        let (alone, stopped) = (!run.together, run.stopped);
         let task = &mut run.tasks[at];
         match event {
             Event::Item(Step::Say(text)) => task.messages.push(text),
@@ -383,6 +389,8 @@ impl Shell {
         match result {
             Ok(said) if !said.is_empty() => task.outcome.say = said,
             Ok(_) => {}
+            // What the user stopped is no failure of a batch.
+            Err(_) if run.stopped && run.together => {}
             Err(problem) => task.problem = Some(problem),
         }
         if let Some(item) = item {
@@ -396,7 +404,7 @@ impl Shell {
             return cx.notify();
         }
         let awaited = self.is_awaited(id, &run, cx);
-        if run.tasks.len() > 1 {
+        if run.together {
             if self.shows(id) {
                 self.close(window, cx);
             }
@@ -489,7 +497,7 @@ impl Shell {
         } else {
             let job = run.tasks.remove(0).job;
             let again = vec![job.clone().again()];
-            let failure = Failure { problem, item: job.item, again };
+            let failure = Failure { problem, item: job.item, again, together: false };
             if !awaited {
                 if self.shows(id) {
                     self.close(window, cx);
@@ -506,8 +514,7 @@ impl Shell {
     fn all_ended(&mut self, run: Run, awaited: bool, window: &mut Window, cx: &mut Context<Self>) {
         let all = run.tasks.len();
         let Action { label, stay, .. } = run.tasks[0].job.action.clone();
-        let failed = run.tasks.into_iter().filter(|_| !run.stopped);
-        let failed = failed.filter_map(|task| Some((task.problem?, task.job)));
+        let failed = run.tasks.into_iter().filter_map(|task| Some((task.problem?, task.job)));
         let (problems, again): (Vec<_>, Vec<_>) = failed.unzip();
         if !again.is_empty() {
             let lines = problems.iter().zip(&again).take(NAMED).map(|(problem, job)| {
@@ -517,7 +524,7 @@ impl Shell {
             let problem = Problem::new(format!("{label} failed for {} of {all}", again.len()))
                 .because(lines.collect::<Vec<_>>().join("\n"))
                 .try_again();
-            return self.fail(Failure { problem, item: None, again }, cx);
+            return self.fail(Failure { problem, item: None, again, together: true }, cx);
         }
         let end = if run.stopped { "then stopped" } else { "done" };
         self.say(format!("{label}: {all} {end}"), cx);

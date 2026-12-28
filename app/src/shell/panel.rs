@@ -153,7 +153,7 @@ impl Shell {
         item: Option<Arc<Item>>,
         cx: &mut Context<Self>,
     ) {
-        self.fail(Failure { problem, item, again: Vec::new() }, cx);
+        self.fail(Failure { problem, item, again: Vec::new(), together: false }, cx);
     }
 
     pub(super) fn fail(&mut self, failure: Failure, cx: &mut Context<Self>) {

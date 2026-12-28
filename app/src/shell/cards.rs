@@ -261,12 +261,12 @@ impl Shell {
         ui: &Ui,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let (this, jobs) = (cx.weak_entity(), failure.again.clone());
+        let (this, jobs, together) = (cx.weak_entity(), failure.again.clone(), failure.together);
         let again = (!jobs.is_empty()).then(|| {
             Box::new(move |window: &mut Window, cx: &mut App| {
                 let _ = this.update(cx, |this, cx| {
                     this.close(window, cx);
-                    this.try_again(jobs.clone(), window, cx);
+                    this.try_again(jobs.clone(), together, window, cx);
                 });
             }) as Box<dyn Fn(&mut Window, &mut App)>
         });

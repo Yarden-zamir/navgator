@@ -18,6 +18,9 @@ pub struct Failure {
     pub item: Option<Arc<Item>>,
     /// What to start for another try.
     pub again: Vec<Job>,
+    /// They ran together, and do so once more, also when one is left. The user
+    /// said yes to them already.
+    pub together: bool,
 }
 
 pub enum Overlay {
@@ -133,11 +136,11 @@ impl Shell {
             }
             Some(Overlay::Confirm(_)) if pick => self.confirm(window, cx),
             Some(Overlay::Problem(failure)) if pick => {
-                let Failure { problem, item, again } = failure.clone();
+                let Failure { problem, item, again, together } = failure.clone();
                 self.close(window, cx);
                 match problem.fixes.into_iter().next() {
                     Some(fix) => self.start(Job::new(fix, item), window, cx),
-                    None if problem.again => self.try_again(again, window, cx),
+                    None if problem.again => self.try_again(again, together, window, cx),
                     None => {}
                 }
             }

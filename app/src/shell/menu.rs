@@ -84,10 +84,13 @@ pub(super) fn parts(parts: impl IntoIterator<Item = Vec<Choice>>) -> Vec<Choice>
 
 /// The action of the user that a choice starts.
 fn own_action(choice: &Choice) -> Option<&Action> {
-    match &choice.pick {
-        Pick::Does(Does::Action(action, _)) if action.plugin == user::ID => Some(action),
-        _ => None,
-    }
+    let action = match &choice.pick {
+        Pick::Does(Does::Action(action, _)) => &**action,
+        // The row of a hidden one shows it again.
+        Pick::Action(ActionDo::Hide(action, _)) => action,
+        _ => return None,
+    };
+    Some(action).filter(|action| action.plugin == user::ID)
 }
 
 /// What finds a choice in the menu of actions.
