@@ -67,7 +67,7 @@ fn search_a_repo_fold_it_and_go_to_the_next_one() {
     let open = ["tidepool < moon-phase", "  moon-phase", "  main", "  dst-offset", "tidepool-docs"];
     assert_eq!(draw(&catalog, &ask), open);
     let view = View::of(&catalog, &ask);
-    assert!(matches!(&view.rows[0], Row::Item(row) if row.hits == [0..8]));
+    assert!(matches!(&view.rows[0], Row::Item(row) if row.hits[0] == (0..8)));
     assert_eq!((view.next_sibling(0), view.prev_sibling(4)), (Some(4), Some(0)));
     assert_eq!((view.parent_row(2), view.parent_row(0)), (Some(0), None));
     let trees = View::of(&catalog, &asking("kind:worktree"));

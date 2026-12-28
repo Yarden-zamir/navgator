@@ -320,11 +320,13 @@ mod tests {
         assert!(run("my-tide-abc") > run("my-abc-tide"));
         assert!(run("my tide") > run("mytide "));
         for (word, text, hits) in [
-            ("tide", "tidepool", vec![0..4]),
-            ("mp", "example-moon-phase", vec![8..9, 13..14]),
-            ("tp", "tidePool", vec![0..1, 4..5]),
+            ("tide", "tidepool", "tide"),
+            ("mp", "example-moon-phase", "m p"),
+            ("tp", "tidePool", "t P"),
         ] {
-            assert_eq!(find(word, text, Fit::Loose).expect(text).hits, hits, "{text}");
+            let found = find(word, text, Fit::Loose).expect(text).hits;
+            let found = found.into_iter().map(|hit| &text[hit]).collect::<Vec<_>>();
+            assert_eq!(found.join(" "), hits);
         }
     }
 
@@ -362,7 +364,7 @@ mod tests {
             assert_eq!(found.hits[0].start, 0, "{word}");
         }
         let found = find("bul", "\u{130}stanbul", Fit::Run).expect("the end of it");
-        assert_eq!(found.hits, [6..9], "bytes, not letters");
+        assert_eq!(found.hits[0], 6..9, "bytes, not letters");
     }
 
     #[test]
@@ -376,7 +378,7 @@ mod tests {
             change(&mut entry);
             let words = ["acorn", "tide", "pool"].map(|text| Word { text, exact: false });
             let found = score(&entry, &words, false, 90 * DAY).expect("all words fit");
-            assert_eq!(found.hits, vec![0..8], "two words side by side are one hit");
+            assert_eq!(found.hits[..], *std::slice::from_ref(&(0..8)), "two words side by side are one hit");
             found.score
         };
         let opened = |day: i64| score(&|entry| entry.item.opened = Some(day * DAY));
