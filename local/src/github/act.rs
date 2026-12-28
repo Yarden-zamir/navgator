@@ -97,7 +97,8 @@ pub fn run(
         Spot::Repo(full) => full,
     };
     let star = |method, title: String, say: &str| {
-        api.change(&title, method, &format!("user/starred/{full}"), None, &sink.cancel)?;
+        let path = format!("user/starred/{full}");
+        api.about(&title, &sink.cancel).change(method, &path, None)?;
         Ok(Outcome::say(say).changed([id(&full).to_string()]))
     };
     match action {
@@ -164,7 +165,7 @@ impl Numbered {
             return Ok(node);
         }
         let title = format!("Cannot read {word} #{number}");
-        api.ask(&title, &format!("repos/{full}/{path}/{number}"), cancel)
+        api.about(&title, cancel).get(&format!("repos/{full}/{path}/{number}"))
     }
 
     /// The branch of the worktree, in the words of git.
@@ -241,7 +242,7 @@ pub fn suggest(
         }
     }
     let title = format!("No list of the {}s of {full}", what.names().0);
-    let list = api.ask(&title, &path, &sink.cancel)?;
+    let list = api.about(&title, &sink.cancel).get(&path)?;
     if known.is_none_or(|kept| kept.body != list) {
         show(&list);
     }

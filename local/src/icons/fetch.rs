@@ -1,6 +1,6 @@
 //! Downloads pictures and finds the favicon of a site.
 
-use crate::address;
+use crate::{address, html};
 use objc2_foundation::{NSData, NSString, NSURL};
 use std::{
     io,
@@ -120,34 +120,27 @@ fn ask(url: &Url, private: bool, resolve: Resolve) -> Result<Answer, Miss> {
 }
 
 pub(super) fn picture(url: &str, px: u32) -> Result<Vec<u8>, Miss> {
-    let mut url = address::web(url).ok_or(Miss::Gone)?;
-    if address::is_private(&url) {
-        return Err(Miss::Gone);
-    }
+    let mut url = address::web(url).filter(|url| !address::is_private(url)).ok_or(Miss::Gone)?;
     if is_avatar(&url) {
         // GitHub makes the small picture, so we do not load the large one.
-        let others = url
-            .query_pairs()
-            .filter(|(name, _)| name != "s" && name != "size")
-            .map(|(name, value)| (name.into_owned(), value.into_owned()))
-            .collect::<Vec<_>>();
-        url.query_pairs_mut()
-            .clear()
-            .extend_pairs(others)
-            .append_pair("s", &px.max(64).to_string());
+        let all = url.query_pairs().into_owned();
+        let others = all.filter(|(name, _)| name != "s" && name != "size").collect::<Vec<_>>();
+        let size = px.max(64).to_string();
+        url.query_pairs_mut().clear().extend_pairs(others).append_pair("s", &size);
     }
     get(&url).map(|got| got.bytes)
 }
 
 /// A picture in a text. Loading it tells its server who reads the text, so only
 /// GitHub counts, which has the text itself.
-pub(super) fn photo(url: &Url) -> Result<Vec<u8>, Miss> {
-    let host = url.host_str().unwrap_or_default();
-    let known = host == "github.com" || host.ends_with(".githubusercontent.com");
-    if url.scheme() != "https" || !known {
-        return Err(Miss::Gone);
-    }
-    get(url).map(|got| got.bytes)
+pub(super) fn photo(url: &str) -> Result<Vec<u8>, Miss> {
+    let is_known = |url: &Url| {
+        let host = url.host_str().unwrap_or_default();
+        let is_github = host == "github.com" || host.ends_with(".githubusercontent.com");
+        url.scheme() == "https" && is_github
+    };
+    let url = address::web(url).filter(is_known).ok_or(Miss::Gone)?;
+    get(&url).map(|got| got.bytes)
 }
 
 pub(super) fn is_avatar(url: &Url) -> bool {
@@ -159,19 +152,14 @@ pub(super) fn is_avatar(url: &Url) -> bool {
 pub(super) fn favicon<T>(
     site: &str,
     px: u32,
-    use_it: impl Fn(&[u8]) -> Option<T>,
+    use_it: impl Fn(&[u8]) -> Result<T, Miss>,
 ) -> Result<T, Miss> {
-    let site = address::web(site).ok_or(Miss::Gone)?;
-    let page = get(&site)?;
+    let page = get(&address::web(site).ok_or(Miss::Gone)?)?;
     let private = address::is_private(&page.from);
-    let html = String::from_utf8_lossy(&page.bytes);
-    let mut wanted = links(&html, px)
-        .into_iter()
-        .filter_map(|href| page.from.join(&href).ok())
-        .collect::<Vec<_>>();
-    wanted.extend(page.from.join("/favicon.ico").ok());
+    let mut wanted = links(&String::from_utf8_lossy(&page.bytes), px);
+    wanted.push("/favicon.ico".to_string());
     let mut miss = Miss::Gone;
-    for url in wanted {
+    for url in wanted.iter().filter_map(|link| page.from.join(link).ok()) {
         let bytes = if url.scheme() == "data" {
             data(&url)
         } else if address::is_private(&url) && !private {
@@ -179,14 +167,10 @@ pub(super) fn favicon<T>(
         } else {
             get(&url).map(|got| got.bytes)
         };
-        match bytes {
-            Ok(bytes) => {
-                if let Some(used) = use_it(&bytes) {
-                    return Ok(used);
-                }
-            }
-            Err(Miss::Later) => miss = Miss::Later,
+        match bytes.and_then(|bytes| use_it(&bytes)) {
             Err(Miss::Gone) => {}
+            Err(Miss::Later) => miss = Miss::Later,
+            used => return used,
         }
     }
     Err(miss)
@@ -194,90 +178,43 @@ pub(super) fn favicon<T>(
 
 /// A picture that is written into its address.
 fn data(url: &Url) -> Result<Vec<u8>, Miss> {
-    debug_assert_eq!(url.scheme(), "data");
     let url = NSURL::URLWithString(&NSString::from_str(url.as_str())).ok_or(Miss::Gone)?;
     NSData::dataWithContentsOfURL(&url).map(|data| data.to_vec()).ok_or(Miss::Gone)
 }
 
 /// The addresses in the `<link rel="icon">` tags, best for `px` first.
-fn links(html: &str, px: u32) -> Vec<String> {
-    let lower = html.to_ascii_lowercase();
-    let mut found = Vec::new();
-    let mut at = 0;
-    while let Some(start) = lower[at..].find("<link").map(|start| at + start + 5) {
-        let tag = attributes(&html[start..]);
-        at = start;
-        let get =
-            |name: &str| tag.iter().find(|(have, _)| have == name).map(|(_, value)| value.as_str());
-        let rel = get("rel").unwrap_or_default().to_ascii_lowercase();
+fn links(page: &str, px: u32) -> Vec<String> {
+    let icons = html::tags(page, "link").filter_map(|tag| {
+        let tag = html::attributes(page, tag);
+        let get = |name: &str| {
+            let (_, value) = tag.iter().find(|(have, _)| have == name)?;
+            Some(page[value.clone()].replace("&amp;", "&"))
+        };
+        let words = |name: &str| get(name).unwrap_or_default().to_ascii_lowercase();
+        let rel = words("rel");
         let touch = rel.split_whitespace().any(|word| word.starts_with("apple-touch-icon"));
         if !touch && !rel.split_whitespace().any(|word| word == "icon") {
-            continue;
+            return None;
         }
-        let Some(href) = get("href").filter(|href| !href.is_empty()) else {
-            continue;
-        };
-        let size = get("sizes")
-            .unwrap_or_default()
-            .to_ascii_lowercase()
-            .split_whitespace()
-            .filter_map(|size| size.split('x').next()?.parse::<u32>().ok())
-            .max()
-            .unwrap_or(if touch { 180 } else { 32 });
-        let drawn = href.contains(".svg") || get("type") == Some("image/svg+xml");
+        let href = get("href").filter(|href| !href.is_empty())?;
+        let sizes = words("sizes");
+        let sizes =
+            sizes.split_whitespace().filter_map(|size| size.split('x').next()?.parse().ok());
+        let size = sizes.max().unwrap_or(if touch { 180 } else { 32 });
         // A picture for a dark browser bar can be white.
-        let special = get("media").is_some_and(|media| media.contains("dark"));
-        let fit = match (drawn, size >= px) {
-            (true, _) => 0,
-            (false, true) => size,
-            (false, false) => 10_000 - size.min(9_000),
+        let special = words("media").contains("dark");
+        let fit = if href.contains(".svg") || words("type") == "image/svg+xml" {
+            0
+        } else if size >= px {
+            size
+        } else {
+            10_000 - size.min(9_000)
         };
-        found.push(((special, fit), href.to_string()));
-    }
-    found.sort_by_key(|(fit, _)| *fit);
-    found.into_iter().map(|(_, href)| href).collect()
-}
-
-/// The attributes of a tag, from after its name to its `>`.
-fn attributes(tag: &str) -> Vec<(String, String)> {
-    let mut found = Vec::new();
-    let mut rest = tag;
-    loop {
-        rest = rest.trim_start_matches(|ch: char| ch.is_whitespace() || ch == '/');
-        if rest.is_empty() || rest.starts_with('>') {
-            return found;
-        }
-        let end = rest
-            .find(|ch: char| ch.is_whitespace() || matches!(ch, '=' | '>'))
-            .unwrap_or(rest.len());
-        let name = rest[..end].to_ascii_lowercase();
-        rest = rest[end..].trim_start();
-        let mut value = "";
-        if let Some(after) = rest.strip_prefix('=') {
-            let after = after.trim_start();
-            let quote = after.chars().next().filter(|ch| matches!(ch, '"' | '\''));
-            let (text, end) = match quote {
-                Some(quote) => {
-                    let text = &after[1..];
-                    let end = text.find(quote).unwrap_or(text.len());
-                    (text, (end, (end + 1).min(text.len())))
-                }
-                None => {
-                    let end = after
-                        .find(|ch: char| ch.is_whitespace() || ch == '>')
-                        .unwrap_or(after.len());
-                    (after, (end, end))
-                }
-            };
-            value = &text[..end.0];
-            rest = &text[end.1..];
-        } else if end == 0 {
-            // A lone sign, such as a quote. Go past it.
-            let next = rest.chars().next().map_or(0, char::len_utf8);
-            rest = &rest[next..];
-        }
-        found.push((name, value.replace("&amp;", "&")));
-    }
+        Some((special, fit, href))
+    });
+    let mut icons = icons.collect::<Vec<_>>();
+    icons.sort_by_key(|(special, fit, _)| (*special, *fit));
+    icons.into_iter().map(|(.., href)| href).collect()
 }
 
 #[cfg(test)]
@@ -320,8 +257,7 @@ mod tests {
             "http://github.com/a/b/raw/main/x.png",
             "https://github.com.evil.example/x.png",
         ] {
-            let url = Url::parse(url).expect("an address");
-            assert_eq!(photo(&url), Err(Miss::Gone), "{url}");
+            assert_eq!(photo(url), Err(Miss::Gone), "{url}");
         }
     }
 

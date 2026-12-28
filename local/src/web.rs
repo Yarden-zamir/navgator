@@ -31,31 +31,19 @@ impl Plugin for Web {
             id: "web".to_string(),
             name: "Websites".to_string(),
             about: "The website of a project, live".to_string(),
-            icon: Some(Icon::Glyph(GLOBE.to_string())),
+            icon: Icon::glyph(GLOBE),
             ..Info::default()
         }
     }
 
     fn tabs(&self, item: &Item) -> Vec<Tab> {
-        let tab = |title: &str| Tab {
-            id: SITE.to_string(),
-            title: title.to_string(),
-            icon: Some(Icon::Glyph(GLOBE.to_string())),
-            // Behind all others while it loads. It moves up when it is ready.
-            rank: -10,
-            promote: true,
-            ..Tab::default()
-        };
+        // Behind all others while it loads. It moves up when it is ready.
+        let tab = |title: &str| Tab { promote: true, ..Tab::new(SITE, title, GLOBE).rank(-10) };
         match &item.site {
-            Some(site) => vec![Tab {
-                load: match site.trusted {
-                    true => Load::Auto,
-                    false => Load::OnConfirm,
-                },
-                ..tab(host(&site.url))
-            }],
+            Some(site) if site.trusted => vec![tab(host(&site.url))],
+            Some(site) => vec![tab(host(&site.url)).load(Load::OnConfirm)],
             // Looking into the files takes time, so `preview` does it.
-            None if may_name_one(item) => vec![Tab { maybe: true, ..tab("Website") }],
+            None if may_name_one(item) => vec![tab("Website").maybe()],
             None => Vec::new(),
         }
     }
@@ -80,23 +68,14 @@ impl Plugin for Web {
     }
 
     fn actions(&self, item: &Item) -> Vec<Action> {
-        let site = item.site.iter();
-        let actions = site.map(|site| Action {
-            rank: 4,
-            ..Action::new(OPEN, &format!("Open {}", host(&site.url)), GLOBE)
-        });
-        actions.collect()
+        let open = item.site.as_ref().map(|site| format!("Open {}", host(&site.url)));
+        open.iter().map(|label| Action::new(OPEN, label, GLOBE).rank(4)).collect()
     }
 
     fn run(&self, item: Option<&Item>, _action: &str, _values: &Values, sink: Sink<Step>) {
-        let Some(site) = item.and_then(|item| item.site.as_ref()) else {
-            return sink.done(Err(Problem::new("This item has no website")));
-        };
-        sink.put(Step::Finished(Outcome {
-            then: Some(Effect::OpenUrl(site.url.clone())),
-            ..Outcome::default()
-        }));
-        sink.done(Ok(()));
+        let site = item.and_then(|item| item.site.as_ref());
+        let site = site.ok_or_else(|| Problem::new("This item has no website"));
+        sink.finish(site.map(|site| Outcome::default().then(Effect::OpenUrl(site.url.clone()))));
     }
 }
 

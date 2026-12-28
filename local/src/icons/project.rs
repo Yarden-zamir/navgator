@@ -68,14 +68,9 @@ fn folders(root: &Path) -> Vec<PathBuf> {
     if root.join(".git").is_dir() {
         return Vec::new();
     }
-    let mut folders = fs::read_dir(root)
-        .into_iter()
-        .flatten()
-        .flatten()
-        .filter(|entry| entry.file_type().is_ok_and(|kind| kind.is_dir()))
-        .map(|entry| entry.path())
-        .take(200)
-        .collect::<Vec<_>>();
+    let entries = fs::read_dir(root).into_iter().flatten().flatten();
+    let folders = entries.filter(|entry| entry.file_type().is_ok_and(|kind| kind.is_dir()));
+    let mut folders = folders.map(|entry| entry.path()).take(200).collect::<Vec<_>>();
     folders.sort();
     folders
 }
@@ -101,10 +96,13 @@ fn best_in(folder: &Path) -> Option<((usize, usize), PathBuf)> {
         .flatten()
         .filter_map(|entry| {
             let path = entry.path();
-            let lower = |text: Option<&OsStr>| Some(text?.to_str()?.to_ascii_lowercase());
-            let (name, ending) = (lower(path.file_stem())?, lower(path.extension())?);
-            let name = NAMES.iter().position(|have| *have == name)?;
-            let ending = ENDINGS.iter().position(|have| *have == ending)?;
+            let rank = |known: &[&str], part: Option<&OsStr>| {
+                known
+                    .iter()
+                    .position(|have| part.is_some_and(|part| part.eq_ignore_ascii_case(have)))
+            };
+            let name = rank(NAMES, path.file_stem())?;
+            let ending = rank(ENDINGS, path.extension())?;
             let size = fs::metadata(&path).ok().filter(fs::Metadata::is_file)?.len();
             (0 < size && size <= LARGEST).then_some(((name, ending), path))
         })

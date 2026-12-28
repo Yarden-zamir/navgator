@@ -119,7 +119,7 @@ pub fn make(api: &Api, values: &Values, sink: &Sink<Step>) -> Result<Outcome, Fa
         _ => return Err(Problem::new(title).because("Write the template as owner/name").into()),
     };
     sink.put(Step::Say(format!("Making {owner}/{name} on GitHub")));
-    let made = api.change(&title, "POST", &path, Some(body), &sink.cancel)?;
+    let made = api.about(&title, &sink.cancel).change("POST", &path, Some(body))?;
     // What GitHub made counts, not what we asked for.
     let owner = made["owner"]["login"].text().unwrap_or(owner);
     let full = format!("{owner}/{}", made["name"].text().unwrap_or(name));

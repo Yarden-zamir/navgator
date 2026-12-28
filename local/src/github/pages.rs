@@ -87,15 +87,12 @@ impl Ask {
     }
 
     fn put(&self, desk: &Desk) -> Result<Value, Fault> {
-        let Desk { api, sink } = desk;
+        let question = desk.api.about(&self.title, &desk.sink.cancel);
         let answer = match &self.graph {
-            None => api.ask(&self.title, &self.name, &sink.cancel),
+            None => question.get(&self.name),
             Some((query, variables, thing)) => {
-                let answer = api.graph(&self.title, query, variables.clone(), thing, &sink.cancel);
-                answer.map(|body| {
-                    let kept = Kept::new(api.now(), body);
-                    api.keep(&self.name, &kept);
-                    kept.body
+                question.graph(query, variables.clone(), thing).inspect(|body| {
+                    desk.api.keep(&self.name, &Kept::new(desk.api.now(), body));
                 })
             }
         };

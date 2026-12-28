@@ -15,6 +15,7 @@ use crate::{address, apps, files::paths};
 use fetch::Miss;
 use navgator_core::{
     item::{kind, Icon, Item},
+    sync::Held,
     world::World,
 };
 use objc2::rc::autoreleasepool;
@@ -23,11 +24,12 @@ use objc2_foundation::NSString;
 use picture::Drawn;
 use std::{
     collections::{hash_map::DefaultHasher, BTreeMap, HashMap},
+    ffi::OsStr,
     fs,
     hash::{Hash, Hasher},
     path::{Path, PathBuf},
-    sync::{Arc, Mutex, MutexGuard},
-    time::{Duration, SystemTime},
+    sync::{Arc, Mutex},
+    time::Duration,
 };
 
 const DAY: u64 = 24 * 60 * 60;
@@ -80,17 +82,13 @@ impl Want {
     /// What can stand for an item, best first. An item with a glyph of its own
     /// has none.
     pub fn item(item: &Item) -> Vec<Self> {
-        let own = item.icon.as_ref().map(Self::icon);
+        let own = item.icon.as_ref().and_then(Self::icon);
         // An avatar shows who made it, which is less than its own logo.
-        let avatar = match &own {
-            None => None,
-            Some(Some(Self::Url(url)))
-                if address::web(url).is_some_and(|url| fetch::is_avatar(&url)) =>
-            {
-                own.flatten()
-            }
-            Some(icon) => return icon.iter().cloned().collect(),
-        };
+        let is_avatar = matches!(&item.icon, Some(Icon::Url(url))
+            if address::web(url).is_some_and(|url| fetch::is_avatar(&url)));
+        if item.icon.is_some() && !is_avatar {
+            return own.into_iter().collect();
+        }
         let mut wants = Vec::new();
         if item.kind != kind::GROUP && item.kind != kind::FILE {
             wants.extend(item.path.as_ref().map(|path| Self::Project(path.into())));
@@ -98,7 +96,7 @@ impl Want {
             let site = item.site.as_ref().filter(|site| site.trusted);
             wants.extend(site.map(|site| Self::Favicon(site.url.clone())));
         }
-        wants.extend(avatar);
+        wants.extend(own);
         wants
     }
 
@@ -125,6 +123,19 @@ enum Known {
     Missing(i64),
 }
 
+impl Known {
+    fn picture(&self) -> Option<&Arc<Picture>> {
+        match self {
+            Self::Here { picture, .. } => Some(picture),
+            _ => None,
+        }
+    }
+
+    fn bytes(&self) -> usize {
+        self.picture().map_or(0, |picture| picture.rgba.len())
+    }
+}
+
 #[derive(Default)]
 struct Memory {
     all: HashMap<Want, BTreeMap<u32, Known>>,
@@ -136,38 +147,31 @@ struct Memory {
 impl Memory {
     fn put(&mut self, want: Want, px: u32, known: Known) {
         self.remove(&want, px);
-        if let Known::Here { picture, .. } = &known {
-            self.bytes += picture.rgba.len();
-        }
+        self.bytes += known.bytes();
         self.all.entry(want).or_default().insert(px, known);
-        while self.bytes > MOST_BYTES && self.forget_oldest() {}
+        while self.bytes > MOST_BYTES {
+            let Some((want, px)) = self.oldest() else { return };
+            self.remove(&want, px);
+        }
     }
 
     fn remove(&mut self, want: &Want, px: u32) {
-        let Some(sizes) = self.all.get_mut(want) else {
-            return;
-        };
-        if let Some(Known::Here { picture, .. }) = sizes.remove(&px) {
-            self.bytes -= picture.rgba.len();
-        }
+        let Some(sizes) = self.all.get_mut(want) else { return };
+        self.bytes -= sizes.remove(&px).map_or(0, |known| known.bytes());
         if sizes.is_empty() {
             self.all.remove(want);
         }
     }
 
-    fn forget_oldest(&mut self) -> bool {
-        let sizes = self.all.iter();
-        let all = sizes.flat_map(|(want, sizes)| sizes.iter().map(move |(px, at)| (want, *px, at)));
-        let here = all.filter_map(|(want, px, known)| match known {
-            Known::Here { used, .. } => Some((*used, want, px)),
-            _ => None,
+    fn oldest(&self) -> Option<(Want, u32)> {
+        let all = self.all.iter().flat_map(|(want, sizes)| {
+            sizes.iter().filter_map(move |(px, known)| match known {
+                Known::Here { used, .. } => Some((*used, want, *px)),
+                _ => None,
+            })
         });
-        let oldest = here.min_by_key(|(used, ..)| *used);
-        let oldest = oldest.map(|(_, want, px)| (want.clone(), px));
-        if let Some((want, px)) = &oldest {
-            self.remove(want, *px);
-        }
-        oldest.is_some()
+        let (_, want, px) = all.min_by_key(|(used, ..)| *used)?;
+        Some((want.clone(), px))
     }
 }
 
@@ -193,10 +197,6 @@ impl Icons {
         Arc::new(Self { world, folder, known: Mutex::default(), news: Box::new(news) })
     }
 
-    fn known(&self) -> MutexGuard<'_, Memory> {
-        self.known.lock().expect("no thread panics with the lock")
-    }
-
     /// The best picture that is in memory. It never waits; what is missing
     /// comes with the news. `px` is the size on the screen: twice the points.
     pub fn get(self: &Arc<Self>, wants: &[Want], px: u32) -> Option<Arc<Picture>> {
@@ -208,7 +208,7 @@ impl Icons {
         let now = self.world.now();
         let mut start = Vec::new();
         let mut found = None;
-        let mut known = self.known();
+        let mut known = self.known.held();
         known.turn += 1;
         let turn = known.turn;
         for (at, want) in wants.iter().enumerate() {
@@ -228,10 +228,7 @@ impl Icons {
                 start.push(want.clone());
             }
             // After a zoom, the old size is better than nothing.
-            let other = sizes.values().find_map(|known| match known {
-                Known::Here { picture, .. } => Some(Arc::clone(picture)),
-                _ => None,
-            });
+            let other = sizes.values().find_map(Known::picture).cloned();
             // Do not show the second best for the blink until this one is here.
             if other.is_some() || want.is_near() {
                 found = other.map(|picture| (at, picture));
@@ -249,12 +246,12 @@ impl Icons {
     /// The caller keeps the picture itself from now on. The next question reads
     /// it from the disk.
     pub fn release(&self, want: &Want, px: u32) {
-        self.known().remove(want, px);
+        self.known.held().remove(want, px);
     }
 
     /// Look again for everything that had no picture.
     pub fn retry(&self) {
-        for sizes in self.known().all.values_mut() {
+        for sizes in self.known.held().all.values_mut() {
             sizes.retain(|_, known| !matches!(known, Known::Missing(_)));
         }
     }
@@ -269,7 +266,7 @@ impl Icons {
     }
 
     fn learn(&self, want: Want, px: u32, picture: Option<Picture>) {
-        let mut memory = self.known();
+        let mut memory = self.known.held();
         let known = match picture {
             Some(picture) => Known::Here { picture: Arc::new(picture), used: memory.turn },
             None => Known::Missing(self.world.now()),
@@ -282,68 +279,61 @@ impl Icons {
 
     fn make(&self, want: &Want, px: u32) -> Option<Picture> {
         match want {
-            Want::File(path) => self.file(path, px),
+            Want::File(path) => match is_picture(path.extension()?) {
+                true => self.kept(path, LARGEST, px, picture::from_bytes),
+                false => self.system_icon(path, px),
+            },
             Want::Project(path) => {
                 let logo = project::find(path)?;
-                self.kept(&logo, px, || {
-                    let drawn =
-                        picture::from_bytes(&paths::read(&logo, project::LARGEST).ok()?, px)?;
-                    (!drawn.is_banner).then_some(drawn)
+                self.kept(&logo, project::LARGEST, px, |bytes, px| {
+                    picture::from_bytes(bytes, px).filter(|drawn| !drawn.is_banner)
                 })
             }
             Want::App(app) => self.system_icon(&apps::find(app)?, px),
             Want::Url(_) | Want::Favicon(_) => self.web(want, px),
-            Want::Photo(address) => match photo_file(address) {
-                Some(path) => self.photo(&path, px),
-                None => self.web(want, px),
-            },
-            Want::InText(address, folder) => match photo_file(address) {
-                Some(path) => self.photo(&paths::inside(folder.as_ref()?, &path)?, px),
-                None => self.web(want, px),
-            },
+            Want::Photo(address) | Want::InText(address, _) => {
+                let Some(mut path) = photo_file(address) else { return self.web(want, px) };
+                if let Want::InText(_, folder) = want {
+                    path = paths::inside(folder.as_ref()?, &path)?;
+                }
+                self.kept(&path, LARGEST, px, picture::photo)
+            }
         }
-    }
-
-    fn photo(&self, path: &Path, px: u32) -> Option<Picture> {
-        self.kept(path, px, || picture::photo(&paths::read(path, LARGEST).ok()?, px))
-    }
-
-    fn file(&self, path: &Path, px: u32) -> Option<Picture> {
-        let picture = ["png", "svg", "ico", "icns", "jpg", "jpeg", "webp", "gif"];
-        let ending = path.extension()?.to_str()?.to_ascii_lowercase();
-        if !picture.contains(&ending.as_str()) {
-            return self.system_icon(path, px);
-        }
-        self.kept(path, px, || picture::from_bytes(&paths::read(path, LARGEST).ok()?, px))
     }
 
     fn system_icon(&self, path: &Path, px: u32) -> Option<Picture> {
-        self.kept(path, px, || {
+        self.once(path, px, || {
             let name = NSString::from_str(path.to_str()?);
             picture::draw(&NSWorkspace::sharedWorkspace().iconForFile(&name), px)
         })
     }
 
+    /// The picture in a file of at most `most` bytes.
+    fn kept(
+        &self,
+        path: &Path,
+        most: u64,
+        px: u32,
+        draw: impl Fn(&[u8], u32) -> Option<Drawn>,
+    ) -> Option<Picture> {
+        self.once(path, px, || draw(&paths::read(path, most).ok()?, px))
+    }
+
     /// Make the picture of a file once, and again when the file changes.
-    fn kept(&self, path: &Path, px: u32, make: impl Fn() -> Option<Drawn>) -> Option<Picture> {
+    fn once(&self, path: &Path, px: u32, make: impl Fn() -> Option<Drawn>) -> Option<Picture> {
         let about = fs::metadata(path).ok()?;
         let place = self.place(&(path, about.modified().ok(), about.len()), px);
-        if let Some(picture) = read(&place) {
-            return Some(picture);
-        }
-        let drawn = make()?;
-        write(&place, &drawn.png);
-        Some(drawn.picture)
+        read(&place).or_else(|| {
+            let drawn = make()?;
+            write(&place, &drawn.png);
+            Some(drawn.picture)
+        })
     }
 
     fn web(&self, want: &Want, px: u32) -> Option<Picture> {
         let place = self.place(want, px);
-        let age = fs::metadata(&place)
-            .and_then(|about| about.modified())
-            .ok()
-            .map(|at| SystemTime::now().duration_since(at).unwrap_or_default());
         let had = read(&place);
-        match (&had, age) {
+        match (&had, age(&place)) {
             (Some(_), Some(age)) if age < FRESH => return had,
             // An empty file says that there is none.
             (None, Some(age)) if age < GONE => return None,
@@ -351,30 +341,25 @@ impl Icons {
             (Some(old), _) => self.learn(want.clone(), px, Some(old.clone())),
             _ => {}
         }
-        let draw = |bytes: &[u8]| picture::from_bytes(bytes, px);
+        let icon = |bytes: &[u8]| picture::from_bytes(bytes, px).ok_or(Miss::Gone);
         let drawn = match want {
-            Want::Favicon(site) => fetch::favicon(site, px, draw),
-            Want::Url(url) => {
-                fetch::picture(url, px).and_then(|bytes| draw(&bytes).ok_or(Miss::Gone))
+            Want::Favicon(site) => fetch::favicon(site, px, icon),
+            Want::Url(url) => fetch::picture(url, px).and_then(|bytes| icon(&bytes)),
+            Want::Photo(url) | Want::InText(url, _) => {
+                fetch::photo(url).and_then(|bytes| picture::photo(&bytes, px).ok_or(Miss::Gone))
             }
-            Want::Photo(address) | Want::InText(address, _) => address::web(address)
-                .ok_or(Miss::Gone)
-                .and_then(|url| fetch::photo(&url))
-                .and_then(|bytes| picture::photo(&bytes, px).ok_or(Miss::Gone)),
-            _ => Err(Miss::Gone),
+            Want::File(_) | Want::App(_) | Want::Project(_) => Err(Miss::Gone),
         };
         match drawn {
             Ok(drawn) => {
                 write(&place, &drawn.png);
-                Some(drawn.picture)
+                return Some(drawn.picture);
             }
-            Err(Miss::Gone) if had.is_none() => {
-                write(&place, b"");
-                None
-            }
-            // An old picture is better than none.
-            Err(_) => had,
+            Err(Miss::Gone) if had.is_none() => write(&place, b""),
+            Err(_) => {}
         }
+        // An old picture is better than none.
+        had
     }
 
     fn place(&self, key: &impl Hash, px: u32) -> PathBuf {
@@ -400,28 +385,26 @@ fn photo_file(address: &str) -> Option<PathBuf> {
     }
 }
 
+/// Everything else gets the icon that Finder shows.
+fn is_picture(ending: &OsStr) -> bool {
+    let known = ["png", "svg", "ico", "icns", "jpg", "jpeg", "webp", "gif"];
+    known.iter().any(|known| ending.eq_ignore_ascii_case(known))
+}
+
 /// A picture that cannot be kept is made again next time.
 fn write(place: &Path, bytes: &[u8]) {
-    let new = place.with_extension(format!("{:?}.new", std::thread::current().id()));
-    let done = place
-        .parent()
-        .map_or(Ok(()), fs::create_dir_all)
-        .and_then(|()| fs::write(&new, bytes))
-        .and_then(|()| fs::rename(&new, place));
-    if done.is_err() {
-        let _ = fs::remove_file(&new);
-    }
+    let _ = paths::replace(place, bytes);
+}
+
+/// Of a file. One from the future is new.
+fn age(file: &Path) -> Option<Duration> {
+    let changed = fs::metadata(file).and_then(|about| about.modified()).ok()?;
+    Some(changed.elapsed().unwrap_or_default())
 }
 
 fn forget_old(folder: &Path) {
     for entry in fs::read_dir(folder).into_iter().flatten().flatten() {
-        let old = entry
-            .metadata()
-            .and_then(|about| about.modified())
-            .ok()
-            .and_then(|at| SystemTime::now().duration_since(at).ok())
-            .is_some_and(|age| age > OLD);
-        if old {
+        if age(&entry.path()).is_some_and(|age| age > OLD) {
             // Another process may have been quicker.
             let _ = fs::remove_file(entry.path());
         }
@@ -747,7 +730,7 @@ mod tests {
             // Someone looks at the first one all the time.
             assert!(icons.get(&[want(0)], 512).is_some(), "{n}");
         }
-        let known = icons.known();
+        let known = icons.known.held();
         assert_eq!((known.all.len(), known.bytes), (room, MOST_BYTES));
         assert!(!known.all.contains_key(&want(1)));
         assert!(known.all.contains_key(&want(room + 9)));

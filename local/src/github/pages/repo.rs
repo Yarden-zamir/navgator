@@ -157,7 +157,7 @@ impl Pictures<'_> {
             let one = next.held().next();
             let Some((file, path)) = one else { return };
             let ask = format!("{}/contents/{}", self.path, encode(&path));
-            let Ok(bytes) = desk.api.bytes("No picture", &ask, &desk.sink.cancel) else {
+            let Ok(bytes) = desk.api.about("No picture", &desk.sink.cancel).bytes(&ask) else {
                 continue;
             };
             if fs::read(&file).is_ok_and(|have| have == bytes) {

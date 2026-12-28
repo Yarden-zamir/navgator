@@ -64,7 +64,7 @@ pub fn search(api: &Api, options: &Options, text: &str, sink: &Sink<Batch>) -> R
         let query = format!("{QUERY} {FIELDS}");
         let variables = json!({ "words": words });
         let title = "The search on GitHub failed";
-        let found = api.graph(title, &query, variables, "/found", &sink.cancel)?;
+        let found = api.about(title, &sink.cancel).graph(&query, variables, "/found")?;
         let mut repos = found["nodes"].list().iter().filter_map(Repo::read).collect::<Vec<_>>();
         repos.retain(|repo| !options.skips(&repo.owner));
         sink.put(Batch::Put(lists::found(&me, &repos)));

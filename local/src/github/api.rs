@@ -1,6 +1,7 @@
 //! Questions to GitHub, the answers that we keep, and what went wrong.
 
 use super::{
+    said::Said,
     twin::Twin,
     wire::{Broken, Call, Reply, Wire},
 };
@@ -14,6 +15,7 @@ use serde::{de::DeserializeOwned, Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::{
     collections::HashMap,
+    fmt,
     sync::{Arc, Mutex, RwLock},
 };
 
@@ -48,6 +50,14 @@ impl Fault {
             Why::Cancelled => Ok(()),
             _ => Err(self.problem),
         }
+    }
+
+    fn fix(self, action: Action) -> Self {
+        Self { problem: self.problem.fix(action), ..self }
+    }
+
+    fn try_again(self) -> Self {
+        Self { problem: self.problem.try_again(), ..self }
     }
 }
 
@@ -119,233 +129,228 @@ impl Api {
         let _ = self.world.write(Place::Cache, &file(name), &text);
     }
 
-    // ----------------------------------------------------------- questions
+    /// `title` says what did not happen when GitHub gives no answer.
+    pub fn about<'a>(&'a self, title: &'a str, cancel: &'a Cancel) -> Question<'a> {
+        Question { api: self, title, cancel }
+    }
 
-    /// A GraphQL question. `thing` is the place of the part that has to be in
-    /// the answer, such as `/repository`. GitHub can refuse something in it; then
-    /// the rest counts. `title` says what did not happen.
-    pub fn graph(
-        &self,
-        title: &str,
-        query: &str,
-        variables: Value,
-        thing: &str,
-        cancel: &Cancel,
-    ) -> Result<Value, Fault> {
+    fn closed_until(&self, call: &Call) -> Option<i64> {
+        let until = self.closed.held().get(limit_of(call)).copied();
+        until.filter(|until| *until > self.now())
+    }
+}
+
+/// One question, by one of its functions.
+pub struct Question<'a> {
+    api: &'a Api,
+    title: &'a str,
+    cancel: &'a Cancel,
+}
+
+impl Question<'_> {
+    /// Ask GraphQL. `thing` is the place of the part that has to be in the
+    /// answer, such as `/repository`. GitHub can refuse something in it; then the
+    /// rest counts.
+    pub fn graph(&self, query: &str, variables: Value, thing: &str) -> Result<Value, Fault> {
         let call = Call {
             method: "POST",
             path: "graphql".to_string(),
             body: Some(json!({ "query": query, "variables": variables })),
             ..Call::default()
         };
-        let reply = self.send(title, &call, cancel)?;
-        let mut answer = json(title, &reply)?;
+        let reply = self.send(&call)?;
+        let mut answer = self.json(&reply)?;
         // Also beside an answer, it can say that GitHub takes no more.
-        let fault =
-            answer["errors"].get(0).map(|error| self.graph_fault(title, error, &call, &reply));
+        let fault = answer["errors"].get(0).map(|error| self.graph_fault(error, &call, &reply));
         let data = &mut answer["data"];
-        let (why, cause) = match data {
+        let nothing = match data {
             Value::Null => (Why::Other, "GitHub sent an empty answer"),
             _ => (Why::Missing, "GitHub does not know this account"),
         };
         match data.pointer_mut(thing).map(Value::take) {
-            None | Some(Value::Null) => Err(fault.unwrap_or_else(|| {
-                let problem = Problem::new(title).because(cause);
-                Fault { why, problem }
-            })),
+            None | Some(Value::Null) => {
+                Err(fault.unwrap_or_else(|| self.fault(nothing.0, nothing.1)))
+            }
             Some(thing) => Ok(thing),
         }
     }
 
     /// Get `path`. What did not change since the last time costs nothing.
-    pub fn ask(&self, title: &str, path: &str, cancel: &Cancel) -> Result<Value, Fault> {
-        let kept = self.kept::<Value>(path);
+    pub fn get(&self, path: &str) -> Result<Value, Fault> {
+        let now = self.api.now();
+        let kept = self.api.kept::<Value>(path);
         let etag = kept.as_ref().and_then(|kept| kept.etag.clone());
         let call = Call { method: "GET", path: path.to_string(), etag, ..Call::default() };
-        let kept = match (self.send(title, &call, cancel), kept) {
-            (Ok(Reply { status: 304, .. }), Some(kept)) => Kept { at: self.now(), ..kept },
-            (Ok(reply), _) => Kept {
-                at: self.now(),
-                etag: reply.head("etag").map(str::to_string),
-                body: json(title, &reply)?,
-            },
-            (Err(fault), _) if fault.why == Why::Later && self.closed_until(&call).is_some() => {
-                let twin = Twin::of(path).ok_or(fault.clone())?;
-                Kept::new(self.now(), self.ask_twin(title, twin, cancel, fault)?)
+        let kept = match (self.send(&call), kept) {
+            (Ok(Reply { status: 304, .. }), Some(kept)) => Kept { at: now, ..kept },
+            (Ok(reply), _) => {
+                let etag = reply.head("etag").map(str::to_string);
+                Kept { at: now, etag, body: self.json(&reply)? }
+            }
+            (Err(fault), _) if self.api.closed_until(&call).is_some() => {
+                Kept::new(now, self.twin(path, fault)?)
             }
             (Err(fault), _) => return Err(fault),
         };
-        self.keep(path, &kept);
+        self.api.keep(path, &kept);
         Ok(kept.body)
     }
 
     /// The same from the other side, which has a limit of its own. `fault` is why
     /// REST gave no answer, and counts when this gives none either.
-    fn ask_twin(
-        &self,
-        title: &str,
-        twin: Twin,
-        cancel: &Cancel,
-        fault: Fault,
-    ) -> Result<Value, Fault> {
-        match self.graph(title, &twin.query, twin.variables, "/repository", cancel) {
+    fn twin(&self, path: &str, fault: Fault) -> Result<Value, Fault> {
+        let twin = Twin::of(path).filter(|_| fault.why == Why::Later);
+        let Some(twin) = twin else { return Err(fault) };
+        match self.graph(&twin.query, twin.variables, "/repository") {
             Err(other) if other.why == Why::Later => Err(fault),
-            answer => (twin.read)(answer?).ok_or_else(|| Fault {
-                why: Why::Missing,
-                problem: Problem::new(title).because("It is not there"),
-            }),
+            answer => {
+                (twin.read)(answer?).ok_or_else(|| self.fault(Why::Missing, "It is not there"))
+            }
         }
     }
 
     /// The bytes of a file in a repo.
-    pub fn bytes(&self, title: &str, path: &str, cancel: &Cancel) -> Result<Vec<u8>, Fault> {
+    pub fn bytes(&self, path: &str) -> Result<Vec<u8>, Fault> {
         let accept = Some("application/vnd.github.raw");
         let call = Call { method: "GET", path: path.to_string(), accept, ..Call::default() };
-        self.send(title, &call, cancel).map(|reply| reply.body)
+        self.send(&call).map(|reply| reply.body)
     }
 
     /// Change something on GitHub.
     pub fn change(
         &self,
-        title: &str,
         method: &'static str,
         path: &str,
         body: Option<Value>,
-        cancel: &Cancel,
     ) -> Result<Value, Fault> {
         let call = Call { method, path: path.to_string(), body, ..Call::default() };
-        let reply = self.send(title, &call, cancel)?;
+        let reply = self.send(&call)?;
         match reply.status {
             204 => Ok(Value::Null),
-            _ => json(title, &reply),
+            _ => self.json(&reply),
         }
     }
 
     /// Each reply that is no refusal.
-    fn send(&self, title: &str, call: &Call, cancel: &Cancel) -> Result<Reply, Fault> {
-        if cancel.is_cancelled() {
-            return Err(lost(title, Broken::Cancelled));
+    fn send(&self, call: &Call) -> Result<Reply, Fault> {
+        if self.cancel.is_cancelled() {
+            return Err(self.lost(Broken::Cancelled));
         }
-        if let Some(until) = self.closed_until(call) {
-            return Err(self.wait(title, until));
+        if let Some(until) = self.api.closed_until(call) {
+            return Err(self.wait(until));
         }
-        let wire = Arc::clone(&self.wire.seen());
-        let reply = wire.send(call, cancel).map_err(|broken| lost(title, broken))?;
+        let wire = Arc::clone(&self.api.wire.seen());
+        let reply = wire.send(call, self.cancel).map_err(|broken| self.lost(broken))?;
         match reply.status {
             200..300 | 304 => Ok(reply),
-            _ => Err(self.refused(title, call, &reply)),
+            _ => Err(self.refused(call, &reply)),
         }
+    }
+
+    fn json(&self, reply: &Reply) -> Result<Value, Fault> {
+        serde_json::from_slice(&reply.body).map_err(|error| {
+            let cause = format!("The answer of GitHub makes no sense: {error}");
+            self.fault(Why::Other, cause).try_again()
+        })
     }
 
     // ------------------------------------------------------------ problems
 
-    fn closed_until(&self, call: &Call) -> Option<i64> {
-        let until = self.closed.held().get(limit_of(call)).copied();
-        until.filter(|until| *until > self.now())
+    fn fault(&self, why: Why, cause: impl fmt::Display) -> Fault {
+        Fault { why, problem: Problem::new(self.title).because(cause) }
     }
 
-    fn wait(&self, title: &str, until: i64) -> Fault {
-        let minutes = (until - self.now() + 59) / 60;
+    fn signed_out(&self) -> Fault {
+        let fix = fix("sign-in", "Sign in", "\u{f408}");
+        self.fault(Why::Other, "The GitHub CLI is signed out").fix(fix)
+    }
+
+    fn single_sign_on(&self, reply: &Reply) -> Fault {
+        let url = reply.head("x-github-sso").and_then(|head| head.split_once("url="));
+        let fix = match url {
+            Some((_, url)) => open("Sign in to the organization", url.trim()),
+            None => fix("sign-in", "Sign in again", "\u{f408}"),
+        };
+        self.fault(Why::Other, "The organization asks for its single sign-on").fix(fix)
+    }
+
+    fn wait(&self, until: i64) -> Fault {
+        let minutes = (until - self.api.now() + 59) / 60;
         let unit = if minutes == 1 { "minute" } else { "minutes" };
         let cause = format!("GitHub takes no more requests for {minutes} {unit}");
-        Fault { why: Why::Later, problem: Problem::new(title).because(cause).try_again() }
+        self.fault(Why::Later, cause).try_again()
     }
 
-    fn limited(&self, title: &str, call: &Call, reply: &Reply) -> Fault {
+    fn limited(&self, call: &Call, reply: &Reply) -> Fault {
         let number = |name| reply.head(name).and_then(|text| text.parse::<i64>().ok());
-        let until = match number("retry-after") {
-            Some(seconds) => self.now() + seconds,
-            None => number("x-ratelimit-reset")
-                .filter(|_| number("x-ratelimit-remaining") == Some(0))
-                .unwrap_or(self.now() + WAIT),
-        };
-        self.closed.held().insert(limit_of(call), until);
-        self.wait(title, until)
+        let reset = number("x-ratelimit-reset");
+        let reset = reset.filter(|_| number("x-ratelimit-remaining") == Some(0));
+        let after = |seconds| self.api.now() + seconds;
+        let until = number("retry-after").map(after).or(reset).unwrap_or(after(WAIT));
+        self.api.closed.held().insert(limit_of(call), until);
+        self.wait(until)
     }
 
-    fn refused(&self, title: &str, call: &Call, reply: &Reply) -> Fault {
+    /// There is no reply at all.
+    fn lost(&self, broken: Broken) -> Fault {
+        match broken {
+            Broken::Cancelled => self.fault(Why::Cancelled, ""),
+            Broken::TooSlow => {
+                self.fault(Why::TooSlow, "GitHub did not answer in time").try_again()
+            }
+            Broken::SignedOut => self.signed_out(),
+            Broken::NoProgram(name) => self
+                .fault(Why::Other, format!("The GitHub CLI is not installed ({name})"))
+                .fix(fix("install", "Install it with Homebrew", "\u{f409}"))
+                .fix(open("How to install it", "https://cli.github.com")),
+            Broken::Network(message) => {
+                self.fault(Why::Later, format!("No connection to GitHub: {message}")).try_again()
+            }
+        }
+    }
+
+    fn refused(&self, call: &Call, reply: &Reply) -> Fault {
         let answer = serde_json::from_slice::<Value>(&reply.body).unwrap_or_default();
-        let details = answer["errors"].as_array().into_iter().flatten();
-        let details = details.map(|error| error["message"].as_str().or(error.as_str()));
-        let message = std::iter::once(answer["message"].as_str()).chain(details).flatten();
-        let message = message.filter(|text| !text.is_empty()).collect::<Vec<_>>().join(": ");
+        let details = answer["errors"].list().iter();
+        let details = details.map(|error| error["message"].text().or(error.text()));
+        let message = std::iter::once(answer["message"].text()).chain(details).flatten();
+        let message = message.collect::<Vec<_>>().join(": ");
         let no_more = reply.head("x-ratelimit-remaining") == Some("0")
             || reply.head("retry-after").is_some()
             || message.to_lowercase().contains("rate limit");
-        let problem = Problem::new(title);
-        let (why, problem) = match reply.status {
-            401 => (Why::Other, signed_out(problem)),
-            403 | 429 if no_more => return self.limited(title, call, reply),
-            403 if reply.head("x-github-sso").is_some() => {
-                (Why::Other, single_sign_on(problem, reply))
-            }
-            404 => {
-                let cause = "It is not there, or this account may not see it";
-                (Why::Missing, problem.because(cause))
-            }
-            status @ 500.. => {
-                let problem = problem.because(format!("GitHub has trouble ({status})")).try_again();
-                (Why::TooSlow, problem.fix(open("GitHub status", "https://www.githubstatus.com")))
-            }
+        match reply.status {
+            401 => self.signed_out(),
+            403 | 429 if no_more => self.limited(call, reply),
+            403 if reply.head("x-github-sso").is_some() => self.single_sign_on(reply),
+            404 => self.fault(Why::Missing, "It is not there, or this account may not see it"),
+            status @ 500.. => self
+                .fault(Why::TooSlow, format!("GitHub has trouble ({status})"))
+                .try_again()
+                .fix(open("GitHub status", "https://www.githubstatus.com")),
             status if message.is_empty() => {
-                (Why::Other, problem.because(format!("GitHub said no ({status})")))
+                self.fault(Why::Other, format!("GitHub said no ({status})"))
             }
             // The checks of a branch that was never pushed.
-            _ if message.contains("No commit found") => (Why::Missing, problem.because(message)),
-            _ => (Why::Other, problem.because(message)),
-        };
-        Fault { why, problem }
+            _ if message.contains("No commit found") => self.fault(Why::Missing, message),
+            _ => self.fault(Why::Other, message),
+        }
     }
 
-    fn graph_fault(&self, title: &str, error: &Value, call: &Call, reply: &Reply) -> Fault {
-        let message = error["message"].as_str().unwrap_or("GitHub said no");
-        let problem = Problem::new(title);
-        let (why, problem) = match error["type"].as_str().unwrap_or_default() {
-            "RATE_LIMITED" | "RATE_LIMIT" => return self.limited(title, call, reply),
-            "NOT_FOUND" => (Why::Missing, problem.because(message)),
-            "INSUFFICIENT_SCOPES" => {
-                let problem = problem.because("The login of the GitHub CLI has too few rights");
-                (Why::Other, problem.fix(fix("scopes", "Ask for the rights", "\u{f408}")))
-            }
-            _ if message.contains("SAML") => (Why::Other, single_sign_on(problem, reply)),
+    fn graph_fault(&self, error: &Value, call: &Call, reply: &Reply) -> Fault {
+        let message = error["message"].text().unwrap_or("GitHub said no");
+        match error["type"].text().unwrap_or_default() {
+            "RATE_LIMITED" | "RATE_LIMIT" => self.limited(call, reply),
+            "NOT_FOUND" => self.fault(Why::Missing, message),
+            "INSUFFICIENT_SCOPES" => self
+                .fault(Why::Other, "The login of the GitHub CLI has too few rights")
+                .fix(fix("scopes", "Ask for the rights", "\u{f408}")),
+            _ if message.contains("SAML") => self.single_sign_on(reply),
             _ if message.starts_with("Something went wrong") => {
-                (Why::TooSlow, problem.because(message).try_again())
+                self.fault(Why::TooSlow, message).try_again()
             }
-            _ => (Why::Other, problem.because(message)),
-        };
-        Fault { why, problem }
+            _ => self.fault(Why::Other, message),
+        }
     }
-}
-
-/// There is no reply at all.
-fn lost(title: &str, broken: Broken) -> Fault {
-    let problem = Problem::new(title);
-    let (why, problem) = match broken {
-        Broken::Cancelled => (Why::Cancelled, problem),
-        Broken::TooSlow => {
-            (Why::TooSlow, problem.because("GitHub did not answer in time").try_again())
-        }
-        Broken::SignedOut => (Why::Other, signed_out(problem)),
-        Broken::NoProgram(name) => {
-            let problem = problem
-                .because(format!("The GitHub CLI is not installed ({name})"))
-                .fix(fix("install", "Install it with Homebrew", "\u{f409}"))
-                .fix(open("How to install it", "https://cli.github.com"));
-            (Why::Other, problem)
-        }
-        Broken::Network(message) => {
-            let cause = format!("No connection to GitHub: {message}");
-            (Why::Later, problem.because(cause).try_again())
-        }
-    };
-    Fault { why, problem }
-}
-
-fn json(title: &str, reply: &Reply) -> Result<Value, Fault> {
-    serde_json::from_slice(&reply.body).map_err(|error| {
-        let cause = format!("The answer of GitHub makes no sense: {error}");
-        Problem::new(title).because(cause).try_again().into()
-    })
 }
 
 /// GitHub counts these apart.
@@ -363,18 +368,6 @@ fn fix(id: &str, label: &str, icon: &str) -> Action {
 
 fn open(label: &str, url: &str) -> Action {
     fix("open-url", label, "\u{f46c}").value("url", url)
-}
-
-fn signed_out(problem: Problem) -> Problem {
-    problem.because("The GitHub CLI is signed out").fix(fix("sign-in", "Sign in", "\u{f408}"))
-}
-
-fn single_sign_on(problem: Problem, reply: &Reply) -> Problem {
-    let url = reply.head("x-github-sso").and_then(|head| head.split_once("url="));
-    problem.because("The organization asks for its single sign-on").fix(match url {
-        Some((_, url)) => open("Sign in to the organization", url.trim()),
-        None => fix("sign-in", "Sign in again", "\u{f408}"),
-    })
 }
 
 /// A safe file name. Different texts get different names.
@@ -412,7 +405,7 @@ mod tests {
             Some(_) => reply(304, ""),
         });
         let (api, desk) = desk(&tape);
-        let ask = || api.ask("No page", "repos/acorn/tidepool", &Cancel::default());
+        let ask = || api.about("No page", &Cancel::default()).get("repos/acorn/tidepool");
         let first = ask().expect("an answer");
         let is_young = || api.young::<Value>("repos/acorn/tidepool", YOUNG).is_some();
         assert!(is_young());
@@ -441,13 +434,13 @@ mod tests {
         });
         tape.on("user", |_| reply(200, "{}"));
         let (api, desk) = desk(&tape);
-        let ask = || api.graph("No list", "{x}", Value::Null, "/x", &Cancel::default());
+        let ask = || api.about("No list", &Cancel::default()).graph("{x}", Value::Null, "/x");
         let fault = ask().expect_err("limited");
         assert_eq!(cause(&fault), "GitHub takes no more requests for 10 minutes");
         assert!(fault.problem.again);
         ask().expect_err("still limited");
         assert_eq!(tape.calls().len(), 1);
-        let other = api.ask("x", "user", &Cancel::default());
+        let other = api.about("x", &Cancel::default()).get("user");
         assert!(other.is_ok(), "the other limit is open");
         desk.wait(601);
         ask().expect_err("asked again");
@@ -473,7 +466,7 @@ mod tests {
         ];
         for (answer, reason, id) in cases {
             tape.on("x", move |_| answer.clone());
-            let fault = api.ask("No page", "x", &Cancel::default()).expect_err("no");
+            let fault = api.about("No page", &Cancel::default()).get("x").expect_err("no");
             assert_eq!(fault.problem.title, "No page");
             assert!(cause(&fault).contains(reason), "{fault:?}");
             let fixes = &fault.problem.fixes;
@@ -484,7 +477,7 @@ mod tests {
             [(Broken::NoProgram("gh".to_string()), "install"), (Broken::SignedOut, "sign-in")];
         for (broken, id) in broken {
             tape.break_with(Some(broken));
-            let fault = api.ask("No page", "x", &Cancel::default()).expect_err("no");
+            let fault = api.about("No page", &Cancel::default()).get("x").expect_err("no");
             assert_eq!(fault.problem.fixes[0].id, id);
         }
     }
@@ -499,7 +492,7 @@ mod tests {
             )
         });
         let (api, _) = desk(&tape);
-        let half = api.graph("No list", "{a{b c}}", Value::Null, "/a", &Cancel::default());
+        let half = api.about("No list", &Cancel::default()).graph("{a{b c}}", Value::Null, "/a");
         assert_eq!(half, Ok(json!({"b": 1, "c": null})));
     }
 }

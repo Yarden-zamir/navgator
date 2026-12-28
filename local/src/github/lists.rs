@@ -156,7 +156,7 @@ pub fn me(api: &Api, limit: i64, cancel: &Cancel) -> Result<Me, Fault> {
         return Ok(me);
     }
     let title = "GitHub does not say who you are";
-    let viewer = api.graph(title, QUERY, Value::Null, "/viewer", cancel)?;
+    let viewer = api.about(title, cancel).graph(QUERY, Value::Null, "/viewer")?;
     let text = |value: &Value| value.text().map(str::to_string);
     let organizations = viewer["organizations"]["nodes"].list().iter().filter_map(|node| {
         Some(Owner {
@@ -292,6 +292,7 @@ impl<'a> Look<'a> {
     ) -> Result<Kept<Vec<Repo>>, Fault> {
         let api = self.api;
         let (title, query) = (part.title(), part.query());
+        let question = api.about(&title, cancel);
         let name = self.name(part);
         let (full_name, half_name) = (format!("{name} full"), format!("{name} half"));
         // A push during the look must not fall between two looks.
@@ -327,7 +328,7 @@ impl<'a> Look<'a> {
             if let Some(owner) = &part.owner {
                 variables["owner"] = owner.as_str().into();
             }
-            let list = match api.graph(&title, &query, variables, "/root/list", cancel) {
+            let list = match question.graph(&query, variables, "/root/list") {
                 Err(fault) if fault.why == Why::TooSlow && first / 2 >= SMALLEST_PAGE => {
                     most = first / 2;
                     continue;
@@ -433,7 +434,7 @@ pub fn look_again(
         let title = format!("No news about {owner}/{name}");
         let variables = json!({ "owner": owner, "name": name });
         let query = format!("{QUERY} {FIELDS}");
-        let answer = api.graph(&title, &query, variables, "/repository", &sink.cancel);
+        let answer = api.about(&title, &sink.cancel).graph(&query, variables, "/repository");
         let repo = match answer {
             Err(fault) if fault.why == Why::Missing => None,
             answer => Repo::read(&answer?),
