@@ -175,8 +175,10 @@ mod tests {
 
         // A rule that is there, or has nothing left to hide, is no idea.
         let rules = [ideas[0].rule.clone()];
-        let ideas = suggest_rules(&catalog(&rules), &rules, 0);
-        assert!(!ideas.iter().any(|idea| idea.rule.when == "is:archived"));
+        for (catalog, rules) in [(catalog(&[]), &rules[..]), (catalog(&rules), &[])] {
+            let ideas = suggest_rules(&catalog, rules, 0);
+            assert!(!ideas.iter().any(|idea| idea.rule.when == "is:archived"));
+        }
         let owner = rule_matches(&catalog(&rules), "@harbor", 0, 2);
         assert_eq!((owner.count, owner.names.len()), (6, 2));
     }

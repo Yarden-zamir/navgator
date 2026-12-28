@@ -79,9 +79,12 @@ impl Plugin for Fake {
         vec![Tab::new("about", "About", "")]
     }
     fn preview(&self, item: &Item, _: &str, sink: Sink<Doc>) {
-        match self.names.held().len() {
-            0 => sink.done(Ok(())),
-            count => sink.end(Ok(Doc::of([Block::note(format!("{} {count}", item.name))]))),
+        match self.names.held()[..] {
+            [] => sink.done(Ok(())),
+            ["broken"] => sink.done(Err(Problem::new("No network"))),
+            ref names => {
+                sink.end(Ok(Doc::of([Block::note(format!("{} {}", item.name, names.len()))])))
+            }
         }
     }
     fn actions(&self, _: &Item) -> Vec<Action> {
@@ -351,8 +354,10 @@ fn a_preview_shows_what_it_knew_first() {
     let tab = scene.host.tabs(&item("reef")).remove(0);
     let look = |names: &[&'static str]| {
         scene.fakes[0].bring(names);
-        // From the cache.
-        *scene.host.docs.held() = Docs::default();
+        if !names.is_empty() {
+            // As after a start: what is known is in the cache.
+            *scene.host.docs.held() = Docs::default();
+        }
         let (heard, hear) = ear();
         scene.host.preview(&item("reef"), &tab, move |answer| {
             if let Preview::Doc { doc, fresh } = answer {
@@ -369,7 +374,9 @@ fn a_preview_shows_what_it_knew_first() {
     let (one, two) = ("reef 1".to_string(), "reef 2".to_string());
     assert!(look(&["reef"]).eq([(one.clone(), true)]));
     assert!(look(&["reef", "tide"]).eq([(one, false), (two.clone(), true)]));
-    assert!(look(&[]).eq([(two, false)]), "the last known state");
+    for names in [&["broken"][..], &[]] {
+        assert!(look(names).eq([(two.clone(), false)]), "the last known state");
+    }
     assert!(look(&[]).eq([]), "what is gone does not come back");
 }
 
@@ -497,6 +504,8 @@ fn sources_do_not_mix_when_the_config_changes_during_a_look() {
     scene.work();
     scene.host.write_config(&config(&["c", "b"])).expect("valid");
     scene.work();
+    let stopped = |sink: &Sink<Batch>| sink.cancel.is_cancelled();
+    assert!(scene.fakes[0].sinks.held().iter().map(stopped).eq([true, false, false]));
     assert_eq!(answer(), ["c", "b"]);
     assert!(scene.host.catalog().sources.iter().all(|one| !one.loading));
     assert_eq!(names(&scene.again()), ["c", "b"], "the cache does not mix them");
@@ -527,7 +536,8 @@ fn an_action_can_ask_where_an_item_comes_from() {
     let own = || {
         scene.work();
         let actions = scene.host.actions(&scene.host.catalog().entries[0].item);
-        let own = actions.into_iter().filter(|action| action.plugin == crate::user::ID);
+        // They come first.
+        let own = actions.into_iter().take_while(|action| action.plugin == crate::user::ID);
         own.map(|action| action.id).collect::<Vec<_>>()
     };
     assert_eq!(own(), ["here"]);

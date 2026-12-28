@@ -268,6 +268,14 @@ mod tests {
         });
         let said = "git [\"log\", \"tidepool x\"] in Some(\"/code/tidepool\")";
         assert_eq!(shown.held()[..], [show(said)]);
+        let site = read(&values([("site", "https://x.example/{name}")]));
+        let doc = site.look(&item, &*world, &Cancel::default()).expect("it fits");
+        let Block::Site(site) = &doc.blocks[0] else { panic!("no site") };
+        assert_eq!((site.url.as_str(), site.trusted), ("https://x.example/tidepool", true));
+        let file = Item { kind: kind::FILE.to_string(), ..item };
+        let program = UserPreview { run: vec!["cat".to_string()], ..UserPreview::default() };
+        let doc = program.look(&file, &*world, &Cancel::default()).expect("it fits");
+        assert_eq!(doc.blocks, [show("cat [] in None")], "a file has no inside");
     }
 
     #[test]

@@ -327,7 +327,9 @@ mod tests {
         for (id, found) in [("mine", "mine"), ("TOKYO-NIGHT", "tokyo-night"), ("gone", "quiet")] {
             assert_eq!(resolve(id, std::slice::from_ref(&copy)).id, found);
         }
-        copy.dark.muted = copy.dark.surface;
+        // A contrast of 4.
+        copy.dark.surface = Color(0xFFFFFF);
+        copy.dark.muted = Color(0x808080);
         assert!(faint(&copy).iter().any(|(name, dark, _)| *name == "muted/surface" && *dark));
     }
 

@@ -23,6 +23,7 @@ fn acorn() -> Vec<Item> {
         item(kind::REPO, "tidepool-docs", "acorn", 2_000),
         item(kind::REPO, "lantern", "acorn", 7_000),
         item(kind::REPO, "barnacle", "", 9_500),
+        item(kind::WORKTREE, "kelp", "lantern", 100),
     ];
     items[1].tags = vec!["maps".to_string()];
     items[7].tier = Tier::Mine;
@@ -68,8 +69,9 @@ fn search_a_repo_fold_it_and_go_to_the_next_one() {
     let view = View::of(&catalog, &ask);
     assert!(matches!(&view.rows[0], Row::Item(row) if row.hits == [0..8]));
     assert_eq!((view.next_sibling(0), view.prev_sibling(4)), (Some(4), Some(0)));
-    assert_eq!((view.next_sibling(3), view.prev_sibling(1)), (None, None));
     assert_eq!((view.parent_row(2), view.parent_row(0)), (Some(0), None));
+    let trees = View::of(&catalog, &asking("kind:worktree"));
+    assert_eq!((trees.next_sibling(3), trees.prev_sibling(5)), (None, None), "another parent");
     ask.open.insert(ItemId::new("tidepool"), false);
     assert_eq!(draw(&catalog, &ask), ["tidepool < moon-phase", "tidepool-docs"]);
 }
@@ -169,6 +171,9 @@ fn a_hidden_child_never_stands_for_its_repo() {
     let folded = |name: &str| (Some(false), format!("tidepool < {name}"));
     assert_eq!(row(&[], ""), folded("moon-phase"));
     assert_eq!(row(&["moon-phase"], ""), folded("main"));
+    let marks = [hide("moon-phase", true)].into();
+    let rest = ["tidepool < main", "  main", "  dst-offset"];
+    assert_eq!(draw(&catalog(&items[..4], &marks), &asking("tidepool")), rest);
     let all = ["moon-phase", "main", "dst-offset"];
     assert_eq!(row(&all, ""), (None, "tidepool".to_string()), "nothing to unfold");
     assert_eq!(row(&all, "tidepool").0, Some(true), "a search can still show them");

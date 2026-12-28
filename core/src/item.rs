@@ -255,6 +255,8 @@ mod tests {
             assert_eq!(item.other_branch(), None, "no branch");
             item.facts.insert("branch".to_string(), branch.to_string());
             assert_eq!(item.other_branch(), other.then_some(branch), "{name}");
+            item.kind = kind::REPO.to_string();
+            assert_eq!(item.other_branch(), None, "a repo has many");
         }
     }
 }

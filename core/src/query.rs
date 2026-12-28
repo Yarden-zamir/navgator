@@ -329,6 +329,14 @@ mod tests {
     }
 
     #[test]
+    fn a_time_has_a_unit() {
+        let days = |text: &str| seconds(text).map(|seconds| seconds as f32 / 86_400.);
+        let texts = ["12h", "720m", "90d", "2w", "6mo", "1y", "7", "d"];
+        let all = [0.5, 0.5, 90., 14., 180., 365.].map(Some);
+        assert!(texts.map(days).into_iter().eq(all.into_iter().chain([None, None])));
+    }
+
+    #[test]
     fn a_query_reads_back_as_it_was_written() {
         for text in [
             "tide \"two words\" !not",
