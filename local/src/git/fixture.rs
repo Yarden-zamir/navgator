@@ -88,6 +88,8 @@ impl Desk {
             .args(["-c", "user.name=Navgator Test"])
             .args(["-c", "user.email=navgator@example.invalid"])
             .args(["-c", "commit.gpgsign=false"])
+            // No sample hooks and no housekeeping: a test makes many small repos.
+            .args(["-c", "init.templateDir=", "-c", "gc.auto=0", "-c", "maintenance.auto=false"])
             .current_dir(if bare.is_dir() { bare } else { folder })
             .env("GIT_CONFIG_GLOBAL", "/dev/null")
             .env("GIT_CONFIG_NOSYSTEM", "1")
