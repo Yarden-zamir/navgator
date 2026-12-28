@@ -62,6 +62,11 @@ impl Catalog {
         Some(&self.entries[self.at(id)?])
     }
 
+    /// Everything above an entry, the nearest first.
+    pub fn above(&self, at: usize) -> impl Iterator<Item = usize> + '_ {
+        std::iter::successors(self.entries[at].parent, |at| self.entries[*at].parent)
+    }
+
     /// Every id of the same thing, that of its entry first.
     pub fn names(&self, id: &ItemId) -> Vec<ItemId> {
         let Some(at) = self.at(id) else {
@@ -229,7 +234,7 @@ impl Catalog {
                 .parent
                 .as_ref()
                 .and_then(|id| self.index.get(id).copied())
-                .filter(|&parent| !self.is_below(parent, at));
+                .filter(|&parent| parent != at && !self.above(parent).any(|above| above == at));
             self.entries[at].parent = parent;
             match parent {
                 Some(parent) => self.entries[parent].children.push(at),
@@ -245,18 +250,6 @@ impl Catalog {
                 open.push(child);
             }
         }
-    }
-
-    /// `at` is `top` or something below it. Stops a circle of parents.
-    fn is_below(&self, at: usize, top: usize) -> bool {
-        let mut at = Some(at);
-        while let Some(here) = at {
-            if here == top {
-                return true;
-            }
-            at = self.entries[here].parent;
-        }
-        false
     }
 
     /// What the user said about each entry, under any of its names. As

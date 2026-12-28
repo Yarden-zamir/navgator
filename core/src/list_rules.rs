@@ -19,17 +19,6 @@ pub enum HiddenReason {
     Below(String),
 }
 
-/// How many items in `catalog` match `when` at timestamp `now`.
-pub fn rule_count(catalog: &Catalog, when: &str, now: i64) -> usize {
-    let query = Query::parse(when);
-    catalog.entries.iter().filter(|entry| query.matches(&entry.item, entry.around(now))).count()
-}
-
-/// Match count for each rule in `rules`, in order.
-pub fn rule_counts(catalog: &Catalog, rules: &[Rule], now: i64) -> Vec<usize> {
-    rules.iter().map(|rule| rule_count(catalog, &rule.when, now)).collect()
-}
-
 /// What a search finds, for a rule that the user writes.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Matches {
@@ -224,7 +213,8 @@ mod tests {
         ];
 
         let catalog = build([("github", &archived), ("github", &active)], &Marks::new(), &rules, 0);
-        assert_eq!(rule_counts(&catalog, &rules, 0), vec![1, 2]);
+        let counts = rules.each_ref().map(|rule| rule_matches(&catalog, &rule.when, 0, 0).count);
+        assert_eq!(counts, [1, 2]);
         assert_eq!(
             why_hidden(&catalog, &archived.id, &Marks::new(), &rules, 0),
             Some(HiddenReason::Rule { index: 0, when: "is:archived".to_string() })

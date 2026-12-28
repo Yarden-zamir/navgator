@@ -20,7 +20,7 @@ pub mod memory;
 pub mod plugin;
 pub mod problem;
 pub mod query;
-pub mod rank;
+mod rank;
 pub mod rebind;
 pub mod remote;
 pub mod starter;

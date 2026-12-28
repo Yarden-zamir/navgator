@@ -346,9 +346,9 @@ impl Render for Search {
 fn split(text: &str) -> (Vec<String>, String) {
     let (mut chips, mut rest) = (Vec::new(), text.to_string());
     for chip in list::chips(text).into_iter().rev() {
-        chips.insert(0, text[chip.range.clone()].to_string());
+        chips.insert(0, text[chip.clone()].to_string());
         // The space behind it goes too.
-        rest.replace_range(chip.range.start..chip.range.end + 1, "");
+        rest.replace_range(chip.start..chip.end + 1, "");
     }
     (chips, rest)
 }

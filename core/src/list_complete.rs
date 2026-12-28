@@ -1,7 +1,12 @@
-//! Autocomplete suggestions and finished-chip detection for the search box.
+//! What can follow in the search box, and which of its filters are finished.
 
-use crate::{catalog::Catalog, query::quoted, rank};
+use crate::{
+    catalog::{Catalog, Entry},
+    query::{self, places, quoted, split_key, Test},
+    rank::{self, Fit},
+};
 use std::{
+    cmp::Reverse,
     collections::{BTreeMap, HashSet},
     ops::Range,
 };
@@ -16,306 +21,77 @@ pub struct Completion {
     pub about: String,
 }
 
-/// The kind of a finished filter chip in the search text.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum ChipKind {
-    Below,
-    Tag,
-    Is,
-    Kind,
-    In,
-    Has,
-    Fact(String),
+/// Where the finished filters are, such as `#maps`: the user has put a space
+/// behind them.
+pub fn chips(text: &str) -> Vec<Range<usize>> {
+    let is_filter = |range: &Range<usize>| {
+        let term = query::term(&text[range.clone()]);
+        term.is_some_and(|term| !matches!(term.test, Test::Text { .. }))
+    };
+    let finished = places(text).into_iter().filter(|(_, finished)| *finished);
+    finished.map(|(range, _)| range).filter(is_filter).collect()
 }
 
-/// A finished structured filter token in the search box (followed by whitespace).
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Chip {
-    /// Exact byte range in the input text.
-    pub range: Range<usize>,
-    pub not: bool,
-    pub kind: ChipKind,
-    pub value: String,
-}
-
-/// Find the finished structured filter chips in `text`.
-///
-/// A token counts as a finished chip only when it is a valid structured filter
-/// (`@`, `#`, `is:`, `kind:`, `in:`, `has:`, `<fact>:`) and is followed by
-/// whitespace so the user has committed it with Space or Tab.
-pub fn chips(text: &str) -> Vec<Chip> {
-    let mut out = Vec::new();
-    for (range, finished) in scan_tokens(text) {
-        if !finished {
-            continue;
-        }
-        let raw = &text[range.clone()];
-        if let Some(chip) = parse_chip(raw, range) {
-            out.push(chip);
-        }
-    }
-    out
-}
-
-/// What can follow at `cursor`: tags after `#`, places after `@`, values after
-/// `is:`, `in:`, `kind:`, `has:`, `lang:` and any fact, with item counts, best
-/// match first.
+/// What can follow at `cursor`: tags after `#`, places after `@`, and values
+/// after `is:`, `in:`, `kind:`, `has:`, `lang:` and any fact. The best match
+/// comes first.
 pub fn complete(catalog: &Catalog, text: &str, cursor: usize) -> Vec<Completion> {
-    let cursor = clamp_char_boundary(text, cursor);
-    let Some(token_range) = token_at(text, cursor) else {
+    let cursor = text.floor_char_boundary(cursor);
+    let mut places = places(text).into_iter().map(|(range, _)| range);
+    let Some(range) = places.find(|range| (range.start..=range.end).contains(&cursor)) else {
         return Vec::new();
     };
-    let raw = &text[token_range.start..cursor];
-    if raw.is_empty() {
-        return Vec::new();
-    }
-
-    let (neg, body) = match raw.strip_prefix(['!', '-']) {
-        Some(rest) if !rest.is_empty() => (&raw[..1], rest),
-        _ => ("", raw),
-    };
-
-    let (prefix, kept, needle, counts) = if let Some(rest) = body.strip_prefix('#') {
-        ("#".to_string(), String::new(), strip_quotes(rest), collect_tags(catalog))
-    } else if let Some(rest) = body.strip_prefix('@') {
-        ("@".to_string(), String::new(), strip_quotes(rest), collect_scopes(catalog))
-    } else if let Some((key, rest)) = body
-        .split_once(':')
-        .filter(|(k, _)| !k.is_empty() && k.chars().all(|ch| ch.is_ascii_lowercase()))
-    {
-        // Support multi-value `|` lists: complete only the segment after the last `|`.
-        let (kept, needle) = match rest.rsplit_once('|') {
-            // The quotes go around the whole list again.
-            Some((head, tail)) => (format!("{}|", head.replace('"', "")), strip_quotes(tail)),
-            None => (String::new(), strip_quotes(rest)),
-        };
-        let counts = match key {
-            "is" => collect_flags(catalog),
-            "in" => collect_sources(catalog),
-            "kind" => collect_kinds(catalog),
-            "has" => collect_files(catalog),
-            _ => collect_fact(catalog, key),
-        };
-        (format!("{key}:"), kept, needle, counts)
-    } else {
+    let typed = &text[range.start..cursor];
+    let term = typed.strip_prefix(['!', '-']).unwrap_or(typed);
+    let Some((key, value)) = split_key(term) else {
         return Vec::new();
     };
+    let start = &typed[..typed.len() - value.len()];
+    // The quotes go around the whole value again.
+    let value = value.replace('"', "");
+    // Of a list such as `rust|go`, only the last one.
+    let last = value.rfind('|').filter(|_| key.ends_with(':')).map_or(0, |at| at + 1);
+    let (kept, needle) = value.split_at(last);
 
-    let prefix = format!("{neg}{prefix}");
-    rank_completions(token_range, &prefix, &kept, needle, counts)
-}
-
-fn rank_completions(
-    range: Range<usize>,
-    prefix: &str,
-    kept: &str,
-    needle: &str,
-    counts: BTreeMap<String, usize>,
-) -> Vec<Completion> {
-    let mut scored: Vec<(i32, usize, String)> = Vec::new();
-    for (value, count) in counts {
-        if count == 0 {
-            continue;
+    let mut counts = BTreeMap::<&str, usize>::new();
+    for entry in &catalog.entries {
+        let mut seen = HashSet::new();
+        for value in values(entry, key) {
+            if !value.is_empty() && seen.insert(value.to_lowercase()) {
+                *counts.entry(value).or_default() += 1;
+            }
         }
-        let match_score = if needle.is_empty() {
-            0
-        } else if let Some(found) = rank::fuzzy(needle, &value) {
-            found.score
-        } else {
-            continue;
-        };
-        scored.push((match_score, count, value));
     }
-
-    scored.sort_by(|a, b| {
-        b.0.cmp(&a.0)
-            .then_with(|| b.1.cmp(&a.1))
-            .then_with(|| a.2.to_lowercase().cmp(&b.2.to_lowercase()))
+    let found = counts.into_iter().filter_map(|(value, count)| {
+        let score = match needle {
+            "" => 0,
+            needle => rank::find(needle, value, Fit::Loose)?.score,
+        };
+        Some((Reverse((score, count)), value.to_lowercase(), value))
     });
-
-    scored
-        .into_iter()
-        .map(|(_, count, value)| {
-            let about = if count == 1 { "1 item".to_string() } else { format!("{count} items") };
-            Completion {
-                range: range.clone(),
-                text: format!("{prefix}{}", quoted(&format!("{kept}{value}"))),
-                about,
-            }
-        })
-        .collect()
+    let mut found = found.collect::<Vec<_>>();
+    found.sort();
+    let found = found.into_iter().map(|(Reverse((_, count)), _, value)| Completion {
+        range: range.clone(),
+        text: format!("{start}{}", quoted(&format!("{kept}{value}"))),
+        about: format!("{count} item{}", if count == 1 { "" } else { "s" }),
+    });
+    found.collect()
 }
 
-fn collect_tags(catalog: &Catalog) -> BTreeMap<String, usize> {
-    let mut counts: BTreeMap<String, usize> = BTreeMap::new();
-    for entry in &catalog.entries {
-        let mut seen = HashSet::new();
-        for tag in &entry.item.tags {
-            if seen.insert(tag.to_lowercase()) {
-                *counts.entry(tag.clone()).or_default() += 1;
-            }
-        }
+/// What an entry says about a key.
+fn values<'a>(entry: &'a Entry, key: &str) -> Vec<&'a str> {
+    let item = &entry.item;
+    let owner = item.prefix.iter().map(|prefix| prefix.trim_end_matches('/'));
+    match key {
+        "#" => item.tags.iter().map(String::as_str).collect(),
+        "@" => entry.above.iter().map(String::as_str).chain(owner).collect(),
+        "is:" => item.flags.iter().map(String::as_str).collect(),
+        "in:" => entry.sources.iter().map(String::as_str).collect(),
+        "kind:" => vec![&item.kind],
+        "has:" => item.fact("files").map_or(Vec::new(), |files| files.split('\n').collect()),
+        fact => item.fact(fact.trim_end_matches(':')).into_iter().collect(),
     }
-    counts
-}
-
-fn collect_scopes(catalog: &Catalog) -> BTreeMap<String, usize> {
-    let mut counts: BTreeMap<String, usize> = BTreeMap::new();
-    for entry in &catalog.entries {
-        let mut seen = HashSet::new();
-        for above in &entry.above {
-            if !above.is_empty() && seen.insert(above.to_lowercase()) {
-                *counts.entry(above.clone()).or_default() += 1;
-            }
-        }
-        if let Some(prefix) = entry.item.prefix.as_deref() {
-            let trimmed = prefix.trim_end_matches('/');
-            if !trimmed.is_empty() && seen.insert(trimmed.to_lowercase()) {
-                *counts.entry(trimmed.to_string()).or_default() += 1;
-            }
-        }
-    }
-    counts
-}
-
-fn collect_flags(catalog: &Catalog) -> BTreeMap<String, usize> {
-    let mut counts: BTreeMap<String, usize> = BTreeMap::new();
-    for entry in &catalog.entries {
-        for flag in &entry.item.flags {
-            *counts.entry(flag.clone()).or_default() += 1;
-        }
-    }
-    counts
-}
-
-fn collect_sources(catalog: &Catalog) -> BTreeMap<String, usize> {
-    let mut counts: BTreeMap<String, usize> = BTreeMap::new();
-    for entry in &catalog.entries {
-        for source in &entry.sources {
-            *counts.entry(source.clone()).or_default() += 1;
-        }
-    }
-    counts
-}
-
-fn collect_kinds(catalog: &Catalog) -> BTreeMap<String, usize> {
-    let mut counts: BTreeMap<String, usize> = BTreeMap::new();
-    for entry in &catalog.entries {
-        *counts.entry(entry.item.kind.clone()).or_default() += 1;
-    }
-    counts
-}
-
-fn collect_files(catalog: &Catalog) -> BTreeMap<String, usize> {
-    let mut counts: BTreeMap<String, usize> = BTreeMap::new();
-    for entry in &catalog.entries {
-        if let Some(files) = entry.item.facts.get("files") {
-            let mut seen = HashSet::new();
-            for file in files.split('\n').filter(|file| !file.is_empty()) {
-                if seen.insert(file.to_lowercase()) {
-                    *counts.entry(file.to_string()).or_default() += 1;
-                }
-            }
-        }
-    }
-    counts
-}
-
-fn collect_fact(catalog: &Catalog, key: &str) -> BTreeMap<String, usize> {
-    let mut counts: BTreeMap<String, usize> = BTreeMap::new();
-    for entry in &catalog.entries {
-        for (fact_key, value) in &entry.item.facts {
-            if fact_key.eq_ignore_ascii_case(key) && !value.is_empty() {
-                *counts.entry(value.clone()).or_default() += 1;
-            }
-        }
-    }
-    counts
-}
-
-fn strip_quotes(text: &str) -> &str {
-    text.trim_matches('"')
-}
-
-fn clamp_char_boundary(text: &str, cursor: usize) -> usize {
-    let mut pos = cursor.min(text.len());
-    while pos > 0 && !text.is_char_boundary(pos) {
-        pos -= 1;
-    }
-    pos
-}
-
-/// Scan whitespace-delimited tokens respecting `"..."` quotes, returning each
-/// token's byte range and whether it is followed by whitespace.
-fn scan_tokens(text: &str) -> Vec<(Range<usize>, bool)> {
-    let mut tokens = Vec::new();
-    let mut start: Option<usize> = None;
-    let mut quoted = false;
-
-    for (idx, ch) in text.char_indices() {
-        match ch {
-            '"' => {
-                if start.is_none() {
-                    start = Some(idx);
-                }
-                quoted = !quoted;
-            }
-            ch if ch.is_whitespace() && !quoted => {
-                if let Some(s) = start.take() {
-                    tokens.push((s..idx, true));
-                }
-            }
-            _ => {
-                if start.is_none() {
-                    start = Some(idx);
-                }
-            }
-        }
-    }
-    if let Some(s) = start {
-        tokens.push((s..text.len(), false));
-    }
-    tokens
-}
-
-fn token_at(text: &str, cursor: usize) -> Option<Range<usize>> {
-    scan_tokens(text)
-        .into_iter()
-        .map(|(range, _)| range)
-        .find(|range| cursor >= range.start && cursor <= range.end)
-}
-
-fn parse_chip(raw: &str, range: Range<usize>) -> Option<Chip> {
-    let (not, body) = match raw.strip_prefix(['!', '-']) {
-        Some(rest) if !rest.is_empty() => (true, rest),
-        Some(_) => return None,
-        None => (false, raw),
-    };
-    let clean = |text: &str| {
-        let text = text.replace('"', "");
-        (!text.is_empty()).then_some(text)
-    };
-    let (kind, value) = if let Some(rest) = body.strip_prefix('@') {
-        (ChipKind::Below, clean(rest)?)
-    } else if let Some(rest) = body.strip_prefix('#') {
-        (ChipKind::Tag, clean(rest)?)
-    } else if let Some((key, rest)) = body
-        .split_once(':')
-        .filter(|(k, _)| !k.is_empty() && k.chars().all(|ch| ch.is_ascii_lowercase()))
-    {
-        let value = clean(rest)?;
-        let kind = match key {
-            "is" => ChipKind::Is,
-            "kind" => ChipKind::Kind,
-            "in" => ChipKind::In,
-            "has" => ChipKind::Has,
-            other => ChipKind::Fact(other.to_string()),
-        };
-        (kind, value)
-    } else {
-        return None;
-    };
-    Some(Chip { range, not, kind, value })
 }
 
 #[cfg(test)]
@@ -391,26 +167,8 @@ mod tests {
     }
 
     #[test]
-    fn chips_only_marks_finished_structured_terms() {
-        let found = chips("@acorn !#archived lang:rust tide #wip");
-        assert_eq!(found.len(), 3);
-        assert_eq!(
-            found[0],
-            Chip { range: 0..6, not: false, kind: ChipKind::Below, value: "acorn".to_string() }
-        );
-        assert_eq!(
-            found[1],
-            Chip { range: 7..17, not: true, kind: ChipKind::Tag, value: "archived".to_string() }
-        );
-        assert_eq!(
-            found[2],
-            Chip {
-                range: 18..27,
-                not: false,
-                kind: ChipKind::Fact("lang".to_string()),
-                value: "rust".to_string(),
-            }
-        );
+    fn a_filter_is_finished_with_a_space() {
+        assert_eq!(chips("@acorn !#old lang:rust tide in: \"two w\" #wip"), [0..6, 7..12, 13..22]);
     }
 
     #[test]

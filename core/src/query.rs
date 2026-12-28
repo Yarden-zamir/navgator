@@ -12,7 +12,7 @@
 //! All terms must hold. `!` or `-` before a term turns it around.
 
 use crate::item::Item;
-use std::fmt;
+use std::{fmt, ops::Range};
 
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Query {
@@ -64,7 +64,7 @@ pub struct Around<'a> {
 
 impl Query {
     pub fn parse(text: &str) -> Self {
-        Self { terms: words(text).iter().filter_map(|word| term(word)).collect() }
+        Self { terms: places(text).into_iter().filter_map(|(at, _)| term(&text[at])).collect() }
     }
 
     pub fn is_empty(&self) -> bool {
@@ -105,45 +105,35 @@ impl Test {
         match self {
             Self::Text { text, .. } => {
                 let text = text.to_lowercase();
-                [Some(&item.name), item.prefix.as_ref(), item.about.as_ref()]
-                    .into_iter()
-                    .flatten()
-                    .chain(&item.tags)
-                    .any(|field| field.to_lowercase().contains(&text))
+                let says = [&item.name].into_iter().chain(&item.prefix).chain(&item.about);
+                says.chain(&item.tags).any(|says| says.to_lowercase().contains(&text))
             }
             Self::Below(name) => {
-                let above = around.above.iter().chain(&item.above);
-                above.into_iter().any(|above| same(above, name))
-                    || item
-                        .prefix
-                        .as_deref()
-                        .is_some_and(|prefix| same(prefix.trim_end_matches('/'), name))
-                    || item.path.as_deref().is_some_and(|path| {
-                        let mut parts = path.split('/');
-                        parts.next_back();
-                        parts.any(|part| same(part, name))
-                    })
+                let owner = item.prefix.iter().map(|prefix| prefix.trim_end_matches('/'));
+                let folder = item.path.as_deref().and_then(|path| path.rsplit_once('/'));
+                let folders = folder.into_iter().flat_map(|(folder, _)| folder.split('/'));
+                let above = around.above.iter().chain(&item.above).map(String::as_str);
+                above.chain(owner).chain(folders).any(|above| same(above, name))
             }
             Self::Tag(tag) => item.tags.iter().any(|have| {
                 // `#lang` finds `lang/rust` too.
-                same(have, tag)
-                    || have.len() > tag.len()
-                        && have.is_char_boundary(tag.len())
-                        && same(&have[..tag.len()], tag)
-                        && have[tag.len()..].starts_with('/')
+                let start = have.split_at_checked(tag.len());
+                start.is_some_and(|(start, rest)| {
+                    same(start, tag) && (rest.is_empty() || rest.starts_with('/'))
+                })
             }),
             Self::Is(flag) => {
                 same(&item.kind, flag) || item.flags.iter().any(|have| same(have, flag))
             }
             Self::Kind(kinds) => kinds.iter().any(|kind| same(kind, &item.kind)),
-            Self::In(sources) => sources.iter().any(|source| {
-                let have = around.sources.iter().chain(&item.sources);
-                have.into_iter().any(|have| same(have, source))
-            }),
-            Self::Has(file) => item
-                .facts
-                .get("files")
-                .is_some_and(|files| files.split('\n').any(|have| same(have, file))),
+            Self::In(sources) => {
+                let mut have = around.sources.iter().chain(&item.sources);
+                have.any(|have| sources.iter().any(|source| same(have, source)))
+            }
+            Self::Has(file) => {
+                let mut files = item.fact("files").into_iter().flat_map(|files| files.split('\n'));
+                files.any(|have| same(have, file))
+            }
             Self::Fact { key, op, values } => fact(item, key, *op, values, around.now),
         }
     }
@@ -151,37 +141,29 @@ impl Test {
 
 fn fact(item: &Item, key: &str, op: Op, values: &[String], now: i64) -> bool {
     let time = match key {
-        "changed" => Some(item.changed),
-        "created" => Some(item.created),
-        "opened" => Some(item.opened),
-        "recent" => Some(item.recent()),
-        _ => None,
-    };
-    if let Some(time) = time {
-        let (Some(time), Some(age)) = (time, values.first().and_then(|value| seconds(value)))
-        else {
-            return false;
-        };
-        // `changed:<7d`: the change is less than seven days old.
-        return match op {
-            Op::Less | Op::Is => now - time < age,
-            Op::More => now - time > age,
-        };
-    }
-    let Some(have) = item.facts.get(key) else {
-        return false;
-    };
-    match op {
-        Op::Is => values.iter().any(|value| have.eq_ignore_ascii_case(value)),
-        Op::Less | Op::More => {
-            let number = |text: &str| text.parse::<f64>().ok();
-            match (number(have), values.first().and_then(|value| number(value))) {
-                (Some(have), Some(value)) if op == Op::Less => have < value,
-                (Some(have), Some(value)) => have > value,
-                _ => false,
+        "changed" => item.changed,
+        "created" => item.created,
+        "opened" => item.opened,
+        "recent" => item.recent(),
+        _ => {
+            let Some(have) = item.fact(key) else { return false };
+            if op == Op::Is {
+                return values.iter().any(|value| have.eq_ignore_ascii_case(value));
             }
+            let number = |text: &str| text.parse::<f64>().ok();
+            let value = values.first().and_then(|value| number(value));
+            return number(have).zip(value).is_some_and(|(have, value)| match op {
+                Op::More => have > value,
+                _ => have < value,
+            });
         }
-    }
+    };
+    // `changed:<7d`: the change is less than seven days old.
+    let age = values.first().and_then(|value| seconds(value));
+    time.zip(age).is_some_and(|(time, age)| match op {
+        Op::More => now - time > age,
+        _ => now - time < age,
+    })
 }
 
 /// `90d`, `2w`, `12h`, `6mo` or `1y`.
@@ -199,73 +181,63 @@ pub fn seconds(text: &str) -> Option<i64> {
     digits.parse::<i64>().ok()?.checked_mul(unit)
 }
 
-/// Split at spaces, but keep what stands in quotes together.
-fn words(text: &str) -> Vec<String> {
-    let mut words = Vec::new();
-    let mut word = String::new();
+/// Where the terms stand in a text, and whether a space ends each of them.
+/// Quotes keep words together.
+pub(crate) fn places(text: &str) -> Vec<(Range<usize>, bool)> {
+    let mut places = Vec::new();
+    let mut start = None;
     let mut quoted = false;
-    for ch in text.chars() {
-        match ch {
-            '"' => {
-                quoted = !quoted;
-                word.push(ch);
-            }
-            ch if ch.is_whitespace() && !quoted => {
-                if !word.is_empty() {
-                    words.push(std::mem::take(&mut word));
-                }
-            }
-            ch => word.push(ch),
+    for (at, ch) in text.char_indices() {
+        quoted ^= ch == '"';
+        if ch.is_whitespace() && !quoted {
+            places.extend(start.take().map(|start| (start..at, true)));
+        } else {
+            start.get_or_insert(at);
         }
     }
-    if !word.is_empty() {
-        words.push(word);
+    places.extend(start.map(|start| (start..text.len(), false)));
+    places
+}
+
+/// The `#`, `@` or `key:` of a term, and what follows it. `None` for text.
+pub(crate) fn split_key(term: &str) -> Option<(&str, &str)> {
+    if term.starts_with(['#', '@']) {
+        return Some(term.split_at(1));
     }
-    words
+    let (key, _) = term.split_once(':')?;
+    let is_key = !key.is_empty() && key.chars().all(|ch| ch.is_ascii_lowercase());
+    is_key.then(|| term.split_at(key.len() + 1))
 }
 
 /// `None` while a term is only begun, such as `#` or `lang:`. It must not empty
 /// the list while the user types.
-fn term(word: &str) -> Option<Term> {
-    let (not, body) = match word.strip_prefix(['!', '-']) {
-        Some(body) if !body.is_empty() => (true, body),
-        Some(_) => return None,
-        None => (false, word),
-    };
-    let plain = |text: &str| text.replace('"', "");
+pub(crate) fn term(text: &str) -> Option<Term> {
+    let body = text.strip_prefix(['!', '-']);
+    let not = body.is_some();
+    let body = body.unwrap_or(text);
+    let some = |text: &str| Some(text.replace('"', "")).filter(|text| !text.is_empty());
     let list = |text: &str| {
-        let values = plain(text)
-            .split('|')
-            .filter(|value| !value.is_empty())
-            .map(str::to_string)
-            .collect::<Vec<_>>();
-        (!values.is_empty()).then_some(values)
+        let text = text.replace('"', "");
+        let values = text.split('|').filter(|value| !value.is_empty());
+        Some(values.map(str::to_string).collect::<Vec<_>>()).filter(|values| !values.is_empty())
     };
-    let some = |text: &str| Some(plain(text)).filter(|text| !text.is_empty());
-    let test = if let Some(name) = body.strip_prefix('@') {
-        Test::Below(some(name)?)
-    } else if let Some(tag) = body.strip_prefix('#') {
-        Test::Tag(some(tag)?)
-    } else if let Some((key, value)) = body
-        .split_once(':')
-        .filter(|(key, _)| !key.is_empty() && key.chars().all(|ch| ch.is_ascii_lowercase()))
-    {
-        match key {
-            "is" => Test::Is(some(value)?),
-            "kind" => Test::Kind(list(value)?),
-            "in" => Test::In(list(value)?),
-            "has" => Test::Has(some(value)?),
-            _ => {
-                let (op, value) = match value.as_bytes().first() {
-                    Some(b'<') => (Op::Less, &value[1..]),
-                    Some(b'>') => (Op::More, &value[1..]),
-                    _ => (Op::Is, value),
-                };
-                Test::Fact { key: key.to_string(), op, values: list(value)? }
-            }
+    let test = match split_key(body) {
+        None => Test::Text { text: some(body)?, exact: body.starts_with('"') },
+        Some(("@", name)) => Test::Below(some(name)?),
+        Some(("#", tag)) => Test::Tag(some(tag)?),
+        Some(("is:", flag)) => Test::Is(some(flag)?),
+        Some(("kind:", kinds)) => Test::Kind(list(kinds)?),
+        Some(("in:", sources)) => Test::In(list(sources)?),
+        Some(("has:", file)) => Test::Has(some(file)?),
+        Some((key, value)) => {
+            let (op, value) = match value.split_at_checked(1) {
+                Some(("<", value)) => (Op::Less, value),
+                Some((">", value)) => (Op::More, value),
+                _ => (Op::Is, value),
+            };
+            let key = key.trim_end_matches(':').to_string();
+            Test::Fact { key, op, values: list(value)? }
         }
-    } else {
-        Test::Text { text: some(body)?, exact: body.starts_with('"') }
     };
     Some(Term { not, test })
 }
@@ -307,13 +279,8 @@ impl fmt::Display for Term {
 
 impl fmt::Display for Query {
     fn fmt(&self, out: &mut fmt::Formatter<'_>) -> fmt::Result {
-        for (index, term) in self.terms.iter().enumerate() {
-            if index > 0 {
-                out.write_str(" ")?;
-            }
-            write!(out, "{term}")?;
-        }
-        Ok(())
+        let terms = self.terms.iter().map(Term::to_string).collect::<Vec<_>>();
+        out.write_str(&terms.join(" "))
     }
 }
 
