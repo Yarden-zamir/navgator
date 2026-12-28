@@ -27,16 +27,14 @@ pub fn show(folder: &Path, sink: &Sink<Doc>) -> Result<(), Problem> {
     // The first level is there at once, whatever is below.
     let (first, _) = tree(folder, 1, &sink.cancel).map_err(no)?;
     if first.is_empty() {
-        let text = "This folder is empty".to_string();
-        sink.put(Doc::of([Block::Note { text }]));
+        sink.put(Doc::of([Block::note("This folder is empty")]));
         return Ok(());
     }
     sink.put(Doc::of([Block::Tree { nodes: first }]));
     let (nodes, cut) = tree(folder, DEEP, &sink.cancel).map_err(no)?;
     let mut blocks = vec![Block::Tree { nodes }];
     if cut {
-        let text = "This is a big folder, so the deeper levels are not all here".to_string();
-        blocks.push(Block::Note { text });
+        blocks.push(Block::note("This is a big folder, so the deeper levels are not all here"));
     }
     sink.put(Doc::of(blocks));
     Ok(())
@@ -52,15 +50,11 @@ fn is_closed(name: &str) -> bool {
         || name.ends_with(".xcodeproj")
 }
 
-struct Found {
-    node: Node,
-    parent: Option<usize>,
-}
-
 /// The nodes, and whether a limit left something out.
 fn tree(folder: &Path, deep: usize, cancel: &Cancel) -> io::Result<(Vec<Node>, bool)> {
     let end = Instant::now() + TIME;
-    let mut all = Vec::<Found>::new();
+    // Each with the place of its parent in the list.
+    let mut all = Vec::<(Option<usize>, Node)>::new();
     let mut next = VecDeque::from([(folder.to_path_buf(), None::<usize>, 1)]);
     let mut cut = false;
     while let Some((path, parent, depth)) = next.pop_front() {
@@ -72,8 +66,7 @@ fn tree(folder: &Path, deep: usize, cancel: &Cancel) -> io::Result<(Vec<Node>, b
             Ok(names) => names,
             Err(error) if parent.is_none() => return Err(error),
             Err(error) => {
-                let text = format!("cannot look inside: {error}");
-                all.push(note(text, parent));
+                all.push((parent, node(format!("cannot look inside: {error}"))));
                 continue;
             }
         };
@@ -83,24 +76,19 @@ fn tree(folder: &Path, deep: usize, cancel: &Cancel) -> io::Result<(Vec<Node>, b
             if !is_file && depth < deep && !is_closed(&name) {
                 next.push_back((path.clone(), Some(all.len()), depth + 1));
             }
-            let node = Node {
-                name,
-                path: Some(path.to_string_lossy().into_owned()),
-                folder: !is_file,
-                children: Vec::new(),
-            };
-            all.push(Found { node, parent });
+            let path = Some(path.to_string_lossy().into_owned());
+            all.push((parent, Node { path, folder: !is_file, ..node(name) }));
         }
         if more > 0 {
-            all.push(note(format!("and {more} more"), parent));
+            all.push((parent, node(format!("and {more} more"))));
         }
     }
     // From the end, so each node has its children before it moves.
     let mut top = Vec::new();
-    while let Some(Found { mut node, parent }) = all.pop() {
+    while let Some((parent, mut node)) = all.pop() {
         node.children.reverse();
         match parent {
-            Some(parent) => all[parent].node.children.push(node),
+            Some(parent) => all[parent].1.children.push(node),
             None => top.push(node),
         }
     }
@@ -108,9 +96,8 @@ fn tree(folder: &Path, deep: usize, cancel: &Cancel) -> io::Result<(Vec<Node>, b
     Ok((top, cut))
 }
 
-fn note(name: String, parent: Option<usize>) -> Found {
-    let node = Node { name, path: None, folder: false, children: Vec::new() };
-    Found { node, parent }
+fn node(name: String) -> Node {
+    Node { name, path: None, folder: false, children: Vec::new() }
 }
 
 /// Folders first, each part by name.

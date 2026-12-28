@@ -1,17 +1,19 @@
 //! Runs a program and gives back what it printed.
 
+use crate::files::paths::home;
 use navgator_core::{plugin::Cancel, problem::Problem};
 use std::{
     collections::VecDeque,
     env,
     ffi::{OsStr, OsString},
+    fs::File,
     io::{self, ErrorKind, Read, Write},
     os::{
-        fd::{AsRawFd, RawFd},
+        fd::{AsRawFd, OwnedFd},
         unix::{fs::PermissionsExt, process::CommandExt},
     },
-    path::{Path, PathBuf},
-    process::{Child, ChildStderr, ChildStdin, ChildStdout, Command, ExitStatus, Stdio},
+    path::Path,
+    process::{Child, Command, ExitStatus, Stdio},
     time::{Duration, Instant},
 };
 
@@ -63,13 +65,9 @@ fn output_for(
         command.current_dir(folder);
     }
     let task = Task {
-        command,
-        limit: patience,
         cancel: Some(cancel),
-        say: &|_| {},
         enough: &|out| out.len() >= LARGEST,
-        behind: false,
-        input: Vec::new(),
+        ..Task::new(command, patience)
     };
     let text = |mut out: Vec<u8>| {
         out.truncate(LARGEST);
@@ -84,11 +82,9 @@ fn output_for(
             problem().because(why).try_again()
         }
         End::Bad { status, out, said } => {
-            let said = [said.join("\n"), text(out)].into_iter();
-            let mut said = said.map(|text| text.trim().to_string());
-            let said = said.find(|text| !text.is_empty());
-            let said = said.unwrap_or_else(|| status.to_string());
-            let lines = said.lines().collect::<Vec<_>>();
+            let said = [said.join("\n"), text(out), status.to_string()];
+            let said = said.iter().map(|text| text.trim()).find(|text| !text.is_empty());
+            let lines = said.unwrap_or_default().lines().collect::<Vec<_>>();
             let last = lines[lines.len().saturating_sub(8)..].join("\n");
             problem().because(strip(&last)).try_again()
         }
@@ -128,6 +124,19 @@ pub enum End {
 }
 
 impl Task<'_> {
+    /// One that nobody listens to and that gets no input.
+    pub fn new(command: Command, limit: Duration) -> Self {
+        Self {
+            command,
+            limit,
+            cancel: None,
+            say: &|_| {},
+            enough: &|_| false,
+            behind: false,
+            input: Vec::new(),
+        }
+    }
+
     /// macOS starts a program directly when we ask for nothing that needs code
     /// of ours in the new process. With such code, each start copies the whole
     /// app first and makes its window wait.
@@ -243,14 +252,14 @@ fn found(command: &Command, path: &OsStr) -> Option<Command> {
 fn path() -> OsString {
     let mut folders =
         env::split_paths(&env::var_os("PATH").unwrap_or_default()).collect::<Vec<_>>();
-    let home = PathBuf::from(env::var_os("HOME").unwrap_or_default());
+    let home = home();
     for usual in [
-        PathBuf::from("/opt/homebrew/bin"),
-        PathBuf::from("/usr/local/bin"),
+        "/opt/homebrew/bin".into(),
+        "/usr/local/bin".into(),
         home.join(".local/bin"),
         home.join(".nix-profile/bin"),
-        PathBuf::from("/usr/bin"),
-        PathBuf::from("/bin"),
+        "/usr/bin".into(),
+        "/bin".into(),
     ] {
         if !folders.contains(&usual) {
             folders.push(usual);
@@ -262,45 +271,21 @@ fn path() -> OsString {
 /// The ends of a program that are ours. One thread serves all of them, so
 /// nothing waits for a helper that keeps them open after the program ended.
 struct Pipes {
-    input: Option<ChildStdin>,
+    input: Option<File>,
     /// What the program has yet to read.
     rest: Vec<u8>,
-    out: Option<ChildStdout>,
-    err: Option<ChildStderr>,
+    out: Option<File>,
+    err: Option<File>,
 }
 
 impl Pipes {
     fn of(child: &mut Child, rest: Vec<u8>) -> io::Result<Self> {
-        let pipes = Self {
-            input: child.stdin.take(),
+        Ok(Self {
+            input: child.stdin.take().map(without_waiting).transpose()?,
             rest,
-            out: child.stdout.take(),
-            err: child.stderr.take(),
-        };
-        for pipe in pipes.numbers() {
-            // SAFETY: plain system calls about a pipe that we own.
-            let done = unsafe {
-                let flags = libc::fcntl(pipe, libc::F_GETFL);
-                libc::fcntl(pipe, libc::F_SETFL, flags | libc::O_NONBLOCK)
-            };
-            if done == -1 {
-                return Err(io::Error::last_os_error());
-            }
-        }
-        Ok(pipes)
-    }
-
-    /// The number of each open pipe: input, output, messages.
-    fn all(&self) -> [Option<RawFd>; 3] {
-        [
-            self.input.as_ref().map(AsRawFd::as_raw_fd),
-            self.out.as_ref().map(AsRawFd::as_raw_fd),
-            self.err.as_ref().map(AsRawFd::as_raw_fd),
-        ]
-    }
-
-    fn numbers(&self) -> impl Iterator<Item = RawFd> {
-        self.all().into_iter().flatten()
+            out: child.stdout.take().map(without_waiting).transpose()?,
+            err: child.stderr.take().map(without_waiting).transpose()?,
+        })
     }
 
     /// The program can still say something.
@@ -310,14 +295,17 @@ impl Pipes {
 
     /// Until one of them has something to do, or for so many milliseconds.
     fn wait(&self, most: i32) {
-        let [input, out, err] = self.all();
-        let ask = |pipe: Option<RawFd>, events| libc::pollfd {
+        let ask = |pipe: &Option<File>, events| libc::pollfd {
             // The system leaves out what is below zero.
-            fd: pipe.unwrap_or(-1),
+            fd: pipe.as_ref().map_or(-1, AsRawFd::as_raw_fd),
             events,
             revents: 0,
         };
-        let mut all = [ask(input, libc::POLLOUT), ask(out, libc::POLLIN), ask(err, libc::POLLIN)];
+        let mut all = [
+            ask(&self.input, libc::POLLOUT),
+            ask(&self.out, libc::POLLIN),
+            ask(&self.err, libc::POLLIN),
+        ];
         // SAFETY: the list has this many entries. An error only means that we
         // look earlier.
         unsafe { libc::poll(all.as_mut_ptr(), all.len() as libc::nfds_t, most) };
@@ -348,7 +336,21 @@ impl Pipes {
     }
 }
 
-fn next(from: &mut Option<impl Read>, to: impl FnOnce(&[u8])) -> bool {
+/// The same pipe, but reading and writing never wait.
+fn without_waiting(pipe: impl Into<OwnedFd>) -> io::Result<File> {
+    let pipe = File::from(pipe.into());
+    // SAFETY: plain system calls about a pipe that we own.
+    let done = unsafe {
+        let flags = libc::fcntl(pipe.as_raw_fd(), libc::F_GETFL);
+        libc::fcntl(pipe.as_raw_fd(), libc::F_SETFL, flags | libc::O_NONBLOCK)
+    };
+    if done == -1 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(pipe)
+}
+
+fn next(from: &mut Option<File>, to: impl FnOnce(&[u8])) -> bool {
     let mut buffer = [0; 64 * 1024];
     match from.as_mut().map(|from| from.read(&mut buffer)) {
         Some(Ok(count @ 1..)) => {
@@ -416,14 +418,10 @@ impl Lines {
 
 /// An error card has no colors.
 fn strip(text: &str) -> String {
-    let mut out = String::new();
     let mut parts = text.split("\u{1b}[");
-    out.push_str(parts.next().unwrap_or_default());
-    for part in parts {
-        let end = part.find(|ch: char| ch.is_ascii_alphabetic());
-        out.push_str(end.map_or("", |end| &part[end + 1..]));
-    }
-    out
+    let start = parts.next().unwrap_or_default().to_string();
+    let texts = parts.filter_map(|part| part.split_once(|ch: char| ch.is_ascii_alphabetic()));
+    start + &texts.map(|(_, text)| text).collect::<String>()
 }
 
 #[cfg(test)]
@@ -516,15 +514,9 @@ mod tests {
 
     #[test]
     fn a_program_gets_all_of_a_long_input() {
-        let cancel = Cancel::default();
         let task = |program: &str, input: Vec<u8>| Task {
-            command: Command::new(program),
-            limit: PATIENCE,
-            cancel: Some(&cancel),
-            say: &|_| {},
-            enough: &|_| false,
-            behind: false,
             input,
+            ..Task::new(Command::new(program), PATIENCE)
         };
         let long = (0..1 << 20).map(|n| (n % 251) as u8).collect::<Vec<_>>();
         assert!(task("cat", long.clone()).run().expect("it reads") == long);

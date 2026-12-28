@@ -81,7 +81,7 @@ pub fn private_patterns() -> Vec<String> {
         r"\[f[cd][0-9a-f][0-9a-f]:[0-9a-f:.]*\]",
         r"\[fe[89ab][0-9a-f]:[0-9a-f:.]*\]",
     ];
-    hosts.map(|host| format!("^[a-z]+://([^/@]*@)?{host}[:/]")).into()
+    hosts.iter().map(|host| format!("^[a-z]+://([^/@]*@)?{host}[:/]")).collect()
 }
 
 #[cfg(test)]

@@ -8,7 +8,7 @@ use navgator_core::{
     world::{Place, World},
 };
 use serde::Serialize;
-use serde_json::{Map, Value};
+use serde_json::Map;
 
 const HEAD: &str = "# The config of navgator. It started with the folders of this Mac that hold
 # repos. A part that is not here has its default.
@@ -40,7 +40,7 @@ pub fn text(mac: &Mac) -> Result<String, Problem> {
             plugin: folders::ID.to_string(),
             name: None,
             off: false,
-            options: Map::from_iter([("path".to_string(), Value::String(found.value))]),
+            options: Map::from_iter([("path".to_string(), found.value.into())]),
         })
         .collect::<Vec<_>>();
     let usual = Config::default().sources.into_iter();

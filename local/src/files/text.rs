@@ -2,7 +2,7 @@
 
 use super::paths;
 use navgator_core::{
-    doc::{Block, Doc, Span},
+    doc::{Block, Doc, Span, Tone},
     item::Icon,
     problem::Problem,
 };
@@ -26,8 +26,7 @@ pub fn of(path: &Path) -> Result<Doc, Problem> {
     let mut bytes = Vec::new();
     file.take(BYTES).read_to_end(&mut bytes).map_err(no)?;
     if bytes.contains(&0) {
-        let text = format!("Not a text file, {}", big(size));
-        return Ok(Doc::of([Block::Note { text }]));
+        return Ok(Doc::of([Block::note(format!("Not a text file, {}", big(size)))]));
     }
     // The limit can cut a letter in half.
     let text = String::from_utf8_lossy(&bytes);
@@ -42,16 +41,12 @@ pub fn of(path: &Path) -> Result<Doc, Problem> {
         });
     } else {
         let mut lines = text.lines();
-        let shown = lines
-            .by_ref()
-            .take(LINES)
-            .map(|line| vec![Span { text: line.to_string(), ..Span::default() }]);
+        let shown = lines.by_ref().take(LINES).map(|line| vec![Span::new(line, Tone::Plain)]);
         blocks.push(Block::Lines { lines: shown.collect() });
         cut |= lines.next().is_some();
     }
     if cut {
-        let text = format!("This is only the start of {}", big(size));
-        blocks.push(Block::Note { text });
+        blocks.push(Block::note(format!("This is only the start of {}", big(size))));
     }
     Ok(Doc::of(blocks))
 }

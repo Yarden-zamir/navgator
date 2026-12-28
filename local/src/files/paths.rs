@@ -3,7 +3,7 @@
 use navgator_core::plugin::Suggestion;
 use std::{
     env,
-    fs::{self, File, OpenOptions},
+    fs::{self, DirEntry, File, OpenOptions},
     io::{self, ErrorKind, Read},
     os::unix::fs::OpenOptionsExt,
     path::{Component, Path, PathBuf},
@@ -29,10 +29,24 @@ pub fn full(text: &str) -> Option<PathBuf> {
 
 /// `~/code` for a folder in the home folder.
 pub fn show(path: &Path) -> String {
-    match path.strip_prefix(home()) {
+    show_in(&home(), path)
+}
+
+/// The same with another home folder.
+pub fn show_in(home: &Path, path: &Path) -> String {
+    match path.strip_prefix(home) {
         Ok(rest) if rest.as_os_str().is_empty() => "~".to_string(),
         Ok(rest) => format!("~/{}", rest.display()),
         Err(_) => path.display().to_string(),
+    }
+}
+
+/// What is in a folder. Nothing when there is no such folder.
+pub fn entries(folder: &Path) -> io::Result<Vec<DirEntry>> {
+    match std::fs::read_dir(folder) {
+        Ok(entries) => entries.collect(),
+        Err(error) if error.kind() == ErrorKind::NotFound => Ok(Vec::new()),
+        Err(error) => Err(error),
     }
 }
 
@@ -117,10 +131,10 @@ pub fn project(file: &Path) -> Option<PathBuf> {
 
 /// "3 repos", "1 repo".
 pub fn count(number: usize, one: &str) -> String {
-    let end = match one {
-        "branch" if number != 1 => "es",
-        _ if number != 1 => "s",
-        _ => "",
+    let end = match (number, one) {
+        (1, _) => "",
+        (_, "branch") => "es",
+        _ => "s",
     };
     format!("{number} {one}{end}")
 }
@@ -164,11 +178,7 @@ pub fn suggest(text: &str) -> Vec<Suggestion> {
             let fits = name.to_lowercase().starts_with(&start)
                 && (!name.starts_with('.') || start.starts_with('.'));
             let path = entry.path();
-            (fits && path.is_dir()).then(|| Suggestion {
-                value: show(&path),
-                label: name,
-                ..Suggestion::default()
-            })
+            (fits && path.is_dir()).then(|| Suggestion::new(show(&path)).label(name))
         })
         .collect::<Vec<_>>();
     found.sort_by_key(|one| one.label.to_lowercase());

@@ -9,7 +9,6 @@
 # the release commit this script pushes from triggering another release.
 #
 # Writes released/tag/version to $GITHUB_OUTPUT when running in Actions.
-# Set BUMP_SELF_TEST=1 to load the helpers without running anything.
 set -euo pipefail
 
 # shellcheck source=release-tags.sh
@@ -37,12 +36,6 @@ bump_level_from_range() {
         fi
     done <<<"$commits"
     echo "$bump"
-}
-
-# True when semver $1 is strictly greater than $2.
-version_gt() {
-    [ "$1" != "$2" ] &&
-        [ "$(printf '%s\n%s\n' "$1" "$2" | sort -V | tail -n1)" = "$1" ]
 }
 
 # Apply a bump level to a semver string.
@@ -101,12 +94,6 @@ emit() {
     fi
     printf '%s\n' "$1"
 }
-
-if [ -n "${BUMP_SELF_TEST:-}" ]; then
-    # Stop here whether the script was sourced (tests) or executed.
-    # shellcheck disable=SC2317
-    return 0 2>/dev/null || exit 0
-fi
 
 package="${1:?package name required}"
 

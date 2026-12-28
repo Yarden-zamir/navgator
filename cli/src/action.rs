@@ -1,51 +1,44 @@
-use crate::{session::Session, Result};
+use crate::{session::Session, Result, Said};
 use navgator_core::{
     host::Host,
     item::Item,
-    plugin::{Action, Effect, Event, Step, Values},
+    plugin::{Action, Effect, Event, Outcome, Step, Values},
 };
 use std::{
+    ffi::OsString,
     io::Write,
     process::{Command, Stdio},
     sync::mpsc,
 };
 
+/// Give the text to the clipboard.
+fn copy(text: &str) -> Result<()> {
+    let mut child = Command::new("pbcopy").stdin(Stdio::piped()).spawn()?;
+    let sent = child.stdin.take().unwrap().write_all(text.as_bytes());
+    let status = child.wait()?;
+    sent?;
+    if !status.success() {
+        return Err(format!("pbcopy failed ({status})").into());
+    }
+    Ok(())
+}
+
 fn perform(effect: Effect) -> Result<()> {
-    let mut command = match effect {
-        Effect::Copy(text) => {
-            let mut child = Command::new("pbcopy").stdin(Stdio::piped()).spawn()?;
-            let sent = child.stdin.take().unwrap().write_all(text.as_bytes());
-            let status = child.wait()?;
-            sent?;
-            if !status.success() {
-                return Err(format!("pbcopy failed ({status})").into());
-            }
-            return Ok(());
-        }
-        Effect::OpenUrl(url) => {
-            let mut c = Command::new("open");
-            c.arg("--").arg(url);
-            c
-        }
-        Effect::Launch { program, args, folder }
-        | Effect::Terminal { program: Some(program), args, folder } => {
-            let mut c = Command::new(program);
-            c.args(args);
-            if let Some(folder) = folder {
-                c.current_dir(folder);
-            }
-            c
-        }
-        Effect::Terminal { program: None, args, folder } => {
-            let mut c = Command::new(std::env::var_os("SHELL").unwrap_or_else(|| "/bin/sh".into()));
-            c.args(args);
-            if let Some(folder) = folder {
-                c.current_dir(folder);
-            }
-            c
+    let (program, args, folder) = match effect {
+        Effect::Copy(text) => return copy(&text),
+        Effect::OpenUrl(url) => ("open".into(), vec!["--".to_string(), url], None),
+        Effect::Launch { program, args, folder } => (program.into(), args, folder),
+        Effect::Terminal { program, args, folder } => {
+            let shell = || std::env::var_os("SHELL").unwrap_or_else(|| "/bin/sh".into());
+            (program.map_or_else(shell, OsString::from), args, folder)
         }
         Effect::Action(action) => return Err(format!("{} cannot follow here", action.label).into()),
     };
+    let mut command = Command::new(program);
+    command.args(args);
+    if let Some(folder) = folder {
+        command.current_dir(folder);
+    }
     let status = command.status()?;
     if !status.success() {
         return Err(format!("action failed ({status})").into());
@@ -56,36 +49,23 @@ fn perform(effect: Effect) -> Result<()> {
 /// What can be done with an item or, without one, on its own. Something that is
 /// an action and a way to create comes once, with the values it starts with.
 pub fn all(host: &Host, item: Option<&Item>) -> Vec<Action> {
-    let mut all = host.creators(item);
-    let same = |left: &Action, right: &Action| left.plugin == right.plugin && left.id == right.id;
-    let actions = item.map(|item| host.actions(item)).unwrap_or_default();
-    let actions = actions
-        .into_iter()
-        .filter(|action| !all.iter().any(|have| same(have, action)))
-        .collect::<Vec<_>>();
-    all.splice(0..0, actions);
+    let creators = host.creators(item);
+    let mut all = item.map(|item| host.actions(item)).unwrap_or_default();
+    all.retain(|action| {
+        !creators.iter().any(|one| one.plugin == action.plugin && one.id == action.id)
+    });
+    all.extend(creators);
     all
 }
 
-pub fn run(
-    session: &Session,
-    item: Option<&Item>,
-    id: &str,
-    args: &[String],
-    yes: bool,
-) -> Result<()> {
+pub fn run(session: &Session, item: Option<&Item>, id: &str, args: &[String], yes: bool) -> Said {
     let actions = all(&session.host, item);
-    let matches = actions
-        .iter()
-        .filter(|a| a.id == id || format!("{}:{}", a.plugin, a.id) == id)
-        .collect::<Vec<_>>();
-    let [action] = matches.as_slice() else {
-        return Err(if matches.is_empty() {
-            "unknown action, use actions ID"
-        } else {
-            "ambiguous action, use PLUGIN:ACTION"
-        }
-        .into());
+    let mut found =
+        actions.iter().filter(|one| one.id == id || format!("{}:{}", one.plugin, one.id) == id);
+    let action = match (found.next(), found.next()) {
+        (Some(action), None) => action,
+        (None, _) => return Err("unknown action, use actions ID".into()),
+        _ => return Err("ambiguous action, use PLUGIN:ACTION".into()),
     };
     let mut given = Values::new();
     for arg in args {
@@ -124,37 +104,24 @@ fn go(
     given: &Values,
     yes: bool,
     turns: usize,
-) -> Result<()> {
+) -> Said {
     let host = &session.host;
-    let mut values = Values::new();
-    for field in &action.fields {
-        if !field.value.is_empty() {
-            values.insert(field.id.clone(), field.value.clone());
+    let values = action.with(given);
+    if let Some(field) = action.lacks(&values).next() {
+        let mut text = format!("missing {}=... ({})", field.id, field.label);
+        if turns > 0 {
+            let mut given = given.clone();
+            given.remove(&field.id);
+            let command = command_for(item, action, &given);
+            text += &format!("\nGo on with: navgator run {command} {}=...", field.id);
         }
-    }
-    values.extend(action.values.clone());
-    values.extend(given.clone());
-    for field in &action.fields {
-        if field.required
-            && field.only.as_ref().is_none_or(|(k, v)| values.get(k) == Some(v))
-            && values.get(&field.id).is_none_or(|v| v.trim().is_empty())
-        {
-            let mut text = format!("missing {}=... ({})", field.id, field.label);
-            if turns > 0 {
-                let mut given = given.clone();
-                given.remove(&field.id);
-                let command = command_for(item, action, &given);
-                text += &format!("\nGo on with: navgator run {command} {}=...", field.id);
-            }
-            return Err(text.into());
-        }
+        return Err(text.into());
     }
     if let Some(question) = action.confirm.as_ref().filter(|_| !yes) {
-        return Err(if turns == 0 {
-            format!("{question} Pass --yes to confirm.")
-        } else {
-            let command = command_for(item, action, given);
-            format!("{question}\nTo confirm: navgator run --yes {command}")
+        let command = command_for(item, action, given);
+        return Err(match turns {
+            0 => format!("{question} Pass --yes to confirm."),
+            _ => format!("{question}\nTo confirm: navgator run --yes {command}"),
         }
         .into());
     }
@@ -166,42 +133,34 @@ fn go(
         let _ = tx.send(e);
     });
     session.drain();
-    let mut result = None;
+    let mut outcome = Outcome::default();
     loop {
         match rx.recv()? {
             Event::Item(Step::Say(_)) => (),
-            Event::Item(Step::Finished(outcome)) => result = Some(outcome),
+            Event::Item(Step::Finished(end)) => outcome = end,
             Event::Done(done) => {
                 done?;
                 break;
             }
         }
     }
-    if let Some(outcome) = result {
-        if let Some(effect) = outcome.then {
-            match effect {
-                Effect::Action(_) if turns == 4 => {
-                    return Err("these actions hand over to each other without an end".into())
-                }
-                Effect::Action(next) => {
-                    // The next one can stop with a question or fail.
-                    if outcome.say.is_empty() {
-                        tell!("{}: done", action.label)
-                    } else {
-                        tell!("{}", outcome.say)
-                    }
-                    let given = next.values.clone();
-                    let next = host.complete(item, &next).ok_or_else(|| {
-                        format!("no plugin offers {}:{} here", next.plugin, next.id)
-                    })?;
-                    return go(session, item, &next, &given, false, turns + 1);
-                }
-                effect => perform(effect)?,
+    match outcome.then {
+        Some(Effect::Action(_)) if turns == 4 => {
+            return Err("these actions hand over to each other without an end".into())
+        }
+        Some(Effect::Action(next)) => {
+            // The next one can stop with a question or fail.
+            match outcome.say.as_str() {
+                "" => tell!("{}: done", action.label),
+                say => tell!("{say}"),
             }
+            let whole = host.complete(item, &next);
+            let whole = whole
+                .ok_or_else(|| format!("no plugin offers {}:{} here", next.plugin, next.id))?;
+            return go(session, item, &whole, &next.values, false, turns + 1);
         }
-        if !outcome.say.is_empty() {
-            say!("{}", outcome.say)
-        }
+        Some(effect) => perform(effect)?,
+        None => (),
     }
-    Ok(())
+    Ok(Some(outcome.say).filter(|say| !say.is_empty()))
 }

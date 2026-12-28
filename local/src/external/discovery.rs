@@ -1,10 +1,13 @@
 use super::*;
-use crate::world::Mac;
+use crate::{
+    files::paths::entries,
+    world::{cannot, Mac},
+};
 use navgator_core::{
     starter::{valid_id, FOLDER},
     world::Place,
 };
-use std::{collections::HashSet, sync::Arc};
+use std::{collections::HashSet, fs::DirEntry, sync::Arc};
 
 struct Unavailable(Info);
 
@@ -41,27 +44,17 @@ pub fn find(world: &Mac) -> Vec<Arc<dyn Plugin>> {
 }
 
 pub(crate) fn discover(root: &Path) -> Vec<Arc<dyn Plugin>> {
-    let error = |e: std::io::Error| {
-        broken(root, Problem::new(format!("Cannot list {}", root.display())).because(e))
-    };
-    let entries = match fs::read_dir(root) {
+    let entries = match entries(root) {
         Ok(entries) => entries,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return vec![],
-        Err(e) => return vec![error(e)],
+        Err(error) => return vec![broken(root, cannot("list", root)(error))],
     };
     let mut plugins = Vec::new();
     let mut dirs = Vec::new();
-    for entry in entries {
-        match entry {
-            Ok(e) => match e.path().metadata() {
-                Ok(meta) if meta.is_dir() => dirs.push(e.path()),
-                Ok(_) => (),
-                Err(err) => plugins.push(broken(
-                    &e.path(),
-                    Problem::new(format!("Cannot inspect {}", e.path().display())).because(err),
-                )),
-            },
-            Err(e) => plugins.push(error(e)),
+    for path in entries.iter().map(DirEntry::path) {
+        match path.metadata() {
+            Ok(meta) if meta.is_dir() => dirs.push(path),
+            Ok(_) => (),
+            Err(error) => plugins.push(broken(&path, cannot("inspect", &path)(error))),
         }
     }
     dirs.sort();
@@ -72,14 +65,8 @@ pub(crate) fn discover(root: &Path) -> Vec<Arc<dyn Plugin>> {
             Err(problem) => broken(&dir, problem),
         };
         let id = plugin.info().id;
-        if ids.insert(id.clone()) {
-            plugins.push(plugin);
-        } else {
-            plugins.push(broken(
-                &dir,
-                Problem::new(format!("Duplicate plugin id {id}")).because(dir.display()),
-            ));
-        }
+        let twin = Problem::new(format!("Duplicate plugin id {id}")).because(dir.display());
+        plugins.push(if ids.insert(id) { plugin } else { broken(&dir, twin) });
     }
     plugins
 }

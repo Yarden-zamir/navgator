@@ -279,3 +279,22 @@ if (await anchor.on("new-checkout")) { … }
 commits = ["List flags that nobody asked for in 30 days", "Say who turned it on", "fix: an expired flag answers with its default", "Smaller SDK"]
 pulls = [["211", "Clean up stale flags", "feat/stale-flags", "good"], ["209", "Audit log", "feat/audit-log", "wait"], ["204", "SDK for Go", "feat/sdk-go", "bad"], ["198", "Flags per region", "feat/regions", "good"]]
 issues = [["207", "A flag from last year is still on"]]
+
+# What a repo without a story shows.
+
+[usual]
+commits = ["Say what went wrong", "Fewer settings", "fix: an empty list is a list", "Update the README", "Start faster", "Remove what nobody used"]
+# State, file, lines more and lines less.
+changes = [["M", "src/chart.rs", 48, 12], ["A", "src/moon.rs", 131, 0], ["M", "README.md", 4, 1], ["M", "tests/smoke.txt", 9, 9], ["D", "src/old_moon.rs", 0, 77], ["A", "docs/why.md", 22, 0]]
+
+# By language: what is in `src`, and what is beside it. A language that is not
+# here has the files of "other".
+[usual.files]
+Rust = [["main.rs", "gauge.rs", "chart.rs", "moon.rs"], ["Cargo.lock", "Cargo.toml"]]
+Go = [["table.go", "read.go", "read_test.go"], ["go.mod", "go.sum", "main.go"]]
+TypeScript = [["index.ts", "page.tsx", "glow.css"], ["package.json", "tsconfig.json"]]
+Svelte = [["index.ts", "page.tsx", "glow.css"], ["package.json", "tsconfig.json"]]
+Swift = [["App.swift", "Timer.swift"], ["Package.swift"]]
+Python = [["__init__.py", "jobs.py", "store.py"], ["pyproject.toml", "uv.lock"]]
+Shell = [["prompt.zsh", "keys.zsh"], ["install.sh"]]
+other = [["main", "notes.txt"], ["Makefile"]]

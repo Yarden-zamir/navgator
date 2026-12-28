@@ -2,278 +2,119 @@
 //! that takes a moment, as the real one does. And the websites of all repos.
 
 use super::{
-    data::{self, Data},
-    glyph, play, tab, Later,
+    data::{full_name, Made},
+    play::{End, Play},
 };
 use navgator_core::{
     doc::{Block, Doc, Fact, Link, Row, Tone},
-    item::{flag, kind, Item},
-    plugin::{Action, Batch, Effect, Info, Load, Outcome, Plugin, Scan, Sink, Step, Tab, Values},
+    item::{flag, Item},
+    plugin::{Batch, Effect, Load, Outcome, Scan, Tab, Values},
     problem::Problem,
 };
-use serde_json::json;
-use std::{
-    collections::BTreeSet,
-    sync::{Arc, Mutex},
-};
+use std::sync::Arc;
 
-pub struct GitHub {
-    data: Arc<Data>,
-    later: Later,
-    /// What the user starred or unstarred here.
-    flipped: Arc<Mutex<BTreeSet<String>>>,
+pub struct GitHub(pub Arc<Made>);
+
+fn finds(item: &Item, text: &str) -> bool {
+    let [prefix, about] =
+        [&item.prefix, &item.about].map(|text| text.as_deref().unwrap_or_default());
+    let all = format!("{prefix} {} {about}", item.name).to_lowercase();
+    text.to_lowercase().split_whitespace().all(|word| all.contains(word))
 }
 
-impl GitHub {
-    pub fn new(data: Arc<Data>, later: Later) -> Self {
-        Self { data, later, flipped: Arc::default() }
-    }
-
-    fn items(&self) -> Vec<Item> {
-        let flipped = self.flipped.lock().expect("no job panics with the lock");
-        let mut items = self.data.away.clone();
-        for item in &mut items {
-            if flipped.contains(item.id.as_str()) && !item.flags.remove(flag::STARRED) {
-                item.flags.insert(flag::STARRED.to_string());
-            }
-        }
-        items
-    }
-}
-
-fn is_on_github(item: &Item) -> bool {
-    item.kind != kind::GROUP && data::full_name(item).is_some()
-}
-
-impl Plugin for GitHub {
-    fn info(&self) -> Info {
-        Info {
-            id: "github".to_string(),
-            name: "GitHub".to_string(),
-            about: "Your repos, those of your organizations, and all others by search".to_string(),
-            icon: glyph("\u{f408}"),
-            source: Some(json!({
-                "type": "object",
-                "properties": {
-                    "show": {
-                        "type": "array",
-                        "items": { "enum": ["mine", "contributed", "organizations", "starred"] },
-                        "title": "Show",
-                        "description": "Such as mine, organizations, starred",
-                    },
-                },
-            })),
-            slow: true,
-            ..Info::default()
-        }
-    }
-
-    fn scan(&self, scan: &Scan, sink: Sink<Batch>) {
+impl Play for GitHub {
+    fn scan(&self, scan: &Scan) -> Result<(u32, Vec<Batch>), Problem> {
         if let Some(text) = &scan.search {
-            let text = text.to_lowercase();
-            let found = self.data.far.iter().filter(|item| {
-                let about = item.about.as_deref().unwrap_or_default();
-                let all =
-                    format!("{} {} {about}", item.prefix.as_deref().unwrap_or_default(), item.name);
-                let all = all.to_lowercase();
-                text.split_whitespace().all(|word| all.contains(word))
-            });
-            let found = found.cloned().collect::<Vec<_>>();
-            return (self.later)(
-                650,
-                Box::new(move || {
-                    sink.put(Batch::Put(found));
-                    sink.done(Ok(()));
-                }),
-            );
+            let found = self.0.far.iter().filter(|item| finds(item, text)).cloned().collect();
+            return Ok((650, vec![Batch::Put(found)]));
         }
-        let wanted = scan.options.get("show").and_then(|show| show.as_array());
-        let shows = |word: &str| {
-            wanted.is_none_or(|words| words.iter().any(|one| one.as_str() == Some(word)))
-        };
-        let items = self.items().into_iter().filter(|item| {
-            (item.is(flag::MINE) && shows("mine"))
-                || (item.is(flag::STARRED) && shows("starred"))
-                || (!item.is(flag::MINE) && !item.is(flag::STARRED) && shows("organizations"))
+        let wanted = scan.options["show"].as_array();
+        let mut items = self.0.github.items();
+        items.retain(|item| {
+            let (mine, starred) = (item.is(flag::MINE), item.is(flag::STARRED));
+            let is = [("mine", mine), ("starred", starred), ("organizations", !mine && !starred)];
+            let shows = |word: &str| wanted.is_none_or(|words| words.iter().any(|one| one == word));
+            is.iter().any(|(word, is)| *is && shows(word))
         });
-        let items = items.collect();
         // The list is there at once and grows, as over a network.
         let wait = if scan.changed.is_empty() { 900 } else { 0 };
-        (self.later)(
-            wait,
-            Box::new(move || {
-                sink.put(Batch::Put(items));
-                sink.put(Batch::Complete);
-                sink.done(Ok(()));
-            }),
-        );
+        Ok((wait, vec![Batch::Put(items), Batch::Complete]))
     }
 
-    fn tabs(&self, item: &Item) -> Vec<Tab> {
-        if !is_on_github(item) {
-            return Vec::new();
-        }
-        let on_open = |tab: Tab| Tab { load: Load::OnOpen, ..tab };
-        vec![
-            tab("page", "GitHub", "\u{f408}", if item.path.is_some() { 18 } else { 45 }),
-            on_open(tab("pulls", "Pull requests", "\u{f407}", 15)),
-            on_open(tab("issues", "Issues", "\u{f41b}", 14)),
-        ]
-    }
-
-    fn preview(&self, item: &Item, tab: &str, sink: Sink<Doc>) {
-        let story = self.data.story(item);
-        let name = data::full_name(item).unwrap_or_default();
-        let url = |rest: String| Some(Link::Url(format!("https://github.com/{name}/{rest}")));
-        let nothing = |text: &str| Block::Note { text: text.to_string() };
-        let first = tab == "page";
-        let doc = match tab {
-            "pulls" if story.pulls.is_empty() => Doc::of([nothing("No open pull requests")]),
-            "pulls" => Doc::of([Block::Rows {
-                title: Some("Open".to_string()),
-                rows: story
-                    .pulls
-                    .iter()
-                    .map(|(number, title, branch, checks)| {
-                        let (tone, went) = match checks.as_str() {
-                            "good" => (Tone::Good, "checks passed"),
-                            "bad" => (Tone::Bad, "a check failed"),
-                            _ => (Tone::Wait, "checks run"),
-                        };
-                        Row {
-                            icon: glyph("\u{f407}"),
-                            text: format!("#{number} {title}"),
-                            about: Some(format!("{branch} · {went}")),
-                            tone,
-                            to: url(format!("pull/{number}")),
-                        }
-                    })
-                    .collect(),
-            }]),
-            "issues" if story.issues.is_empty() => Doc::of([nothing("No open issues")]),
-            "issues" => Doc::of([Block::Rows {
-                title: Some("Open".to_string()),
-                rows: story
-                    .issues
-                    .iter()
-                    .map(|(number, title)| Row {
-                        icon: glyph("\u{f41b}"),
-                        text: format!("#{number} {title}"),
-                        about: None,
-                        tone: Tone::Good,
-                        to: url(format!("issues/{number}")),
-                    })
-                    .collect(),
-            }]),
-            _ => {
-                let fact = |icon: &str, key: &str| {
-                    let text = item.facts.get(key)?.clone();
-                    Some(Fact { icon: glyph(icon), text })
-                };
-                let mut facts = [fact("\u{f41e}", "stars"), fact("\u{f121}", "lang")]
-                    .into_iter()
-                    .flatten()
-                    .collect::<Vec<_>>();
-                facts.push(Fact {
-                    icon: glyph("\u{f407}"),
-                    text: format!("{} pull requests", story.pulls.len()),
+    fn preview(&self, item: &Item, tab: &str) -> Doc {
+        let story = self.0.story(item);
+        let name = full_name(item).unwrap_or_default();
+        let row = |icon: &str, kind: &str, number: &str, title: &str| {
+            let url = format!("https://github.com/{name}/{kind}/{number}");
+            Row::new(icon, format!("#{number} {title}")).to(Link::url(url))
+        };
+        let open = |rows: Vec<Row>, none: &str| {
+            Doc::of([if rows.is_empty() { Block::note(none) } else { Block::rows("Open", rows) }])
+        };
+        match tab {
+            "pulls" => {
+                let pulls = story.pulls.iter().map(|(number, title, branch, checks)| {
+                    let (tone, went) = match checks.as_str() {
+                        "good" => (Tone::Good, "checks passed"),
+                        "bad" => (Tone::Bad, "a check failed"),
+                        _ => (Tone::Wait, "checks run"),
+                    };
+                    let row = row("\u{f407}", "pull", number, title);
+                    row.about(format!("{branch} · {went}")).tone(tone)
                 });
+                open(pulls.collect(), "No open pull requests")
+            }
+            "issues" => {
+                let issues = story.issues.iter();
+                let issues = issues.map(|(number, title)| {
+                    row("\u{f41b}", "issues", number, title).tone(Tone::Good)
+                });
+                open(issues.collect(), "No open issues")
+            }
+            _ => {
+                let known = [("\u{f41e}", "stars"), ("\u{f121}", "lang")].into_iter();
+                let known = known.filter_map(|(icon, key)| Some(Fact::new(icon, item.fact(key)?)));
+                let pulls = format!("{} pull requests", story.pulls.len());
                 Doc::of([
-                    Block::Note { text: item.about.clone().unwrap_or_default() },
-                    Block::Facts { facts },
+                    Block::note(item.about.clone().unwrap_or_default()),
+                    Block::facts(known.chain([Fact::new("\u{f407}", pulls)])),
                     Block::Markdown { text: story.readme, base: None, pictures: None },
                 ])
             }
-        };
-        let wait = if first { 250 } else { 500 };
-        (self.later)(
-            wait,
-            Box::new(move || {
-                sink.put(doc);
-                sink.done(Ok(()));
-            }),
-        );
+        }
     }
 
-    fn actions(&self, item: &Item) -> Vec<Action> {
-        if !is_on_github(item) {
-            return Vec::new();
-        }
-        let mut actions = vec![Action {
-            rank: if item.path.is_none() { 55 } else { 5 },
-            ..Action::new("open", "Open on GitHub", "\u{f408}")
-        }];
-        if item.path.is_none() {
-            let label = if item.is(flag::STARRED) { "Remove the star" } else { "Star" };
-            actions.push(Action {
-                rank: -20,
-                stay: true,
-                ..Action::new("star", label, "\u{f41e}")
-            });
-        }
-        actions
-    }
-
-    fn run(&self, item: Option<&Item>, action: &str, _: &Values, sink: Sink<Step>) {
-        let Some(item) = item else {
-            return sink.done(Err(Problem::new("Select a repo first")));
-        };
+    fn run(&self, item: Option<&Item>, action: &str, _: &Values) -> Result<End, Problem> {
+        let item = item.ok_or_else(|| Problem::new("Select a repo first"))?;
         if action == "star" {
-            let (flipped, id) = (Arc::clone(&self.flipped), item.id.to_string());
+            let (made, id) = (Arc::clone(&self.0), item.id.clone());
             let say = if item.is(flag::STARRED) { "The star is gone" } else { "Starred" };
-            return play(&self.later, &["Asking GitHub"], sink, move || {
-                let mut flipped = flipped.lock().expect("no job panics with the lock");
-                if !flipped.remove(&id) {
-                    flipped.insert(id.clone());
-                }
-                Outcome { say: say.to_string(), changed: vec![id], ..Outcome::default() }
-            });
+            return Ok(Box::new(move || {
+                made.github.change(&id, |item| {
+                    if !item.flags.remove(flag::STARRED) {
+                        item.flags.insert(flag::STARRED.to_string());
+                    }
+                });
+                Outcome::say(say).changed([id.to_string()])
+            }));
         }
-        let name = data::full_name(item).unwrap_or_default();
-        sink.put(Step::Finished(Outcome {
-            then: Some(Effect::OpenUrl(format!("https://github.com/{name}"))),
-            ..Outcome::default()
-        }));
-        sink.done(Ok(()));
+        let url = format!("https://github.com/{}", full_name(item).unwrap_or_default());
+        Ok(Box::new(|| Outcome::default().then(Effect::OpenUrl(url))))
     }
 }
 
 /// The website of an item, live beside the list.
-pub struct Web(pub Later);
+pub struct Web;
 
-impl Plugin for Web {
-    fn info(&self) -> Info {
-        Info {
-            id: "web".to_string(),
-            name: "Websites".to_string(),
-            about: "The live website of an item".to_string(),
-            icon: glyph("\u{f0ac}"),
-            ..Info::default()
-        }
+impl Play for Web {
+    fn tab(&self, item: &Item, tab: Tab) -> Option<Tab> {
+        let site = item.site.as_ref()?;
+        let title = site.url.trim_start_matches("https://").to_string();
+        let load = if site.trusted { Load::Auto } else { Load::OnConfirm };
+        Some(Tab { title, load, ..tab })
     }
 
-    fn tabs(&self, item: &Item) -> Vec<Tab> {
-        let site = item.site.iter();
-        site.map(|site| Tab {
-            promote: true,
-            load: match site.trusted {
-                true => Load::Auto,
-                false => Load::OnConfirm,
-            },
-            ..tab("site", site.url.trim_start_matches("https://"), "\u{f0ac}", 30)
-        })
-        .collect()
-    }
-
-    fn preview(&self, item: &Item, _: &str, sink: Sink<Doc>) {
-        let doc = Doc::of(item.site.clone().map(Block::Site));
-        // Long enough to see that the tab waits and then comes to the front.
-        (self.0)(
-            500,
-            Box::new(move || {
-                sink.put(doc);
-                sink.done(Ok(()));
-            }),
-        );
+    fn preview(&self, item: &Item, _: &str) -> Doc {
+        Doc::of(item.site.clone().map(Block::Site))
     }
 }

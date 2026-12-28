@@ -3,7 +3,7 @@
 - `core/` holds what navgator is about, without the outside world: items in a tree, the query language, ranking, rules, commands with their keys, themes, the plugin contract and the host. It builds for wasm32: no threads, files, processes or clocks.
 - `local/` holds the plugins that touch this Mac, one module each. A plugin knows no other plugin.
 - `app/` is the app: a macOS panel, and the same app in a browser page. It talks to `core::host::Host` only and knows no plugin. Everything outside `app/src/platform/macos` builds for wasm32.
-- `cli/` is `navgator` for the shell and for agents. `demo/` holds made-up projects for the tests, `demo/src/page/` the plugins of the demo page, and `demo/page/` that page. `site/` is the website around it. `plugins/` holds an example plugin, `skills/` the skill for agents.
+- `cli/` is `navgator` for the shell and for agents. `demo/` holds made-up projects for the tests, `demo/src/page/` the plugins of the demo page (what they offer is in `plugins.toml`), and `demo/page/` that page. `site/` is the website around it. `plugins/` holds an example plugin, `skills/` the skill for agents.
 - A control in the app is bound to a `Command` or an `Action` and shows its key from the keymap. Never write a key as text.
 - Views ask the `Ui` global for colors and sizes and never for the name of a theme. They say how parts stand and look with the words of `theme::Shapes`, and draw with `components/`.
 - A failure is a `Problem`: what did not happen, why, and a fix where there is one.

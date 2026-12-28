@@ -17,7 +17,7 @@ pub use navgator_core::memory::{Memory, NOW};
 pub const CONFIG: &str = include_str!("config.toml");
 
 pub struct Demo {
-    items: Vec<Item>,
+    pub(crate) items: Vec<Item>,
 }
 
 impl Default for Demo {

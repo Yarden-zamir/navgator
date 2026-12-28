@@ -1,365 +1,220 @@
 //! Servers instead of projects: environments, their hosts and the services on
 //! them. One service is down, and a restart brings it back.
 
-use super::{dice, glyph, play, tab, Later};
+use super::{
+    data::Shelf,
+    dice,
+    play::{typed, End, Play},
+};
 use crate::NOW;
 use navgator_core::{
     doc::{Block, Doc, Fact, Link, Row, Span, Tone},
-    item::{kind, Item, ItemId},
-    plugin::{
-        Action, Batch, Effect, Field, Info, Outcome, Outlook, Plugin, Scan, Sink, Step, Tab, Values,
-    },
+    item::{kind, Icon, Item, ItemId},
+    plugin::{values, Batch, Effect, Outcome, Outlook, Scan, Values},
     problem::Problem,
 };
-use serde_json::json;
-use std::sync::{Arc, Mutex};
+use serde::Deserialize;
+use std::sync::Arc;
 
 const DOWN: &str = "down";
+const SERVICE: &str = "\u{f013}";
 
-/// Environment, host, region and its services.
-const FLEET: &[(&str, &str, &str, &[&str])] = &[
-    ("production", "lantern-1", "eu-west", &["web", "worker", "postgres"]),
-    ("production", "lantern-2", "eu-west", &["web", "worker"]),
-    ("production", "lantern-3", "us-east", &["web", "queue"]),
-    ("production", "gauge-1", "eu-west", &["ingest", "clickhouse"]),
-    ("staging", "buoy-1", "eu-west", &["web", "worker", "postgres"]),
-    ("staging", "buoy-2", "eu-west", &["queue"]),
-    ("development", "dinghy", "home", &["web", "postgres", "mailpit"]),
-    ("development", "raspberry", "home", &["mqtt", "lamp"]),
-];
+/// `servers.toml`.
+#[derive(Deserialize)]
+struct File {
+    /// Environment, host, region and its services.
+    hosts: Vec<(String, String, String, Vec<String>)>,
+    logs: Logs,
+}
+
+#[derive(Deserialize)]
+struct Logs {
+    down: Vec<(String, Tone, String)>,
+    up: Vec<(String, Tone, String)>,
+}
 
 pub struct Fleet {
-    items: Arc<Mutex<Vec<Item>>>,
-    later: Later,
+    items: Arc<Shelf>,
+    logs: Logs,
 }
 
 fn group(name: &str) -> Item {
-    let mut item = Item::new(ItemId::new(format!("ssh:env/{name}")), kind::GROUP, name);
-    item.icon = glyph(match name {
+    let icon = match name {
         "production" => "\u{f0c2}",
         "staging" => "\u{f0c3}",
         _ => "\u{f109}",
-    });
-    item
+    };
+    let id = ItemId::new(format!("ssh:env/{name}"));
+    Item { icon: Icon::glyph(icon), ..Item::new(id, kind::GROUP, name) }
 }
 
 fn host(environment: &str, name: &str, region: &str) -> Item {
-    let mut item = Item::new(ItemId::new(format!("ssh:{name}")), "host", name);
-    item.parent = Some(group(environment).id);
-    item.prefix = Some(format!("{environment}/"));
-    item.icon = glyph("\u{f233}");
-    item.tags = vec![region.to_string()];
-    item.changed = Some(NOW - 600 - dice(&item, 40) as i64 * 7200);
-    for (key, value) in [("environment", environment), ("region", region), ("host", name)] {
-        item.facts.insert(key.to_string(), value.to_string());
+    let item = Item::new(ItemId::new(format!("ssh:{name}")), "host", name);
+    Item {
+        parent: Some(group(environment).id),
+        prefix: Some(format!("{environment}/")),
+        icon: Icon::glyph("\u{f233}"),
+        tags: vec![region.to_string()],
+        changed: Some(NOW - 600 - dice(&item, 40) as i64 * 7200),
+        facts: values([("environment", environment), ("region", region), ("host", name)]),
+        ..item
     }
-    item
 }
 
 fn service(host: &Item, name: &str) -> Item {
-    let id = ItemId::new(format!("{}/{name}", host.id));
-    let mut item = Item::new(id, "service", name);
-    item.parent = Some(host.id.clone());
-    item.icon = glyph("\u{f013}");
-    item.facts.clone_from(&host.facts);
-    item.changed = host.changed.map(|time| time - 300);
+    let mut item = Item {
+        parent: Some(host.id.clone()),
+        icon: Icon::glyph(SERVICE),
+        facts: host.facts.clone(),
+        changed: host.changed.map(|time| time - 300),
+        ..Item::new(ItemId::new(format!("{}/{name}", host.id)), "service", name)
+    };
     if host.name == "lantern-3" && name == "queue" {
         item.flags.insert(DOWN.to_string());
-        item.icon = glyph("\u{f071}");
+        item.icon = Icon::glyph("\u{f071}");
         item.about = Some("Down for 4 minutes".to_string());
         item.changed = Some(NOW - 240);
     }
     item
 }
 
-impl Fleet {
-    pub fn new(later: Later) -> Self {
-        let mut items = Vec::<Item>::new();
-        for (environment, name, region, services) in FLEET {
-            let group = group(environment);
-            if !items.iter().any(|item| item.id == group.id) {
-                items.push(group);
-            }
-            let host = host(environment, name, region);
-            items.extend(services.iter().map(|name| service(&host, name)));
-            items.push(host);
-        }
-        Self { items: Arc::new(Mutex::new(items)), later }
-    }
+/// A row that leads to an item, in the color of how it is.
+fn row(item: Item, bad: bool, about: [&str; 2]) -> Row {
+    let row = Row::new("", item.name).about(about[usize::from(bad)]).to(Link::Item(item.id));
+    Row { icon: item.icon, ..row }.tone(if bad { Tone::Bad } else { Tone::Good })
+}
 
-    fn items(&self) -> Vec<Item> {
-        self.items.lock().expect("no job panics with the lock").clone()
+impl Fleet {
+    pub fn load() -> Self {
+        let file = toml::from_str::<File>(include_str!("servers.toml"));
+        let File { hosts, logs } = file.expect("the servers are valid");
+        let items = Shelf::default();
+        for (environment, name, region, services) in hosts {
+            let host = host(&environment, &name, &region);
+            items.put(group(&environment));
+            services.iter().for_each(|name| items.put(service(&host, name)));
+            items.put(host);
+        }
+        Self { items: Arc::new(items), logs }
     }
 
     fn status(&self, item: &Item) -> Doc {
         let down = item.is(DOWN);
-        let fact = |icon: &str, text: String| Fact { icon: glyph(icon), text };
-        let mut blocks = vec![Block::Facts {
-            facts: vec![
-                match down {
-                    true => fact("\u{f071}", "down for 4 minutes".to_string()),
-                    false => fact("\u{f00c}", format!("up for {} days", 3 + dice(item, 90))),
-                },
-                fact("\u{f0ac}", item.facts.get("region").cloned().unwrap_or_default()),
-            ],
-        }];
         let bars = ["CPU", "Memory", "Disk"].iter().zip(1..).map(|(name, salt)| {
             let used = if down { 0 } else { 8 + (dice(item, 97) * salt * 7) % 78 };
-            let full = used / 4;
             let tone = match used {
                 0..=59 => Tone::Good,
                 60..=79 => Tone::Wait,
                 _ => Tone::Bad,
             };
-            let span = |text: String, tone| Span { text, tone, bold: false };
+            let full = used / 4;
             vec![
-                span(format!("{name:<8}"), Tone::Quiet),
-                span("█".repeat(full), tone),
-                span("░".repeat(25 - full), Tone::Quiet),
-                span(format!(" {used:>3} %"), Tone::Plain),
+                Span::new(format!("{name:<8}"), Tone::Quiet),
+                Span::new("█".repeat(full), tone),
+                Span::new("░".repeat(25 - full), Tone::Quiet),
+                Span::new(format!(" {used:>3} %"), Tone::Plain),
             ]
         });
-        blocks.push(Block::Lines { lines: bars.collect() });
-        let all = self.items();
-        let inside = all.iter().filter(|one| one.parent.as_ref() == Some(&item.id));
-        let rows = inside.map(|one| Row {
-            icon: one.icon.clone(),
-            text: one.name.clone(),
-            about: Some(if one.is(DOWN) { "down" } else { "running" }.to_string()),
-            tone: if one.is(DOWN) { Tone::Bad } else { Tone::Good },
-            to: Some(Link::Item(one.id.clone())),
-        });
-        let rows = rows.collect::<Vec<_>>();
-        if !rows.is_empty() {
-            blocks.push(Block::Rows { title: Some("Services".to_string()), rows });
+        let up = match down {
+            true => Fact::new("\u{f071}", "down for 4 minutes"),
+            false => Fact::new("\u{f00c}", format!("up for {} days", 3 + dice(item, 90))),
+        };
+        let region = Fact::new("\u{f0ac}", item.fact("region").unwrap_or_default());
+        let mut blocks = vec![Block::facts([up, region]), Block::Lines { lines: bars.collect() }];
+        let services = self.items.inside(&item.id);
+        if !services.is_empty() {
+            let row = |one: Item| {
+                let down = one.is(DOWN);
+                row(one, down, ["running", "down"])
+            };
+            blocks.push(Block::rows("Services", services.into_iter().map(row)));
         }
         Doc::of(blocks)
     }
+
+    fn hosts(&self, group: &Item) -> Doc {
+        let hosts = self.items.inside(&group.id).into_iter().map(|host| {
+            let bad = self.items.inside(&host.id).iter().any(|service| service.is(DOWN));
+            row(host, bad, ["all good", "a service is down"])
+        });
+        Doc::of([Block::rows("Hosts", hosts)])
+    }
+
+    fn logs(&self, item: &Item) -> Doc {
+        let lines = if item.is(DOWN) { &self.logs.down } else { &self.logs.up };
+        let lines = lines.iter().map(|(time, tone, text)| {
+            vec![Span::new(format!("{time}  "), Tone::Quiet), Span::new(text, *tone)]
+        });
+        Doc::of([Block::Lines { lines: lines.collect() }])
+    }
 }
 
-fn logs(item: &Item) -> Doc {
-    let line = |time: &str, tone, text: &str| {
-        let quiet = Span { text: format!("{time}  "), tone: Tone::Quiet, bold: false };
-        vec![quiet, Span { text: text.to_string(), tone, bold: false }]
-    };
-    let lines = if item.is(DOWN) {
-        vec![
-            line("03:11:58", Tone::Plain, "took job 88213"),
-            line("03:12:04", Tone::Wait, "memory at 97 %"),
-            line("03:12:05", Tone::Bad, "out of memory, stopping"),
-            line("03:12:05", Tone::Bad, "exited with 137"),
-        ]
-    } else {
-        vec![
-            line("03:15:40", Tone::Plain, "GET /tides/north-quay 200 in 4 ms"),
-            line("03:15:41", Tone::Plain, "GET /tides/lamp-island 200 in 3 ms"),
-            line("03:15:47", Tone::Wait, "GET /moon 429, slow down"),
-            line("03:15:52", Tone::Good, "health check passed"),
-        ]
-    };
-    Doc::of([Block::Lines { lines }])
-}
-
-impl Plugin for Fleet {
-    fn info(&self) -> Info {
-        Info {
-            id: "fleet".to_string(),
-            name: "Server fleet".to_string(),
-            about: "Hosts and services over SSH".to_string(),
-            icon: glyph("\u{f233}"),
-            source: Some(json!({
-                "type": "object",
-                "properties": { "inventory": { "type": "string", "title": "Inventory", "description": "Such as ~/fleet.txt" } },
-            })),
-            ..Info::default()
-        }
+impl Play for Fleet {
+    fn scan(&self, scan: &Scan) -> Result<(u32, Vec<Batch>), Problem> {
+        let list = || vec![Batch::Put(self.items.items()), Batch::Complete];
+        Ok((0, if scan.search.is_none() { list() } else { Vec::new() }))
     }
 
-    fn scan(&self, scan: &Scan, sink: Sink<Batch>) {
-        if scan.search.is_none() {
-            sink.put(Batch::Put(self.items()));
-            sink.put(Batch::Complete);
-        }
-        sink.done(Ok(()));
-    }
-
-    fn tabs(&self, item: &Item) -> Vec<Tab> {
-        match item.kind.as_str() {
-            "host" | "service" => {
-                vec![tab("status", "Status", "\u{f21e}", 60), tab("logs", "Logs", "\u{f0f6}", 50)]
-            }
-            kind::GROUP if item.path.is_none() => vec![tab("status", "Overview", "\u{f0ca}", 60)],
-            _ => Vec::new(),
-        }
-    }
-
-    fn preview(&self, item: &Item, tab: &str, sink: Sink<Doc>) {
-        let doc = match tab {
-            "logs" => logs(item),
-            _ if item.kind == kind::GROUP => {
-                let all = self.items();
-                let hosts = all.iter().filter(|one| one.parent.as_ref() == Some(&item.id));
-                Doc::of([Block::Rows {
-                    title: Some("Hosts".to_string()),
-                    rows: hosts
-                        .map(|host| {
-                            let bad = all
-                                .iter()
-                                .any(|one| one.parent.as_ref() == Some(&host.id) && one.is(DOWN));
-                            Row {
-                                icon: host.icon.clone(),
-                                text: host.name.clone(),
-                                about: Some(
-                                    if bad { "a service is down" } else { "all good" }.to_string(),
-                                ),
-                                tone: if bad { Tone::Bad } else { Tone::Good },
-                                to: Some(Link::Item(host.id.clone())),
-                            }
-                        })
-                        .collect(),
-                }])
-            }
+    fn preview(&self, item: &Item, tab: &str) -> Doc {
+        match tab {
+            "logs" => self.logs(item),
+            _ if item.kind == kind::GROUP => self.hosts(item),
             _ => self.status(item),
-        };
-        sink.put(doc);
-        sink.done(Ok(()));
-    }
-
-    fn actions(&self, item: &Item) -> Vec<Action> {
-        let ranked = |id: &str, label: &str, icon: &str, rank| Action {
-            rank,
-            ..Action::new(id, label, icon)
-        };
-        if !item.id.as_str().starts_with("ssh:") || item.kind == kind::GROUP {
-            return Vec::new();
         }
-        let mut actions = vec![
-            ranked("ssh", "Connect with SSH", "\u{f120}", 90),
-            Action {
-                fields: ["local:Local port:8080", "remote:Remote port:80"]
-                    .iter()
-                    .filter_map(|text| {
-                        let mut parts = text.split(':').map(str::to_string);
-                        Some(Field {
-                            id: parts.next()?,
-                            label: parts.next()?,
-                            value: parts.next()?,
-                            required: true,
-                            ..Field::default()
-                        })
-                    })
-                    .collect(),
-                ..ranked("tunnel", "Forward a port", "\u{f0ec}", 60)
-            },
-            ranked("copy", "Copy the host name", "\u{f0c5}", 40),
-        ];
-        if item.kind == "service" {
-            actions.push(Action {
-                confirm: Some(format!("Restart {}? It is away for some seconds.", item.name)),
-                stay: true,
-                ..ranked("restart", "Restart", "\u{f021}", if item.is(DOWN) { 95 } else { 80 })
-            });
-        }
-        actions
     }
 
-    fn creators(&self, near: Option<&Item>) -> Vec<Action> {
-        let near = near.filter(|item| item.id.as_str().starts_with("ssh:"));
-        let field = |id: &str, label: &str, value: String| Field {
-            id: id.to_string(),
-            label: label.to_string(),
-            value,
-            required: true,
-            ..Field::default()
-        };
-        near.map(|item| {
-            let environment = item.facts.get("environment").unwrap_or(&item.name);
-            Action {
-                rank: 80,
-                stay: true,
-                fields: vec![
-                    field("host", "SSH alias", String::new()),
-                    field("environment", "Environment", environment.clone()),
-                ],
-                ..Action::new("add", "Host", "\u{f233}")
-            }
-        })
-        .into_iter()
-        .collect()
-    }
-
-    fn run(&self, item: Option<&Item>, action: &str, values: &Values, sink: Sink<Step>) {
-        let get =
-            |key: &str| values.get(key).map(|text| text.trim().to_string()).unwrap_or_default();
+    fn run(&self, item: Option<&Item>, action: &str, values: &Values) -> Result<End, Problem> {
         let items = Arc::clone(&self.items);
         if action == "add" {
-            let new = host(&get("environment"), &get("host"), "home");
-            let group = group(&get("environment"));
-            return play(&self.later, &["Writing the inventory"], sink, move || {
-                let mut items = items.lock().expect("no job panics with the lock");
-                let select = Some(new.id.clone());
-                let changed = vec![new.id.to_string()];
-                if !items.iter().any(|item| item.id == group.id) {
-                    items.push(group);
-                }
-                items.push(new);
-                Outcome { say: "The host is in the list".to_string(), select, changed, then: None }
-            });
+            let environment = typed(values, "environment");
+            let (group, new) =
+                (group(environment), host(environment, typed(values, "host"), "home"));
+            return Ok(Box::new(move || {
+                let id = new.id.clone();
+                items.put(group);
+                items.put(new);
+                Outcome::say("The host is in the list").changed([id.to_string()]).select(id)
+            }));
         }
-        let Some(item) = item else {
-            return sink.done(Err(Problem::new("Select a host first")));
-        };
+        let item = item.ok_or_else(|| Problem::new("Select a host first"))?;
         if action == "restart" {
             let id = item.id.clone();
-            let says = ["Stopping", "Starting", "Waiting for the health check"];
-            return play(&self.later, &says, sink, move || {
-                let mut items = items.lock().expect("no job panics with the lock");
-                for item in items.iter_mut().filter(|item| item.id == id) {
+            return Ok(Box::new(move || {
+                items.change(&id, |item| {
                     item.flags.remove(DOWN);
-                    item.icon = glyph("\u{f013}");
+                    item.icon = Icon::glyph(SERVICE);
                     item.about = None;
                     item.changed = Some(NOW);
-                }
-                Outcome {
-                    say: "It runs again".to_string(),
-                    changed: vec![id.to_string()],
-                    ..Outcome::default()
-                }
-            });
+                });
+                Outcome::say("It runs again").changed([id.to_string()])
+            }));
         }
-        let host = item.facts.get("host").cloned().unwrap_or_default();
-        let ssh = |args: Vec<String>| Effect::Terminal {
-            program: Some("ssh".to_string()),
-            args,
-            folder: None,
-        };
+        let host = item.fact("host").unwrap_or_default().to_string();
+        let ssh = |args| Effect::Terminal { program: Some("ssh".to_string()), args, folder: None };
         let then = match action {
             "ssh" => ssh(vec![host]),
-            "tunnel" => ssh(vec![
-                "-L".to_string(),
-                format!("{}:localhost:{}", get("local"), get("remote")),
-                host,
-            ]),
+            "tunnel" => {
+                let ends =
+                    format!("{}:localhost:{}", typed(values, "local"), typed(values, "remote"));
+                ssh(vec!["-L".to_string(), ends, host])
+            }
             "copy" => Effect::Copy(host),
-            _ => return sink.done(Err(Problem::new("This action does not fit the item"))),
+            _ => return Err(Problem::new("This action does not fit the item")),
         };
-        sink.put(Step::Finished(Outcome { then: Some(then), ..Outcome::default() }));
-        sink.done(Ok(()));
+        Ok(Box::new(|| Outcome::default().then(then)))
     }
 
     fn outlook(&self, _: Option<&Item>, action: &str, values: &Values) -> Outlook {
-        let get = |key: &str| values.get(key).map_or("", |text| text.trim());
-        if action != "add" || get("host").is_empty() {
+        let host = typed(values, "host");
+        if action != "add" || host.is_empty() {
             return Outlook::default();
         }
-        let taken =
-            self.items().iter().any(|item| item.id.as_str() == format!("ssh:{}", get("host")));
+        let taken = self.items.get(&ItemId::new(format!("ssh:{host}")));
+        let wrong =
+            taken.map(|_| ("host".to_string(), "This host is already in the list".to_string()));
         Outlook {
-            result: format!("{} / {}", get("environment"), get("host")),
-            wrong: taken
-                .then(|| ("host".to_string(), "This host is already in the list".to_string()))
-                .into_iter()
-                .collect(),
+            result: format!("{} / {host}", typed(values, "environment")),
+            wrong: wrong.into_iter().collect(),
         }
     }
 }
