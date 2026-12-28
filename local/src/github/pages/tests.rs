@@ -116,8 +116,9 @@ fn the_page_and_the_checks_have_a_second_way() {
                 {"name": "test", "status": "COMPLETED", "conclusion": "FAILURE"},
                 {"context": "deploy", "state": "SUCCESS"},
                 {"context": "review", "state": "EXPECTED"},
+                null,
             ]);
-            let all = json!({"totalCount": 3, "nodes": nodes});
+            let all = json!({"totalCount": 4, "nodes": nodes});
             json!({"object": {"oid": "1", "statusCheckRollup": {"contexts": all}}})
         } else if query.contains("isTruncated") {
             json!({"url": "https://github.com/acorn/tidepool", "defaultBranchRef": {"name": "main"},
@@ -133,7 +134,8 @@ fn the_page_and_the_checks_have_a_second_way() {
     says(&page, &["Tide charts", "\"Rust\"", "#sea", "\"3\"", "# Tides", "/raw/main/x.png"]);
     assert!(!text(&page).contains("no more requests"));
     let checks = ["test", "review", "deploy"].map(str::to_string).to_vec();
-    assert_eq!(rows(&room.last("worktree", CHECKS)), [("", checks)]);
+    let more = vec!["1 more on GitHub".to_string()];
+    assert_eq!(rows(&room.last("worktree", CHECKS)), [("", checks), ("", more)]);
 }
 
 #[test]
@@ -219,6 +221,10 @@ fn issues_show_or_say_why_not() {
     has(json!({"hasIssuesEnabled": true, "issues": {"totalCount": 1, "nodes": [issue]}}));
     let open = vec!["#9 Wet · bug · 1 comment · 2h".to_string()];
     assert_eq!(rows(&room.last("repo", ISSUES)), [("Open", open)]);
+    let gone = Room::new();
+    gone.says("graphql", json!({"data": {"repository": null}}));
+    let problem = gone.look(&item("repo"), ISSUES).end().clone().expect_err("it is gone");
+    assert_eq!(problem.cause.as_deref(), Some("GitHub does not know it"));
     for (repo, why) in [
         (json!({"hasIssuesEnabled": false}), "This repo has no issues page"),
         (json!({"issues": {"totalCount": 0}}), "No open issues"),

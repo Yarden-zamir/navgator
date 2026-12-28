@@ -112,7 +112,10 @@ fn checks(mut repo: Value) -> Option<(Vec<Value>, Vec<Value>, u64)> {
     let mut all = commit["statusCheckRollup"]["contexts"].take();
     let total = all["totalCount"].count();
     let nodes = serde_json::from_value::<Vec<Value>>(all["nodes"].take()).unwrap_or_default();
-    let (states, runs) = nodes.into_iter().partition(|node| node["context"].is_string());
+    let has = |key| move |node: &Value| node[key].is_string();
+    let (states, mut runs): (Vec<_>, Vec<_>) = nodes.into_iter().partition(has("context"));
+    // GitHub hides some from the user.
+    runs.retain(has("name"));
     Some((runs, states, total))
 }
 

@@ -216,19 +216,24 @@ fn align<L: Letter>(word: &[L], text: &[L]) -> Option<(i32, Vec<Range<usize>>)> 
     // up to there, and the one of the letter before that leads to it.
     let mut rows = Vec::<Vec<(usize, i32, usize)>>::new();
     for letter in word {
+        let before = rows.last();
+        // The best way that leaves a gap, as if the gap went to the start, and
+        // how many places are in it. So each place is looked at once.
+        let (mut far, mut seen) = (None, 0);
         let places = text.iter().enumerate().filter(|(_, here)| here.is(*letter));
         let row = places.filter_map(|(at, here)| {
             let starts = i32::from(starts_word(text, at));
-            let (score, from) = match rows.last() {
+            let (score, from) = match before {
                 None => (if at == 0 { 24 } else { 12 * starts } - at.min(20) as i32, 0),
                 Some(before) => {
-                    let before = before.iter().take_while(|(last, ..)| *last < at).enumerate();
-                    let ways = before.map(|(from, (last, score, _))| match at - last {
-                        1 => (score + 26, from),
-                        gap => (score - 4 - gap as i32, from),
-                    });
-                    // Of equal ones, the nearest.
-                    ways.max_by_key(|(score, _)| *score)?
+                    while let Some((last, score, _)) = before.get(seen).filter(|one| one.0 < at) {
+                        // Of equal ones, the nearest.
+                        far = far.max(Some((score + *last as i32, seen)));
+                        seen += 1;
+                    }
+                    let near = seen.checked_sub(1).filter(|near| before[*near].0 + 1 == at);
+                    let near = near.map(|near| (before[near].1 + 26, near));
+                    near.max(far.map(|(score, from)| (score - 4 - at as i32, from)))?
                 }
             };
             Some((at, score + 16 + 24 * starts + 2 * i32::from(here == letter), from))
@@ -355,6 +360,14 @@ mod tests {
         ] {
             assert_eq!(find(word, text, fit).is_some(), fits, "{word} in {text}, {fit:?}");
         }
+    }
+
+    #[test]
+    fn a_long_text_takes_no_longer_than_its_length() {
+        let (word, text) = ("a".repeat(100), format!("x{}", "ab".repeat(10_000)));
+        let start = std::time::Instant::now();
+        assert!(worth(&word, &text, Fit::Loose).is_some());
+        assert!(start.elapsed().as_secs() < 5, "{:?}", start.elapsed());
     }
 
     #[test]

@@ -234,7 +234,30 @@ fn owners_and_skips_change_the_lists() {
     room.on("graphql", |_| reply(200, r#"{"data":{"root":null}}"#));
     let heard = room.list(options(&["nobody"]));
     let problem = heard.end().as_ref().expect_err("unknown").to_string();
-    assert_eq!(problem, "No new list of the repos of nobody: GitHub does not know this account");
+    assert_eq!(problem, "No new list of the repos of nobody: GitHub does not know it");
+}
+
+#[test]
+fn an_answer_without_its_main_part_says_why() {
+    let list = json!({"root": {"list": {"nodes": null}}});
+    for (answer, title) in [
+        (json!({"viewer": {}}), "GitHub does not say who you are"),
+        (list, "No new list of your repos"),
+    ] {
+        let room = room(ALL);
+        let part = answer.as_object().and_then(|answer| answer.keys().next()).cloned();
+        let errors = json!([{"type": "INSUFFICIENT_SCOPES", "message": "needs more"}]);
+        let refusal = json!({"data": answer, "errors": errors}).to_string();
+        room.on("graphql", move |call| match (place(call).as_str(), part.as_deref()) {
+            ("me", Some("root")) => page(call, ALL),
+            _ => reply(200, &refusal),
+        });
+        let heard = room.list(only("mine"));
+        let problem = heard.end().as_ref().expect_err("too few rights");
+        assert_eq!(problem.title, title);
+        assert!(problem.fixes.iter().any(|fix| fix.id == "scopes"), "{problem:?}");
+        assert_eq!(known_me(&room.github.api).is_some(), title.contains("list"));
+    }
 }
 
 #[test]

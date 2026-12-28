@@ -230,6 +230,21 @@ fn what_a_look_could_not_see_stays() {
 }
 
 #[test]
+fn a_stopped_look_changes_nothing_any_more() {
+    let scene = Scene::new(ONE, [waiting()]);
+    scene.fakes[0].sinks.held()[0].put(Batch::Put(vec![item("reef"), item("tide")]));
+    scene.host.refresh(&[]);
+    let number = scene.host.state.held().found[0].number;
+    let stopped = Cancel::default();
+    stopped.cancel();
+    // It passed its own check a moment before it was stopped.
+    scene.host.scanned(number, false, &stopped, Event::Item(Batch::Complete));
+    scene.host.scanned(number, false, &stopped, Event::Done(Ok(())));
+    assert_eq!(scene.names(), ["reef", "tide"]);
+    assert!(scene.host.catalog().sources[0].loading);
+}
+
+#[test]
 fn two_programs_keep_the_marks_of_each_other() {
     let scene = Scene::new(ONE, [fake("fake", &["reef", "tide"])]);
     let (app, shell) = (&scene.host, scene.again());

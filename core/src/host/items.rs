@@ -233,17 +233,24 @@ impl Host {
         let (plugin, cancel) = (found.source.plugin.clone(), found.cancel.clone());
         drop(state);
         let (host, stopped) = (Arc::clone(self), cancel.clone());
-        let sink = Sink::new(cancel, move |event| {
-            if !stopped.is_cancelled() {
-                host.scanned(number, partial, event);
-            }
-        });
+        let sink = Sink::new(cancel, move |event| host.scanned(number, partial, &stopped, event));
         let missing = format!("There is no plugin {plugin:?} for this source");
         self.send(&plugin, &missing, false, sink, move |plugin, sink| plugin.scan(&scan, sink));
     }
 
-    fn scanned(self: &Arc<Self>, number: u64, partial: bool, event: Event<Batch>) {
+    pub(super) fn scanned(
+        self: &Arc<Self>,
+        number: u64,
+        partial: bool,
+        stopped: &Cancel,
+        event: Event<Batch>,
+    ) {
         let mut state = self.state.held();
+        // Only now nobody else can stop it. What a stopped look says late must
+        // not count for the one that took its place.
+        if stopped.is_cancelled() {
+            return;
+        }
         let Some(found) = state.found.iter_mut().find(|found| found.number == number) else {
             return;
         };

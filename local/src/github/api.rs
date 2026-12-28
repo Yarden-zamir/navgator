@@ -152,6 +152,18 @@ impl Question<'_> {
     /// answer, such as `/repository`. GitHub can refuse something in it; then the
     /// rest counts.
     pub fn graph(&self, query: &str, variables: Value, thing: &str) -> Result<Value, Fault> {
+        self.graph_with(query, variables, thing, "")
+    }
+
+    /// The same for a thing that is worth nothing without this part, such as
+    /// `/login`.
+    pub fn graph_with(
+        &self,
+        query: &str,
+        variables: Value,
+        thing: &str,
+        part: &str,
+    ) -> Result<Value, Fault> {
         let call = Call {
             method: "POST",
             path: "graphql".to_string(),
@@ -163,16 +175,16 @@ impl Question<'_> {
         // Also beside an answer, it can say that GitHub takes no more.
         let fault = answer["errors"].get(0).map(|error| self.graph_fault(error, &call, &reply));
         let data = &mut answer["data"];
-        let nothing = match data {
-            Value::Null => (Why::Other, "GitHub sent an empty answer"),
-            _ => (Why::Missing, "GitHub does not know this account"),
+        let empty = data.is_null();
+        let thing = data.pointer_mut(thing).map(Value::take).unwrap_or_default();
+        let (why, cause) = if thing.pointer(part).is_some_and(|part| !part.is_null()) {
+            return Ok(thing);
+        } else if thing.is_null() && !empty {
+            (Why::Missing, "GitHub does not know it")
+        } else {
+            (Why::Other, "GitHub sent an empty answer")
         };
-        match data.pointer_mut(thing).map(Value::take) {
-            None | Some(Value::Null) => {
-                Err(fault.unwrap_or_else(|| self.fault(nothing.0, nothing.1)))
-            }
-            Some(thing) => Ok(thing),
-        }
+        Err(fault.unwrap_or_else(|| self.fault(why, cause)))
     }
 
     /// Get `path`. What did not change since the last time costs nothing.

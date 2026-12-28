@@ -156,7 +156,7 @@ pub fn me(api: &Api, limit: i64, cancel: &Cancel) -> Result<Me, Fault> {
         return Ok(me);
     }
     let title = "GitHub does not say who you are";
-    let viewer = api.about(title, cancel).graph(QUERY, Value::Null, "/viewer")?;
+    let viewer = api.about(title, cancel).graph_with(QUERY, Value::Null, "/viewer", "/login")?;
     let text = |value: &Value| value.text().map(str::to_string);
     let organizations = viewer["organizations"]["nodes"].list().iter().filter_map(|node| {
         Some(Owner {
@@ -328,18 +328,15 @@ impl<'a> Look<'a> {
             if let Some(owner) = &part.owner {
                 variables["owner"] = owner.as_str().into();
             }
-            let list = match question.graph(&query, variables, "/root/list") {
+            // An answer without a list must not empty ours.
+            let list = match question.graph_with(&query, variables, "/root/list", "/nodes") {
                 Err(fault) if fault.why == Why::TooSlow && first / 2 >= SMALLEST_PAGE => {
                     most = first / 2;
                     continue;
                 }
                 answer => answer?,
             };
-            // An answer without a list must not empty ours.
-            let nodes = list["nodes"]
-                .as_array()
-                .ok_or_else(|| Problem::new(&title).because("GitHub sent an empty answer"))?;
-            let mut repos = nodes.iter().filter_map(Repo::read).collect::<Vec<_>>();
+            let mut repos = list["nodes"].list().iter().filter_map(Repo::read).collect::<Vec<_>>();
             // The newest come first, so an old one at the end ends the list. An
             // empty repo has no push, and its place says nothing.
             let ended = repos
