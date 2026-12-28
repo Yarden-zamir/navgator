@@ -132,7 +132,7 @@ impl Ui {
     }
 
     fn body(&mut self) -> String {
-        self.pane(|pane, cx| pane.describe_body(cx))
+        self.pane(|pane, _| pane.describe_body())
     }
 
     /// Let WebKit work too, which has a clock of its own.

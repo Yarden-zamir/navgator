@@ -7,8 +7,8 @@ use super::{
     PreviewEvent, PreviewPane,
 };
 use crate::{
-    choice::sign,
-    components::{glyph, icon, keycap, row, Button, Kind},
+    components::{glyph, icon, keycap, row, Button},
+    theme::Shapes,
     ui::Ui,
 };
 use gpui::{div, prelude::*, rems, AnyElement, Context, KeyDownEvent, SharedString};
@@ -17,9 +17,10 @@ use navgator_core::{
     host::{layout::Level, TabOf},
     item::Icon,
     plugin::Load,
+    problem::Problem,
     user::{self, new_preview},
 };
-use std::sync::Arc;
+use std::{cmp::Ordering, sync::Arc};
 
 struct Offer {
     icon: Option<Icon>,
@@ -56,14 +57,15 @@ impl PreviewPane {
                 info.map(|info| info.name.clone()).unwrap_or_default()
             }
         };
-        let when = match tab.tab.load {
-            _ if tab.tab.maybe => ", when there is something to show",
+        let tab_of = &tab.tab;
+        let when = match tab_of.load {
+            _ if tab_of.maybe => ", when there is something to show",
             Load::OnConfirm => ", asks before it loads",
             _ => "",
         };
         Offer {
-            icon: tab.tab.icon.clone(),
-            title: tab.tab.title.clone().into(),
+            icon: tab_of.icon.clone().or_else(|| Icon::glyph("\u{f06e}")),
+            title: tab_of.title.clone().into(),
             about: format!("{from}{when}").into(),
             place,
             does: Does::Switch(tab.key()),
@@ -74,40 +76,38 @@ impl PreviewPane {
         let Some(item) = &self.item else {
             return Vec::new();
         };
-        let rows = Rows::of(&self.host, item);
         let (now, _) = self.host.layout(item);
         let levels = self.host.levels(item).into_iter().map(|(level, name)| {
-            let about = match (level == now, level < now) {
-                (true, _) => "What you change here holds for these",
-                (_, true) => "Give these rows of their own",
-                _ => "Go back to what holds for these",
+            let (sign, about) = match level.cmp(&now) {
+                Ordering::Equal => ("\u{f192}", "What you change here holds for these"),
+                Ordering::Less => ("\u{f10c}", "Give these rows of their own"),
+                Ordering::Greater => ("\u{f10c}", "Go back to what holds for these"),
             };
             Offer {
-                icon: sign(if level == now { "\u{f192}" } else { "\u{f10c}" }),
+                icon: Icon::glyph(sign),
                 title: name.into(),
                 about: about.into(),
                 place: Place::Level,
                 does: Does::Level(level.clone(), level == now),
             }
         });
-        let mut offers = levels.collect::<Vec<_>>();
-        for (tabs, place) in
-            [(&rows.top, Place::Top), (&rows.bottom, Place::Bottom), (&rows.off, Place::Off)]
-        {
-            offers.extend(tabs.iter().map(|tab| self.offer(tab, place)));
-        }
+        let rows = Rows::of(&self.host, item);
+        let switches =
+            [(rows.top, Place::Top), (rows.bottom, Place::Bottom), (rows.off, Place::Off)]
+                .into_iter()
+                .flat_map(|(tabs, place)| tabs.into_iter().map(move |tab| self.offer(&tab, place)));
         let new = [
             ("\u{f0ac}", "A website", "Its address can hold the name of the item", false),
             ("\u{f120}", "What a program prints", "It runs in the folder of the item", true),
         ];
-        offers.extend(new.map(|(glyph, title, about, program)| Offer {
-            icon: sign(glyph),
+        let new = new.map(|(sign, title, about, program)| Offer {
+            icon: Icon::glyph(sign),
             title: title.into(),
             about: about.into(),
             place: Place::New,
             does: Does::New(program),
-        }));
-        offers
+        });
+        levels.chain(switches).chain(new).collect()
     }
 
     /// `false` when the page is not on the screen or the key is not for it.
@@ -162,20 +162,27 @@ impl PreviewPane {
 
     /// Put a tab in another place. `ask` lets the user say for which items.
     pub fn shift_tab(&mut self, key: &str, to: &To, ask: bool, cx: &mut Context<Self>) {
-        let Some(item) = self.item.clone() else {
-            return;
-        };
+        let Some(item) = &self.item else { return };
         let said = format!("{} moved", self.title_of(key));
         // The page shows the order of the config, the tabs that of the screen.
         let seen = if ask { self.shown() } else { Vec::new() };
-        let moved = rows::shift(&self.host, &item, key, to, &seen);
+        let moved = rows::shift(&self.host, item, key, to, &seen);
         self.rows_changed(cx);
-        match moved {
-            Ok(moved) if ask && moved.now != moved.before => {
+        if let Some(moved) = self.tried(moved, cx) {
+            if ask && moved.now != moved.before {
                 cx.emit(PreviewEvent::Moved(moved, said));
             }
-            Ok(_) => {}
-            Err(problem) => cx.emit(PreviewEvent::Trouble(problem, None)),
+        }
+    }
+
+    /// Leave a tab out, and let the user say for which items.
+    pub fn hide_tab(&mut self, key: &str, cx: &mut Context<Self>) {
+        let Some(item) = &self.item else { return };
+        let said = format!("{} is off", self.title_of(key));
+        let moved = rows::switch(&self.host, item, key, false);
+        self.rows_changed(cx);
+        if let Some(moved) = self.tried(moved, cx) {
+            cx.emit(PreviewEvent::Moved(moved, said));
         }
     }
 
@@ -184,18 +191,9 @@ impl PreviewPane {
         cx.emit(PreviewEvent::Rows);
     }
 
-    /// Leave a tab out, and let the user say for which items.
-    pub fn hide_tab(&mut self, key: &str, cx: &mut Context<Self>) {
-        let Some(item) = self.item.clone() else {
-            return;
-        };
-        let said = format!("{} is off", self.title_of(key));
-        let moved = rows::switch(&self.host, &item, key, false);
-        self.rows_changed(cx);
-        match moved {
-            Ok(moved) => cx.emit(PreviewEvent::Moved(moved, said)),
-            Err(problem) => cx.emit(PreviewEvent::Trouble(problem, None)),
-        }
+    /// What came of it, or the reason on the screen.
+    fn tried<T>(&self, result: Result<T, Problem>, cx: &mut Context<Self>) -> Option<T> {
+        result.map_err(|problem| cx.emit(PreviewEvent::Trouble(problem, None))).ok()
     }
 
     fn take_offer(&mut self, at: usize, cx: &mut Context<Self>) {
@@ -211,9 +209,7 @@ impl PreviewPane {
             }
             Does::Switch(key) => {
                 let on = offer.place == Place::Off;
-                if let Err(problem) = rows::switch(&self.host, item, key, on) {
-                    cx.emit(PreviewEvent::Trouble(problem, None));
-                }
+                self.tried(rows::switch(&self.host, item, key, on), cx);
                 self.stay_on(key);
                 self.rows_changed(cx);
             }
@@ -222,34 +218,16 @@ impl PreviewPane {
                 let (now, rows) = self.host.layout(item);
                 // A closer level starts with what shows now.
                 let rows = (*level < now).then_some(rows);
-                if let Err(problem) = self.host.use_level(item, level, rows) {
-                    cx.emit(PreviewEvent::Trouble(problem, None));
-                }
+                self.tried(self.host.use_level(item, level, rows), cx);
                 self.rows_changed(cx);
             }
         }
         cx.notify();
     }
 
-    pub(super) fn offers_view(&self, ui: &Ui, cx: &mut Context<Self>) -> Option<AnyElement> {
+    pub(super) fn offers_view(&self, ui: &Ui, cx: &Context<Self>) -> Option<AnyElement> {
         let at = self.offers?;
-        let palette = ui.palette;
-        let heading = |text: &str| {
-            div()
-                .px(rems(ui.size.side))
-                .pt(rems(0.7))
-                .pb(rems(0.25))
-                .font_weight(palette.strong())
-                .child(text.to_string())
-        };
-        let quiet = |text: &'static str| {
-            div()
-                .px(rems(ui.size.side))
-                .py(rems(0.2))
-                .text_size(rems(ui.size.small))
-                .text_color(palette.muted)
-                .child(text)
-        };
+        let quiet = |text: &'static str| div().pad(ui.size.side, 0.2).quiet(ui).child(text);
         let offers = self.offers();
         let mut page = div()
             .id("offers")
@@ -259,38 +237,39 @@ impl PreviewPane {
             .flex()
             .flex_col();
         for (place, title, empty) in [
-            (Place::Level, "These rows are for", None),
-            (Place::Top, "Upper row", Some("Nothing is left up here")),
-            (Place::Bottom, "Lower row", Some("Move a preview down here, and you see two at once")),
-            (Place::Off, "Off", None),
-            (Place::New, "Add your own", None),
+            (Place::Level, "These rows are for", ""),
+            (Place::Top, "Upper row", "Nothing is left up here"),
+            (Place::Bottom, "Lower row", "Move a preview down here, and you see two at once"),
+            (Place::Off, "Off", ""),
+            (Place::New, "Add your own", ""),
         ] {
-            let here = offers
-                .iter()
-                .enumerate()
-                .filter(|(_, offer)| offer.place == place)
-                .map(|(index, offer)| self.offer_row(index, offer, index == at, ui, cx))
-                .collect::<Vec<_>>();
-            if here.is_empty() && empty.is_none() {
+            let here = offers.iter().enumerate().filter(|(_, offer)| offer.place == place);
+            let here = here.map(|(index, offer)| self.offer_row(index, offer, index == at, ui, cx));
+            let here = here.collect::<Vec<_>>();
+            let none = here.is_empty();
+            if none && empty.is_empty() {
                 continue;
             }
-            let none = here.is_empty().then_some(empty).flatten();
-            page = page.child(heading(title)).children(none.map(quiet)).children(here);
+            let heading = div()
+                .px(rems(ui.size.side))
+                .pt(rems(0.7))
+                .pb(rems(0.25))
+                .font_weight(ui.palette.strong());
+            page = page
+                .child(heading.child(title))
+                .children(none.then(|| quiet(empty)))
+                .children(here);
         }
         let key = |command: Command| {
             let key = ui.keymap.chord(command);
             key.map(|key| keycap(key, ui.lit(key), ui))
         };
-        page = page.child(
-            quiet("Move, also between the rows. Tabs can be dragged too.")
-                .pt(rems(0.9))
-                .flex()
-                .items_center()
-                .gap(rems(0.35))
-                .children(key(Command::MoveUp))
-                .children(key(Command::MoveDown)),
-        );
-        Some(page.into_any_element())
+        let hint = quiet("Move, also between the rows. Tabs can be dragged too.")
+            .pt(rems(0.9))
+            .across(0.35)
+            .children(key(Command::MoveUp))
+            .children(key(Command::MoveDown));
+        Some(page.child(hint).into_any_element())
     }
 
     fn offer_row(
@@ -299,51 +278,34 @@ impl PreviewPane {
         offer: &Offer,
         selected: bool,
         ui: &Ui,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
+        cx: &Context<Self>,
+    ) -> impl IntoElement {
         let palette = ui.palette;
         let strong = selected && self.focused;
-        let quiet = match strong {
-            true => palette.select_ink.opacity(0.85),
-            false => palette.muted,
-        };
+        let quiet = palette.quiet(strong);
         let (switch, color) = match offer.place {
             Place::Top | Place::Bottom => ("\u{f205}", palette.accent),
             Place::Off => ("\u{f204}", palette.muted),
             Place::New => ("\u{f067}", palette.muted),
             Place::Level => ("", palette.muted),
         };
-        let moves = selected && matches!(offer.place, Place::Top | Place::Bottom);
         let step = |id: &'static str, command: Command, down: bool| {
-            Button::new(id, "", Kind::Tool)
-                .title(command.title())
-                .icon(sign(command.icon()))
+            Button::tool(id, command.title(), command.icon())
                 .on_click(cx.listener(move |this, _, _, cx| this.move_offer(index, down, cx)))
         };
+        let moves = selected && matches!(offer.place, Place::Top | Place::Bottom);
         let steps = moves.then(|| {
-            div().flex_none().flex().child(step("offer-up", Command::MoveUp, false)).child(step(
-                "offer-down",
-                Command::MoveDown,
-                true,
-            ))
+            let up = step("offer-up", Command::MoveUp, false);
+            div().flex_none().flex().child(up).child(step("offer-down", Command::MoveDown, true))
         });
+        let sign = offer.icon.as_ref().map(|own| icon(own, &offer.title, ui).text_color(quiet));
+        let about = div().rest().truncate().small(ui).text_color(quiet);
         row(("offer", index), selected, self.focused, ui)
             .rounded(palette.corner())
             .when(offer.place == Place::Off, |row| row.opacity(0.75))
-            .child(match &offer.icon {
-                Some(own) => icon(own, &offer.title, ui).text_color(quiet),
-                None => glyph("\u{f06e}", ui).text_color(quiet),
-            })
+            .children(sign)
             .child(div().flex_none().child(offer.title.clone()))
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .truncate()
-                    .text_size(rems(ui.size.small))
-                    .text_color(quiet)
-                    .child(offer.about.clone()),
-            )
+            .child(about.child(offer.about.clone()))
             .children(steps)
             .child(
                 glyph(switch, ui)
@@ -352,6 +314,5 @@ impl PreviewPane {
                     .text_color(if strong { quiet } else { color }),
             )
             .on_click(cx.listener(move |this, _, _, cx| this.take_offer(index, cx)))
-            .into_any_element()
     }
 }

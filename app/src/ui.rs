@@ -41,7 +41,7 @@ impl Does {
 
     pub fn icon(&self) -> Option<Icon> {
         match self {
-            Self::Command(command) => Some(Icon::Glyph(command.icon().to_string())),
+            Self::Command(command) => Icon::glyph(command.icon()),
             Self::Action(action, _) => action.icon.clone(),
         }
     }
@@ -85,44 +85,12 @@ pub struct Metrics {
 
 impl Metrics {
     pub const fn new(density: Density) -> Self {
-        match density {
-            Density::Compact => Self {
-                row: 1.5,
-                side: 0.4,
-                gap: 0.35,
-                indent: 0.85,
-                pane: 0.45,
-                header: 2.25,
-                footer: 1.7,
-                text: 0.95,
-                small: 0.74,
-                icon: 0.9,
-            },
-            Density::Normal => Self {
-                row: 1.75,
-                side: 0.55,
-                gap: 0.45,
-                indent: 1.,
-                pane: 0.7,
-                header: 2.6,
-                footer: 1.95,
-                text: 1.,
-                small: 0.78,
-                icon: 1.,
-            },
-            Density::Roomy => Self {
-                row: 2.15,
-                side: 0.75,
-                gap: 0.55,
-                indent: 1.2,
-                pane: 1.,
-                header: 3.,
-                footer: 2.3,
-                text: 1.05,
-                small: 0.82,
-                icon: 1.1,
-            },
-        }
+        let [row, side, gap, indent, pane, header, footer, text, small, icon] = match density {
+            Density::Compact => [1.5, 0.4, 0.35, 0.85, 0.45, 2.25, 1.7, 0.95, 0.74, 0.9],
+            Density::Normal => [1.75, 0.55, 0.45, 1., 0.7, 2.6, 1.95, 1., 0.78, 1.],
+            Density::Roomy => [2.15, 0.75, 0.55, 1.2, 1., 3., 2.3, 1.05, 0.82, 1.1],
+        };
+        Self { row, side, gap, indent, pane, header, footer, text, small, icon }
     }
 }
 
