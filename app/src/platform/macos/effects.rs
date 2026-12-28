@@ -85,11 +85,9 @@ fn open(url: &str) -> Result<(), Problem> {
         let url = NSURL::URLWithString(&NSString::from_str(url));
         url.is_some_and(|url| NSWorkspace::sharedWorkspace().openURL(&url))
     });
-    match opened {
-        true => Ok(()),
-        false => Err(Problem::new("Cannot open the address")
-            .because(format!("No app on this Mac opens {url}"))),
-    }
+    opened.then_some(()).ok_or_else(|| {
+        Problem::new("Cannot open the address").because(format!("No app on this Mac opens {url}"))
+    })
 }
 
 /// Takes what a program says. A pipe would end the program when the app quits
@@ -122,12 +120,12 @@ fn read_end(paper: &File) -> String {
 /// Run a program to its end, whenever that is. Its last words explain a
 /// failure.
 fn launch(program: &str, args: &[String], folder: Option<&str>) -> Result<(), Problem> {
+    let cannot = || Problem::new(format!("Cannot run {program}"));
     let mut command = Command::new(program);
     command.args(args).stdin(Stdio::null());
     if let Some(folder) = folder {
         if !Path::new(folder).is_dir() {
-            return Err(Problem::new(format!("Cannot run {program}"))
-                .because(format!("The folder {folder} is gone.")));
+            return Err(cannot().because(format!("The folder {folder} is gone.")));
         }
         command.current_dir(folder);
     }
@@ -137,23 +135,20 @@ fn launch(program: &str, args: &[String], folder: Option<&str>) -> Result<(), Pr
         command.process_group(0).stdout(out.try_clone()?).stderr(err.try_clone()?);
         Ok([err, out])
     });
-    let papers =
-        papers.map_err(|error| Problem::new(format!("Cannot run {program}")).because(error))?;
+    let papers = papers.map_err(|error| cannot().because(error))?;
     let status = command.status().map_err(|error| {
-        let title = if error.kind() == std::io::ErrorKind::NotFound {
-            format!("{program} is not installed")
-        } else {
-            format!("Cannot run {program}")
-        };
-        Problem::new(title).because(error)
+        let missing = error.kind() == std::io::ErrorKind::NotFound;
+        let problem =
+            if missing { Problem::new(format!("{program} is not installed")) } else { cannot() };
+        problem.because(error)
     })?;
     if status.success() {
         return Ok(());
     }
     let said = papers.iter().map(read_end).find(|text| !text.is_empty());
     let lines = said.unwrap_or_else(|| status.to_string());
-    let last = lines.lines().rev().take(12).collect::<Vec<_>>();
-    let last = last.into_iter().rev().collect::<Vec<_>>().join("\n");
+    let lines = lines.lines().collect::<Vec<_>>();
+    let last = lines[lines.len().saturating_sub(12)..].join("\n");
     Err(Problem::new(format!("{program} failed")).because(last).try_again())
 }
 
@@ -201,11 +196,8 @@ fn shell_script(folder: &str) -> String {
 }
 
 fn script(command: &str, args: &[String], dir: Option<&str>) -> String {
-    let line = std::iter::once(command)
-        .chain(args.iter().map(String::as_str))
-        .map(shell_quote)
-        .collect::<Vec<_>>()
-        .join(" ");
+    let parts = std::iter::once(command).chain(args.iter().map(String::as_str));
+    let line = parts.map(shell_quote).collect::<Vec<_>>().join(" ");
     let cd = dir.map_or_else(String::new, |dir| {
         format!("cd -- {} || {{ read -r; exit 1; }}\n", shell_quote(dir))
     });

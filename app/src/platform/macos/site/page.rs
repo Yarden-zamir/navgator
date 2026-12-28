@@ -12,7 +12,6 @@ use objc2::{
 };
 use objc2_app_kit::{
     NSAppearance, NSAppearanceCustomization, NSAppearanceNameAqua, NSAppearanceNameDarkAqua,
-    NSResponder,
 };
 use objc2_foundation::{
     NSDate, NSError, NSHTTPURLResponse, NSObject, NSObjectProtocol, NSPoint, NSRect, NSSize,
@@ -89,11 +88,9 @@ define_class!(
             action: &WKNavigationAction,
             decide: &DynBlock<dyn Fn(WKNavigationActionPolicy)>,
         ) {
-            let allowed = self.judge(web, action);
-            decide.call((if allowed {
-                WKNavigationActionPolicy::Allow
-            } else {
-                WKNavigationActionPolicy::Cancel
+            decide.call((match self.judge(web, action) {
+                true => WKNavigationActionPolicy::Allow,
+                false => WKNavigationActionPolicy::Cancel,
             },));
         }
 
@@ -104,11 +101,9 @@ define_class!(
             answer: &WKNavigationResponse,
             decide: &DynBlock<dyn Fn(WKNavigationResponsePolicy)>,
         ) {
-            let allowed = self.look_at(answer);
-            decide.call((if allowed {
-                WKNavigationResponsePolicy::Allow
-            } else {
-                WKNavigationResponsePolicy::Cancel
+            decide.call((match self.look_at(answer) {
+                true => WKNavigationResponsePolicy::Allow,
+                false => WKNavigationResponsePolicy::Cancel,
             },));
         }
 
@@ -274,12 +269,11 @@ impl Delegate {
     fn failed(&self, error: &NSError) {
         // What we stopped ourselves, or what a newer load replaced, is no
         // failure: "cancelled" and "frame load interrupted".
-        let ours = match (error.domain().to_string().as_str(), error.code()) {
-            ("NSURLErrorDomain", code) => code == -999,
-            ("WebKitErrorDomain", code) => code == 102,
-            _ => false,
-        };
-        if !ours {
+        let domain = error.domain().to_string();
+        if !matches!(
+            (domain.as_str(), error.code()),
+            ("NSURLErrorDomain", -999) | ("WebKitErrorDomain", 102)
+        ) {
             self.tell(News::Failed(error.localizedDescription().to_string()));
         }
     }
@@ -474,15 +468,8 @@ impl Page {
                 Edit::Copy => msg_send![web, copy: nobody],
                 Edit::Cut => msg_send![web, cut: nobody],
                 Edit::Paste => msg_send![web, paste: nobody],
-                Edit::Undo | Edit::Redo => {
-                    let responder: &NSResponder = web;
-                    if let Some(manager) = responder.undoManager() {
-                        match edit {
-                            Edit::Undo => manager.undo(),
-                            _ => manager.redo(),
-                        }
-                    }
-                }
+                Edit::Undo => drop(web.undoManager().map(|manager| manager.undo())),
+                Edit::Redo => drop(web.undoManager().map(|manager| manager.redo())),
                 Edit::Back => drop(web.goBack()),
                 Edit::Forward => drop(web.goForward()),
             }

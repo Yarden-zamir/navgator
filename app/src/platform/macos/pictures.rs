@@ -64,12 +64,6 @@ pub fn install(world: Arc<dyn World>, cache: &Path, cx: &mut App) {
     .detach();
 }
 
-impl Local {
-    fn shelf(&self) -> std::sync::MutexGuard<'_, Shelf> {
-        self.shelf.lock().expect("no thread panics with the lock")
-    }
-}
-
 impl Pictures for Local {
     fn get(&self, subject: Subject, px: u32) -> Option<Picture> {
         let wants = match subject {
@@ -80,36 +74,38 @@ impl Pictures for Local {
                 vec![Want::InText(address.to_string(), folder.map(PathBuf::from))]
             }
         };
-        let mut shelf = self.shelf();
-        let now = Instant::now();
+        let mut shelf = self.shelf.lock().expect("no thread panics with the lock");
         // A photo is only here and on the disk, an icon also stays in `icons`,
         // which knows what is missing.
         let photo = wants.first().is_some_and(Want::is_photo);
         if photo {
-            let first = (wants.first()?.clone(), px);
-            if let Some(kept) = shelf.kept.get_mut(&first) {
-                kept.used = now;
-                return Some(kept.picture.clone());
+            if let Some(picture) = shelf.take(&(wants[0].clone(), px)) {
+                return Some(picture);
             }
         }
         let (at, found) = self.icons.find(&wants, px)?;
         // It can be the second best, or another size until this one is there.
         let size = if photo { px } else { found.width };
         let key = (wants[at].clone(), size);
-        if let Some(kept) = shelf.kept.get_mut(&key) {
-            kept.used = now;
-            return Some(kept.picture.clone());
+        if let Some(picture) = shelf.take(&key) {
+            return Some(picture);
         }
         let picture = picture(&found)?;
         if photo {
             self.icons.release(&key.0, px);
         }
-        shelf.keep(key, picture.clone(), now);
+        shelf.keep(key, picture.clone(), Instant::now());
         Some(picture)
     }
 }
 
 impl Shelf {
+    fn take(&mut self, key: &(Want, u32)) -> Option<Picture> {
+        let kept = self.kept.get_mut(key)?;
+        kept.used = Instant::now();
+        Some(kept.picture.clone())
+    }
+
     fn keep(&mut self, key: (Want, u32), picture: Picture, now: Instant) {
         let photo = key.0.is_photo();
         let kept = Kept { picture, used: now };

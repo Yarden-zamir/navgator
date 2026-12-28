@@ -249,10 +249,6 @@ impl ListPane {
             .children(entry.key.as_ref().map(|key| keycap(key, ui.lit(key), ui)))
     }
 
-    fn item_of(&self, entry: usize) -> &Item {
-        &self.catalog.entries[entry].item
-    }
-
     fn item_row(
         &self,
         at: usize,
