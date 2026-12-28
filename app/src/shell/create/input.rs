@@ -130,53 +130,38 @@ pub fn best_kind(creators: &[Action], detected: &Detected) -> usize {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    fn creator(id: &str, takes: Vec<InputKind>) -> Action {
-        Action {
-            fields: vec![Field {
-                id: "main".to_string(),
-                label: "Main".to_string(),
-                required: true,
-                takes,
-                ..Field::default()
-            }],
-            ..Action::new(id, id, "")
-        }
-    }
+    use InputKind::{Branch, Issue, Name, Pull, Repo, Url};
 
     #[test]
-    fn classifies_common_inputs() {
-        assert_eq!(classify("https://github.com/acorn/tidepool/pull/12").kinds[0], InputKind::Pull);
-        assert_eq!(
-            classify("https://github.com/acorn/tidepool/issues/7").kinds[0],
-            InputKind::Issue
-        );
-        assert_eq!(classify("https://github.com/acorn/tidepool").kinds[0], InputKind::Repo);
-        assert_eq!(classify("git@github.com:acorn/tidepool.git").kinds[0], InputKind::Repo);
-        assert_eq!(classify("#42").kinds, [InputKind::Pull, InputKind::Issue]);
-        assert_eq!(classify("acorn/tidepool").kinds, [InputKind::Repo, InputKind::Branch]);
-        assert_eq!(classify("feat/dusk").kinds, [InputKind::Branch]);
-        assert_eq!(classify("fix/leak").kinds, [InputKind::Branch]);
-        assert_eq!(classify("lantern").kinds, [InputKind::Name, InputKind::Branch]);
-    }
-
-    #[test]
-    fn picks_best_creator_without_hardcoded_names() {
-        let creators = vec![
-            creator("worktree", vec![InputKind::Branch, InputKind::Pull]),
-            creator("new", vec![InputKind::Name]),
-            creator("clone", vec![InputKind::Repo, InputKind::Url]),
+    fn a_text_is_what_it_looks_like_and_finds_its_creator() {
+        let creator = |id: &str, takes: &[InputKind]| {
+            let field = Field::new("main", "Main", FieldKind::Text);
+            Action::new(id, id, "").fields([field.takes(takes.iter().copied())])
+        };
+        let creators = [
+            creator("worktree", &[Branch, Pull]),
+            creator("new", &[Name]),
+            creator("clone", &[Repo, Url]),
             Action::new("scratch", "Scratch", ""),
         ];
-        // Plain word keeps default (worktree accepts Branch).
-        assert_eq!(best_kind(&creators, &classify("lamp")), 0);
-        // Branch stays on worktree.
-        assert_eq!(best_kind(&creators, &classify("feat/dusk")), 0);
-        // PR stays on worktree.
-        assert_eq!(best_kind(&creators, &classify("#12")), 0);
-        // GitHub URL switches to clone.
-        assert_eq!(best_kind(&creators, &classify("https://github.com/acorn/tidepool")), 2);
-        // owner/name switches to clone.
-        assert_eq!(best_kind(&creators, &classify("acorn/tidepool")), 2);
+        for (text, kinds, best) in [
+            ("https://github.com/acorn/tidepool/pull/12", &[Pull, Url, Repo][..], 0),
+            ("https://github.com/acorn/tidepool/issues/7", &[Issue, Url, Repo], 2),
+            ("https://github.com/acorn/tidepool", &[Repo, Url], 2),
+            ("https://acorn.dev/tidepool", &[Url], 2),
+            ("https://acorn.dev/tidepool.git", &[Repo, Url], 2),
+            ("git@github.com:acorn/tidepool.git", &[Repo, Url], 2),
+            ("#42", &[Pull, Issue], 0),
+            ("acorn/tidepool", &[Repo, Branch], 2),
+            ("feat/dusk", &[Branch], 0),
+            ("acorn/tidepool/dusk", &[Branch], 0),
+            // A plain word keeps the default one, which takes a branch.
+            ("lantern", &[Name, Branch], 0),
+            ("", &[], 0),
+        ] {
+            let detected = classify(text);
+            assert_eq!(detected.kinds, kinds, "{text}");
+            assert_eq!(best_kind(&creators, &detected), best, "{text}");
+        }
     }
 }
