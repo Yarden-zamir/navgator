@@ -92,8 +92,9 @@ impl View {
                 rows.push(Row::Title("Did you mean".to_string()));
             }
             let searching = !query.is_empty();
-            let list = List { catalog, ask, searching, by_score: !words.is_empty(), fits };
-            list.rows(&mut rows);
+            let branches = vec![Branch::default(); fits.len()];
+            let by_score = !words.is_empty();
+            List { catalog, ask, searching, by_score, fits, branches }.rows(&mut rows);
         }
         Self { rows, found, total: catalog.entries.len() }
     }
@@ -178,10 +179,11 @@ struct List<'a> {
     /// The query has words, so the best match comes first.
     by_score: bool,
     fits: Vec<Option<Match>>,
+    branches: Vec<Branch>,
 }
 
 impl List<'_> {
-    fn rows(&self, rows: &mut Vec<Row>) {
+    fn rows(mut self, rows: &mut Vec<Row>) {
         // Parents before their children.
         let mut order = self.catalog.roots.clone();
         let mut next = 0;
@@ -189,9 +191,8 @@ impl List<'_> {
             order.extend(&self.catalog.entries[at].children);
             next += 1;
         }
-        let mut branches = vec![Branch::default(); self.fits.len()];
         for &at in order.iter().rev() {
-            branches[at] = self.branch(at, &branches);
+            self.branches[at] = self.branch(at);
         }
         let mut first = self.catalog.roots.clone();
         if !self.ask.group {
@@ -205,14 +206,14 @@ impl List<'_> {
                 }
             }
         }
-        first.retain(|at| branches[*at].score.is_some());
-        for at in self.sorted(first, &branches, self.by_score) {
-            self.node(at, 0, &branches, rows);
+        first.retain(|at| self.branches[*at].score.is_some());
+        for at in self.sorted(first, self.by_score) {
+            self.node(at, 0, rows);
         }
     }
 
-    /// `branches` has those of its children.
-    fn branch(&self, at: usize, branches: &[Branch]) -> Branch {
+    /// Those of its children are there already.
+    fn branch(&self, at: usize) -> Branch {
         let entry = &self.catalog.entries[at];
         let item = &entry.item;
         let own = match self.ask.sort {
@@ -222,23 +223,23 @@ impl List<'_> {
             Sort::Created => item.created,
         };
         let own = own.unwrap_or(0);
-        let below = entry.children.iter().filter_map(|&child| branches[child].score);
+        let below = entry.children.iter().filter_map(|&child| self.branches[child].score);
         let score = below.chain(self.fits[at].as_ref().map(|fit| fit.score)).max();
         // Nobody expects Enter to open what they hid.
         let hidden = |child: usize| self.catalog.entries[child].hidden && !entry.hidden;
         let children = entry.children.iter().filter(|child| !hidden(**child));
-        let newest = children.min_by_key(|child| Reverse(branches[**child].time));
-        match newest.filter(|child| branches[**child].time > own) {
-            Some(&child) => Branch { score, time: branches[child].time, because: Some(child) },
+        let newest = children.min_by_key(|child| Reverse(self.branches[**child].time));
+        match newest.filter(|child| self.branches[**child].time > own) {
+            Some(&child) => Branch { score, time: self.branches[child].time, because: Some(child) },
             None => Branch { score, time: own, because: None },
         }
     }
 
-    fn sorted(&self, mut items: Vec<usize>, branches: &[Branch], by_score: bool) -> Vec<usize> {
+    fn sorted(&self, mut items: Vec<usize>, by_score: bool) -> Vec<usize> {
         let key = |at: usize| {
             let entry = &self.catalog.entries[at];
-            let worth = if by_score { branches[at].score } else { Some(entry.boost) };
-            let time = if self.ask.sort == Sort::Name { 0 } else { branches[at].time };
+            let worth = if by_score { self.branches[at].score } else { Some(entry.boost) };
+            let time = if self.ask.sort == Sort::Name { 0 } else { self.branches[at].time };
             (Reverse(worth), entry.item.tier, Reverse(time))
         };
         let name = |at: usize| {
@@ -250,13 +251,13 @@ impl List<'_> {
     }
 
     /// An entry and what shows below it.
-    fn node(&self, at: usize, depth: usize, branches: &[Branch], rows: &mut Vec<Row>) {
+    fn node(&self, at: usize, depth: usize, rows: &mut Vec<Row>) {
         let entry = &self.catalog.entries[at];
         // Nothing in here fits, so it only comes along with its parent.
-        let along = branches[at].score.is_none();
+        let along = self.branches[at].score.is_none();
         let children = entry.children.iter().copied();
         let (fit, mut rest) =
-            children.partition::<Vec<_>, _>(|child| branches[*child].score.is_some());
+            children.partition::<Vec<_>, _>(|child| self.branches[*child].score.is_some());
         if !self.searching {
             // What does not fit is hidden, and does not come when this unfolds.
             rest.clear();
@@ -273,7 +274,7 @@ impl List<'_> {
             open,
             children: (fit.len(), entry.children.len()),
             hits: self.fits[at].iter().flat_map(|fit| fit.hits.clone()).collect(),
-            because: branches[at].because.filter(|_| folded),
+            because: self.branches[at].because.filter(|_| folded),
         }));
         if open != Some(true) {
             return;
@@ -287,10 +288,10 @@ impl List<'_> {
             ALONG
         };
         let hidden = rest.len().saturating_sub(some);
-        let fit = self.sorted(fit, branches, self.by_score);
-        let rest = self.sorted(rest, branches, false);
+        let fit = self.sorted(fit, self.by_score);
+        let rest = self.sorted(rest, false);
         for child in fit.into_iter().chain(rest.into_iter().take(some)) {
-            self.node(child, depth + 1, branches, rows);
+            self.node(child, depth + 1, rows);
         }
         if hidden > 0 {
             rows.push(Row::More { parent: at, hidden, depth: depth + 1 });

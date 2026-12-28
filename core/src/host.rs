@@ -19,7 +19,7 @@ pub use trial::Brings;
 use crate::{
     catalog::Catalog,
     config::Config,
-    plugin::{Info, Plugin, Sink},
+    plugin::{Cancel, Event, Info, Plugin, Sink},
     problem::Problem,
     sync::{Held, Shared},
     user::Yours,
@@ -162,9 +162,24 @@ impl Host {
         Some(Arc::clone(plugin))
     }
 
-    /// Let a plugin answer in a job. Without the plugin, the answer is that it
-    /// is `missing`.
+    /// Let a plugin answer a question about `what` in a job that the user waits
+    /// for.
     fn ask<T: 'static>(
+        &self,
+        plugin: &str,
+        what: &str,
+        answer: impl Fn(Event<T>) + Send + Sync + 'static,
+        question: impl FnOnce(&dyn Plugin, Sink<T>) + Send + 'static,
+    ) -> Cancel {
+        let cancel = Cancel::default();
+        let sink = Sink::new(cancel.clone(), answer);
+        let missing = format!("The plugin of this {what} is gone");
+        self.send(plugin, &missing, true, sink, question);
+        cancel
+    }
+
+    /// Without the plugin, the answer is that it is `missing`.
+    fn send<T: 'static>(
         &self,
         plugin: &str,
         missing: &str,

@@ -4,7 +4,7 @@ use super::{cache_name, Host};
 use crate::{
     doc::Doc,
     item::{Item, ItemId},
-    plugin::{Cancel, Event, Sink, Tab},
+    plugin::{Cancel, Event, Tab},
     problem::Problem,
     sync::Held,
     world::Place,
@@ -114,14 +114,13 @@ impl Host {
         tab: &TabOf,
         answer: impl Fn(Preview) + Send + Sync + 'static,
     ) -> Cancel {
-        let cancel = Cancel::default();
         let name = tab.name(&item.id);
         if let Some(doc) = self.known_doc(&name) {
             answer(Preview::Doc { doc, fresh: false });
         }
         let host = Arc::clone(self);
         let last = Mutex::new(None);
-        let sink = Sink::new(cancel.clone(), move |event| match event {
+        let answer = move |event| match event {
             Event::Item(doc) => {
                 let doc = Arc::new(doc);
                 *last.held() = Some(Arc::clone(&doc));
@@ -134,13 +133,11 @@ impl Host {
                 }
                 answer(Preview::Done(result));
             }
-        });
+        };
         let (item, id) = (item.clone(), tab.tab.id.clone());
-        let missing = "The plugin of this preview is gone";
-        self.ask(&tab.plugin, missing, true, sink, move |plugin, sink| {
+        self.ask(&tab.plugin, "preview", answer, move |plugin, sink| {
             plugin.preview(&item, &id, sink);
-        });
-        cancel
+        })
     }
 
     fn known_doc(&self, name: &str) -> Option<Arc<Doc>> {

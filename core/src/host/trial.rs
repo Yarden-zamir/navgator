@@ -7,7 +7,7 @@ use crate::{
     config::Source,
     item::{Item, ItemId},
     list::{self, HiddenReason},
-    plugin::{Action, Batch, Cancel, Event, Scan, Sink, Suggestion, Values, SOURCE},
+    plugin::{Action, Batch, Cancel, Event, Scan, Suggestion, Values, SOURCE},
     sync::Held,
 };
 use std::{
@@ -44,16 +44,13 @@ impl Host {
         source: &Source,
         answer: impl Fn(Event<Vec<Item>>) + Send + Sync + 'static,
     ) -> Cancel {
-        let cancel = Cancel::default();
-        let sink = Sink::new(cancel.clone(), move |event| match event {
+        let answer = move |event| match event {
             Event::Item(Batch::Put(items)) => answer(Event::Item(items)),
             Event::Item(_) => {}
             Event::Done(result) => answer(Event::Done(result)),
-        });
+        };
         let scan = Scan { trial: true, ..source.scan() };
-        let missing = "The plugin of this source is gone";
-        self.ask(&source.plugin, missing, true, sink, move |plugin, sink| plugin.scan(&scan, sink));
-        cancel
+        self.ask(&source.plugin, "source", answer, move |plugin, sink| plugin.scan(&scan, sink))
     }
 
     /// Values for a field of a source, while the user fills in its form.

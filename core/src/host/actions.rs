@@ -3,7 +3,7 @@
 use super::{Change, Host};
 use crate::{
     item::Item,
-    plugin::{Action, Cancel, Event, Outlook, Plugin, Sink, Step, Suggestion, Values},
+    plugin::{Action, Cancel, Event, Info, Outcome, Outlook, Plugin, Step, Suggestion, Values},
     user,
 };
 use std::sync::Arc;
@@ -96,30 +96,26 @@ impl Host {
         values: &Values,
         news: impl Fn(Event<Step>) + Send + Sync + 'static,
     ) -> Cancel {
-        let cancel = Cancel::default();
-        let host = Arc::clone(self);
-        let own = action.plugin.clone();
-        let sink = Sink::new(cancel.clone(), move |event| {
-            if let Event::Item(Step::Finished(outcome)) = &event {
-                if !outcome.changed.is_empty() {
-                    host.look(&outcome.changed, false, |_, info| {
-                        info.is_none_or(|info| info.paths || info.id == own)
-                    });
-                }
-            }
-            news(event);
-        })
-        .counting(|step| matches!(step, Step::Finished(_)));
         let mut all = action.values.clone();
         all.extend(values.clone());
         // An action of the host itself has no plugin.
         let plugin = if action.plugin.is_empty() { user::ID } else { &action.plugin };
         let (item, id) = (item.cloned(), action.id.clone());
-        let missing = "The plugin of this action is gone";
-        self.ask(plugin, missing, true, sink, move |plugin, sink| {
+        let (host, own) = (Arc::clone(self), action.plugin.clone());
+        let answer = move |event| {
+            if let Event::Item(Step::Finished(Outcome { changed, .. })) = &event {
+                if !changed.is_empty() {
+                    let wants = |info: &Info| info.paths || info.id == own;
+                    host.look(changed, false, |_, info| info.is_none_or(wants));
+                }
+            }
+            news(event);
+        };
+        self.ask(plugin, "action", answer, move |plugin, sink| {
+            // What was done is done, also when nobody waits for it any more.
+            let sink = sink.counting(|step| matches!(step, Step::Finished(_)));
             plugin.run(item.as_ref(), &id, &all, sink);
-        });
-        cancel
+        })
     }
 
     pub fn suggest(
@@ -130,15 +126,11 @@ impl Host {
         values: &Values,
         answer: impl Fn(Event<Vec<Suggestion>>) + Send + Sync + 'static,
     ) -> Cancel {
-        let cancel = Cancel::default();
-        let sink = Sink::new(cancel.clone(), answer);
         let (item, id) = (item.cloned(), action.id.clone());
         let (field, values) = (field.to_string(), values.clone());
-        let missing = "The plugin of this field is gone";
-        self.ask(&action.plugin, missing, true, sink, move |plugin, sink| {
+        self.ask(&action.plugin, "field", answer, move |plugin, sink| {
             plugin.suggest(item.as_ref(), &id, &field, &values, sink);
-        });
-        cancel
+        })
     }
 
     pub fn outlook(&self, item: Option<&Item>, action: &Action, values: &Values) -> Outlook {

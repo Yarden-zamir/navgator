@@ -52,7 +52,9 @@ pub struct Found {
     seen: HashSet<ItemId>,
     /// What it could not look into.
     unsure: HashSet<ItemId>,
-    status: Status,
+    loading: bool,
+    /// The last look failed. The items are those of the last good one.
+    problem: Option<Problem>,
     /// The snapshot does not have the last changes.
     unsaved: bool,
 }
@@ -148,12 +150,6 @@ impl Host {
         let known = snapshot.is_some();
         let items = snapshot.into_iter().flat_map(|snapshot| snapshot.items);
         let items = items.map(|item| (item.id.clone(), item)).collect::<BTreeMap<_, _>>();
-        let status = Status {
-            source: source.name().to_string(),
-            plugin: source.plugin.clone(),
-            items: items.len(),
-            ..Status::default()
-        };
         Found {
             number,
             source: source.clone(),
@@ -163,7 +159,8 @@ impl Host {
             items,
             seen: HashSet::new(),
             unsure: HashSet::new(),
-            status,
+            loading: false,
+            problem: None,
             unsaved: false,
         }
     }
@@ -238,7 +235,7 @@ impl Host {
         if !partial {
             found.cancel.cancel();
             found.cancel = Cancel::default();
-            found.status.loading = true;
+            found.loading = true;
             found.looked = self.world.now();
             found.seen.clear();
             found.unsure.clear();
@@ -253,7 +250,7 @@ impl Host {
             }
         });
         let missing = format!("There is no plugin {plugin:?} for this source");
-        self.ask(&plugin, &missing, false, sink, move |plugin, sink| plugin.scan(&scan, sink));
+        self.send(&plugin, &missing, false, sink, move |plugin, sink| plugin.scan(&scan, sink));
     }
 
     fn scanned(self: &Arc<Self>, number: u64, partial: bool, event: Event<Batch>) {
@@ -273,14 +270,14 @@ impl Host {
             // A good look at one path does not undo what went wrong with the
             // whole list, but a bad one counts.
             Event::Done(Err(problem)) if partial => {
-                news = found.status.problem.as_ref() != Some(&problem);
-                found.status.problem = Some(problem);
+                news = found.problem.as_ref() != Some(&problem);
+                found.problem = Some(problem);
             }
             Event::Done(_) if partial => {}
             Event::Done(result) => {
-                found.status.loading = false;
-                found.status.problem = result.err();
-                if found.status.problem.is_some() {
+                found.loading = false;
+                found.problem = result.err();
+                if found.problem.is_some() {
                     found.looked = self.world.now() - PATIENCE + RETRY;
                 } else {
                     // Also save that there is nothing.
@@ -289,7 +286,6 @@ impl Host {
                 }
             }
         }
-        found.status.items = found.items.len();
         // What a failed look did find is true all the same.
         let save = done && std::mem::take(&mut found.unsaved);
         let snapshot = save.then(|| Snapshot {
@@ -327,7 +323,7 @@ impl Host {
             let scan = Scan { search: Some(text.to_string()), ..source.scan() };
             let (host, name) = (Arc::clone(self), scan.source.clone());
             let sink = Sink::new(cancel.clone(), move |event| host.found_live(turn, &name, event));
-            self.ask(&source.plugin, "", true, sink, move |plugin, sink| plugin.scan(&scan, sink));
+            self.send(&source.plugin, "", true, sink, move |plugin, sink| plugin.scan(&scan, sink));
         }
     }
 
@@ -397,7 +393,14 @@ impl Host {
         let all = listed.chain(live).chain(kept);
         let mut catalog = catalog::build(all, &state.marks, &config.rules, self.world.now());
         catalog.version = state.version;
-        catalog.sources = state.found.iter().map(|found| found.status.clone()).collect();
+        let sources = state.found.iter().map(|found| Status {
+            source: found.source.name().to_string(),
+            plugin: found.source.plugin.clone(),
+            items: found.items.len(),
+            loading: found.loading,
+            problem: found.problem.clone(),
+        });
+        catalog.sources = sources.collect();
         // Inside the lock, so an older build never replaces a newer one.
         *self.catalog.changed() = Arc::new(catalog);
         drop(state);
