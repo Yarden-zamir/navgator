@@ -6,13 +6,13 @@
 //! finds them and the command line shows them too.
 
 use super::run::{Failed, Git};
-use navgator_core::plugin::Cancel;
+use navgator_core::{plugin::Cancel, sync::Held};
 use serde::{Deserialize, Serialize};
 use std::{
     collections::{BTreeMap, HashSet},
     env, fs,
     path::{Path, PathBuf},
-    sync::{Condvar, Mutex, MutexGuard, OnceLock},
+    sync::{Condvar, Mutex, MutexGuard, OnceLock, PoisonError},
     time::Duration,
 };
 
@@ -81,19 +81,14 @@ pub fn look(checkout: &Path, cancel: &Cancel) -> Result<bool, Failed> {
 impl Flags {
     pub fn at(file: Option<PathBuf>) -> Self {
         // A cache that cannot be read is no cache.
-        let kept = file
-            .as_ref()
-            .and_then(|file| fs::read(file).ok())
-            .and_then(|text| serde_json::from_slice(&text).ok());
-        Self {
-            file,
-            state: Mutex::new(State { kept: kept.unwrap_or_default(), ..State::default() }),
-            bell: Condvar::new(),
-        }
+        let text = file.as_ref().and_then(|file| fs::read(file).ok());
+        let kept = text.and_then(|text| serde_json::from_slice(&text).ok()).unwrap_or_default();
+        let state = Mutex::new(State { kept, ..State::default() });
+        Self { file, state, bell: Condvar::new() }
     }
 
     fn lock(&self) -> MutexGuard<'_, State> {
-        self.state.lock().unwrap_or_else(|bad| bad.into_inner())
+        self.state.held()
     }
 
     pub fn get(&self, checkout: &str) -> Option<Known> {
@@ -121,9 +116,9 @@ impl Flags {
         let new = Known { dirty, changed: (!old).then_some(changed) };
         let before = state.kept.checkouts.insert(checkout.to_string(), new.clone());
         state.unsaved |= before.as_ref() != Some(&new);
+        drop(state);
         if before.is_some_and(|before| before.dirty) != dirty {
-            state.rings += 1;
-            self.bell.notify_all();
+            self.ring();
         }
     }
 
@@ -142,11 +137,10 @@ impl Flags {
         state.edited.insert(checkout.to_string());
         let known = state.kept.checkouts.entry(checkout.to_string());
         let known = known.or_insert(Known { dirty: false, changed: Some(0) });
-        if known.changed.take().is_some() {
-            state.unsaved = true;
-        }
-        state.rings += 1;
-        self.bell.notify_all();
+        let was_new = known.changed.take().is_some();
+        state.unsaved |= was_new;
+        drop(state);
+        self.ring();
     }
 
     /// The system lost count below `folder`.
@@ -193,7 +187,7 @@ impl Flags {
     pub fn wait(&self, rings: u64, limit: Duration) -> u64 {
         let state = self.lock();
         let waited = self.bell.wait_timeout_while(state, limit, |state| state.rings == rings);
-        waited.unwrap_or_else(|bad| bad.into_inner()).0.rings
+        waited.unwrap_or_else(PoisonError::into_inner).0.rings
     }
 
     /// Keep the answers for the next start. A checkout that is gone goes.
@@ -210,17 +204,14 @@ impl Flags {
             path.exists() || !path.parent().is_some_and(Path::exists)
         });
         state.unsaved = false;
-        let text = serde_json::to_vec(&state.kept);
+        let text = serde_json::to_vec(&state.kept).expect("it is JSON");
         drop(state);
         let new = file.with_extension(format!("{}.new", std::process::id()));
-        let saved = text.map_err(Into::into).and_then(|text| {
-            fs::create_dir_all(file.parent().unwrap_or(Path::new("/")))?;
-            fs::write(&new, text)?;
-            fs::rename(&new, file)
-        });
+        let saved = fs::create_dir_all(file.parent().unwrap_or(Path::new("/")))
+            .and_then(|()| fs::write(&new, text))
+            .and_then(|()| fs::rename(&new, file));
         if let Err(error) = saved {
             // Only the next start is slower. The app has the answers.
-            let error: std::io::Error = error;
             eprintln!("navgator: cannot keep what changed: {error}");
         }
     }
@@ -228,27 +219,23 @@ impl Flags {
 
 #[cfg(test)]
 mod tests {
-    use super::{super::fixture::Desk, *};
+    use super::{super::fixture::Project, *};
 
     #[test]
     fn git_says_what_no_commit_has() {
-        let desk = Desk::new();
-        let clone = desk.clone_of("acorn/tidepool");
-        let look = || look(&clone, &Cancel::default()).expect("git answers");
-        fs::write(clone.join(".env"), "").expect("written");
-        assert!(!look(), "git ignores it");
-        fs::write(clone.join("new"), "").expect("written");
-        assert!(look());
-        fs::remove_file(clone.join("new")).expect("removed");
-        fs::write(clone.join("file.txt"), "mine").expect("written");
-        assert!(look());
-        assert!(super::look(&desk.path("nowhere"), &Cancel::default()).is_err());
+        let at = Project::new();
+        let look = |name: &str| {
+            let file = at.desk.write(at.path.join(name), "mine");
+            let dirty = look(&at.path, &Cancel::default()).expect("git answers");
+            at.desk.remove(file);
+            dirty
+        };
+        assert!(!look(".env"), "git ignores it");
+        assert!(look("new"));
         // Someone does not want to see new files, but they are only here.
-        desk.git_in(&clone, &["checkout", "-q", "file.txt"]);
-        desk.git_in(&clone, &["config", "status.showUntrackedFiles", "no"]);
-        assert!(!look());
-        fs::write(clone.join("new"), "").expect("written");
-        assert!(look());
+        at.git("config status.showUntrackedFiles no");
+        assert!(look("new") && look("file.txt"));
+        assert!(super::look(&at.desk.path("nowhere"), &Cancel::default()).is_err());
     }
 
     #[test]
@@ -258,10 +245,8 @@ mod tests {
         let file = folder.path().join("cache/dirty.json");
         let flags = Flags::at(Some(file.clone()));
         let changed = || flags.get(there).expect("known").changed;
-        flags.begin(there);
         flags.learn(there, true, Some(10), 100);
         flags.learn("/nowhere", true, Some(10), 100);
-        assert_eq!(changed(), Some(10));
         flags.heard(7);
         flags.save(false);
         let again = Flags::at(Some(file));
@@ -275,10 +260,14 @@ mod tests {
         flags.learn(there, false, Some(10), 100);
         assert_eq!(changed(), None, "someone wrote during the look");
         flags.begin(there);
-        flags.learn(there, false, Some(100), 100);
-        assert_eq!(changed(), None, "the same second");
-        flags.learn(there, false, Some(9_000), 100);
-        assert_eq!(changed(), Some(9_000), "a wrong clock");
+        for (time, known, why) in [
+            (10, Some(10), "from before the look"),
+            (100, None, "the same second"),
+            (9_000, Some(9_000), "a wrong clock"),
+        ] {
+            flags.learn(there, false, Some(time), 100);
+            assert_eq!(changed(), known, "{why}");
+        }
         flags.edited_below(folder.path().parent().expect("a folder"));
         assert_eq!(changed(), None);
     }

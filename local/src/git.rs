@@ -25,20 +25,21 @@ use navgator_core::{
         Suggestion, Tab, Values,
     },
     problem::Problem,
+    sync::Shared,
 };
 pub(crate) use new::UNFINISHED;
 use place::{NewLayout, Settings};
 use read::{Checkout, Repo};
-use run::Git as Run;
 use serde_json::Value;
 use std::{
     collections::HashSet,
-    path::Path,
+    path::{Path, PathBuf},
     sync::{Arc, RwLock},
 };
 
 pub const ID: &str = "git";
 const BRANCH: &str = "\u{e725}";
+const CLONE: &str = "\u{f019}";
 /// Suggestions in one answer; another letter finds the rest.
 const MOST: usize = 50;
 
@@ -55,28 +56,26 @@ struct At {
 
 impl At {
     fn of(item: Option<&Item>) -> Result<Self, Problem> {
-        let no = |cause: String| Problem::new("There is no repo to work with").because(cause);
-        let item = item.ok_or_else(|| no("Select a project first".to_string()))?;
-        let path = item.path.as_ref().or_else(|| item.facts.get("repo"));
-        let path = path.ok_or_else(|| no(format!("{} is not on this Mac", item.name)))?;
-        let path = Path::new(path);
-        let repo = match Repo::around(path) {
-            Ok(Some(repo)) => repo,
-            Ok(None) if !path.exists() => {
-                return Err(no(format!("{} is gone", paths::show(path))));
-            }
-            Ok(None) => return Err(no(format!("{} has no git", paths::show(path)))),
-            Err(error) => return Err(no(error.to_string())),
-        };
+        Self::find(item)
+            .map_err(|cause| Problem::new("There is no repo to work with").because(cause))
+    }
+
+    fn find(item: Option<&Item>) -> Result<Self, String> {
+        let item = item.ok_or("Select a project first")?;
+        let path = item.path.as_deref().or_else(|| item.fact("repo"));
+        let path = Path::new(path.ok_or_else(|| format!("{} is not on this Mac", item.name))?);
+        let is = |state: &str| format!("{} {state}", paths::show(path));
+        let repo = Repo::around(path).map_err(|error| error.to_string())?;
+        let repo = repo.ok_or_else(|| is(if path.exists() { "has no git" } else { "is gone" }))?;
         let real = paths::real(path);
-        let checkouts = repo.checkouts().map_err(|error| no(error.to_string()))?;
+        let checkouts = repo.checkouts().map_err(|error| error.to_string())?;
         let exact = checkouts.iter().find(|one| one.path == real);
         // The best checkout stands for the repo as a whole, and for nothing
         // that was removed inside or beside it since the list was made.
         let whole = [&repo.root, &repo.common].iter().any(|folder| paths::real(folder) == real);
         if exact.is_none() && !whole && is_git(item) {
-            let state = if path.exists() { "no repo and no worktree any more" } else { "gone" };
-            return Err(no(format!("{} is {state}", paths::show(path))));
+            let there = path.exists();
+            return Err(is(if there { "is no repo and no worktree any more" } else { "is gone" }));
         }
         let checkout = exact.or_else(|| repo.best(&checkouts)).cloned();
         Ok(Self { repo, checkout })
@@ -91,83 +90,62 @@ fn is_git(item: &Item) -> bool {
     }
 }
 
-fn field(id: &str, label: &str, kind: FieldKind, hint: &str) -> Field {
-    Field {
-        id: id.to_string(),
-        label: label.to_string(),
-        kind,
-        hint: hint.to_string(),
-        ..Field::default()
-    }
+/// What the user wrote into a field.
+fn text<'a>(values: &'a Values, key: &str) -> &'a str {
+    values.get(key).map_or("", |value| value.trim())
 }
 
-fn required(field: Field) -> Field {
-    Field { required: true, ..field }
+fn folder_field(id: &str, label: &str) -> Field {
+    Field::new(id, label, FieldKind::Folder).hint("Leave it empty for the usual place")
 }
 
 fn worktree_action(base: &str) -> Action {
-    Action {
-        rank: 40,
-        fields: vec![
-            Field {
-                takes: vec![InputKind::Branch, InputKind::Pull],
-                ..required(field(
-                    "branch",
-                    "Branch",
-                    FieldKind::Pick,
-                    "A new name, a branch that exists, or #12 for a pull request",
-                ))
-            },
-            Field {
-                value: base.to_string(),
-                ..field("base", "From", FieldKind::Pick, "What a new branch starts from")
-            },
-            field("folder", "Folder", FieldKind::Folder, "Leave it empty for the usual place"),
-        ],
-        ..Action::new("worktree", "New worktree", BRANCH)
-    }
+    let hint = "A new name, a branch that exists, or #12 for a pull request";
+    let branch = Field::new("branch", "Branch", FieldKind::Pick).hint(hint).required();
+    let from = Field::new("base", "From", FieldKind::Pick).hint("What a new branch starts from");
+    Action::new("worktree", "New worktree", BRANCH).rank(40).fields([
+        branch.takes([InputKind::Branch, InputKind::Pull]),
+        from.value(base),
+        folder_field("folder", "Folder"),
+    ])
 }
 
-fn inside_field() -> Field {
-    field("inside", "Inside", FieldKind::Folder, "Leave it empty for the usual place")
+/// What can be done with a branch that has no checkout.
+fn branch_action(item: &Item) -> Action {
+    match item.fact("remote") {
+        Some(remote) => show::open_action(&format!("{remote}/{}", item.name)),
+        None => show::open_action(&item.name),
+    }
 }
 
 impl Git {
-    fn clone_action(&self, label: &str, url: String) -> Action {
-        let address = Field {
-            value: url,
-            takes: vec![InputKind::Repo, InputKind::Url],
-            ..field("url", "Repo", FieldKind::Text, "owner/name on GitHub, or any address")
-        };
-        Action {
-            fields: vec![required(address), inside_field(), self.layout_field()],
-            ..Action::new("clone", label, "\u{f019}")
-        }
-    }
-
     fn settings(&self) -> Arc<Settings> {
-        Arc::clone(&self.settings.read().expect("the lock is fine"))
+        Arc::clone(&self.settings.seen())
     }
 
-    fn layout_field(&self) -> Field {
-        let choice = |value: &str, label: &str, about: &str| Suggestion {
-            value: value.to_string(),
-            label: label.to_string(),
-            about: about.to_string(),
-            icon: None,
+    /// Clone it, or make it from nothing.
+    fn new_repo(&self, action: Action, first: Field) -> Action {
+        let choice = |(value, label, about): (&str, &str, &str)| {
+            Suggestion::new(value).label(label).about(about)
         };
-        let choices = vec![
-            choice("clone", "Plain", "The files are in the folder"),
-            choice("bare", "Worktrees", "A folder for each branch"),
+        let choices = [
+            ("clone", "Plain", "The files are in the folder"),
+            ("bare", "Worktrees", "A folder for each branch"),
         ];
-        let layout = match self.settings().layout {
+        let usual = match self.settings().layout {
             NewLayout::Clone => "clone",
             NewLayout::Bare => "bare",
         };
-        Field {
-            value: layout.to_string(),
-            ..field("layout", "Layout", FieldKind::Choice(choices), "")
-        }
+        let layout = FieldKind::Choice(choices.map(choice).to_vec());
+        let layout = Field::new("layout", "Layout", layout).value(usual);
+        action.fields([first.required(), folder_field("inside", "Inside"), layout])
+    }
+
+    fn clone_action(&self, label: &str, url: &str) -> Action {
+        let hint = "owner/name on GitHub, or any address";
+        let address = Field::new("url", "Repo", FieldKind::Text).hint(hint).value(url);
+        let address = address.takes([InputKind::Repo, InputKind::Url]);
+        self.new_repo(Action::new("clone", label, CLONE), address)
     }
 
     fn act(
@@ -178,34 +156,31 @@ impl Git {
         sink: &Sink<Step>,
     ) -> Result<Outcome, Problem> {
         let settings = self.settings();
-        let say = |text: &str| sink.put(Step::Say(text.to_string()));
-        let text = |key: &str| values.get(key).map_or("", String::as_str);
+        let (cancel, say) = (&sink.cancel, &|text: &str| sink.put(Step::Say(text.to_string())));
         match action {
-            "clone" => return new::clone(&settings, item, values, &sink.cancel, &say),
-            "new" => return new::create(&settings, item, values, &say),
+            "clone" => return new::clone(&settings, item, values, cancel, say),
+            "new" => return new::create(&settings, item, values, say),
             _ => {}
         }
         let At { repo, checkout } = At::of(item)?;
+        let work = worktree::Work { repo: &repo, cancel, say };
         match action {
-            "worktree" | "open" => worktree::add(&repo, &settings, values, &sink.cancel, &say),
+            "worktree" | "open" => work.add(&settings, values),
             "switch" => {
                 let checkout = checkout.ok_or_else(|| {
                     Problem::new("No branch to switch")
                         .because("This repo has no checkout yet. Make a worktree instead.")
                 })?;
-                worktree::switch(&repo, &checkout, text("branch"), &sink.cancel, &say)
+                work.switch(&checkout, text(values, "branch"))
             }
             "fetch" => {
-                fetch::all(&repo, &sink.cancel, &say)?;
-                Ok(Outcome {
-                    say: format!("{} is up to date with its remotes", repo.name()),
-                    changed: vec![repo.root.to_string_lossy().into_owned()],
-                    ..Outcome::default()
-                })
+                fetch::all(&repo, cancel, say)?;
+                let text = format!("{} is up to date with its remotes", repo.name());
+                Ok(Outcome::say(text).changed([repo.root.to_string_lossy().into_owned()]))
             }
             "remove" => {
                 let path = item.and_then(|item| item.path.as_deref()).unwrap_or_default();
-                worktree::remove(Path::new(path), values, &sink.cancel, &say)
+                worktree::remove(Path::new(path), values, cancel, say)
             }
             "prune" => worktree::prune(&repo),
             other => Err(Problem::new(format!("Git has no action {other:?}"))),
@@ -215,25 +190,23 @@ impl Git {
     fn show(&self, item: &Item, sink: &Sink<Doc>) -> Result<(), Problem> {
         let At { repo, checkout } = At::of(Some(item))?;
         if item.kind == kind::BRANCH {
-            let remote = item.facts.get("remote").map(String::as_str);
-            return show::branch(&repo, &item.name, remote, sink);
+            show::branch(&repo, &item.name, item.fact("remote"), sink);
+            return Ok(());
         }
-        let whole = item.kind == kind::REPO;
-        let began = paths::now();
+        let (flags, began) = (dirty::flags(), paths::now());
         let path = checkout.as_ref().map(|one| one.path.to_string_lossy());
         // Of a bare repo it shows another checkout, whose time nobody gave.
         let same = path.filter(|path| item.path.as_deref() == Some(path));
         if let Some(path) = &same {
-            dirty::flags().begin(path);
+            flags.begin(path);
         }
-        let dirty = show::checkout(&repo, checkout.as_ref(), whole, sink);
-        if let Some(path) = &same {
-            match dirty {
-                Ok(Some(dirty)) => dirty::flags().learn(path, dirty, item.changed, began),
-                _ => dirty::flags().still_old(path),
-            }
+        let dirty = show::checkout(&repo, checkout.as_ref(), item.kind == kind::REPO, sink);
+        match (&same, &dirty) {
+            (Some(path), Ok(Some(dirty))) => flags.learn(path, *dirty, item.changed, began),
+            (Some(path), _) => flags.still_old(path),
+            (None, _) => {}
         }
-        dirty.map(|_| ())
+        dirty.map(drop)
     }
 }
 
@@ -243,132 +216,82 @@ impl Plugin for Git {
             id: ID.to_string(),
             name: "Git".to_string(),
             about: "Changes, commits, branches and worktrees".to_string(),
-            icon: Some(Icon::Glyph(BRANCH.to_string())),
-            source: None,
+            icon: Icon::glyph(BRANCH),
             settings: Some(Settings::schema()),
             ..Info::default()
         }
     }
 
     fn configure(&self, settings: &Value) -> Result<(), Problem> {
-        let settings = Settings::read(settings)?;
-        *self.settings.write().expect("the lock is fine") = Arc::new(settings);
+        *self.settings.changed() = Arc::new(Settings::read(settings)?);
         Ok(())
     }
 
     fn tabs(&self, item: &Item) -> Vec<Tab> {
-        if !is_git(item) {
-            return Vec::new();
-        }
-        vec![Tab {
-            id: "git".to_string(),
-            title: "Git".to_string(),
-            icon: Some(Icon::Glyph(BRANCH.to_string())),
-            // In a worktree the changes matter most, in a repo the README.
-            rank: if item.kind == kind::REPO { 40 } else { 60 },
-            ..Tab::default()
-        }]
+        // In a worktree the changes matter most, in a repo the README.
+        let rank = if item.kind == kind::REPO { 40 } else { 60 };
+        let tab = is_git(item).then(|| Tab::new("git", "Git", BRANCH).rank(rank));
+        tab.into_iter().collect()
     }
 
     fn preview(&self, item: &Item, _tab: &str, sink: Sink<Doc>) {
-        let result = self.show(item, &sink);
-        sink.done(result);
+        sink.done(self.show(item, &sink));
     }
 
     fn actions(&self, item: &Item) -> Vec<Action> {
-        if item.path.is_none() && item.kind != kind::BRANCH {
+        if item.path.is_none() && item.kind == kind::REPO {
             // A repo that is somewhere else, whoever found it.
             let there = item.same_as.iter().find_map(|name| name.strip_prefix("git:"));
-            return there
-                .filter(|_| item.kind == kind::REPO)
-                .map(|there| {
-                    let url = item.url.clone();
-                    let url = url.unwrap_or_else(|| format!("https://{there}"));
-                    Action {
-                        rank: 50,
-                        values: Values::from([("url".to_string(), url.clone())]),
-                        ..self.clone_action("Clone", url)
-                    }
-                })
-                .into_iter()
-                .collect();
+            let clone = there.map(|there| {
+                let url = item.url.clone().unwrap_or_else(|| format!("https://{there}"));
+                self.clone_action("Clone", &url).rank(50).value("url", url)
+            });
+            return clone.into_iter().collect();
         }
         if !is_git(item) {
             return Vec::new();
         }
         if item.kind == kind::BRANCH {
-            let name = match item.facts.get("remote") {
-                Some(remote) => format!("{remote}/{}", item.name),
-                None => item.name.clone(),
-            };
-            return vec![show::open_action(&name)];
+            return vec![branch_action(item)];
         }
-        let mut actions = vec![
-            worktree_action(""),
-            Action { rank: 20, stay: true, ..Action::new("fetch", "Fetch", "\u{f0ed}") },
-        ];
-        if item.facts.contains_key("branch") || item.kind == kind::WORKTREE {
-            actions.push(Action {
-                rank: 30,
-                fields: vec![required(field(
-                    "branch",
-                    "Branch",
-                    FieldKind::Pick,
-                    "A branch, a new name, or #12 for a pull request",
-                ))],
-                stay: true,
-                ..Action::new("switch", "Switch branch", "\u{f0ec}")
-            });
+        let mut actions =
+            vec![worktree_action(""), Action::new("fetch", "Fetch", "\u{f0ed}").rank(20).stay()];
+        let is_worktree = item.kind == kind::WORKTREE;
+        if item.facts.contains_key("branch") || is_worktree {
+            let hint = "A branch, a new name, or #12 for a pull request";
+            let branch = Field::new("branch", "Branch", FieldKind::Pick).hint(hint).required();
+            let switch = Action::new("switch", "Switch branch", "\u{f0ec}");
+            actions.push(switch.rank(30).fields([branch]).stay());
         }
-        if item.kind == kind::WORKTREE {
-            actions.push(Action {
-                rank: -10,
-                confirm: Some(format!(
-                    "Remove the worktree {}? The branch stays, and nothing goes that is only here.",
-                    item.name
-                )),
-                values: Values::from_iter(
-                    item.path.clone().map(|path| (worktree::WORKTREE.to_string(), path)),
-                ),
-                stay: true,
-                ..Action::new("remove", "Remove worktree", "\u{f1f8}")
-            });
+        if let Some(path) = item.path.as_ref().filter(|_| is_worktree) {
+            let question = format!(
+                "Remove the worktree {}? The branch stays, and nothing goes that is only here.",
+                item.name
+            );
+            let remove = Action::new("remove", "Remove worktree", "\u{f1f8}").rank(-10).stay();
+            actions.push(remove.confirm(question).value(worktree::WORKTREE, path));
         }
         actions
     }
 
     fn creators(&self, near: Option<&Item>) -> Vec<Action> {
         let mut creators = Vec::new();
-        if let Some(near) = near.filter(|item| is_git(item)) {
-            let at = At::of(Some(near)).ok();
-            let base = at.and_then(|at| worktree::default_base(&at.repo));
-            creators.push(Action { rank: 60, ..worktree_action(&base.unwrap_or_default()) });
+        if near.is_some_and(is_git) {
+            let base = At::of(near).ok().and_then(|at| worktree::default_base(&at.repo));
+            creators.push(worktree_action(&base.unwrap_or_default()).rank(60));
         }
-        creators.push(Action {
-            rank: 50,
-            fields: vec![
-                Field {
-                    takes: vec![InputKind::Name],
-                    ..required(field("name", "Name", FieldKind::Text, ""))
-                },
-                inside_field(),
-                self.layout_field(),
-            ],
-            ..Action::new("new", "New repo", "\u{f067}")
-        });
+        let name = Field::new("name", "Name", FieldKind::Text).takes([InputKind::Name]);
+        creators.push(self.new_repo(Action::new("new", "New repo", "\u{f067}"), name).rank(50));
         let away = near.filter(|item| item.path.is_none() && item.kind == kind::REPO);
-        let url = away.and_then(|item| item.url.clone()).unwrap_or_default();
-        creators.push(Action {
-            // A repo that is not here yet asks for exactly this.
-            rank: if away.is_some() { 70 } else { 45 },
-            ..self.clone_action("Clone a repo", url)
-        });
+        let url = away.and_then(|item| item.url.as_deref()).unwrap_or_default();
+        // A repo that is not here yet asks for exactly this.
+        let rank = if away.is_some() { 70 } else { 45 };
+        creators.push(self.clone_action("Clone a repo", url).rank(rank));
         creators
     }
 
     fn run(&self, item: Option<&Item>, action: &str, values: &Values, sink: Sink<Step>) {
-        let result = self.act(item, action, values, &sink);
-        sink.done(result.map(|outcome| sink.put(Step::Finished(outcome))));
+        sink.finish(self.act(item, action, values, &sink));
     }
 
     fn suggest(
@@ -379,43 +302,39 @@ impl Plugin for Git {
         values: &Values,
         sink: Sink<Vec<Suggestion>>,
     ) {
-        let text = values.get(name).map_or("", |value| value.trim());
-        match name {
-            "folder" | "inside" => sink.put(paths::suggest(text)),
-            "branch" | "base" => match At::of(item) {
-                Ok(at) => branches(&at.repo, text, name == "branch", &sink),
-                Err(problem) => return sink.done(Err(problem)),
-            },
-            _ => {}
-        }
-        sink.done(Ok(()));
+        let text = text(values, name);
+        sink.done(match name {
+            "folder" | "inside" => {
+                sink.put(paths::suggest(text));
+                Ok(())
+            }
+            "branch" | "base" => {
+                At::of(item).map(|at| branches(&at.repo, text, name == "branch", &sink))
+            }
+            _ => Ok(()),
+        });
     }
 
     fn outlook(&self, item: Option<&Item>, action: &str, values: &Values) -> Outlook {
         let settings = self.settings();
         let result = match action {
             "clone" | "new" => new::target(&settings, item, action, values),
-            "worktree" | "open" => {
-                let Ok(at) = At::of(item) else {
-                    return Outlook::default();
-                };
-                worktree::Plan::new(&at.repo, &settings, values)
-                    .map(|plan| plan.open.map_or(plan.path, |open| open.path))
-            }
-            "switch" => {
-                let text = values.get("branch").map_or("", String::as_str);
-                let wrong = At::of(item).ok().and_then(|at| want::Want::read(&at.repo, text).err());
-                return Outlook {
-                    wrong: wrong.map(|wrong| ("branch".to_string(), wrong)).into_iter().collect(),
-                    ..Outlook::default()
-                };
-            }
+            "worktree" | "open" | "switch" => match At::of(item) {
+                // The action itself says why there is no repo.
+                Err(_) => return Outlook::default(),
+                Ok(At { repo, .. }) if action == "switch" => {
+                    let want = want::Want::read(&repo, text(values, "branch"));
+                    want.map(|_| PathBuf::new()).map_err(|wrong| ("branch", wrong))
+                }
+                Ok(At { repo, .. }) => worktree::Plan::new(&repo, &settings, values)
+                    .map(|plan| plan.open.map_or(plan.path, |open| open.path)),
+            },
             _ => return Outlook::default(),
         };
         match result {
-            Ok(path) => Outlook { result: paths::show(&path), wrong: Vec::new() },
+            Ok(path) => Outlook { result: paths::show(&path), ..Outlook::default() },
             Err((field, wrong)) => {
-                Outlook { result: String::new(), wrong: vec![(field.to_string(), wrong)] }
+                Outlook { wrong: vec![(field.to_string(), wrong)], ..Outlook::default() }
             }
         }
     }
@@ -427,64 +346,43 @@ fn branches(repo: &Repo, text: &str, new: bool, sink: &Sink<Vec<Suggestion>>) {
     let checkouts = repo.checkouts().unwrap_or_default();
     let open = |branch: &str| checkouts.iter().find(|one| one.branch() == Some(branch));
     let text = text.to_lowercase();
+    let suggest = |value: &str, branch: &str, about: String| {
+        Suggestion::new(value).label(branch).about(about).icon(BRANCH)
+    };
     let mut seen = HashSet::new();
-    let mut found = Vec::new();
-    let mut add = |remote: Option<&str>, branch: &str| {
-        if !branch.to_lowercase().contains(&text) && !text.ends_with(&branch.to_lowercase()) {
-            return;
-        }
-        if !seen.insert(branch.to_string()) || found.len() == MOST {
-            return;
-        }
-        let value = match remote {
+    let mut known = repo.branches();
+    known.retain(|(_, branch)| {
+        let name = branch.to_lowercase();
+        (name.contains(&text) || text.ends_with(&name)) && seen.insert(branch.clone())
+    });
+    let known = known.iter().take(MOST).map(|(remote, branch)| {
+        let open = open(branch).filter(|_| new);
+        let open = open.map(|one| format!("open in {}", paths::show(&one.path)));
+        match remote {
             // As the start of a new branch, both have their own meaning.
-            Some(remote) => format!("{remote}/{branch}"),
-            None => branch.to_string(),
-        };
-        let about = match (open(branch), remote) {
-            (Some(one), _) if new => format!("open in {}", paths::show(&one.path)),
-            (_, Some(remote)) => format!("on {remote}"),
-            _ => "here".to_string(),
-        };
-        found.push(Suggestion {
-            label: branch.to_string(),
-            value,
-            about,
-            icon: Some(Icon::Glyph(BRANCH.to_string())),
-        });
-    };
-    for name in repo.refs("refs/heads/") {
-        add(None, name.trim_start_matches("refs/heads/"));
-    }
-    for name in repo.refs("refs/remotes/") {
-        if let Some((remote, branch)) = name.trim_start_matches("refs/remotes/").split_once('/') {
-            add(Some(remote), branch);
+            Some(remote) => suggest(
+                &format!("{remote}/{branch}"),
+                branch,
+                open.unwrap_or_else(|| format!("on {remote}")),
+            ),
+            None => suggest(branch, branch, open.unwrap_or_else(|| "here".to_string())),
         }
-    }
-    let Some(remote) = repo.remote_name() else {
-        return sink.put(found);
-    };
-    // Only `found` leaves this function, so the closure must end first.
-    let known = found.len();
+    });
+    let mut found = known.collect::<Vec<_>>();
     sink.put(found.clone());
-    let more = Run::at(&repo.common)
-        .until(&sink.cancel)
-        .read(&["ls-remote", "--heads", remote])
-        // Without a network the first answer stays.
-        .unwrap_or_default();
-    for line in more.lines() {
-        let Some((_, branch)) = line.split_once("refs/heads/") else {
-            continue;
-        };
-        if branch.to_lowercase().contains(&text) && !seen.contains(branch) && found.len() < MOST {
-            found.push(Suggestion {
-                label: branch.to_string(),
-                value: format!("{remote}/{branch}"),
-                about: format!("on {remote}, not fetched yet"),
-                icon: Some(Icon::Glyph(BRANCH.to_string())),
-            });
-        }
-    }
+    let Some(remote) = repo.remote_name() else {
+        return;
+    };
+    let git = run::Git::at(&repo.common).until(&sink.cancel);
+    // Without a network the first answer stays.
+    let more = git.read(&["ls-remote", "--heads", remote]).unwrap_or_default();
+    let more = more.lines().filter_map(|line| Some(line.split_once("refs/heads/")?.1));
+    let more = more.filter(|name| name.to_lowercase().contains(&text) && !seen.contains(*name));
+    let known = found.len();
+    found.extend(more.take(MOST - known).map(|branch| {
+        let about = format!("on {remote}, not fetched yet");
+        suggest(&format!("{remote}/{branch}"), branch, about)
+    }));
     if found.len() > known {
         sink.put(found);
     }

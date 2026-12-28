@@ -9,6 +9,7 @@ use navgator_core::plugin::Cancel;
 use std::{
     collections::{HashSet, VecDeque},
     fs, io,
+    iter::successors,
     path::{Path, PathBuf},
 };
 
@@ -154,6 +155,11 @@ impl Walk {
         }
     }
 
+    /// The folders that nobody could look into.
+    pub fn unread(&self) -> impl Iterator<Item = &Node> {
+        self.nodes.iter().filter(|node| node.unread.is_some())
+    }
+
     /// The nodes to show, each with the group that it belongs to.
     pub fn shown(&self) -> impl Iterator<Item = (usize, &Node)> {
         self.nodes.iter().enumerate().filter(|(at, node)| {
@@ -167,12 +173,9 @@ impl Walk {
 
     /// The groups above a node, the nearest last, without the source itself.
     pub fn above(&self, at: usize) -> Vec<usize> {
-        let mut above = Vec::new();
-        let mut parent = self.nodes[at].parent;
-        while let Some(at) = parent.filter(|at| *at > 0) {
-            above.insert(0, at);
-            parent = self.nodes[at].parent;
-        }
+        let parent = |at: &usize| self.nodes[*at].parent.filter(|at| *at > 0);
+        let mut above = successors(parent(&at), parent).collect::<Vec<_>>();
+        above.reverse();
         above
     }
 }

@@ -19,6 +19,7 @@ use navgator_core::{
     host::Host,
     item::{flag, kind, Item},
     plugin::Cancel,
+    sync::Held,
 };
 use std::{
     collections::{HashMap, HashSet},
@@ -150,10 +151,7 @@ pub(super) fn follow(host: &Arc<Host>) {
     // Each works for itself, so a repo that takes long holds up nobody.
     for number in 0..AT_ONCE {
         let (host, desk) = (Arc::downgrade(host), Arc::clone(&desk));
-        thread::Builder::new()
-            .name(format!("navgator-status-{number}"))
-            .spawn(move || work(&host, flags, &desk))
-            .expect("the system starts a thread");
+        super::start(&format!("navgator-status-{number}"), move || work(&host, flags, &desk));
     }
 }
 
@@ -194,8 +192,10 @@ impl Desk {
         let plan = Plan::of(&host.catalog(), flags, &self.paces, &self.busy, now);
         self.tell(host, &plan);
         let clock = Instant::now();
-        if clock.saturating_duration_since(self.saved) >= SAVE {
-            let event = clock.saturating_duration_since(self.saved_event) >= SAVE_EVENT;
+        // The start can be a time to come.
+        let since = |time: Instant| clock.saturating_duration_since(time);
+        if since(self.saved) >= SAVE {
+            let event = since(self.saved_event) >= SAVE_EVENT;
             flags.save(event);
             self.saved = clock;
             if event {
@@ -248,15 +248,13 @@ impl Desk {
         self.next_tell = clock + TELL;
         let paths = new.iter().map(|(path, _)| path.clone());
         host.refresh(&paths.collect::<Vec<_>>());
-        let new = new.into_iter();
-        self.told.extend(new.map(|(path, dirty)| (path, (dirty, clock))));
+        self.told.extend(new.into_iter().map(|(path, dirty)| (path, (dirty, clock))));
     }
 
     /// `answer` has the flag and whether it is another one than before.
     fn put_back(&mut self, task: Task, answer: Option<(bool, bool)>) {
         self.busy.remove(&task.path);
-        let last = self.paces.get(&task.path);
-        let last = last.filter(|pace| pace.changed == task.changed);
+        let last = self.paces.get(&task.path).filter(|pace| pace.changed == task.changed);
         let double = last.map(|pace| pace.gap * 2);
         let gap = match answer {
             None => double.unwrap_or(DIRTY).clamp(DIRTY, FAILED),
@@ -271,18 +269,17 @@ impl Desk {
 
 fn work(host: &Weak<Host>, flags: &Flags, desk: &Mutex<Desk>) {
     // The start time says when the first look may be.
-    let lock = || desk.lock().unwrap_or_else(|bad| bad.into_inner());
-    thread::sleep(lock().next_tell.saturating_duration_since(Instant::now()));
+    thread::sleep(desk.held().next_tell.saturating_duration_since(Instant::now()));
     let mut rings = 0;
     loop {
         let next = match host.upgrade() {
-            Some(host) => lock().next(&host, flags),
+            Some(host) => desk.held().next(&host, flags),
             None => return flags.save(true),
         };
         match next {
             Next::Look(task) => {
                 let answer = look(&task, flags);
-                lock().put_back(task, answer);
+                desk.held().put_back(task, answer);
             }
             Next::Wait(limit) => rings = flags.wait(rings, limit),
         }
@@ -293,17 +290,12 @@ fn look(task: &Task, flags: &Flags) -> Option<(bool, bool)> {
     let before = flags.is_dirty(&task.path);
     let began = crate::files::paths::now();
     flags.begin(&task.path);
-    match dirty::look(Path::new(&task.path), &Cancel::default()) {
-        Ok(dirty) => {
-            flags.learn(&task.path, dirty, task.changed, began);
-            Some((dirty, dirty != before))
-        }
-        Err(_) => {
-            // The answer is as old as before.
-            flags.still_old(&task.path);
-            None
-        }
-    }
+    let Ok(dirty) = dirty::look(Path::new(&task.path), &Cancel::default()) else {
+        flags.still_old(&task.path);
+        return None;
+    };
+    flags.learn(&task.path, dirty, task.changed, began);
+    Some((dirty, dirty != before))
 }
 
 #[cfg(test)]
@@ -318,59 +310,55 @@ mod tests {
 
     #[test]
     fn only_what_can_be_new_is_worth_a_look() {
-        let item = |name: &str, word: &str, days: i64| {
-            let mut item = Item::new(ItemId::new(name), word, name);
-            item.path = Some(format!("/{name}"));
-            item.changed = Some(NOW - days * 86_400);
-            item.flags.insert(flag::LOCAL.to_string());
-            item
-        };
-        let mut clone = item("clone", kind::REPO, 3);
-        clone.facts.insert("layout".into(), "clone".into());
-        let mut bare = item("bare", kind::REPO, 1);
-        bare.facts.insert("layout".into(), "bare".into());
         let items = [
-            clone,
-            bare,
-            item("folder", kind::FOLDER, 1),
-            item("new", kind::WORKTREE, 1),
-            item("known", kind::WORKTREE, 2),
-            item("moved", kind::WORKTREE, 4),
-            item("old", kind::WORKTREE, 50),
-            item("edited", kind::WORKTREE, 60),
+            ("clone", kind::REPO, 3),
+            ("bare", kind::REPO, 1),
+            ("folder", kind::FOLDER, 1),
+            ("new", kind::WORKTREE, 1),
+            ("known", kind::WORKTREE, 2),
+            ("moved", kind::WORKTREE, 4),
+            ("old", kind::WORKTREE, 50),
+            ("edited", kind::WORKTREE, 60),
         ];
+        let changed = |days: i64| Some(NOW - days * 86_400);
+        let items = items.map(|(name, kind, days)| Item {
+            path: Some(format!("/{name}")),
+            changed: changed(days),
+            flags: [flag::LOCAL.to_string()].into(),
+            facts: [("layout".to_string(), name.to_string())].into(),
+            ..Item::new(ItemId::new(name), kind, name)
+        });
         let found = items.iter().map(|one| ("code", one));
         let catalog = catalog::build(found, &Marks::new(), &[], NOW);
         let flags = Flags::default();
-        flags.learn("/known", true, items[4].changed, NOW);
+        flags.learn("/known", true, changed(2), NOW);
         flags.learn("/moved", false, Some(5), NOW);
         flags.edited("/edited");
         let mut paces = HashMap::new();
         let mut busy = HashSet::new();
-        let names = |tasks: &[Task]| {
-            let names = tasks.iter().map(|task| task.path.trim_start_matches('/'));
-            names.map(str::to_string).collect::<Vec<_>>()
+        let look = |paces: &_, busy: &_| {
+            let plan = Plan::of(&catalog, &flags, paces, busy, NOW);
+            let names = |tasks: &[Task]| {
+                tasks.iter().map(|task| &task.path[1..]).collect::<Vec<_>>().join(" ")
+            };
+            (names(&plan.now), names(&plan.old), plan)
         };
-        let plan = Plan::of(&catalog, &flags, &paces, &busy, NOW);
-        assert_eq!(names(&plan.now), ["new", "clone", "moved", "edited"]);
-        assert_eq!(names(&plan.old), ["old"]);
+        let (now, old, plan) = look(&paces, &busy);
+        assert_eq!((&*now, &*old), ("new clone moved edited", "old"));
         assert_eq!(plan.wrong, [("/known".to_string(), true)]);
 
         // Just looked at, so it waits, unless git itself changed something.
-        for (name, changed) in [("/new", items[3].changed), ("/moved", Some(5))] {
-            let ended = Instant::now() - SOON;
-            let gap = LATE;
-            paces.insert(name.to_string(), Pace { ended, gap, changed });
+        for (name, changed) in [("/new", changed(1)), ("/moved", Some(5))] {
+            let pace = Pace { ended: Instant::now() - SOON, gap: LATE, changed };
+            paces.insert(name.to_string(), pace);
         }
-        let plan = Plan::of(&catalog, &flags, &paces, &busy, NOW);
-        assert_eq!(names(&plan.now), ["clone", "moved", "edited"]);
+        let (now, _, plan) = look(&paces, &busy);
+        assert_eq!(now, "clone moved edited");
         assert!(plan.next.is_some());
         flags.want_all();
-        let plan = Plan::of(&catalog, &flags, &paces, &busy, NOW);
-        assert_eq!(names(&plan.now), ["clone", "moved", "old", "edited"]);
-        assert!(plan.old.is_empty());
+        let (now, old, _) = look(&paces, &busy);
+        assert_eq!((&*now, &*old), ("clone moved old edited", ""));
         busy.insert("/clone".to_string());
-        let plan = Plan::of(&catalog, &flags, &paces, &busy, NOW);
-        assert_eq!(names(&plan.now), ["moved", "old", "edited"], "one looks at it");
+        assert_eq!(look(&paces, &busy).0, "moved old edited", "one looks at it");
     }
 }

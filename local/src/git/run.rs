@@ -1,9 +1,9 @@
 //! Runs git, or a program in its place, without ever waiting forever.
 
-use crate::run::{self, End};
+use crate::run::{End, Task};
 use navgator_core::{plugin::Cancel, problem::Problem};
 use std::{
-    fmt,
+    fmt::Display,
     path::Path,
     process::{Command, ExitStatus},
     time::Duration,
@@ -16,16 +16,16 @@ const BEHIND: Duration = Duration::from_secs(30);
 /// Anything that talks to a server or writes many files.
 const LONG: Duration = Duration::from_secs(20 * 60);
 
-/// Why a program gave no result. The text is for the user.
+/// Why there is no result. The text is for the user.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Failed {
     pub cause: String,
     pub cancelled: bool,
 }
 
-impl fmt::Display for Failed {
-    fn fmt(&self, out: &mut fmt::Formatter<'_>) -> fmt::Result {
-        out.write_str(&self.cause)
+impl<T: Display> From<T> for Failed {
+    fn from(cause: T) -> Self {
+        Self { cause: cause.to_string(), cancelled: false }
     }
 }
 
@@ -40,9 +40,8 @@ impl Failed {
             "timed out",
             "took longer",
         ];
-        let again = NETWORK.iter().any(|sign| self.cause.contains(sign));
         let problem = Problem::new(title).because(&self.cause);
-        if again {
+        if NETWORK.iter().any(|sign| self.cause.contains(sign)) {
             problem.try_again()
         } else {
             problem
@@ -50,63 +49,102 @@ impl Failed {
     }
 }
 
+/// `Err` when the user pressed Stop.
+pub fn go_on(cancel: &Cancel) -> Result<(), Failed> {
+    if cancel.is_cancelled() {
+        return Err(Failed { cancelled: true, ..Failed::from("Stopped") });
+    }
+    Ok(())
+}
+
+#[derive(Clone, Copy)]
 pub struct Git<'a> {
     folder: &'a Path,
     cancel: Option<&'a Cancel>,
     index: Option<&'a Path>,
+    input: &'a str,
 }
 
 impl<'a> Git<'a> {
     /// `folder` is a checkout or a git folder.
     pub fn at(folder: &'a Path) -> Self {
-        Self { folder, cancel: None, index: None }
+        Self { folder, cancel: None, index: None, input: "" }
     }
 
     /// Stop the program when nobody waits any more.
-    pub fn until(mut self, cancel: &'a Cancel) -> Self {
-        self.cancel = Some(cancel);
-        self
+    pub fn until(self, cancel: &'a Cancel) -> Self {
+        Self { cancel: Some(cancel), ..self }
     }
 
     /// Use this index in place of the one of the checkout.
-    pub fn with_index(mut self, index: &'a Path) -> Self {
-        self.index = Some(index);
-        self
+    pub fn with_index(self, index: &'a Path) -> Self {
+        Self { index: Some(index), ..self }
+    }
+
+    /// What git reads. With `--stdin` there is no limit for the number of names,
+    /// while macOS allows 1 MB in a command.
+    pub fn given(self, input: &'a str) -> Self {
+        Self { input, ..self }
     }
 
     fn command(&self, args: &[&str]) -> Command {
         let mut command = Command::new("git");
-        command.env_remove("GIT_INDEX_FILE");
+        command.arg("-C").arg(self.folder).args(args).env_remove("GIT_INDEX_FILE");
         if let Some(index) = self.index {
             command.env("GIT_INDEX_FILE", index);
         }
-        command.arg("-C").arg(self.folder).args(args);
         command
     }
 
     /// What git prints.
     pub fn read(&self, args: &[&str]) -> Result<String, Failed> {
-        run(self.command(args), QUICK, self.cancel, &|_| {})
+        let task = task(self.command(args), QUICK, self.cancel, &|_| {});
+        let out = run(Task { input: self.input.into(), ..task })?;
+        Ok(String::from_utf8_lossy(&out).into_owned())
+    }
+
+    /// The only line that git prints.
+    pub fn line(&self, args: &[&str]) -> Result<String, Failed> {
+        self.read(args).map(|text| text.trim().to_string())
+    }
+
+    /// The names that git prints with `-z`.
+    pub fn names(&self, args: &[&str]) -> Result<Vec<String>, Failed> {
+        let text = self.read(args)?;
+        Ok(text.split('\0').filter(|name| !name.is_empty()).map(str::to_string).collect())
+    }
+
+    /// The id of the commit that `name` leads to.
+    pub fn commit(&self, name: &str) -> Result<String, Failed> {
+        self.line(&["rev-parse", "--verify", &format!("{name}^{{commit}}")])
+    }
+
+    /// How many commits `which` means, in the words of `git rev-list`.
+    pub fn count(&self, which: &[&str]) -> Result<usize, Failed> {
+        let count = self.line(&[&["rev-list", "--count"], which].concat())?;
+        count.parse().map_err(|_| format!("git counted {count:?} commits").into())
     }
 
     /// Whether git prints anything. It ends at the first output, and it lets
     /// others go first.
     pub fn says_anything(&self, args: &[&str]) -> Result<bool, Failed> {
-        let task = run::Task {
-            command: self.command(args),
-            limit: BEHIND,
-            cancel: self.cancel,
-            say: &|_| {},
+        let task = Task {
             enough: &|out| !out.is_empty(),
             behind: true,
-            input: Vec::new(),
+            ..task(self.command(args), BEHIND, self.cancel, &|_| {})
         };
-        drive(task).map(|out| !out.is_empty())
+        run(task).map(|out| !out.is_empty())
+    }
+
+    /// Change something small.
+    pub fn set(&self, args: &[&str]) -> Result<(), Failed> {
+        self.read(args).map(drop)
     }
 
     /// Do something that can take long, and tell each line of news.
-    pub fn work(&self, args: &[&str], say: &dyn Fn(&str)) -> Result<String, Failed> {
-        run(self.command(args), LONG, self.cancel, say)
+    pub fn work(&self, args: &[&str], say: &dyn Fn(&str)) -> Result<(), Failed> {
+        let task = task(self.command(args), LONG, self.cancel, say);
+        run(Task { input: self.input.into(), ..task }).map(drop)
     }
 }
 
@@ -116,33 +154,24 @@ pub fn program(
     args: &[String],
     folder: &Path,
     say: &dyn Fn(&str),
-) -> Result<String, Failed> {
+) -> Result<(), Failed> {
     let mut command = Command::new(program);
     command.args(args).current_dir(folder).env_remove("GIT_INDEX_FILE");
-    run(command, LONG, None, say)
+    run(task(command, LONG, None, say)).map(drop)
 }
 
-fn run(
+fn task<'a>(
     command: Command,
     limit: Duration,
-    cancel: Option<&Cancel>,
-    say: &dyn Fn(&str),
-) -> Result<String, Failed> {
-    let out = drive(run::Task {
-        command,
-        limit,
-        cancel,
-        say,
-        enough: &|_| false,
-        behind: false,
-        input: Vec::new(),
-    })?;
-    Ok(String::from_utf8_lossy(&out).into_owned())
+    cancel: Option<&'a Cancel>,
+    say: &'a dyn Fn(&str),
+) -> Task<'a> {
+    Task { command, limit, cancel, say, enough: &|_| false, behind: false, input: Vec::new() }
 }
 
-fn drive(mut task: run::Task) -> Result<Vec<u8>, Failed> {
+fn run(mut task: Task) -> Result<Vec<u8>, Failed> {
     let program = task.command.get_program().to_string_lossy().into_owned();
-    let limit = task.limit;
+    let limit = task.limit.as_secs();
     prepare(&mut task.command);
     task.run().map_err(|end| Failed {
         cancelled: matches!(end, End::Cancelled),
@@ -150,10 +179,7 @@ fn drive(mut task: run::Task) -> Result<Vec<u8>, Failed> {
             End::Missing => format!("{program} is not installed, or not in a usual place"),
             End::NotStarted(error) => format!("Cannot start {program}: {error}"),
             End::Cancelled => "Stopped".to_string(),
-            End::Slow => {
-                let seconds = limit.as_secs();
-                format!("{program} took longer than {seconds} seconds")
-            }
+            End::Slow => format!("{program} took longer than {limit} seconds"),
             End::Bad { status, said, .. } => cause(&program, status, &said),
         },
     })
@@ -200,7 +226,8 @@ mod tests {
     fn shell(script: &str, limit: Duration, cancel: Option<&Cancel>) -> Result<String, Failed> {
         let mut command = Command::new("sh");
         command.args(["-c", script]);
-        run(command, limit, cancel, &|_| {})
+        let out = run(task(command, limit, cancel, &|_| {}))?;
+        Ok(String::from_utf8_lossy(&out).into_owned())
     }
 
     #[test]
@@ -209,7 +236,7 @@ mod tests {
         let limit = Duration::from_millis(200);
         for script in ["sleep 20", "exec >&- 2>&-; sleep 20", "sleep 20 | cat"] {
             let failed = shell(script, limit, None).expect_err(script);
-            assert!(failed.cause.contains("longer"), "{failed}");
+            assert!(failed.cause.contains("longer"), "{failed:?}");
         }
         // It ended well, but left something behind that holds the output.
         assert_eq!(shell("sleep 20 & echo hi", QUICK, None).as_deref(), Ok("hi\n"));
@@ -226,7 +253,7 @@ mod tests {
         assert_eq!(failed.expect_err("it failed").cause, "no");
         let silent = shell("exit 3", QUICK, None).expect_err("it failed");
         assert!(silent.cause.contains("said nothing"));
-        let missing = run(Command::new("no-such-tool"), QUICK, None, &|_| {});
+        let missing = run(task(Command::new("no-such-tool"), QUICK, None, &|_| {}));
         assert!(missing.expect_err("missing").cause.contains("not installed"));
     }
 
@@ -236,7 +263,7 @@ mod tests {
         let mut command = Command::new("sh");
         command.args(["-c", "printf '10%%\\r20%%\\rdone\\n' >&2"]);
         let say = |line: &str| said.lock().expect("no panic").push(line.to_string());
-        run(command, QUICK, None, &say).expect("it works");
+        run(task(command, QUICK, None, &say)).expect("it works");
         assert_eq!(*said.lock().expect("no panic"), ["10%", "20%", "done"]);
     }
 }

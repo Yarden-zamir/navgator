@@ -5,10 +5,7 @@ use super::{
     walk::{is_noise, Kind, Walk},
 };
 use crate::{files::paths, git::read};
-use navgator_core::{
-    item::Icon,
-    plugin::{Cancel, Suggestion},
-};
+use navgator_core::plugin::{Cancel, Suggestion};
 use std::{
     fs,
     path::{Path, PathBuf},
@@ -46,11 +43,9 @@ pub fn with_repos(home: &Path, cancel: &Cancel) -> Vec<Suggestion> {
     found.truncate(MOST);
     found
         .into_iter()
-        .map(|(path, repos)| Suggestion {
-            value: paths::show(&path),
-            about: paths::count(repos, "repo"),
-            icon: Some(Icon::Glyph("\u{f07b}".to_string())),
-            ..Suggestion::default()
+        .map(|(path, repos)| {
+            let about = paths::count(repos, "repo");
+            Suggestion::new(paths::show(&path)).about(about).icon("\u{f07b}")
         })
         .collect()
 }
@@ -64,28 +59,21 @@ fn best(top: &Path, cancel: &Cancel) -> Option<(PathBuf, usize)> {
         return None;
     }
     let repos = walk.nodes.iter().filter(|node| is_repo(&node.kind)).count();
-    if repos == 0 {
-        return None;
-    }
-    let mut at = 0;
+    // As the user knows it, also when it is a link.
+    let (mut at, mut path) = (0, top);
     loop {
-        let children = || {
-            let nodes = walk.nodes.iter().enumerate();
-            nodes.filter(|(_, node)| node.parent == Some(at))
-        };
-        let mut leading = children().filter(|(_, node)| !matches!(node.kind, Kind::Folder));
+        let children = walk.nodes.iter().enumerate().filter(|(_, node)| node.parent == Some(at));
+        let children = children.collect::<Vec<_>>();
+        let mut leading = children.iter().filter(|(_, node)| !matches!(node.kind, Kind::Folder));
         match (leading.next(), leading.next()) {
             // Beside other folders, only this one is about repos.
-            (Some((only, node)), None) if children().count() > 1 && !has_repo(node) => at = only,
+            (Some((only, node)), None) if children.len() > 1 && !has_repo(node) => {
+                (at, path) = (*only, &node.path);
+            }
             _ => break,
         }
     }
-    let path = match at {
-        // As the user knows it, also when it is a link.
-        0 => top.to_path_buf(),
-        at => walk.nodes[at].path.clone(),
-    };
-    Some((path, repos))
+    (repos > 0).then(|| (path.to_path_buf(), repos))
 }
 
 fn has_repo(node: &super::walk::Node) -> bool {
@@ -96,16 +84,11 @@ fn has_repo(node: &super::walk::Node) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::git::fixture::Desk;
 
     #[test]
     fn folders_with_repos_come_with_their_count() {
-        let home = tempfile::tempdir().expect("a folder");
-        let repo = |path: &str| {
-            let git = home.path().join(path).join(".git");
-            fs::create_dir_all(git.join("objects")).expect("a folder");
-            fs::create_dir_all(git.join("refs")).expect("a folder");
-            fs::write(git.join("HEAD"), "ref: refs/heads/main\n").expect("written");
-        };
+        let home = Desk::new();
         for path in [
             "code/acorn/tide",
             "code/acorn/reef",
@@ -114,18 +97,13 @@ mod tests {
             "Documents/secret",
             "alone",
         ] {
-            repo(path);
+            home.git(home.folder(path), "init -q");
         }
-        fs::create_dir_all(home.path().join("work/drawings")).expect("a folder");
-        fs::create_dir_all(home.path().join("photos/2020")).expect("a folder");
-        let found = with_repos(home.path(), &Cancel::default());
-        let told = found
-            .iter()
-            .map(|one| {
-                let name = one.value.rsplit('/').next().expect("a name");
-                (name, one.about.as_str())
-            })
-            .collect::<Vec<_>>();
-        assert_eq!(told, [("code", "3 repos"), ("src", "1 repo")]);
+        home.folder("work/drawings");
+        home.folder("photos/2020");
+        let found = with_repos(&home.path("."), &Cancel::default());
+        let told = found.iter().map(|one| (one.value.as_str(), one.about.as_str()));
+        let [code, src] = ["code", "work/src"].map(|name| paths::show(&home.path(name)));
+        assert_eq!(told.collect::<Vec<_>>(), [(&*code, "3 repos"), (&*src, "1 repo")]);
     }
 }
