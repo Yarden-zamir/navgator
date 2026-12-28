@@ -11,6 +11,7 @@ mod search;
 #[cfg(test)]
 mod tape;
 mod time;
+mod twin;
 mod wire;
 
 use api::Api;
