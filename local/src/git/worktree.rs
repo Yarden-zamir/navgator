@@ -81,14 +81,6 @@ pub fn done(repo: &Repo, path: &Path, say: String) -> Outcome {
     Outcome::say(say).select(id).changed([repo.root.to_string_lossy().into_owned()])
 }
 
-/// `more` is for what is not always so.
-fn with(text: String, between: &str, more: Option<String>) -> String {
-    match more {
-        Some(more) => format!("{text}{between}{more}"),
-        None => text,
-    }
-}
-
 /// One action on a repo while it runs.
 pub struct Work<'a> {
     pub repo: &'a Repo,
@@ -103,7 +95,7 @@ struct Got {
     /// Where a new local branch starts. `None` when the branch is here.
     start: Option<String>,
     /// What the user should know about a branch that is here.
-    notes: Option<String>,
+    notes: Vec<String>,
 }
 
 /// The last version of a pull request, and the one that was here before.
@@ -198,7 +190,7 @@ impl Work<'_> {
         // A hook can fail after git made the worktree, and a program can choose
         // another place. What is there now is what counts.
         let there = open(repo, &branch).map_err(no)?.map(|one| one.path);
-        let (path, mut text) = match (there, made) {
+        let (path, text) = match (there, made) {
             (Some(path), Ok(())) => {
                 let text = format!("{branch} is in {}", paths::show(&path));
                 (path, text)
@@ -221,16 +213,18 @@ impl Work<'_> {
                 return Err(no(cause.into()));
             }
         };
+        let mut said = vec![text];
+        said.extend(notes);
         self.follow(&plan.want, &branch);
         if let Want::Pull { number, .. } = plan.want {
             let new = format!("{PULLS}/{number}");
             // A branch from before can have commits of the user.
             match self.compare(&branch, &Pull { new, old: None })?.state {
-                Forward::Differs => text = format!("{text}. {}", Forward::Differs.say()),
+                Forward::Differs => said.push(Forward::Differs.say().to_string()),
                 Forward::Same | Forward::Behind => self.followed(number),
             }
         }
-        Ok(done(repo, &path, with(text, ". ", notes)))
+        Ok(done(repo, &path, said.join(". ")))
     }
 
     /// Put another branch into a checkout that is there.
@@ -255,17 +249,18 @@ impl Work<'_> {
             Some(start) => args.extend(["--no-track", "-c", &branch, start]),
             None => args.push(&branch),
         }
-        let mut text = format!("{} is on {branch}", super::read::name(&checkout.path));
+        let mut said = vec![format!("{} is on {branch}", super::read::name(&checkout.path))];
         if let Err(failed) = Git::at(&checkout.path).work(&args, self.say) {
             // A hook can fail after git switched. Where it is now counts.
             let there = open(repo, &branch).map_err(no)?;
             if there.is_none_or(|one| one.path != checkout.path) {
                 return Err(failed.so(title));
             }
-            text = format!("{text}, but: {}", failed.cause);
+            said[0] += &format!(", but: {}", failed.cause);
         }
+        said.extend(notes);
         self.follow(&want, &branch);
-        Ok(done(repo, &checkout.path, with(text, ". ", notes)))
+        Ok(done(repo, &checkout.path, said.join(". ")))
     }
 
     /// Get the commits. A new branch starts at `base`.
@@ -295,7 +290,7 @@ impl Work<'_> {
                 _ => base.to_string(),
             },
         };
-        Ok(Got { start: Some(start), notes: None })
+        Ok(Got { start: Some(start), ..Got::default() })
     }
 
     /// Fetch one branch. The result is its name here.
@@ -321,13 +316,13 @@ impl Work<'_> {
 
     /// Bring a branch that nobody has open to where its remote has it now, when
     /// it has nothing of its own. The result says what is worth to know.
-    fn catch_up(&self, branch: &str) -> Result<Option<String>, Problem> {
+    fn catch_up(&self, branch: &str) -> Result<Vec<String>, Problem> {
         let repo = self.repo;
         // A branch that follows one with another name was only made from it.
         let Some((remote, _)) = repo.upstream(branch).filter(|(remote, there)| {
             *there == branch && repo.remote_names().any(|name| name == *remote)
         }) else {
-            return Ok(None);
+            return Ok(Vec::new());
         };
         let name = format!("{remote}/{branch}");
         let (to, fetched) = self.fetch_branch(remote, branch);
@@ -337,7 +332,7 @@ impl Work<'_> {
                 return Err(failed.so(format!("Cannot get {branch} from {remote}")));
             }
             Err(failed) if failed.cause.contains("couldn't find remote ref") => {
-                return Ok(Some(format!("{remote} has no {branch} any more")));
+                return Ok(vec![format!("{remote} has no {branch} any more")]);
             }
             Err(_) => notes.push("The remote does not answer, so it can be old".to_string()),
             Ok(()) => {}
@@ -362,7 +357,7 @@ impl Work<'_> {
                 Err(problem) => notes.push(problem.to_string()),
             }
         }
-        Ok(Some(notes.join(". ")).filter(|notes| !notes.is_empty()))
+        Ok(notes)
     }
 
     /// Bring a pull request that is open to its last version, and say how it
@@ -581,8 +576,8 @@ pub fn prune(repo: &Repo) -> Result<Outcome, Problem> {
         Ok(kept)
     };
     let kept = forget().map_err(|failed: Failed| failed.so("Cannot clean up the worktrees"))?;
-    let text = format!("Forgot {}.", paths::count(gitdirs.len(), "worktree"));
-    Ok(done(repo, &repo.root, with(text, " ", kept)))
+    let said = [Some(format!("Forgot {}.", paths::count(gitdirs.len(), "worktree"))), kept];
+    Ok(done(repo, &repo.root, Vec::from_iter(said.into_iter().flatten()).join(" ")))
 }
 
 /// In the values of a removal: the worktree that the user said yes to.
@@ -677,8 +672,8 @@ pub fn remove(
     Git::at(&repo.common)
         .work(&["worktree", "remove", "--", &real.to_string_lossy()], say)
         .map_err(|failed| failed.so(format!("Cannot remove {name}")))?;
-    let text = format!("Removed {name}. The branch {branch} is still there.");
-    Ok(done(&repo, &repo.root, with(text, " ", kept)))
+    let said = [Some(format!("Removed {name}. The branch {branch} is still there.")), kept];
+    Ok(done(&repo, &repo.root, Vec::from_iter(said.into_iter().flatten()).join(" ")))
 }
 
 fn some(files: &[String]) -> String {

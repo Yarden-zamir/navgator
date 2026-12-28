@@ -1,6 +1,7 @@
 //! Branches without a checkout. There can be thousands, so they come only
 //! when a search asks for them.
 
+use super::items::id;
 use crate::git::read::{Layout, Repo};
 use navgator_core::{
     item::{flag, kind, Item, ItemId},
@@ -19,7 +20,7 @@ const LETTERS: usize = 3;
 
 pub fn search(
     items: &BTreeMap<ItemId, Item>,
-    repos: &[(Repo, ItemId)],
+    repos: &[Repo],
     text: &str,
     source: &str,
     cancel: &Cancel,
@@ -52,7 +53,7 @@ pub fn search(
             open.insert(branch.clone());
         }
     }
-    let mut repos = repos.iter().collect::<Vec<_>>();
+    let mut repos = repos.iter().map(|repo| (repo, id(&repo.root))).collect::<Vec<_>>();
     repos.sort_by_key(|(repo, id)| {
         let trees = trees.get(id).copied().unwrap_or(0);
         (repo.layout == Layout::Clone, Reverse(trees))
@@ -61,7 +62,7 @@ pub fn search(
         if cancel.is_cancelled() {
             break;
         }
-        let Some(parent) = items.get(id) else {
+        let Some(parent) = items.get(&id) else {
             continue;
         };
         let prefix = parent.prefix.as_ref().map(|prefix| prefix.trim_end_matches('/').to_string());
@@ -75,20 +76,14 @@ pub fn search(
                 && (asked || words.iter().any(|word| branch.contains(word)))
         };
         let seen = open.entry(same(parent)).or_default();
-        let (local, remote) = (repo.refs("refs/heads/"), repo.refs("refs/remotes/"));
-        let local = local.iter().filter_map(|name| Some((None, name.strip_prefix("refs/heads/")?)));
-        let remote = remote.iter().filter_map(|name| {
-            let (remote, branch) = name.strip_prefix("refs/remotes/")?.split_once('/')?;
-            Some((Some(remote), branch))
-        });
-        for (remote, branch) in local.chain(remote) {
-            if !fits(branch) || seen.contains(branch) {
+        for (remote, branch) in repo.branches() {
+            if !fits(&branch) || seen.contains(&branch) {
                 continue;
             }
-            let item = item(repo, parent, remote, branch);
+            let item = item(repo, parent, remote.as_deref(), &branch);
             if query.filters(&item, around) {
                 found.push(item);
-                seen.insert(branch.to_string());
+                seen.insert(branch);
             }
             if found.len() == MOST {
                 return found;

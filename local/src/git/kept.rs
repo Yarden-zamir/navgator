@@ -2,129 +2,69 @@
 //! worktree, so they get a name of their own first.
 
 use super::{
-    read::{self, is_id, Head, Repo},
-    run::{Failed, Git, PART},
+    read::{entries, Head, Repo},
+    run::{Failed, Git},
 };
 use std::{
     collections::BTreeSet,
-    fs,
-    io::ErrorKind,
     path::{Path, PathBuf},
 };
 
 /// Where they are after that, each under its id.
 pub const KEPT: &str = "refs/navgator/kept";
 
-type Ids = BTreeSet<String>;
-
 /// Keep what nothing leads to without the git folders `going`. The result
 /// says where it is, for the end of a message.
 pub fn keep(repo: &Repo, going: &[PathBuf]) -> Result<Option<String>, Failed> {
-    let (mut mine, mut others) = (Ids::new(), Ids::new());
+    // The last commits of the lines that are only there.
+    let mut only = BTreeSet::new();
     for gitdir in going {
-        if !repo.head(gitdir, gitdir).is_known() {
-            return Err(format!("Cannot read the HEAD in {}", gitdir.display()).into());
-        }
-        mine.extend(ids_of(repo, gitdir)?);
+        let head = match repo.head(gitdir, gitdir) {
+            head if !head.is_known() => {
+                return Err(format!("Cannot read the HEAD in {}", gitdir.display()).into());
+            }
+            // Git writes no log when the config says so.
+            Head::Detached(id) => id,
+            Head::Branch(_) => String::new(),
+        };
+        // Its own log, and with it those of all branches.
+        let logs = ["rev-list", "--no-walk", "--single-worktree", "--ignore-missing", "--reflog"];
+        let ids = Git::at(gitdir).given(&head).read(&[&logs[..], &["--stdin"]].concat())?;
+        only.extend(ids.lines().map(str::to_string));
     }
-    logs_below(&repo.common.join("logs"), &mut others)?;
-    for other in entries(&repo.common.join("worktrees"))? {
-        if !going.contains(&other) {
-            others.extend(ids_of(repo, &other)?);
+    // What a branch, a tag or a log leads to is safe, with all below it.
+    let mut others = entries(&repo.common.join("worktrees"))?;
+    others.retain(|gitdir| !going.contains(gitdir));
+    only = beyond(&repo.common, &only)?;
+    for gitdir in others {
+        if !only.is_empty() {
+            // One that nobody can read keeps nothing safe.
+            only = beyond(&gitdir, &only).unwrap_or(only);
         }
     }
-
     let git = Git::at(&repo.common);
-    let list = |args: &[&[&str]]| -> Result<Ids, Failed> {
-        let ids = git.read(&[&["rev-list"][..], &args.concat()].concat())?;
-        Ok(ids.lines().map(str::to_string).collect())
-    };
-    // What a branch, a tag or the log of another has below it is safe too. The
-    // other worktrees count by their logs, and `going` not at all.
-    let mut only = Ids::new();
-    for part in texts(mine.difference(&others)).chunks(PART) {
-        let there = list(&[&["--no-walk", "--ignore-missing"], part])?;
-        if !there.is_empty() {
-            let args = ["--single-worktree", "--ignore-missing"];
-            let new = list(&[&args, &texts(&there), &["--not", "--all"]])?;
-            only.extend(there.intersection(&new).cloned());
-        }
-    }
-    for part in texts(&others).chunks(PART) {
-        if only.is_empty() {
-            break;
-        }
-        let new = list(&[&["--ignore-missing"], &texts(&only), &["--not"], part])?;
-        only.retain(|id| new.contains(id));
-    }
-    if only.is_empty() {
-        return Ok(None);
-    }
-
-    // The last commit of a line leads to the ones before it.
-    let args = ["rev-list", "--single-worktree", "--parents"];
-    let lines = git.read(&[&args[..], &texts(&only), &["--not", "--all"]].concat())?;
-    for parent in lines.lines().flat_map(|line| line.split(' ').skip(1)) {
-        only.remove(parent);
-    }
     for id in &only {
         git.set(&["update-ref", &format!("{KEPT}/{id}"), id])?;
     }
-    Ok(Some(match &texts(&only)[..] {
-        [id] => format!("A commit that no branch has is kept as {KEPT}/{id}."),
-        all => format!("{} commits that no branch has are kept under {KEPT}/.", all.len()),
-    }))
+    Ok(match (only.len(), only.first()) {
+        (_, None) => None,
+        (1, Some(id)) => Some(format!("A commit that no branch has is kept as {KEPT}/{id}.")),
+        (all, _) => Some(format!("{all} commits that no branch has are kept under {KEPT}/.")),
+    })
 }
 
-fn texts<'a>(ids: impl IntoIterator<Item = &'a String>) -> Vec<&'a str> {
-    ids.into_iter().map(String::as_str).collect()
-}
-
-/// Every commit that this worktree was on.
-fn ids_of(repo: &Repo, gitdir: &Path) -> Result<Ids, Failed> {
-    let mut ids = Ids::new();
-    if repo.uses_reftable() {
-        // It has no files to read, and other logs then count for nothing.
-        // That keeps more than it must, and never less.
-        let log = Git::at(gitdir).read(&["log", "--walk-reflogs", "--format=%H", "HEAD"])?;
-        ids.extend(log.lines().map(str::to_string));
-    } else {
-        read_log(&gitdir.join("logs/HEAD"), &mut ids)?;
+/// The last commits of what `ids` lead to, but no ref and no log that counts in
+/// this git folder.
+fn beyond(gitdir: &Path, ids: &BTreeSet<String>) -> Result<BTreeSet<String>, Failed> {
+    let which = ["--single-worktree", "--ignore-missing", "--stdin", "--not", "--all", "--reflog"];
+    let args = [&["rev-list", "--parents"][..], &which].concat();
+    let ids = Vec::from_iter(ids.iter().map(String::as_str)).join("\n");
+    let list = Git::at(gitdir).given(&ids).read(&args)?;
+    let (mut found, mut below) = (BTreeSet::new(), BTreeSet::new());
+    for line in list.lines() {
+        let mut ids = line.split(' ').map(str::to_string);
+        found.extend(ids.next());
+        below.extend(ids);
     }
-    if let Head::Detached(id) = repo.head(gitdir, gitdir) {
-        ids.extend(Some(id).filter(|id| is_id(id)));
-    }
-    Ok(ids)
-}
-
-fn logs_below(folder: &Path, ids: &mut Ids) -> Result<(), Failed> {
-    for path in entries(folder)? {
-        if path.is_dir() {
-            logs_below(&path, ids)?;
-        } else {
-            read_log(&path, ids)?;
-        }
-    }
-    Ok(())
-}
-
-/// Each line starts with the commit before and the commit after.
-fn read_log(file: &Path, ids: &mut Ids) -> Result<(), Failed> {
-    let text = match fs::read(file) {
-        Err(error) if error.kind() == ErrorKind::NotFound => return Ok(()),
-        text => text.map_err(|error| cannot_read(file, &error))?,
-    };
-    for line in String::from_utf8_lossy(&text).lines() {
-        let two = line.split(' ').take(2).filter(|id| is_id(id));
-        ids.extend(two.map(str::to_string));
-    }
-    Ok(())
-}
-
-fn entries(folder: &Path) -> Result<Vec<PathBuf>, Failed> {
-    read::entries(folder).map_err(|error| cannot_read(folder, &error))
-}
-
-fn cannot_read(path: &Path, error: &std::io::Error) -> Failed {
-    format!("Cannot read {}: {error}", path.display()).into()
+    Ok(&found - &below)
 }

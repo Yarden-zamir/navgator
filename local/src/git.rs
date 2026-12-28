@@ -351,26 +351,24 @@ fn branches(repo: &Repo, text: &str, new: bool, sink: &Sink<Vec<Suggestion>>) {
     let suggest = |value: &str, branch: &str, about: String| {
         Suggestion::new(value).label(branch).about(about).icon(BRANCH)
     };
-    let fits = |branch: &str| {
-        let branch = branch.to_lowercase();
-        branch.contains(&text) || text.ends_with(&branch)
-    };
     let mut seen = HashSet::new();
-    let (here, there) = (repo.refs("refs/heads/"), repo.refs("refs/remotes/"));
-    let here = here.iter().filter_map(|name| name.strip_prefix("refs/heads/"));
-    let here = here.map(|name| (name, name, "here".to_string()));
-    let there = there.iter().filter_map(|name| {
-        let name = name.strip_prefix("refs/remotes/")?;
-        let (remote, branch) = name.split_once('/')?;
-        // As the start of a new branch, both have their own meaning.
-        Some((name, branch, format!("on {remote}")))
+    let mut known = repo.branches();
+    known.retain(|(_, branch)| {
+        let name = branch.to_lowercase();
+        (name.contains(&text) || text.ends_with(&name)) && seen.insert(branch.clone())
     });
-    let known = here.chain(there);
-    let known = known.filter(|(_, branch, _)| fits(branch) && seen.insert((*branch).to_string()));
-    let known = known.take(MOST).map(|(value, branch, about)| {
+    let known = known.iter().take(MOST).map(|(remote, branch)| {
         let open = open(branch).filter(|_| new);
-        let about = open.map_or(about, |one| format!("open in {}", paths::show(&one.path)));
-        suggest(value, branch, about)
+        let open = open.map(|one| format!("open in {}", paths::show(&one.path)));
+        match remote {
+            // As the start of a new branch, both have their own meaning.
+            Some(remote) => suggest(
+                &format!("{remote}/{branch}"),
+                branch,
+                open.unwrap_or_else(|| format!("on {remote}")),
+            ),
+            None => suggest(branch, branch, open.unwrap_or_else(|| "here".to_string())),
+        }
     });
     let mut found = known.collect::<Vec<_>>();
     sink.put(found.clone());

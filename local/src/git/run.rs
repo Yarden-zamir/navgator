@@ -15,8 +15,6 @@ const QUICK: Duration = Duration::from_secs(20);
 const BEHIND: Duration = Duration::from_secs(30);
 /// Anything that talks to a server or writes many files.
 const LONG: Duration = Duration::from_secs(20 * 60);
-/// Names or ids in one command. macOS allows 1 MB for all of them.
-pub const PART: usize = 500;
 
 /// Why there is no result. The text is for the user.
 #[derive(Clone, Debug, PartialEq)]
@@ -59,16 +57,18 @@ pub fn go_on(cancel: &Cancel) -> Result<(), Failed> {
     Ok(())
 }
 
+#[derive(Clone, Copy)]
 pub struct Git<'a> {
     folder: &'a Path,
     cancel: Option<&'a Cancel>,
     index: Option<&'a Path>,
+    input: &'a str,
 }
 
 impl<'a> Git<'a> {
     /// `folder` is a checkout or a git folder.
     pub fn at(folder: &'a Path) -> Self {
-        Self { folder, cancel: None, index: None }
+        Self { folder, cancel: None, index: None, input: "" }
     }
 
     /// Stop the program when nobody waits any more.
@@ -79,6 +79,12 @@ impl<'a> Git<'a> {
     /// Use this index in place of the one of the checkout.
     pub fn with_index(self, index: &'a Path) -> Self {
         Self { index: Some(index), ..self }
+    }
+
+    /// What git reads. With `--stdin` there is no limit for the number of names,
+    /// while macOS allows 1 MB in a command.
+    pub fn given(self, input: &'a str) -> Self {
+        Self { input, ..self }
     }
 
     fn command(&self, args: &[&str]) -> Command {
@@ -92,7 +98,8 @@ impl<'a> Git<'a> {
 
     /// What git prints.
     pub fn read(&self, args: &[&str]) -> Result<String, Failed> {
-        let out = run(task(self.command(args), QUICK, self.cancel, &|_| {}))?;
+        let task = task(self.command(args), QUICK, self.cancel, &|_| {});
+        let out = run(Task { input: self.input.into(), ..task })?;
         Ok(String::from_utf8_lossy(&out).into_owned())
     }
 
@@ -136,7 +143,8 @@ impl<'a> Git<'a> {
 
     /// Do something that can take long, and tell each line of news.
     pub fn work(&self, args: &[&str], say: &dyn Fn(&str)) -> Result<(), Failed> {
-        run(task(self.command(args), LONG, self.cancel, say)).map(drop)
+        let task = task(self.command(args), LONG, self.cancel, say);
+        run(Task { input: self.input.into(), ..task }).map(drop)
     }
 }
 

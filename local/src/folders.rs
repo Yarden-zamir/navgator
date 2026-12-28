@@ -47,8 +47,7 @@ const BATCH: usize = 200;
 #[derive(Default)]
 struct Known {
     items: BTreeMap<ItemId, Item>,
-    /// The shared git folder and the item of each repo.
-    repos: Vec<(Repo, ItemId)>,
+    repos: Vec<Repo>,
     /// Someone looked at everything before.
     looked: bool,
 }
@@ -131,7 +130,7 @@ impl Known {
         }
         self.items = fresh;
         let repo = |node: &walk::Node| match &node.kind {
-            walk::Kind::Repo(repo) => Some((repo.as_ref().clone(), items::id(&node.path))),
+            walk::Kind::Repo(repo) => Some(repo.as_ref().clone()),
             _ => None,
         };
         self.repos = walk.nodes.iter().filter_map(repo).collect();
@@ -154,11 +153,12 @@ impl Known {
         let root = paths::real(&options.path);
         let mut repos = BTreeSet::new();
         for path in paths {
-            let by_git = self.repos.iter().find(|(repo, _)| {
-                path.starts_with(&repo.common) && repo.layout != read::Layout::Bare
-            });
-            if let Some((_, id)) = by_git {
-                repos.insert(id.clone());
+            let by_git = self
+                .repos
+                .iter()
+                .find(|repo| path.starts_with(&repo.common) && repo.layout != read::Layout::Bare);
+            if let Some(repo) = by_git {
+                repos.insert(items::id(&repo.root));
                 continue;
             }
             let above = path.ancestors();
@@ -212,8 +212,8 @@ impl Known {
         let is_new = |item: &Item| self.items.get(&item.id) != Some(item);
         let news = fresh.into_iter().filter(is_new).collect::<Vec<_>>();
         self.items.extend(news.iter().map(|item| (item.id.clone(), item.clone())));
-        if let Some(have) = self.repos.iter_mut().find(|(_, have)| have == id) {
-            have.0 = repo;
+        if let Some(have) = self.repos.iter_mut().find(|have| have.root == repo.root) {
+            *have = repo;
         }
         tell(sink, Batch::Gone, gone);
         tell(sink, Batch::Put, news);

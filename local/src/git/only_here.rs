@@ -6,7 +6,7 @@
 
 use super::{
     read::{Checkout, Repo},
-    run::{go_on, Failed, Git, PART},
+    run::{go_on, Failed, Git},
 };
 use navgator_core::plugin::Cancel;
 use std::{
@@ -86,7 +86,7 @@ pub fn overwritten(checkout: &Checkout, to: &str, cancel: &Cancel) -> Result<Vec
     let ways = ways.collect::<Vec<_>>();
     // What git tracks is not only here, also when a folder becomes a file.
     let mut lost = Vec::new();
-    for part in ways.chunks(PART) {
+    for part in ways.chunks(500) {
         let mut args = vec!["--literal-pathspecs", "ls-files", "--others", "-z", "--"];
         args.extend(part.iter().map(String::as_str));
         lost.extend(git.names(&args)?);
@@ -133,10 +133,8 @@ fn hidden(checkout: &Checkout, cancel: &Cancel) -> Result<Vec<String>, Failed> {
     // Take the marks off in a copy of the index. Then git compares as always.
     let copy = Copy::of(&checkout.gitdir.join("index"))?;
     let git = git.with_index(&copy.0);
-    for part in marked.chunks(PART) {
-        for mark in ["--no-skip-worktree", "--no-assume-unchanged"] {
-            git.set(&[&["update-index", mark, "--"], part].concat())?;
-        }
+    for mark in ["--no-skip-worktree", "--no-assume-unchanged"] {
+        git.given(&marked.join("\0")).set(&["update-index", mark, "-z", "--stdin"])?;
     }
     git.names(&["diff", "--name-only", "-z", "--no-ext-diff"])
 }

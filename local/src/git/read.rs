@@ -45,7 +45,12 @@ impl Head {
     pub fn is_known(&self) -> bool {
         match self {
             Self::Branch(_) => true,
-            Self::Detached(id) => is_id(id),
+            // Zeros stand for no commit.
+            Self::Detached(id) => {
+                id.len() >= 40
+                    && id.chars().all(|ch| ch.is_ascii_hexdigit())
+                    && id.chars().any(|ch| ch != '0')
+            }
         }
     }
 
@@ -55,13 +60,6 @@ impl Head {
             Self::Detached(_) => None,
         }
     }
-}
-
-/// The full id of a commit. Zeros stand for none.
-pub fn is_id(text: &str) -> bool {
-    text.len() >= 40
-        && text.chars().all(|ch| ch.is_ascii_hexdigit())
-        && text.chars().any(|ch| ch != '0')
 }
 
 /// A folder with files of a repo.
@@ -418,6 +416,20 @@ impl Repo {
         let mut names = names.iter().filter_map(|name| name.strip_prefix(start));
         let exact = names.clone().find(|name| *name == branch);
         exact.or_else(|| names.find(|name| self.is_same(name, branch))).map(str::to_string)
+    }
+
+    /// Every branch, with the remote that has it. Those of this repo come first.
+    pub fn branches(&self) -> Vec<(Option<String>, String)> {
+        let mut names = self.refs("refs/heads/");
+        names.extend(self.refs("refs/remotes/"));
+        let branch = |name: &String| match name.strip_prefix("refs/remotes/") {
+            Some(name) => {
+                let (remote, branch) = name.split_once('/')?;
+                Some((Some(remote.to_string()), branch.to_string()))
+            }
+            None => Some((None, short(name).to_string())),
+        };
+        names.iter().filter_map(branch).collect()
     }
 
     /// All refs that start with `start`, sorted, such as `refs/remotes/`.

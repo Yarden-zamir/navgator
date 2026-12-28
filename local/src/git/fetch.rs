@@ -2,14 +2,12 @@
 
 use super::{
     read::Repo,
-    run::{Failed, Git, PART},
+    run::{Failed, Git},
 };
 use navgator_core::{plugin::Cancel, problem::Problem};
 use std::collections::{BTreeMap, BTreeSet};
 
 const HEADS: &str = "refs/heads/";
-/// The most ids in one command. macOS allows 1 MB.
-const MOST: usize = 15_000;
 
 /// Fetch only `what`. Without `--refmap`, git also does what the config says,
 /// and in a mirror that writes over the branch here.
@@ -112,26 +110,23 @@ fn overwritten(git: &Git, say: &dyn Fn(&str)) -> Result<BTreeSet<String>, Failed
                 _ => {}
             }
         }
-        // Get the commits to compare with, and move nothing.
-        for part in get.chunks(PART) {
-            let mut args = vec!["fetch", "--progress", "--refmap=", "--no-tags", "--no-prune"];
-            args.extend(["--no-write-fetch-head", remote]);
-            args.extend(part.iter().map(String::as_str));
-            git.work(&args, say)?;
+        if !get.is_empty() {
+            // Get the commits to compare with, and move nothing.
+            let quiet = ["--refmap=", "--no-tags", "--no-prune", "--no-write-fetch-head"];
+            let args = [&["fetch", "--progress", "--stdin"], &quiet[..], &[remote]].concat();
+            git.given(&get.join("\n")).work(&args, say)?;
         }
-        let wanted = get.iter().filter_map(|name| there.get(name.as_str()));
-        let ids = wanted.chain(there.values()).take(MOST).copied().collect::<Vec<_>>();
+        let known = there.values().map(|id| format!("^{id}")).collect::<Vec<_>>().join("\n");
         let has_own = |names: &[&str]| {
-            let count = git.count(&[&["--ignore-missing"], names, &["--not"], &ids].concat());
-            count.map(|count| count > 0)
+            let which = format!("{}\n{known}", names.join("\n"));
+            let args = ["rev-list", "--max-count=1", "--ignore-missing", "--stdin"];
+            git.given(&which).read(&args).map(|found| !found.is_empty())
         };
-        for part in risky.chunks(PART) {
-            // One question for all of them is enough most of the time.
-            if has_own(part)? {
-                for name in part {
-                    if has_own(&[name])? {
-                        lost.insert(name.strip_prefix(HEADS).unwrap_or(name).to_string());
-                    }
+        // One question for all of them is enough most of the time.
+        if !risky.is_empty() && has_own(&risky)? {
+            for name in risky {
+                if has_own(&[name])? {
+                    lost.insert(name.strip_prefix(HEADS).unwrap_or(name).to_string());
                 }
             }
         }
