@@ -21,7 +21,7 @@ pub use dialog::{scrim, Dialog};
 pub use field::{field, input, wrong_text, Field};
 pub use icon::{file_language, glyph, icon, item_icon};
 pub use keycap::{keycap, tip};
-pub use menu::{menu, MenuRow};
+pub use menu::{menu, MenuRow, ROW};
 pub use pane::Pane;
 pub use problem::problem_card;
 pub use row::{mark, row, still_row};

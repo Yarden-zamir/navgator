@@ -75,12 +75,9 @@ pub fn name_of(host: &Host, bound: &Bound) -> String {
         Bound::Action(id) => {
             let config = host.config();
             let own = config.actions.iter().find(|action| action.id == *id);
-            let own = own.map(|action| action.label.clone());
-            own.or_else(|| {
-                let mut all = host.brings().into_values();
-                all.find_map(|mut brings| brings.actions.remove(id))
-            })
-            .unwrap_or_else(|| id.clone())
+            let brought = || host.brings().into_values().find_map(|mut one| one.actions.remove(id));
+            let name = own.map(|action| action.label.clone()).or_else(brought);
+            name.unwrap_or_else(|| id.clone())
         }
     }
 }
@@ -144,46 +141,25 @@ pub fn question(taken: &Taken, yes: Command, take: Click, leave: Click, ui: &Ui)
     };
     let others = taken.by.iter().map(|(name, place)| {
         div()
-            .flex()
-            .items_center()
-            .gap(rems(0.4))
+            .across(0.4)
             .child(keycap(&taken.chord, true, ui))
             .child(format!("does “{name}” now"))
-            .child(
-                div().text_color(palette.muted).text_size(rems(ui.size.small)).child(place.clone()),
-            )
+            .child(div().quiet(ui).child(place.clone()))
     });
+    let button = |command: Command, kind: Kind, label: String| {
+        Button::of(command, kind).within(places).icon(None).label(label)
+    };
+    let take = button(yes, Kind::Primary, format!("Use it for “{}”", taken.wanted)).on_click(take);
+    let leave = button(Command::Back, Kind::Plain, "Leave it".into()).on_click(leave);
     div()
-        .mt(rems(0.3))
-        .mb(rems(0.3))
+        .my(rems(0.3))
         .p(rems(0.6))
-        .flex()
-        .flex_col()
-        .gap(rems(0.4))
+        .down(0.4)
         .bg(palette.surface)
         .outlined(&palette)
         .border_color(palette.accent)
-        .children(others.collect::<Vec<_>>())
-        .child(
-            div()
-                .flex()
-                .flex_wrap()
-                .gap(rems(0.4))
-                .child(
-                    Button::of(yes, Kind::Primary)
-                        .within(places)
-                        .icon(None)
-                        .label(format!("Use it for “{}”", taken.wanted))
-                        .on_click(take),
-                )
-                .child(
-                    Button::of(Command::Back, Kind::Plain)
-                        .within(places)
-                        .icon(None)
-                        .label("Leave it")
-                        .on_click(leave),
-                ),
-        )
+        .children(others)
+        .child(div().flex().flex_wrap().gap(rems(0.4)).child(take).child(leave))
 }
 
 /// Stands where the key will be.
@@ -191,8 +167,7 @@ pub fn waiting(ui: &Ui) -> Div {
     let palette = ui.palette;
     div()
         .flex_none()
-        .px(rems(0.5))
-        .py(rems(0.1))
+        .pad(0.5, 0.1)
         .rounded(palette.corner())
         .bg(palette.accent)
         .text_color(palette.accent_ink)

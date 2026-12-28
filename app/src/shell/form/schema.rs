@@ -29,34 +29,26 @@ impl Part {
         let named = part["$ref"].as_str().and_then(|name| name.strip_prefix('#'));
         let named = named.and_then(|name| root.pointer(name));
         for schema in named.into_iter().chain(each(&part["allOf"])) {
-            let more = further(schema);
-            found.keys.extend(more.keys);
-            found.optional |= more.optional;
-            found.values.extend(more.values);
+            found.join(further(schema));
         }
-        let ways = each(&part["anyOf"]).chain(each(&part["oneOf"]));
-        let ways = ways.map(further).collect::<Vec<_>>();
+        let ways = each(&part["anyOf"]).chain(each(&part["oneOf"])).map(further);
         let is_null = |way: &Self| way.keys.get("type").is_some_and(|kind| kind == "null");
-        found.optional |= ways.iter().any(|way| is_null(way) || way.optional);
-        let ways = ways.into_iter().filter(|way| !is_null(way));
-        let ways = ways.collect::<Vec<_>>();
+        let (nulls, ways) = ways.partition::<Vec<_>, _>(is_null);
+        found.optional |= !nulls.is_empty() || ways.iter().any(|way| way.optional);
         if ways.len() == 1 || ways.iter().all(|way| !way.values.is_empty()) {
-            for way in ways {
-                let about = match way.keys.get("description") {
-                    Some(Value::String(about)) if way.values.len() == 1 => about.clone(),
-                    _ => String::new(),
-                };
-                let values = way.values.into_iter();
-                found.values.extend(values.map(|(value, own)| {
-                    let own = if own.is_empty() { about.clone() } else { own };
-                    (value, own)
-                }));
-                let mut keys = way.keys;
-                keys.remove("description");
-                keys.remove("title");
-                found.keys.extend(keys);
+            for mut way in ways {
+                way.keys.remove("title");
+                // What stands at the only value says what that one means.
+                if let (Some(Value::String(about)), [(_, own)]) =
+                    (way.keys.remove("description"), &mut way.values[..])
+                {
+                    if own.is_empty() {
+                        *own = about;
+                    }
+                }
+                found.join(way);
             }
-        } else if !ways.is_empty() {
+        } else {
             // Such as a text or an object: no field can hold both.
             found.keys.insert("type".to_string(), json!("mixed"));
         }
@@ -83,6 +75,12 @@ impl Part {
             }
         }
         found
+    }
+
+    fn join(&mut self, more: Self) {
+        self.keys.extend(more.keys);
+        self.optional |= more.optional;
+        self.values.extend(more.values);
     }
 
     fn text(&self, key: &str) -> Option<String> {
@@ -198,43 +196,9 @@ mod tests {
 
     #[test]
     fn a_schema_becomes_fields() {
+        let layout = json!({ "$ref": "#/definitions/Layout" });
         let schema = json!({
             "required": ["path"],
-            "properties": {
-                "depth": { "type": ["integer", "null"], "default": null },
-                "hide": { "type": "array", "items": { "type": "string" } },
-                "name": { "type": "string" },
-                "path": { "type": "string", "title": "Folder", "suggest": true },
-                "show": {
-                    "type": "array",
-                    "items": { "enum": ["mine", "not_mine"] },
-                    "default": ["mine"]
-                },
-                "size": { "enum": ["big", "small"] },
-                "deep": { "type": "boolean" }
-            }
-        });
-        let plans = plans(&schema);
-        assert_eq!(plans[0].label, "Folder");
-        assert!(plans[0].required && plans[0].suggests);
-        let shape = |key: &str| {
-            let plan = plans.iter().find(|plan| plan.key == key);
-            plan.map(|plan| plan.shape.clone())
-        };
-        assert_eq!(shape("name"), None);
-        assert_eq!(shape("depth"), Some(Shape::Number));
-        assert_eq!(shape("hide"), Some(Shape::List));
-        assert_eq!(shape("deep"), Some(on_off()));
-        let Some(Shape::Many(all)) = shape("show") else {
-            panic!("any of a few");
-        };
-        assert_eq!(all[1].1, "Not mine");
-        assert!(matches!(shape("size"), Some(Shape::One(all)) if all[0].0.is_null()));
-    }
-
-    #[test]
-    fn references_lead_to_the_values_and_what_they_mean() {
-        let schema = json!({
             "definitions": {
                 "Layout": { "oneOf": [
                     { "description": "Files and .git.", "enum": ["clone"], "type": "string" },
@@ -243,38 +207,59 @@ mod tests {
                 "Loop": { "$ref": "#/definitions/Loop" }
             },
             "properties": {
-                "layout": {
-                    "allOf": [{ "$ref": "#/definitions/Layout" }],
-                    "default": "clone",
-                    "description": "How to make it."
-                },
-                "maybe": { "anyOf": [{ "$ref": "#/definitions/Layout" }, { "type": "null" }] },
-                "many": { "type": "array", "items": { "$ref": "#/definitions/Layout" } },
-                "limit": { "anyOf": [{ "type": "integer" }, { "type": "null" }] },
-                "run": { "type": "array", "items": { "type": "string" }, "command": true },
-                "loop": { "$ref": "#/definitions/Loop" },
-                "table": { "type": "object" },
+                "deep": { "type": "boolean" },
+                "depth": { "type": ["integer", "null"], "default": null },
                 "either": { "anyOf": [{ "type": "string" }, { "type": "integer" }] },
-                "numbers": { "type": "array", "items": { "type": "integer" } }
+                "hide": { "type": "array", "items": { "type": "string" } },
+                "layout": {
+                    "allOf": [layout], "default": "clone", "description": "How to make it."
+                },
+                "limit": { "anyOf": [{ "type": "integer" }, { "type": "null" }] },
+                "loop": { "$ref": "#/definitions/Loop" },
+                "many": { "type": "array", "items": layout },
+                "maybe": { "anyOf": [layout, { "type": "null" }] },
+                "name": { "type": "string" },
+                "numbers": { "type": "array", "items": { "type": "integer" } },
+                "path": { "type": "string", "title": "Folder", "suggest": true },
+                "run": { "type": "array", "items": { "type": "string" }, "command": true },
+                "size": { "enum": ["big", "not_big"] },
+                "table": { "type": "object" }
             }
         });
         let plans = plans(&schema);
+        assert_eq!(plans[0].label, "Folder", "the required one comes first");
+        assert!(plans[0].required && plans[0].suggests);
         let plan = |key: &str| plans.iter().find(|plan| plan.key == key);
-        let shape = |key: &str| plan(key).map(|plan| plan.shape.clone());
-        let pairs = vec![(json!("clone"), "Clone".into()), (json!("bare"), "Bare".into())];
-        assert_eq!(shape("layout"), Some(Shape::One(pairs.clone())));
-        assert_eq!(
-            plan("layout").map(|plan| plan.hint.to_string()).as_deref(),
-            Some("How to make it. Clone: Files and .git. Bare: One folder for each.")
-        );
-        assert!(matches!(shape("maybe"), Some(Shape::One(all)) if all[0].0.is_null()));
-        assert_eq!(shape("many"), Some(Shape::Many(pairs)));
-        assert_eq!(shape("limit"), Some(Shape::Number));
-        assert_eq!(shape("run"), Some(Shape::Words));
-        assert_eq!(shape("loop"), Some(Shape::Text), "it ends");
-        for key in ["table", "either", "numbers"] {
-            assert_eq!(shape(key), None, "a field would break {key}");
+        let pairs = |names: &[(&str, &str)]| {
+            let pair = |(value, name): &(&str, &str)| {
+                (if value.is_empty() { Value::Null } else { json!(value) }, name.to_string().into())
+            };
+            names.iter().map(pair).collect::<Vec<Pair>>()
+        };
+        let (none, clone, bare) = (("", "Not set"), ("clone", "Clone"), ("bare", "Bare"));
+        for (key, shape) in [
+            ("deep", Some(on_off())),
+            ("depth", Some(Shape::Number)),
+            ("hide", Some(Shape::List)),
+            ("layout", Some(Shape::One(pairs(&[clone, bare])))),
+            ("limit", Some(Shape::Number)),
+            ("loop", Some(Shape::Text)),
+            ("many", Some(Shape::Many(pairs(&[clone, bare])))),
+            ("maybe", Some(Shape::One(pairs(&[none, clone, bare])))),
+            ("run", Some(Shape::Words)),
+            ("size", Some(Shape::One(pairs(&[none, ("big", "Big"), ("not_big", "Not big")])))),
+            // The page asks for the name itself, and no field can hold these.
+            ("name", None),
+            ("either", None),
+            ("numbers", None),
+            ("table", None),
+        ] {
+            assert_eq!(plan(key).map(|plan| plan.shape.clone()), shape, "{key}");
         }
+        assert_eq!(
+            plan("layout").expect("a field").hint,
+            "How to make it. Clone: Files and .git. Bare: One folder for each."
+        );
     }
 
     /// The real ones. A new kind of schema must not end as a blank text field

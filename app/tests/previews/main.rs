@@ -227,7 +227,7 @@ impl Ui {
     }
 
     fn move_for(&mut self, level: &Level, name: &str) {
-        self.with(|shell, window, cx| shell.move_for(level, name, window, cx));
+        self.with(|shell, _, cx| shell.move_for(level, name, cx));
         self.settle();
     }
 

@@ -2,7 +2,7 @@
 //! stays as the user wrote it.
 
 use super::Shell;
-use gpui::{Context, Window};
+use gpui::Context;
 use navgator_core::{
     command::{Chord, Command},
     config::{Config, FILE},
@@ -323,16 +323,7 @@ impl Edits {
 }
 
 impl Shell {
-    pub(super) fn set(
-        &mut self,
-        what: &str,
-        path: &str,
-        value: &Value,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        if let Err(problem) = self.edits.set(what, path, value) {
-            self.trouble(problem, window, cx);
-        }
+    pub(super) fn set(&mut self, what: &str, path: &str, value: &Value, cx: &mut Context<Self>) {
+        self.check(self.edits.set(what, path, value), cx);
     }
 }

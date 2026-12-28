@@ -61,15 +61,13 @@ impl Page {
         Some(match &row.control {
             Control::None | Control::Themes => return None,
             Control::Choice { all, on } => {
-                let names = all.iter().enumerate();
-                let names = names.map(|(index, (name, _))| (index.to_string(), name.to_string()));
-                let names = names.collect::<Vec<_>>();
+                let labels = all.iter().map(|(label, _)| label.clone()).collect::<Vec<_>>();
                 let (all, on, page) = (all.clone(), *on, cx.weak_entity());
                 let turn = move |by: isize, window: &mut Window, cx: &mut App| {
                     let act = &all[on.saturating_add_signed(by)].1;
                     let _ = page.update(cx, |page, cx| page.press(at, act, window, cx));
                 };
-                let all = segments(300 + at, &names, &on.to_string(), ui, turn);
+                let all = segments(300 + at, &labels, Some(on), ui, turn);
                 div().flex_none().child(all).into_any_element()
             }
             Control::Switch { on, turn } => {
@@ -128,7 +126,7 @@ impl Page {
                 .border_color(if on { palette.accent } else { gpui::transparent_black() })
                 .rounded(palette.card_corner())
                 .cursor(CursorStyle::PointingHand)
-                .child(sample(&Palette::new(theme, palette.dark), ui))
+                .child(sample(&Palette::new(theme, palette.dark)))
                 .child(name)
                 .on_click(does(
                     at,
