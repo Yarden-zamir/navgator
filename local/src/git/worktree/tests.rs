@@ -108,16 +108,19 @@ fn a_switch_never_overwrites_a_change() {
     let at = Project::new();
     let file = at.path.join("file.txt");
     // Git was told not to look at the last two.
-    for hide in ["status", "update-index --skip-worktree", "update-index --assume-unchanged"] {
+    for (hide, show) in [
+        ("status", "status"),
+        ("update-index --skip-worktree", "update-index --no-skip-worktree"),
+        ("update-index --assume-unchanged", "update-index --no-assume-unchanged"),
+    ] {
         at.git(&format!("{hide} file.txt"));
         at.desk.write(&file, "mine");
         let problem = at.switch("feat/reef").expect_err(hide).to_string();
         assert!(problem.contains("file.txt"), "{problem}");
         assert_eq!(at.desk.read(&file), "mine");
+        at.git(&format!("{show} file.txt"));
+        at.git("checkout -q file.txt");
     }
-    at.git("update-index --no-skip-worktree file.txt");
-    at.git("update-index --no-assume-unchanged file.txt");
-    at.git("checkout -q file.txt");
     assert_eq!(at.switch("feat/reef").expect("switched"), "tidepool is on feat/reef");
     assert_eq!(at.desk.read(&file), "reef");
 }
@@ -269,6 +272,13 @@ fn a_pull_request_opens_in_its_last_version() {
     at.push(PULL, PULL, "last");
     at.desk.commit(&tree, "mine");
     opens("already open. It differs", "mine");
+    // Without it, the branch follows again, also to a version that started over.
+    at.push(PULL, "main", "over");
+    opens("already open. It differs", "mine");
+    let mine = at.desk.id(&tree, "HEAD");
+    at.desk.git(&tree, "reset -q --hard HEAD~1");
+    opens("follows", "over");
+    at.desk.git(&tree, &format!("reset -q --hard {mine}"));
     at.git(&format!("worktree remove {}", tree.display()));
     opens("is in", "mine");
     opens("differs", "mine");

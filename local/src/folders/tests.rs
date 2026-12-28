@@ -280,14 +280,15 @@ fn a_branch_belongs_to_the_clone_with_the_worktrees() {
     let at = Project::new();
     at.git("branch feat/reef origin/feat/reef");
     at.git("branch only-old");
-    let copy = at.desk.path("code/acorn/tidepool-copy");
+    // Its name comes first in the list.
+    let copy = at.desk.path("code/acorn/old");
     at.desk.rename(&at.path, &copy);
     let home = at.desk.container_of("acorn/tidepool");
     // What only the old one has is still there, and so is a clear wish.
     for (text, branch, repo) in [
         ("reef", "feat/reef", &home),
         ("only-old", "only-old", &copy),
-        ("@tidepool-copy reef", "feat/reef", &copy),
+        ("@old reef", "feat/reef", &copy),
     ] {
         let mut host = Host::of(&at.desk);
         assert_eq!(host.ask(&[], Some(text)).put, [branch], "{text}");
