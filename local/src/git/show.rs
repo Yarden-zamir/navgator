@@ -358,45 +358,31 @@ fn line_counts(text: &str) -> HashMap<&str, (&str, &str)> {
 
 #[cfg(test)]
 mod tests {
-    use super::{super::fixture::Desk, *};
-    use navgator_core::plugin::Event;
-    use std::{
-        fs,
-        path::Path,
-        sync::{Arc, Mutex},
-    };
+    use super::{super::fixture::*, *};
+    use navgator_core::memory::hear;
 
-    fn docs(show: impl FnOnce(&Sink<Doc>) -> Result<(), Problem>) -> Vec<String> {
-        let docs = Arc::new(Mutex::new(Vec::new()));
-        let put = Arc::clone(&docs);
-        let sink = Sink::new(Cancel::default(), move |event| {
-            if let Event::Item(doc) = event {
-                let text = serde_json::to_string(&doc).expect("JSON");
-                put.lock().expect("no panic").push(text);
-            }
-        });
-        show(&sink).expect("a preview");
-        let docs = docs.lock().expect("no panic").clone();
-        docs
+    /// Each state of a preview, as the app gets it.
+    fn docs(show: impl FnOnce(&Sink<Doc>)) -> Vec<String> {
+        let heard = hear(&Cancel::default(), |sink| show(&sink));
+        heard.items.iter().map(|doc| serde_json::to_string(doc).expect("JSON")).collect()
     }
 
-    fn repo(path: &Path) -> Repo {
-        Repo::around(path).expect("readable").expect("a repo")
+    fn whole(repo: &Repo) -> Vec<String> {
+        docs(|sink| {
+            checkout(repo, repo.own().as_ref(), true, sink).expect("a preview");
+        })
     }
 
     #[test]
     fn a_checkout_shows_its_state() {
-        let desk = Desk::new();
-        let path = desk.clone_of("acorn/tidepool");
-        desk.commit(&path, "mine");
-        fs::write(path.join("file.txt"), "a\nb\n").expect("written");
-        fs::write(path.join("ein neuer name.txt"), "").expect("written");
-        fs::remove_file(path.join("README.md")).expect("removed");
-        desk.git_in(&path, &["worktree", "add", "-q", "-b", "fix", "../fix"]);
-        desk.git_in(&path, &["config", "status.showUntrackedFiles", "no"]);
-        let repo = repo(&path);
-        let own = repo.own().expect("a checkout");
-        let docs = docs(|sink| checkout(&repo, Some(&own), true, sink).map(|_| ()));
+        let at = Project::new();
+        at.desk.commit(&at.path, "mine");
+        at.desk.write(at.path.join("file.txt"), "a\nb\n");
+        at.desk.write(at.path.join("ein neuer name.txt"), "");
+        at.desk.remove(at.path.join("README.md"));
+        at.git("worktree add -q -b fix ../fix");
+        at.git("config status.showUntrackedFiles no");
+        let docs = whole(&at.repo());
         assert_eq!(docs.len(), 2, "the files of git first");
         assert!(docs[0].contains("\"main\"") && docs[0].contains("Worktrees"));
         for part in [
@@ -417,25 +403,19 @@ mod tests {
     #[test]
     fn a_repo_without_commits_or_worktrees_is_fine() {
         let desk = Desk::new();
-        desk.git(".", &["init", "-q", "-b", "main", "empty"]);
-        desk.git(".", &["init", "-q", "--bare", "naked.git"]);
-        for name in ["empty", "naked.git"] {
-            let repo = repo(&desk.path(name));
-            let docs = docs(|sink| checkout(&repo, repo.own().as_ref(), true, sink).map(|_| ()));
+        for options in ["", "--bare"] {
+            desk.git(".", &format!("init -q {options} empty{options}"));
+            let docs = whole(&repo(&desk.path(format!("empty{options}"))));
             assert!(docs[1].contains("No commits yet"), "{}", docs[1]);
         }
     }
 
     #[test]
     fn a_branch_shows_how_far_it_is() {
-        let desk = Desk::new();
-        let repo = repo(&desk.container_of("acorn/lantern"));
-        let docs = docs(|sink| {
-            branch(&repo, "feat/reef", Some("origin"), sink);
-            Ok(())
-        });
+        let at = Project::new();
+        let docs = docs(|sink| branch(&at.repo(), "feat/reef", Some("origin"), sink));
         assert!(docs[1].contains("1 ahead of origin/main"), "{}", docs[1]);
-        assert!(docs[1].contains("reef"));
+        assert!(docs[1].contains("\"reef\""), "its commit");
     }
 
     #[test]

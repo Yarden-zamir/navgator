@@ -138,47 +138,39 @@ fn check(branch: &str) -> Result<(), String> {
 
 #[cfg(test)]
 mod tests {
-    use super::{super::fixture::Desk, *};
+    use super::{
+        super::fixture::{repo, Desk},
+        *,
+    };
 
     #[test]
     fn a_text_means_what_a_person_means() {
         let desk = Desk::new();
-        for path in [desk.clone_of("acorn/tidepool"), desk.container_of("acorn/lantern")] {
-            let repo = Repo::around(&path).expect("readable").expect("a repo");
-            let page = repo.remote().expect("a remote").page().expect("a page");
-            let read = |text: &str| Want::read(&repo, text);
-            let reef =
-                Want::Remote { remote: "origin".to_string(), branch: "feat/reef".to_string() };
-            assert_eq!(read(" main "), Ok(Want::Local("main".to_string())));
-            assert_eq!(read("origin/main"), Ok(Want::Local("main".to_string())));
-            assert_eq!(read("feat/reef").as_ref(), Ok(&reef));
-            assert_eq!(read("origin/feat/reef").as_ref(), Ok(&reef));
-            assert_eq!(read(&format!("{page}/tree/feat/reef")), Ok(reef));
-            assert_eq!(read("fix the tide"), Ok(Want::New("fix-the-tide".to_string())));
-            for text in ["#7", "pr/7", &format!("{page}/pull/7/files")] {
-                assert_eq!(read(text).expect(text).branch(), "pr-7");
-            }
-            let other = read("https://github.com/ferry/islands/pull/7");
-            assert!(other.expect_err("not here").contains("is not of acorn/"));
-            for text in ["", "a..b", "-x", "a/", "a//b", "x.lock", "a:b", ".a", "HEAD"] {
-                assert!(read(text).is_err(), "{text}");
-            }
+        let page = "https://github.com/acorn/lantern";
+        let repo = repo(&desk.container_of("acorn/lantern"));
+        let there = |branch: &str| {
+            let (remote, branch) = ("origin".to_string(), branch.to_string());
+            Want::Remote { remote, branch }
+        };
+        let main = Want::Local("main".to_string());
+        for (text, want) in [
+            (" main ", main.clone()),
+            ("origin/main", main),
+            ("feat/reef", there("feat/reef")),
+            ("origin/feat/reef", there("feat/reef")),
+            ("origin/not-fetched", there("not-fetched")),
+            (&format!("{page}/tree/feat/reef"), there("feat/reef")),
+            ("fix the tide", Want::New("fix-the-tide".to_string())),
+        ] {
+            assert_eq!(Want::read(&repo, text), Ok(want), "{text}");
         }
-    }
-
-    #[test]
-    fn a_new_name_can_be_there_already() {
-        let desk = Desk::new();
-        let clone = desk.clone_of("acorn/tidepool");
-        let origin = desk.origin("acorn/tidepool");
-        desk.git_in(&origin, &["branch", "fresh", "main"]);
-        let repo = Repo::around(&clone).expect("readable").expect("a repo");
-        let git = Git::at(&repo.common);
-        let want = Want::read(&repo, "fresh").expect("valid");
-        assert_eq!(want, Want::New("fresh".to_string()));
-        let want = want.ask_the_remote(&repo, &git);
-        assert!(matches!(want, Want::Remote { .. }), "{want:?}");
-        let new = Want::New("fres".to_string());
-        assert_eq!(new.clone().ask_the_remote(&repo, &git), new);
+        for text in ["#7", "pr/7", &format!("{page}/pull/7/files")] {
+            assert_eq!(Want::read(&repo, text).expect(text).branch(), "pr-7");
+        }
+        let other = Want::read(&repo, "https://github.com/ferry/islands/pull/7");
+        assert!(other.expect_err("not here").contains("is not of acorn/"));
+        for text in ["", "a..b", "-x", "a/", "a//b", "x.lock", "a:b", ".a", "HEAD"] {
+            assert!(Want::read(&repo, text).is_err(), "{text}");
+        }
     }
 }

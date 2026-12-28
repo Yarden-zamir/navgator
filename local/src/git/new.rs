@@ -313,22 +313,31 @@ fn finish(path: &Path, what: &str) -> Result<Outcome, Problem> {
 
 #[cfg(test)]
 mod tests {
-    use super::{super::fixture::Desk, *};
+    use super::{
+        super::fixture::{repo, Desk},
+        *,
+    };
+    use navgator_core::plugin::values;
 
-    fn values(pairs: &[(&str, &str)]) -> Values {
-        let pairs = pairs.iter();
-        pairs.map(|(key, value)| (key.to_string(), value.to_string())).collect()
+    /// Clone into `code`.
+    fn into_code(desk: &Desk, from: &Path, layout: &str) -> Result<Outcome, Problem> {
+        let inside = desk.path("code");
+        let ask = values([
+            ("url", &*from.to_string_lossy()),
+            ("inside", &*inside.to_string_lossy()),
+            ("layout", layout),
+        ]);
+        // While it works, nothing has the name yet.
+        let say = |_: &str| assert!(!inside.join("tidepool").exists());
+        clone(&Settings::default(), None, &ask, &Cancel::default(), &say)
     }
 
     #[test]
     fn an_address_can_be_short_or_a_page() {
+        let page = "https://github.com/acorn/tidepool";
         for (text, url, owner) in [
-            ("acorn/tidepool", "https://github.com/acorn/tidepool", Some("acorn")),
-            (
-                "https://github.com/acorn/tidepool/pull/7",
-                "https://github.com/acorn/tidepool",
-                Some("acorn"),
-            ),
+            ("acorn/tidepool", page, Some("acorn")),
+            ("https://github.com/acorn/tidepool/pull/7", page, Some("acorn")),
             (
                 "git@github.com:acorn/tidepool.git",
                 "git@github.com:acorn/tidepool.git",
@@ -348,31 +357,21 @@ mod tests {
 
     #[test]
     fn clones_come_in_both_layouts() {
-        let desk = Desk::new();
-        let origin = desk.origin("acorn/tidepool");
-        let inside = desk.path("code");
         for (layout, checkout) in [("clone", "."), ("bare", "main")] {
-            let inside = inside.join(layout);
-            let values = values(&[
-                ("url", origin.to_str().expect("text")),
-                ("inside", inside.to_str().expect("text")),
-                ("layout", layout),
-            ]);
-            let settings = Settings::default();
-            let cancel = Cancel::default();
-            let outcome = clone(&settings, None, &values, &cancel, &|_| {}).expect("a clone");
-            let path = inside.join("tidepool");
+            let desk = Desk::new();
+            let origin = desk.origin("acorn/tidepool");
+            let path = desk.path("code/tidepool");
+            let outcome = into_code(&desk, &origin, layout).expect("a clone");
             assert_eq!(outcome.changed, [path.to_string_lossy()]);
             let files = path.join(checkout);
-            assert!(files.join("README.md").is_file(), "{layout}");
-            assert_eq!(desk.git_in(&files, &["status", "--porcelain"]), "");
-            let repo = Repo::around(&path).expect("readable").expect("a repo");
+            assert_eq!(desk.git(&files, "status --porcelain"), "");
+            let repo = repo(&path);
             assert_eq!(repo.default_branch().as_deref(), Some("main"));
             assert_eq!(repo.upstream("main"), Some(("origin", "main")));
             assert_eq!(repo.refs("refs/heads/"), ["refs/heads/main"]);
             assert!(repo.has_ref("refs/remotes/origin/feat/reef"));
-            let again = clone(&settings, None, &values, &cancel, &|_| {});
-            assert!(again.expect_err("it is there").to_string().contains("already"));
+            let again = into_code(&desk, &origin, layout).expect_err("it is there");
+            assert!(again.to_string().contains("already"));
             assert!(files.join("README.md").is_file(), "it is untouched");
         }
     }
@@ -381,29 +380,26 @@ mod tests {
     fn a_connection_that_breaks_after_the_download_makes_no_empty_clone() {
         let desk = Desk::new();
         let origin = desk.origin("acorn/tidepool");
-        let from = origin.to_str().expect("text");
+        desk.git(".", "init -q --bare bare");
         let bare = desk.path("bare");
-        desk.git(".", &["init", "-q", "--bare", "bare"]);
-        desk.git_in(&bare, &["remote", "add", "origin", from]);
+        let run = |line: &str| desk.git(&bare, line);
+        run(&format!("remote add origin {}", origin.display()));
         let git = Git::at(&bare);
-        assert_eq!(default_branch(&git), Ok(None), "nothing is there");
-        desk.git_in(&bare, &["fetch", "-q", "origin"]);
-        let main = Ok(Some("main".to_string()));
-        assert_eq!(default_branch(&git), main);
-        fs::remove_dir_all(&origin).expect("offline");
-        assert_eq!(default_branch(&git), main, "the fetch said it");
-        desk.git_in(&bare, &["remote", "set-head", "origin", "--delete"]);
-        assert_eq!(default_branch(&git), main, "the usual name");
-        let drop = |name: &str| {
-            let name = format!("refs/remotes/origin/{name}");
-            desk.git_in(&bare, &["update-ref", "-d", &name]);
+        let is = |name: Option<&str>, why: &str| {
+            assert_eq!(default_branch(&git), Ok(name.map(str::to_string)), "{why}");
         };
-        let copy = ["update-ref", "refs/remotes/origin/tide", "refs/remotes/origin/main"];
-        desk.git_in(&bare, &copy);
-        drop("main");
+        is(None, "nothing is there");
+        run("fetch -q origin");
+        is(Some("main"), "the remote says it");
+        desk.remove(&origin);
+        is(Some("main"), "the fetch said it");
+        run("remote set-head origin --delete");
+        is(Some("main"), "the usual name");
+        run("update-ref refs/remotes/origin/tide refs/remotes/origin/main");
+        run("update-ref -d refs/remotes/origin/main");
         assert!(default_branch(&git).is_err(), "nobody can say which");
-        drop("feat/reef");
-        assert_eq!(default_branch(&git), Ok(Some("tide".to_string())));
+        run("update-ref -d refs/remotes/origin/feat/reef");
+        is(Some("tide"), "the only one");
     }
 
     /// The server works, but its HEAD names a branch that is not there.
@@ -411,82 +407,46 @@ mod tests {
     fn a_remote_without_a_default_branch_can_be_cloned() {
         let desk = Desk::new();
         let origin = desk.origin("acorn/tidepool");
-        desk.git_in(&origin, &["branch", "-m", "main", "tide"]);
-        desk.git_in(&origin, &["symbolic-ref", "HEAD", "refs/heads/nowhere"]);
-        let values = values(&[
-            ("url", origin.to_str().expect("text")),
-            ("inside", desk.path("code").to_str().expect("text")),
-            ("layout", "bare"),
-        ]);
-        let usual = Settings::default();
-        clone(&usual, None, &values, &Cancel::default(), &|_| {}).expect("a clone");
+        desk.git(&origin, "branch -m main tide");
+        desk.git(&origin, "symbolic-ref HEAD refs/heads/nowhere");
+        into_code(&desk, &origin, "bare").expect("a clone");
         assert!(desk.path("code/tidepool/feat-reef/README.md").exists());
     }
 
     #[test]
-    fn a_failed_clone_leaves_nothing() {
+    fn a_failed_clone_leaves_nothing_and_takes_what_an_earlier_one_left() {
         let desk = Desk::new();
-        let missing = desk.path("missing");
-        let inside = desk.path("code");
-        for layout in ["clone", "bare"] {
-            let values = values(&[
-                ("url", missing.to_str().expect("text")),
-                ("inside", inside.to_str().expect("text")),
-                ("layout", layout),
-            ]);
-            let result = clone(&Settings::default(), None, &values, &Cancel::default(), &|_| {});
-            assert!(result.expect_err("no repo").cause.is_some());
-            let left = fs::read_dir(&inside).expect("a folder").count();
-            assert_eq!(left, 0, "{layout}");
-        }
-    }
-
-    #[test]
-    fn what_an_earlier_run_left_goes_and_a_running_one_stays() {
-        let desk = Desk::new();
-        let origin = desk.origin("acorn/tidepool");
-        let inside = desk.path("code");
         // A process that ended.
         let mut child = std::process::Command::new("true").spawn().expect("it runs");
         child.wait().expect("it ended");
-        let left = |pid: u32| inside.join(format!(".tidepool{UNFINISHED}{pid}-x"));
+        let left = |pid: u32| format!(".tidepool{UNFINISHED}{pid}-x");
         let (old, busy) = (left(child.id()), left(std::process::id()));
-        let other = inside.join(".tidepool-1-x");
-        for folder in [&old, &busy, &other] {
-            fs::create_dir_all(folder.join(".git")).expect("a folder");
+        for name in [&old, &busy, ".tidepool-1-x"] {
+            desk.folder(desk.path("code").join(name).join(".git"));
         }
-        let values = values(&[
-            ("url", origin.to_str().expect("text")),
-            ("inside", inside.to_str().expect("text")),
-        ]);
-        let heard = std::cell::RefCell::new(Vec::new());
-        let say = |_: &str| {
-            // While it works, nothing has the name yet.
-            heard.borrow_mut().push(inside.join("tidepool").exists());
-        };
-        let usual = Settings::default();
-        clone(&usual, None, &values, &Cancel::default(), &say).expect("a clone");
-        assert!(heard.borrow().iter().all(|there| !there));
-        assert!(inside.join("tidepool/README.md").exists());
-        assert!(!old.exists() && busy.exists() && other.exists());
+        for layout in ["clone", "bare"] {
+            let failed = into_code(&desk, &desk.path("missing"), layout).expect_err("no repo");
+            assert!(failed.cause.is_some());
+            let there = fs::read_dir(desk.path("code")).expect("a folder").flatten();
+            let mut names = there.map(|entry| entry.file_name()).collect::<Vec<_>>();
+            names.sort();
+            assert_eq!(names, [".tidepool-1-x", &busy], "{layout}");
+        }
     }
 
     #[test]
     fn a_new_repo_is_ready_for_the_first_commit() {
         let desk = Desk::new();
+        let make = |ask: &Values| create(&Settings::default(), None, ask, &|_| {});
         for (layout, checkout) in [("clone", "."), ("bare", "main")] {
             let inside = desk.path(layout);
-            let values = values(&[
-                ("name", "kettle"),
-                ("inside", inside.to_str().expect("text")),
-                ("layout", layout),
-            ]);
-            create(&Settings::default(), None, &values, &|_| {}).expect("a repo");
-            let files = inside.join("kettle").join(checkout);
+            let inside = inside.to_string_lossy();
+            make(&values([("name", "kettle"), ("inside", &*inside), ("layout", layout)]))
+                .expect("a repo");
+            let files = desk.path(layout).join("kettle").join(checkout);
             desk.commit(&files, "first");
-            assert_eq!(desk.git_in(&files, &["branch", "--show-current"]), "main");
+            assert_eq!(desk.git(&files, "branch --show-current"), "main");
         }
-        let nowhere = create(&Settings::default(), None, &values(&[("name", "x")]), &|_| {});
-        assert!(nowhere.is_err());
+        assert!(make(&values([("name", "x")])).is_err(), "nobody says where");
     }
 }

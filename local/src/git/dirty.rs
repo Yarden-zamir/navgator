@@ -219,27 +219,23 @@ impl Flags {
 
 #[cfg(test)]
 mod tests {
-    use super::{super::fixture::Desk, *};
+    use super::{super::fixture::Project, *};
 
     #[test]
     fn git_says_what_no_commit_has() {
-        let desk = Desk::new();
-        let clone = desk.clone_of("acorn/tidepool");
-        let look = || look(&clone, &Cancel::default()).expect("git answers");
-        fs::write(clone.join(".env"), "").expect("written");
-        assert!(!look(), "git ignores it");
-        fs::write(clone.join("new"), "").expect("written");
-        assert!(look());
-        fs::remove_file(clone.join("new")).expect("removed");
-        fs::write(clone.join("file.txt"), "mine").expect("written");
-        assert!(look());
-        assert!(super::look(&desk.path("nowhere"), &Cancel::default()).is_err());
+        let at = Project::new();
+        let look = |name: &str| {
+            let file = at.desk.write(at.path.join(name), "mine");
+            let dirty = look(&at.path, &Cancel::default()).expect("git answers");
+            at.desk.remove(file);
+            dirty
+        };
+        assert!(!look(".env"), "git ignores it");
+        assert!(look("new"));
         // Someone does not want to see new files, but they are only here.
-        desk.git_in(&clone, &["checkout", "-q", "file.txt"]);
-        desk.git_in(&clone, &["config", "status.showUntrackedFiles", "no"]);
-        assert!(!look());
-        fs::write(clone.join("new"), "").expect("written");
-        assert!(look());
+        at.git("config status.showUntrackedFiles no");
+        assert!(look("new") && look("file.txt"));
+        assert!(super::look(&at.desk.path("nowhere"), &Cancel::default()).is_err());
     }
 
     #[test]
@@ -249,10 +245,8 @@ mod tests {
         let file = folder.path().join("cache/dirty.json");
         let flags = Flags::at(Some(file.clone()));
         let changed = || flags.get(there).expect("known").changed;
-        flags.begin(there);
         flags.learn(there, true, Some(10), 100);
         flags.learn("/nowhere", true, Some(10), 100);
-        assert_eq!(changed(), Some(10));
         flags.heard(7);
         flags.save(false);
         let again = Flags::at(Some(file));
@@ -266,10 +260,14 @@ mod tests {
         flags.learn(there, false, Some(10), 100);
         assert_eq!(changed(), None, "someone wrote during the look");
         flags.begin(there);
-        flags.learn(there, false, Some(100), 100);
-        assert_eq!(changed(), None, "the same second");
-        flags.learn(there, false, Some(9_000), 100);
-        assert_eq!(changed(), Some(9_000), "a wrong clock");
+        for (time, known, why) in [
+            (10, Some(10), "from before the look"),
+            (100, None, "the same second"),
+            (9_000, Some(9_000), "a wrong clock"),
+        ] {
+            flags.learn(there, false, Some(time), 100);
+            assert_eq!(changed(), known, "{why}");
+        }
         flags.edited_below(folder.path().parent().expect("a folder"));
         assert_eq!(changed(), None);
     }

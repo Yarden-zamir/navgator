@@ -596,121 +596,96 @@ fn value(text: &str) -> String {
 mod tests {
     use super::{super::fixture::*, *};
 
-    fn repo(path: &Path) -> Repo {
-        match look(path).expect("readable") {
-            Found::Repo(repo) => repo,
-            other => panic!("no repo: {other:?}"),
-        }
-    }
-
     #[test]
     fn every_layout_is_a_repo_with_the_same_facts() {
         let desk = Desk::new();
         let clone = desk.clone_of("acorn/tidepool");
         let container = desk.container_of("acorn/lantern");
+        desk.git(".", "init -q --bare naked.git");
         let naked = desk.path("naked.git");
-        desk.git(".", &["init", "-q", "--bare", "naked.git"]);
-        for (path, layout) in
-            [(&clone, Layout::Clone), (&container, Layout::Container), (&naked, Layout::Bare)]
-        {
+        for (path, layout, name) in [
+            (&clone, Layout::Clone, "tidepool"),
+            (&container, Layout::Container, "lantern"),
+            (&naked, Layout::Bare, "naked"),
+        ] {
             let repo = repo(path);
-            assert_eq!((repo.layout, &repo.root), (layout, path));
+            assert_eq!((repo.layout, &repo.root, &*repo.name()), (layout, path, name));
         }
-        assert_eq!(repo(&naked).name(), "naked");
         for path in [&clone, &container] {
             let repo = repo(path);
             assert_eq!(repo.default_branch().as_deref(), Some("main"));
             assert_eq!(repo.upstream("main"), Some(("origin", "main")));
             let remote = repo.refs("refs/remotes/");
-            assert!(remote.contains(&"refs/remotes/origin/feat/reef".to_string()));
-            assert!(repo.has_ref("refs/remotes/origin/feat/reef"));
-            assert!(!repo.has_ref("refs/remotes/origin/feat"));
-            desk.git_in(path, &["pack-refs", "--all"]);
-            assert_eq!(repo.refs("refs/remotes/"), remote, "packed or not");
-            assert!(repo.has_ref("refs/remotes/origin/feat/reef"));
+            for _ in ["files", "packed"] {
+                assert_eq!(repo.refs("refs/remotes/"), remote);
+                assert!(remote.contains(&remote_ref("origin", "feat/reef")));
+                assert!(repo.has_ref(&remote_ref("origin", "feat/reef")));
+                assert!(!repo.has_ref(&remote_ref("origin", "feat")));
+                desk.git(path, "pack-refs --all");
+            }
         }
     }
 
     #[test]
     fn worktrees_are_found_wherever_they_are() {
-        let desk = Desk::new();
-        let clone = desk.clone_of("acorn/tidepool");
-        let far = desk.path("some where/else");
-        let near = desk.path("tidepool.near");
-        for (path, branch) in [(&far, "far"), (&near, "feat/near")] {
-            let path = path.to_str().expect("text");
-            desk.git_in(&clone, &["worktree", "add", "-q", "-b", branch, path]);
-        }
-        desk.git_in(&far, &["checkout", "-q", "--detach"]);
-        desk.git_in(&clone, &["worktree", "lock", "--reason", "mine", far.to_str().unwrap()]);
-        let repo = repo(&clone);
+        let at = Project::new();
+        let far = at.desk.folder("some where").join("else");
+        at.git("worktree add -q -b far ../far");
+        // Git finds it again by itself.
+        at.desk.rename("code/acorn/far", &far);
+        at.desk.git(&far, "worktree repair");
+        at.git("worktree add -q -b feat/near ../near");
+        let near = at.desk.path("code/acorn/near");
+        at.desk.git(&far, "checkout -q --detach");
+        at.git("worktree lock --reason mine else");
+        let repo = at.repo();
         let (found, lost) = repo.linked().expect("readable");
         assert!(lost.is_empty());
-        let paths = found.iter().map(|one| &one.path).collect::<Vec<_>>();
-        assert_eq!(paths, [&far, &near]);
-        assert!(matches!(found[0].head, Head::Detached(_)));
-        assert_eq!(found[0].locked.as_deref().map(str::trim), Some("mine"));
-        assert_eq!(found[1].branch(), Some("feat/near"));
-        assert!(found[1].changed().is_some());
-        let Found::Worktree(owner) = look(&near).expect("readable") else {
-            panic!("a worktree");
-        };
-        assert_eq!(owner.root, clone);
-        let inside = near.join("src/deep");
-        fs::create_dir_all(&inside).expect("a folder");
-        let around = Repo::around(&inside).expect("readable").expect("a repo");
-        assert_eq!(around.root, clone);
+        let [first, second] = &found[..] else { panic!("two: {found:?}") };
+        assert_eq!((&first.path, &second.path), (&near, &far));
+        assert_eq!((first.branch(), second.branch()), (Some("feat/near"), None));
+        assert_eq!(second.locked.as_deref().map(str::trim), Some("mine"));
+        assert!(first.changed().is_some());
+        assert!(matches!(look(&near), Ok(Found::Worktree(owner)) if owner.root == at.path));
+        assert_eq!(super::super::fixture::repo(&at.desk.folder(near.join("src"))).root, at.path);
 
-        // The folder goes, or something else takes its place.
-        fs::remove_dir_all(&near).expect("removed");
-        fs::create_dir_all(&near).expect("a folder");
+        // The folder goes, and something else takes its place.
+        at.desk.remove(&near);
+        at.desk.folder(&near);
         let (found, lost) = repo.linked().expect("readable");
-        let lost = lost.iter().map(|one| &one.folder).collect::<Vec<_>>();
-        assert_eq!((found.len(), lost), (1, vec![&near]));
+        assert_eq!((found.len(), lost.len(), &lost[0].folder), (1, 1, &near));
     }
 
     #[test]
     fn odd_repos_still_have_facts() {
         let desk = Desk::new();
-        // No commit yet.
-        desk.git(".", &["init", "-q", "-b", "start", "empty"]);
-        let empty = repo(&desk.path("empty"));
-        let own = empty.own().expect("a checkout");
-        assert_eq!(own.branch(), Some("start"));
-        assert!(empty.remote().is_none());
-
-        // Refs that are no files.
-        desk.git(".", &["init", "-q", "-b", "start", "--ref-format=reftable", "table"]);
-        let table = desk.path("table");
-        desk.commit(&table, "one");
-        let table = repo(&table);
-        assert_eq!(table.own().expect("a checkout").branch(), Some("start"));
-        assert_eq!(table.refs("refs/heads/"), ["refs/heads/start"]);
-        assert!(table.has_ref("refs/heads/start"));
-
+        // No commit yet, and refs that are no files.
+        for (name, options) in [("empty", ""), ("table", "--ref-format=reftable")] {
+            desk.git(".", &format!("init -q -b start {options} {name}"));
+            let repo = repo(&desk.path(name));
+            assert_eq!(repo.own().expect("a checkout").branch(), Some("start"));
+            assert!(repo.remote().is_none() && repo.refs("refs/heads/").is_empty());
+            desk.commit(name, "one");
+            assert_eq!(repo.refs("refs/heads/"), ["refs/heads/start"]);
+            assert!(repo.has_branch("start"));
+        }
         // A `.git` that leads nowhere, and an empty one.
-        fs::create_dir_all(desk.path("lost")).expect("a folder");
-        fs::write(desk.path("lost/.git"), "gitdir: /no/such/place\n").expect("written");
-        fs::create_dir_all(desk.path("hollow/.git")).expect("a folder");
+        desk.write("lost/.git", "gitdir: /no/such/place\n");
+        desk.folder("hollow/.git");
         for name in ["lost", "hollow", "."] {
-            let found = look(&desk.path(name)).expect("readable");
-            assert!(matches!(found, Found::Nothing), "{name}");
+            assert!(matches!(look(&desk.path(name)), Ok(Found::Nothing)), "{name}");
         }
     }
 
     #[test]
     fn a_submodule_is_a_repo_of_its_own() {
-        let desk = Desk::new();
-        let clone = desk.clone_of("acorn/tidepool");
-        let other = desk.origin("acorn/lantern");
-        let other = other.to_str().expect("text");
-        let allow = "protocol.file.allow=always";
-        desk.git_in(&clone, &["-c", allow, "submodule", "--quiet", "add", other, "lib"]);
-        let module = repo(&clone.join("lib"));
-        assert_eq!(module.root, clone.join("lib"));
-        assert_eq!(module.layout, Layout::Clone);
-        let again = Repo::of(&module.common).expect("readable");
-        assert_eq!(again.root, module.root);
+        let at = Project::new();
+        let other = at.desk.origin("acorn/lantern");
+        let add = "-c protocol.file.allow=always submodule --quiet add";
+        at.git(&format!("{add} {} lib", other.display()));
+        let module = repo(&at.path.join("lib"));
+        assert_eq!((&module.root, module.layout), (&at.path.join("lib"), Layout::Clone));
+        assert_eq!(Repo::of(&module.common).expect("readable").root, module.root);
     }
 
     #[test]
@@ -719,10 +694,14 @@ mod tests {
                     url = \"x # y\" # z\n  URL = second\n[branch \"feat/#1\"]\nremote = a\n\
                     merge = refs/heads/feat/#1\n[empty]\nflag\n";
         let config = Config::parse(text);
-        assert_eq!(config.get("core", "", "bare"), Some("true"));
-        assert_eq!(config.get("remote", "a \"b\" ]", "url"), Some("x # y"));
-        assert_eq!(config.get("branch", "feat/#1", "remote"), Some("a"));
-        assert_eq!(config.get("empty", "", "flag"), Some("true"));
+        for (section, name, key, value) in [
+            ("core", "", "bare", "true"),
+            ("remote", "a \"b\" ]", "url", "x # y"),
+            ("branch", "feat/#1", "remote", "a"),
+            ("empty", "", "flag", "true"),
+        ] {
+            assert_eq!(config.get(section, name, key), Some(value));
+        }
         assert_eq!(config.having("remote", "url").count(), 1);
     }
 }

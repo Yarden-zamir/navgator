@@ -84,16 +84,11 @@ fn has_repo(node: &super::walk::Node) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::git::fixture::Desk;
 
     #[test]
     fn folders_with_repos_come_with_their_count() {
-        let home = tempfile::tempdir().expect("a folder");
-        let repo = |path: &str| {
-            let git = home.path().join(path).join(".git");
-            fs::create_dir_all(git.join("objects")).expect("a folder");
-            fs::create_dir_all(git.join("refs")).expect("a folder");
-            fs::write(git.join("HEAD"), "ref: refs/heads/main\n").expect("written");
-        };
+        let home = Desk::new();
         for path in [
             "code/acorn/tide",
             "code/acorn/reef",
@@ -102,18 +97,13 @@ mod tests {
             "Documents/secret",
             "alone",
         ] {
-            repo(path);
+            home.git(home.folder(path), "init -q");
         }
-        fs::create_dir_all(home.path().join("work/drawings")).expect("a folder");
-        fs::create_dir_all(home.path().join("photos/2020")).expect("a folder");
-        let found = with_repos(home.path(), &Cancel::default());
-        let told = found
-            .iter()
-            .map(|one| {
-                let name = one.value.rsplit('/').next().expect("a name");
-                (name, one.about.as_str())
-            })
-            .collect::<Vec<_>>();
-        assert_eq!(told, [("code", "3 repos"), ("src", "1 repo")]);
+        home.folder("work/drawings");
+        home.folder("photos/2020");
+        let found = with_repos(&home.path("."), &Cancel::default());
+        let told = found.iter().map(|one| (one.value.as_str(), one.about.as_str()));
+        let [code, src] = ["code", "work/src"].map(|name| paths::show(&home.path(name)));
+        assert_eq!(told.collect::<Vec<_>>(), [(&*code, "3 repos"), (&*src, "1 repo")]);
     }
 }

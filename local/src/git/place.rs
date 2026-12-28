@@ -145,56 +145,52 @@ fn owner_of(near: &Item) -> Option<String> {
 
 #[cfg(test)]
 mod tests {
-    use super::{super::fixture::Desk, *};
-    use navgator_core::item::ItemId;
+    use super::{super::fixture::*, *};
     use serde_json::json;
-
-    fn item(path: &Path, word: &str, prefix: Option<&str>) -> Item {
-        let name = super::super::read::name(path);
-        let mut item = Item::new(ItemId::path(&path.to_string_lossy()), word, name);
-        item.path = Some(path.to_string_lossy().into_owned());
-        item.prefix = prefix.map(str::to_string);
-        item
-    }
 
     #[test]
     fn a_worktree_goes_where_its_repo_has_the_others() {
         let desk = Desk::new();
-        let clone = Repo::around(&desk.clone_of("acorn/tidepool")).unwrap().unwrap();
-        let bare = Repo::around(&desk.container_of("acorn/lantern")).unwrap().unwrap();
+        let clone = repo(&desk.clone_of("acorn/tidepool"));
+        let bare = repo(&desk.container_of("acorn/lantern"));
         let usual = Settings::default();
-        let code = desk.path("code/acorn");
-        assert_eq!(usual.worktree(&clone, "feat/reef"), code.join("tidepool.reef"));
-        assert_eq!(usual.worktree(&bare, "feat/reef"), code.join("lantern/reef"));
-        // The short name is taken.
-        assert_eq!(usual.worktree(&bare, "fix/main"), code.join("lantern/fix-main"));
         let own = json!({ "worktrees": "/trees/{name}/{branch}" });
         let own = Settings::read(&own).expect("valid");
-        assert_eq!(own.worktree(&clone, "feat/reef"), Path::new("/trees/tidepool/feat-reef"));
+        for (settings, repo, branch, place) in [
+            (&usual, &clone, "feat/reef", "tidepool.reef"),
+            (&usual, &bare, "feat/reef", "lantern/reef"),
+            // The short name is taken.
+            (&usual, &bare, "fix/main", "lantern/fix-main"),
+            (&own, &clone, "feat/reef", "/trees/tidepool/feat-reef"),
+        ] {
+            assert_eq!(settings.worktree(repo, branch), desk.path("code/acorn").join(place));
+        }
     }
 
     #[test]
     fn a_repo_goes_to_its_owner() {
         let desk = Desk::new();
-        let repo = item(&desk.clone_of("acorn/tidepool"), kind::REPO, Some("acorn/"));
-        let group = item(&desk.path("code/acorn"), kind::GROUP, None);
-        let flat = item(&desk.path("code/loose"), kind::FOLDER, None);
+        let prefix = Some("acorn/".to_string());
+        let repo = Item { prefix, ..item(&desk.clone_of("acorn/tidepool"), kind::REPO) };
+        let group = item(&desk.path("code/acorn"), kind::GROUP);
+        let flat = item(&desk.path("code/loose"), kind::FOLDER);
         let usual = Settings::default();
-        let place = |near, owner| usual.repo(near, owner, "new");
-        let code = desk.path("code");
-        for near in [&repo, &group] {
-            assert_eq!(place(Some(near), None), Some(code.join("acorn/new")));
-            assert_eq!(place(Some(near), Some("Acorn")), Some(code.join("acorn/new")));
-            assert_eq!(place(Some(near), Some("ferry")), Some(code.join("ferry/new")));
+        let own = Settings::read(&json!({ "repos": "/src/{owner}/{name}" })).expect("valid");
+        for (settings, near, owner, place) in [
+            (&usual, Some(&repo), None, Some("acorn/new")),
+            (&usual, Some(&repo), Some("Acorn"), Some("acorn/new")),
+            (&usual, Some(&repo), Some("ferry"), Some("ferry/new")),
+            (&usual, Some(&group), None, Some("acorn/new")),
+            (&usual, Some(&group), Some("ferry"), Some("ferry/new")),
+            (&usual, Some(&flat), Some("ferry"), Some("new")),
+            (&usual, None, Some("ferry"), None),
+            (&own, None, Some("ferry"), Some("/src/ferry/new")),
+            (&own, Some(&repo), None, Some("/src/acorn/new")),
+            (&own, None, None, None),
+        ] {
+            let place = place.map(|place| desk.path("code").join(place));
+            assert_eq!(settings.repo(near, owner, "new"), place, "{owner:?}");
         }
-        assert_eq!(place(Some(&flat), Some("ferry")), Some(code.join("new")));
-        assert_eq!(place(None, Some("ferry")), None);
-
-        let own = json!({ "repos": "/src/{owner}/{name}" });
-        let own = Settings::read(&own).expect("valid");
-        assert_eq!(own.repo(None, Some("ferry"), "x"), Some("/src/ferry/x".into()));
-        assert_eq!(own.repo(Some(&repo), None, "x"), Some("/src/acorn/x".into()));
-        assert_eq!(own.repo(None, None, "x"), None);
     }
 
     #[test]

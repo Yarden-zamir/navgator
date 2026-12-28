@@ -310,59 +310,55 @@ mod tests {
 
     #[test]
     fn only_what_can_be_new_is_worth_a_look() {
-        let item = |name: &str, word: &str, days: i64| {
-            let mut item = Item::new(ItemId::new(name), word, name);
-            item.path = Some(format!("/{name}"));
-            item.changed = Some(NOW - days * 86_400);
-            item.flags.insert(flag::LOCAL.to_string());
-            item
-        };
-        let mut clone = item("clone", kind::REPO, 3);
-        clone.facts.insert("layout".into(), "clone".into());
-        let mut bare = item("bare", kind::REPO, 1);
-        bare.facts.insert("layout".into(), "bare".into());
         let items = [
-            clone,
-            bare,
-            item("folder", kind::FOLDER, 1),
-            item("new", kind::WORKTREE, 1),
-            item("known", kind::WORKTREE, 2),
-            item("moved", kind::WORKTREE, 4),
-            item("old", kind::WORKTREE, 50),
-            item("edited", kind::WORKTREE, 60),
+            ("clone", kind::REPO, 3),
+            ("bare", kind::REPO, 1),
+            ("folder", kind::FOLDER, 1),
+            ("new", kind::WORKTREE, 1),
+            ("known", kind::WORKTREE, 2),
+            ("moved", kind::WORKTREE, 4),
+            ("old", kind::WORKTREE, 50),
+            ("edited", kind::WORKTREE, 60),
         ];
+        let changed = |days: i64| Some(NOW - days * 86_400);
+        let items = items.map(|(name, kind, days)| Item {
+            path: Some(format!("/{name}")),
+            changed: changed(days),
+            flags: [flag::LOCAL.to_string()].into(),
+            facts: [("layout".to_string(), name.to_string())].into(),
+            ..Item::new(ItemId::new(name), kind, name)
+        });
         let found = items.iter().map(|one| ("code", one));
         let catalog = catalog::build(found, &Marks::new(), &[], NOW);
         let flags = Flags::default();
-        flags.learn("/known", true, items[4].changed, NOW);
+        flags.learn("/known", true, changed(2), NOW);
         flags.learn("/moved", false, Some(5), NOW);
         flags.edited("/edited");
         let mut paces = HashMap::new();
         let mut busy = HashSet::new();
-        let names = |tasks: &[Task]| {
-            let names = tasks.iter().map(|task| task.path.trim_start_matches('/'));
-            names.map(str::to_string).collect::<Vec<_>>()
+        let look = |paces: &_, busy: &_| {
+            let plan = Plan::of(&catalog, &flags, paces, busy, NOW);
+            let names = |tasks: &[Task]| {
+                tasks.iter().map(|task| &task.path[1..]).collect::<Vec<_>>().join(" ")
+            };
+            (names(&plan.now), names(&plan.old), plan)
         };
-        let plan = Plan::of(&catalog, &flags, &paces, &busy, NOW);
-        assert_eq!(names(&plan.now), ["new", "clone", "moved", "edited"]);
-        assert_eq!(names(&plan.old), ["old"]);
+        let (now, old, plan) = look(&paces, &busy);
+        assert_eq!((&*now, &*old), ("new clone moved edited", "old"));
         assert_eq!(plan.wrong, [("/known".to_string(), true)]);
 
         // Just looked at, so it waits, unless git itself changed something.
-        for (name, changed) in [("/new", items[3].changed), ("/moved", Some(5))] {
-            let ended = Instant::now() - SOON;
-            let gap = LATE;
-            paces.insert(name.to_string(), Pace { ended, gap, changed });
+        for (name, changed) in [("/new", changed(1)), ("/moved", Some(5))] {
+            let pace = Pace { ended: Instant::now() - SOON, gap: LATE, changed };
+            paces.insert(name.to_string(), pace);
         }
-        let plan = Plan::of(&catalog, &flags, &paces, &busy, NOW);
-        assert_eq!(names(&plan.now), ["clone", "moved", "edited"]);
+        let (now, _, plan) = look(&paces, &busy);
+        assert_eq!(now, "clone moved edited");
         assert!(plan.next.is_some());
         flags.want_all();
-        let plan = Plan::of(&catalog, &flags, &paces, &busy, NOW);
-        assert_eq!(names(&plan.now), ["clone", "moved", "old", "edited"]);
-        assert!(plan.old.is_empty());
+        let (now, old, _) = look(&paces, &busy);
+        assert_eq!((&*now, &*old), ("clone moved old edited", ""));
         busy.insert("/clone".to_string());
-        let plan = Plan::of(&catalog, &flags, &paces, &busy, NOW);
-        assert_eq!(names(&plan.now), ["moved", "old", "edited"], "one looks at it");
+        assert_eq!(look(&paces, &busy).0, "moved old edited", "one looks at it");
     }
 }
