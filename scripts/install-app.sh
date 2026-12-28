@@ -87,14 +87,22 @@ fi
 
 target="$app_dir/Navgator.app"
 if [ -x "$target/Contents/MacOS/navgator-app" ]; then
+    # Another copy, such as one with other settings, is none of our business.
+    runs() {
+        local running
+        while read -r running; do
+            [ "$running" -ef "$target/Contents/MacOS/navgator-app" ] && return
+        done < <(pgrep -x -U "$UID" navgator-app | xargs -n1 ps -o comm= -p)
+        return 1
+    }
     "$target/Contents/MacOS/navgator-app" quit
     # Quit waits for a running create or git task.
     for ((i = 0; i < 120; i++)); do
-        pgrep -xq -U "$UID" navgator-app || break
+        runs || break
         [ "$i" != 10 ] || echo "Waiting for Navgator to finish its work..."
         sleep 0.5
     done
-    if pgrep -xq -U "$UID" navgator-app; then
+    if runs; then
         echo "Navgator still runs. Quit it, then run this again." >&2
         exit 1
     fi

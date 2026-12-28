@@ -380,4 +380,17 @@ fn the_app_starts_at_login_from_any_folder() {
         assert_eq!(read("RunAtLoad"), "true");
         assert!(app.join("Contents/MacOS/navgator-app").exists());
     }
+
+    // It waits for the app that it replaces, and for no other copy.
+    program(&desk.path("bin/pgrep"), "#!/bin/sh\necho 7\n");
+    program(&desk.path("bin/sleep"), "#!/bin/sh\n");
+    let runs = |folder: &str| {
+        let app = desk.path(folder).join("Navgator.app/Contents/MacOS/navgator-app");
+        program(&desk.path("bin/ps"), &format!("#!/bin/sh\necho '{}'\n", app.display()));
+    };
+    runs("R&D <new>");
+    install("Apps");
+    runs("Apps");
+    let why = desk.fails("NAVGATOR_APP_DIR=\"$HOME/Apps\" \"$ROOT/scripts/install-app.sh\"");
+    assert!(why.contains("still runs"), "{why}");
 }
