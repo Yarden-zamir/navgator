@@ -79,7 +79,6 @@ impl Host {
     pub(super) fn use_config(&self, config: Config) -> Vec<u64> {
         let config = Arc::new(config);
         let before = self.config();
-        self.yours.set(Arc::clone(&config));
         self.configure(&config, &self.all_plugins());
         let mut state = self.state.held();
         let mut old = std::mem::take(&mut state.found);

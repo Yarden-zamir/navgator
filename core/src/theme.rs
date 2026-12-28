@@ -281,14 +281,7 @@ pub fn copy(theme: &Theme, id: &str, name: &str) -> Result<String, Problem> {
 
 /// A free name for a copy of `id`: `quiet-copy`, then `quiet-copy-2`.
 pub fn copy_id(id: &str, taken: impl Fn(&str) -> bool) -> String {
-    let first = format!("{id}-copy");
-    if !taken(&first) {
-        return first;
-    }
-    (2..)
-        .map(|number| format!("{first}-{number}"))
-        .find(|id| !taken(id))
-        .expect("there is always another number")
+    crate::free_name(&format!("{id}-copy"), taken)
 }
 
 /// Parse a theme from TOML text.

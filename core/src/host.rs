@@ -28,7 +28,7 @@ use crate::{
 use items::State;
 use previews::Docs;
 use serde::Serialize;
-use std::sync::{atomic::AtomicBool, Arc, Mutex, RwLock};
+use std::sync::{atomic::AtomicBool, Arc, Mutex, RwLock, Weak};
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum Change {
@@ -52,7 +52,6 @@ type Plugins = Vec<(Info, Arc<dyn Plugin>)>;
 pub struct Host {
     world: Arc<dyn World>,
     plugins: RwLock<Arc<Plugins>>,
-    yours: Arc<Yours>,
     config: RwLock<Arc<Config>>,
     state: Mutex<State>,
     catalog: RwLock<Arc<Catalog>>,
@@ -84,21 +83,22 @@ impl Host {
     }
 
     fn open(world: Arc<dyn World>, plugins: Vec<Arc<dyn Plugin>>) -> Arc<Self> {
-        let yours = Arc::new(Yours::default());
-        let all = std::iter::once(Arc::clone(&yours) as Arc<dyn Plugin>).chain(plugins);
-        let host = Arc::new(Self {
-            world,
-            plugins: RwLock::new(Arc::new(all.map(|plugin| (plugin.info(), plugin)).collect())),
-            yours,
-            config: RwLock::default(),
-            state: Mutex::default(),
-            catalog: RwLock::default(),
-            docs: Mutex::default(),
-            listeners: RwLock::default(),
-            building: AtomicBool::default(),
-            early: Mutex::default(),
+        let host = Arc::new_cyclic(|host| {
+            let yours = Arc::new(Yours(Weak::clone(host))) as Arc<dyn Plugin>;
+            let all = std::iter::once(yours).chain(plugins);
+            let all = all.map(|plugin| (plugin.info(), plugin)).collect();
+            Self {
+                world,
+                plugins: RwLock::new(Arc::new(all)),
+                config: RwLock::default(),
+                state: Mutex::default(),
+                catalog: RwLock::default(),
+                docs: Mutex::default(),
+                listeners: RwLock::default(),
+                building: AtomicBool::default(),
+                early: Mutex::default(),
+            }
         });
-        host.yours.serve(&host);
         if let Some(marks) = host.or_tell(host.read_user(MARKS)) {
             host.state.held().marks = marks;
         }
