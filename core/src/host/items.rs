@@ -323,28 +323,29 @@ impl Host {
         if live.turn != turn {
             return;
         }
-        match event {
+        let result = match event {
             Event::Item(Batch::Put(items)) => {
                 let items = items.into_iter();
                 let items = items.map(|item| (item.id.clone(), (source.to_string(), turn, item)));
                 live.items.extend(items);
+                Ok(())
             }
             Event::Item(_) => return,
             Event::Done(result) => {
                 live.open -= 1;
-                let last = live.open == 0;
                 if result.is_ok() {
                     live.items.retain(|_, (from, then, _)| from != source || *then == turn);
                 }
-                drop(state);
-                let good = self.or_tell(result).is_some();
-                // At the end, the front end stops to say that it searches.
-                if !good && !last {
-                    return;
-                }
+                result
             }
+        };
+        let ended = live.open == 0;
+        // A world may run the next job at once.
+        drop(state);
+        // At the end, the front end stops to say that it searches.
+        if self.or_tell(result).is_some() || ended {
+            self.later();
         }
-        self.later();
     }
 
     /// The items that are only there because of the live search.

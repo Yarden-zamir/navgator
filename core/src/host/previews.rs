@@ -15,7 +15,7 @@ use std::{
 };
 
 /// A tab with the plugin that draws it.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct TabOf {
     pub plugin: String,
     pub tab: Tab,

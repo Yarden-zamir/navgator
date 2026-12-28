@@ -305,6 +305,19 @@ fn a_live_search_joins_and_leaves() {
 }
 
 #[test]
+fn a_world_may_run_each_job_at_once() {
+    let world = Memory::new(|job| job()).with(Place::Config, FILE, ONE);
+    let host = Host::start(Arc::new(world), vec![Arc::new(fake("fake", &["reef"]))]);
+    host.search("whale");
+    assert_eq!((names(&host).len(), host.searching()), (2, false));
+    host.search("");
+    host.opened(&id("reef")).expect("it saves");
+    host.clear_cache().expect("it clears");
+    host.write_config("sources = []\n").expect("valid");
+    assert!(names(&host).is_empty());
+}
+
+#[test]
 fn an_opened_branch_does_not_outlive_its_use() {
     let scene = Scene::new(ONE, [fake("fake", &["reef", "tide"])]);
     let branch = Item { parent: Some(id("reef")), ..Item::new(id("whale"), kind::BRANCH, "whale") };

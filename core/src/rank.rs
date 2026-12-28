@@ -378,7 +378,11 @@ mod tests {
             change(&mut entry);
             let words = ["acorn", "tide", "pool"].map(|text| Word { text, exact: false });
             let found = score(&entry, &words, false, 90 * DAY).expect("all words fit");
-            assert_eq!(found.hits[..], *std::slice::from_ref(&(0..8)), "two words side by side are one hit");
+            assert_eq!(
+                found.hits[..],
+                *std::slice::from_ref(&(0..8)),
+                "two words side by side are one hit"
+            );
             found.score
         };
         let opened = |day: i64| score(&|entry| entry.item.opened = Some(day * DAY));

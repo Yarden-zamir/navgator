@@ -9,7 +9,8 @@
 //! changed:<7d                  changed less than seven days ago
 //! ```
 //!
-//! All terms must hold. `!` or `-` before a term turns it around.
+//! All terms must hold. `!` or `-` before a term turns it around. Each `key:`
+//! takes choices, such as `is:dirty|fork`.
 
 use crate::item::Item;
 use std::{fmt, ops::Range};
