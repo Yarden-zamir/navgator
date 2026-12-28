@@ -82,6 +82,14 @@ pub(super) fn parts(parts: impl IntoIterator<Item = Vec<Choice>>) -> Vec<Choice>
     all
 }
 
+/// The action of the user that a choice starts.
+fn own_action(choice: &Choice) -> Option<&Action> {
+    match &choice.pick {
+        Pick::Does(Does::Action(action, _)) if action.plugin == user::ID => Some(action),
+        _ => None,
+    }
+}
+
 /// What finds a choice in the menu of actions.
 fn words(choice: &Choice) -> String {
     let action = match &choice.pick {
@@ -127,8 +135,7 @@ impl Menu {
     /// An own action stands in it as it was. The menu of all actions follows
     /// the config instead.
     pub(super) fn has_old_actions(&self) -> bool {
-        let own = |choice: &Choice| matches!(&choice.pick, Pick::Does(Does::Action(one, _)) if one.plugin == user::ID);
-        self.acting.is_none() && self.choices.iter().any(own)
+        self.acting.is_none() && self.choices.iter().any(|choice| own_action(choice).is_some())
     }
 
     /// One step back. `false` when there is none, so that the menu closes.
@@ -196,10 +203,7 @@ impl Shell {
                 return self.pick_at(at, window, cx);
             }
             Some(Command::EditEntry) if menu.acting.is_some() => {
-                let own = menu.choice().and_then(|choice| match &choice.pick {
-                    Pick::Does(Does::Action(one, _)) if one.plugin == user::ID => Some(one),
-                    _ => None,
-                });
+                let own = menu.choice().and_then(own_action);
                 return match own.map(|own| own.id.clone()) {
                     Some(id) => self.do_action(ActionDo::Edit(Some(id)), window, cx),
                     None => self.say("Only your own actions can be edited here", cx),
@@ -322,8 +326,6 @@ impl Shell {
         let count = all.iter().filter(|(_, hidden)| *hidden).count();
         let all = all.into_iter().filter(|(_, hidden)| !hidden || show_hidden);
         let mut choices = all
-            .collect::<Vec<_>>()
-            .into_iter()
             .map(|(action, hidden)| {
                 let own = action.plugin == user::ID;
                 let does = Does::action(action.clone(), Some(Arc::clone(item)));

@@ -29,34 +29,26 @@ impl Part {
         let named = part["$ref"].as_str().and_then(|name| name.strip_prefix('#'));
         let named = named.and_then(|name| root.pointer(name));
         for schema in named.into_iter().chain(each(&part["allOf"])) {
-            let more = further(schema);
-            found.keys.extend(more.keys);
-            found.optional |= more.optional;
-            found.values.extend(more.values);
+            found.join(further(schema));
         }
-        let ways = each(&part["anyOf"]).chain(each(&part["oneOf"]));
-        let ways = ways.map(further).collect::<Vec<_>>();
+        let ways = each(&part["anyOf"]).chain(each(&part["oneOf"])).map(further);
         let is_null = |way: &Self| way.keys.get("type").is_some_and(|kind| kind == "null");
-        found.optional |= ways.iter().any(|way| is_null(way) || way.optional);
-        let ways = ways.into_iter().filter(|way| !is_null(way));
-        let ways = ways.collect::<Vec<_>>();
+        let (nulls, ways) = ways.partition::<Vec<_>, _>(is_null);
+        found.optional |= !nulls.is_empty() || ways.iter().any(|way| way.optional);
         if ways.len() == 1 || ways.iter().all(|way| !way.values.is_empty()) {
-            for way in ways {
-                let about = match way.keys.get("description") {
-                    Some(Value::String(about)) if way.values.len() == 1 => about.clone(),
-                    _ => String::new(),
-                };
-                let values = way.values.into_iter();
-                found.values.extend(values.map(|(value, own)| {
-                    let own = if own.is_empty() { about.clone() } else { own };
-                    (value, own)
-                }));
-                let mut keys = way.keys;
-                keys.remove("description");
-                keys.remove("title");
-                found.keys.extend(keys);
+            for mut way in ways {
+                way.keys.remove("title");
+                // What stands at the only value says what that one means.
+                if let (Some(Value::String(about)), [(_, own)]) =
+                    (way.keys.remove("description"), &mut way.values[..])
+                {
+                    if own.is_empty() {
+                        *own = about;
+                    }
+                }
+                found.join(way);
             }
-        } else if !ways.is_empty() {
+        } else {
             // Such as a text or an object: no field can hold both.
             found.keys.insert("type".to_string(), json!("mixed"));
         }
@@ -83,6 +75,12 @@ impl Part {
             }
         }
         found
+    }
+
+    fn join(&mut self, more: Self) {
+        self.keys.extend(more.keys);
+        self.optional |= more.optional;
+        self.values.extend(more.values);
     }
 
     fn text(&self, key: &str) -> Option<String> {
