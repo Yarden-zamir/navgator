@@ -30,6 +30,10 @@ pub const APP: &str = "app";
 
 pub type Values = BTreeMap<String, String>;
 
+pub fn values<const N: usize>(pairs: [(&str, &str); N]) -> Values {
+    pairs.map(|(key, value)| (key.to_string(), value.to_string())).into()
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct Info {
     /// Discovery failed. Keep the plugin visible even without a source.
@@ -127,6 +131,26 @@ pub struct Tab {
     pub maybe: bool,
 }
 
+impl Tab {
+    pub fn new(id: &str, title: &str, icon: &str) -> Self {
+        let (id, title) = (id.to_string(), title.to_string());
+        Self { id, title, icon: Icon::glyph(icon), ..Self::default() }
+    }
+
+    pub fn rank(self, rank: i32) -> Self {
+        Self { rank, ..self }
+    }
+
+    pub fn load(self, load: Load) -> Self {
+        Self { load, ..self }
+    }
+
+    /// See [`Self::maybe`].
+    pub fn maybe(self) -> Self {
+        Self { maybe: true, ..self }
+    }
+}
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum Load {
@@ -181,9 +205,34 @@ impl Action {
         Self {
             id: id.to_string(),
             label: label.to_string(),
-            icon: Some(Icon::Glyph(icon.to_string())),
+            icon: Icon::glyph(icon),
             ..Self::default()
         }
+    }
+
+    pub fn of(self, plugin: &str) -> Self {
+        Self { plugin: plugin.to_string(), ..self }
+    }
+
+    pub fn rank(self, rank: i32) -> Self {
+        Self { rank, ..self }
+    }
+
+    pub fn stay(self) -> Self {
+        Self { stay: true, ..self }
+    }
+
+    pub fn confirm(self, question: impl Into<String>) -> Self {
+        Self { confirm: Some(question.into()), ..self }
+    }
+
+    pub fn fields(self, fields: impl IntoIterator<Item = Field>) -> Self {
+        Self { fields: fields.into_iter().collect(), ..self }
+    }
+
+    pub fn value(mut self, key: &str, value: impl Into<String>) -> Self {
+        self.values.insert(key.to_string(), value.into());
+        self
     }
 }
 
@@ -207,6 +256,33 @@ pub struct Field {
     /// field. Empty means any text.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub takes: Vec<InputKind>,
+}
+
+impl Field {
+    pub fn new(id: &str, label: &str, kind: FieldKind) -> Self {
+        Self { id: id.to_string(), label: label.to_string(), kind, ..Self::default() }
+    }
+
+    pub fn hint(self, hint: impl Into<String>) -> Self {
+        Self { hint: hint.into(), ..self }
+    }
+
+    pub fn value(self, value: impl Into<String>) -> Self {
+        Self { value: value.into(), ..self }
+    }
+
+    pub fn required(self) -> Self {
+        Self { required: true, ..self }
+    }
+
+    pub fn takes(self, takes: impl IntoIterator<Item = InputKind>) -> Self {
+        Self { takes: takes.into_iter().collect(), ..self }
+    }
+
+    /// Only while another field has this value.
+    pub fn only(self, field: &str, value: &str) -> Self {
+        Self { only: Some((field.to_string(), value.to_string())), ..self }
+    }
 }
 
 /// What kind of input a creator's field expects, so the create sheet can rank
@@ -253,6 +329,24 @@ pub struct Suggestion {
     pub icon: Option<Icon>,
 }
 
+impl Suggestion {
+    pub fn new(value: impl Into<String>) -> Self {
+        Self { value: value.into(), ..Self::default() }
+    }
+
+    pub fn label(self, label: impl Into<String>) -> Self {
+        Self { label: label.into(), ..self }
+    }
+
+    pub fn about(self, about: impl Into<String>) -> Self {
+        Self { about: about.into(), ..self }
+    }
+
+    pub fn icon(self, icon: &str) -> Self {
+        Self { icon: Icon::glyph(icon), ..self }
+    }
+}
+
 /// What a form will do with the values that it has now.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct Outlook {
@@ -287,6 +381,24 @@ pub struct Outcome {
     /// Then do this.
     #[serde(default)]
     pub then: Option<Effect>,
+}
+
+impl Outcome {
+    pub fn say(text: impl Into<String>) -> Self {
+        Self { say: text.into(), ..Self::default() }
+    }
+
+    pub fn then(self, effect: Effect) -> Self {
+        Self { then: Some(effect), ..self }
+    }
+
+    pub fn select(self, id: ItemId) -> Self {
+        Self { select: Some(id), ..self }
+    }
+
+    pub fn changed(self, paths: impl IntoIterator<Item = String>) -> Self {
+        Self { changed: paths.into_iter().collect(), ..self }
+    }
 }
 
 /// Things that only the front end or the system can do.
@@ -386,6 +498,17 @@ impl<T> Sink<T> {
     /// Call it exactly once, also after a cancel.
     pub fn done(&self, result: Result<(), Problem>) {
         (self.send)(Event::Done(result));
+    }
+
+    /// The only answer, and the end.
+    pub fn end(&self, result: Result<T, Problem>) {
+        self.done(result.map(|item| self.put(item)));
+    }
+}
+
+impl Sink<Step> {
+    pub fn finish(&self, result: Result<Outcome, Problem>) {
+        self.end(result.map(Step::Finished));
     }
 }
 

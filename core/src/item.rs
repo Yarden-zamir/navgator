@@ -13,6 +13,12 @@ use std::{
 #[serde(transparent)]
 pub struct ItemId(pub Arc<str>);
 
+impl Default for ItemId {
+    fn default() -> Self {
+        Self::new("")
+    }
+}
+
 impl ItemId {
     pub fn new(text: impl AsRef<str>) -> Self {
         Self(text.as_ref().into())
@@ -80,6 +86,13 @@ pub enum Icon {
     App(String),
 }
 
+impl Icon {
+    /// A sign of the icon font, or none when it is empty.
+    pub fn glyph(sign: &str) -> Option<Self> {
+        (!sign.is_empty()).then(|| Self::Glyph(sign.to_string()))
+    }
+}
+
 /// How near an item is. Nearer items win between equal matches.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
@@ -103,7 +116,7 @@ pub struct Site {
     pub trusted: bool,
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct Item {
     pub id: ItemId,
     /// The logical parent: a worktree belongs to its repo, wherever its folder
@@ -159,28 +172,11 @@ pub struct Item {
 
 impl Item {
     pub fn new(id: ItemId, kind: &str, name: impl Into<String>) -> Self {
-        Self {
-            id,
-            parent: None,
-            kind: kind.to_string(),
-            name: name.into(),
-            prefix: None,
-            about: None,
-            icon: None,
-            path: None,
-            url: None,
-            site: None,
-            flags: BTreeSet::new(),
-            tags: Vec::new(),
-            facts: BTreeMap::new(),
-            changed: None,
-            created: None,
-            opened: None,
-            tier: Tier::Here,
-            same_as: Vec::new(),
-            sources: Vec::new(),
-            above: Vec::new(),
-        }
+        Self { id, kind: kind.to_string(), name: name.into(), ..Self::default() }
+    }
+
+    pub fn fact(&self, key: &str) -> Option<&str> {
+        self.facts.get(key).map(String::as_str)
     }
 
     pub fn is(&self, flag: &str) -> bool {

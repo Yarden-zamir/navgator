@@ -63,6 +63,26 @@ pub enum Block {
     },
 }
 
+impl Block {
+    pub fn title(text: impl Into<String>) -> Self {
+        Self::Title { text: text.into() }
+    }
+
+    pub fn note(text: impl Into<String>) -> Self {
+        Self::Note { text: text.into() }
+    }
+
+    pub fn facts(facts: impl IntoIterator<Item = Fact>) -> Self {
+        Self::Facts { facts: facts.into_iter().collect() }
+    }
+
+    /// Without a title when it is empty.
+    pub fn rows(title: &str, rows: impl IntoIterator<Item = Row>) -> Self {
+        let title = Some(title.to_string()).filter(|title| !title.is_empty());
+        Self::Rows { title, rows: rows.into_iter().collect() }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Fact {
     #[serde(default)]
@@ -77,6 +97,23 @@ pub struct Span {
     pub tone: Tone,
     #[serde(default)]
     pub bold: bool,
+}
+
+impl Fact {
+    /// An empty `icon` is none.
+    pub fn new(icon: &str, text: impl Into<String>) -> Self {
+        Self { icon: Icon::glyph(icon), text: text.into() }
+    }
+}
+
+impl Span {
+    pub fn new(text: impl Into<String>, tone: Tone) -> Self {
+        Self { text: text.into(), tone, bold: false }
+    }
+
+    pub fn bold(self) -> Self {
+        Self { bold: true, ..self }
+    }
 }
 
 /// Colors by meaning, so that each theme picks its own.
@@ -99,7 +136,7 @@ pub enum Tone {
     Purple,
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct Row {
     #[serde(default)]
     pub icon: Option<Icon>,
@@ -112,12 +149,42 @@ pub struct Row {
     pub to: Option<Link>,
 }
 
+impl Row {
+    /// An empty `icon` is none.
+    pub fn new(icon: &str, text: impl Into<String>) -> Self {
+        Self { icon: Icon::glyph(icon), text: text.into(), ..Self::default() }
+    }
+
+    /// An empty text says nothing.
+    pub fn about(self, about: impl Into<String>) -> Self {
+        Self { about: Some(about.into()).filter(|about| !about.is_empty()), ..self }
+    }
+
+    pub fn tone(self, tone: Tone) -> Self {
+        Self { tone, ..self }
+    }
+
+    pub fn to(self, to: impl Into<Option<Link>>) -> Self {
+        Self { to: to.into(), ..self }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum Link {
     Item(ItemId),
     Url(String),
     Action(Box<Action>),
+}
+
+impl Link {
+    pub fn url(url: impl Into<String>) -> Self {
+        Self::Url(url.into())
+    }
+
+    pub fn action(action: Action) -> Self {
+        Self::Action(Box::new(action))
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
