@@ -1,0 +1,393 @@
+# What the plugins of the page say about themselves, in the words of a plugin
+# manifest (docs/plugins.md). What they do is in the module of each.
+#
+# In a `when`, `in:` is the start of the id: `path` for what is on the disk,
+# `github` for what is only there, and `ssh` for servers. `{url}` and the like
+# come from the item. `wait` is how many milliseconds a preview takes, and
+# `says` what an action tells while it runs.
+
+[folders]
+id = "folders"
+name = "Folders"
+about = "Folders, repos and worktrees on this Mac"
+icon.glyph = "\uf07c"
+paths = true
+
+[folders.source]
+type = "object"
+required = ["path"]
+properties.path = { type = "string", title = "Folder", description = "Such as ~/code" }
+properties.depth = { type = "integer", title = "Depth", description = "How deep to look for repos" }
+
+[[folders.previews]]
+when = "in:path kind:group"
+id = "summary"
+title = "Overview"
+icon.glyph = "\uf0ca"
+rank = 50
+
+[files]
+id = "files"
+name = "Files"
+about = "README, files and folders"
+icon.glyph = "\uf016"
+
+[[files.previews]]
+when = "in:path kind:repo"
+id = "readme"
+title = "README"
+icon.glyph = "\uf02d"
+rank = 50
+
+[[files.previews]]
+when = "in:path kind:worktree"
+id = "readme"
+title = "README"
+icon.glyph = "\uf02d"
+rank = 30
+
+[[files.previews]]
+when = "in:path kind:repo|worktree|folder"
+id = "files"
+title = "Files"
+icon.glyph = "\uf07c"
+rank = 20
+
+[git]
+id = "git"
+name = "Git"
+about = "Changes, commits, branches and worktrees"
+icon.glyph = "\ue725"
+
+[git.says]
+worktree = ["Making the worktree"]
+clone = ["Counting objects: 1204", "Receiving objects: 38 %", "Receiving objects: 91 %", "Checking out files"]
+new = ["git init"]
+fetch = ["Asking origin", "2 new commits on main"]
+remove = ["Removing the folder"]
+
+[[git.previews]]
+when = "in:path kind:repo"
+id = "git"
+title = "Git"
+icon.glyph = "\ue725"
+rank = 40
+
+[[git.previews]]
+when = "in:path kind:worktree"
+id = "git"
+title = "Git"
+icon.glyph = "\ue725"
+rank = 60
+
+[[git.actions]]
+when = "in:github kind:repo"
+id = "clone"
+label = "Clone"
+icon.glyph = "\uf019"
+rank = 60
+stay = true
+values.url = "{url}"
+
+[[git.actions]]
+when = "in:path kind:repo|worktree"
+id = "worktree"
+label = "New worktree"
+icon.glyph = "\ue725"
+rank = 50
+stay = true
+fields = [
+  { id = "branch", label = "Branch", kind = "pick", hint = "A branch, a new name, or #42 for a pull request", required = true },
+  { id = "base", label = "Start from", kind = "pick", hint = "For a new branch", value = "main" },
+]
+
+[[git.actions]]
+when = "in:path kind:repo|worktree"
+id = "fetch"
+label = "Fetch"
+icon.glyph = "\uf0ed"
+rank = 20
+stay = true
+
+[[git.actions]]
+when = "in:path kind:worktree"
+id = "remove"
+label = "Remove worktree"
+icon.glyph = "\uf1f8"
+rank = -10
+stay = true
+confirm = "Remove the worktree {name}? The branch stays, and nothing goes that is only here."
+
+[[git.create]]
+when = "in:path kind:repo|worktree"
+id = "worktree"
+label = "New worktree"
+icon.glyph = "\ue725"
+rank = 60
+stay = true
+fields = [
+  { id = "branch", label = "Branch", kind = "pick", hint = "A branch, a new name, or #42 for a pull request", required = true },
+  { id = "base", label = "Start from", kind = "pick", hint = "For a new branch", value = "main" },
+]
+
+# The servers have nothing to do with git.
+[[git.create]]
+when = "!in:ssh"
+id = "new"
+label = "New repo"
+icon.glyph = "\uf067"
+rank = 50
+stay = true
+fields = [{ id = "name", label = "Name", hint = "It goes into ~/code/acorn", required = true }]
+
+[[git.create]]
+when = "!in:ssh|github"
+id = "clone"
+label = "Clone a repo"
+icon.glyph = "\uf019"
+rank = 45
+stay = true
+fields = [{ id = "url", label = "Repo", kind = "pick", hint = "owner/name on GitHub, or any address", required = true }]
+
+[[git.create]]
+when = "in:github"
+id = "clone"
+label = "Clone a repo"
+icon.glyph = "\uf019"
+rank = 70
+stay = true
+fields = [{ id = "url", label = "Repo", kind = "pick", hint = "owner/name on GitHub, or any address", required = true, value = "{url}" }]
+
+[github]
+id = "github"
+name = "GitHub"
+about = "Your repos, those of your organizations, and all others by search"
+icon.glyph = "\uf408"
+slow = true
+
+[github.source]
+type = "object"
+
+[github.source.properties.show]
+type = "array"
+items.enum = ["mine", "contributed", "organizations", "starred"]
+title = "Show"
+description = "Such as mine, organizations, starred"
+
+[github.says]
+star = ["Asking GitHub"]
+
+[[github.previews]]
+when = "in:path kind:repo|worktree"
+wait = 250
+id = "page"
+title = "GitHub"
+icon.glyph = "\uf408"
+rank = 18
+
+[[github.previews]]
+when = "in:github kind:repo"
+wait = 250
+id = "page"
+title = "GitHub"
+icon.glyph = "\uf408"
+rank = 45
+
+[[github.previews]]
+when = "kind:repo|worktree"
+wait = 500
+id = "pulls"
+title = "Pull requests"
+icon.glyph = "\uf407"
+rank = 15
+load = "on-open"
+
+[[github.previews]]
+when = "kind:repo|worktree"
+wait = 500
+id = "issues"
+title = "Issues"
+icon.glyph = "\uf41b"
+rank = 14
+load = "on-open"
+
+[[github.actions]]
+when = "in:path kind:repo|worktree"
+id = "open"
+label = "Open on GitHub"
+icon.glyph = "\uf408"
+rank = 5
+
+[[github.actions]]
+when = "in:github"
+id = "open"
+label = "Open on GitHub"
+icon.glyph = "\uf408"
+rank = 55
+
+[[github.actions]]
+when = "in:github !is:starred"
+id = "star"
+label = "Star"
+icon.glyph = "\uf41e"
+rank = -20
+stay = true
+
+[[github.actions]]
+when = "in:github is:starred"
+id = "star"
+label = "Remove the star"
+icon.glyph = "\uf41e"
+rank = -20
+stay = true
+
+# The title is the address of the item. The wait is long enough to see that the
+# tab waits and then comes to the front.
+[web]
+id = "web"
+name = "Websites"
+about = "The live website of an item"
+icon.glyph = "\uf0ac"
+
+[[web.previews]]
+wait = 500
+id = "site"
+title = ""
+icon.glyph = "\uf0ac"
+rank = 30
+promote = true
+
+[apps]
+id = "apps"
+name = "Apps"
+about = "Opens items in the editors, terminals and browsers of this Mac"
+icon.glyph = "\uf2d2"
+
+[[apps.actions]]
+when = "in:path !kind:group"
+id = "editor"
+label = "Open in the editor"
+icon.glyph = "\uf044"
+rank = 800
+
+[[apps.actions]]
+when = "in:path"
+id = "terminal"
+label = "Open a terminal"
+icon.glyph = "\uf120"
+rank = 700
+
+[[apps.actions]]
+when = "in:path"
+id = "finder"
+label = "Show in Finder"
+icon.glyph = "\uf07c"
+rank = 600
+
+[[apps.actions]]
+id = "site"
+label = "Open the website"
+icon.glyph = "\uf0ac"
+rank = 400
+
+[fleet]
+id = "fleet"
+name = "Server fleet"
+about = "Hosts and services over SSH"
+icon.glyph = "\uf233"
+
+[fleet.source]
+type = "object"
+properties.inventory = { type = "string", title = "Inventory", description = "Such as ~/fleet.txt" }
+
+[fleet.says]
+add = ["Writing the inventory"]
+restart = ["Stopping", "Starting", "Waiting for the health check"]
+
+[[fleet.previews]]
+when = "kind:host|service"
+id = "status"
+title = "Status"
+icon.glyph = "\uf21e"
+rank = 60
+
+[[fleet.previews]]
+when = "kind:host|service"
+id = "logs"
+title = "Logs"
+icon.glyph = "\uf0f6"
+rank = 50
+
+[[fleet.previews]]
+when = "in:ssh kind:group"
+id = "status"
+title = "Overview"
+icon.glyph = "\uf0ca"
+rank = 60
+
+[[fleet.actions]]
+when = "kind:host|service"
+id = "ssh"
+label = "Connect with SSH"
+icon.glyph = "\uf120"
+rank = 90
+
+[[fleet.actions]]
+when = "kind:host|service"
+id = "tunnel"
+label = "Forward a port"
+icon.glyph = "\uf0ec"
+rank = 60
+fields = [
+  { id = "local", label = "Local port", value = "8080", required = true },
+  { id = "remote", label = "Remote port", value = "80", required = true },
+]
+
+[[fleet.actions]]
+when = "kind:host|service"
+id = "copy"
+label = "Copy the host name"
+icon.glyph = "\uf0c5"
+rank = 40
+
+[[fleet.actions]]
+when = "kind:service !is:down"
+id = "restart"
+label = "Restart"
+icon.glyph = "\uf021"
+rank = 80
+stay = true
+confirm = "Restart {name}? It is away for some seconds."
+
+[[fleet.actions]]
+when = "kind:service is:down"
+id = "restart"
+label = "Restart"
+icon.glyph = "\uf021"
+rank = 95
+stay = true
+confirm = "Restart {name}? It is away for some seconds."
+
+[[fleet.create]]
+when = "kind:host|service"
+id = "add"
+label = "Host"
+icon.glyph = "\uf233"
+rank = 80
+stay = true
+fields = [
+  { id = "host", label = "SSH alias", required = true },
+  { id = "environment", label = "Environment", required = true, value = "{environment}" },
+]
+
+[[fleet.create]]
+when = "in:ssh kind:group"
+id = "add"
+label = "Host"
+icon.glyph = "\uf233"
+rank = 80
+stay = true
+fields = [
+  { id = "host", label = "SSH alias", required = true },
+  { id = "environment", label = "Environment", required = true, value = "{name}" },
+]

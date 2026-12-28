@@ -1,0 +1,26 @@
+# The servers of the page: environment, host, region and its services. One of
+# them, the queue of lantern-3, is down.
+hosts = [
+  ["production", "lantern-1", "eu-west", ["web", "worker", "postgres"]],
+  ["production", "lantern-2", "eu-west", ["web", "worker"]],
+  ["production", "lantern-3", "us-east", ["web", "queue"]],
+  ["production", "gauge-1", "eu-west", ["ingest", "clickhouse"]],
+  ["staging", "buoy-1", "eu-west", ["web", "worker", "postgres"]],
+  ["staging", "buoy-2", "eu-west", ["queue"]],
+  ["development", "dinghy", "home", ["web", "postgres", "mailpit"]],
+  ["development", "raspberry", "home", ["mqtt", "lamp"]],
+]
+
+[logs]
+down = [
+  ["03:11:58", "plain", "took job 88213"],
+  ["03:12:04", "wait", "memory at 97 %"],
+  ["03:12:05", "bad", "out of memory, stopping"],
+  ["03:12:05", "bad", "exited with 137"],
+]
+up = [
+  ["03:15:40", "plain", "GET /tides/north-quay 200 in 4 ms"],
+  ["03:15:41", "plain", "GET /tides/lamp-island 200 in 3 ms"],
+  ["03:15:47", "wait", "GET /moon 429, slow down"],
+  ["03:15:52", "good", "health check passed"],
+]

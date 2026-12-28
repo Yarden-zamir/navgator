@@ -1,11 +1,11 @@
-use super::*;
+use super::{data::Made, *};
 use crate::id;
 use navgator_core::{
     config::Config,
     host::Preview,
-    item::{flag, ItemId},
+    item::{flag, Icon, ItemId},
     list::{Ask, Row, View},
-    plugin::{Effect, Event, Values},
+    plugin::{Effect, Event, Outcome, Step, Values},
     query::Query,
 };
 use std::sync::Mutex;
@@ -86,8 +86,8 @@ fn every_item_has_previews_that_come() {
 
 #[test]
 fn every_website_has_its_logo_and_its_page() {
-    let data = Data::load();
-    for item in data.here.iter().chain(&data.away).chain(&data.far) {
+    let made = Made::load();
+    for item in made.code.items().iter().chain(&made.github.items()).chain(&made.far) {
         if let Some(Icon::Url(url)) = &item.icon {
             assert!(logo::at(url).is_some(), "{url}");
         }
