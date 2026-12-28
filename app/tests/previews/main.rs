@@ -6,7 +6,7 @@
 
 mod plugin;
 
-use gpui::{px, size, AnyWindowHandle, Entity, Focusable, VisualTestAppContext};
+use gpui::{px, size, AnyWindowHandle, Entity, Focusable, MouseButton, VisualTestAppContext};
 use navgator_app::{
     components::Drop,
     context::Spot,
@@ -707,6 +707,27 @@ fn a_tab_lands_where_it_is_dropped_beside_a_site(ui: &mut Ui) {
     ui.starts("*Website README Overview ");
 }
 
+/// To the right, a tab lands behind the one below the pointer.
+fn the_mouse_takes_a_tab_both_ways(ui: &mut Ui) {
+    let none = gpui::Modifiers::default();
+    let drag = |ui: &mut Ui, from: usize, to: usize| {
+        let place = |ui: &mut Ui, at| ui.pane(|pane, _| pane.tab_place(at)).expect("a tab");
+        let (from, to) = (place(ui, from), place(ui, to));
+        ui.cx.simulate_mouse_move(ui.window, from, None, none);
+        ui.cx.simulate_mouse_down(ui.window, from, MouseButton::Left, none);
+        for _ in 0..2 {
+            ui.cx.simulate_mouse_move(ui.window, to, MouseButton::Left, none);
+            ui.cx.run_until_parked();
+        }
+        ui.cx.simulate_mouse_up(ui.window, to, MouseButton::Left, none);
+        ui.settle();
+    };
+    drag(ui, 0, 2);
+    ui.starts("README Code *Overview ");
+    drag(ui, 2, 1);
+    ui.starts("README *Overview Code ");
+}
+
 fn commands_are_for_the_preview_with_the_keyboard(ui: &mut Ui) {
     let copy = |ui: &mut Ui| {
         platform::performed();
@@ -830,6 +851,7 @@ const CHECKS: &[Check] = &[
         "commands are for the preview with the keyboard",
         commands_are_for_the_preview_with_the_keyboard,
     ),
+    ("the mouse takes a tab both ways", the_mouse_takes_a_tab_both_ways),
     ("a yes holds in both rows", a_yes_holds_in_both_rows),
     ("all previews can be in the lower row", all_previews_can_be_in_the_lower_row),
     ("the plus tab turns previews on and off", the_plus_tab_turns_previews_on_and_off),

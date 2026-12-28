@@ -334,6 +334,19 @@ pub fn low_menu(_: &mut Ui) {
     }
 }
 
+/// The editor below the last row of a low window is in sight as a whole.
+pub fn low_editor(_: &mut Ui) {
+    let mut ui = Ui::open(crate::demo::CONFIG, size(px(1280.), px(420.)));
+    ui.keys("cmd-shift-right cmd-down ctrl-t");
+    let (list, editor) = ui.with(|shell, _, cx| {
+        let list = shell.list.read(cx);
+        let scroll = &list.edit_scroll;
+        let editor = scroll.bounds_for_item(list.at.min(40) + 1).expect("an editor");
+        (scroll.bounds(), editor + scroll.offset())
+    });
+    assert!(editor.top() >= list.top() && editor.bottom() <= list.bottom(), "{editor:?} {list:?}");
+}
+
 pub fn from_the_preview(ui: &mut Ui) {
     // Letters go on with the search.
     ui.text("kett");
