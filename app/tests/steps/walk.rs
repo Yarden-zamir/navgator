@@ -1,15 +1,39 @@
 use crate::Ui;
 use gpui::{point, px, size, Modifiers, MouseButton, ScrollDelta, ScrollEvent};
+use navgator_app::shell::PaneId;
 use navgator_core::plugin::Effect;
 
 /// Where the rows end in a window of 1280 points.
 const EDGE: f32 = 478.;
+const ROW: f32 = 24.5;
+
+/// The middle of a row, below the header.
+fn middle(row: f32) -> f32 {
+    40. + ROW * (row + 0.5)
+}
+
+fn press_right(ui: &mut Ui, x: f32, y: f32) {
+    let at = point(px(x), px(y));
+    ui.cx.simulate_mouse_down(ui.window, at, MouseButton::Right, Modifiers::default());
+    ui.settle();
+}
+
+fn pane(ui: &mut Ui) -> PaneId {
+    ui.with(|shell, _, _| shell.pane)
+}
+
+fn has(ui: &mut Ui, name: &str) -> bool {
+    ui.rows().iter().any(|row| row == name)
+}
+
+/// How many rows are inside of others.
+fn inside(ui: &mut Ui) -> usize {
+    ui.rows().iter().filter(|row| row.starts_with(' ')).count()
+}
 
 pub fn first_look(ui: &mut Ui) {
-    let rows = ui.rows();
-    assert!(rows.iter().any(|row| row == "tidepool"), "{rows:?}");
-    assert!(!rows.iter().any(|row| row.starts_with(' ')), "{rows:?}");
-    assert!(!rows.iter().any(|row| row == "acorn"), "{rows:?}");
+    assert!(has(ui, "tidepool") && !has(ui, "acorn"), "{:?}", ui.rows());
+    assert_eq!(inside(ui), 0, "{:?}", ui.rows());
     assert_eq!(ui.selected(), "tidepool");
     ui.shot("start");
 }
@@ -39,7 +63,7 @@ pub fn tree(ui: &mut Ui) {
     ui.keys("left");
     assert_eq!(ui.selected(), "tidepool", "to the parent");
     ui.keys("left");
-    assert!(!ui.rows().iter().any(|row| row.starts_with(' ')), "folded");
+    assert_eq!(inside(ui), 0, "folded");
     ui.keys("left up up");
     assert_eq!(ui.selected(), "tidepool", "the list has an end");
 }
@@ -57,12 +81,12 @@ pub fn siblings(ui: &mut Ui) {
 
 pub fn fold_all(ui: &mut Ui) {
     ui.keys("cmd-shift-right");
-    assert!(ui.rows().iter().filter(|row| row.starts_with(' ')).count() > 4);
+    assert!(inside(ui) > 4);
     ui.keys("down down");
     assert!(ui.selected().starts_with(' '));
     ui.keys("cmd-shift-left");
     assert_eq!(ui.selected(), "tidepool", "what holds the selected one");
-    assert!(!ui.rows().iter().any(|row| row.starts_with(' ')));
+    assert_eq!(inside(ui), 0);
 }
 
 pub fn groups(ui: &mut Ui) {
@@ -72,11 +96,11 @@ pub fn groups(ui: &mut Ui) {
     assert!(ui.host.config().list.group);
     ui.with(|shell, _, cx| shell.list.update(cx, |list, cx| list.select(at, cx)));
     ui.keys("enter");
-    assert!(ui.rows().iter().any(|row| row == "  tidepool"), "enter unfolds a group");
+    assert!(has(ui, "  tidepool"), "enter unfolds a group");
     assert!(ui.visible() && ui.plugin.ran.lock().unwrap().is_empty());
     ui.shot("groups");
     ui.keys("cmd-g");
-    assert!(!ui.rows().iter().any(|row| row == "acorn"));
+    assert!(!has(ui, "acorn"));
 }
 
 pub fn stands_for(ui: &mut Ui) {
@@ -108,9 +132,7 @@ pub fn chips(ui: &mut Ui) {
     assert_eq!(chips(ui), ["#mac", "!is:remote"]);
     assert_eq!(ui.selected(), "kettle");
     ui.shot("chips");
-    for _ in 0..4 {
-        ui.keys("backspace");
-    }
+    ui.keys("backspace backspace backspace backspace");
     assert_eq!(chips(ui).len(), 2, "the text goes first");
     ui.keys("backspace");
     assert_eq!(chips(ui), ["#mac"], "then a whole chip");
@@ -159,7 +181,7 @@ pub fn live_search(ui: &mut Ui) {
     assert_eq!(ui.selected(), "whale-song");
     ui.keys("escape");
     ui.settle();
-    assert!(!ui.rows().iter().any(|row| row == "whale-song"));
+    assert!(!has(ui, "whale-song"));
 }
 
 pub fn add_row(ui: &mut Ui) {
@@ -172,7 +194,7 @@ pub fn add_row(ui: &mut Ui) {
     ui.shot("add-source");
     ui.keys("escape");
     ui.text("tide");
-    assert!(!ui.rows().iter().any(|row| row == "+ Add a source"));
+    assert!(!has(ui, "+ Add a source"));
 }
 
 /// Only the row under the pointer has buttons, whatever moves: the pointer,
@@ -182,7 +204,7 @@ pub fn hover_buttons(_: &mut Ui) {
     let ui = &mut Ui::open(crate::demo::CONFIG, size(px(1280.), px(420.)));
     let hovered = |ui: &mut Ui| ui.with(|shell, _, cx| shell.list.read(cx).hovered);
     let to = |ui: &mut Ui, x: f32, row: f32| {
-        let at = point(px(x), px(36. + 4. + 24.5 * (row + 0.5)));
+        let at = point(px(x), px(middle(row)));
         ui.cx.simulate_mouse_move(ui.window, at, None, Modifiers::default());
         ui.settle();
     };
@@ -191,7 +213,7 @@ pub fn hover_buttons(_: &mut Ui) {
         let image = ui.image();
         let scale = image.width() / 1280;
         let end = |row: u32| {
-            let top = (40. + 24.5 * row as f32) as u32 + 4;
+            let top = (40. + ROW * row as f32) as u32 + 4;
             let area = [EDGE as u32 - 48, top, 48, 16].map(|side| side * scale);
             let area = image::imageops::crop_imm(&image, area[0], area[1], area[2], area[3]);
             area.to_image().into_raw()
@@ -213,16 +235,16 @@ pub fn hover_buttons(_: &mut Ui) {
     // The list moves below the pointer, there and back.
     let wheel = |ui: &mut Ui, by: f32| {
         let event = ScrollEvent {
-            position: point(px(200.), px(40. + 24.5 * 4.5)),
+            position: point(px(200.), px(middle(4.))),
             delta: ScrollDelta::Pixels(point(px(0.), px(by))),
             ..ScrollEvent::default()
         };
         ui.cx.simulate_event(ui.window, event);
         ui.settle();
     };
-    wheel(ui, -24.5 * 2.);
+    wheel(ui, -ROW * 2.);
     assert_eq!(hovered(ui), Some(6));
-    wheel(ui, 24.5 * 9.);
+    wheel(ui, ROW * 9.);
     assert_eq!(hovered(ui), Some(4));
     assert_eq!(ends(ui), next);
     // A key hides them, and the selection has none of its own.
@@ -233,7 +255,7 @@ pub fn hover_buttons(_: &mut Ui) {
     to(ui, 200., 4.);
     let name = ui.rows()[4].clone();
     assert_ne!(ui.selected(), name);
-    ui.click(EDGE - 14., 40. + 24.5 * 4.5);
+    ui.click(EDGE - 14., middle(4.));
     assert_eq!((ui.above(), ui.selected()), ("actions", name));
     ui.keys("escape");
     to(ui, 900., 4.);
@@ -241,18 +263,13 @@ pub fn hover_buttons(_: &mut Ui) {
 }
 
 pub fn clicks(ui: &mut Ui) {
-    // The third row, below the header.
-    let (x, y) = (200., 36. + 4. + 24.5 * 2.5);
-    ui.click(x, y);
+    ui.click(200., middle(2.));
     let third = ui.rows()[2].clone();
     assert_eq!(ui.selected(), third);
     ui.text("x");
     assert_eq!(ui.query(), "x", "the keyboard stays in the search");
     ui.keys("backspace");
-    let at = gpui::point(gpui::px(x), gpui::px(y));
-    let window = ui.window;
-    ui.cx.simulate_mouse_down(window, at, MouseButton::Right, Modifiers::default());
-    ui.settle();
+    press_right(ui, 200., middle(2.));
     assert_eq!(ui.above(), "menu");
     ui.keys("escape");
     ui.shot("hover");
@@ -266,13 +283,7 @@ fn choose(ui: &mut Ui, label: &str) {
 }
 
 pub fn menus(ui: &mut Ui) {
-    let press = |ui: &mut Ui, x: f32, y: f32| {
-        let at = point(px(x), px(y));
-        let window = ui.window;
-        ui.cx.simulate_mouse_down(window, at, MouseButton::Right, Modifiers::default());
-        ui.settle();
-    };
-    press(ui, 200., 36. + 4. + 24.5 * 1.5);
+    press_right(ui, 200., middle(1.));
     let second = ui.rows()[1].clone();
     assert_eq!(ui.selected(), second, "the menu is for the row under it");
     ui.shot("context");
@@ -282,21 +293,21 @@ pub fn menus(ui: &mut Ui) {
     choose(ui, "copy path");
     assert!(ui.toast().starts_with("Copied"), "{}", ui.toast());
     // A text field has the menu of the system, and never two.
-    press(ui, 300., 18.);
+    press_right(ui, 300., 18.);
     assert_eq!(ui.above(), "nothing");
     // Where no item is, it is about the list.
-    press(ui, 200., 700.);
+    press_right(ui, 200., 700.);
     choose(ui, "unfold everything");
-    assert!(ui.rows().iter().any(|row| row.starts_with(' ')));
+    assert!(inside(ui) > 0);
     ui.keys("cmd-shift-left");
     // A filter turns around and goes.
     ui.text("is:dirty ");
     let some = ui.rows();
-    press(ui, 90., 18.);
+    press_right(ui, 90., 18.);
     choose(ui, "leave out");
     assert_eq!(ui.query().trim(), "!is:dirty");
     assert_ne!(ui.rows(), some);
-    press(ui, 90., 18.);
+    press_right(ui, 90., 18.);
     choose(ui, "remove");
     assert_eq!(ui.query(), "");
 }
@@ -306,10 +317,7 @@ pub fn low_menu(_: &mut Ui) {
     let low = size(px(480.), px(350.));
     let mut ui = Ui::open(crate::demo::CONFIG, low);
     for (x, y) in [(8., 300.), (463., 300.), (200., 54.)] {
-        let window = ui.window;
-        let at = point(px(x), px(y));
-        ui.cx.simulate_mouse_down(window, at, MouseButton::Right, Modifiers::default());
-        ui.settle();
+        press_right(&mut ui, x, y);
         assert_eq!(ui.above(), "menu");
         // Up from the first one is the last one.
         ui.keys("up");
@@ -327,8 +335,6 @@ pub fn low_menu(_: &mut Ui) {
 }
 
 pub fn from_the_preview(ui: &mut Ui) {
-    use navgator_app::shell::PaneId;
-    let pane = |ui: &mut Ui| ui.with(|shell, _, _| shell.pane);
     // Letters go on with the search.
     ui.text("kett");
     ui.keys("right");
@@ -357,9 +363,6 @@ pub fn from_the_preview(ui: &mut Ui) {
 }
 
 pub fn into_the_preview(ui: &mut Ui) {
-    use navgator_app::shell::PaneId;
-    let pane = |ui: &mut Ui| ui.with(|shell, _, _| shell.pane);
-    let inside = |ui: &mut Ui| ui.rows().iter().filter(|row| row.starts_with(' ')).count();
     // What is folded opens first.
     ui.keys("right");
     assert_eq!(pane(ui), PaneId::List);
