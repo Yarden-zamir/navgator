@@ -5,7 +5,7 @@ use crate::shell::form::{plan::Shape, VALUES};
 use gpui::Context;
 use navgator_core::{
     host::Host,
-    item::{Item, ItemId},
+    item::Item,
     list::{self, HiddenReason},
     plugin::{Event, Suggestion, Values},
     user,
@@ -31,15 +31,6 @@ const SIGNS: [(&str, &str); 12] = [
     ("\u{f005}", "Star"),
 ];
 
-/// What the lookup found, in the order of the suggestions.
-#[derive(Clone, Debug, PartialEq)]
-pub(super) enum Found {
-    Hidden(ItemId, String),
-    Shown(ItemId),
-    /// No source brings it.
-    Nowhere,
-}
-
 impl Editor {
     pub(super) fn suggest(&mut self, cx: &mut Context<Self>) {
         let turn = self.fields.suggestions.ask(self.fields.active);
@@ -50,11 +41,7 @@ impl Editor {
         let cursor = field.input.as_ref().map_or(0, |input| input.read(cx).cursor());
         let cursor = cursor.min(text.len());
         let all = match (self.edit.plugin(), &field.plan.shape) {
-            _ if self.edit == Edit::Lookup => {
-                let (found, all) = self.look_up(&text).into_iter().unzip();
-                self.found = found;
-                all
-            }
+            _ if self.edit == Edit::Lookup => self.look_up(&text),
             (_, Shape::Query) => complete(&self.host, &text, cursor),
             (_, Shape::Icon) => signs(&text),
             (Some(plugin), _) if field.plan.suggests => {
@@ -89,8 +76,9 @@ impl Editor {
     }
 
     /// Why an item does not show, or where it is. First what is hidden, since
-    /// that is what the user misses.
-    fn look_up(&self, text: &str) -> Vec<(Found, Suggestion)> {
+    /// that is what the user misses. The value is the id, or nothing when no
+    /// source brings it.
+    fn look_up(&self, text: &str) -> Vec<Suggestion> {
         let catalog = self.host.catalog();
         let text = text.to_lowercase();
         let words = text.split_whitespace().collect::<Vec<_>>();
@@ -104,8 +92,8 @@ impl Editor {
         let mut named = named.collect::<Vec<_>>();
         named.sort_by_key(|(entry, _)| !entry.hidden);
         let found = named.into_iter().take(SHOWN).map(|(entry, name)| {
-            let id = entry.item.id.clone();
-            let about = match self.host.why_hidden(&id).filter(|_| entry.hidden) {
+            let id = &entry.item.id;
+            let about = match self.host.why_hidden(id).filter(|_| entry.hidden) {
                 Some(HiddenReason::Rule { when, .. }) => format!("the rule {when}"),
                 Some(HiddenReason::UserMark) => "you hid it".to_string(),
                 Some(HiddenReason::Below(above)) => format!("{above} is hidden"),
@@ -115,14 +103,13 @@ impl Editor {
                     None => "it shows".to_string(),
                 },
             };
-            let told = Suggestion::new(id.to_string()).label(name.clone()).about(about);
-            let told = Suggestion { icon: entry.item.icon.clone(), ..told };
-            (if entry.hidden { Found::Hidden(id, name) } else { Found::Shown(id) }, told)
+            let one = Suggestion::new(id.to_string()).label(name).about(about);
+            Suggestion { icon: entry.item.icon.clone(), ..one }
         });
         let mut found = found.collect::<Vec<_>>();
         if found.is_empty() && !words.is_empty() {
-            let told = Suggestion::new("").label("No source brings this").about("see the sources");
-            found.push((Found::Nowhere, told.icon("\u{f1c0}")));
+            let none = Suggestion::new("").label("No source brings this").about("see the sources");
+            found.push(none.icon("\u{f1c0}"));
         }
         found
     }
@@ -176,6 +163,7 @@ fn insert(text: &str, cursor: usize, item: Option<&Item>) -> Vec<Suggestion> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use navgator_core::item::ItemId;
 
     #[test]
     fn an_open_brace_offers_the_values_of_the_item() {

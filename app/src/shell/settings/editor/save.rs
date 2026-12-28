@@ -133,22 +133,22 @@ impl Editor {
         let Some(field) = self.fields.all.iter().find(|one| one.plan.shape == Shape::Keys) else {
             return Ok(());
         };
-        let chords = |value: &Value| {
-            let all = value.as_array().into_iter().flatten();
-            all.filter_map(|key| key.as_str()?.parse::<Chord>().ok()).collect::<Vec<_>>()
+        let only_in = |here: &Value, there: &Value| {
+            let there = there.as_array().cloned().unwrap_or_default();
+            let keys = here.as_array().into_iter().flatten().filter(|key| !there.contains(key));
+            keys.filter_map(|key| key.as_str()?.parse::<Chord>().ok()).collect::<Vec<_>>()
         };
-        let (before, after) = (chords(&self.had), chords(&field.value));
         let bound = Bound::Action(id.to_string());
-        for chord in before.iter().filter(|chord| !after.contains(chord)) {
+        for chord in only_in(&self.had, &field.value) {
             // Somebody else may have the key by now.
             let keymap = now.config.keymap().unwrap_or_default();
-            if keymap.chords(&bound).contains(&chord) {
-                now.keys(|keys| rebind::unbind(keys, chord, &bound));
+            if keymap.chords(&bound).contains(&&chord) {
+                now.keys(|keys| rebind::unbind(keys, &chord, &bound));
             }
         }
-        for chord in after.iter().filter(|chord| !before.contains(chord)) {
-            let seen = self.seen.get(chord).map_or(&[][..], Vec::as_slice);
-            now.bind(chord, &bound, seen, |bound| name_of(&self.host, bound))?;
+        for chord in only_in(&field.value, &self.had) {
+            let seen = self.seen.get(&chord).map_or(&[][..], Vec::as_slice);
+            now.bind(&chord, &bound, seen, |bound| name_of(&self.host, bound))?;
         }
         Ok(())
     }
@@ -180,14 +180,8 @@ fn free_id(config: &Config, name: &str) -> String {
             || config.actions.iter().any(|one| one.id == id)
             || config.previews.iter().any(|one| one.id == id)
     };
-    let mut slug = slug(name);
-    if slug.is_empty() {
-        slug = "mine".to_string();
-    }
-    let mut more = (2..).map(|number| format!("{slug}-{number}"));
-    let mut id = slug.clone();
-    while taken(&id) {
-        id = more.next().expect("there is always another number");
-    }
-    id
+    let slug = Some(slug(name)).filter(|slug| !slug.is_empty()).unwrap_or("mine".to_string());
+    let more = (2..).map(|number| format!("{slug}-{number}"));
+    let mut all = std::iter::once(slug.clone()).chain(more);
+    all.find(|id| !taken(id)).expect("there is always another number")
 }

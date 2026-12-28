@@ -3,7 +3,7 @@
 
 use super::{
     editor::Edit,
-    parts::{act, edit, show, Act, Control, Key, Parts, Row},
+    parts::{act, edit, Act, Control, Key, Parts, Row},
     Page, Section,
 };
 use crate::shell::{
@@ -65,12 +65,8 @@ impl Page {
                 .button("Add…", edit(Edit::New("actions", json!({})))),
         );
         parts.title("Keys for actions", "");
-        parts.row(
-            Row::new("actions.keys", "Keys")
-                .sign(Section::Keys.icon())
-                .about("Yours and those of the plugins can each have one")
-                .button("Show", show(Section::Keys)),
-        );
+        let about = "Yours and those of the plugins can each have one";
+        parts.row(Row::link("actions.keys", Section::Keys, about));
     }
 
     pub(super) fn previews(&mut self, parts: &mut Parts) {

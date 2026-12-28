@@ -173,6 +173,12 @@ impl Row {
         Self { entry: Some(Entry { list, at, was: was.clone() }), ..row }
     }
 
+    /// Leads to another section.
+    pub fn link(key: &'static str, section: Section, about: &'static str) -> Self {
+        let row = Self::new(key, section.title()).sign(section.icon());
+        row.about(about).button("Show", show(section))
+    }
+
     pub fn sign(mut self, glyph: &str) -> Self {
         self.icon = Icon::glyph(glyph);
         self

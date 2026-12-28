@@ -1,7 +1,7 @@
 //! Sections: how it looks, and how the list is ordered.
 
 use super::{
-    parts::{act, show, show_folder, Control, Parts, Row},
+    parts::{act, show_folder, Control, Parts, Row},
     Page, Section,
 };
 use crate::choice::{self, Choice, Pick};
@@ -103,13 +103,8 @@ impl Page {
                 .toggle(list.group),
         );
         parts.title("What is in it", "");
-        for (key, section, about) in [
-            ("list.sources", Section::Sources, "Where the items come from"),
-            ("list.rules", Section::Rules, "What to hide, move or mark"),
-        ] {
-            let row = Row::new(key, section.title()).sign(section.icon()).about(about);
-            parts.row(row.button("Show", show(section)));
-        }
+        parts.row(Row::link("list.sources", Section::Sources, "Where the items come from"));
+        parts.row(Row::link("list.rules", Section::Rules, "What to hide, move or mark"));
     }
 
     // -------------------------------------------------------------- themes

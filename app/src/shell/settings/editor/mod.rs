@@ -24,14 +24,13 @@ use crate::shell::{
         recorder::{self, Ask, Heard},
     },
 };
-use find::Found;
 use gpui::{App, Context, Entity, EventEmitter, ScrollHandle, Task, Window};
 use gpui_component::input::InputState;
 use navgator_core::{
     command::{Bound, Chord, Command},
     config::{Config, UserAction},
     host::Host,
-    item::Item,
+    item::{Item, ItemId},
     list::{self, Matches},
     problem::Problem,
     rebind::Owner,
@@ -127,7 +126,6 @@ pub struct Editor {
     pub trial: Option<Trial>,
     /// What the search in the form finds.
     pub matches: Option<Matches>,
-    found: Vec<Found>,
     /// `false` when its owner has a place for them.
     pub has_buttons: bool,
     /// The user pressed "Try it" once on something that asks first.
@@ -164,7 +162,6 @@ impl Editor {
             problem: None,
             trial: None,
             matches: None,
-            found: Vec::new(),
             has_buttons: true,
             sure: false,
             later: Later::new(cx),
@@ -286,7 +283,7 @@ impl Filled for Editor {
         Some(&mut self.fields)
     }
 
-    fn ask(&mut self, changed: bool, window: &mut Window, cx: &mut Context<Self>) {
+    fn ask(&mut self, changed: bool, _: &mut Window, cx: &mut Context<Self>) {
         if changed {
             self.problem = None;
             self.sure = false;
@@ -296,7 +293,7 @@ impl Filled for Editor {
             let when = when.filter(|field| !field.is_missing(cx));
             let (catalog, now) = (self.host.catalog(), self.host.world().now());
             self.matches = when.map(|field| list::rule_matches(&catalog, &field.text(cx), now, 4));
-            self.try_soon(window, cx);
+            self.try_soon(cx);
         }
         self.suggest(cx);
         cx.notify();
@@ -332,16 +329,18 @@ impl Filled for Editor {
     }
 
     fn accept(&mut self, at: usize, window: &mut Window, cx: &mut Context<Self>) {
-        match self.found.get(at).cloned() {
-            _ if self.edit != Edit::Lookup => {
-                if let Some(one) = self.fields.suggestions.all.get(at) {
-                    let text = one.value.clone();
-                    self.fields.set_text(self.fields.active, &text, window, cx);
-                }
-                self.ask(true, window, cx);
-                self.refocus(window, cx);
-            }
-            Some(Found::Hidden(id, name)) => {
+        let Some(one) = self.fields.suggestions.all.get(at).cloned() else {
+            return;
+        };
+        if self.edit != Edit::Lookup {
+            self.fields.set_text(self.fields.active, &one.value, window, cx);
+            self.ask(true, window, cx);
+            return self.refocus(window, cx);
+        }
+        let (id, name) = (ItemId::new(&one.value), one.label);
+        match self.host.catalog().get(&id) {
+            None => cx.emit(EditorEvent::Sources),
+            Some(entry) if entry.hidden => {
                 // The word of the user is stronger than every rule.
                 match self.edits.hide(&format!("Always show {name}"), &id, Some(false)) {
                     Ok(()) => self.say(format!("{name} shows from now on"), cx),
@@ -349,9 +348,7 @@ impl Filled for Editor {
                 }
                 self.suggest(cx);
             }
-            Some(Found::Shown(id)) => cx.emit(EditorEvent::Tell(SettingsEvent::Go(id))),
-            Some(Found::Nowhere) => cx.emit(EditorEvent::Sources),
-            None => {}
+            Some(_) => cx.emit(EditorEvent::Tell(SettingsEvent::Go(id))),
         }
         cx.notify();
     }
