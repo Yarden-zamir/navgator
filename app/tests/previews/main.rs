@@ -761,7 +761,9 @@ fn a_yes_holds_in_both_rows(ui: &mut Ui) {
     ui.again();
     ui.keys("tab");
     ui.tab("Stranger");
-    ui.keys("enter enter");
+    // The second yes is for the site that the first one brought.
+    ui.keys("enter");
+    ui.keys("enter");
     ui.until("page", Ui::paints_page);
     let shows = |ui: &mut Ui| ui.with(|shell, _, cx| shell.below.read(cx).paints_page(cx));
     ui.keys("cmd-d");
@@ -882,7 +884,7 @@ fn gallery(folder: &Path, cache: &Path) {
                 ui.tab(tab);
                 ui.picture(folder, &name(what));
             }
-            ui.run(Command::AddPreview);
+            ui.with(|shell, window, cx| shell.command(Command::AddPreview, window, cx));
             ui.keys("down");
             ui.picture(folder, &name("offers"));
             ui.to("kettle");
