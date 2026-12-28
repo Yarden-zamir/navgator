@@ -1,6 +1,6 @@
 //! What a source would bring, before the user saves it.
 
-use super::editor::{Edit, Editor, News};
+use super::editor::Editor;
 use crate::shell::form::words::count;
 use gpui::{Context, Window};
 use navgator_core::{
@@ -19,14 +19,10 @@ use std::{
 const REST: Duration = Duration::from_millis(350);
 const NAMES: usize = 4;
 
-pub enum Answer {
-    Items(Vec<Item>),
-    Done(Result<(), Problem>),
-}
-
 /// Dropping it stops the look.
 pub struct Trial {
-    pub turn: u64,
+    /// Tells the answers to an older one apart.
+    turn: u64,
     pub loading: bool,
     pub problem: Option<Problem>,
     kinds: BTreeMap<String, BTreeSet<ItemId>>,
@@ -44,22 +40,23 @@ impl Drop for Trial {
 }
 
 impl Trial {
-    fn new(turn: u64, known: BTreeSet<ItemId>, cancel: Cancel) -> Self {
+    fn new(known: BTreeSet<ItemId>) -> Self {
+        static TURN: AtomicU64 = AtomicU64::new(1);
         Self {
-            turn,
+            turn: TURN.fetch_add(1, Ordering::Relaxed),
             loading: true,
             problem: None,
             kinds: BTreeMap::new(),
             names: Vec::new(),
             new: BTreeSet::new(),
             known,
-            cancel,
+            cancel: Cancel::default(),
         }
     }
 
-    pub fn hear(&mut self, answer: Answer) {
+    fn hear(&mut self, answer: Event<Vec<Item>>) {
         match answer {
-            Answer::Items(items) => {
+            Event::Item(items) => {
                 for item in items {
                     if !self.known.contains(&item.id) && self.new.insert(item.id.clone()) {
                         let name = item.prefix.unwrap_or_default() + &item.name;
@@ -71,7 +68,7 @@ impl Trial {
                     self.kinds.entry(item.kind).or_default().insert(item.id);
                 }
             }
-            Answer::Done(result) => {
+            Event::Done(result) => {
                 self.loading = false;
                 self.problem = result.err();
             }
@@ -113,44 +110,36 @@ impl Trial {
 impl Editor {
     /// Look at the source of the form as soon as the user rests.
     pub(super) fn try_soon(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Edit::Source { plugin, .. } = &self.edit else {
+        let Some(plugin) = self.edit.plugin().map(str::to_string) else {
             return;
         };
-        let plugin = plugin.clone();
         // What the old values found is no answer to the new ones.
         self.trial = None;
         self._wait = None;
         if self.fields.all.iter().any(|field| field.is_missing(cx)) {
             return;
         }
-        let options = self.draft(cx);
-        let source = Source {
-            plugin,
-            name: None,
-            off: false,
-            options: options
-                .into_iter()
-                .filter(|(key, _)| !matches!(key.as_str(), "plugin" | "name" | "off"))
-                .collect(),
-        };
+        let mut options = self.draft(cx);
+        for key in ["plugin", "name", "off"] {
+            options.remove(key);
+        }
+        let source = Source { plugin, name: None, off: false, options };
         self._wait = Some(cx.spawn_in(window, async move |this, cx| {
             cx.background_executor().timer(REST).await;
             let _ = this.update(cx, |this, cx| {
-                static TURN: AtomicU64 = AtomicU64::new(1);
-                let turn = TURN.fetch_add(1, Ordering::Relaxed);
-                let send = this.news.clone();
-                let known = this.host.catalog();
-                let known = known.entries.iter().map(|entry| entry.item.id.clone());
-                let known = known.collect();
-                let cancel = this.host.try_source(&source, move |event| {
-                    let answer = match event {
-                        Event::Item(items) => Answer::Items(items),
-                        Event::Done(result) => Answer::Done(result),
-                    };
-                    // The form may be closed by now.
-                    let _ = send.send(News::Trial(turn, answer));
+                let (later, catalog) = (this.later.clone(), this.host.catalog());
+                let known = catalog.entries.iter().map(|entry| entry.item.id.clone());
+                let mut trial = Trial::new(known.collect());
+                let turn = trial.turn;
+                trial.cancel = this.host.try_source(&source, move |event| {
+                    later.run(move |this, cx| {
+                        if let Some(trial) = this.trial.as_mut().filter(|one| one.turn == turn) {
+                            trial.hear(event);
+                            cx.notify();
+                        }
+                    });
                 });
-                this.trial = Some(Trial::new(turn, known, cancel));
+                this.trial = Some(trial);
                 cx.notify();
             });
         }));
@@ -165,14 +154,14 @@ mod tests {
     fn a_trial_tells_what_is_new() {
         let item = |name: &str, kind: &str| Item::new(ItemId::new(name), kind, name);
         let known = BTreeSet::from([ItemId::new("reef")]);
-        let mut trial = Trial::new(1, known, Cancel::default());
+        let mut trial = Trial::new(known);
         assert_eq!((trial.found(), trial.news()), ("Looking".into(), "".into()));
         let mut tree = item("main", "worktree");
         tree.parent = Some(ItemId::new("tide"));
-        trial.hear(Answer::Items(vec![item("reef", "repo"), item("tide", "repo"), tree]));
+        trial.hear(Event::Item(vec![item("reef", "repo"), item("tide", "repo"), tree]));
         assert_eq!(trial.found(), "2 repos, 1 worktree so far");
-        trial.hear(Answer::Items(vec![item("tide", "repo")]));
-        trial.hear(Answer::Done(Ok(())));
+        trial.hear(Event::Item(vec![item("tide", "repo")]));
+        trial.hear(Event::Done(Ok(())));
         assert_eq!(trial.found(), "2 repos, 1 worktree");
         assert_eq!(trial.news(), "2 new, such as tide");
     }

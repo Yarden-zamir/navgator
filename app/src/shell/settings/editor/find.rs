@@ -1,13 +1,14 @@
 //! What can follow in a field, and what the lookup of an item answers.
 
-use super::{Edit, Editor, News};
+use super::{Edit, Editor};
 use crate::shell::form::{plan::Shape, VALUES};
 use gpui::Context;
 use navgator_core::{
     host::Host,
-    item::{Icon, Item, ItemId},
+    item::{Item, ItemId},
     list::{self, HiddenReason},
-    plugin::{Event, Suggestion},
+    plugin::{Event, Suggestion, Values},
+    user,
 };
 use serde_json::json;
 
@@ -41,31 +42,29 @@ pub(super) enum Found {
 
 impl Editor {
     pub(super) fn suggest(&mut self, cx: &mut Context<Self>) {
-        let active = self.fields.active;
-        let turn = self.fields.suggestions.ask(active);
+        let turn = self.fields.suggestions.ask(self.fields.active);
         let Some(field) = self.fields.field() else {
             return;
         };
         let text = field.text(cx);
-        let cursor =
-            field.input.as_ref().map_or(0, |input| input.read(cx).cursor()).min(text.len());
-        let all = match (&self.edit, &field.plan.shape) {
-            (Edit::Lookup, _) => {
-                let (found, all) = self.look_up(&text);
+        let cursor = field.input.as_ref().map_or(0, |input| input.read(cx).cursor());
+        let cursor = cursor.min(text.len());
+        let all = match (self.edit.plugin(), &field.plan.shape) {
+            _ if self.edit == Edit::Lookup => {
+                let (found, all) = self.look_up(&text).into_iter().unzip();
                 self.found = found;
                 all
             }
             (_, Shape::Query) => complete(&self.host, &text, cursor),
             (_, Shape::Icon) => signs(&text),
-            (Edit::Source { plugin, .. }, _) if field.plan.suggests => {
-                let (send, values) = (self.news.clone(), self.fields.values(cx));
-                let key = field.plan.key.clone();
-                let cancel = self.host.suggest_source(plugin, &key, &values, move |event| {
+            (Some(plugin), _) if field.plan.suggests => {
+                let (later, values) = (self.later.clone(), self.fields.values(cx));
+                let answer = move |event| {
                     if let Event::Item(all) = event {
-                        // The form may be closed by now.
-                        let _ = send.send(News::Suggested(turn, all));
+                        later.run(move |this, cx| this.suggested(turn, all, cx));
                     }
-                });
+                };
+                let cancel = self.host.suggest_source(plugin, &field.plan.key, &values, answer);
                 self.fields.suggestions.until(cancel);
                 return;
             }
@@ -75,30 +74,28 @@ impl Editor {
         self.fields.suggestions.hear(turn, all);
     }
 
-    pub(super) fn suggested(&mut self, turn: u64, mut all: Vec<Suggestion>) {
+    fn suggested(&mut self, turn: u64, mut all: Vec<Suggestion>, cx: &mut Context<Self>) {
         // A source that is there already is no suggestion.
-        if let (Edit::Source { plugin, .. }, Some(field)) = (&self.edit, self.fields.field()) {
+        if let (Some(plugin), Some(field)) = (self.edit.plugin(), self.fields.field()) {
             let config = self.host.config();
-            all.retain(|one| {
-                !config.sources.iter().any(|source| {
-                    source.plugin == *plugin
-                        && source.options.get(&field.plan.key) == Some(&json!(one.value))
-                })
-            });
+            let sources = config.sources.iter().filter(|source| source.plugin == plugin);
+            let there = sources.filter_map(|source| source.options.get(&field.plan.key));
+            let there = there.collect::<Vec<_>>();
+            all.retain(|one| !there.contains(&&json!(one.value)));
         }
         all.truncate(SHOWN);
         self.fields.suggestions.hear(turn, all);
+        cx.notify();
     }
 
     /// Why an item does not show, or where it is. First what is hidden, since
     /// that is what the user misses.
-    pub(super) fn look_up(&self, text: &str) -> (Vec<Found>, Vec<Suggestion>) {
+    fn look_up(&self, text: &str) -> Vec<(Found, Suggestion)> {
         let catalog = self.host.catalog();
-        let text = text.trim().to_lowercase();
+        let text = text.to_lowercase();
         let words = text.split_whitespace().collect::<Vec<_>>();
         let named = catalog.entries.iter().filter_map(|entry| {
-            let prefix = entry.item.prefix.as_deref().unwrap_or_default();
-            let name = format!("{prefix}{}", entry.item.name);
+            let name = entry.item.prefix.clone().unwrap_or_default() + &entry.item.name;
             let lower = name.to_lowercase();
             let fits = words.iter().all(|word| lower.contains(word));
             // Without a name, only what is hidden is worth a line.
@@ -106,63 +103,47 @@ impl Editor {
         });
         let mut named = named.collect::<Vec<_>>();
         named.sort_by_key(|(entry, _)| !entry.hidden);
-        named.truncate(SHOWN);
-        let (mut found, mut told) = (Vec::new(), Vec::new());
-        for (entry, name) in named {
+        let found = named.into_iter().take(SHOWN).map(|(entry, name)| {
             let id = entry.item.id.clone();
-            let about = if entry.hidden {
-                match self.host.why_hidden(&id) {
-                    Some(HiddenReason::Rule { when, .. }) => format!("the rule {when}"),
-                    Some(HiddenReason::UserMark) => "you hid it".to_string(),
-                    Some(HiddenReason::Below(above)) => format!("{above} is hidden"),
-                    None => String::new(),
-                }
-            } else {
-                match entry.above.last() {
+            let about = match self.host.why_hidden(&id).filter(|_| entry.hidden) {
+                Some(HiddenReason::Rule { when, .. }) => format!("the rule {when}"),
+                Some(HiddenReason::UserMark) => "you hid it".to_string(),
+                Some(HiddenReason::Below(above)) => format!("{above} is hidden"),
+                None if entry.hidden => String::new(),
+                None => match entry.above.last() {
                     Some(above) => format!("it shows, inside {above}"),
                     None => "it shows".to_string(),
-                }
+                },
             };
-            told.push(Suggestion {
-                value: id.to_string(),
-                label: name.clone(),
-                about,
-                icon: entry.item.icon.clone(),
-            });
-            found.push(if entry.hidden { Found::Hidden(id, name) } else { Found::Shown(id) });
-        }
+            let told = Suggestion::new(id.to_string()).label(name.clone()).about(about);
+            let told = Suggestion { icon: entry.item.icon.clone(), ..told };
+            (if entry.hidden { Found::Hidden(id, name) } else { Found::Shown(id) }, told)
+        });
+        let mut found = found.collect::<Vec<_>>();
         if found.is_empty() && !words.is_empty() {
-            found.push(Found::Nowhere);
-            told.push(Suggestion {
-                label: "No source brings this".to_string(),
-                about: "see the sources".to_string(),
-                icon: Some(Icon::Glyph("\u{f1c0}".to_string())),
-                ..Suggestion::default()
-            });
+            let told = Suggestion::new("").label("No source brings this").about("see the sources");
+            found.push((Found::Nowhere, told.icon("\u{f1c0}")));
         }
-        (found, told)
+        found
     }
 }
 
 /// Ways to go on with a search. The value is the whole new text.
 fn complete(host: &Host, text: &str, cursor: usize) -> Vec<Suggestion> {
     let options = list::complete(&host.catalog(), text, cursor);
-    let finished = options.iter().any(|one| one.text == text[one.range.clone()]);
-    if finished {
+    if options.iter().any(|one| one.text == text[one.range.clone()]) {
         return Vec::new();
     }
-    let options = options.into_iter().take(SHOWN);
-    options
-        .map(|one| {
-            let mut value = text.to_string();
-            value.replace_range(one.range, &one.text);
-            // `lang:` waits for its value; anything else is finished.
-            if !value.ends_with(':') {
-                value.push(' ');
-            }
-            Suggestion { value, label: one.text, about: one.about, icon: None }
-        })
-        .collect()
+    let options = options.into_iter().take(SHOWN).map(|one| {
+        let mut value = text.to_string();
+        value.replace_range(one.range, &one.text);
+        // `lang:` waits for its value; anything else is finished.
+        if !value.ends_with(':') {
+            value.push(' ');
+        }
+        Suggestion::new(value).label(one.text).about(one.about)
+    });
+    options.collect()
 }
 
 /// The signs whose name fits, or all of them next to one that is there.
@@ -170,19 +151,12 @@ fn signs(text: &str) -> Vec<Suggestion> {
     let text = text.trim().to_lowercase();
     let known = text.is_empty() || SIGNS.iter().any(|(sign, _)| *sign == text);
     let fit = SIGNS.iter().filter(|(_, name)| known || name.to_lowercase().contains(&text));
-    fit.map(|(sign, name)| Suggestion {
-        value: sign.to_string(),
-        label: name.to_string(),
-        ..Suggestion::default()
-    })
-    .collect()
+    fit.map(|(sign, name)| Suggestion::new(*sign).label(*name)).collect()
 }
 
 /// Values of the item after a `{`, with what they are now.
 fn insert(text: &str, cursor: usize, item: Option<&Item>) -> Vec<Suggestion> {
-    let Some(before) = text.get(..cursor) else {
-        return Vec::new();
-    };
+    let before = text.get(..cursor).unwrap_or_default();
     let Some(start) = before.rfind('{').filter(|at| !before[*at..].contains('}')) else {
         return Vec::new();
     };
@@ -190,17 +164,13 @@ fn insert(text: &str, cursor: usize, item: Option<&Item>) -> Vec<Suggestion> {
     let facts = item.into_iter().flat_map(|item| item.facts.keys());
     let facts = facts.filter(|key| *key != "files").map(|key| format!("{{{key}}}"));
     let names = VALUES.iter().map(ToString::to_string).chain(facts);
-    let nothing = navgator_core::plugin::Values::new();
-    names
-        .filter(|name| name.starts_with(typed) && name != typed)
-        .take(SHOWN)
-        .map(|name| Suggestion {
-            value: format!("{}{name}{}", &text[..start], &text[cursor..]),
-            about: navgator_core::user::fill(&name, item, &nothing).unwrap_or_default(),
-            label: name,
-            icon: None,
-        })
-        .collect()
+    let names = names.filter(|name| name.starts_with(typed) && name != typed).take(SHOWN);
+    let all = names.map(|name| {
+        let value = format!("{}{name}{}", &text[..start], &text[cursor..]);
+        let about = user::fill(&name, item, &Values::new()).unwrap_or_default();
+        Suggestion::new(value).label(name).about(about)
+    });
+    all.collect()
 }
 
 #[cfg(test)]

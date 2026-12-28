@@ -1,9 +1,9 @@
 //! What a key does in the settings.
 
-use super::{keymap::Recording, Page, Section};
+use super::{keymap::Recording, parts::Act, Page, Section};
 use crate::{shell::form::recorder, ui::Ui};
 use gpui::{App, Context, Window};
-use navgator_core::command::{Bound, Chord, Command, Mods, Where};
+use navgator_core::command::{Bound, Chord, Command, Where};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Took {
@@ -36,142 +36,96 @@ impl Page {
             return editor.update(cx, |editor, cx| editor.on_key(chords, window, cx));
         }
         let command = command_at(recorder::IN_SETTINGS, chords, cx);
-        match &self.recording {
+        let took = match &self.recording {
+            None => self.command(command, window, cx),
             Some(Recording::Taken { .. }) => {
-                match recorder::answer(command) {
-                    Some(true) => self.take_key(window, cx),
-                    Some(false) => {
-                        self.recording = None;
-                        self.focus(window, cx);
-                    }
-                    None => {}
+                if let Some(yes) = recorder::answer(command) {
+                    self.answer(yes, cx);
                 }
-                cx.notify();
-                return Took::Yes;
+                Took::Yes
             }
-            Some(recording) => {
-                let chord = &chords[0];
-                let stops = chord.key == "escape" && chord.mods == Mods::default();
-                let refused = recorder::refused(chord).filter(|_| *recording != Recording::Find);
-                if stops || refused.is_some() {
-                    self.stop_recording();
-                    if let Some(problem) = refused {
-                        self.finish(Err(problem));
-                    }
-                    self.focus(window, cx);
-                } else {
-                    self.recorded(chords, window, cx);
-                }
-                cx.notify();
-                return Took::Yes;
+            Some(_) => {
+                self.recorded(chords, cx);
+                Took::Yes
             }
-            None => {}
-        }
+        };
+        self.focus(window, cx);
+        cx.notify();
+        took
+    }
+
+    fn command(
+        &mut self,
+        command: Option<Command>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Took {
+        let Some(command) = command else {
+            return Took::Text;
+        };
+        let row = self.row().cloned().unwrap_or_default();
         match command {
-            Some(Command::Bigger | Command::Smaller | Command::NormalSize | Command::Leave) => {
+            Command::Bigger | Command::Smaller | Command::NormalSize | Command::Leave => {
                 return Took::No;
             }
-            Some(Command::Back) => {
-                return if self.back(window, cx) { Took::Yes } else { Took::No };
+            Command::Back if !self.back(window, cx) => return Took::No,
+            Command::MenuUp => self.walk(-1, cx),
+            Command::MenuDown => self.walk(1, cx),
+            Command::MenuPick => self.run(row.main(), window, cx),
+            Command::Undo => self.step(false, cx),
+            Command::Redo => self.step(true, cx),
+            // In a search the key belongs to the text.
+            Command::Remove if self.searches() => return Took::Text,
+            Command::Remove => self.run(row.remove, window, cx),
+            Command::MoveUp => self.shift(-1, cx),
+            Command::MoveDown => self.shift(1, cx),
+            Command::NextPane => self.next_section(1, window, cx),
+            Command::PreviousPane => self.next_section(-1, window, cx),
+            Command::Less | Command::More => {
+                let turn = row.turn(if command == Command::Less { -1 } else { 1 });
+                if turn.is_none() {
+                    return Took::Text;
+                }
+                self.run(turn, window, cx);
             }
+            // Commands of the panes sleep here; the rest is text.
             _ => {}
         }
-        self.row_key(command, window, cx)
+        Took::Yes
+    }
+
+    fn run(&mut self, act: Option<Act>, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(act) = act {
+            act(self, window, cx);
+        }
     }
 
     /// One step back. `false` when there is none, so the page can close.
     fn back(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
         if self.searches() {
             self.clear_search(window, cx);
-            self.refresh(cx);
-        } else if self.pressed.take().is_some() || self.sure.take().is_some() {
-            self.refresh(cx);
-        } else {
+            self.problem = None;
+        } else if self.pressed.take().is_none() && !std::mem::take(&mut self.sure) {
             return false;
         }
-        self.focus(window, cx);
+        self.refresh(cx);
         true
     }
 
-    fn row_key(
-        &mut self,
-        command: Option<Command>,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> Took {
-        let row = self.row().cloned();
-        let row = row.as_ref();
-        match command {
-            Some(Command::MenuUp) => self.walk(-1, cx),
-            Some(Command::MenuDown) => self.walk(1, cx),
-            Some(Command::MenuPick) => {
-                if let Some(act) = row.and_then(|row| row.main()) {
-                    act(self, window, cx);
-                }
-            }
-            Some(Command::Undo) => self.step(false, cx),
-            Some(Command::Redo) => self.step(true, cx),
-            // In a search the key belongs to the text.
-            Some(Command::Remove) if self.searches() => return Took::Text,
-            Some(Command::Remove) => {
-                if let Some(act) = row.and_then(|row| row.remove.clone()) {
-                    act(self, window, cx);
-                }
-            }
-            Some(command @ (Command::MoveUp | Command::MoveDown)) => {
-                let by = if command == Command::MoveUp { -1 } else { 1 };
-                if let Some(shift) = row.and_then(|row| row.shift.clone()) {
-                    shift(self, by, window, cx);
-                }
-            }
-            Some(command @ (Command::NextPane | Command::PreviousPane)) => {
-                let by = if command == Command::NextPane { 1 } else { -1 };
-                self.next_section(by, window, cx);
-            }
-            Some(Command::FocusList) => self.focus(window, cx),
-            Some(command @ (Command::Less | Command::More)) => {
-                let by = if command == Command::Less { -1 } else { 1 };
-                match row.and_then(|row| row.turn(by)) {
-                    Some(act) => act(self, window, cx),
-                    None if row
-                        .is_some_and(|row| matches!(row.control, super::Control::Themes)) =>
-                    {
-                        let at = self.theme_at() as isize + by;
-                        if at >= 0 {
-                            self.use_theme(at as usize, cx);
-                        }
-                    }
-                    None => return Took::Text,
-                }
-            }
-            // Commands of the panes sleep here; the rest is text.
-            Some(_) => {}
-            None => return Took::Text,
-        }
-        Took::Yes
-    }
-
     fn walk(&mut self, by: isize, cx: &mut Context<Self>) {
-        let rows = |at: &usize| matches!(self.parts.get(*at), Some(super::Part::Row(_)));
-        let next = if by < 0 {
-            (0..self.at).rev().find(rows)
-        } else {
-            (self.at + 1..self.parts.len()).find(rows)
-        };
-        self.sure = None;
-        if let Some(next) = next {
+        self.sure = false;
+        if let Some(next) = self.next(self.at + usize::from(by > 0), by) {
             self.at = next;
             // The title above the first row belongs to it.
-            let first = !(0..next).any(|at| matches!(self.parts[at], super::Part::Row(_)));
+            let first = self.next(next, -1).is_none();
             self.scroll.scroll_to_item(if first { 0 } else { next });
         }
         self.refresh(cx);
     }
 
     fn next_section(&mut self, by: isize, window: &mut Window, cx: &mut Context<Self>) {
-        let all = Section::ALL;
-        let at = all.iter().position(|one| *one == self.section).unwrap_or(0);
-        let next = (at as isize + by).rem_euclid(all.len() as isize) as usize;
-        self.open(all[next], window, cx);
+        let count = Section::ALL.len() as isize;
+        let next = (self.section as isize + by).rem_euclid(count);
+        self.open(Section::ALL[next as usize], window, cx);
     }
 }

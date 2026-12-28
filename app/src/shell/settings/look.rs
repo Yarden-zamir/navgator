@@ -1,41 +1,25 @@
 //! Sections: how it looks, and how the list is ordered.
 
 use super::{
-    parts::{act, sign, title, Control, Part, Row},
-    Page,
+    parts::{act, show, show_folder, Control, Parts, Row},
+    Page, Section,
 };
 use crate::choice::{self, Choice, Pick};
 use gpui::{Context, SharedString};
 use navgator_core::{theme, world::Place};
-use serde_json::{json, Value};
+use serde_json::json;
 
 const SMALLEST: f32 = 8.;
 const BIGGEST: f32 = 40.;
 
-/// The values of a menu as a control: `name` is for the undo.
-fn choices(name: &'static str, all: Vec<Choice>) -> Control {
+/// What a menu for this setting has.
+fn with_choices(row: Row, all: Vec<Choice>) -> Row {
     let on = all.iter().position(|choice| choice.row.on).unwrap_or(0);
-    let all = all.into_iter().map(|choice| {
-        let label = choice.row.label.clone();
-        let what = format!("{name}: {label}");
-        let set = act(move |page, _, cx| {
-            if let Pick::Set(path, value) = &choice.pick {
-                page.set(&what, path, value.clone(), cx);
-            }
-        });
-        (label, set)
+    let values = all.into_iter().filter_map(|choice| match choice.pick {
+        Pick::Set(_, value) => Some((choice.row.label, value)),
+        _ => None,
     });
-    Control::Choice { all: all.collect(), on }
-}
-
-pub(super) fn switch(name: &'static str, path: &'static str, on: bool) -> Control {
-    Control::Switch {
-        on,
-        turn: act(move |page, _, cx| {
-            let what = format!("{name}: {}", if on { "off" } else { "on" });
-            page.set(&what, path, json!(!on), cx);
-        }),
-    }
+    row.choice(values.collect(), on)
 }
 
 /// `themes/reef.toml`
@@ -44,130 +28,110 @@ fn file(id: &str) -> String {
 }
 
 impl Page {
-    pub(super) fn look(&self) -> Vec<Part> {
+    pub(super) fn look(&self, parts: &mut Parts) {
         let look = &self.host.config().look;
-        let now = self.theme_at();
+        let theme = &self.themes.all[self.theme_at()];
         let mine = theme::find(&look.theme).is_none();
-        let faint = theme::faint(&self.themes.all[now]);
-        let about: SharedString = match faint.first() {
+        let faint = theme::faint(theme);
+        let about = match faint.first() {
             Some((name, dark, contrast)) if mine => {
                 let side = if *dark { "dark" } else { "light" };
                 format!("Hard to read when {side}: {name} has a contrast of {contrast:.1}, and 4.5 is good.")
-                    .into()
             }
-            _ => self.themes.all[now].about.clone().into(),
+            _ => theme.about.clone(),
         };
-        let mut themes = Row::new("look.theme", self.themes.all[now].name.clone())
+        let mut themes = Row::new("look.theme", theme.name.clone())
             .about(about)
             .words("theme colors copy new")
             .control(Control::Themes)
-            .more("Copy as a new theme", |page, _, cx| page.copy_theme(cx));
+            .more("Copy as a new theme", act(Self::copy_theme));
         if mine {
-            let id = look.theme.clone();
-            themes = themes.more("Open its file", move |page, _, cx| {
-                page.open_file(&file(&id), cx);
-            });
+            let name = file(&look.theme);
+            themes = themes.more("Open its file", act(move |page, cx| page.open_file(&name, cx)));
         }
-        if let Some(folder) = self.host.world().path(Place::Config, "themes") {
-            if self.themes.all.len() + self.themes.broken.len() > theme::builtin().len() {
-                themes = themes.more("Open the themes folder", move |page, _, cx| {
-                    page.open_folder(folder.clone(), cx);
-                });
-            }
+        let some = self.themes.all.len() + self.themes.broken.len() > theme::builtin().len();
+        let folder = self.host.world().path(Place::Config, "themes");
+        if let Some(folder) = folder.filter(|_| some) {
+            themes = themes.more("Open the themes folder", show_folder(folder));
         }
-        let mut parts = vec![title("Theme"), themes.into()];
-        parts.extend(self.themes.broken.iter().map(|(id, problem)| {
+        parts.title("Theme", "");
+        parts.row(themes);
+        for (id, problem) in &self.themes.broken {
             let name = file(id);
-            let mut row = Row::new(format!("theme:{id}"), format!("{id}.toml"))
-                .icon(sign("\u{f071}"))
+            let open = act(move |page, cx| page.open_file(&name, cx));
+            let row = Row::new(format!("theme:{id}"), format!("{id}.toml"))
+                .sign("\u{f071}")
                 .words("theme broken")
-                .control(Control::Button("Open the file".into()))
-                .enter(move |page, _, cx| page.open_file(&name, cx));
-            row.problem = Some(problem.clone());
-            row.into()
-        }));
+                .button("Open the file", open);
+            parts.row(Row { problem: Some(problem.clone()), ..row });
+        }
+
+        parts.title("Colors and sizes", "");
+        let mode = Row::new("look.mode", "Light or dark").words("mode system");
+        parts.row(with_choices(mode, choice::modes(look.mode)));
+        let density = Row::new("look.density", "Row height")
+            .about("Compact shows the most rows")
+            .words("density space margin padding compact");
+        parts.row(with_choices(density, choice::densities(look.density)));
         let size = look.size;
-        let zoomed: SharedString = if (self.zoom - 1.).abs() > 0.01 {
-            format!("The zoom makes it {:.0} % of this now", self.zoom * 100.).into()
-        } else {
-            "Everything grows with it".into()
+        let zoomed = match (self.zoom - 1.).abs() > 0.01 {
+            true => format!("The zoom makes it {:.0} % of this now", self.zoom * 100.),
+            false => "Everything grows with it".to_string(),
         };
-        let step = move |by: f32| {
-            act(move |page, _, cx| {
-                let size = (size + by).round().clamp(SMALLEST, BIGGEST);
-                let what = format!("Text size: {size}");
-                page.set(&what, "look.size", json!(size as i64), cx);
-            })
+        let step = |by: f32| {
+            let size = (size + by).round().clamp(SMALLEST, BIGGEST);
+            super::parts::set(format!("Text size: {size}"), "look.size".into(), json!(size as i64))
         };
-        parts.extend([
-            title("Colors and sizes"),
-            Row::new("look.mode", "Light or dark")
-                .words("mode system")
-                .control(choices("Light or dark", choice::modes(look.mode)))
-                .into(),
-            Row::new("look.density", "Row height")
-                .about("Compact shows the most rows")
-                .words("density space margin padding compact")
-                .control(choices("Row height", choice::densities(look.density)))
-                .into(),
+        let text = SharedString::from(size.to_string());
+        parts.row(
             Row::new("look.size", "Text size")
                 .about(zoomed)
                 .words("font zoom bigger smaller")
-                .control(Control::Step {
-                    text: format!("{size}").into(),
-                    less: step(-1.),
-                    more: step(1.),
-                })
-                .into(),
-        ]);
-        parts
+                .control(Control::Step { text, less: step(-1.), more: step(1.) }),
+        );
     }
 
-    pub(super) fn list(&self) -> Vec<Part> {
+    pub(super) fn list(&self, parts: &mut Parts) {
         let list = self.host.config().list;
-        vec![
-            title("Order"),
-            Row::new("list.sort", "Sort by")
-                .words("order recent name")
-                .control(choices("Sort by", choice::sorts(list.sort)))
-                .into(),
+        parts.title("Order", "");
+        let sort = Row::new("list.sort", "Sort by").words("order recent name");
+        parts.row(with_choices(sort, choice::sorts(list.sort)));
+        parts.row(
             Row::new("list.group", "Group by folder")
                 .about("Owner folders are the first level")
                 .words("owner tree")
-                .control(switch("Group by folder", "list.group", list.group))
-                .into(),
-            title("What is in it"),
-            Row::new("list.sources", "Sources")
-                .icon(sign(super::Section::Sources.icon()))
-                .about("Where the items come from")
-                .control(Control::Button("Show".into()))
-                .enter(|page, window, cx| page.open(super::Section::Sources, window, cx))
-                .into(),
-            Row::new("list.rules", "Rules")
-                .icon(sign(super::Section::Rules.icon()))
-                .about("What to hide, move or mark")
-                .control(Control::Button("Show".into()))
-                .enter(|page, window, cx| page.open(super::Section::Rules, window, cx))
-                .into(),
-        ]
+                .toggle(list.group),
+        );
+        parts.title("What is in it", "");
+        for (key, section, about) in [
+            ("list.sources", Section::Sources, "Where the items come from"),
+            ("list.rules", Section::Rules, "What to hide, move or mark"),
+        ] {
+            let row = Row::new(key, section.title()).sign(section.icon()).about(about);
+            parts.row(row.button("Show", show(section)));
+        }
     }
 
     // -------------------------------------------------------------- themes
 
     /// The place of the theme that holds now.
     pub(super) fn theme_at(&self) -> usize {
-        let config = self.host.config();
-        let id = &config.look.theme;
-        let all = &self.themes.all;
-        all.iter().position(|theme| theme.id.eq_ignore_ascii_case(id)).unwrap_or(0)
+        let id = &self.host.config().look.theme;
+        let mut all = self.themes.all.iter();
+        all.position(|theme| theme.id.eq_ignore_ascii_case(id)).unwrap_or(0)
+    }
+
+    pub(super) fn next_theme(&mut self, by: isize, cx: &mut Context<Self>) {
+        if let Some(at) = self.theme_at().checked_add_signed(by) {
+            self.use_theme(at, cx);
+        }
     }
 
     pub(super) fn use_theme(&mut self, at: usize, cx: &mut Context<Self>) {
-        let Some(theme) = self.themes.all.get(at) else {
-            return;
-        };
-        if at != self.theme_at() || theme.id != self.host.config().look.theme {
-            let (what, id) = (format!("Theme: {}", theme.name), Value::from(&*theme.id));
+        let theme = self.themes.all.get(at);
+        let other = theme.filter(|theme| theme.id != self.host.config().look.theme);
+        if let Some(theme) = other {
+            let (what, id) = (format!("Theme: {}", theme.name), json!(theme.id));
             self.set(&what, "look.theme", id, cx);
         }
     }
@@ -183,8 +147,8 @@ impl Page {
         let name = format!("{} copy", from.name);
         let written = theme::copy(&from, &id, &name)
             .and_then(|text| self.host.world().write(Place::Config, &file(&id), &text));
-        if !self.finish(written) {
-            return self.refresh(cx);
+        if self.did(written, cx).is_none() {
+            return;
         }
         self.themes.all.push(theme::Theme { id: id.clone(), name: name.clone(), ..from });
         self.set(&format!("Theme: {name}"), "look.theme", json!(id), cx);

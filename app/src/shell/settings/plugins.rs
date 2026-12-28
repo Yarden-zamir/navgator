@@ -2,117 +2,92 @@
 
 use super::{
     editor::Edit,
-    parts::{sign, title, Control, Part, Row},
-    Page,
+    parts::{edit, show_folder, Parts, Row},
+    Page, Section,
 };
-use crate::shell::form::{
-    plan::{Plan, Shape},
-    schema::plans,
-    words::count,
-};
+use crate::shell::form::words::count;
+use gpui::{Context, Window};
 use navgator_core::{plugin::Info, starter::FOLDER, user, world::Place};
-use serde_json::{Map, Value};
+use std::rc::Rc;
 
 impl Page {
-    pub(super) fn plugins(&mut self) -> Vec<Part> {
+    pub(super) fn plugins(&mut self, parts: &mut Parts) {
         self.look_what_plugins_bring();
         let all = self.host.plugins().filter(|info| info.id != user::ID);
         let (yours, ours): (Vec<_>, Vec<_>) = all.partition(|info| info.folder.is_some());
-        let mut parts = vec![title("Your plugins")];
-        parts.extend(yours.into_iter().map(|info| self.plugin_row(info).into()));
         let mut new = Row::new("add:plugin", "New plugin")
-            .icon(sign("\u{f067}"))
+            .sign("\u{f067}")
             .about("A folder with a manifest and a small program that works")
             .words("make write external program")
-            .control(Control::Button("Make…".into()))
-            .enter(|page, window, cx| {
-                let plan = Plan::new("id", "Name", Shape::Text)
-                    .hint("Letters, digits, - and _, such as ssh-fleet")
-                    .required();
-                page.edit(Edit::NewPlugin, vec![plan], Map::new(), window, cx);
-            });
+            .button("Make…", edit(Edit::NewPlugin));
         let world = self.host.world();
-        let some = world.list(Place::Config, FOLDER).is_ok_and(|all| !all.is_empty());
-        if some || self.host.plugins().any(|info| info.folder.is_some()) {
-            if let Some(folder) = world.path(Place::Config, FOLDER) {
-                new = new.more("Open the plugins folder", move |page, _, cx| {
-                    page.open_folder(folder.clone(), cx);
-                });
-            }
+        let some =
+            !yours.is_empty() || world.list(Place::Config, FOLDER).is_ok_and(|all| !all.is_empty());
+        if let Some(folder) = world.path(Place::Config, FOLDER).filter(|_| some) {
+            new = new.more("Open the plugins folder", show_folder(folder));
         }
-        parts.push(new.into());
-        parts.push(title("Built in"));
-        parts.extend(ours.into_iter().map(|info| self.plugin_row(info).into()));
-        parts
+        parts.title("Your plugins", "");
+        yours.into_iter().for_each(|info| parts.row(self.plugin_row(info)));
+        parts.row(new);
+        parts.title("Built in", "");
+        ours.into_iter().for_each(|info| parts.row(self.plugin_row(info)));
     }
 
     fn plugin_row(&self, info: Info) -> Row {
         let config = self.host.config();
         let brings = self.brings.get(&info.id).cloned().unwrap_or_default();
-        let sources = config.sources.iter();
-        let sources = sources.filter(|source| source.plugin == info.id).count();
-        let mut has = Vec::new();
-        match sources {
-            0 if info.source.is_some() => has.push("no source yet".to_string()),
-            0 => {}
-            some => has.push(count(some, "source")),
+        let sources = config.sources.iter().filter(|source| source.plugin == info.id).count();
+        let has = [
+            (sources, "source"),
+            (brings.previews.len(), "preview"),
+            (brings.actions.len(), "action"),
+        ];
+        let has = has.into_iter().filter(|(some, _)| *some > 0);
+        let mut has = has.map(|(some, word)| count(some, word)).collect::<Vec<_>>();
+        let lacks_source = sources == 0 && info.source.is_some();
+        if lacks_source {
+            has.insert(0, "no source yet".to_string());
         }
-        for (some, word) in [(brings.previews.len(), "preview"), (brings.actions.len(), "action")] {
-            if some > 0 {
-                has.push(count(some, word));
-            }
-        }
-        let names = brings.actions.values().cloned().collect::<Vec<_>>();
-        let words = format!("plugin {} {}", info.id, names.join(" "));
-        let mut row = Row::new(format!("plugin:{}", info.id), info.name.clone())
-            .icon(info.icon.clone().or_else(|| sign("\u{f1e6}")))
-            .about(info.about.clone())
+        let names = brings.actions.into_values().collect::<Vec<_>>();
+        let mut row = Row::new(format!("plugin:{}", info.id), info.name)
+            .sign("\u{f1e6}")
+            .icon(info.icon)
+            .about(info.about)
             .value(has.join(" · "))
-            .words(words);
-        if let Some(schema) = &info.settings {
-            let (id, plans) = (info.id.clone(), plans(schema));
-            row = row.control(Control::Button("Change".into())).enter(move |page, window, cx| {
-                let config = page.host.config();
-                let old = config.plugins.get(&id).and_then(Value::as_object);
-                let old = old.cloned().unwrap_or_default();
-                page.edit(Edit::Plugin(id.clone()), plans.clone(), old, window, cx);
-            });
+            .words(format!("plugin {} {}", info.id, names.join(" ")));
+        if let Some(folder) = info.folder {
+            let open = show_folder(folder);
+            row = row.more("Open its folder", open.clone()).enter(open);
         }
-        if let Some(folder) = info.folder.clone() {
-            let open = folder.clone();
-            row = row.more("Open its folder", move |page, _, cx| {
-                page.open_folder(open.clone(), cx);
-            });
-            if row.enter.is_none() {
-                row = row.enter(move |page, _, cx| page.open_folder(folder.clone(), cx));
-            }
+        if info.settings.is_some() {
+            row = row.button("Change", edit(Edit::Plugin(info.id.clone())));
         }
-        if sources == 0 && info.source.is_some() && info.problem.is_none() {
-            let id = info.id.clone();
-            row = row.more("Add a source", move |page, window, cx| {
-                page.open(super::Section::Sources, window, cx);
-                page.select(&format!("add:{id}"), cx);
-                page.edit_source(None, &id, window, cx);
-            });
+        if lacks_source && info.problem.is_none() {
+            let id = info.id;
+            let add =
+                Rc::new(move |page: &mut Self, window: &mut Window, cx: &mut Context<Self>| {
+                    page.open(Section::Sources, window, cx);
+                    page.select(&format!("add:{id}"), cx);
+                    page.edit(Edit::source(&id), window, cx);
+                });
+            row = row.more("Add a source", add);
         }
-        row.problem = info.problem;
-        row
+        Row { problem: info.problem, ..row }
     }
 
     /// The names of all that a plugin brings, for the open form.
-    pub(super) fn brought(&self, id: &str) -> Vec<(&'static str, String)> {
-        let Some(brings) = self.brings.get(id) else {
-            return Vec::new();
-        };
-        let previews = brings.previews.values().filter(|name| !name.is_empty());
-        [
-            ("Previews", previews.cloned().collect::<Vec<_>>()),
-            ("Actions", brings.actions.values().cloned().collect()),
-            ("Creates", brings.creators.values().cloned().collect()),
-        ]
-        .into_iter()
-        .filter(|(_, all)| !all.is_empty())
-        .map(|(name, all)| (name, all.join(", ")))
-        .collect()
+    pub(super) fn brought(&self, edit: &Edit) -> Vec<(&'static str, String)> {
+        let Edit::Plugin(id) = edit else { return Vec::new() };
+        let Some(brings) = self.brings.get(id) else { return Vec::new() };
+        let names = [
+            ("Previews", &brings.previews),
+            ("Actions", &brings.actions),
+            ("Creates", &brings.creators),
+        ];
+        let names = names.map(|(what, all)| {
+            let all = all.values().filter(|name| !name.is_empty()).cloned();
+            (what, all.collect::<Vec<_>>().join(", "))
+        });
+        names.into_iter().filter(|(_, all)| !all.is_empty()).collect()
     }
 }

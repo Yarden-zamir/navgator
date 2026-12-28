@@ -498,7 +498,7 @@ impl Shell {
     pub(super) fn stop_recording(&self, cx: &mut Context<Self>) {
         if let Some(page) = self.settings() {
             page.update(cx, |page, cx| {
-                page.stop_recording();
+                page.stop_recording(cx);
                 cx.notify();
             });
         }
