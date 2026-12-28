@@ -31,6 +31,8 @@ impl Desk {
     fn new() -> Self {
         let desk = Self(tempdir().unwrap());
         fs::create_dir(desk.path("bin")).unwrap();
+        // kitshn has its checkouts below "Application Support".
+        std::os::unix::fs::symlink(root(), desk.path("a checkout")).unwrap();
         desk
     }
     /// The remote has v1.2.0 and one change after it.
@@ -61,8 +63,8 @@ impl Desk {
             .args(["-c", script])
             .current_dir(self.0.path())
             .env("PATH", path)
-            .env("ROOT", root())
-            .env("S", root().join(".github/scripts"))
+            .env("ROOT", self.path("a checkout"))
+            .env("S", self.path("a checkout/.github/scripts"))
             .env("HOME", self.0.path())
             .env("GIT_CONFIG_GLOBAL", "/dev/null")
             .env("GIT_CONFIG_NOSYSTEM", "1")
@@ -82,7 +84,7 @@ impl Desk {
     }
 }
 
-const BUMP: &str = "cd work && bash $S/bump-version.sh navgator";
+const BUMP: &str = "cd work && bash \"$S/bump-version.sh\" navgator";
 
 #[test]
 fn a_version_and_its_tag_arrive_together_or_not_at_all() {
@@ -93,7 +95,7 @@ fn a_version_and_its_tag_arrive_together_or_not_at_all() {
     desk.fails(BUMP);
     assert_eq!(desk.ok("git -C remote.git rev-parse main"), before);
     fs::remove_file(hook).unwrap();
-    desk.ok("git clone -q remote.git again && cd again && bash $S/bump-version.sh navgator");
+    desk.ok("git clone -q remote.git again && cd again && bash \"$S/bump-version.sh\" navgator");
     assert_eq!(
         desk.ok("git -C remote.git rev-parse main"),
         desk.ok("git -C remote.git rev-parse v1.2.1")
@@ -121,7 +123,7 @@ fn other_tags_are_no_releases() {
     desk.ok(
         "cd work && for tag in version-test v9 v1.2.4-rc.1 v1.2.3.4 v01.3.0; do git tag $tag; done",
     );
-    let notes = desk.ok("cd work && git tag v1.2.1 && bash $S/release-notes.sh v1.2.1");
+    let notes = desk.ok("cd work && git tag v1.2.1 && bash \"$S/release-notes.sh\" v1.2.1");
     assert!(notes.contains("Changes since v1.2.0."), "{notes}");
     desk.ok("cd work && git tag -d v1.2.1");
     let said = desk.ok(BUMP);
@@ -131,7 +133,8 @@ fn other_tags_are_no_releases() {
 #[test]
 fn only_the_tag_of_its_own_version_is_built() {
     let desk = Desk::released();
-    let check = |tag: &str| format!("cd work && . $S/release-tags.sh && check_release_tag {tag}");
+    let check =
+        |tag: &str| format!("cd work && . \"$S/release-tags.sh\" && check_release_tag {tag}");
     desk.ok(&check("v1.2.0"));
     for tag in [
         "v1.2.0-rc.1",
@@ -182,7 +185,7 @@ fn checks(desk: &Desk, web: &str, main: &str) {
 /// What the end of the Mac starts, and what the end of the browser build does.
 const AFTER_MAC: &str = "\"web / build\" \"kitshn / main?\"";
 const AFTER_WEB: &str = "\"web / build\" \"kitshn / main\"";
-const VERSION: &str = "cd work && GITHUB_REPOSITORY=acorn/ferry SHA=${SHA:-$(git rev-parse HEAD)} bash $S/make-version.sh";
+const VERSION: &str = "cd work && GITHUB_REPOSITORY=acorn/ferry SHA=${SHA:-$(git rev-parse HEAD)} bash \"$S/make-version.sh\"";
 
 #[test]
 fn a_version_needs_the_mac_and_the_browser_build() {
@@ -283,7 +286,7 @@ esac
 "#;
 
 const PUBLISH: &str =
-    "cd work && bash $S/publish-release.sh v1.2.0 ../dist/one.tar.gz ../dist/two.zip";
+    "cd work && bash \"$S/publish-release.sh\" v1.2.0 ../dist/one.tar.gz ../dist/two.zip";
 
 fn shop() -> Desk {
     let desk = Desk::released();
@@ -351,7 +354,7 @@ fn the_shell_goes_to_exactly_what_was_picked() {
     let script = r#"
 zle() { [[ $1 == accept-line ]] && accepted=1; return 0 }
 navgator() { print -r -- "$@" >>asked; printf '%s\n' "$answer"; return $code }
-source $ROOT/scripts/navgator.zsh
+source "$ROOT/scripts/navgator.zsh"
 start=$PWD
 for answer in ferry $'ferry\n' $'\nferry' 'a b' "it's"; do
   mkdir -p -- $start/$answer

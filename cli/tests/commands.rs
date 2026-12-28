@@ -13,6 +13,13 @@ use std::{
 use tempfile::{tempdir_in, TempDir};
 
 struct Home(TempDir);
+fn patient(manifest: &Path) {
+    let text = fs::read_to_string(manifest).unwrap();
+    let limit = text.lines().find(|line| line.starts_with("timeout_ms"));
+    let text = text.replace(limit.expect("it has a limit"), "timeout_ms = 300000");
+    fs::write(manifest, text).unwrap();
+}
+
 impl Home {
     fn new() -> Self {
         // The path of a socket has 104 letters at most, and the usual folder of
@@ -48,6 +55,13 @@ impl Home {
             String::from_utf8_lossy(&out.stderr)
         );
         String::from_utf8(out.stdout).unwrap().trim_end().to_owned()
+    }
+    /// Make a new plugin. How fast it answers says how busy this Mac is, and
+    /// nothing about the command, so it gets all the time that it needs.
+    fn plugin(&self, id: &str) -> String {
+        let dir = self.ok(&["plugin", "new", id]);
+        patient(&Path::new(&dir).join("plugin.toml"));
+        dir
     }
     fn json(&self, args: &[&str]) -> Value {
         serde_json::from_str(&self.ok(args)).unwrap()
@@ -90,7 +104,7 @@ fn config_edits_preserve_comments_and_defaults() {
 fn scaffold_scan_mark_and_run() {
     let h = Home::new();
     h.fails(&["plugin", "new", "../escape"]);
-    let dir = h.ok(&["plugin", "new", "acorn"]);
+    let dir = h.plugin("acorn");
     h.fails(&["plugin", "new", "acorn"]);
     assert_eq!(h.json(&["plugin", "check", &dir])["id"], "acorn");
     assert!(h
@@ -191,7 +205,13 @@ fn fleet_never_uses_real_ssh() {
     let fleet = Path::new(env!("CARGO_MANIFEST_DIR")).join("../plugins/ssh-fleet");
     let plugins = h.path().join("config/plugins");
     fs::create_dir(&plugins).unwrap();
-    symlink(&fleet, plugins.join("ssh-fleet")).unwrap();
+    let copy = h.path().join("fleet");
+    fs::create_dir(&copy).unwrap();
+    for file in ["plugin.toml", "fleet.rb"] {
+        fs::copy(fleet.join(file), copy.join(file)).unwrap();
+    }
+    patient(&copy.join("plugin.toml"));
+    symlink(&copy, plugins.join("ssh-fleet")).unwrap();
     fs::create_dir(h.path().join(".ssh")).unwrap();
     fs::write(
         h.path().join(".ssh/config"),
@@ -260,7 +280,7 @@ fn source_options_reach_a_real_repo_and_a_crash_retains_it() {
         .status()
         .unwrap()
         .success());
-    let dir = h.ok(&["plugin", "new", "fixture"]);
+    let dir = h.plugin("fixture");
     let script = Path::new(&dir).join("main.rb");
     fs::write(
         &script,
@@ -311,7 +331,7 @@ end
 #[test]
 fn checking_and_listing_read_only_the_manifest() {
     let home = Home::new();
-    let dir = home.ok(&["plugin", "new", "acorn"]);
+    let dir = home.plugin("acorn");
     let dir = Path::new(&dir);
     fs::write(dir.join("main.rb"), "File.write('ran', 'yes')").unwrap();
     let manifest = dir.join("plugin.toml");
@@ -396,7 +416,7 @@ fn a_new_user_makes_a_worktree_of_a_plain_clone() {
 /// Two actions, of which the first hands over to the second. `one` and `two`
 /// are their lines in the manifest.
 fn chain(h: &Home, one: &str, two: &str) {
-    let dir = h.ok(&["plugin", "new", "acorn"]);
+    let dir = h.plugin("acorn");
     let file = |name: &str| Path::new(&dir).join(name);
     let mut manifest = fs::read_to_string(file("plugin.toml")).unwrap();
     for (id, more) in [("one", one), ("two", two)] {
@@ -525,7 +545,7 @@ fn config_edits_of_two_programs_add_up() {
 #[test]
 fn text_never_shows_the_id_of_something_else() {
     let h = Home::new();
-    let dir = h.ok(&["plugin", "new", "acorn"]);
+    let dir = h.plugin("acorn");
     h.ok(&["source", "add", "acorn"]);
     let script = |item: Value| {
         let put = json!({"put": [{"id": "acorn:a b", "name": "Plain", "kind": "repo"}, item]});
@@ -583,7 +603,7 @@ fn words_that_look_like_options_stay_words() {
         job.join().unwrap(),
         ["--fresh", "--fresh", "--fresh", "--", "a --fresh"]
     );
-    h.ok(&["plugin", "new", "acorn"]);
+    h.plugin("acorn");
     h.ok(&["source", "add", "acorn"]);
     let id = "acorn:acorn";
     let note = |args: &[&str]| {
