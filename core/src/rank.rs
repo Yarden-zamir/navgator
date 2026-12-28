@@ -38,7 +38,7 @@ pub struct Match {
 /// Score an entry. `None` when a word is nowhere in it. With `typos`, a word
 /// may also be close to one of its names.
 pub fn score(entry: &Entry, words: &[Word<'_>], typos: bool, now: i64) -> Option<Match> {
-    let mut all = Match { score: base(entry, now), hits: Vec::new(), own: words.is_empty() };
+    let mut all = Match { own: words.is_empty(), ..Match::default() };
     for word in words {
         let mut best = None;
         for (at, place) in places(entry).enumerate() {
@@ -58,6 +58,7 @@ pub fn score(entry: &Entry, words: &[Word<'_>], typos: bool, now: i64) -> Option
         }
         all.score += best?;
     }
+    all.score += base(entry, now);
     all.hits = merged(all.hits);
     Some(all)
 }
@@ -184,9 +185,11 @@ fn find_letters<L: Letter>(word: &[L], text: &[L], fit: Fit) -> Option<Match> {
 fn run<L: Letter>(word: &[L], text: &[L]) -> Option<(usize, i32)> {
     let size = word.len() as i32;
     let spare = text.len().checked_sub(word.len())?;
-    let runs = text.windows(word.len()).enumerate();
-    let runs =
-        runs.filter(|(_, here)| here.iter().zip(word).all(|(here, letter)| here.is(*letter)));
+    let first = word.first()?.low();
+    let runs = text.windows(word.len()).enumerate().filter(|(_, here)| {
+        // Most places end at the first letter, and that has to be fast.
+        here[0].low() == first && here.iter().zip(word).all(|(here, letter)| here.is(*letter))
+    });
     let scores = runs.map(|(start, here)| {
         let same_case = here.iter().zip(word).filter(|(here, letter)| here == letter).count();
         let place = match start {
@@ -204,6 +207,11 @@ fn run<L: Letter>(word: &[L], text: &[L]) -> Option<(usize, i32)> {
 /// The best places for the letters in order, and their score. Letters side by
 /// side count most, then those that start a word. A gap costs.
 fn align<L: Letter>(word: &[L], text: &[L]) -> Option<(i32, Vec<Range<usize>>)> {
+    // Most texts do not have all letters, and that has to be fast.
+    let mut rest = text.iter();
+    if !word.iter().all(|letter| rest.any(|here| here.is(*letter))) {
+        return None;
+    }
     // For each letter, all places where it can stand: the place, the best score
     // up to there, and the one of the letter before that leads to it.
     let mut rows = Vec::<Vec<(usize, i32, usize)>>::new();
@@ -225,10 +233,7 @@ fn align<L: Letter>(word: &[L], text: &[L]) -> Option<(i32, Vec<Range<usize>>)> 
             };
             Some((at, score + 16 + 24 * starts + 2 * i32::from(here == letter), from))
         });
-        let row = row.collect::<Vec<_>>();
-        if row.is_empty() {
-            return None;
-        }
+        let row = row.collect();
         rows.push(row);
     }
     let ends = rows.last()?.iter().enumerate();
