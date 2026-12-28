@@ -731,6 +731,15 @@ fn commands_are_for_the_preview_with_the_keyboard(ui: &mut Ui) {
     assert_eq!(pane(ui), PaneId::Below);
     assert!(copy(ui).contains("tidepool"));
     assert_eq!(act(ui), "tidepool");
+    // News about it counts at once, not after the next move.
+    let id = ui.with(|shell, _, _| shell.target.as_ref().map(|item| item.id.clone()));
+    let tags = Some(vec!["fresh".to_string()]);
+    ui.host
+        .mark(&id.expect("a target"), |mark| mark.tags.clone_from(&tags))
+        .expect("it saves");
+    ui.settle();
+    let now = ui.with(|shell, _, _| shell.target.as_ref().map(|item| item.tags.clone()));
+    assert_eq!(now, tags);
     ui.keys("shift-tab");
     assert_ne!(act(ui), "tidepool");
     assert!(copy(ui).contains("lantern"));

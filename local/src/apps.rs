@@ -336,19 +336,34 @@ fn lock(state: &Mutex<State>) -> MutexGuard<'_, State> {
 
 /// Ask macOS, and keep the answer. Whether it is another one.
 fn look_again(world: &dyn World, state: &Mutex<State>) -> bool {
-    let settings = lock(state).settings.clone();
-    let found = look(&settings);
-    let saved = found.iter().map(Found::save).collect::<Vec<_>>();
+    look_with(world, state, look)
+}
+
+fn look_with(
+    world: &dyn World,
+    state: &Mutex<State>,
+    look: impl Fn(&Settings) -> Vec<Found>,
+) -> bool {
+    let mut settings = lock(state).settings.clone();
+    let (saved, news) = loop {
+        let found = look(&settings);
+        let mut state = lock(state);
+        // Other settings can name another app, and nobody else looks now.
+        if state.settings != settings {
+            settings = state.settings.clone();
+            continue;
+        }
+        let saved = found.iter().map(Found::save).collect::<Vec<_>>();
+        let news = state.apps != found;
+        state.apps = found;
+        state.looked = Some(Instant::now());
+        state.looking = false;
+        break (saved, news);
+    };
     // Without the file, the next start only knows less for a moment.
     if let Ok(text) = serde_json::to_string(&saved) {
         let _ = world.write(Place::Cache, LIST, &text);
     }
-    let mut state = lock(state);
-    let news = state.apps != found;
-    state.apps = found;
-    // With other settings since then, this answer is old already.
-    state.looked = (state.settings == settings).then(Instant::now);
-    state.looking = false;
     news
 }
 
@@ -566,6 +581,33 @@ mod tests {
         let mut item = Item::new(ItemId::path("/"), kind::REPO, "acorn");
         item.path = Some("/".to_string());
         item
+    }
+
+    #[test]
+    fn settings_that_change_during_a_look_get_another_one() {
+        use std::cell::Cell;
+        let folder = tempfile::tempdir().expect("a folder");
+        let place = |name| folder.path().join(name);
+        let world =
+            crate::world::Mac::at(place("."), place("config"), place("user"), place("cache"));
+        let state = Mutex::new(State {
+            settings: Settings::default(),
+            apps: Vec::new(),
+            looked: None,
+            looking: true,
+        });
+        let looks = Cell::new(0);
+        let news = look_with(&world, &state, |settings| {
+            looks.set(looks.get() + 1);
+            if looks.get() == 1 {
+                lock(&state).settings.first = vec!["zed".to_string()];
+            }
+            let zed = settings.first.contains(&"zed".to_string());
+            mac(if zed { &["Zed"] } else { &["Kitty"] }, &[])
+        });
+        let state = lock(&state);
+        assert!(news && state.looked.is_some() && !state.looking);
+        assert_eq!((looks.get(), state.apps[0].name.as_str()), (2, "Zed"));
     }
 
     #[test]

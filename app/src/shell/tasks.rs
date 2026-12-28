@@ -9,6 +9,7 @@ use navgator_core::{
     plugin::{Action, Cancel, Effect, Event, Outcome, Step, Values, APP},
     problem::Problem,
     remote::Reply,
+    user,
 };
 use std::{sync::Arc, time::Duration};
 
@@ -70,11 +71,18 @@ impl Shell {
     /// Ask what the action needs to know, then run it.
     pub fn start(
         &mut self,
-        action: Action,
+        mut action: Action,
         item: Option<Arc<Item>>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if action.plugin == user::ID {
+            // It runs as the config has it now, so it asks what that asks.
+            let config = self.host.config();
+            if let Some(now) = config.actions.iter().find(|one| one.id == action.id) {
+                action.confirm.clone_from(&now.confirm);
+            }
+        }
         if action.plugin == APP {
             // A way out of a problem that the app itself knows.
             let command = Command::ALL.iter().find(|one| one.id() == action.id);

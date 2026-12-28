@@ -6,6 +6,7 @@ use crate::{
     shell::{PaneId, Section},
     ui::{Does, Ui},
 };
+use gpui::SharedString;
 use navgator_core::{
     command::{Command, Where},
     config::{Config, Density, Mode, Sort},
@@ -92,6 +93,16 @@ impl Choice {
                 ..MenuRow::default()
             },
             pick: Pick::Does(does),
+        }
+    }
+
+    /// The same one in a newer list.
+    pub fn id(&self) -> SharedString {
+        match &self.pick {
+            Pick::Does(does) => does.id(),
+            Pick::Run(action, _) => format!("{}/{}", action.plugin, action.id).into(),
+            Pick::Set(key, value) => format!("{key}={value}").into(),
+            _ => self.row.label.clone(),
         }
     }
 

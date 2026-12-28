@@ -272,21 +272,21 @@ impl PreviewPane {
 
     // --------------------------------------------------------------- shell
 
+    /// Take the news about the pinned item. A source that lost it takes nothing
+    /// away.
+    pub fn renew_pinned(&mut self) {
+        let Some(pinned) = &self.pinned else { return };
+        let news = self.host.catalog();
+        let news = news.get(&pinned.id).map(|entry| &entry.item);
+        if let Some(news) = news.filter(|news| **news != **pinned) {
+            self.pinned = Some(Arc::new(news.clone()));
+        }
+    }
+
     /// The selection moved, or the selected item has news.
     pub fn show(&mut self, item: Option<Arc<Item>>, _: &mut Window, cx: &mut Context<Self>) {
-        let item = match &self.pinned {
-            // Only news about it. A source that lost it takes nothing away.
-            Some(pinned) => {
-                let news = self.host.catalog();
-                let news = news.get(&pinned.id).map(|entry| &entry.item);
-                let news = news.filter(|news| **news != **pinned).cloned();
-                if let Some(news) = news {
-                    self.pinned = Some(Arc::new(news));
-                }
-                self.pinned.clone()
-            }
-            None => item,
-        };
+        self.renew_pinned();
+        let item = self.pinned.clone().or(item);
         if self.visible {
             self.look_at(item, cx);
         } else {

@@ -1,6 +1,8 @@
 //! What each command does.
 
-use super::{overlay::is_about_items, settings, Overlay, PaneId, Request, Section, Shell};
+use super::{
+    overlay::is_about_items, settings, News, Overlay, PaneId, Request, Section, Shell, LEARNS,
+};
 use crate::{
     choice::{self, Pick},
     ui::Does,
@@ -560,28 +562,46 @@ impl Shell {
                     let problem = Problem::new(format!("There is no item {id}"));
                     return answer(Reply::Failed(problem));
                 };
-                match self.host.actions(&item).into_iter().next() {
-                    Some(action) => {
-                        // It has something to ask, so the user must see it.
-                        if action.confirm.is_some() || !action.fields.is_empty() {
-                            if matches!(self.overlay, Some(Overlay::Form(_) | Overlay::Create(_))) {
-                                let problem = Problem::new(format!("Cannot open {}", item.name))
-                                    .because("Another form is open in navgator.");
-                                return answer(Reply::Failed(problem));
-                            }
-                            self.show(window, cx);
-                        }
-                        self.start(action, Some(item), window, cx);
-                        answer(Reply::Opened);
-                    }
-                    None => {
-                        let problem = Problem::new(format!("Nothing can open {}", item.name));
-                        answer(Reply::Failed(problem));
-                    }
-                }
+                let id = self.next_id();
+                self.opening.insert(id, (Arc::clone(&item), answer));
+                let send = self.news.clone();
+                self.host.learn_then(&item, move || {
+                    // Nobody waits when the window is gone.
+                    let _ = send.send(News::Learned(id));
+                });
+                // A plugin can wait for macOS. Then what is known counts.
+                cx.spawn_in(window, async move |this, cx| {
+                    cx.background_executor().timer(LEARNS).await;
+                    let _ = this.update_in(cx, |this, window, cx| {
+                        this.open_learned(id, window, cx);
+                    });
+                })
+                .detach();
             }
             Request::Quit => self.quit(window, cx),
         }
+    }
+
+    /// Open what a shell asked for, as Enter does.
+    pub(super) fn open_learned(&mut self, id: u64, window: &mut Window, cx: &mut Context<Self>) {
+        let Some((item, answer)) = self.opening.remove(&id) else {
+            return;
+        };
+        let Some(action) = self.host.actions(&item).into_iter().next() else {
+            let problem = Problem::new(format!("Nothing can open {}", item.name));
+            return answer(Reply::Failed(problem));
+        };
+        // It has something to ask, so the user must see it.
+        if action.confirm.is_some() || !action.fields.is_empty() {
+            if matches!(self.overlay, Some(Overlay::Form(_) | Overlay::Create(_))) {
+                let problem = Problem::new(format!("Cannot open {}", item.name))
+                    .because("Another form is open in navgator.");
+                return answer(Reply::Failed(problem));
+            }
+            self.show(window, cx);
+        }
+        self.start(action, Some(item), window, cx);
+        answer(Reply::Opened);
     }
 
     /// Select the item of a path from outside.
