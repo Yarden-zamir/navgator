@@ -386,8 +386,12 @@ pub fn hash(text: &str) -> u64 {
 
 #[cfg(test)]
 mod tests {
-    use super::super::tape::{desk, reply, Tape};
+    use super::super::tape::{reply, Room};
     use super::*;
+
+    fn get(room: &Room, path: &str) -> Result<Value, Fault> {
+        room.github.api.about("No page", &Cancel::default()).get(path)
+    }
 
     fn cause(fault: &Fault) -> &str {
         fault.problem.cause.as_deref().unwrap_or_default()
@@ -395,104 +399,85 @@ mod tests {
 
     #[test]
     fn an_answer_that_did_not_change_is_not_sent_again() {
-        let tape = Tape::default();
-        tape.on("repos/acorn/tidepool", |call| match &call.etag {
-            None => {
-                let mut reply = reply(200, r#"{"name":"tidepool"}"#);
-                reply.heads.push(("etag".to_string(), "\"1\"".to_string()));
-                reply
-            }
-            Some(_) => reply(304, ""),
+        let room = Room::new();
+        room.on("x", |call| match call.etag.as_deref() {
+            None => reply(200, r#"{"name":"tidepool"}"#).with("etag", "7"),
+            Some("7") => reply(304, ""),
+            other => panic!("no such version: {other:?}"),
         });
-        let (api, desk) = desk(&tape);
-        let ask = || api.about("No page", &Cancel::default()).get("repos/acorn/tidepool");
-        let first = ask().expect("an answer");
-        let is_young = || api.young::<Value>("repos/acorn/tidepool", YOUNG).is_some();
+        let is_young = || room.github.api.young::<Value>("x", YOUNG).is_some();
+        let first = get(&room, "x").expect("an answer");
         assert!(is_young());
-        desk.wait(YOUNG);
+        room.wait(YOUNG);
         assert!(!is_young());
-        assert_eq!(ask().expect("the kept answer"), first);
-        assert_eq!(tape.calls().len(), 2);
-        assert_eq!(tape.calls()[1].etag.as_deref(), Some("\"1\""));
+        assert_eq!(get(&room, "x"), Ok(first));
         assert!(is_young());
     }
 
     #[test]
     fn after_the_limit_nothing_is_asked_until_it_ends() {
-        let tape = Tape::default();
-        let until = desk(&tape).0.now() + 600;
-        tape.on("graphql", move |_| {
-            let mut reply = reply(
-                200,
-                r#"{"errors":[{"type":"RATE_LIMITED","message":"API rate limit exceeded"}]}"#,
-            );
-            reply.heads = vec![
-                ("x-ratelimit-remaining".to_string(), "0".to_string()),
-                ("x-ratelimit-reset".to_string(), until.to_string()),
-            ];
-            reply
+        let room = Room::new();
+        let until = room.github.api.now() + 600;
+        room.on("graphql", move |_| {
+            let body = r#"{"errors":[{"type":"RATE_LIMITED","message":"No"}]}"#;
+            let reply = reply(200, body).with("x-ratelimit-remaining", 0);
+            reply.with("x-ratelimit-reset", until)
         });
-        tape.on("user", |_| reply(200, "{}"));
-        let (api, desk) = desk(&tape);
-        let ask = || api.about("No list", &Cancel::default()).graph("{x}", Value::Null, "/x");
+        room.says("user", json!({}));
+        let cancel = Cancel::default();
+        let ask = || room.github.api.about("No list", &cancel).graph("{x}", Value::Null, "/x");
         let fault = ask().expect_err("limited");
         assert_eq!(cause(&fault), "GitHub takes no more requests for 10 minutes");
         assert!(fault.problem.again);
         ask().expect_err("still limited");
-        assert_eq!(tape.calls().len(), 1);
-        let other = api.about("x", &Cancel::default()).get("user");
-        assert!(other.is_ok(), "the other limit is open");
-        desk.wait(601);
+        get(&room, "user").expect("the other limit is open");
+        assert_eq!(room.calls().len(), 2);
+        room.wait(601);
         ask().expect_err("asked again");
-        assert_eq!(tape.calls().len(), 3);
+        assert_eq!(room.calls().len(), 1);
     }
 
     #[test]
     fn each_refusal_has_its_reason_and_a_way_out() {
-        let tape = Tape::default();
-        let (api, _) = desk(&tape);
-        let mut sso = reply(403, r#"{"message":"Resource protected by SAML"}"#);
-        sso.heads.push((
-            "x-github-sso".to_string(),
-            "required; url=https://github.com/orgs/ferry/sso?x=1".to_string(),
-        ));
-        let taken = r#"{"message":"Repository creation failed.","errors":[{"message":"name already exists on this account"}]}"#;
-        let cases = [
+        let room = Room::new();
+        let sso = "required; url=https://github.com/orgs/ferry/sso?x=1";
+        let sso = reply(403, r#"{"message":"No"}"#).with("x-github-sso", sso);
+        let taken = r#"{"message":"No repo.","errors":[{"message":"name already exists"}]}"#;
+        let refused = |room: &Room, reason: &str, way: Option<&str>| {
+            let fault = get(room, "x").expect_err("no");
+            assert_eq!(fault.problem.title, "No page");
+            assert!(cause(&fault).contains(reason), "{fault:?}");
+            let fix = fault.problem.fixes.first();
+            assert!(fix.is_none_or(|fix| fix.plugin == "github"));
+            assert_eq!(fix.map(|fix| fix.id.as_str()), way, "{reason}");
+        };
+        for (answer, reason, way) in [
             (reply(401, "{}"), "signed out", Some("sign-in")),
             (sso, "single sign-on", Some("open-url")),
             (reply(404, "{}"), "not there", None),
             (reply(502, "<html>"), "trouble (502)", Some("open-url")),
-            (reply(422, taken), "name already exists", None),
-        ];
-        for (answer, reason, id) in cases {
-            tape.on("x", move |_| answer.clone());
-            let fault = api.about("No page", &Cancel::default()).get("x").expect_err("no");
-            assert_eq!(fault.problem.title, "No page");
-            assert!(cause(&fault).contains(reason), "{fault:?}");
-            let fixes = &fault.problem.fixes;
-            assert_eq!(fixes.first().map(|fix| fix.id.as_str()), id);
-            assert!(fixes.iter().all(|fix| fix.plugin == "github"));
+            (reply(422, taken), "No repo.: name already exists", None),
+        ] {
+            room.on("x", move |_| answer.clone());
+            refused(&room, reason, way);
         }
-        let broken =
-            [(Broken::NoProgram("gh".to_string()), "install"), (Broken::SignedOut, "sign-in")];
-        for (broken, id) in broken {
-            tape.break_with(Some(broken));
-            let fault = api.about("No page", &Cancel::default()).get("x").expect_err("no");
-            assert_eq!(fault.problem.fixes[0].id, id);
-        }
+        room.break_with(Broken::NoProgram("gh".to_string()));
+        refused(&room, "not installed (gh)", Some("install"));
+        room.break_with(Broken::SignedOut);
+        refused(&room, "signed out", Some("sign-in"));
     }
 
     #[test]
     fn half_an_answer_keeps_its_good_half() {
-        let tape = Tape::default();
-        tape.on("graphql", |_| {
-            reply(
-                200,
-                r#"{"data":{"a":{"b":1,"c":null}},"errors":[{"type":"NOT_FOUND","path":["a","c"],"message":"no c"}]}"#,
-            )
-        });
-        let (api, _) = desk(&tape);
-        let half = api.about("No list", &Cancel::default()).graph("{a{b c}}", Value::Null, "/a");
-        assert_eq!(half, Ok(json!({"b": 1, "c": null})));
+        let room = Room::new();
+        let errors = json!([{"type": "NOT_FOUND", "message": "no c"}]);
+        let ask = |data: Value| {
+            room.says("graphql", json!({"data": data, "errors": errors}));
+            room.github.api.about("No list", &Cancel::default()).graph("{a}", Value::Null, "/a")
+        };
+        assert_eq!(ask(json!({"a": {"b": 1, "c": null}})), Ok(json!({"b": 1, "c": null})));
+        for nothing in [json!({"a": null}), Value::Null] {
+            assert!(ask(nothing).is_err_and(|fault| fault.why == Why::Missing));
+        }
     }
 }

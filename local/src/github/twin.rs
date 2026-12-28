@@ -132,20 +132,18 @@ mod tests {
 
     #[test]
     fn only_what_a_preview_asks_has_a_twin() {
-        for path in [
-            "repos/acorn/tidepool",
-            "repos/acorn/tidepool/readme",
-            "repos/acorn/tidepool/commits/feat%2Fmoon/check-runs?per_page=100",
-            "repos/acorn/tidepool/commits/HEAD/status?per_page=100",
+        for (path, at) in [
+            ("repos/acorn/tidepool", None),
+            ("repos/acorn/tidepool/readme", None),
+            ("repos/acorn/tidepool/commits/feat%2Fmoon/check-runs?per_page=100", Some("feat/moon")),
+            ("repos/acorn/tidepool/commits/HEAD/status?per_page=100", Some("HEAD")),
         ] {
-            let twin = Twin::of(path).expect(path);
-            let open = twin.query.matches('{').count();
-            assert_eq!(open, twin.query.matches('}').count(), "{}", twin.query);
-            assert_eq!(twin.variables["owner"], "acorn");
-            assert_eq!(twin.query.contains("$at"), twin.variables["at"].is_string(), "{path}");
+            let Twin { query, variables, .. } = Twin::of(path).expect(path);
+            assert_eq!(query.matches('{').count(), query.matches('}').count(), "{query}");
+            assert_eq!(variables["owner"], "acorn");
+            assert_eq!(variables["at"].as_str(), at);
+            assert_eq!(query.contains("$at"), at.is_some(), "{path}");
         }
-        let checks = Twin::of("repos/a/b/commits/feat%2Fmoon/status").expect("one");
-        assert_eq!(checks.variables["at"], "feat/moon");
         for path in ["user", "repos/a/b/pulls/7", "repos/a/b/contents/x.png"] {
             assert!(Twin::of(path).is_none(), "{path}");
         }

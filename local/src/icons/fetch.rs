@@ -218,7 +218,7 @@ fn links(page: &str, px: u32) -> Vec<String> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::*;
     use std::{
         io::{Read, Write},
@@ -229,6 +229,42 @@ mod tests {
         },
     };
 
+    fn url(text: &str) -> Url {
+        Url::parse(text).expect("an address")
+    }
+
+    /// Answers each path with a status, more headers and a body, and counts the
+    /// requests.
+    pub fn server(
+        answer: impl Fn(&str) -> (&'static str, String) + Send + 'static,
+    ) -> (String, Arc<AtomicUsize>) {
+        let listener = TcpListener::bind("127.0.0.1:0").expect("a port");
+        let address = format!("http://{}", listener.local_addr().expect("an address"));
+        let asked = Arc::<AtomicUsize>::default();
+        let count = Arc::clone(&asked);
+        std::thread::spawn(move || {
+            for stream in listener.incoming() {
+                let mut stream = stream.expect("a request");
+                let mut text = [0; 4_096];
+                let size = stream.read(&mut text).unwrap_or(0);
+                count.fetch_add(1, Ordering::SeqCst);
+                let text = String::from_utf8_lossy(&text[..size]);
+                let (status, body) = answer(text.split(' ').nth(1).unwrap_or_default());
+                let length = body.len();
+                let _ = write!(
+                    stream,
+                    "HTTP/1.1 {status}\r\nContent-Length: {length}\r\nConnection: close\r\n\r\n{body}"
+                );
+            }
+        });
+        (address, asked)
+    }
+
+    /// One in the own network.
+    fn inside() -> (String, Arc<AtomicUsize>) {
+        server(|_| ("200 OK", "hi".to_string()))
+    }
+
     #[test]
     fn the_best_icon_of_a_page_comes_first() {
         let html = r##"<HEAD><link rel="stylesheet" href="/a.css">
@@ -238,20 +274,18 @@ mod tests {
             <link rel="mask-icon" href="/mask.svg" color="#000">
             <link rel="icon" media="(prefers-color-scheme: dark)" href="/dark.svg">
             <link rel="icon" type="image/svg+xml" href="/logo.svg" /><link rel="icon"><link"##;
-        assert_eq!(
-            links(html, 32),
-            ["/logo.svg", "/big.png?a=1&b=2", "/touch.png", "/small.png", "/dark.svg"]
-        );
+        let best = ["/logo.svg", "/big.png?a=1&b=2", "/touch.png", "/small.png", "/dark.svg"];
+        assert_eq!(links(html, 32), best);
     }
 
     #[test]
     fn an_icon_may_be_in_the_address() {
-        let url = Url::parse("data:image/svg+xml,%3Csvg/%3E").expect("an address");
-        assert_eq!(data(&url).as_deref(), Ok(&b"<svg/>"[..]));
+        let icon = data(&url("data:image/svg+xml,%3Csvg/%3E"));
+        assert_eq!(icon.as_deref(), Ok(&b"<svg/>"[..]));
     }
 
     #[test]
-    fn a_text_loads_pictures_only_from_github() {
+    fn a_stranger_cannot_choose_whom_we_ask() {
         for url in [
             "https://tracker.example/pixel.png",
             "http://github.com/a/b/raw/main/x.png",
@@ -259,50 +293,30 @@ mod tests {
         ] {
             assert_eq!(photo(url), Err(Miss::Gone), "{url}");
         }
-    }
-
-    /// Answers each request with `answer`, and counts them.
-    fn server(answer: impl Fn(&str) -> String + Send + 'static) -> (String, Arc<AtomicUsize>) {
-        let listener = TcpListener::bind("127.0.0.1:0").expect("a port");
-        let address = format!("http://{}", listener.local_addr().expect("an address"));
-        let asked = Arc::new(AtomicUsize::new(0));
-        let count = Arc::clone(&asked);
-        std::thread::spawn(move || {
-            for stream in listener.incoming() {
-                let mut stream = stream.expect("a request");
-                let mut text = [0; 2_048];
-                let size = stream.read(&mut text).expect("readable");
-                let text = String::from_utf8_lossy(&text[..size]).into_owned();
-                count.fetch_add(1, Ordering::SeqCst);
-                let path = text.split(' ').nth(1).unwrap_or_default();
-                stream.write_all(answer(path).as_bytes()).expect("writable");
-            }
-        });
-        (address, asked)
+        for url in ["http://127.0.0.1:1/x.png", "http://router/x", "file:///x"] {
+            assert_eq!(picture(url, 32), Err(Miss::Gone), "{url}");
+        }
     }
 
     #[test]
     fn a_redirect_never_leads_into_the_own_network() {
-        let (inside, asked) = server(|_| "HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nhi".into());
-        let public = Url::parse("https://tides.example.com/icon.png").expect("an address");
-        let to = inside.clone();
+        let (inside, asked) = inside();
+        let public = url("https://tides.example.com/icon.png");
         // The first answer comes from outside, the next ones from the network.
         let got = follow(&public, |url, private| match url == &public {
-            true => Ok(Answer::Redirect(to.clone())),
+            true => Ok(Answer::Redirect(inside.clone())),
             false => ask(url, private, &resolve),
         });
         assert_eq!(got.err(), Some(Miss::Gone));
         assert_eq!(asked.load(Ordering::SeqCst), 0, "nobody asked there");
-        let direct = get(&Url::parse(&inside).expect("an address"));
-        assert_eq!(direct.map(|got| got.bytes).ok(), Some(b"hi".to_vec()));
+        assert_eq!(get(&url(&inside)).map(|got| got.bytes), Ok(b"hi".to_vec()));
     }
 
     #[test]
     fn a_public_name_never_leads_into_the_own_network() {
-        let (inside, asked) = server(|_| "HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nhi".into());
-        let port = Url::parse(&inside).expect("an address").port();
-        let mut url = Url::parse("http://tides.example.com/icon.png").expect("an address");
-        url.set_port(port).expect("a port");
+        let (inside, asked) = inside();
+        let port = url(&inside).port().expect("a port");
+        let url = url(&format!("http://tides.example.com:{port}/icon.png"));
         let here = IpAddr::from([127, 0, 0, 1]);
         let away = IpAddr::from([93, 184, 216, 34]);
         for all in [vec![here], vec![away, here]] {
@@ -316,30 +330,21 @@ mod tests {
         let answer = ask(&url, true, &|_, _| Ok(vec![here]));
         assert!(matches!(answer, Ok(Answer::Bytes(bytes)) if bytes == b"hi"));
         let six = "2606:4700::1111".parse().expect("an address");
-        let pinned = pin(&url, false, &|_, _| Ok(vec![away, six])).expect("public");
-        let port = port.expect("a port");
+        let pinned = pin(&url, false, &|_, _| Ok(vec![away, six]));
         let wanted = format!("tides.example.com:{port}:93.184.216.34,[2606:4700::1111]");
-        assert_eq!(pinned, Some(wanted));
+        assert_eq!(pinned, Ok(Some(wanted)));
     }
 
     #[test]
     fn redirects_lead_on_and_come_to_an_end() {
         let (start, asked) = server(|path| match path {
-            "/a" => "HTTP/1.1 302 Found\r\nLocation: /b/c\r\nContent-Length: 0\r\n\r\n".into(),
-            "/b/c" => "HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nhi".into(),
-            _ => "HTTP/1.1 301 Moved\r\nLocation: /loop\r\nContent-Length: 0\r\n\r\n".into(),
+            "/a" => ("302 Found\r\nLocation: /b/c", String::new()),
+            "/b/c" => ("200 OK", "hi".to_string()),
+            _ => ("301 Moved\r\nLocation: /loop", String::new()),
         });
-        let url = |path: &str| Url::parse(&format!("{start}{path}")).expect("an address");
-        let got = get(&url("/a")).expect("a picture");
+        let got = get(&url(&format!("{start}/a"))).expect("a picture");
         assert_eq!((got.bytes.as_slice(), got.from.path()), (&b"hi"[..], "/b/c"));
-        assert_eq!(get(&url("/loop")).err(), Some(Miss::Gone));
+        assert_eq!(get(&url(&format!("{start}/loop"))).err(), Some(Miss::Gone));
         assert_eq!(asked.load(Ordering::SeqCst), 2 + REDIRECTS + 1);
-    }
-
-    #[test]
-    fn a_stranger_cannot_make_us_ask_in_the_own_network() {
-        for url in ["http://127.0.0.1:1/x.png", "http://router/x", "file:///x"] {
-            assert_eq!(picture(url, 32), Err(Miss::Gone), "{url}");
-        }
     }
 }

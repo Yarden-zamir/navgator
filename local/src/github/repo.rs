@@ -225,49 +225,31 @@ impl Spot {
 }
 
 #[cfg(test)]
-pub mod tests {
-    use super::*;
+mod tests {
+    use super::{super::tape::node, *};
     use serde_json::json;
 
-    pub fn me() -> Me {
-        Me {
-            login: "Ada".to_string(),
-            organizations: vec![Owner {
-                login: "ferry".to_string(),
-                name: Some("Ferry Lines".to_string()),
-                creates: true,
-            }],
-        }
+    fn me() -> Me {
+        let ferry = Owner { login: "ferry".to_string(), ..Owner::default() };
+        Me { login: "Ada".to_string(), organizations: vec![ferry] }
     }
 
-    pub fn node(owner: &str, name: &str, pushed: &str) -> Value {
-        json!({
-            "name": name, "description": " Tide charts ", "homepageUrl": "tides.example.com",
-            "pushedAt": pushed, "createdAt": "2025-01-01T00:00:00Z", "isFork": false,
-            "isArchived": false, "isPrivate": true, "isTemplate": false,
-            "viewerHasStarred": true, "stargazerCount": 12, "primaryLanguage": {"name": "Rust"},
-            "owner": {"login": owner, "avatarUrl": "https://avatars.example.com/7?s=64"}
-        })
+    fn repo(about: &str) -> Repo {
+        Repo::read(&node(about)).expect("a repo")
     }
 
     #[test]
     fn a_repo_becomes_an_item() {
-        let repo = Repo::read(&node("Ada", "Tidepool", "2026-12-20T10:00:00Z")).expect("a repo");
-        let item = repo.item(&me(), false);
+        let item = repo("Ada/Tidepool 2026-12-20").item(&me(), false);
         assert_eq!(item.id.as_str(), "github:ada/tidepool");
         assert_eq!(item.parent, Some(id("ada")));
         assert_eq!(item.prefix.as_deref(), Some("Ada/"));
         assert_eq!(item.same_as, ["git:github.com/ada/tidepool"]);
         assert_eq!(item.about.as_deref(), Some("Tide charts"));
-        let site = item.site.expect("a website");
-        assert_eq!(site.url, "https://tides.example.com");
-        assert!(site.trusted);
-        assert_eq!(item.tier, Tier::Mine);
-        let flags = item.flags.iter().map(String::as_str).collect::<Vec<_>>();
-        assert_eq!(flags, ["mine", "private", "remote", "starred"]);
+        assert_eq!(item.site.as_ref().map(|site| &*site.url), Some("https://tides.example.com"));
+        assert_eq!(Vec::from_iter(&item.flags), ["mine", "private", "remote", "starred"]);
         assert_eq!((&*item.facts["lang"], &*item.facts["stars"]), ("Rust", "12"));
-        assert_eq!(item.changed, json!("2026-12-20T10:00:00Z").time());
-
+        assert_eq!(item.changed, json!("2026-12-20T00:00:00Z").time());
         // An empty repo has no language, no push and no texts.
         let bare = json!({"name": "new", "owner": {"login": "ferry"}, "description": null});
         assert!(Repo::read(&bare).is_some());
@@ -275,60 +257,46 @@ pub mod tests {
     }
 
     #[test]
-    fn only_the_users_own_websites_are_trusted() {
-        let trusted = |change: &dyn Fn(&mut Repo)| {
-            let node = node("Ada", "tidepool", "2026-12-20T10:00:00Z");
-            let mut repo = Repo::read(&node).expect("a repo");
-            change(&mut repo);
-            let item = repo.item(&me(), false);
-            item.site.expect("a website").trusted
+    fn a_fork_brings_the_website_and_the_pushes_of_a_stranger() {
+        let look = |about: &str, fork: bool| {
+            let item = Repo { fork, ..repo(about) }.item(&me(), false);
+            (item.site.as_ref().expect("a website").trusted, item.is(flag::UNTOUCHED))
         };
-        assert!(trusted(&|_| ()));
-        assert!(!trusted(&|repo| repo.fork = true));
-        assert!(!trusted(&|repo| repo.owner = "ferry".to_string()));
-    }
-
-    #[test]
-    fn a_fork_without_work_is_untouched() {
-        let mut fork = Repo::read(&node("Ada", "reef", "2024-06-01T00:00:00Z")).expect("a repo");
-        fork.fork = true;
-        let untouched = |repo: &Repo| repo.item(&me(), false).is(flag::UNTOUCHED);
-        assert!(untouched(&fork));
-        fork.pushed = json!("2025-02-01T00:00:00Z").time();
-        assert!(!untouched(&fork));
+        assert_eq!(look("Ada/reef 2024-06-01", false), (true, false));
+        assert_eq!(look("Ada/reef 2024-06-01", true), (false, true));
+        assert_eq!(look("Ada/reef 2025-02-01", true), (false, false));
+        assert_eq!(look("ferry/reef 2025-02-01", false), (false, false));
     }
 
     #[test]
     fn near_things_have_a_lower_tier() {
-        let tier = |owner: &str, contributed: bool| {
-            let node = node(owner, "reef", "2026-12-20T10:00:00Z");
-            let repo = Repo::read(&node).expect("a repo");
-            repo.item(&me(), contributed).tier
-        };
-        assert_eq!(tier("ada", false), Tier::Mine);
-        assert_eq!(tier("Ferry", false), Tier::Ours);
-        assert_eq!(tier("lantern", true), Tier::Ours);
-        assert_eq!(tier("lantern", false), Tier::Others);
+        for (owner, contributed, tier) in [
+            ("ada", false, Tier::Mine),
+            ("Ferry", false, Tier::Ours),
+            ("lantern", true, Tier::Ours),
+            ("lantern", false, Tier::Others),
+        ] {
+            let repo = repo(&format!("{owner}/reef 2026-12-20"));
+            assert_eq!(repo.item(&me(), contributed).tier, tier, "{owner}");
+        }
     }
 
     #[test]
     fn a_clone_and_a_worktree_know_their_repo() {
-        let spot = |kind: &str, url: Option<&str>, same: &[&str]| {
-            let mut item = Item::new(ItemId::path("/x"), kind, "x");
-            item.url = url.map(str::to_string);
-            item.same_as = same.iter().map(|name| name.to_string()).collect();
-            Spot::of(&item)
-        };
         let repo = Some(Spot::Repo("acorn/tidepool".to_string()));
-        let tree = Some("https://github.com/acorn/tidepool/tree/feat/x");
-        assert_eq!(spot("repo", None, &["git:github.com/acorn/tidepool"]), repo);
-        assert_eq!(spot("worktree", tree, &[]), repo);
-        let unpushed = Some("https://github.com/acorn/tidepool");
-        assert_eq!(spot("worktree", unpushed, &[]), repo);
-        let owner = Some("https://github.com/acorn");
-        let group = Some(Spot::Owner("acorn".to_string()));
-        assert_eq!(spot("group", owner, &[]), group);
-        assert_eq!(spot("folder", owner, &[]), None);
-        assert_eq!(spot("repo", Some("https://gitlab.com/a/b"), &[]), None);
+        let owner = Some(Spot::Owner("acorn".to_string()));
+        for (kind, url, same, spot) in [
+            ("repo", "", "git:github.com/acorn/tidepool", &repo),
+            ("worktree", "https://github.com/acorn/tidepool/tree/feat/x", "", &repo),
+            ("worktree", "https://github.com/acorn/tidepool", "", &repo),
+            ("group", "https://github.com/acorn", "", &owner),
+            ("folder", "https://github.com/acorn", "", &None),
+            ("repo", "https://gitlab.com/a/b", "", &None),
+        ] {
+            let mut item = Item::new(ItemId::path("/x"), kind, "x");
+            item.url = Some(url.to_string());
+            item.same_as = vec![same.to_string()];
+            assert_eq!(&Spot::of(&item), spot, "{kind} {url}{same}");
+        }
     }
 }

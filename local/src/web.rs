@@ -82,29 +82,22 @@ impl Plugin for Web {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use navgator_core::{
-        item::ItemId,
-        plugin::{Cancel, Event},
-    };
-    use std::{
-        fs,
-        sync::{Arc, Mutex},
-    };
-
-    fn docs(item: &Item) -> Vec<Doc> {
-        let docs = Arc::new(Mutex::new(Vec::new()));
-        let put = Arc::clone(&docs);
-        let sink = Sink::new(Cancel::default(), move |event| match event {
-            Event::Item(doc) => put.lock().expect("the lock is fine").push(doc),
-            Event::Done(end) => assert_eq!(end, Ok(())),
-        });
-        Web::default().preview(item, SITE, sink);
-        let docs = docs.lock().expect("the lock is fine").clone();
-        docs
-    }
+    use navgator_core::{item::ItemId, memory::hear, plugin::Cancel};
+    use std::fs;
 
     fn item(kind: &str) -> Item {
         Item::new(ItemId::new("x"), kind, "tidepool")
+    }
+
+    /// The website in the preview, when there is one.
+    fn site(item: &Item) -> Option<Site> {
+        let heard = hear(&Cancel::default(), |sink| Web::default().preview(item, SITE, sink));
+        assert_eq!(heard.end(), &Ok(()));
+        let mut blocks = heard.items.into_iter().flat_map(|doc| doc.blocks);
+        blocks.next().map(|block| match block {
+            Block::Site(site) => site,
+            other => panic!("a site: {other:?}"),
+        })
     }
 
     #[test]
@@ -112,55 +105,54 @@ mod tests {
         let mut item = item(kind::REPO);
         assert!(Web::default().tabs(&item).is_empty());
         for (trusted, load) in [(true, Load::Auto), (false, Load::OnConfirm)] {
-            let url = "https://tides.example.com/map".to_string();
-            item.site = Some(Site { url, trusted });
+            item.site = Some(Site { url: "https://tides.example.com/map".to_string(), trusted });
             let tab = Web::default().tabs(&item).remove(0);
             assert_eq!((tab.title.as_str(), tab.load), ("tides.example.com", load));
             assert!(tab.promote && !tab.maybe);
             assert!(tab.rank < Tab::default().rank, "behind all others");
+            assert_eq!(site(&item), item.site);
         }
-        assert_eq!(docs(&item).len(), 1);
     }
 
     #[test]
     fn a_file_can_name_the_site() {
         let folder = tempfile::tempdir().expect("a folder");
+        let put = |name: &str, text: &str| {
+            fs::write(folder.path().join(name), text).expect("writable");
+        };
         let mut item = item(kind::REPO);
         item.path = Some(folder.path().to_string_lossy().into_owned());
         assert!(Web::default().tabs(&item)[0].maybe);
-        assert!(docs(&item).is_empty(), "nothing to see");
-        fs::write(folder.path().join("CNAME"), "tides.example.com\n").expect("writable");
-        let git = folder.path().join(".git");
-        fs::create_dir_all(git.join("refs/heads")).expect("a folder");
-        fs::write(git.join("refs/heads/main"), "").expect("writable");
-        let on = |branch: &str| {
-            let head = format!("ref: refs/heads/{branch}\n");
-            fs::write(git.join("HEAD"), head).expect("writable");
-        };
-        on("main");
-        let trusted = |item: &Item| match docs(item).remove(0).blocks.remove(0) {
-            Block::Site(site) => site.trusted,
-            other => panic!("a site: {other:?}"),
-        };
-        assert!(!trusted(&item));
+        assert_eq!(site(&item), None, "nothing to see");
+        put("CNAME", "tides.example.com\n");
+        fs::create_dir_all(folder.path().join(".git/refs/heads")).expect("a folder");
+        put(".git/refs/heads/main", "");
+        put(".git/HEAD", "ref: refs/heads/main\n");
+        let trusted = |item: &Item| site(item).expect("a site").trusted;
+        assert!(!trusted(&item), "it is not of the user");
         item.flags.insert(flag::MINE.to_string());
         assert!(trusted(&item));
-        on("pr-7");
-        assert!(!trusted(&item), "a stranger can have written this branch");
-        fs::write(git.join("HEAD"), "1f2e3d\n").expect("writable");
-        assert!(!trusted(&item), "or this commit");
-        fs::remove_file(git.join("refs/heads/main")).expect("removed");
-        on("develop");
-        assert!(!trusted(&item), "nobody says that this is the default");
-        let config = "[branch \"main\"]\nremote = stranger\nmerge = refs/heads/main\n";
-        fs::write(git.join("config"), config).expect("writable");
-        on("main");
-        assert!(!trusted(&item), "it follows someone else");
-        fs::write(git.join("config"), "").expect("writable");
-        on("main");
-        assert!(trusted(&item));
+        for (file, text, usual, why) in [
+            (".git/HEAD", "ref: refs/heads/pr-7\n", "ref: refs/heads/main\n", "a branch of anyone"),
+            (".git/HEAD", "1f2e3d\n", "ref: refs/heads/main\n", "a commit of anyone"),
+            (
+                ".git/config",
+                "[branch \"main\"]\nremote = stranger\nmerge = refs/heads/main\n",
+                "",
+                "it follows someone else",
+            ),
+        ] {
+            put(file, text);
+            assert!(!trusted(&item), "{why}");
+            put(file, usual);
+            assert!(trusted(&item), "without {why}");
+        }
         item.flags.insert(flag::FORK.to_string());
         assert!(!trusted(&item));
+        item.flags.remove(flag::FORK);
+        fs::remove_file(folder.path().join(".git/refs/heads/main")).expect("removed");
+        put(".git/HEAD", "ref: refs/heads/develop\n");
+        assert!(!trusted(&item), "nobody says that this is the default");
         item.kind = kind::WORKTREE.to_string();
         assert!(Web::default().tabs(&item).is_empty());
     }

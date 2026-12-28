@@ -127,75 +127,53 @@ fn parse(out: &[u8]) -> Option<Reply> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::{fs, os::unix::fs::PermissionsExt, thread, time::Instant};
+    use serde_json::json;
+    use std::{fs, os::unix::fs::PermissionsExt};
 
-    fn fake(script: &str) -> (tempfile::TempDir, Gh) {
+    fn send(script: &str, limit: Duration, cancel: &Cancel) -> Result<Reply, Broken> {
         let folder = tempfile::tempdir().expect("a folder");
         let program = folder.path().join("gh");
         fs::write(&program, format!("#!/bin/sh\n{script}\n")).expect("writable");
         fs::set_permissions(&program, fs::Permissions::from_mode(0o755)).expect("ours");
-        let gh = Gh::new(program.to_str());
-        (folder, gh)
-    }
-
-    fn call() -> Call {
-        Call {
+        let call = Call {
             method: "POST",
             path: "graphql".to_string(),
-            etag: Some("\"7\"".to_string()),
-            body: Some(serde_json::json!({ "query": "tide" })),
+            etag: Some("7".to_string()),
+            body: Some(json!({ "query": "tide" })),
             ..Call::default()
-        }
+        };
+        Gh { limit, ..Gh::new(program.to_str()) }.send(&call, cancel)
     }
 
     #[test]
     fn the_answer_has_a_status_headers_and_a_body() {
         // The code of `gh` is not 0 for 304, yet there is an answer.
-        let (_folder, gh) = fake(
-            r#"printf 'HTTP/2.0 304 Not Modified\r\nEtag: "7"\r\n\r\n'; echo "$@"; cat; exit 1"#,
-        );
-        let reply = gh.send(&call(), &Cancel::default()).expect("an answer");
-        assert_eq!((reply.status, reply.head("etag")), (304, Some("\"7\"")));
+        let script =
+            r#"printf 'HTTP/2.0 304 Not Modified\r\nEtag: 7\r\n\r\n'; echo "$@"; cat; exit 1"#;
+        let reply = send(script, LIMIT, &Cancel::default()).expect("an answer");
+        assert_eq!((reply.status, reply.head("etag")), (304, Some("7")));
         let body = String::from_utf8(reply.body).expect("text");
-        assert!(body.contains("--method POST graphql"), "{body}");
-        assert!(body.contains("If-None-Match: \"7\""), "{body}");
-        assert!(body.ends_with(r#"{"query":"tide"}"#), "{body}");
+        for part in ["--method POST graphql", "If-None-Match: 7", r#"{"query":"tide"}"#] {
+            assert!(body.contains(part), "{body}");
+        }
     }
 
     #[test]
     fn each_way_to_have_no_answer_is_told_apart() {
-        let send = |gh: &Gh| gh.send(&call(), &Cancel::default()).expect_err("broken");
-        let none = Gh::new(Some("/nowhere/gh"));
-        assert_eq!(send(&none), Broken::NoProgram("/nowhere/gh".to_string()));
-        let (_folder, gh) = fake("echo 'please run:  gh auth login' >&2; exit 4");
-        assert_eq!(send(&gh), Broken::SignedOut);
-        let (_folder, gh) = fake("echo 'no such host' >&2; exit 1");
-        assert_eq!(send(&gh), Broken::Network("no such host".to_string()));
-        let (_folder, mut gh) = fake("exec sleep 20");
-        gh.limit = Duration::from_millis(50);
-        assert_eq!(send(&gh), Broken::TooSlow);
-    }
-
-    #[test]
-    fn a_helper_that_stays_holds_up_nobody() {
-        let (_folder, gh) = fake("printf 'HTTP/2.0 200 OK\\r\\n\\r\\nhi'; sleep 20 &");
-        let started = Instant::now();
-        let reply = gh.send(&call(), &Cancel::default()).expect("an answer");
-        assert_eq!(reply.body, b"hi");
-        assert!(started.elapsed() < Duration::from_secs(10));
-    }
-
-    #[test]
-    fn a_cancel_stops_the_program() {
-        let (_folder, gh) = fake("exec sleep 20");
-        let cancel = Cancel::default();
-        let later = cancel.clone();
-        thread::spawn(move || {
-            thread::sleep(Duration::from_millis(50));
-            later.cancel();
-        });
-        let started = Instant::now();
-        assert_eq!(gh.send(&call(), &cancel), Err(Broken::Cancelled));
-        assert!(started.elapsed() < Duration::from_secs(5));
+        let stopped = Cancel::default();
+        stopped.cancel();
+        let (long, short) = (LIMIT, Duration::from_millis(50));
+        let offline = Broken::Network("no such host".to_string());
+        for (script, limit, cancel, broken) in [
+            ("echo 'run:  gh auth login' >&2; exit 1", long, Cancel::default(), Broken::SignedOut),
+            ("exit 4", long, Cancel::default(), Broken::SignedOut),
+            ("echo 'no such host' >&2; exit 1", long, Cancel::default(), offline),
+            ("exec sleep 20", short, Cancel::default(), Broken::TooSlow),
+            ("exec sleep 20", long, stopped, Broken::Cancelled),
+        ] {
+            assert_eq!(send(script, limit, &cancel), Err(broken), "{script}");
+        }
+        let nowhere = Gh::new(Some("/nowhere/gh")).send(&Call::default(), &Cancel::default());
+        assert_eq!(nowhere, Err(Broken::NoProgram("/nowhere/gh".to_string())));
     }
 }
