@@ -109,11 +109,7 @@ pub trait Filled: Sized + 'static {
                 fields.active = at;
                 let now = fields.all[at].text(cx);
                 let gap = !now.is_empty() && !now.ends_with([' ', '/', '=', '"', '\'']);
-                let gap = if gap && fields.all[at].plan.shape == Shape::Words {
-                    " "
-                } else {
-                    ""
-                };
+                let gap = if gap && fields.all[at].plan.shape == Shape::Words { " " } else { "" };
                 fields.set_text(at, &format!("{now}{gap}{text}"), window, cx);
             }
             Did::Drop(at, index) => {

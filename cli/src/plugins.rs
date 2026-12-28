@@ -15,11 +15,8 @@ pub fn command(mac: &Mac, args: &[String]) -> Result<()> {
     match op.as_str() {
         "check" => {
             let path = Path::new(id);
-            let dir = if path.is_dir() {
-                path.to_owned()
-            } else {
-                config.join(starter::FOLDER).join(id)
-            };
+            let dir =
+                if path.is_dir() { path.to_owned() } else { config.join(starter::FOLDER).join(id) };
             say!("{}", serde_json::to_string(&External::load(&dir)?.info())?);
         }
         "new" if valid_id(id) => {

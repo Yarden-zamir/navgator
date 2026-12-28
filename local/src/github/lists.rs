@@ -54,12 +54,7 @@ pub struct Options {
 impl Default for Options {
     fn default() -> Self {
         Self {
-            show: vec![
-                Show::Mine,
-                Show::Contributed,
-                Show::Organizations,
-                Show::Starred,
-            ],
+            show: vec![Show::Mine, Show::Contributed, Show::Organizations, Show::Starred],
             owners: Vec::new(),
             skip: Vec::new(),
             active: "90d".to_string(),
@@ -95,9 +90,7 @@ impl Options {
     }
 
     pub fn skips(&self, owner: &str) -> bool {
-        self.skip
-            .iter()
-            .any(|skip| skip.eq_ignore_ascii_case(owner))
+        self.skip.iter().any(|skip| skip.eq_ignore_ascii_case(owner))
     }
 
     pub fn schema() -> Value {
@@ -257,20 +250,11 @@ pub fn me(api: &Api, limit: i64, cancel: &Cancel) -> Result<Me, Fault> {
         Some(Owner {
             login: node["login"].as_str()?.to_string(),
             name: node["name"].as_str().map(str::to_string),
-            creates: node["viewerCanCreateRepositories"]
-                .as_bool()
-                .unwrap_or_default(),
+            creates: node["viewerCanCreateRepositories"].as_bool().unwrap_or_default(),
         })
     });
-    let me = Me {
-        login: login.to_string(),
-        organizations: organizations.collect(),
-    };
-    let kept = Kept {
-        at: api.now(),
-        etag: None,
-        body: me.clone(),
-    };
+    let me = Me { login: login.to_string(), organizations: organizations.collect() };
+    let kept = Kept { at: api.now(), etag: None, body: me.clone() };
     api.keep("me", &kept);
     Ok(me)
 }
@@ -381,10 +365,7 @@ fn fetch(
                 let mut lists = board.lock().expect("the lock is fine");
                 lists.insert(part.clone(), kept);
             }
-            Err(Fault {
-                why: Why::Cancelled,
-                ..
-            }) => return,
+            Err(Fault { why: Why::Cancelled, .. }) => return,
             Err(fault) => faults.lock().expect("the lock is fine").push(fault.problem),
         }
     };
@@ -464,9 +445,8 @@ fn pages(
             (Part::Starred, Some(last)) => last.body.iter().any(|have| have.id() == repo.id()),
             _ => seen.is_some_and(|seen| repo.changed() < Some(seen)),
         };
-        let ended = repos
-            .last()
-            .is_some_and(|repo| repo.pushed.is_some() && (old(repo) || known(repo)));
+        let ended =
+            repos.last().is_some_and(|repo| repo.pushed.is_some() && (old(repo) || known(repo)));
         let repos = repos.into_iter().filter(|repo| !old(repo));
         let repos = repos.collect::<Vec<_>>();
         page(&repos);
@@ -477,11 +457,7 @@ fn pages(
         have.after = after.filter(|_| more && !ended);
         if have.after.is_some() {
             if last.is_none() {
-                let half = Kept {
-                    at: api.now(),
-                    etag: None,
-                    body: have.clone(),
-                };
+                let half = Kept { at: api.now(), etag: None, body: have.clone() };
                 api.keep(&half_name, &half);
             }
             continue;
@@ -494,21 +470,13 @@ fn pages(
                 repos.extend(rest.filter(|repo| !old(repo) && !new.contains(&repo.id())));
             }
             None => {
-                let full = Kept {
-                    at: started,
-                    etag: None,
-                    body: (),
-                };
+                let full = Kept { at: started, etag: None, body: () };
                 api.keep(&full_name, &full);
                 api.keep(&half_name, &Kept::<Half>::default());
             }
         }
         // A push during the look must not fall between two looks.
-        let kept = Kept {
-            at: started,
-            etag: None,
-            body: repos,
-        };
+        let kept = Kept { at: started, etag: None, body: repos };
         api.keep(&name, &kept);
         return Ok(kept);
     }

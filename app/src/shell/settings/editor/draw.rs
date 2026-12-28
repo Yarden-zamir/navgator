@@ -29,23 +29,14 @@ impl Render for Editor {
         let last = self.fields.all.len().saturating_sub(1);
         let fields = draw_fields(&self.fields, &hear, &ui, cx, |at| {
             let here = at == decides.unwrap_or(last);
-            here.then(|| self.outcome(&ui, cx))
-                .into_iter()
-                .flatten()
-                .collect()
+            here.then(|| self.outcome(&ui, cx)).into_iter().flatten().collect()
         });
         let about = self.about.iter().map(|(name, all)| {
             div()
                 .flex()
                 .gap(rems(0.6))
                 .text_size(rems(ui.size.small))
-                .child(
-                    div()
-                        .flex_none()
-                        .w(rems(5.))
-                        .text_color(palette.muted)
-                        .child(*name),
-                )
+                .child(div().flex_none().w(rems(5.)).text_color(palette.muted).child(*name))
                 .child(div().flex_1().min_w_0().child(all.clone()))
         });
         let about = about.collect::<Vec<_>>();
@@ -81,11 +72,7 @@ impl Editor {
                     div()
                         .flex_1()
                         .min_w_0()
-                        .child(
-                            div()
-                                .font_weight(palette.strong())
-                                .child(SharedString::from(text)),
-                        )
+                        .child(div().font_weight(palette.strong()).child(SharedString::from(text)))
                         .when(!more.is_empty(), |texts| {
                             texts.child(
                                 div()
@@ -105,11 +92,7 @@ impl Editor {
             };
             // The items of an entry that is there are not new, and nobody else
             // has them.
-            let more = if self.edit.is_new() {
-                trial.news()
-            } else {
-                String::new()
-            };
+            let more = if self.edit.is_new() { trial.news() } else { String::new() };
             let problem = trial.problem.as_ref();
             let found = problem.is_none() || !trial.is_empty();
             return Some(

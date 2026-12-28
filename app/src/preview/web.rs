@@ -85,8 +85,7 @@ impl Sites {
     }
 
     pub fn is_painted(&self, url: &str) -> bool {
-        self.state(url)
-            .is_some_and(|state| *state != State::Loading)
+        self.state(url).is_some_and(|state| *state != State::Loading)
     }
 
     pub fn view(
@@ -101,10 +100,7 @@ impl Sites {
                 self.hide();
                 self.shown = Some(url.clone());
             }
-            let place = canvas(
-                |_, _, _| {},
-                move |bounds, (), _, _| frames::place(&url, bounds),
-            );
+            let place = canvas(|_, _, _| {}, move |bounds, (), _, _| frames::place(&url, bounds));
             return Some(Ok(place.size_full().into_any_element()));
         }
         let ui = Ui::get(cx);

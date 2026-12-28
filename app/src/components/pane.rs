@@ -48,11 +48,7 @@ impl RenderOnce for Pane {
         let palette = ui.palette;
         let focused = self.focused;
         let tint =
-            palette.surface.blend(
-                palette
-                    .accent
-                    .opacity(if palette.dark { 0.14 } else { 0.1 }),
-            );
+            palette.surface.blend(palette.accent.opacity(if palette.dark { 0.14 } else { 0.1 }));
         let (fill, ink) = match (focused, palette.focus) {
             (true, _) if palette.teeth => (palette.bar, palette.bar_ink),
             (true, FocusStyle::Invert) => (palette.raised, palette.ink),
@@ -75,16 +71,9 @@ impl RenderOnce for Pane {
                     .text_color(ink)
                     .child(self.header),
             )
-            .child(
-                div().relative().flex_1().min_h_0().child(self.body).child(
-                    theme::edge(palette, focused)
-                        .absolute()
-                        .top_0()
-                        .left_0()
-                        .right_0()
-                        .h(rems(TOOTH)),
-                ),
-            )
+            .child(div().relative().flex_1().min_h_0().child(self.body).child(
+                theme::edge(palette, focused).absolute().top_0().left_0().right_0().h(rems(TOOTH)),
+            ))
             .children(focused.then(|| {
                 div()
                     .absolute()
@@ -112,15 +101,9 @@ impl RenderOnce for Pane {
                     .rounded(palette.card_corner())
                     .shadow(palette.hard_shadow(
                         palette.shadow_offset,
-                        if focused {
-                            palette.shade
-                        } else {
-                            palette.shade.opacity(0.35)
-                        },
+                        if focused { palette.shade } else { palette.shade.opacity(0.35) },
                     ))
-                    .when(!focused, |card| {
-                        card.border_color(palette.line.opacity(0.55))
-                    }),
+                    .when(!focused, |card| card.border_color(palette.line.opacity(0.55))),
             )
             .into_any_element()
     }

@@ -22,8 +22,7 @@ fn frames(ui: &mut Ui) -> Rc<Cell<usize>> {
     let list = ui.with(|shell, _, _| shell.list.clone());
     let count = Rc::clone(&frames);
     ui.cx.update(|cx| {
-        cx.observe(&list, move |_, _| count.set(count.get() + 1))
-            .detach();
+        cx.observe(&list, move |_, _| count.set(count.get() + 1)).detach();
     });
     frames
 }
@@ -49,19 +48,11 @@ pub fn real() {
         std::thread::sleep(Duration::from_millis(5));
     }
     for one in &host.catalog().sources {
-        println!(
-            "{}: {} items, problem: {}",
-            one.source,
-            one.items,
-            one.problem.is_some()
-        );
+        println!("{}: {} items, problem: {}", one.source, one.items, one.problem.is_some());
     }
     println!("lists after {:.2} s", start.elapsed().as_secs_f32());
-    let mut ui = Ui::on(
-        std::sync::Arc::clone(&host),
-        demo::Handle::default(),
-        size(px(1728.), px(1080.)),
-    );
+    let mut ui =
+        Ui::on(std::sync::Arc::clone(&host), demo::Handle::default(), size(px(1728.), px(1080.)));
     ui.picture("start");
     ui.text("nav");
     std::thread::sleep(Duration::from_millis(300));
@@ -122,13 +113,7 @@ pub fn measure(host: std::sync::Arc<navgator_core::host::Host>) {
     // What comes after the wait for a held modifier.
     let mut held = Vec::new();
     for _ in 0..40 {
-        for mods in [
-            Some(navgator_core::command::Mods {
-                cmd: true,
-                ..Default::default()
-            }),
-            None,
-        ] {
+        for mods in [Some(navgator_core::command::Mods { cmd: true, ..Default::default() }), None] {
             let start = Instant::now();
             ui.with(|_, _, cx| navgator_app::ui::Ui::change(cx, |ui| ui.held = mods));
             ui.cx.run_until_parked();
@@ -141,11 +126,7 @@ pub fn measure(host: std::sync::Arc<navgator_core::host::Host>) {
     let mut ranked = Vec::new();
     for _ in 0..20 {
         for text in ["t", "ti", "tid", "tide", "tide ", "tide l", "tide la"] {
-            let ask = Ask {
-                text: text.to_string(),
-                now,
-                ..Ask::default()
-            };
+            let ask = Ask { text: text.to_string(), now, ..Ask::default() };
             let start = Instant::now();
             std::hint::black_box(View::of(&catalog, &ask));
             ranked.push(start.elapsed());

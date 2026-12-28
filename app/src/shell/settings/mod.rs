@@ -304,8 +304,7 @@ impl Page {
     fn clear_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.text.clear();
         self.problem = None;
-        self.search
-            .update(cx, |input, cx| input.set_value("", window, cx));
+        self.search.update(cx, |input, cx| input.set_value("", window, cx));
     }
 
     pub fn searches(&self) -> bool {
@@ -401,9 +400,7 @@ impl Page {
     fn near(&self, at: usize) -> Option<usize> {
         let is = |at: &usize| matches!(self.parts.get(*at), Some(Part::Row(_)));
         let count = self.parts.len();
-        (at..count)
-            .find(is)
-            .or_else(|| (0..at.min(count)).rev().find(is))
+        (at..count).find(is).or_else(|| (0..at.min(count)).rev().find(is))
     }
 
     pub fn row(&self) -> Option<&Row> {
@@ -646,11 +643,7 @@ impl Page {
 }
 
 fn open_folder(path: String) -> Effect {
-    Effect::Launch {
-        program: "/usr/bin/open".to_string(),
-        args: vec![path],
-        folder: None,
-    }
+    Effect::Launch { program: "/usr/bin/open".to_string(), args: vec![path], folder: None }
 }
 
 /// What opens one of our files, such as the config.

@@ -29,33 +29,26 @@ pub fn tile(name: &str, ui: &Ui) -> Div {
         .chars()
         .find(|ch| ch.is_alphanumeric())
         .map_or_else(|| "·".to_string(), |ch| ch.to_uppercase().to_string());
-    div()
-        .flex_none()
-        .w(rems(ui.size.icon * 1.2))
-        .flex()
-        .justify_center()
-        .child(
-            div()
-                .size(rems(ui.size.icon * 1.1))
-                .flex()
-                .items_center()
-                .justify_center()
-                .rounded(ui.palette.corner() * 0.6)
-                .bg(color.opacity(0.22))
-                .text_color(color)
-                .font_family(MONO)
-                .font_weight(gpui::FontWeight::BOLD)
-                .text_size(rems(ui.size.icon * 0.72))
-                .child(letter),
-        )
+    div().flex_none().w(rems(ui.size.icon * 1.2)).flex().justify_center().child(
+        div()
+            .size(rems(ui.size.icon * 1.1))
+            .flex()
+            .items_center()
+            .justify_center()
+            .rounded(ui.palette.corner() * 0.6)
+            .bg(color.opacity(0.22))
+            .text_color(color)
+            .font_family(MONO)
+            .font_weight(gpui::FontWeight::BOLD)
+            .text_size(rems(ui.size.icon * 0.72))
+            .child(letter),
+    )
 }
 
 /// A picture in the box of an icon, on a plate where it would not show.
 fn picture(subject: Subject, ui: &Ui) -> Option<Div> {
     let side = ui.size.icon * 1.1;
-    let found = ui
-        .pictures
-        .get(subject, (side * ui.rem * 2.).round() as u32)?;
+    let found = ui.pictures.get(subject, (side * ui.rem * 2.).round() as u32)?;
     let palette = &ui.palette;
     let plate = match found.shade {
         Shade::Dark if palette.dark => Some(gpui::white().opacity(0.9)),
@@ -63,21 +56,12 @@ fn picture(subject: Subject, ui: &Ui) -> Option<Div> {
         _ => None,
     };
     Some(
-        div()
-            .flex_none()
-            .w(rems(ui.size.icon * 1.2))
-            .flex()
-            .justify_center()
-            .child(
-                div()
-                    .rounded(palette.corner() * 0.6)
-                    .when_some(plate, |frame, plate| frame.bg(plate).p(px(1.)))
-                    .child(
-                        img(found.image)
-                            .size(rems(side))
-                            .rounded(palette.corner() * 0.6),
-                    ),
-            ),
+        div().flex_none().w(rems(ui.size.icon * 1.2)).flex().justify_center().child(
+            div()
+                .rounded(palette.corner() * 0.6)
+                .when_some(plate, |frame, plate| frame.bg(plate).p(px(1.)))
+                .child(img(found.image).size(rems(side)).rounded(palette.corner() * 0.6)),
+        ),
     )
 }
 

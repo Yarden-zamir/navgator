@@ -43,9 +43,7 @@ impl Shell {
         let list = self.pane == PaneId::List;
         if list {
             if self.list.read(cx).editing().is_some() {
-                return self
-                    .list
-                    .update(cx, |list, cx| list.edit_key(&chords[0], window, cx));
+                return self.list.update(cx, |list, cx| list.edit_key(&chords[0], window, cx));
             }
             let search = self.list.read(cx).search.clone();
             let took = search.update(cx, |search, cx| search.on_key(&chords[0], window, cx));
@@ -87,10 +85,7 @@ impl Shell {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
-        if !matches!(
-            self.bound(place, chords, cx),
-            Some(Bound::Command(Command::Copy))
-        ) {
+        if !matches!(self.bound(place, chords, cx), Some(Bound::Command(Command::Copy))) {
             return false;
         }
         if place == Where::List {
@@ -119,8 +114,7 @@ impl Shell {
             return false;
         }
         self.focus(PaneId::List, window, cx);
-        self.list
-            .update(cx, |list, cx| list.type_on(text, window, cx));
+        self.list.update(cx, |list, cx| list.type_on(text, window, cx));
         true
     }
 
@@ -131,10 +125,7 @@ impl Shell {
         cx: &Context<Self>,
     ) -> Option<Bound> {
         let keymap = &Ui::get(cx).keymap;
-        chords
-            .iter()
-            .find_map(|chord| keymap.find(place, chord))
-            .cloned()
+        chords.iter().find_map(|chord| keymap.find(place, chord)).cloned()
     }
 
     /// The arrows scroll the preview. A website takes them itself.

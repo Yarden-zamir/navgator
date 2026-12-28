@@ -20,12 +20,8 @@ pub fn signs(chord: &Chord) -> String {
     // Neither of our fonts has the usual sign for Enter.
     let mut signs = chord.signs().replace('↵', "\u{f0311}");
     if platform::control_is_command() {
-        for (sign, name) in [
-            ('⌃', "Ctrl "),
-            ('⌥', "Alt "),
-            ('⇧', "Shift "),
-            ('⌘', "Ctrl "),
-        ] {
+        for (sign, name) in [('⌃', "Ctrl "), ('⌥', "Alt "), ('⇧', "Shift "), ('⌘', "Ctrl ")]
+        {
             signs = signs.replace(sign, name);
         }
     }
@@ -35,26 +31,14 @@ pub fn signs(chord: &Chord) -> String {
 /// The ways to name a keystroke, best first. `cmd-shift-=` is also `cmd++`.
 pub fn chords(keystroke: &Keystroke) -> Vec<Chord> {
     let mods = mods(keystroke.modifiers);
-    let plain = Chord {
-        mods,
-        key: keystroke.key.to_lowercase(),
-    };
+    let plain = Chord { mods, key: keystroke.key.to_lowercase() };
     let mut chords = vec![plain];
-    let typed = keystroke
-        .key_char
-        .as_deref()
-        .or(match keystroke.key.as_str() {
-            "=" if mods.shift => Some("+"),
-            _ => None,
-        });
+    let typed = keystroke.key_char.as_deref().or(match keystroke.key.as_str() {
+        "=" if mods.shift => Some("+"),
+        _ => None,
+    });
     if let Some(sign) = typed.filter(|text| is_sign(text) && *text != keystroke.key) {
-        chords.push(Chord {
-            mods: Mods {
-                shift: false,
-                ..mods
-            },
-            key: sign.to_string(),
-        });
+        chords.push(Chord { mods: Mods { shift: false, ..mods }, key: sign.to_string() });
     }
     chords
 }

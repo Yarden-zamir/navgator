@@ -73,15 +73,9 @@ impl At {
         let exact = checkouts.iter().find(|one| one.path == real);
         // The best checkout stands for the repo as a whole, and for nothing
         // that was removed inside or beside it since the list was made.
-        let whole = [&repo.root, &repo.common]
-            .iter()
-            .any(|folder| paths::real(folder) == real);
+        let whole = [&repo.root, &repo.common].iter().any(|folder| paths::real(folder) == real);
         if exact.is_none() && !whole && is_git(item) {
-            let state = if path.exists() {
-                "no repo and no worktree any more"
-            } else {
-                "gone"
-            };
+            let state = if path.exists() { "no repo and no worktree any more" } else { "gone" };
             return Err(no(format!("{} is {state}", paths::show(path))));
         }
         let checkout = exact.or_else(|| repo.best(&checkouts)).cloned();
@@ -108,10 +102,7 @@ fn field(id: &str, label: &str, kind: FieldKind, hint: &str) -> Field {
 }
 
 fn required(field: Field) -> Field {
-    Field {
-        required: true,
-        ..field
-    }
+    Field { required: true, ..field }
 }
 
 fn worktree_action(base: &str) -> Action {
@@ -129,31 +120,16 @@ fn worktree_action(base: &str) -> Action {
             },
             Field {
                 value: base.to_string(),
-                ..field(
-                    "base",
-                    "From",
-                    FieldKind::Pick,
-                    "What a new branch starts from",
-                )
+                ..field("base", "From", FieldKind::Pick, "What a new branch starts from")
             },
-            field(
-                "folder",
-                "Folder",
-                FieldKind::Folder,
-                "Leave it empty for the usual place",
-            ),
+            field("folder", "Folder", FieldKind::Folder, "Leave it empty for the usual place"),
         ],
         ..Action::new("worktree", "New worktree", BRANCH)
     }
 }
 
 fn inside_field() -> Field {
-    field(
-        "inside",
-        "Inside",
-        FieldKind::Folder,
-        "Leave it empty for the usual place",
-    )
+    field("inside", "Inside", FieldKind::Folder, "Leave it empty for the usual place")
 }
 
 impl Git {
@@ -161,12 +137,7 @@ impl Git {
         let address = Field {
             value: url,
             takes: vec![InputKind::Repo, InputKind::Url],
-            ..field(
-                "url",
-                "Repo",
-                FieldKind::Text,
-                "owner/name on GitHub, or any address",
-            )
+            ..field("url", "Repo", FieldKind::Text, "owner/name on GitHub, or any address")
         };
         Action {
             fields: vec![required(address), inside_field(), self.layout_field()],
@@ -233,9 +204,7 @@ impl Git {
                 })
             }
             "remove" => {
-                let path = item
-                    .and_then(|item| item.path.as_deref())
-                    .unwrap_or_default();
+                let path = item.and_then(|item| item.path.as_deref()).unwrap_or_default();
                 worktree::remove(Path::new(path), values, &sink.cancel, &say)
             }
             "prune" => worktree::prune(&repo),
@@ -309,10 +278,7 @@ impl Plugin for Git {
     fn actions(&self, item: &Item) -> Vec<Action> {
         if item.path.is_none() && item.kind != kind::BRANCH {
             // A repo that is somewhere else, whoever found it.
-            let there = item
-                .same_as
-                .iter()
-                .find_map(|name| name.strip_prefix("git:"));
+            let there = item.same_as.iter().find_map(|name| name.strip_prefix("git:"));
             return there
                 .filter(|_| item.kind == kind::REPO)
                 .map(|there| {
@@ -339,11 +305,7 @@ impl Plugin for Git {
         }
         let mut actions = vec![
             worktree_action(""),
-            Action {
-                rank: 20,
-                stay: true,
-                ..Action::new("fetch", "Fetch", "\u{f0ed}")
-            },
+            Action { rank: 20, stay: true, ..Action::new("fetch", "Fetch", "\u{f0ed}") },
         ];
         if item.facts.contains_key("branch") || item.kind == kind::WORKTREE {
             actions.push(Action {
@@ -366,9 +328,7 @@ impl Plugin for Git {
                     item.name
                 )),
                 values: Values::from_iter(
-                    item.path
-                        .clone()
-                        .map(|path| (worktree::WORKTREE.to_string(), path)),
+                    item.path.clone().map(|path| (worktree::WORKTREE.to_string(), path)),
                 ),
                 stay: true,
                 ..Action::new("remove", "Remove worktree", "\u{f1f8}")
@@ -382,10 +342,7 @@ impl Plugin for Git {
         if let Some(near) = near.filter(|item| is_git(item)) {
             let at = At::of(Some(near)).ok();
             let base = at.and_then(|at| worktree::default_base(&at.repo));
-            creators.push(Action {
-                rank: 60,
-                ..worktree_action(&base.unwrap_or_default())
-            });
+            creators.push(Action { rank: 60, ..worktree_action(&base.unwrap_or_default()) });
         }
         creators.push(Action {
             rank: 50,
@@ -447,28 +404,19 @@ impl Plugin for Git {
             }
             "switch" => {
                 let text = values.get("branch").map_or("", String::as_str);
-                let wrong = At::of(item)
-                    .ok()
-                    .and_then(|at| want::Want::read(&at.repo, text).err());
+                let wrong = At::of(item).ok().and_then(|at| want::Want::read(&at.repo, text).err());
                 return Outlook {
-                    wrong: wrong
-                        .map(|wrong| ("branch".to_string(), wrong))
-                        .into_iter()
-                        .collect(),
+                    wrong: wrong.map(|wrong| ("branch".to_string(), wrong)).into_iter().collect(),
                     ..Outlook::default()
                 };
             }
             _ => return Outlook::default(),
         };
         match result {
-            Ok(path) => Outlook {
-                result: paths::show(&path),
-                wrong: Vec::new(),
-            },
-            Err((field, wrong)) => Outlook {
-                result: String::new(),
-                wrong: vec![(field.to_string(), wrong)],
-            },
+            Ok(path) => Outlook { result: paths::show(&path), wrong: Vec::new() },
+            Err((field, wrong)) => {
+                Outlook { result: String::new(), wrong: vec![(field.to_string(), wrong)] }
+            }
         }
     }
 }

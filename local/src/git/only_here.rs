@@ -60,9 +60,7 @@ pub fn all(
     only.hidden = hidden(checkout, gitdir, cancel)?;
     let (linked, _) = repo.linked().map_err(failed)?;
     let linked = linked.into_iter().map(|one| one.path);
-    only.inside = linked
-        .filter(|path| path != checkout && path.starts_with(checkout))
-        .collect();
+    only.inside = linked.filter(|path| path != checkout && path.starts_with(checkout)).collect();
     for file in only.new.iter().chain(&only.ignored) {
         repos_below(&checkout.join(file), &mut only.inside, cancel)?;
     }
@@ -98,12 +96,8 @@ pub fn overwritten(
         }
     }
     // A new name in another case is the same file on most Macs.
-    let added = added
-        .into_iter()
-        .filter(|file| !gone.contains(&file.to_lowercase()));
-    let ways = added
-        .filter_map(|file| in_the_way(checkout, file))
-        .collect::<Vec<_>>();
+    let added = added.into_iter().filter(|file| !gone.contains(&file.to_lowercase()));
+    let ways = added.filter_map(|file| in_the_way(checkout, file)).collect::<Vec<_>>();
     // What git tracks is not only here, also when a folder becomes a file.
     let git = Git::at(checkout).until(cancel);
     let mut lost = Vec::new();
@@ -174,10 +168,7 @@ fn repos_below(path: &Path, found: &mut Vec<PathBuf>, cancel: &Cancel) -> Result
     let mut open = vec![path.to_path_buf()];
     while let Some(folder) = open.pop() {
         if cancel.is_cancelled() {
-            return Err(Failed {
-                cause: "Stopped".to_string(),
-                cancelled: true,
-            });
+            return Err(Failed { cause: "Stopped".to_string(), cancelled: true });
         }
         // A link leads out of the checkout, and what is there stays.
         if !folder.symlink_metadata().is_ok_and(|info| info.is_dir()) {
@@ -200,10 +191,7 @@ fn repos_below(path: &Path, found: &mut Vec<PathBuf>, cancel: &Cancel) -> Result
 }
 
 fn failed(error: std::io::Error) -> Failed {
-    Failed {
-        cause: error.to_string(),
-        cancelled: false,
-    }
+    Failed { cause: error.to_string(), cancelled: false }
 }
 
 /// A copy of a file that goes with this value. It stands beside the original,

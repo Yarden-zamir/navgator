@@ -21,12 +21,7 @@ struct State {
 
 impl Disk {
     pub fn new(data: &Data) -> Self {
-        Self {
-            state: Mutex::new(State {
-                items: data.here.clone(),
-                gone: Vec::new(),
-            }),
-        }
+        Self { state: Mutex::new(State { items: data.here.clone(), gone: Vec::new() }) }
     }
 
     fn state(&self) -> MutexGuard<'_, State> {
@@ -34,18 +29,12 @@ impl Disk {
     }
 
     pub fn has(&self, path: &str) -> bool {
-        self.state()
-            .items
-            .iter()
-            .any(|item| item.id == ItemId::path(path))
+        self.state().items.iter().any(|item| item.id == ItemId::path(path))
     }
 
     pub fn inside(&self, id: &ItemId) -> Vec<Item> {
         let state = self.state();
-        let inside = state
-            .items
-            .iter()
-            .filter(|item| item.parent.as_ref() == Some(id));
+        let inside = state.items.iter().filter(|item| item.parent.as_ref() == Some(id));
         inside.cloned().collect()
     }
 
@@ -133,10 +122,7 @@ impl Plugin for Folders {
         });
         sink.put(Doc::of([
             Block::Facts { facts },
-            Block::Rows {
-                title: Some("Repos".to_string()),
-                rows: rows.collect(),
-            },
+            Block::Rows { title: Some("Repos".to_string()), rows: rows.collect() },
         ]));
         sink.done(Ok(()));
     }
@@ -171,70 +157,36 @@ impl Plugin for Files {
 
     fn preview(&self, item: &Item, tab: &str, sink: Sink<Doc>) {
         sink.put(Doc::of([if tab == "readme" {
-            Block::Markdown {
-                text: self.0.story(item).readme,
-                base: None,
-                pictures: None,
-            }
+            Block::Markdown { text: self.0.story(item).readme, base: None, pictures: None }
         } else {
-            Block::Tree {
-                nodes: files(item, &self.0),
-            }
+            Block::Tree { nodes: files(item, &self.0) }
         }]));
         sink.done(Ok(()));
     }
 }
 
 fn node(name: &str, children: Vec<Node>) -> Node {
-    Node {
-        name: name.to_string(),
-        path: None,
-        folder: !children.is_empty(),
-        children,
-    }
+    Node { name: name.to_string(), path: None, folder: !children.is_empty(), children }
 }
 
 /// The files that a project in this language usually has.
 fn files(item: &Item, data: &Data) -> Vec<Node> {
-    let leaf = |names: &[&str]| {
-        names
-            .iter()
-            .map(|name| node(name, Vec::new()))
-            .collect::<Vec<_>>()
-    };
+    let leaf = |names: &[&str]| names.iter().map(|name| node(name, Vec::new())).collect::<Vec<_>>();
     if item.kind == kind::FOLDER {
-        return leaf(&[
-            "boarding-pass.pdf",
-            "map-of-the-harbour.png",
-            "invoice-0042.pdf",
-        ]);
+        return leaf(&["boarding-pass.pdf", "map-of-the-harbour.png", "invoice-0042.pdf"]);
     }
     let name = super::data::full_name(item);
-    let repo = data
-        .here
-        .iter()
-        .find(|one| one.kind == kind::REPO && super::data::full_name(one) == name);
-    let lang = repo
-        .and_then(|repo| repo.facts.get("lang"))
-        .map_or("", String::as_str);
+    let repo =
+        data.here.iter().find(|one| one.kind == kind::REPO && super::data::full_name(one) == name);
+    let lang = repo.and_then(|repo| repo.facts.get("lang")).map_or("", String::as_str);
     let (top, source): (&[&str], &[&str]) = match lang {
-        "Rust" => (
-            &["Cargo.lock", "Cargo.toml"],
-            &["main.rs", "gauge.rs", "chart.rs", "moon.rs"],
-        ),
-        "Go" => (
-            &["go.mod", "go.sum", "main.go"],
-            &["table.go", "read.go", "read_test.go"],
-        ),
-        "TypeScript" | "Svelte" => (
-            &["package.json", "tsconfig.json"],
-            &["index.ts", "page.tsx", "glow.css"],
-        ),
+        "Rust" => (&["Cargo.lock", "Cargo.toml"], &["main.rs", "gauge.rs", "chart.rs", "moon.rs"]),
+        "Go" => (&["go.mod", "go.sum", "main.go"], &["table.go", "read.go", "read_test.go"]),
+        "TypeScript" | "Svelte" => {
+            (&["package.json", "tsconfig.json"], &["index.ts", "page.tsx", "glow.css"])
+        }
         "Swift" => (&["Package.swift"], &["App.swift", "Timer.swift"]),
-        "Python" => (
-            &["pyproject.toml", "uv.lock"],
-            &["__init__.py", "jobs.py", "store.py"],
-        ),
+        "Python" => (&["pyproject.toml", "uv.lock"], &["__init__.py", "jobs.py", "store.py"]),
         "Shell" => (&["install.sh"], &["prompt.zsh", "keys.zsh"]),
         _ => (&["Makefile"], &["main", "notes.txt"]),
     };

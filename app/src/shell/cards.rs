@@ -23,48 +23,36 @@ const EDGE: f32 = 6.;
 
 impl Shell {
     pub(super) fn menu_card(&self, open: &Menu, ui: &Ui, cx: &mut Context<Self>) -> AnyElement {
-        let rows = open
-            .shown
-            .iter()
-            .map(|&at| open.choices[at].row.clone())
-            .collect::<Vec<MenuRow>>();
+        let rows =
+            open.shown.iter().map(|&at| open.choices[at].row.clone()).collect::<Vec<MenuRow>>();
         let empty = if open.choices.is_empty() {
             "There is nothing to choose here".to_string()
         } else {
             format!("Nothing matches {}", open.text)
         };
         let this = cx.weak_entity();
-        let list = menu(
-            &rows,
-            open.at,
-            empty,
-            &self.overlay_scroll,
-            ui,
-            move |at, window, cx| {
-                let _ = this.update(cx, |this, cx| this.pick_at(at, window, cx));
-            },
-        );
+        let list = menu(&rows, open.at, empty, &self.overlay_scroll, ui, move |at, window, cx| {
+            let _ = this.update(cx, |this, cx| this.pick_at(at, window, cx));
+        });
         Dialog::new(open.title.clone(), 32.)
             .note(open.note.clone())
             // A short list is faster to read than to search.
-            .child(
-                div().when(open.choices.len() > 6 || !open.text.is_empty(), |line| {
-                    line.flex_none()
-                        .px(rems(0.8))
-                        .h(rems(2.))
-                        .flex()
-                        .items_center()
-                        .gap(rems(0.4))
-                        .border_b_1()
-                        .border_color(ui.palette.hairline)
-                        .child(glyph("\u{f002}", ui).text_color(ui.palette.muted))
-                        .child(if open.text.is_empty() {
-                            div().text_color(ui.palette.muted).child("Type to find")
-                        } else {
-                            div().child(format!("{}▏", open.text))
-                        })
-                }),
-            )
+            .child(div().when(open.choices.len() > 6 || !open.text.is_empty(), |line| {
+                line.flex_none()
+                    .px(rems(0.8))
+                    .h(rems(2.))
+                    .flex()
+                    .items_center()
+                    .gap(rems(0.4))
+                    .border_b_1()
+                    .border_color(ui.palette.hairline)
+                    .child(glyph("\u{f002}", ui).text_color(ui.palette.muted))
+                    .child(if open.text.is_empty() {
+                        div().text_color(ui.palette.muted).child("Type to find")
+                    } else {
+                        div().child(format!("{}▏", open.text))
+                    })
+            }))
             .child(list)
             .into_any_element()
     }
@@ -77,11 +65,8 @@ impl Shell {
         window: &Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let rows = open
-            .shown
-            .iter()
-            .map(|&at| open.choices[at].row.clone())
-            .collect::<Vec<MenuRow>>();
+        let rows =
+            open.shown.iter().map(|&at| open.choices[at].row.clone()).collect::<Vec<MenuRow>>();
         let this = cx.weak_entity();
         let list = menu(
             &rows,
@@ -143,43 +128,26 @@ impl Shell {
         };
         let first = run.messages.len().saturating_sub(12);
         Dialog::new(run.action.label.clone(), 34.)
-            .note(
-                run.item
-                    .as_ref()
-                    .map(|item| item.name.clone())
-                    .unwrap_or_default(),
-            )
+            .note(run.item.as_ref().map(|item| item.name.clone()).unwrap_or_default())
             .child(
-                div()
-                    .p(rems(0.9))
-                    .flex()
-                    .gap(rems(0.6))
-                    .child(spinner("progress", cx))
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .font_family(MONO)
-                            .text_size(rems(ui.size.small))
-                            .when(run.messages.is_empty(), |lines| lines.child("Working"))
-                            .children(
-                                run.messages[first..]
-                                    .iter()
-                                    .cloned()
-                                    .map(|line| div().child(line)),
-                            ),
-                    ),
+                div().p(rems(0.9)).flex().gap(rems(0.6)).child(spinner("progress", cx)).child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .font_family(MONO)
+                        .text_size(rems(ui.size.small))
+                        .when(run.messages.is_empty(), |lines| lines.child("Working"))
+                        .children(
+                            run.messages[first..].iter().cloned().map(|line| div().child(line)),
+                        ),
+                ),
             )
             .footer(div().flex_1())
             .footer(
                 Button::new("stop", "Stop", Kind::Plain)
                     .on_click(cx.listener(|this, _, window, cx| this.stop_shown(window, cx))),
             )
-            .footer(
-                Button::of(Command::Back, Kind::Plain)
-                    .label("Go on without me")
-                    .icon(None),
-            )
+            .footer(Button::of(Command::Back, Kind::Plain).label("Go on without me").icon(None))
             .into_any_element()
     }
 
@@ -204,11 +172,7 @@ impl Shell {
                 Button::new("stop", "Stop", Kind::Plain)
                     .on_click(cx.listener(|this, _, window, cx| this.stop_shown(window, cx))),
             )
-            .footer(
-                Button::of(Command::Back, Kind::Plain)
-                    .label("Go on without me")
-                    .icon(None),
-            )
+            .footer(Button::of(Command::Back, Kind::Plain).label("Go on without me").icon(None))
             .into_any_element()
     }
 
@@ -231,22 +195,12 @@ impl Shell {
                 .flex_col()
                 .gap(rems(0.35))
                 .border_2()
-                .border_color(if on {
-                    palette.accent
-                } else {
-                    gpui::transparent_black()
-                })
+                .border_color(if on { palette.accent } else { gpui::transparent_black() })
                 .rounded(palette.card_corner())
                 .cursor(CursorStyle::PointingHand)
-                .when(!on, |tile| {
-                    tile.hover(move |style| style.bg(palette.raised))
-                })
+                .when(!on, |tile| tile.hover(move |style| style.bg(palette.raised)))
                 .child(sample(&Palette::new(theme, palette.dark), ui))
-                .child(
-                    div()
-                        .font_weight(palette.strong())
-                        .child(theme.name.clone()),
-                )
+                .child(div().font_weight(palette.strong()).child(theme.name.clone()))
                 .on_click(cx.listener(move |this, _, window, cx| {
                     cx.stop_propagation();
                     this.use_theme(index, window, cx);
@@ -254,11 +208,7 @@ impl Shell {
         });
         Dialog::new("Themes", 62.)
             .note(
-                self.themes
-                    .all
-                    .get(selected)
-                    .map(|theme| theme.about.clone())
-                    .unwrap_or_default(),
+                self.themes.all.get(selected).map(|theme| theme.about.clone()).unwrap_or_default(),
             )
             .child(
                 div()
@@ -272,18 +222,13 @@ impl Shell {
             )
             .footer(self.modes(ui, cx))
             .footer(div().flex_1())
+            .footer(Button::of(Command::Back, Kind::Plain).label("Keep the old one").icon(None))
             .footer(
-                Button::of(Command::Back, Kind::Plain)
-                    .label("Keep the old one")
-                    .icon(None),
-            )
-            .footer(
-                Button::of(Command::MenuPick, Kind::Primary)
-                    .label("Use it")
-                    .icon(None)
-                    .on_click(cx.listener(move |this, _, window, cx| {
+                Button::of(Command::MenuPick, Kind::Primary).label("Use it").icon(None).on_click(
+                    cx.listener(move |this, _, window, cx| {
                         this.use_theme(selected, window, cx);
-                    })),
+                    }),
+                ),
             )
             .into_any_element()
     }
@@ -355,30 +300,28 @@ impl Shell {
         ui: &Ui,
         cx: &App,
     ) -> AnyElement {
-        let groups = Self::listed_keys(names, cx)
-            .into_iter()
-            .map(|(name, lines)| {
-                div()
-                    .w(rems(18.5))
-                    .flex()
-                    .flex_col()
-                    .gap(rems(0.22))
-                    .child(
-                        div()
-                            .font_weight(ui.palette.strong())
-                            .text_color(ui.palette.accent)
-                            .child(name),
-                    )
-                    .children(lines.into_iter().map(|(name, chords)| {
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap(rems(0.3))
-                            .text_size(rems(ui.size.small + 0.04))
-                            .child(div().flex_1().min_w_0().truncate().child(name))
-                            .children(chords.iter().map(|key| keycap(key, false, ui)))
-                    }))
-            });
+        let groups = Self::listed_keys(names, cx).into_iter().map(|(name, lines)| {
+            div()
+                .w(rems(18.5))
+                .flex()
+                .flex_col()
+                .gap(rems(0.22))
+                .child(
+                    div()
+                        .font_weight(ui.palette.strong())
+                        .text_color(ui.palette.accent)
+                        .child(name),
+                )
+                .children(lines.into_iter().map(|(name, chords)| {
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(rems(0.3))
+                        .text_size(rems(ui.size.small + 0.04))
+                        .child(div().flex_1().min_w_0().truncate().child(name))
+                        .children(chords.iter().map(|key| keycap(key, false, ui)))
+                }))
+        });
         Dialog::new("Keys", 62.)
             .note("hold ⌘, ⌥ or ⌃ to see them in place")
             .child(
@@ -425,9 +368,7 @@ pub(super) fn segments(
                 .border_color(palette.line)
                 .when(index > 0, |part| part.ml(-palette.edge()))
                 .when(index == 0, |part| part.rounded_l(palette.corner()))
-                .when(index + 1 == values.len(), |part| {
-                    part.rounded_r(palette.corner())
-                })
+                .when(index + 1 == values.len(), |part| part.rounded_r(palette.corner()))
                 .cursor(CursorStyle::PointingHand)
                 .map(|part| {
                     if on {
@@ -484,9 +425,7 @@ pub(super) fn sample(palette: &Palette, ui: &Ui) -> Div {
         .font_family(palette.sans())
         .text_color(palette.ink)
         .text_size(rems(0.8))
-        .when(palette.cards, |page| {
-            page.child(dots(*palette).absolute().inset_0())
-        })
+        .when(palette.cards, |page| page.child(dots(*palette).absolute().inset_0()))
         .child(
             div()
                 .relative()

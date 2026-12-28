@@ -64,10 +64,7 @@ const REPO: &str = "description homepageUrl stargazerCount forkCount isPrivate i
 fn repo(repo: &Value) -> Option<Value> {
     let count = |key: &str| repo[key]["totalCount"].as_u64().unwrap_or_default();
     let topics = repo["repositoryTopics"]["nodes"].as_array();
-    let topics = topics
-        .into_iter()
-        .flatten()
-        .map(|node| &node["topic"]["name"]);
+    let topics = topics.into_iter().flatten().map(|node| &node["topic"]["name"]);
     let parent = &repo["parent"];
     Some(json!({
         "description": repo["description"],
@@ -113,10 +110,8 @@ fn readmes() -> String {
 
 fn readme(repo: &Value) -> Option<Value> {
     let file = |at: usize| Some(&repo[format!("f{at}")]).filter(|file| !file.is_null());
-    let (path, file) = READMES
-        .iter()
-        .enumerate()
-        .find_map(|(at, path)| Some((*path, file(at)?)))?;
+    let (path, file) =
+        READMES.iter().enumerate().find_map(|(at, path)| Some((*path, file(at)?)))?;
     let url = repo["url"].as_str()?;
     let branch = repo["defaultBranchRef"]["name"].as_str()?;
     let mut answer = Map::new();
@@ -144,9 +139,7 @@ fn contexts<'a>(repo: &'a Value, kind: &'a str) -> Option<impl Iterator<Item = &
 }
 
 fn lower(value: &Value) -> Value {
-    value
-        .as_str()
-        .map_or(Value::Null, |text| text.to_ascii_lowercase().into())
+    value.as_str().map_or(Value::Null, |text| text.to_ascii_lowercase().into())
 }
 
 fn runs(repo: &Value) -> Option<Value> {
@@ -199,11 +192,7 @@ mod tests {
             let open = twin.query.matches('{').count();
             assert_eq!(open, twin.query.matches('}').count(), "{}", twin.query);
             assert_eq!(twin.variables["owner"], "acorn");
-            assert_eq!(
-                twin.query.contains("$at"),
-                twin.variables["at"].is_string(),
-                "{path}"
-            );
+            assert_eq!(twin.query.contains("$at"), twin.variables["at"].is_string(), "{path}");
             assert_eq!(twin.read(&json!({ "repository": null })), None);
         }
         let checks = Twin::of("repos/a/b/commits/feat%2Fmoon/status").expect("one");

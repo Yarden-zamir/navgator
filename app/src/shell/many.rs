@@ -194,9 +194,7 @@ impl Shell {
         if !batch.failed.is_empty() {
             let lines = batch.failed.iter().take(NAMED).map(|(problem, (_, item))| {
                 let why = problem.cause.as_deref().unwrap_or_default();
-                format!("{}: {} {why}", item.name, problem.title)
-                    .trim()
-                    .to_string()
+                format!("{}: {} {why}", item.name, problem.title).trim().to_string()
             });
             let lines = lines.collect::<Vec<_>>().join("\n");
             let count = batch.failed.len();
@@ -207,11 +205,7 @@ impl Shell {
             let lead = Lead::Problem(problem.clone(), None, Again::Many(jobs));
             return self.set_toast(problem.title, lead, window, cx);
         }
-        let end = if batch.stopped {
-            "then stopped"
-        } else {
-            "done"
-        };
+        let end = if batch.stopped { "then stopped" } else { "done" };
         self.say(format!("{label}: {all} {end}"), window, cx);
         if !batch.stay && !batch.stopped && awaited && self.visible && !platform::ALWAYS_THERE {
             self.dismiss(true, window, cx);
@@ -273,11 +267,7 @@ impl Shell {
                 return self.trouble(problem, window, cx);
             }
         }
-        let what = if hide {
-            "hidden. A search still finds them."
-        } else {
-            "back in the list."
-        };
+        let what = if hide { "hidden. A search still finds them." } else { "back in the list." };
         self.say(format!("{} items are {what}", ids.len()), window, cx);
         // They have no rows any more.
         self.list.update(cx, |list, cx| list.choose_one(cx));

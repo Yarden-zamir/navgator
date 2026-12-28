@@ -190,12 +190,7 @@ impl Icons {
         let folder = cache.join("icons");
         let old = folder.clone();
         world.spawn(false, Box::new(move || forget_old(&old)));
-        Arc::new(Self {
-            world,
-            folder,
-            known: Mutex::default(),
-            news: Box::new(news),
-        })
+        Arc::new(Self { world, folder, known: Mutex::default(), news: Box::new(news) })
     }
 
     fn known(&self) -> MutexGuard<'_, Memory> {
@@ -246,8 +241,7 @@ impl Icons {
         drop(known);
         for want in start {
             let icons = Arc::clone(self);
-            self.world
-                .spawn(false, Box::new(move || icons.load(want, px)));
+            self.world.spawn(false, Box::new(move || icons.load(want, px)));
         }
         found
     }
@@ -277,10 +271,7 @@ impl Icons {
     fn learn(&self, want: Want, px: u32, picture: Option<Picture>) {
         let mut memory = self.known();
         let known = match picture {
-            Some(picture) => Known::Here {
-                picture: Arc::new(picture),
-                used: memory.turn,
-            },
+            Some(picture) => Known::Here { picture: Arc::new(picture), used: memory.turn },
             None => Known::Missing(self.world.now()),
         };
         memory.put(want, px, known);
@@ -314,9 +305,7 @@ impl Icons {
     }
 
     fn photo(&self, path: &Path, px: u32) -> Option<Picture> {
-        self.kept(path, px, || {
-            picture::photo(&paths::read(path, LARGEST).ok()?, px)
-        })
+        self.kept(path, px, || picture::photo(&paths::read(path, LARGEST).ok()?, px))
     }
 
     fn file(&self, path: &Path, px: u32) -> Option<Picture> {
@@ -325,9 +314,7 @@ impl Icons {
         if !picture.contains(&ending.as_str()) {
             return self.system_icon(path, px);
         }
-        self.kept(path, px, || {
-            picture::from_bytes(&paths::read(path, LARGEST).ok()?, px)
-        })
+        self.kept(path, px, || picture::from_bytes(&paths::read(path, LARGEST).ok()?, px))
     }
 
     fn system_icon(&self, path: &Path, px: u32) -> Option<Picture> {
@@ -628,10 +615,7 @@ mod tests {
     fn an_item_prefers_its_own_logo_to_the_avatar_of_its_owner() {
         let mut item = Item::new(ItemId::path("/x/acorn"), kind::REPO, "acorn");
         item.path = Some("/x/acorn".to_string());
-        item.site = Some(Site {
-            url: "https://acorn.example".to_string(),
-            trusted: false,
-        });
+        item.site = Some(Site { url: "https://acorn.example".to_string(), trusted: false });
         let avatar = "https://avatars.githubusercontent.com/u/1?v=4";
         item.icon = Some(Icon::Url(avatar.to_string()));
         let (logo, avatar) = (Want::Project("/x/acorn".into()), Want::Url(avatar.into()));
@@ -674,10 +658,8 @@ mod tests {
         assert_eq!(icons.get(&want, 32), None);
         icons.retry();
         let square = RED.replace("viewBox=\"0 0 40 20\"", "viewBox=\"0 0 20 20\"");
-        let square = square.replace(
-            "width=\"40\" height=\"20\" view",
-            "width=\"20\" height=\"20\" view",
-        );
+        let square =
+            square.replace("width=\"40\" height=\"20\" view", "width=\"20\" height=\"20\" view");
         fs::write(folder.path().join("logo.svg"), square).expect("writable");
         icons.get(&want, 32);
         desk.work();
@@ -687,11 +669,9 @@ mod tests {
     #[test]
     fn a_black_logo_says_so() {
         let folder = tempfile::tempdir().expect("a folder");
-        for (color, shade) in [
-            ("#111", Shade::Dark),
-            ("#fff", Shade::Light),
-            ("#e02020", Shade::Any),
-        ] {
+        for (color, shade) in
+            [("#111", Shade::Dark), ("#fff", Shade::Light), ("#e02020", Shade::Any)]
+        {
             let file = folder.path().join(format!("{shade:?}.svg"));
             fs::write(&file, RED.replace("#e02020", color)).expect("writable");
             let (desk, icons, _) = icons(folder.path());
@@ -735,8 +715,7 @@ mod tests {
         fs::write(&huge, RED).expect("writable");
         let file = fs::OpenOptions::new().write(true).open(&huge);
         // It has no blocks on the disk.
-        file.and_then(|file| file.set_len(LARGEST + 1))
-            .expect("it grows");
+        file.and_then(|file| file.set_len(LARGEST + 1)).expect("it grows");
         let (desk, icons, _) = icons(&folder.path().join("cache"));
         for path in [pipe, huge] {
             let photo = Want::Photo(path.to_string_lossy().into_owned());
@@ -760,12 +739,8 @@ mod tests {
         let folder = tempfile::tempdir().expect("a folder");
         let (_, icons, _) = icons(folder.path());
         let want = |n: usize| Want::App(n.to_string());
-        let one = Picture {
-            width: 512,
-            height: 512,
-            rgba: vec![0; 512 * 512 * 4],
-            shade: Shade::Any,
-        };
+        let one =
+            Picture { width: 512, height: 512, rgba: vec![0; 512 * 512 * 4], shade: Shade::Any };
         let room = MOST_BYTES / one.rgba.len();
         for n in 0..room + 10 {
             icons.learn(want(n), 512, Some(one.clone()));

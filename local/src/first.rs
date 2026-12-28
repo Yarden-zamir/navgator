@@ -61,12 +61,7 @@ mod tests {
         desk.clone_of("acorn/tidepool");
         let mac = |home: &str| {
             let place = |name: &str| desk.path("files").join(home).join(name);
-            Mac::at(
-                desk.path(home),
-                place("config"),
-                place("user"),
-                place("cache"),
-            )
+            Mac::at(desk.path(home), place("config"), place("user"), place("cache"))
         };
         let read = |mac: &Mac| {
             let text = mac.read(Place::Config, FILE).expect("readable");
@@ -84,9 +79,7 @@ mod tests {
         assert!(!read(&first).rules.is_empty(), "the rest has its default");
 
         // What the user wrote stays.
-        first
-            .write(Place::Config, FILE, "sources = []\n")
-            .expect("written");
+        first.write(Place::Config, FILE, "sources = []\n").expect("written");
         config(&first).expect("fine");
         assert!(read(&first).sources.is_empty());
 

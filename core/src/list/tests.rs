@@ -17,47 +17,30 @@ fn sample_catalog() -> Catalog {
     tidepool.path = Some("/code/acorn/tidepool".to_string());
     tidepool.about = Some("Realtime tide charts".to_string());
     tidepool.tags = vec!["maps".to_string(), "lang/rust".to_string()];
-    tidepool
-        .facts
-        .insert("lang".to_string(), "Rust".to_string());
+    tidepool.facts.insert("lang".to_string(), "Rust".to_string());
     tidepool.changed = Some(NOW - 10_000);
 
-    let mut wt_main = Item::new(
-        ItemId::path("/code/acorn/tidepool/main"),
-        kind::WORKTREE,
-        "main",
-    );
+    let mut wt_main = Item::new(ItemId::path("/code/acorn/tidepool/main"), kind::WORKTREE, "main");
     wt_main.parent = Some(tidepool.id.clone());
     wt_main.path = Some("/code/acorn/tidepool/main".to_string());
     wt_main.changed = Some(NOW - 5_000);
 
-    let mut wt_moon = Item::new(
-        ItemId::path("/code/acorn/tidepool/moon-phase"),
-        kind::WORKTREE,
-        "moon-phase",
-    );
+    let mut wt_moon =
+        Item::new(ItemId::path("/code/acorn/tidepool/moon-phase"), kind::WORKTREE, "moon-phase");
     wt_moon.parent = Some(tidepool.id.clone());
     wt_moon.path = Some("/code/acorn/tidepool/moon-phase".to_string());
     wt_moon.flags.insert("dirty".to_string());
-    wt_moon
-        .facts
-        .insert("branch".to_string(), "feat/moon-phase".to_string());
+    wt_moon.facts.insert("branch".to_string(), "feat/moon-phase".to_string());
     wt_moon.changed = Some(NOW - 1_000);
 
-    let mut wt_dst = Item::new(
-        ItemId::path("/code/acorn/tidepool/dst-offset"),
-        kind::WORKTREE,
-        "dst-offset",
-    );
+    let mut wt_dst =
+        Item::new(ItemId::path("/code/acorn/tidepool/dst-offset"), kind::WORKTREE, "dst-offset");
     wt_dst.parent = Some(tidepool.id.clone());
     wt_dst.path = Some("/code/acorn/tidepool/dst-offset".to_string());
     wt_dst.changed = Some(NOW - 20_000);
 
-    let mut tide_docs = Item::new(
-        ItemId::path("/code/acorn/tidepool-docs"),
-        kind::REPO,
-        "tidepool-docs",
-    );
+    let mut tide_docs =
+        Item::new(ItemId::path("/code/acorn/tidepool-docs"), kind::REPO, "tidepool-docs");
     tide_docs.parent = Some(group.id.clone());
     tide_docs.prefix = Some("acorn/".to_string());
     tide_docs.path = Some("/code/acorn/tidepool-docs".to_string());
@@ -70,9 +53,7 @@ fn sample_catalog() -> Catalog {
     lantern.prefix = Some("acorn/".to_string());
     lantern.path = Some("/code/acorn/lantern".to_string());
     lantern.tags = vec!["web".to_string()];
-    lantern
-        .facts
-        .insert("lang".to_string(), "TypeScript".to_string());
+    lantern.facts.insert("lang".to_string(), "TypeScript".to_string());
     lantern.changed = Some(NOW - 3_000);
 
     let mut remote = Item::new(ItemId::new("github:acorn/barnacle"), kind::REPO, "barnacle");
@@ -107,17 +88,11 @@ fn row_ids<'a>(catalog: &'a Catalog, view: &View) -> Vec<(&'a str, usize)> {
 #[test]
 fn walkthrough_search_a_repo_fold_it_and_go_to_the_next_one() {
     let catalog = sample_catalog();
-    let mut ask = Ask {
-        now: NOW,
-        ..Ask::default()
-    };
+    let mut ask = Ask { now: NOW, ..Ask::default() };
 
     // 1. Empty query: repos collapsed, owner group hidden, `because` points to moon-phase.
     let empty = View::of(&catalog, &ask);
-    assert!(empty
-        .rows
-        .iter()
-        .all(|row| matches!(row, Row::Item(item) if item.depth == 0)));
+    assert!(empty.rows.iter().all(|row| matches!(row, Row::Item(item) if item.depth == 0)));
     let tide_row = empty
         .rows
         .iter()
@@ -158,10 +133,7 @@ fn walkthrough_search_a_repo_fold_it_and_go_to_the_next_one() {
     // 3. Press Left on tidepool to fold it.
     ask.open.insert(ItemId::path("/code/acorn/tidepool"), false);
     let folded = View::of(&catalog, &ask);
-    assert_eq!(
-        row_ids(&catalog, &folded),
-        vec![("tidepool", 0), ("tidepool-docs", 0)]
-    );
+    assert_eq!(row_ids(&catalog, &folded), vec![("tidepool", 0), ("tidepool-docs", 0)]);
     // 4. Press Down: row 1 is now directly the next repo (`tidepool-docs`).
     let Row::Item(next) = &folded.rows[1] else {
         panic!("expected next repo");
@@ -172,11 +144,7 @@ fn walkthrough_search_a_repo_fold_it_and_go_to_the_next_one() {
 #[test]
 fn partial_child_match_shows_more_row_and_all_expands_it() {
     let catalog = sample_catalog();
-    let mut ask = Ask {
-        text: "moon".to_string(),
-        now: NOW,
-        ..Ask::default()
-    };
+    let mut ask = Ask { text: "moon".to_string(), now: NOW, ..Ask::default() };
     let view = View::of(&catalog, &ask);
     assert_eq!(view.rows.len(), 3);
     let Row::Item(parent) = &view.rows[0] else {
@@ -184,101 +152,45 @@ fn partial_child_match_shows_more_row_and_all_expands_it() {
     };
     assert_eq!(catalog.entries[parent.entry].item.name, "tidepool");
     assert_eq!(parent.children, (1, 3));
-    assert!(matches!(
-        view.rows[2],
-        Row::More {
-            hidden: 2,
-            depth: 1,
-            ..
-        }
-    ));
+    assert!(matches!(view.rows[2], Row::More { hidden: 2, depth: 1, .. }));
 
     // Activating "Show 2 more" reveals the remaining worktrees.
     ask.all.insert(ItemId::path("/code/acorn/tidepool"));
     let expanded = View::of(&catalog, &ask);
     assert_eq!(
         row_ids(&catalog, &expanded),
-        vec![
-            ("tidepool", 0),
-            ("moon-phase", 1),
-            ("main", 1),
-            ("dst-offset", 1),
-        ]
+        vec![("tidepool", 0), ("moon-phase", 1), ("main", 1), ("dst-offset", 1),]
     );
 }
 
 #[test]
 fn typo_fallback_shows_did_you_mean_and_respects_filters() {
     let catalog = sample_catalog();
-    let ask = Ask {
-        text: "tdie".to_string(),
-        now: NOW,
-        ..Ask::default()
-    };
+    let ask = Ask { text: "tdie".to_string(), now: NOW, ..Ask::default() };
     let view = View::of(&catalog, &ask);
-    assert_eq!(
-        view.rows.first(),
-        Some(&Row::Title("Did you mean".to_string()))
-    );
-    assert!(row_ids(&catalog, &view)
-        .iter()
-        .any(|(name, _)| *name == "tidepool"));
+    assert_eq!(view.rows.first(), Some(&Row::Title("Did you mean".to_string())));
+    assert!(row_ids(&catalog, &view).iter().any(|(name, _)| *name == "tidepool"));
 
     // Filters still hold in typo fallback: `#web` excludes `tidepool`.
-    let filtered = View::of(
-        &catalog,
-        &Ask {
-            text: "tdie #web".to_string(),
-            now: NOW,
-            ..Ask::default()
-        },
-    );
+    let filtered =
+        View::of(&catalog, &Ask { text: "tdie #web".to_string(), now: NOW, ..Ask::default() });
     assert!(filtered.rows.is_empty());
 }
 
 #[test]
 fn boost_tier_and_group_ordering_work() {
     let mut catalog = sample_catalog();
-    let rules = [Rule {
-        when: "lantern".to_string(),
-        boost: Some(5),
-        ..Rule::default()
-    }];
-    let items: Vec<(String, Item)> = catalog
-        .entries
-        .iter()
-        .map(|e| (e.sources[0].clone(), e.item.clone()))
-        .collect();
-    catalog = build(
-        items.iter().map(|(s, i)| (s.as_str(), i)),
-        &Marks::new(),
-        &rules,
-        NOW,
-    );
+    let rules = [Rule { when: "lantern".to_string(), boost: Some(5), ..Rule::default() }];
+    let items: Vec<(String, Item)> =
+        catalog.entries.iter().map(|e| (e.sources[0].clone(), e.item.clone())).collect();
+    catalog = build(items.iter().map(|(s, i)| (s.as_str(), i)), &Marks::new(), &rules, NOW);
 
-    let view = View::of(
-        &catalog,
-        &Ask {
-            now: NOW,
-            ..Ask::default()
-        },
-    );
+    let view = View::of(&catalog, &Ask { now: NOW, ..Ask::default() });
     let names = row_ids(&catalog, &view);
     assert_eq!(names[0].0, "lantern", "boosted repo comes first");
-    assert_eq!(
-        names.last().expect("last").0,
-        "barnacle",
-        "remote tier comes after local"
-    );
+    assert_eq!(names.last().expect("last").0, "barnacle", "remote tier comes after local");
 
-    let grouped = View::of(
-        &catalog,
-        &Ask {
-            group: true,
-            now: NOW,
-            ..Ask::default()
-        },
-    );
+    let grouped = View::of(&catalog, &Ask { group: true, now: NOW, ..Ask::default() });
     assert!(row_ids(&catalog, &grouped)
         .iter()
         .any(|(name, depth)| *name == "acorn" && *depth == 0));
@@ -320,18 +232,13 @@ fn speed_with_5000_items() {
             repo.tier = if r < 700 { Tier::Mine } else { Tier::Ours };
         }
         repo.tags.push(tags[r % tags.len()].to_string());
-        repo.facts
-            .insert("lang".to_string(), langs[r % langs.len()].to_string());
+        repo.facts.insert("lang".to_string(), langs[r % langs.len()].to_string());
         repo.about = Some(format!("Service {r} for {}", langs[r % langs.len()]));
         repo.changed = Some(NOW - (r as i64) * 1_000);
         items.push((if local { "code" } else { "github" }.to_string(), repo));
 
         for w in 0..3 {
-            let wname = if w == 0 {
-                "main".to_string()
-            } else {
-                format!("feat-branch-{w}-{r}")
-            };
+            let wname = if w == 0 { "main".to_string() } else { format!("feat-branch-{w}-{r}") };
             let wid = ItemId::path(&format!("/code/org-{org}/{repo_name}/{wname}"));
             let mut wt = Item::new(wid, kind::WORKTREE, wname.clone());
             wt.parent = Some(rid.clone());
@@ -341,12 +248,7 @@ fn speed_with_5000_items() {
         }
     }
 
-    let catalog = build(
-        items.iter().map(|(s, i)| (s.as_str(), i)),
-        &Marks::new(),
-        &[],
-        NOW,
-    );
+    let catalog = build(items.iter().map(|(s, i)| (s.as_str(), i)), &Marks::new(), &[], NOW);
     assert_eq!(catalog.entries.len(), 5_000);
 
     let queries = [
@@ -361,14 +263,7 @@ fn speed_with_5000_items() {
     ];
     // Warm up once, then measure 5 iterations per query.
     for q in &queries {
-        let _ = View::of(
-            &catalog,
-            &Ask {
-                text: (*q).to_string(),
-                now: NOW,
-                ..Ask::default()
-            },
-        );
+        let _ = View::of(&catalog, &Ask { text: (*q).to_string(), now: NOW, ..Ask::default() });
     }
 
     let runs = 5;
@@ -377,14 +272,8 @@ fn speed_with_5000_items() {
         let start = std::time::Instant::now();
         let mut last_rows = 0usize;
         for _ in 0..runs {
-            let view = View::of(
-                &catalog,
-                &Ask {
-                    text: (*q).to_string(),
-                    now: NOW,
-                    ..Ask::default()
-                },
-            );
+            let view =
+                View::of(&catalog, &Ask { text: (*q).to_string(), now: NOW, ..Ask::default() });
             last_rows = view.rows.len();
         }
         let empty = *q == "@org-3 lang:rust";
@@ -393,10 +282,7 @@ fn speed_with_5000_items() {
         sum_ms += per_ms;
         println!("bench 5000 items query={q:?} -> {last_rows} rows in {per_ms:.3} ms");
     }
-    println!(
-        "bench 5000 items average: {:.3} ms",
-        sum_ms / queries.len() as f64
-    );
+    println!("bench 5000 items average: {:.3} ms", sum_ms / queries.len() as f64);
 }
 
 /// A repo with ten worktrees, one of them named after the repo's word too.
@@ -406,31 +292,18 @@ fn crowded() -> Catalog {
     let mut items = vec![repo.clone()];
     for at in 0..10 {
         let name = format!("tree-{at}");
-        let mut tree = Item::new(
-            ItemId::path(&format!("/c/kitchen/{name}")),
-            "worktree",
-            name,
-        );
+        let mut tree = Item::new(ItemId::path(&format!("/c/kitchen/{name}")), "worktree", name);
         tree.parent = Some(repo.id.clone());
         tree.path = Some(format!("/c/kitchen/tree-{at}"));
         tree.changed = Some(NOW - at);
         items.push(tree);
     }
     items.push(Item::new(ItemId::path("/c/kit"), "repo", "old-kitchen"));
-    build(
-        items.iter().map(|item| ("c", item)),
-        &Marks::new(),
-        &[],
-        NOW,
-    )
+    build(items.iter().map(|item| ("c", item)), &Marks::new(), &[], NOW)
 }
 
 fn asking(text: &str) -> Ask {
-    Ask {
-        text: text.to_string(),
-        now: NOW,
-        ..Ask::default()
-    }
+    Ask { text: text.to_string(), now: NOW, ..Ask::default() }
 }
 
 #[test]
@@ -439,14 +312,7 @@ fn a_repo_does_not_bury_the_list_below_its_worktrees() {
     let view = View::of(&catalog, &asking("kitchen"));
     assert_eq!(view.found, 2, "worktrees only come along");
     assert_eq!(view.rows.len(), 1 + ALONG + 1 + 1);
-    assert!(matches!(
-        view.rows[1 + ALONG],
-        Row::More {
-            hidden: 5,
-            depth: 1,
-            ..
-        }
-    ));
+    assert!(matches!(view.rows[1 + ALONG], Row::More { hidden: 5, depth: 1, .. }));
     let mut all = asking("kitchen");
     all.all.insert(ItemId::path("/c/kitchen"));
     assert_eq!(View::of(&catalog, &all).rows.len(), 1 + 10 + 1);
@@ -470,10 +336,7 @@ fn what_is_below_something_hidden_goes_with_it() {
         tree
     };
     let (main, fix) = (tree("main"), tree("fix"));
-    let hide = |hidden| crate::catalog::Mark {
-        hidden: Some(hidden),
-        ..Default::default()
-    };
+    let hide = |hidden| crate::catalog::Mark { hidden: Some(hidden), ..Default::default() };
     let mut marks = Marks::from([(repo.id.clone(), hide(true))]);
     let found = [("x", &repo), ("x", &main), ("x", &fix)];
     let names = |marks: &Marks, text: &str| {
@@ -494,11 +357,7 @@ fn what_is_below_something_hidden_goes_with_it() {
     let mut open = asking("");
     open.open.insert(repo.id.clone(), true);
     let catalog = build(found, &marks, &[], NOW);
-    assert_eq!(
-        View::of(&catalog, &open).rows.len(),
-        2,
-        "one stays by choice"
-    );
+    assert_eq!(View::of(&catalog, &open).rows.len(), 2, "one stays by choice");
 }
 
 #[test]
@@ -508,12 +367,7 @@ fn without_groups_every_repo_is_on_the_first_level() {
     team.parent = Some(company.id.clone());
     let mut repo = Item::new(ItemId::new("x:repo"), "repo", "reef");
     repo.parent = Some(team.id.clone());
-    let catalog = build(
-        [("x", &company), ("x", &team), ("x", &repo)],
-        &Marks::new(),
-        &[],
-        NOW,
-    );
+    let catalog = build([("x", &company), ("x", &team), ("x", &repo)], &Marks::new(), &[], NOW);
     let first = |ask: &Ask| match &View::of(&catalog, ask).rows[0] {
         Row::Item(row) => (catalog.entries[row.entry].item.name.clone(), row.depth),
         other => panic!("{other:?}"),
@@ -536,10 +390,7 @@ fn a_hidden_child_never_stands_for_its_repo() {
     };
     let (main, fix) = (tree("main", 200), tree("fix", 500));
     let hide = |item: &Item| {
-        let mark = crate::catalog::Mark {
-            hidden: Some(true),
-            ..Default::default()
-        };
+        let mark = crate::catalog::Mark { hidden: Some(true), ..Default::default() };
         (item.id.clone(), mark)
     };
     let found = [("x", &repo), ("x", &main), ("x", &fix)];
@@ -555,10 +406,7 @@ fn a_hidden_child_never_stands_for_its_repo() {
     let because = |name: &str| Some(name.to_string());
     let folded = Some(false);
     assert_eq!(row(Marks::new(), ""), (folded, because("fix")));
-    assert_eq!(
-        row(Marks::from([hide(&fix)]), ""),
-        (folded, because("main"))
-    );
+    assert_eq!(row(Marks::from([hide(&fix)]), ""), (folded, because("main")));
     let all = || Marks::from([hide(&fix), hide(&main)]);
     assert_eq!(row(all(), ""), (None, None), "nothing to unfold");
 }

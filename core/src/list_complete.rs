@@ -76,19 +76,9 @@ pub fn complete(catalog: &Catalog, text: &str, cursor: usize) -> Vec<Completion>
     };
 
     let (prefix, kept, needle, counts) = if let Some(rest) = body.strip_prefix('#') {
-        (
-            "#".to_string(),
-            String::new(),
-            strip_quotes(rest),
-            collect_tags(catalog),
-        )
+        ("#".to_string(), String::new(), strip_quotes(rest), collect_tags(catalog))
     } else if let Some(rest) = body.strip_prefix('@') {
-        (
-            "@".to_string(),
-            String::new(),
-            strip_quotes(rest),
-            collect_scopes(catalog),
-        )
+        ("@".to_string(), String::new(), strip_quotes(rest), collect_scopes(catalog))
     } else if let Some((key, rest)) = body
         .split_once(':')
         .filter(|(k, _)| !k.is_empty() && k.chars().all(|ch| ch.is_ascii_lowercase()))
@@ -146,11 +136,7 @@ fn rank_completions(
     scored
         .into_iter()
         .map(|(_, count, value)| {
-            let about = if count == 1 {
-                "1 item".to_string()
-            } else {
-                format!("{count} items")
-            };
+            let about = if count == 1 { "1 item".to_string() } else { format!("{count} items") };
             Completion {
                 range: range.clone(),
                 text: format!("{prefix}{}", quoted(&format!("{kept}{value}"))),
@@ -329,12 +315,7 @@ fn parse_chip(raw: &str, range: Range<usize>) -> Option<Chip> {
     } else {
         return None;
     };
-    Some(Chip {
-        range,
-        not,
-        kind,
-        value,
-    })
+    Some(Chip { range, not, kind, value })
 }
 
 #[cfg(test)]
@@ -352,8 +333,7 @@ mod tests {
         a.flags.insert("dirty".to_string());
         a.flags.insert("local".to_string());
         a.facts.insert("lang".to_string(), "Rust".to_string());
-        a.facts
-            .insert("files".to_string(), "Cargo.toml\nREADME.md".to_string());
+        a.facts.insert("files".to_string(), "Cargo.toml\nREADME.md".to_string());
 
         let mut b = Item::new(ItemId::path("/code/acorn/lantern"), kind::REPO, "lantern");
         b.prefix = Some("acorn/".to_string());
@@ -361,22 +341,13 @@ mod tests {
         b.flags.insert("local".to_string());
         b.facts.insert("lang".to_string(), "TypeScript".to_string());
 
-        let mut c = Item::new(
-            ItemId::path("/code/ferry/ferry-times"),
-            kind::REPO,
-            "ferry-times",
-        );
+        let mut c = Item::new(ItemId::path("/code/ferry/ferry-times"), kind::REPO, "ferry-times");
         c.prefix = Some("ferry/".to_string());
         c.tags = vec!["lang/rust".to_string()];
         c.flags.insert("local".to_string());
         c.facts.insert("lang".to_string(), "Rust".to_string());
 
-        build(
-            [("code", &a), ("code", &b), ("github", &c)],
-            &Marks::new(),
-            &[],
-            0,
-        )
+        build([("code", &a), ("code", &b), ("github", &c)], &Marks::new(), &[], 0)
     }
 
     #[test]
@@ -425,21 +396,11 @@ mod tests {
         assert_eq!(found.len(), 3);
         assert_eq!(
             found[0],
-            Chip {
-                range: 0..6,
-                not: false,
-                kind: ChipKind::Below,
-                value: "acorn".to_string(),
-            }
+            Chip { range: 0..6, not: false, kind: ChipKind::Below, value: "acorn".to_string() }
         );
         assert_eq!(
             found[1],
-            Chip {
-                range: 7..17,
-                not: true,
-                kind: ChipKind::Tag,
-                value: "archived".to_string(),
-            }
+            Chip { range: 7..17, not: true, kind: ChipKind::Tag, value: "archived".to_string() }
         );
         assert_eq!(
             found[2],
@@ -455,17 +416,13 @@ mod tests {
     #[test]
     fn a_value_with_spaces_stays_one_filter() {
         let mut item = Item::new(ItemId::path("/code/reef"), kind::REPO, "reef");
-        item.facts
-            .insert("lang".to_string(), "Jupyter Notebook".to_string());
+        item.facts.insert("lang".to_string(), "Jupyter Notebook".to_string());
         let cat = build([("My Projects", &item)], &Marks::new(), &[], 0);
         for (typed, text) in [
             ("in:My", "in:\"My Projects\""),
             ("!lang:jup", "!lang:\"Jupyter Notebook\""),
             ("lang:Rust|jup", "lang:\"Rust|Jupyter Notebook\""),
-            (
-                "lang:\"Visual Basic|jup",
-                "lang:\"Visual Basic|Jupyter Notebook\"",
-            ),
+            ("lang:\"Visual Basic|jup", "lang:\"Visual Basic|Jupyter Notebook\""),
         ] {
             let found = complete(&cat, typed, typed.len());
             assert_eq!(found[0].text, text);

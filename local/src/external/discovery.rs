@@ -13,11 +13,7 @@ impl Plugin for Unavailable {
         self.0.clone()
     }
     fn scan(&self, _: &Scan, sink: Sink<Batch>) {
-        sink.done(Err(self
-            .0
-            .problem
-            .clone()
-            .expect("unavailable plugin has a reason")))
+        sink.done(Err(self.0.problem.clone().expect("unavailable plugin has a reason")))
     }
 }
 
@@ -27,12 +23,9 @@ fn broken(path: &Path, problem: Problem) -> Arc<dyn Plugin> {
         .ok()
         .and_then(|s| toml::from_str::<toml::Table>(&s).ok());
     let key = |k: &str| table.as_ref()?.get(k)?.as_str().map(str::to_owned);
-    let id = key("id").filter(|s| valid_id(s)).unwrap_or_else(|| {
-        path.file_name()
-            .unwrap_or_default()
-            .to_string_lossy()
-            .into_owned()
-    });
+    let id = key("id")
+        .filter(|s| valid_id(s))
+        .unwrap_or_else(|| path.file_name().unwrap_or_default().to_string_lossy().into_owned());
     let name = key("name").unwrap_or_else(|| id.clone());
     Arc::new(Unavailable(Info {
         id,
@@ -49,10 +42,7 @@ pub fn find(world: &Mac) -> Vec<Arc<dyn Plugin>> {
 
 pub(crate) fn discover(root: &Path) -> Vec<Arc<dyn Plugin>> {
     let error = |e: std::io::Error| {
-        broken(
-            root,
-            Problem::new(format!("Cannot list {}", root.display())).because(e),
-        )
+        broken(root, Problem::new(format!("Cannot list {}", root.display())).because(e))
     };
     let entries = match fs::read_dir(root) {
         Ok(entries) => entries,

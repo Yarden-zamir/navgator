@@ -22,12 +22,7 @@ pub fn apply_values(text: &str, values: &Value) -> Result<String, Problem> {
         .map_err(|error| Problem::new("The config file is not valid TOML").because(error))?;
     let old = toml_to_json(text)?;
     let empty = Map::new();
-    merge_table(
-        document.as_table_mut(),
-        old.as_object().unwrap_or(&empty),
-        new,
-        false,
-    )?;
+    merge_table(document.as_table_mut(), old.as_object().unwrap_or(&empty), new, false)?;
     Ok(document.to_string())
 }
 
@@ -44,15 +39,11 @@ pub fn set_path(text: &str, path: &str, value: &Value) -> Result<String, Problem
     };
     let mut current = root;
     for &key in &parts[..parts.len() - 1] {
-        let entry = current
-            .entry(key.to_string())
-            .or_insert_with(|| Value::Object(Map::new()));
+        let entry = current.entry(key.to_string()).or_insert_with(|| Value::Object(Map::new()));
         if !entry.is_object() {
             *entry = Value::Object(Map::new());
         }
-        current = entry
-            .as_object_mut()
-            .expect("inserted or replaced with object");
+        current = entry.as_object_mut().expect("inserted or replaced with object");
     }
     let leaf = parts[parts.len() - 1];
     if value.is_null() {
@@ -73,9 +64,7 @@ fn prune(values: &mut Value, path: &[&str]) {
     let Some((leaf, parents)) = path.split_last() else {
         return;
     };
-    let parent = parents
-        .iter()
-        .try_fold(values, |table, key| table.get_mut(*key));
+    let parent = parents.iter().try_fold(values, |table, key| table.get_mut(*key));
     if let Some(parent) = parent.and_then(Value::as_object_mut) {
         let is_empty = |value: &Value| value.as_object().is_some_and(Map::is_empty);
         if parent.get(*leaf).is_some_and(is_empty) {
@@ -121,11 +110,7 @@ pub fn undo(before: &str, after: &str, now: &str) -> Result<String, Problem> {
     if now == after {
         return Ok(before.to_string());
     }
-    let values = rebase(
-        &toml_to_json(after)?,
-        &toml_to_json(now)?,
-        &toml_to_json(before)?,
-    )?;
+    let values = rebase(&toml_to_json(after)?, &toml_to_json(now)?, &toml_to_json(before)?)?;
     apply_values(now, &values)
 }
 
@@ -171,16 +156,10 @@ fn merge(
         return Ok(edited.clone());
     };
     let mut merged = Map::new();
-    let keys = current
-        .keys()
-        .chain(edited.keys().filter(|key| !current.contains_key(*key)));
+    let keys = current.keys().chain(edited.keys().filter(|key| !current.contains_key(*key)));
     for key in keys {
         let side = |map: &Map<String, Value>| map.get(key).cloned().unwrap_or(Value::Null);
-        let at = if at.is_empty() {
-            key.clone()
-        } else {
-            format!("{at}.{key}")
-        };
+        let at = if at.is_empty() { key.clone() } else { format!("{at}.{key}") };
         let value = merge(&side(base), &side(current), &side(edited), &at, clash)?;
         if !value.is_null() {
             merged.insert(key.clone(), value);
@@ -347,9 +326,8 @@ fn new_item(value: &Value, inline: bool) -> Result<Item, Problem> {
                 let mut table = Table::new();
                 merge_table(&mut table, &Map::new(), map, false)?;
                 // A table that holds only tables needs no `[header]` line.
-                let only_tables = table
-                    .iter()
-                    .all(|(_, item)| item.is_table() || item.is_array_of_tables());
+                let only_tables =
+                    table.iter().all(|(_, item)| item.is_table() || item.is_array_of_tables());
                 table.set_implicit(only_tables);
                 return Ok(Item::Table(table));
             }
@@ -461,10 +439,7 @@ type = "navigate"
     #[test]
     fn null_removes_a_key_and_new_tables_get_sections() {
         let text = edit(|values| {
-            values["sort"]
-                .as_object_mut()
-                .expect("sort table")
-                .remove("default");
+            values["sort"].as_object_mut().expect("sort table").remove("default");
             values["ui"] = json!({ "theme": "dark" });
         });
         assert!(!text.contains("recents"));
@@ -509,10 +484,7 @@ label = "B"
 theme = "dark"
 "#;
         let mut values = toml_to_json(config).expect("valid config");
-        values["create"]["items"]
-            .as_array_mut()
-            .expect("items")
-            .swap(0, 1);
+        values["create"]["items"].as_array_mut().expect("items").swap(0, 1);
         let text = apply_values(config, &values).expect("the edit applies");
         assert_eq!(toml_to_json(&text).expect("valid result"), values, "{text}");
         let place = |needle: &str| text.find(needle).expect(needle);
@@ -538,18 +510,12 @@ theme = "dark"
             })
         );
         // A key that the edit removed goes, and a clash names the setting.
-        edited["sort"]
-            .as_object_mut()
-            .expect("a table")
-            .remove("default");
+        edited["sort"].as_object_mut().expect("a table").remove("default");
         let merged = rebase(&base, &current, &edited).expect("no conflict");
         assert_eq!(merged["sort"], json!({ "pin_current_project": false }));
         current["ui"]["theme"] = json!("auto");
         let error = rebase(&base, &current, &edited).expect_err("a conflict");
-        assert!(
-            error.title.starts_with("ui.theme changed on disk"),
-            "{error}"
-        );
+        assert!(error.title.starts_with("ui.theme changed on disk"), "{error}");
         // In a form, the clash keeps the edit and the rest still merges.
         let draft = rebase_draft(&base, &current, &edited);
         assert_eq!(draft["ui"]["theme"], json!("light"));
@@ -566,14 +532,8 @@ theme = "dark"
         items.insert(1, copy);
         let text = apply_values(config, &values).expect("the edit applies");
         assert_eq!(toml_to_json(&text).expect("valid result"), values, "{text}");
-        assert!(
-            text.contains("# Second\n[[actions.items]]\nid = \"b\""),
-            "{text}"
-        );
-        assert!(
-            text.contains("# First\n[[actions.items]]\nid = \"a\""),
-            "{text}"
-        );
+        assert!(text.contains("# Second\n[[actions.items]]\nid = \"b\""), "{text}");
+        assert!(text.contains("# First\n[[actions.items]]\nid = \"a\""), "{text}");
     }
 
     #[test]

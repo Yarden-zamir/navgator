@@ -26,14 +26,8 @@ fn only_what_changes_an_item_counts() {
         ("/code/acorn/tide/.git/logs/refs/heads", None),
         ("/code/acorn/tide/.git/objects/1f", None),
         ("/code/acorn/tide/.git/refs/remotes/origin", None),
-        (
-            "/code/acorn/lantern/.bare/worktrees/x",
-            Some("/code/acorn/lantern/.bare"),
-        ),
-        (
-            "/code/naked.git/worktrees/x",
-            Some("/code/naked.git/worktrees/x"),
-        ),
+        ("/code/acorn/lantern/.bare/worktrees/x", Some("/code/acorn/lantern/.bare")),
+        ("/code/naked.git/worktrees/x", Some("/code/naked.git/worktrees/x")),
         // files
         ("/code/acorn/tide/src", None),
         ("/code/acorn/tide", Some("/code/acorn/tide")),
@@ -54,10 +48,7 @@ fn only_what_changes_an_item_counts() {
 #[test]
 fn an_edit_is_what_a_person_or_an_agent_writes() {
     let item = |path: &str, word: &str| Item::new(ItemId::path(path), word, path);
-    let items = [
-        item("/code/tide", kind::REPO),
-        item("/code/tide/fix", kind::WORKTREE),
-    ];
+    let items = [item("/code/tide", kind::REPO), item("/code/tide/fix", kind::WORKTREE)];
     let found = items.iter().map(|one| ("code", one));
     let catalog = catalog::build(found, &Marks::new(), &[], 0);
     for (path, to) in [
@@ -107,19 +98,12 @@ fn the_host_follows_the_disk() {
     let desk = Desk::new();
     let bare = desk.container_of("acorn/lantern");
     let place = |name: &str| desk.path("home").join(name);
-    let world = Arc::new(Mac::at(
-        desk.path("."),
-        place("config"),
-        place("user"),
-        place("cache"),
-    ));
+    let world = Arc::new(Mac::at(desk.path("."), place("config"), place("user"), place("cache")));
     let config = |folder: &str| {
         let path = desk.path(folder);
         format!("[[sources]]\nplugin = \"folders\"\npath = {path:?}\n")
     };
-    world
-        .write(Place::Config, "config.toml", &config("code"))
-        .expect("written");
+    world.write(Place::Config, "config.toml", &config("code")).expect("written");
     let plugins = crate::plugins(&world);
     let host = Host::start(world, plugins);
     follow(&host);
@@ -168,14 +152,9 @@ fn the_host_follows_the_disk() {
     fs::rename(desk.path("other"), desk.path("away")).expect("moved");
     wait("the problem", problem);
     assert!(has(&new), "the list stays");
-    desk.git(
-        ".",
-        &["init", "-q", desk.path("away/tide").to_str().expect("text")],
-    );
+    desk.git(".", &["init", "-q", desk.path("away/tide").to_str().expect("text")]);
     fs::rename(desk.path("away"), desk.path("other")).expect("moved");
-    wait("the new one", || {
-        has(&desk.path("other/tide")) && !problem()
-    });
+    wait("the new one", || has(&desk.path("other/tide")) && !problem());
     let later = desk.path("other/later");
     desk.git(".", &["init", "-q", later.to_str().expect("text")]);
     wait("it is watched again", || has(&later));
@@ -191,9 +170,7 @@ fn a_worktree_outside_of_the_source_is_followed_too() {
     let world = Arc::new(Mac::at(desk.path("."), config, user, cache));
     let path = desk.path("code");
     let config = format!("[[sources]]\nplugin = \"folders\"\npath = {path:?}\n");
-    world
-        .write(Place::Config, "config.toml", &config)
-        .expect("written");
+    world.write(Place::Config, "config.toml", &config).expect("written");
     let plugins = crate::plugins(&world);
     let host = Host::start(world, plugins);
     follow(&host);
@@ -209,11 +186,7 @@ fn a_worktree_outside_of_the_source_is_followed_too() {
     desk.git_in(&clone, &["worktree", "add", "-q", "-b", "fix", path]);
     wait("the worktree", || is(&tree, None));
     // Let the first look at it end, so that only the edit can tell.
-    let known = || {
-        dirty::flags()
-            .get(path)
-            .is_some_and(|known| known.changed.is_some())
-    };
+    let known = || dirty::flags().get(path).is_some_and(|known| known.changed.is_some());
     wait("a first answer", known);
     fs::create_dir_all(tree.join("src/deep")).expect("a folder");
     fs::write(tree.join("src/deep/new.rs"), "").expect("written");

@@ -10,8 +10,7 @@ fn many(ui: &mut Ui) -> Vec<String> {
 
 fn press(ui: &mut Ui, row: usize, held: Modifiers) {
     let at = point(px(200.), px(36. + 4. + 24.5 * (row as f32 + 0.5)));
-    ui.cx
-        .simulate_mouse_move(ui.window, at, None, Modifiers::default());
+    ui.cx.simulate_mouse_move(ui.window, at, None, Modifiers::default());
     ui.cx.simulate_click(ui.window, at, held);
     ui.settle();
 }
@@ -44,10 +43,7 @@ pub fn clicks(ui: &mut Ui) {
     assert_eq!(many(ui).len(), 4, "one more");
     ui.keys("cmd-shift-c");
     let copied = ui.effects();
-    assert!(
-        matches!(&copied[..], [Effect::Copy(text)] if text.lines().count() == 4),
-        "{copied:?}"
-    );
+    assert!(matches!(&copied[..], [Effect::Copy(text)] if text.lines().count() == 4), "{copied:?}");
     press(ui, 3, Modifiers::default());
     assert!(many(ui).is_empty());
     assert_eq!(ui.selected(), rows[3]);
@@ -75,9 +71,7 @@ pub fn tags(ui: &mut Ui) {
     assert_eq!(of("tidepool").tags, first.tags);
     assert_eq!(of("Downloads").tags, second.tags);
     for item in [&first, &second] {
-        ui.host
-            .mark(&item.id, |mark| mark.tags = None)
-            .expect("it saves");
+        ui.host.mark(&item.id, |mark| mark.tags = None).expect("it saves");
     }
 }
 
@@ -96,10 +90,7 @@ pub fn asks(ui: &mut Ui) {
     ui.keys("enter enter");
     let ran = std::mem::take(&mut *ui.plugin.ran.lock().unwrap());
     assert_eq!(ran.len(), 2, "{ran:?}");
-    assert!(
-        ran.iter().all(|line| line.starts_with("remove ")),
-        "{ran:?}"
-    );
+    assert!(ran.iter().all(|line| line.starts_with("remove ")), "{ran:?}");
 }
 
 pub fn fails(ui: &mut Ui) {
@@ -122,17 +113,13 @@ pub fn drag_a_tab(ui: &mut Ui) {
     assert_eq!(tabs(ui), ("*About Log".to_string(), String::new()));
     let none = Modifiers::default();
     let window = ui.window;
-    let log = ui
-        .with(|shell, _, cx| shell.preview.read(cx).tab_place(1))
-        .expect("it is drawn");
+    let log = ui.with(|shell, _, cx| shell.preview.read(cx).tab_place(1)).expect("it is drawn");
     ui.cx.simulate_mouse_move(window, log, None, none);
-    ui.cx
-        .simulate_mouse_down(window, log, MouseButton::Left, none);
+    ui.cx.simulate_mouse_down(window, log, MouseButton::Left, none);
     let mut to = log;
     for step in 1..=8 {
         to = point(px(860.), log.y + (px(700.) - log.y) * (step as f32 / 8.));
-        ui.cx
-            .simulate_mouse_move(window, to, MouseButton::Left, none);
+        ui.cx.simulate_mouse_move(window, to, MouseButton::Left, none);
         ui.cx.run_until_parked();
     }
     ui.shot("drag");

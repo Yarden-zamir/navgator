@@ -148,10 +148,7 @@ impl State {
             return false;
         };
         let said = self.marks.get(id).is_some_and(|mark| {
-            let only_opened = Mark {
-                opened: mark.opened,
-                ..Mark::default()
-            };
+            let only_opened = Mark { opened: mark.opened, ..Mark::default() };
             *mark != only_opened
         });
         item.kind != kind::BRANCH
@@ -248,9 +245,7 @@ impl Host {
         let host = Arc::new(Self {
             world,
             plugins: RwLock::new(Arc::new(
-                all.into_iter()
-                    .map(|plugin| (plugin.info(), plugin))
-                    .collect(),
+                all.into_iter().map(|plugin| (plugin.info(), plugin)).collect(),
             )),
             yours,
             config: RwLock::new(Arc::new(Config::default())),
@@ -583,9 +578,8 @@ impl Host {
                 let job = Box::new(move || plugin.scan(&scan, sink));
                 self.world.spawn(false, job);
             }
-            None => sink.done(Err(Problem::new(format!(
-                "There is no plugin {plugin:?} for this source"
-            )))),
+            None => sink
+                .done(Err(Problem::new(format!("There is no plugin {plugin:?} for this source")))),
         }
     }
 
@@ -715,11 +709,7 @@ impl Host {
                         return;
                     }
                     for item in items {
-                        let live = Live {
-                            source: name.clone(),
-                            turn,
-                            item,
-                        };
+                        let live = Live { source: name.clone(), turn, item };
                         state.live.insert(live.item.id.clone(), live);
                     }
                     drop(state);
@@ -746,8 +736,7 @@ impl Host {
                 }
                 Event::Item(_) => {}
             });
-            self.world
-                .spawn(true, Box::new(move || plugin.scan(&scan, sink)));
+            self.world.spawn(true, Box::new(move || plugin.scan(&scan, sink)));
         }
     }
 
@@ -781,10 +770,7 @@ impl Host {
             let name = found.source.name();
             found.items.values().map(move |item| (name, item))
         });
-        let live = state
-            .live
-            .values()
-            .map(|live| (live.source.as_str(), &live.item));
+        let live = state.live.values().map(|live| (live.source.as_str(), &live.item));
         let kept = state
             .kept
             .iter()
@@ -797,11 +783,7 @@ impl Host {
             self.world.now(),
         );
         catalog.version = state.version;
-        catalog.sources = state
-            .found
-            .iter()
-            .map(|found| found.status.clone())
-            .collect();
+        catalog.sources = state.found.iter().map(|found| found.status.clone()).collect();
         // Inside the lock, so an older build never replaces a newer one.
         *self.catalog.write().expect("the lock is fine") = Arc::new(catalog);
         drop(state);
@@ -825,9 +807,8 @@ impl Host {
         serde_json::from_str(&text).map_err(|error| {
             let path = self.world.path(Place::User, name);
             let path = path.map_or_else(|| name.to_string(), |path| self.world.show_path(&path));
-            Problem::new("Cannot read your tags and notes").because(format!(
-                "{path}: {error}. Nothing changes until it is right."
-            ))
+            Problem::new("Cannot read your tags and notes")
+                .because(format!("{path}: {error}. Nothing changes until it is right."))
         })
     }
 
@@ -1001,10 +982,7 @@ impl Host {
     }
 
     fn doc_name((item, plugin, tab): &DocKey) -> String {
-        format!(
-            "previews/{}.json",
-            file_name(&format!("{plugin} {tab} {item}"))
-        )
+        format!("previews/{}.json", file_name(&format!("{plugin} {tab} {item}")))
     }
 
     fn known_doc(&self, key: &DocKey) -> Option<Arc<Doc>> {
@@ -1167,11 +1145,7 @@ impl Host {
         let mut all = action.values.clone();
         all.extend(values.clone());
         // An action of the host itself has no plugin.
-        let plugin = if action.plugin.is_empty() {
-            user::ID
-        } else {
-            &action.plugin
-        };
+        let plugin = if action.plugin.is_empty() { user::ID } else { &action.plugin };
         match self.plugin(plugin) {
             Some(plugin) => {
                 let (item, id) = (item.cloned(), action.id.clone());

@@ -36,22 +36,14 @@ fn words(query: &Query) -> Option<(String, Vec<String>)> {
                 });
             }
             Test::Below(owner) => owners.push(owner.clone()),
-            Test::Fact {
-                key,
-                op: Op::Is,
-                values,
-            } if key == "lang" => {
+            Test::Fact { key, op: Op::Is, values } if key == "lang" => {
                 words.extend(values.iter().map(|lang| format!("language:\"{lang}\"")));
             }
             // The list itself applies the rest.
             _ => {}
         }
     }
-    let account = |owner: &String| {
-        owner
-            .chars()
-            .all(|ch| ch.is_ascii_alphanumeric() || ch == '-')
-    };
+    let account = |owner: &String| owner.chars().all(|ch| ch.is_ascii_alphanumeric() || ch == '-');
     owners.retain(account);
     (letters >= SHORTEST || !owners.is_empty()).then(|| {
         words.push("in:name,description fork:true".to_string());
@@ -69,11 +61,7 @@ pub fn search(api: &Api, options: &Options, text: &str, sink: &Sink<Batch>) -> R
     };
     // GitHub needs seconds for a search. Two at a time are quicker than both in
     // one question, and the places of the user are the quicker half.
-    let near = if owners.is_empty() {
-        places(&me, options)
-    } else {
-        owners.clone()
-    };
+    let near = if owners.is_empty() { places(&me, options) } else { owners.clone() };
     let near = near.iter().map(|owner| format!(" user:{owner}"));
     let near = format!("{words}{}", near.collect::<String>());
     let ask = |words: &str| {
@@ -156,10 +144,7 @@ mod tests {
     fn a_search_finds_old_repos_of_the_user_and_those_of_others() {
         let tape = tape();
         let (api, _) = desk(&tape);
-        let options = Options {
-            skip: vec!["Dull".to_string()],
-            ..Options::default()
-        };
+        let options = Options { skip: vec!["Dull".to_string()], ..Options::default() };
         let cancel = Cancel::default();
         let heard = hear(&cancel, |sink| {
             sink.done(search(&api, &options, "tide lang:rust is:dirty", &sink));
@@ -177,18 +162,12 @@ mod tests {
         let repos = repos.map(|item| (item.id.as_str(), item.tier));
         assert_eq!(
             repos.collect::<Vec<_>>(),
-            [
-                ("github:ferry/tide-gate", Tier::Ours),
-                ("github:lantern/tidepool", Tier::Others)
-            ]
+            [("github:ferry/tide-gate", Tier::Ours), ("github:lantern/tidepool", Tier::Others)]
         );
         let mut asked = asked(&tape);
         asked.sort();
         let all = "tide language:\"rust\" in:name,description fork:true";
-        assert_eq!(
-            asked,
-            [all.to_string(), format!("{all} user:ada user:ferry")]
-        );
+        assert_eq!(asked, [all.to_string(), format!("{all} user:ada user:ferry")]);
     }
 
     /// The words of each search.
@@ -216,9 +195,6 @@ mod tests {
         }
         assert!(tape.calls().is_empty());
         ask("@lantern \"tide pool\"");
-        assert_eq!(
-            asked(&tape),
-            ["\"tide pool\" in:name,description fork:true user:lantern"]
-        );
+        assert_eq!(asked(&tape), ["\"tide pool\" in:name,description fork:true user:lantern"]);
     }
 }

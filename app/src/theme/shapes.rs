@@ -6,9 +6,7 @@ use gpui::{prelude::FluentBuilder, Styled};
 pub trait Shapes: Styled + FluentBuilder + Sized {
     /// The border and corner of a control.
     fn outlined(self, palette: &Palette) -> Self {
-        self.border(palette.edge())
-            .border_color(palette.line)
-            .rounded(palette.corner())
+        self.border(palette.edge()).border_color(palette.line).rounded(palette.corner())
     }
 
     /// A surface above the page.

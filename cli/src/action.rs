@@ -27,16 +27,8 @@ fn perform(effect: Effect) -> Result<()> {
             c.arg("--").arg(url);
             c
         }
-        Effect::Launch {
-            program,
-            args,
-            folder,
-        }
-        | Effect::Terminal {
-            program: Some(program),
-            args,
-            folder,
-        } => {
+        Effect::Launch { program, args, folder }
+        | Effect::Terminal { program: Some(program), args, folder } => {
             let mut c = Command::new(program);
             c.args(args);
             if let Some(folder) = folder {
@@ -44,11 +36,7 @@ fn perform(effect: Effect) -> Result<()> {
             }
             c
         }
-        Effect::Terminal {
-            program: None,
-            args,
-            folder,
-        } => {
+        Effect::Terminal { program: None, args, folder } => {
             let mut c = Command::new(std::env::var_os("SHELL").unwrap_or_else(|| "/bin/sh".into()));
             c.args(args);
             if let Some(folder) = folder {
@@ -148,10 +136,7 @@ fn go(
     values.extend(given.clone());
     for field in &action.fields {
         if field.required
-            && field
-                .only
-                .as_ref()
-                .is_none_or(|(k, v)| values.get(k) == Some(v))
+            && field.only.as_ref().is_none_or(|(k, v)| values.get(k) == Some(v))
             && values.get(&field.id).is_none_or(|v| v.trim().is_empty())
         {
             let mut text = format!("missing {}=... ({})", field.id, field.label);

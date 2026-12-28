@@ -58,18 +58,12 @@ fn github(call: &Call) -> Reply {
         }
         ("mine", ..) => page(vec![node("ada", "reef", OLD)], None),
         ("contributed", ..) => page(vec![node("lantern", "wick", NEW)], None),
-        ("starred", ..) => page(
-            vec![
-                node("lantern", "wick", NEW),
-                Value::Null,
-                node("acorn", "oak", OLD),
-            ],
-            None,
-        ),
-        ("owner", ..) => page(
-            vec![node("Ferry", "gate", NEW), node("Ferry", "rust", OLD)],
-            Some("more"),
-        ),
+        ("starred", ..) => {
+            page(vec![node("lantern", "wick", NEW), Value::Null, node("acorn", "oak", OLD)], None)
+        }
+        ("owner", ..) => {
+            page(vec![node("Ferry", "gate", NEW), node("Ferry", "rust", OLD)], Some("more"))
+        }
         other => panic!("nobody asks for {other:?}"),
     }
 }
@@ -118,10 +112,7 @@ fn asked(tape: &Tape) -> Vec<(&'static str, String)> {
 }
 
 fn only(show: Show) -> Options {
-    Options {
-        show: vec![show],
-        ..Options::default()
-    }
+    Options { show: vec![show], ..Options::default() }
 }
 
 #[test]
@@ -131,10 +122,7 @@ fn every_list_comes_page_by_page_and_then_all_is_complete() {
     let heard = look(&api, &Options::default());
     assert_eq!(heard.end(), &Ok(()));
     assert_eq!(heard.items.last(), Some(&Batch::Complete));
-    let puts = heard
-        .items
-        .iter()
-        .filter(|batch| matches!(batch, Batch::Put(_)));
+    let puts = heard.items.iter().filter(|batch| matches!(batch, Batch::Put(_)));
     assert!(puts.count() >= 6, "each page comes on its own");
 
     let state = state(&heard);
@@ -159,9 +147,7 @@ fn every_list_comes_page_by_page_and_then_all_is_complete() {
     assert_eq!(state["github:ferry"].about.as_deref(), Some("Ferry Lines"));
     assert_eq!(state["github:ferry"].kind, "group");
     // The organization had more pages, but only older ones.
-    let owner = asked(&tape)
-        .into_iter()
-        .filter(|(list, _)| *list == "owner");
+    let owner = asked(&tape).into_iter().filter(|(list, _)| *list == "owner");
     assert_eq!(owner.count(), 1);
 }
 
@@ -201,10 +187,7 @@ fn a_failed_page_keeps_the_rest_and_the_next_look_goes_on_there() {
     assert!(!heard.items.contains(&Batch::Complete));
     let have = state(&heard);
     assert!(have.contains_key("github:ada/tidepool"));
-    assert!(
-        have.contains_key("github:acorn/oak"),
-        "the other lists came"
-    );
+    assert!(have.contains_key("github:acorn/oak"), "the other lists came");
 
     tape.on("graphql", github);
     tape.forget_calls();
@@ -219,10 +202,7 @@ fn a_failed_page_keeps_the_rest_and_the_next_look_goes_on_there() {
         _ => github(call),
     });
     desk.wait(901);
-    look(&api, &only(Show::Mine))
-        .end()
-        .as_ref()
-        .expect_err("no");
+    look(&api, &only(Show::Mine)).end().as_ref().expect_err("no");
     desk.wait(601);
     tape.on("graphql", github);
     tape.forget_calls();
@@ -239,11 +219,7 @@ fn a_slow_page_is_asked_for_in_smaller_pieces() {
         _ => github(call),
     });
     assert_eq!(look(&api, &only(Show::Mine)).end(), &Ok(()));
-    let sizes = tape
-        .calls()
-        .iter()
-        .map(|call| list_of(call).2)
-        .collect::<Vec<_>>();
+    let sizes = tape.calls().iter().map(|call| list_of(call).2).collect::<Vec<_>>();
     assert_eq!(sizes, [0, 50, 25, 12, 12], "and it stays small");
     // Without trouble, only the first page is small.
     let quick = self::tape();
@@ -274,11 +250,7 @@ fn without_a_connection_there_is_one_problem_and_no_loss() {
 
     // The login is known, but every list fails.
     let me = known_me(&api).expect("kept").body;
-    let now = Kept {
-        at: api.now(),
-        etag: None,
-        body: me,
-    };
+    let now = Kept { at: api.now(), etag: None, body: me };
     api.keep("me", &now);
     let heard = look(&api, &Options::default());
     let problem = heard.end().as_ref().expect_err("offline");
@@ -321,29 +293,15 @@ fn owners_and_skips_change_the_lists() {
         _ => page(vec![node("acorn", "elm", "2019-01-01T00:00:00Z")], None),
     });
     let ids = state(&look(&api, &options)).into_keys().collect::<Vec<_>>();
-    assert_eq!(
-        ids,
-        ["github:acorn", "github:acorn/elm", "github:acorn/oak"]
-    );
-    let owners = tape
-        .calls()
-        .into_iter()
-        .skip(1)
-        .map(|call| ask(&call).1["owner"].clone());
-    assert_eq!(
-        owners.collect::<Vec<_>>(),
-        ["acorn", "acorn"],
-        "two pages of one list"
-    );
+    assert_eq!(ids, ["github:acorn", "github:acorn/elm", "github:acorn/oak"]);
+    let owners = tape.calls().into_iter().skip(1).map(|call| ask(&call).1["owner"].clone());
+    assert_eq!(owners.collect::<Vec<_>>(), ["acorn", "acorn"], "two pages of one list");
 
     tape.on("graphql", |call| match list_of(call).0 {
         "me" => who(),
         _ => reply(200, r#"{"data":{"root":null}}"#),
     });
-    let options = Options {
-        owners: vec!["nobody".to_string()],
-        ..options
-    };
+    let options = Options { owners: vec!["nobody".to_string()], ..options };
     let heard = look(&api, &options);
     let problem = heard.end().as_ref().expect_err("unknown");
     assert!(problem.to_string().contains("nobody"), "{problem}");
@@ -353,10 +311,7 @@ fn owners_and_skips_change_the_lists() {
 fn a_star_shows_at_once_and_survives_the_next_look() {
     let tape = tape();
     let (api, _) = desk(&tape);
-    let options = Options {
-        show: vec![Show::Mine, Show::Starred],
-        ..Options::default()
-    };
+    let options = Options { show: vec![Show::Mine, Show::Starred], ..Options::default() };
     look(&api, &options);
     let again = |starred: bool| {
         tape.on("graphql", move |_| {
@@ -394,11 +349,7 @@ fn a_path_of_another_plugin_asks_nothing() {
 #[test]
 fn a_wrong_setting_is_named() {
     let read = |options: Value| {
-        Options::read(&Scan {
-            source: "work".to_string(),
-            options,
-            ..Scan::default()
-        })
+        Options::read(&Scan { source: "work".to_string(), options, ..Scan::default() })
     };
     assert_eq!(read(json!({})), Ok(Options::default()));
     assert_eq!(read(Value::Null), Ok(Options::default()));
@@ -440,12 +391,7 @@ fn an_organization_only_brings_its_news_until_the_next_day() {
     let heard = look(&api, &options);
     assert_eq!(heard.items.last(), Some(&Batch::Complete));
     let ids = state(&heard).into_keys().collect::<Vec<_>>();
-    let three = [
-        "github:ferry",
-        "github:ferry/buoy",
-        "github:ferry/gate",
-        "github:ferry/pier",
-    ];
+    let three = ["github:ferry", "github:ferry/buoy", "github:ferry/gate", "github:ferry/pier"];
     assert_eq!(ids, three);
     assert_eq!(tape.calls().len(), 2, "who the user is, and one page");
 
@@ -470,10 +416,7 @@ fn a_new_star_costs_one_page() {
         "me" => who(),
         // Its last push is older than the others.
         _ => page(
-            vec![
-                node("bo", "elm", "2020-01-01T00:00:00Z"),
-                node("lantern", "wick", NEW),
-            ],
+            vec![node("bo", "elm", "2020-01-01T00:00:00Z"), node("lantern", "wick", NEW)],
             Some("p2"),
         ),
     });

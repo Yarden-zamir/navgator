@@ -88,11 +88,7 @@ impl Shell {
             let command = Command::ALL.iter().find(|one| one.id() == action.id);
             return match command {
                 Some(command) => self.command(*command, window, cx),
-                None => self.say(
-                    format!("The app has no command {:?}", action.id),
-                    window,
-                    cx,
-                ),
+                None => self.say(format!("The app has no command {:?}", action.id), window, cx),
             };
         }
         if !action.fields.is_empty() {
@@ -128,11 +124,9 @@ impl Shell {
             _ => false,
         };
         let send = self.news.clone();
-        let cancel = self
-            .host
-            .run(item.as_deref(), &action, &values, move |event| {
-                let _ = send.send(News::Step(id, event));
-            });
+        let cancel = self.host.run(item.as_deref(), &action, &values, move |event| {
+            let _ = send.send(News::Step(id, event));
+        });
         self.runs.insert(
             id,
             Run {
@@ -333,11 +327,7 @@ impl Shell {
         let text = if said.is_empty() { outcome.say } else { said };
         if !awaited {
             // The user is somewhere else. Say it, and lead there on a click.
-            let text = if text.is_empty() {
-                format!("{} is done", run.action.label)
-            } else {
-                text
-            };
+            let text = if text.is_empty() { format!("{} is done", run.action.label) } else { text };
             let lead = outcome.select.map_or(Lead::Nowhere, Lead::Item);
             return self.set_toast(text, lead, window, cx);
         }

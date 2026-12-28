@@ -38,10 +38,7 @@ impl Yours {
     /// The item knows its sources and what is above it.
     pub(crate) fn applies(&self, when: &str, item: &Item) -> bool {
         let now = self.host().map_or(0, |host| host.world().now());
-        let around = Around {
-            now,
-            ..Around::default()
-        };
+        let around = Around { now, ..Around::default() };
         Query::parse(when).matches(item, around)
     }
 
@@ -70,10 +67,7 @@ fn try_fill(text: &str, item: Option<&Item>, values: &Values) -> Result<String, 
         };
         let key = &rest[start + 1..end];
         out.push_str(&rest[..start]);
-        if key.is_empty()
-            || !key
-                .chars()
-                .all(|ch| ch.is_ascii_alphanumeric() || "_-".contains(ch))
+        if key.is_empty() || !key.chars().all(|ch| ch.is_ascii_alphanumeric() || "_-".contains(ch))
         {
             // Braces of a shell or of JSON stay.
             out.push_str(&rest[start..=end]);
@@ -122,17 +116,9 @@ impl UserAction {
             None => item.path.clone(),
         };
         Some(if self.terminal {
-            Effect::Terminal {
-                program: Some(program),
-                args,
-                folder,
-            }
+            Effect::Terminal { program: Some(program), args, folder }
         } else {
-            Effect::Launch {
-                program,
-                args,
-                folder,
-            }
+            Effect::Launch { program, args, folder }
         })
     }
 }
@@ -189,9 +175,9 @@ impl Plugin for Yours {
         let config = self.config();
         let preview = config.previews.iter().find(|preview| preview.id == tab);
         let doc = match preview {
-            Some(preview) => self
-                .host()
-                .and_then(|host| preview.look(item, host.world().as_ref(), &sink.cancel)),
+            Some(preview) => {
+                self.host().and_then(|host| preview.look(item, host.world().as_ref(), &sink.cancel))
+            }
             None => Err(Problem::new("This preview is not in the config any more")),
         };
         sink.done(doc.map(|doc| sink.put(doc)));
@@ -232,10 +218,7 @@ impl Plugin for Yours {
         if id == NEW_PREVIEW {
             let added = self.add_preview(values);
             return sink.done(added.map(|say| {
-                sink.put(Step::Finished(Outcome {
-                    say,
-                    ..Outcome::default()
-                }));
+                sink.put(Step::Finished(Outcome { say, ..Outcome::default() }));
             }));
         }
         let config = self.config();
@@ -243,16 +226,10 @@ impl Plugin for Yours {
         if let (Some(action), Some(item)) = (action, item) {
             let result = match action.effect(item) {
                 Some(effect) => {
-                    sink.put(Step::Finished(Outcome {
-                        then: Some(effect),
-                        ..Outcome::default()
-                    }));
+                    sink.put(Step::Finished(Outcome { then: Some(effect), ..Outcome::default() }));
                     Ok(())
                 }
-                None => Err(Problem::new(format!(
-                    "{} does not fit this item",
-                    action.label
-                ))),
+                None => Err(Problem::new(format!("{} does not fit this item", action.label))),
             };
             return sink.done(result);
         }
@@ -274,11 +251,7 @@ impl Plugin for Yours {
         sink.put(Step::Finished(Outcome {
             select: result.as_deref().map(ItemId::path),
             changed: result.into_iter().collect(),
-            then: Some(Effect::Launch {
-                program,
-                args: parts.collect(),
-                folder,
-            }),
+            then: Some(Effect::Launch { program, args: parts.collect(), folder }),
             ..Outcome::default()
         }));
         sink.done(Ok(()));
@@ -308,10 +281,7 @@ impl Plugin for Yours {
             .iter()
             .find(|recipe| recipe.id == id)
             .and_then(|recipe| recipe.result(item, values));
-        Outlook {
-            result: result.unwrap_or_default(),
-            wrong: Vec::new(),
-        }
+        Outlook { result: result.unwrap_or_default(), wrong: Vec::new() }
     }
 }
 
@@ -325,16 +295,10 @@ mod tests {
         item.path = Some("/c/tide".to_string());
         item.facts.insert("host".to_string(), "api-1".to_string());
         let fill = |text: &str| fill(text, Some(&item), &Values::new());
-        assert_eq!(
-            fill("code {path} {name}").as_deref(),
-            Some("code /c/tide tide")
-        );
+        assert_eq!(fill("code {path} {name}").as_deref(), Some("code /c/tide tide"));
         assert_eq!(fill("ssh {host}").as_deref(), Some("ssh api-1"));
         assert_eq!(fill("{url}"), None, "it has no page");
-        assert_eq!(
-            fill("a { b } {\"x\": 1} {}").as_deref(),
-            Some("a { b } {\"x\": 1} {}")
-        );
+        assert_eq!(fill("a { b } {\"x\": 1} {}").as_deref(), Some("a { b } {\"x\": 1} {}"));
     }
 
     #[test]
@@ -362,10 +326,7 @@ terminal = true
         let ids = |item: &Item| {
             let mut actions = yours.actions(item);
             actions.sort_by_key(|action| -action.rank);
-            actions
-                .into_iter()
-                .map(|action| action.id)
-                .collect::<Vec<_>>()
+            actions.into_iter().map(|action| action.id).collect::<Vec<_>>()
         };
         assert_eq!(ids(&item), ["code"]);
         item.url = Some("https://x.dev".to_string());

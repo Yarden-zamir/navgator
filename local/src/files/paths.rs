@@ -56,10 +56,7 @@ pub fn open(path: &Path) -> io::Result<File> {
     if file.metadata()?.is_file() {
         return Ok(file);
     }
-    Err(io::Error::new(
-        ErrorKind::InvalidInput,
-        "It is not a normal file",
-    ))
+    Err(io::Error::new(ErrorKind::InvalidInput, "It is not a normal file"))
 }
 
 /// All of a normal file with at most this many bytes.
@@ -88,10 +85,7 @@ pub fn inside(folder: &Path, path: &Path) -> Option<PathBuf> {
     if !plain.starts_with(folder) && !plain.starts_with(&real) {
         return None;
     }
-    plain
-        .canonicalize()
-        .ok()
-        .filter(|path| path.starts_with(&real))
+    plain.canonicalize().ok().filter(|path| path.starts_with(&real))
 }
 
 /// The top of the checkout around a file, else its folder. A repo of the whole
@@ -115,9 +109,7 @@ pub fn count(number: usize, one: &str) -> String {
 }
 
 pub fn now() -> i64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_or(0, |time| time.as_secs() as i64)
+    SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |time| time.as_secs() as i64)
 }
 
 /// "3 days ago".
@@ -170,9 +162,7 @@ pub fn suggest(text: &str) -> Vec<Suggestion> {
 /// For tests: a file that nobody ever writes to.
 #[cfg(test)]
 pub fn pipe(path: &Path) {
-    let made = std::process::Command::new("/usr/bin/mkfifo")
-        .arg(path)
-        .status();
+    let made = std::process::Command::new("/usr/bin/mkfifo").arg(path).status();
     assert!(made.expect("it runs").success());
 }
 
@@ -209,13 +199,7 @@ mod tests {
         let found = |path: &str| inside(&mine, &mine.join(path));
         assert_eq!(found("docs/../a.png"), Some(real.join("a.png")));
         assert_eq!(inside(&mine, &real.join("a.png")), Some(real.join("a.png")));
-        for out in [
-            "../acorn-two/a.png",
-            "link.png",
-            "there/a.png",
-            "/etc/hosts",
-            "no.png",
-        ] {
+        for out in ["../acorn-two/a.png", "link.png", "there/a.png", "/etc/hosts", "no.png"] {
             assert_eq!(found(out), None, "{out}");
         }
         assert_eq!(project(&mine.join("docs/a.md")), Some(mine.join("docs")));

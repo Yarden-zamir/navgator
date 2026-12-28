@@ -63,10 +63,7 @@ struct Many(usize);
 
 impl Plugin for Many {
     fn info(&self) -> Info {
-        Info {
-            id: "many".to_string(),
-            ..Info::default()
-        }
+        Info { id: "many".to_string(), ..Info::default() }
     }
 
     fn scan(&self, _: &Scan, sink: Sink<Batch>) {
@@ -170,23 +167,14 @@ impl Plugin for Hands {
 
     fn tabs(&self, item: &Item) -> Vec<Tab> {
         // One kind is enough to count, and the others keep their pictures.
-        let tab = Tab {
-            id: "log".to_string(),
-            title: "Log".to_string(),
-            rank: -10,
-            ..Tab::default()
-        };
-        (item.kind == "worktree")
-            .then_some(tab)
-            .into_iter()
-            .collect()
+        let tab =
+            Tab { id: "log".to_string(), title: "Log".to_string(), rank: -10, ..Tab::default() };
+        (item.kind == "worktree").then_some(tab).into_iter().collect()
     }
 
     fn preview(&self, item: &Item, _: &str, sink: Sink<Doc>) {
         self.0.previews.lock().unwrap().push(item.name.clone());
-        sink.put(Doc::of([Block::Note {
-            text: "Nothing happened".to_string(),
-        }]));
+        sink.put(Doc::of([Block::Note { text: "Nothing happened".to_string() }]));
         sink.done(Ok(()));
     }
 
@@ -203,11 +191,7 @@ impl Plugin for Hands {
             action("terminal", "Open a terminal", "\u{f120}", 80),
             action("test", "Run the tests", "\u{f0c3}", 70),
             action("fail", "Open a broken tool", "\u{f0ad}", 60),
-            Action {
-                rank: 50,
-                stay: true,
-                ..form("worktree", "New worktree")
-            },
+            Action { rank: 50, stay: true, ..form("worktree", "New worktree") },
             action("slow", "Fetch", "\u{f019}", 40),
         ];
         let read = self.0.read.lock().unwrap();
@@ -218,10 +202,7 @@ impl Plugin for Hands {
         if item.kind == "worktree" {
             actions.push(Action {
                 rank: 10,
-                confirm: Some(format!(
-                    "Remove the worktree {}? Its folder goes.",
-                    item.name
-                )),
+                confirm: Some(format!("Remove the worktree {}? Its folder goes.", item.name)),
                 ..Action::new("remove", "Remove the worktree", "\u{f1f8}")
             });
         }
@@ -291,11 +272,7 @@ impl Plugin for Hands {
                 ..Outcome::default()
             }),
             "terminal" => finish(Outcome {
-                then: Some(Effect::Terminal {
-                    program: None,
-                    args: Vec::new(),
-                    folder,
-                }),
+                then: Some(Effect::Terminal { program: None, args: Vec::new(), folder }),
                 ..Outcome::default()
             }),
             "slow" => {
@@ -350,10 +327,7 @@ impl Plugin for Hands {
                 select: Some(navgator_demo::id("acorn/lantern/dark-paper")),
                 ..Outcome::default()
             }),
-            _ => finish(Outcome {
-                say: "Done".to_string(),
-                ..Outcome::default()
-            }),
+            _ => finish(Outcome { say: "Done".to_string(), ..Outcome::default() }),
         }
     }
 
@@ -367,9 +341,7 @@ impl Plugin for Hands {
     ) {
         let text = values.get("branch").cloned().unwrap_or_default();
         let all = ["feat/tides", "feat/lamps", "fix/leak"];
-        let fit = all
-            .iter()
-            .filter(|name| name.contains(&text) && **name != text);
+        let fit = all.iter().filter(|name| name.contains(&text) && **name != text);
         sink.put(
             fit.map(|name| Suggestion {
                 value: (*name).to_string(),
@@ -387,11 +359,7 @@ impl Plugin for Hands {
                 let url = values.get("url").cloned().unwrap_or_default();
                 let name = url.trim_end_matches('/').rsplit('/').next().unwrap_or("");
                 return Outlook {
-                    result: if name.is_empty() {
-                        String::new()
-                    } else {
-                        format!("/code/{name}")
-                    },
+                    result: if name.is_empty() { String::new() } else { format!("/code/{name}") },
                     wrong: Vec::new(),
                 };
             }

@@ -196,9 +196,7 @@ pub(super) fn favicon<T>(
 fn data(url: &Url) -> Result<Vec<u8>, Miss> {
     debug_assert_eq!(url.scheme(), "data");
     let url = NSURL::URLWithString(&NSString::from_str(url.as_str())).ok_or(Miss::Gone)?;
-    NSData::dataWithContentsOfURL(&url)
-        .map(|data| data.to_vec())
-        .ok_or(Miss::Gone)
+    NSData::dataWithContentsOfURL(&url).map(|data| data.to_vec()).ok_or(Miss::Gone)
 }
 
 /// The addresses in the `<link rel="icon">` tags, best for `px` first.
@@ -209,15 +207,10 @@ fn links(html: &str, px: u32) -> Vec<String> {
     while let Some(start) = lower[at..].find("<link").map(|start| at + start + 5) {
         let tag = attributes(&html[start..]);
         at = start;
-        let get = |name: &str| {
-            tag.iter()
-                .find(|(have, _)| have == name)
-                .map(|(_, value)| value.as_str())
-        };
+        let get =
+            |name: &str| tag.iter().find(|(have, _)| have == name).map(|(_, value)| value.as_str());
         let rel = get("rel").unwrap_or_default().to_ascii_lowercase();
-        let touch = rel
-            .split_whitespace()
-            .any(|word| word.starts_with("apple-touch-icon"));
+        let touch = rel.split_whitespace().any(|word| word.starts_with("apple-touch-icon"));
         if !touch && !rel.split_whitespace().any(|word| word == "icon") {
             continue;
         }
@@ -310,13 +303,7 @@ mod tests {
             <link rel="icon" type="image/svg+xml" href="/logo.svg" /><link rel="icon"><link"##;
         assert_eq!(
             links(html, 32),
-            [
-                "/logo.svg",
-                "/big.png?a=1&b=2",
-                "/touch.png",
-                "/small.png",
-                "/dark.svg"
-            ]
+            ["/logo.svg", "/big.png?a=1&b=2", "/touch.png", "/small.png", "/dark.svg"]
         );
     }
 
@@ -408,10 +395,7 @@ mod tests {
         });
         let url = |path: &str| Url::parse(&format!("{start}{path}")).expect("an address");
         let got = get(&url("/a")).expect("a picture");
-        assert_eq!(
-            (got.bytes.as_slice(), got.from.path()),
-            (&b"hi"[..], "/b/c")
-        );
+        assert_eq!((got.bytes.as_slice(), got.from.path()), (&b"hi"[..], "/b/c"));
         assert_eq!(get(&url("/loop")).err(), Some(Miss::Gone));
         assert_eq!(asked.load(Ordering::SeqCst), 2 + REDIRECTS + 1);
     }

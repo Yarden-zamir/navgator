@@ -55,11 +55,7 @@ struct Pace {
 impl Pace {
     fn next(&self, changed: Option<i64>) -> Instant {
         // Git itself changed something, which is more than one more edit.
-        let gap = if self.changed == changed {
-            self.gap
-        } else {
-            SOON
-        };
+        let gap = if self.changed == changed { self.gap } else { SOON };
         self.ended + gap
     }
 }
@@ -84,11 +80,7 @@ struct Plan {
 }
 
 fn is_checkout(item: &Item) -> bool {
-    let clone = || {
-        item.facts
-            .get("layout")
-            .is_some_and(|layout| layout == "clone")
-    };
+    let clone = || item.facts.get("layout").is_some_and(|layout| layout == "clone");
     item.is(flag::LOCAL) && (item.kind == kind::WORKTREE || item.kind == kind::REPO && clone())
 }
 
@@ -115,10 +107,7 @@ impl Plan {
                     continue;
                 }
             }
-            let task = Task {
-                path: path.clone(),
-                changed: item.changed,
-            };
+            let task = Task { path: path.clone(), changed: item.changed };
             let recent = item.recent().unwrap_or(0);
             if busy.contains(path) {
                 continue;
@@ -260,8 +249,7 @@ impl Desk {
         let paths = new.iter().map(|(path, _)| path.clone());
         host.refresh(&paths.collect::<Vec<_>>());
         let new = new.into_iter();
-        self.told
-            .extend(new.map(|(path, dirty)| (path, (dirty, clock))));
+        self.told.extend(new.map(|(path, dirty)| (path, (dirty, clock))));
     }
 
     /// `answer` has the flag and whether it is another one than before.
@@ -276,11 +264,7 @@ impl Desk {
             Some((false, true)) => SOON,
             Some((false, false)) => double.unwrap_or(SOON).clamp(SOON, LATE),
         };
-        let pace = Pace {
-            ended: Instant::now(),
-            gap,
-            changed: task.changed,
-        };
+        let pace = Pace { ended: Instant::now(), gap, changed: task.changed };
         self.paces.insert(task.path, pace);
     }
 }
@@ -376,14 +360,7 @@ mod tests {
         for (name, changed) in [("/new", items[3].changed), ("/moved", Some(5))] {
             let ended = Instant::now() - SOON;
             let gap = LATE;
-            paces.insert(
-                name.to_string(),
-                Pace {
-                    ended,
-                    gap,
-                    changed,
-                },
-            );
+            paces.insert(name.to_string(), Pace { ended, gap, changed });
         }
         let plan = Plan::of(&catalog, &flags, &paces, &busy, NOW);
         assert_eq!(names(&plan.now), ["clone", "moved", "edited"]);
@@ -394,10 +371,6 @@ mod tests {
         assert!(plan.old.is_empty());
         busy.insert("/clone".to_string());
         let plan = Plan::of(&catalog, &flags, &paces, &busy, NOW);
-        assert_eq!(
-            names(&plan.now),
-            ["moved", "old", "edited"],
-            "one looks at it"
-        );
+        assert_eq!(names(&plan.now), ["moved", "old", "edited"], "one looks at it");
     }
 }

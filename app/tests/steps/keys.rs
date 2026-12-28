@@ -63,10 +63,7 @@ pub fn held_at_show(ui: &mut Ui) {
     ui.hold(Modifiers::default());
     ui.hold(Modifiers::alt());
     ui.wait(Duration::from_millis(400));
-    assert!(
-        held_now(ui).is_some_and(|mods| mods.alt),
-        "after its release it counts"
-    );
+    assert!(held_now(ui).is_some_and(|mods| mods.alt), "after its release it counts");
     ui.hold(Modifiers::default());
 }
 
@@ -103,10 +100,7 @@ pub fn commands(ui: &mut Ui) {
     assert_eq!(ui.selected(), "Compact");
     ui.shot("commands");
     ui.keys("enter");
-    assert_eq!(
-        ui.host.config().look.density,
-        navgator_core::config::Density::Compact
-    );
+    assert_eq!(ui.host.config().look.density, navgator_core::config::Density::Compact);
     assert_eq!(ui.query(), "", "it is done");
     ui.text(">keys");
     ui.keys("enter");

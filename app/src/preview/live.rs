@@ -57,8 +57,7 @@ impl PreviewPane {
         wanted.sort_by_key(|(key, _)| Some(key) == active.as_ref());
         let room = self.room.get();
         for (key, site) in wanted {
-            self.sites
-                .update(cx, |sites, cx| sites.load(&site.url, room, cx));
+            self.sites.update(cx, |sites, cx| sites.load(&site.url, room, cx));
             // A page that is still warm sends no news.
             self.check_site(&key, &site.url, cx);
         }
@@ -199,18 +198,11 @@ impl PreviewPane {
                 div()
                     .size_full()
                     .p(rems(ui.size.pane + 0.3))
-                    .child(problem_card(
-                        &problem,
-                        self.item.as_ref(),
-                        Some(Box::new(again)),
-                        ui,
-                    ))
+                    .child(problem_card(&problem, self.item.as_ref(), Some(Box::new(again)), ui))
                     .into_any_element()
             }
             _ if self.sites.read(cx).is_painted(&url) => {
-                let view = self
-                    .sites
-                    .update(cx, |sites, cx| sites.view(&url, window, cx));
+                let view = self.sites.update(cx, |sites, cx| sites.view(&url, window, cx));
                 match view {
                     Some(Ok(page)) => page,
                     Some(Err(problem)) => {
@@ -252,13 +244,12 @@ impl PreviewPane {
         let loading = sites.state(url) == Some(&State::Loading);
         let step = |id: &'static str, name: &'static str, sign: &str, back: bool| {
             let url = url.to_string();
-            Button::new(id, "", Kind::Tool)
-                .title(name)
-                .icon(crate::choice::sign(sign))
-                .on_click(cx.listener(move |this, _, _, cx| {
+            Button::new(id, "", Kind::Tool).title(name).icon(crate::choice::sign(sign)).on_click(
+                cx.listener(move |this, _, _, cx| {
                     this.sites.read(cx).step(&url, back);
                     cx.notify();
-                }))
+                }),
+            )
         };
         let palette = ui.palette;
         let shown = here
@@ -276,8 +267,12 @@ impl PreviewPane {
             .border_b_1()
             .border_color(palette.hairline)
             .when(back || forward, |bar| {
-                bar.child(step("site-back", "Back", "\u{f060}", true))
-                    .child(step("site-forward", "Forward", "\u{f061}", false))
+                bar.child(step("site-back", "Back", "\u{f060}", true)).child(step(
+                    "site-forward",
+                    "Forward",
+                    "\u{f061}",
+                    false,
+                ))
             })
             .child(match loading {
                 true => div()
@@ -357,14 +352,12 @@ impl PreviewPane {
                     .pt(rems(0.4))
                     .flex()
                     .gap(rems(0.5))
-                    .child(
-                        Button::new("site-load", "Press Enter to load", Kind::Primary).on_click(
-                            cx.listener(|this, _, _, cx| {
-                                cx.emit(PreviewEvent::Focus);
-                                this.agree(cx);
-                            }),
-                        ),
-                    )
+                    .child(Button::new("site-load", "Press Enter to load", Kind::Primary).on_click(
+                        cx.listener(|this, _, _, cx| {
+                            cx.emit(PreviewEvent::Focus);
+                            this.agree(cx);
+                        }),
+                    ))
                     .when(!url.is_empty(), |row| {
                         row.child(
                             Button::new("site-out", "Open in the browser", Kind::Plain).on_click(

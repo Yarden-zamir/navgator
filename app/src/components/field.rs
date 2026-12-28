@@ -16,13 +16,8 @@ pub fn input(state: &Entity<InputState>) -> Div {
         .focus_bordered(false)
         .px_0()
         // Nobody could close it in a test, and it would show on the screen.
-        .when(platform::is_offscreen(), |input| {
-            input.context_menu(|_, _, _| NativeMenu::new())
-        });
-    div()
-        .w_full()
-        .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation())
-        .child(input)
+        .when(platform::is_offscreen(), |input| input.context_menu(|_, _, _| NativeMenu::new()));
+    div().w_full().on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation()).child(input)
 }
 
 #[derive(Default)]
@@ -51,11 +46,7 @@ pub fn field(field: Field, control: AnyElement, framed: bool, ui: &Ui) -> Div {
                 .child(
                     div()
                         .font_weight(FontWeight::BOLD)
-                        .text_color(if field.active {
-                            palette.ink
-                        } else {
-                            palette.muted
-                        })
+                        .text_color(if field.active { palette.ink } else { palette.muted })
                         .child(field.label),
                 )
                 .when(field.required, |label| {
@@ -71,9 +62,7 @@ pub fn field(field: Field, control: AnyElement, framed: bool, ui: &Ui) -> Div {
                 .bg(palette.surface)
                 .outlined(&palette)
                 .when(field.active, |frame| frame.border_color(palette.accent))
-                .when(wrong.is_some(), |frame| {
-                    frame.border_color(palette.error_ink)
-                })
+                .when(wrong.is_some(), |frame| frame.border_color(palette.error_ink))
                 .child(control)
                 .into_any_element()
         } else {
@@ -81,16 +70,10 @@ pub fn field(field: Field, control: AnyElement, framed: bool, ui: &Ui) -> Div {
         })
         .children(match wrong {
             Some(wrong) => Some(
-                div()
-                    .text_size(rems(ui.size.small))
-                    .text_color(palette.error_ink)
-                    .child(wrong),
+                div().text_size(rems(ui.size.small)).text_color(palette.error_ink).child(wrong),
             ),
             None => (!field.hint.is_empty()).then(|| {
-                div()
-                    .text_size(rems(ui.size.small))
-                    .text_color(palette.muted)
-                    .child(field.hint)
+                div().text_size(rems(ui.size.small)).text_color(palette.muted).child(field.hint)
             }),
         })
 }

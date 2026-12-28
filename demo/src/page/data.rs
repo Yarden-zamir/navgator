@@ -56,9 +56,7 @@ pub struct Data {
 /// `owner/name` of a repo or of anything inside it.
 pub fn full_name(item: &Item) -> Option<String> {
     let git = item.same_as.iter();
-    let known = git
-        .filter_map(|name| name.strip_prefix("git:github.com/"))
-        .next();
+    let known = git.filter_map(|name| name.strip_prefix("git:github.com/")).next();
     known.map(str::to_string).or_else(|| {
         let inside = item.path.as_deref()?.strip_prefix("/code/")?;
         let mut parts = inside.split('/');
@@ -96,8 +94,7 @@ impl Repo {
         item.same_as = vec![format!("git:github.com/{}", self.name)];
         item.changed = Some(NOW - (self.days * DAY as f64) as i64);
         item.facts.insert("lang".to_string(), self.lang.clone());
-        item.facts
-            .insert("stars".to_string(), self.stars.to_string());
+        item.facts.insert("stars".to_string(), self.stars.to_string());
         item.tags.clone_from(&self.tags);
         let mine = self.tier == Tier::Here;
         if mine {
@@ -129,17 +126,9 @@ impl Repo {
 
     fn inside(&self) -> impl Iterator<Item = Item> + '_ {
         let repo = format!("/code/{}", self.name);
-        self.worktrees
-            .iter()
-            .map(move |(name, branch, hours, changes)| {
-                worktree(
-                    &repo,
-                    &format!("{repo}/{name}"),
-                    branch,
-                    NOW - hours * 3600,
-                    *changes,
-                )
-            })
+        self.worktrees.iter().map(move |(name, branch, hours, changes)| {
+            worktree(&repo, &format!("{repo}/{name}"), branch, NOW - hours * 3600, *changes)
+        })
     }
 }
 
@@ -154,8 +143,7 @@ pub fn worktree(repo: &str, path: &str, branch: &str, changed: i64, changes: u32
     item.facts.insert("branch".to_string(), branch.to_string());
     if changes > 0 {
         item.flags.insert(flag::DIRTY.to_string());
-        item.facts
-            .insert("changes".to_string(), changes.to_string());
+        item.facts.insert("changes".to_string(), changes.to_string());
     }
     item
 }
@@ -180,10 +168,8 @@ impl Data {
             stories: file.stories,
         };
         let base = Demo::default().items.into_iter();
-        let more = file
-            .repos
-            .iter()
-            .flat_map(|repo| std::iter::once(repo.item()).chain(repo.inside()));
+        let more =
+            file.repos.iter().flat_map(|repo| std::iter::once(repo.item()).chain(repo.inside()));
         for mut item in base.chain(more) {
             // The addresses in `items.json` are real; these are not.
             if item.site.is_some() && item.icon.is_none() {

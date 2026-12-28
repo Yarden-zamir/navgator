@@ -41,9 +41,8 @@ fn set(doc: &mut DocumentMut, key: &str, v: Value) -> Result<()> {
 fn edit(doc: &mut DocumentMut, key: &str, op: &str, args: &[String]) -> Result<()> {
     if !doc.contains_key(key) {
         let mut defaults = include_str!("../../core/src/default.toml").parse::<DocumentMut>()?;
-        doc[key] = defaults
-            .remove(key)
-            .unwrap_or_else(|| Item::ArrayOfTables(ArrayOfTables::new()));
+        doc[key] =
+            defaults.remove(key).unwrap_or_else(|| Item::ArrayOfTables(ArrayOfTables::new()));
     }
     let section = &mut doc[key];
     match (op, args) {
@@ -68,17 +67,11 @@ fn edit(doc: &mut DocumentMut, key: &str, op: &str, args: &[String]) -> Result<(
             if let Some(rows) = section.as_array_of_tables_mut() {
                 rows.push(row)
             } else {
-                section
-                    .as_array_mut()
-                    .ok_or("expected an array")?
-                    .push(row.into_inline_table())
+                section.as_array_mut().ok_or("expected an array")?.push(row.into_inline_table())
             }
         }
         ("remove", [index]) => {
-            let i = index
-                .parse::<usize>()?
-                .checked_sub(1)
-                .ok_or("positions start at 1")?;
+            let i = index.parse::<usize>()?.checked_sub(1).ok_or("positions start at 1")?;
             if let Some(rows) = section.as_array_of_tables_mut() {
                 if i >= rows.len() {
                     return Err("position out of range".into());

@@ -266,10 +266,7 @@ fn cannot_read(options: &Options, error: &std::io::Error) -> Problem {
             .try_again();
     }
     let problem = Problem::new(format!("Cannot read {path}")).because(error);
-    allow(
-        problem.try_again(),
-        error.raw_os_error() == Some(libc::EPERM),
-    )
+    allow(problem.try_again(), error.raw_os_error() == Some(libc::EPERM))
 }
 
 /// macOS keeps folders such as Desktop from apps until the user agrees.
@@ -302,9 +299,7 @@ fn problems(options: &Options, walk: &Walk) -> Result<(), Problem> {
         count => format!(" and {} more", count - 1),
     };
     Err(Problem::new(format!("Cannot look into {first}{more}"))
-        .because(format!(
-            "{why}. Add it to `hide` of the source if that is fine."
-        ))
+        .because(format!("{why}. Add it to `hide` of the source if that is fine."))
         .try_again())
 }
 

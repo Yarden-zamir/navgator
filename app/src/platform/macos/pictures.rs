@@ -46,13 +46,7 @@ pub fn install(world: Arc<dyn World>, cache: &Path, cx: &mut App) {
         // Nobody draws any more when the app ends.
         let _ = send.send(());
     });
-    let local = Arc::new(Local {
-        icons,
-        shelf: Mutex::new(Shelf {
-            kept: HashMap::new(),
-            gone,
-        }),
-    });
+    let local = Arc::new(Local { icons, shelf: Mutex::new(Shelf { kept: HashMap::new(), gone }) });
     Ui::change(cx, |ui| ui.pictures = local);
     cx.spawn(async move |cx| {
         while news.recv().await.is_some() {
@@ -168,16 +162,9 @@ mod tests {
     #[test]
     fn what_leaves_the_shelf_leaves_the_graphics_memory_at_once() {
         let (gone, mut old) = unbounded_channel();
-        let mut shelf = Shelf {
-            kept: HashMap::new(),
-            gone,
-        };
-        let one = icons::Picture {
-            width: 1,
-            height: 1,
-            rgba: vec![0; 4],
-            shade: icons::Shade::Any,
-        };
+        let mut shelf = Shelf { kept: HashMap::new(), gone };
+        let one =
+            icons::Picture { width: 1, height: 1, rgba: vec![0; 4], shade: icons::Shade::Any };
         let mut keep = |n: usize, now: Instant| {
             let key = (Want::InText(n.to_string(), None), 100);
             shelf.keep(key, picture(&one).expect("a picture"), now);

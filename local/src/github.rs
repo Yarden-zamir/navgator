@@ -50,11 +50,7 @@ pub struct Github {
 impl Github {
     /// `pictures` is a folder in the cache.
     pub fn new(world: Arc<dyn World>, pictures: PathBuf) -> Self {
-        Self {
-            api: Api::new(Arc::new(Gh::new(None)), world),
-            pictures,
-            options: RwLock::default(),
-        }
+        Self { api: Api::new(Arc::new(Gh::new(None)), world), pictures, options: RwLock::default() }
     }
 
     fn options(&self) -> Options {
@@ -74,10 +70,7 @@ impl Github {
         }
         // The previews and forms go on with the options that the user saved.
         if !scan.trial {
-            self.options
-                .write()
-                .expect("the lock is fine")
-                .clone_from(&options);
+            self.options.write().expect("the lock is fine").clone_from(&options);
         }
         lists::list(&self.api, &options, sink)
     }

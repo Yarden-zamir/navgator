@@ -91,26 +91,14 @@ impl PreviewPane {
             }
         });
         let mut offers = levels.collect::<Vec<_>>();
-        for (tabs, place) in [
-            (&rows.top, Place::Top),
-            (&rows.bottom, Place::Bottom),
-            (&rows.off, Place::Off),
-        ] {
+        for (tabs, place) in
+            [(&rows.top, Place::Top), (&rows.bottom, Place::Bottom), (&rows.off, Place::Off)]
+        {
             offers.extend(tabs.iter().map(|tab| self.offer(tab, place)));
         }
         let new = [
-            (
-                "\u{f0ac}",
-                "A website",
-                "Its address can hold the name of the item",
-                false,
-            ),
-            (
-                "\u{f120}",
-                "What a program prints",
-                "It runs in the folder of the item",
-                true,
-            ),
+            ("\u{f0ac}", "A website", "Its address can hold the name of the item", false),
+            ("\u{f120}", "What a program prints", "It runs in the folder of the item", true),
         ];
         offers.extend(new.map(|(glyph, title, about, program)| Offer {
             icon: sign(glyph),
@@ -141,9 +129,7 @@ impl PreviewPane {
         let Some(at) = self.offers else { return false };
         let keymap = Arc::clone(&Ui::get(cx).keymap);
         let chords = crate::keys::chords(&event.keystroke);
-        let mut found = chords
-            .iter()
-            .filter_map(|chord| keymap.find(Where::Settings, chord));
+        let mut found = chords.iter().filter_map(|chord| keymap.find(Where::Settings, chord));
         match found.next() {
             Some(Bound::Command(Command::MoveUp)) => self.move_offer(at, false, cx),
             Some(Bound::Command(Command::MoveDown)) => self.move_offer(at, true, cx),
@@ -158,10 +144,7 @@ impl PreviewPane {
         let Some(Does::Switch(key)) = offers.get(at).map(|offer| &offer.does) else {
             return;
         };
-        let to = self
-            .item
-            .as_ref()
-            .and_then(|item| Rows::of(&self.host, item).step(key, down));
+        let to = self.item.as_ref().and_then(|item| Rows::of(&self.host, item).step(key, down));
         if let Some(to) = to {
             // The page itself says for which items.
             self.shift_tab(key, &to, false, cx);
@@ -278,11 +261,7 @@ impl PreviewPane {
         for (place, title, empty) in [
             (Place::Level, "These rows are for", None),
             (Place::Top, "Upper row", Some("Nothing is left up here")),
-            (
-                Place::Bottom,
-                "Lower row",
-                Some("Move a preview down here, and you see two at once"),
-            ),
+            (Place::Bottom, "Lower row", Some("Move a preview down here, and you see two at once")),
             (Place::Off, "Off", None),
             (Place::New, "Add your own", None),
         ] {
@@ -296,10 +275,7 @@ impl PreviewPane {
                 continue;
             }
             let none = here.is_empty().then_some(empty).flatten();
-            page = page
-                .child(heading(title))
-                .children(none.map(quiet))
-                .children(here);
+            page = page.child(heading(title)).children(none.map(quiet)).children(here);
         }
         let key = |command: Command| {
             let key = ui.keymap.chord(command);
@@ -345,11 +321,11 @@ impl PreviewPane {
                 .on_click(cx.listener(move |this, _, _, cx| this.move_offer(index, down, cx)))
         };
         let steps = moves.then(|| {
-            div()
-                .flex_none()
-                .flex()
-                .child(step("offer-up", Command::MoveUp, false))
-                .child(step("offer-down", Command::MoveDown, true))
+            div().flex_none().flex().child(step("offer-up", Command::MoveUp, false)).child(step(
+                "offer-down",
+                Command::MoveDown,
+                true,
+            ))
         });
         row(("offer", index), selected, self.focused, ui)
             .rounded(palette.corner())

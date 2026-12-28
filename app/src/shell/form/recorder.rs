@@ -120,15 +120,8 @@ pub fn hear(host: &Host, chords: &[Chord], wanted: &Bound, name: &str) -> Heard 
         return Heard::Free(chord);
     }
     let mine = rebind::place(wanted);
-    let by = owners
-        .iter()
-        .map(|owner| (name_of(host, &owner.bound), becomes(owner, mine)));
-    Heard::Taken(Taken {
-        by: by.collect(),
-        chord,
-        wanted: name.to_string(),
-        owners,
-    })
+    let by = owners.iter().map(|owner| (name_of(host, &owner.bound), becomes(owner, mine)));
+    Heard::Taken(Taken { by: by.collect(), chord, wanted: name.to_string(), owners })
 }
 
 /// What a command answers to the question. `None` when it is no answer.
@@ -157,10 +150,7 @@ pub fn question(taken: &Taken, yes: Command, take: Click, leave: Click, ui: &Ui)
             .child(keycap(&taken.chord, true, ui))
             .child(format!("does “{name}” now"))
             .child(
-                div()
-                    .text_color(palette.muted)
-                    .text_size(rems(ui.size.small))
-                    .child(place.clone()),
+                div().text_color(palette.muted).text_size(rems(ui.size.small)).child(place.clone()),
             )
     });
     div()

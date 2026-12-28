@@ -87,17 +87,9 @@ impl<T> Entry<T> {
     pub fn matches(&self, item: Option<&Item>) -> bool {
         self.when.is_empty()
             || item.is_some_and(|item| {
-                let now = SystemTime::now()
-                    .duration_since(UNIX_EPOCH)
-                    .unwrap_or_default()
-                    .as_secs() as i64;
-                self.when.matches(
-                    item,
-                    Around {
-                        now,
-                        ..Around::default()
-                    },
-                )
+                let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_secs()
+                    as i64;
+                self.when.matches(item, Around { now, ..Around::default() })
             })
     }
 }
@@ -106,10 +98,7 @@ impl Manifest {
     pub fn parse(text: &str) -> Result<Self, String> {
         let m: Self = toml::from_str(text).map_err(|e| e.to_string())?;
         if m.protocol != PROTOCOL {
-            return Err(format!(
-                "{} needs protocol {}, supported: {PROTOCOL}",
-                m.name, m.protocol
-            ));
+            return Err(format!("{} needs protocol {}, supported: {PROTOCOL}", m.name, m.protocol));
         }
         if !valid_id(&m.id)
             || m.name.trim().is_empty()
@@ -148,9 +137,8 @@ impl Manifest {
 
     pub fn outlook(&self, item: Option<&Item>, id: &str, values: &Values) -> Outlook {
         let creator = self.create.iter().find(|c| c.entry.value.id == id);
-        let action = creator
-            .map(|c| &c.entry)
-            .or_else(|| self.actions.iter().find(|e| e.value.id == id));
+        let action =
+            creator.map(|c| &c.entry).or_else(|| self.actions.iter().find(|e| e.value.id == id));
         let Some(entry) = action else {
             return Outlook::default();
         };
@@ -158,24 +146,18 @@ impl Manifest {
         let mut all = action.values.clone();
         for field in &action.fields {
             if !field.value.is_empty() {
-                all.entry(field.id.clone())
-                    .or_insert_with(|| field.value.clone());
+                all.entry(field.id.clone()).or_insert_with(|| field.value.clone());
             }
         }
         all.extend(values.clone());
         let mut wrong = Vec::new();
         for field in &action.fields {
-            let shown = field
-                .only
-                .as_ref()
-                .is_none_or(|(k, v)| all.get(k) == Some(v));
+            let shown = field.only.as_ref().is_none_or(|(k, v)| all.get(k) == Some(v));
             if field.required && shown && all.get(&field.id).is_none_or(|v| v.trim().is_empty()) {
                 wrong.push((field.id.clone(), format!("{} is required", field.label)));
             }
         }
-        let result = creator
-            .and_then(|c| fill(&c.result, item, &all))
-            .unwrap_or_default();
+        let result = creator.and_then(|c| fill(&c.result, item, &all)).unwrap_or_default();
         Outlook { result, wrong }
     }
 }

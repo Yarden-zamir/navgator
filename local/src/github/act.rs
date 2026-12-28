@@ -25,18 +25,11 @@ const NEW_REPO: &str = "new-repo";
 const LONGEST_BRANCH: usize = 48;
 
 pub fn actions(item: &Item) -> Vec<Action> {
-    let ranked = |id: &str, label: &str, icon: &str, rank| Action {
-        rank,
-        ..Action::new(id, label, icon)
-    };
+    let ranked =
+        |id: &str, label: &str, icon: &str, rank| Action { rank, ..Action::new(id, label, icon) };
     let away = item.path.is_none();
     // Away, its page is the quickest way to see it. Here, the editors win.
-    let open = ranked(
-        OPEN,
-        "Open on GitHub",
-        "\u{f408}",
-        if away { 60 } else { 5 },
-    );
+    let open = ranked(OPEN, "Open on GitHub", "\u{f408}", if away { 60 } else { 5 });
     match Spot::of(item) {
         None => Vec::new(),
         Some(Spot::Owner(_)) => vec![open],
@@ -55,12 +48,7 @@ pub fn actions(item: &Item) -> Vec<Action> {
                 actions.push(Action {
                     fields: vec![number("number", "Pull request")],
                     stay: true,
-                    ..ranked(
-                        FROM_PULL,
-                        "New worktree from a pull request",
-                        "\u{f407}",
-                        -10,
-                    )
+                    ..ranked(FROM_PULL, "New worktree from a pull request", "\u{f407}", -10)
                 });
                 actions.push(Action {
                     fields: vec![number("number", "Issue")],
@@ -107,10 +95,7 @@ pub fn creators(me: Option<&Me>, near: Option<&Item>) -> Vec<Action> {
     });
     let owner = owners
         .iter()
-        .find(|owner| {
-            near.as_ref()
-                .is_some_and(|near| near.eq_ignore_ascii_case(&owner.value))
-        })
+        .find(|owner| near.as_ref().is_some_and(|near| near.eq_ignore_ascii_case(&owner.value)))
         .or(owners.first())
         .map_or("", |owner| owner.value.as_str())
         .to_string();
@@ -135,10 +120,7 @@ pub fn creators(me: Option<&Me>, near: Option<&Item>) -> Vec<Action> {
         },
         field("clone", "Clone it here", FieldKind::Switch, "true"),
     ]);
-    vec![Action {
-        fields,
-        ..Action::new(NEW_REPO, "New repo on GitHub", "\u{f408}")
-    }]
+    vec![Action { fields, ..Action::new(NEW_REPO, "New repo on GitHub", "\u{f408}") }]
 }
 
 pub fn run(
@@ -150,10 +132,7 @@ pub fn run(
 ) -> Result<(), Problem> {
     let value = |id: &str| values.get(id).map_or("", |value| value.trim());
     let then = |effect: Effect| {
-        sink.put(Step::Finished(Outcome {
-            then: Some(effect),
-            ..Outcome::default()
-        }));
+        sink.put(Step::Finished(Outcome { then: Some(effect), ..Outcome::default() }));
         Ok(())
     };
     let terminal = |program: &str, args: &[&str]| Effect::Terminal {
@@ -164,21 +143,10 @@ pub fn run(
     match action {
         // The ways out of a problem.
         "install" => return then(terminal("brew", &["install", "gh"])),
-        "sign-in" => {
-            return then(terminal(
-                "gh",
-                &["auth", "login", "--hostname", "github.com"],
-            ))
-        }
+        "sign-in" => return then(terminal("gh", &["auth", "login", "--hostname", "github.com"])),
         "scopes" => {
-            let scopes = [
-                "auth",
-                "refresh",
-                "--hostname",
-                "github.com",
-                "--scopes",
-                "repo,read:org",
-            ];
+            let scopes =
+                ["auth", "refresh", "--hostname", "github.com", "--scopes", "repo,read:org"];
             return then(terminal("gh", &scopes));
         }
         "open-url" => return then(Effect::OpenUrl(value("url").to_string())),
@@ -197,11 +165,7 @@ pub fn run(
         STAR | UNSTAR => {
             let (method, title, say) = match action == STAR {
                 true => ("PUT", format!("{owner}/{name} got no star"), "Starred"),
-                false => (
-                    "DELETE",
-                    format!("{owner}/{name} keeps its star"),
-                    "Star removed",
-                ),
+                false => ("DELETE", format!("{owner}/{name} keeps its star"), "Star removed"),
             };
             let path = format!("user/starred/{owner}/{name}");
             if let Err(fault) = api.change(&title, method, &path, None, &sink.cancel) {
@@ -371,11 +335,7 @@ pub fn suggest(
         let nodes = nodes.filter(|node| what == Numbered::Pull || node["pull_request"].is_null());
         let all = nodes.map(|node| Suggestion {
             value: node["number"].to_string(),
-            label: format!(
-                "#{} {}",
-                node["number"],
-                node["title"].as_str().unwrap_or("")
-            ),
+            label: format!("#{} {}", node["number"], node["title"].as_str().unwrap_or("")),
             about: node["user"]["login"].as_str().unwrap_or("").to_string(),
             icon: None,
         });
@@ -443,10 +403,7 @@ pub fn outlook(
         wrong.push(("template".to_string(), "Write it as owner/name".to_string()));
     }
     let owner = owner.unwrap_or_else(|| "you".to_string());
-    Outlook {
-        result: format!("github.com/{owner}/{name}"),
-        wrong,
-    }
+    Outlook { result: format!("github.com/{owner}/{name}"), wrong }
 }
 
 fn split(full: &str) -> Option<(&str, &str)> {

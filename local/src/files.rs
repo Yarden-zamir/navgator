@@ -22,10 +22,7 @@ pub struct Files {}
 /// The folder with the files of an item. For a bare repo that is its main
 /// worktree, because the folder itself has only git's own files.
 fn folder(item: &Item) -> Option<&Path> {
-    let bare = item
-        .facts
-        .get("layout")
-        .is_some_and(|layout| layout == "bare");
+    let bare = item.facts.get("layout").is_some_and(|layout| layout == "bare");
     let path = match item.facts.get("checkout") {
         Some(checkout) => Some(checkout),
         None if bare => None,
@@ -41,18 +38,9 @@ fn readme(item: &Item) -> Option<&str> {
         .filter_map(|name| {
             let lower = name.to_lowercase();
             let end = lower.strip_prefix("readme")?;
-            let place = [
-                "",
-                ".md",
-                ".markdown",
-                ".mdx",
-                ".txt",
-                ".rst",
-                ".org",
-                ".adoc",
-            ]
-            .iter()
-            .position(|have| *have == end)?;
+            let place = ["", ".md", ".markdown", ".mdx", ".txt", ".rst", ".org", ".adoc"]
+                .iter()
+                .position(|have| *have == end)?;
             // Without an ending it is text, so any Markdown is better.
             Some((if place == 0 { 9 } else { place }, name))
         })

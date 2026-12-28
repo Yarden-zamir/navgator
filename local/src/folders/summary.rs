@@ -50,30 +50,17 @@ pub fn of(group: &Item, below: &[Item]) -> Doc {
         }
     });
     let mut blocks = vec![
-        Block::Facts {
-            facts: facts.collect(),
-        },
-        Block::Rows {
-            title: None,
-            rows: rows.collect(),
-        },
+        Block::Facts { facts: facts.collect() },
+        Block::Rows { title: None, rows: rows.collect() },
     ];
     if more > 0 {
-        blocks.push(Block::Note {
-            text: format!("and {more} more"),
-        });
+        blocks.push(Block::Note { text: format!("and {more} more") });
     }
     Doc::of(blocks)
 }
 
 /// The last change of an item or of anything right below it.
 fn last(item: &Item, all: &[Item]) -> Option<i64> {
-    let below = all
-        .iter()
-        .filter(|one| one.parent.as_ref() == Some(&item.id));
-    below
-        .map(|one| one.changed)
-        .max()
-        .flatten()
-        .max(item.changed)
+    let below = all.iter().filter(|one| one.parent.as_ref() == Some(&item.id));
+    below.map(|one| one.changed).max().flatten().max(item.changed)
 }

@@ -43,10 +43,7 @@ static CACHE: OnceLock<PathBuf> = OnceLock::new();
 
 /// Set at the start of `run`. A test has no app, so it gets the temp folder.
 pub(super) fn cache_folder() -> PathBuf {
-    CACHE
-        .get()
-        .cloned()
-        .unwrap_or_else(|| std::env::temp_dir().join("navgator"))
+    CACHE.get().cloned().unwrap_or_else(|| std::env::temp_dir().join("navgator"))
 }
 
 fn parse(args: &[String]) -> Result<remote::Request, String> {
@@ -56,9 +53,7 @@ fn parse(args: &[String]) -> Result<remote::Request, String> {
         Some("toggle") => remote::Request::Toggle,
         Some("settings") => remote::Request::Settings,
         Some("quit") => remote::Request::Quit,
-        Some("actions") => remote::Request::Actions {
-            path: args.next().map(absolute),
-        },
+        Some("actions") => remote::Request::Actions { path: args.next().map(absolute) },
         Some("create") => remote::Request::Create {
             recipe: args.next().map(str::to_string),
             path: args.next().map(absolute),
@@ -75,10 +70,7 @@ fn parse(args: &[String]) -> Result<remote::Request, String> {
 fn absolute(path: &str) -> String {
     // The path may not exist yet.
     let full = std::fs::canonicalize(path).or_else(|_| std::path::absolute(path));
-    full.map_or_else(
-        |_| path.to_string(),
-        |path| path.to_string_lossy().into_owned(),
-    )
+    full.map_or_else(|_| path.to_string(), |path| path.to_string_lossy().into_owned())
 }
 
 pub fn run() -> ExitCode {
@@ -141,11 +133,7 @@ fn start(args: &[String], request: remote::Request) -> Result<(), Problem> {
     }
     let Some(_ownership) = socket::own(&lock)? else {
         // Another process started a moment ago. Give it time to listen.
-        return if quiet {
-            Ok(())
-        } else {
-            hand_over(&socket, &request)
-        };
+        return if quiet { Ok(()) } else { hand_over(&socket, &request) };
     };
     extend_path();
 
@@ -182,9 +170,8 @@ fn start(args: &[String], request: remote::Request) -> Result<(), Problem> {
         let opening = cx.open_window(options, move |window, cx| crate::open(host, window, cx));
         cx.spawn(async move |cx| {
             let window = opening.await.expect("the panel opens");
-            let shell = window
-                .update(cx, |root, _, _| crate::shell(root))
-                .expect("the panel is open");
+            let shell =
+                window.update(cx, |root, _, _| crate::shell(root)).expect("the panel is open");
             let preview = shell.read_with(cx, |shell, _| shell.preview.downgrade());
             cx.spawn(async move |cx| {
                 cx.background_executor().timer(IDLE).await;
@@ -255,11 +242,10 @@ fn relaunch_from_bundle(args: &[String]) -> bool {
 
 /// `/x/Navgator.app` for `/x/Navgator.app/Contents/MacOS/navgator-app`.
 pub(super) fn bundle_of(program: &Path) -> Option<&Path> {
-    program.ancestors().nth(3).filter(|bundle| {
-        bundle
-            .extension()
-            .is_some_and(|extension| extension == "app")
-    })
+    program
+        .ancestors()
+        .nth(3)
+        .filter(|bundle| bundle.extension().is_some_and(|extension| extension == "app"))
 }
 
 /// Say why the app cannot start. There is no window yet, and nobody reads the
@@ -285,11 +271,8 @@ fn alert(problem: &Problem) {
 /// user's own tools live.
 fn extend_path() {
     let current = std::env::var("PATH").unwrap_or_default();
-    let mut parts = current
-        .split(':')
-        .filter(|part| !part.is_empty())
-        .map(str::to_string)
-        .collect::<Vec<_>>();
+    let mut parts =
+        current.split(':').filter(|part| !part.is_empty()).map(str::to_string).collect::<Vec<_>>();
     let home = std::env::var("HOME").unwrap_or_default();
     for extra in [
         "/opt/homebrew/bin".to_string(),
@@ -330,10 +313,7 @@ mod tests {
         let Ok(remote::Request::Actions { path: Some(path) }) = parse("actions not/there") else {
             panic!("a path");
         };
-        assert!(
-            path.starts_with('/') && path.ends_with("/not/there"),
-            "{path}"
-        );
+        assert!(path.starts_with('/') && path.ends_with("/not/there"), "{path}");
     }
 
     #[test]

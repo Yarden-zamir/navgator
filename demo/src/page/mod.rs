@@ -38,27 +38,19 @@ pub fn host(memory: Memory, later: Later) -> Arc<Host> {
     let plugins: Vec<Arc<dyn Plugin>> = vec![
         Arc::new(Folders(Arc::clone(&disk))),
         Arc::new(Files(Arc::clone(&data))),
-        Arc::new(git::Git {
-            data: Arc::clone(&data),
-            disk,
-            later: Arc::clone(&later),
-        }),
+        Arc::new(git::Git { data: Arc::clone(&data), disk, later: Arc::clone(&later) }),
         Arc::new(github::GitHub::new(data, Arc::clone(&later))),
         Arc::new(github::Web(Arc::clone(&later))),
         Arc::new(apps::Apps),
         Arc::new(fleet::Fleet::new(later)),
     ];
-    Host::start(
-        Arc::new(memory.with(Place::Config, FILE, PROJECTS)),
-        plugins,
-    )
+    Host::start(Arc::new(memory.with(Place::Config, FILE, PROJECTS)), plugins)
 }
 
 /// The name of a made-up website. Its page is in `site/demo/sites`.
 pub fn site_name(url: &str) -> Option<&str> {
     let host = url.strip_prefix("https://")?.trim_end_matches('/');
-    host.strip_suffix(".example")
-        .filter(|name| !name.contains(['/', '.']))
+    host.strip_suffix(".example").filter(|name| !name.contains(['/', '.']))
 }
 
 fn glyph(sign: &str) -> Option<Icon> {
@@ -66,13 +58,7 @@ fn glyph(sign: &str) -> Option<Icon> {
 }
 
 fn tab(id: &str, title: &str, icon: &str, rank: i32) -> Tab {
-    Tab {
-        id: id.to_string(),
-        title: title.to_string(),
-        icon: glyph(icon),
-        rank,
-        ..Tab::default()
-    }
+    Tab { id: id.to_string(), title: title.to_string(), icon: glyph(icon), rank, ..Tab::default() }
 }
 
 /// Say one line after the other, then finish. A cancel ends it.
@@ -111,9 +97,11 @@ fn ago(time: i64) -> String {
 
 /// The same number for the same item, to make items differ.
 fn dice(item: &Item, sides: usize) -> usize {
-    let sum = item.id.as_str().bytes().fold(7_usize, |sum, byte| {
-        sum.wrapping_mul(31).wrapping_add(usize::from(byte))
-    });
+    let sum = item
+        .id
+        .as_str()
+        .bytes()
+        .fold(7_usize, |sum, byte| sum.wrapping_mul(31).wrapping_add(usize::from(byte)));
     sum % sides
 }
 

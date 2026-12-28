@@ -58,12 +58,7 @@ impl Mac {
     pub fn new() -> Self {
         let home = PathBuf::from(env::var_os("HOME").unwrap_or_default());
         if let Some(all) = env::var_os("NAVGATOR_HOME").map(PathBuf::from) {
-            return Self::at(
-                home,
-                all.join("config"),
-                all.join("user"),
-                all.join("cache"),
-            );
+            return Self::at(home, all.join("config"), all.join("user"), all.join("cache"));
         }
         let folder = |name: &str, usual: &str| {
             env::var_os(name)
@@ -80,13 +75,7 @@ impl Mac {
 
     pub(crate) fn at(home: PathBuf, config: PathBuf, user: PathBuf, cache: PathBuf) -> Self {
         let queue = Arc::default();
-        Self {
-            home,
-            config,
-            user,
-            cache,
-            queue,
-        }
+        Self { home, config, user, cache, queue }
     }
 
     pub fn home(&self) -> &Path {
@@ -147,9 +136,7 @@ fn work((queue, news): &(Mutex<Queue>, Condvar)) {
 
 impl World for Mac {
     fn now(&self) -> i64 {
-        SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .map_or(0, |time| time.as_secs() as i64)
+        SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |time| time.as_secs() as i64)
     }
 
     fn spawn(&self, urgent: bool, job: Job) {
@@ -323,11 +310,7 @@ fn size(folder: &Path) -> u64 {
     entries
         .filter_map(|entry| {
             let facts = entry.metadata().ok()?;
-            Some(if facts.is_dir() {
-                size(&entry.path())
-            } else {
-                facts.len()
-            })
+            Some(if facts.is_dir() { size(&entry.path()) } else { facts.len() })
         })
         .sum()
 }
@@ -345,10 +328,7 @@ fn lost(path: &Path) -> Option<std::io::Error> {
 
 /// A folder of ours that no other account of this Mac can look into.
 fn private(folder: &Path) -> std::io::Result<()> {
-    fs::DirBuilder::new()
-        .recursive(true)
-        .mode(0o700)
-        .create(folder)?;
+    fs::DirBuilder::new().recursive(true).mode(0o700).create(folder)?;
     let mode = fs::metadata(folder)?.permissions().mode();
     if mode & 0o077 != 0 {
         fs::set_permissions(folder, fs::Permissions::from_mode(0o700))?;
@@ -397,12 +377,7 @@ mod tests {
 
     fn mac(folder: &Path) -> Mac {
         let place = |name| folder.join(name);
-        Mac::at(
-            folder.to_path_buf(),
-            place("config"),
-            place("user"),
-            place("cache"),
-        )
+        Mac::at(folder.to_path_buf(), place("config"), place("user"), place("cache"))
     }
 
     #[test]
@@ -411,20 +386,14 @@ mod tests {
         let mac = mac(folder.path());
         assert_eq!(mac.read(Place::Cache, "a/b.json").expect("readable"), None);
         mac.write(Place::Cache, "a/b.json", "1").expect("writable");
-        assert_eq!(
-            mac.read(Place::Cache, "a/b.json")
-                .expect("readable")
-                .as_deref(),
-            Some("1")
-        );
+        assert_eq!(mac.read(Place::Cache, "a/b.json").expect("readable").as_deref(), Some("1"));
 
         let real = folder.path().join("dotfiles.toml");
         fs::write(&real, "old").expect("writable");
         fs::create_dir_all(mac.folder(Place::Config)).expect("a folder");
         let link = mac.folder(Place::Config).join("config.toml");
         std::os::unix::fs::symlink(&real, &link).expect("a link");
-        mac.write(Place::Config, "config.toml", "new")
-            .expect("writable");
+        mac.write(Place::Config, "config.toml", "new").expect("writable");
         assert!(link.is_symlink());
         assert_eq!(fs::read_to_string(&real).expect("readable"), "new");
         let show = |name: &str| mac.show_path(&folder.path().join(name).to_string_lossy());
@@ -437,11 +406,9 @@ mod tests {
         let mac = mac(folder.path());
         assert_eq!(mac.size(Place::Cache), 0);
         mac.clear_cache().expect("nothing to clear is fine");
-        mac.write(Place::Cache, "items/a.json", "12345")
-            .expect("writable");
+        mac.write(Place::Cache, "items/a.json", "12345").expect("writable");
         mac.write(Place::Cache, "app.lock", "").expect("writable");
-        mac.write(Place::User, "marks.json", "{}")
-            .expect("writable");
+        mac.write(Place::User, "marks.json", "{}").expect("writable");
         assert_eq!(mac.size(Place::Cache), 5);
         mac.clear_cache().expect("it clears");
         assert_eq!(mac.size(Place::Cache), 0);
@@ -485,8 +452,7 @@ mod tests {
         }
         let read = || two.read(Place::User, "count").expect("readable");
         assert_eq!(read().as_deref(), Some("200"));
-        two.change(Place::User, "count", &mut |_| Err(Problem::new("no")))
-            .expect_err("it says no");
+        two.change(Place::User, "count", &mut |_| Err(Problem::new("no"))).expect_err("it says no");
         assert_eq!(read().as_deref(), Some("200"));
     }
 
@@ -499,10 +465,7 @@ mod tests {
         assert_eq!(Arc::strong_count(&queue), 2, "nobody works yet");
         for _ in 0..WORKERS * 3 {
             let (done, wait) = mpsc::channel();
-            mac.spawn(
-                true,
-                Box::new(move || done.send(()).expect("the test waits")),
-            );
+            mac.spawn(true, Box::new(move || done.send(()).expect("the test waits")));
             wait.recv().expect("it ran");
         }
         assert!(Arc::strong_count(&queue) > 2);
@@ -530,8 +493,7 @@ mod tests {
         let problem = mac.read(Place::Config, "config.toml").expect_err("lost");
         assert!(problem.to_string().contains("is a link to"), "{problem}");
         crate::first::config(&mac).expect_err("this is no first start");
-        mac.write(Place::Config, "config.toml", "new")
-            .expect_err("it would cut the link");
+        mac.write(Place::Config, "config.toml", "new").expect_err("it would cut the link");
         fs::rename(&away, &dotfiles).expect("moved");
         let text = mac.read(Place::Config, "config.toml").expect("readable");
         assert_eq!(text.as_deref(), Some("mine"));
@@ -550,12 +512,10 @@ mod tests {
             mac.write(place, "a/b.json", "1").expect("written");
             assert_eq!(mode(mac.folder(place)), 0o700);
         }
-        mac.write(Place::Config, "config.toml", "1")
-            .expect("written");
+        mac.write(Place::Config, "config.toml", "1").expect("written");
         let file = mac.folder(Place::Config).join("config.toml");
         fs::set_permissions(&file, fs::Permissions::from_mode(0o600)).expect("changed");
-        mac.write(Place::Config, "config.toml", "2")
-            .expect("written");
+        mac.write(Place::Config, "config.toml", "2").expect("written");
         assert_eq!(mode(&file), 0o600);
     }
 
@@ -577,13 +537,8 @@ mod tests {
         }
         let (done, urgent) = mpsc::channel();
         mac.spawn(true, Box::new(|| panic!("a bad plugin")));
-        mac.spawn(
-            true,
-            Box::new(move || done.send(()).expect("the test waits")),
-        );
-        urgent
-            .recv_timeout(Duration::from_secs(5))
-            .expect("the urgent job ran");
+        mac.spawn(true, Box::new(move || done.send(()).expect("the test waits")));
+        urgent.recv_timeout(Duration::from_secs(5)).expect("the urgent job ran");
         drop(stop);
     }
 
@@ -597,9 +552,7 @@ mod tests {
         fs::set_permissions(&real, fs::Permissions::from_mode(0o444)).expect("changed");
         let link = mac.folder(Place::Config).join("config.toml");
         std::os::unix::fs::symlink(&real, &link).expect("a link");
-        let problem = mac
-            .write(Place::Config, "config.toml", "new")
-            .expect_err("it is read-only");
+        let problem = mac.write(Place::Config, "config.toml", "new").expect_err("it is read-only");
         assert!(problem.to_string().contains("read-only"), "{problem}");
         assert_eq!(fs::read_to_string(&real).expect("readable"), "mine");
     }

@@ -16,17 +16,15 @@ impl Shell {
         cx: &mut Context<Self>,
     ) {
         let key = format!("{}:{}", action.plugin, action.id);
-        let result = self
-            .edits
-            .adjust("Actions in the menu", "action_overrides", |config| {
-                let mut overrides = config.action_overrides.clone();
-                let entry = overrides.entry(key.clone()).or_default();
-                entry.hide = hide;
-                if !entry.hide && entry.rank.is_none() {
-                    overrides.remove(&key);
-                }
-                Ok(json!(overrides))
-            });
+        let result = self.edits.adjust("Actions in the menu", "action_overrides", |config| {
+            let mut overrides = config.action_overrides.clone();
+            let entry = overrides.entry(key.clone()).or_default();
+            entry.hide = hide;
+            if !entry.hide && entry.rank.is_none() {
+                overrides.remove(&key);
+            }
+            Ok(json!(overrides))
+        });
         if let Err(problem) = result {
             return self.trouble(problem, window, cx);
         }
@@ -47,28 +45,21 @@ impl Shell {
             .entries
             .iter()
             .filter_map(|entry| match entry {
-                ActionEntry::Action {
-                    action,
-                    hidden: false,
-                } => Some(action),
+                ActionEntry::Action { action, hidden: false } => Some(action),
                 _ => None,
             })
             .collect();
-        let pos = visible
-            .iter()
-            .position(|one| one.plugin == action.plugin && one.id == action.id);
+        let pos = visible.iter().position(|one| one.plugin == action.plugin && one.id == action.id);
         let new_rank = match pos {
             Some(0) | None => action.rank + 10,
             Some(index) => visible[index - 1].rank + 1,
         };
         let key = format!("{}:{}", action.plugin, action.id);
-        let result = self
-            .edits
-            .adjust("Order of the actions", "action_overrides", |config| {
-                let mut overrides = config.action_overrides.clone();
-                overrides.entry(key).or_default().rank = Some(new_rank);
-                Ok(json!(overrides))
-            });
+        let result = self.edits.adjust("Order of the actions", "action_overrides", |config| {
+            let mut overrides = config.action_overrides.clone();
+            overrides.entry(key).or_default().rank = Some(new_rank);
+            Ok(json!(overrides))
+        });
         if let Err(problem) = result {
             return self.trouble(problem, window, cx);
         }

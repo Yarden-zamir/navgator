@@ -229,9 +229,7 @@ impl Item {
             }
         }
         for (key, value) in &other.facts {
-            self.facts
-                .entry(key.clone())
-                .or_insert_with(|| value.clone());
+            self.facts.entry(key.clone()).or_insert_with(|| value.clone());
         }
         for name in &other.same_as {
             if !self.same_as.contains(name) {

@@ -18,11 +18,7 @@ impl Shell {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         if let Some(editor) = &menu.editor {
-            let title = if editor.read(cx).edit.is_new() {
-                "New action"
-            } else {
-                "Edit action"
-            };
+            let title = if editor.read(cx).edit.is_new() { "New action" } else { "Edit action" };
             let page = div()
                 .id("action-editor")
                 .flex_shrink(1.)
@@ -100,11 +96,7 @@ impl Shell {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let palette = ui.palette;
-        let quiet = if selected {
-            palette.select_ink.opacity(0.85)
-        } else {
-            palette.muted
-        };
+        let quiet = if selected { palette.select_ink.opacity(0.85) } else { palette.muted };
         match entry {
             ActionEntry::Action { action, hidden } => {
                 let is_user = action.plugin == user::ID;
@@ -120,9 +112,7 @@ impl Shell {
                     .items_center()
                     .gap(rems(0.1))
                     .when(!selected && !*hidden, |controls| {
-                        controls
-                            .invisible()
-                            .group_hover("action-row", |style| style.visible())
+                        controls.invisible().group_hover("action-row", |style| style.visible())
                     })
                     .when(is_user, |r| {
                         r.child(
@@ -180,11 +170,7 @@ impl Shell {
                                     style.bg(palette.accent).text_color(palette.accent_ink)
                                 })
                                 .tooltip(tip(
-                                    if hidden_flag {
-                                        "Show again"
-                                    } else {
-                                        "Hide action"
-                                    },
+                                    if hidden_flag { "Show again" } else { "Hide action" },
                                     None,
                                 ))
                                 .child(if hidden_flag { "\u{f06e}" } else { "\u{f070}" })
@@ -236,9 +222,7 @@ impl Shell {
                 .text_color(quiet)
                 .child(glyph("\u{f070}", ui).text_color(quiet))
                 .child(
-                    div()
-                        .text_size(rems(ui.size.small))
-                        .child(format!("Hidden actions ({count})")),
+                    div().text_size(rems(ui.size.small)).child(format!("Hidden actions ({count})")),
                 )
                 .on_click(cx.listener(move |this, _, window, cx| {
                     cx.stop_propagation();

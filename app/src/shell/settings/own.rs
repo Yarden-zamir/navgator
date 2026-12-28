@@ -44,9 +44,7 @@ fn when() -> Plan {
 }
 
 fn program() -> Plan {
-    Plan::new("run", "Program and its arguments", Shape::Words)
-        .only(DOES, "run")
-        .inserts()
+    Plan::new("run", "Program and its arguments", Shape::Words).only(DOES, "run").inserts()
 }
 
 /// `tries` when there is an item to try it on.
@@ -103,10 +101,7 @@ pub(super) fn action_values(host: &Host, at: Option<usize>) -> Map<String, Value
         let keys = chords.into_iter().map(|chord| json!(chord.to_string()));
         old.insert(KEYS.to_string(), keys.collect());
         // An address wins, as when it runs.
-        old.insert(
-            DOES.to_string(),
-            json!(if action.open.is_some() { "open" } else { "run" }),
-        );
+        old.insert(DOES.to_string(), json!(if action.open.is_some() { "open" } else { "run" }));
     }
     old
 }
@@ -141,10 +136,7 @@ impl Page {
             let (what, was) = (action.label.clone(), all[at].clone());
             let chords = keymap.chords(&Bound::Action(action.id.clone()));
             let chords = chords.into_iter().cloned();
-            let keys = chords.map(|chord| Key {
-                chord,
-                remove: None,
-            });
+            let keys = chords.map(|chord| Key { chord, remove: None });
             let icon = action.icon.as_deref().map(config::icon);
             let mut row = Row::new(format!("action:{at}"), action.label.clone())
                 .entry(was.clone())
@@ -212,12 +204,7 @@ impl Page {
                 .enter(|page, window, cx| page.edit_preview(None, window, cx))
                 .into(),
         );
-        let times = [
-            ("Never", "off"),
-            ("An hour", "1h"),
-            ("A day", "1d"),
-            ("A week", "7d"),
-        ];
+        let times = [("Never", "off"), ("An hour", "1h"), ("A day", "1d"), ("A week", "7d")];
         let now = config.preview.remember.as_str();
         // Another time of the config has a place of its own.
         let own = !times.iter().any(|(_, time)| *time == now);
@@ -235,10 +222,7 @@ impl Page {
                 .icon(sign("\u{f1da}"))
                 .about("For how long an item shows the preview that you chose last")
                 .words("remember preview tab time")
-                .control(Control::Choice {
-                    all: all.collect(),
-                    on,
-                })
+                .control(Control::Choice { all: all.collect(), on })
                 .into(),
         );
         for (at, layout) in config.preview.layouts.iter().enumerate() {
@@ -286,11 +270,7 @@ impl Page {
                 let on = !config.preview.off.contains(key);
                 let name = if name.is_empty() { &info.name } else { name };
                 let (key, what) = (key.clone(), name.clone());
-                let about = if *name == info.name {
-                    info.about.clone()
-                } else {
-                    info.name.clone()
-                };
+                let about = if *name == info.name { info.about.clone() } else { info.name.clone() };
                 let about = match config.preview.rows().is_below(&key) {
                     true => format!("{about}, in the lower row"),
                     false => about,
@@ -326,11 +306,7 @@ impl Page {
         if let Some(preview) = preview {
             old.insert(
                 DOES.to_string(),
-                json!(if preview.site.is_some() {
-                    "site"
-                } else {
-                    "run"
-                }),
+                json!(if preview.site.is_some() { "site" } else { "run" }),
             );
         }
         self.edit(Edit::Preview { at }, preview_plans(), old, window, cx);
@@ -353,13 +329,9 @@ mod tests {
     #[test]
     fn the_forms_know_every_key_of_the_config() {
         let schema = Config::json_schema();
-        for (name, plans) in [
-            ("UserAction", action_plans(true)),
-            ("UserPreview", preview_plans()),
-        ] {
-            let all = schema["definitions"][name]["properties"]
-                .as_object()
-                .expect(name);
+        for (name, plans) in [("UserAction", action_plans(true)), ("UserPreview", preview_plans())]
+        {
+            let all = schema["definitions"][name]["properties"].as_object().expect(name);
             let missing = all
                 .keys()
                 // The app makes the id from the name.

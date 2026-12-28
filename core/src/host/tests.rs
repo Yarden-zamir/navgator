@@ -56,12 +56,7 @@ struct Fake {
 
 impl Plugin for Fake {
     fn info(&self) -> Info {
-        Info {
-            id: "fake".to_string(),
-            folder: self.folder.clone(),
-            paths: true,
-            ..Info::default()
-        }
+        Info { id: "fake".to_string(), folder: self.folder.clone(), paths: true, ..Info::default() }
     }
     fn scan(&self, scan: &Scan, sink: Sink<Batch>) {
         if !scan.trial && scan.search.is_none() && scan.changed.is_empty() {
@@ -92,10 +87,8 @@ impl Plugin for Fake {
     }
     fn creators(&self, _: Option<&Item>) -> Vec<Action> {
         let mut action = Action::new("clone", "Clone", "x");
-        action.fields = vec![crate::plugin::Field {
-            id: "address".to_string(),
-            ..Default::default()
-        }];
+        action.fields =
+            vec![crate::plugin::Field { id: "address".to_string(), ..Default::default() }];
         vec![action]
     }
     fn preview(&self, item: &Item, _: &str, sink: Sink<Doc>) {
@@ -145,11 +138,7 @@ fn a_failed_look_loses_nothing() {
     *lock(&fake.names) = vec!["reef"];
     second.refresh(&["/one/path".to_string()]);
     desk.work();
-    assert_eq!(
-        names(&second),
-        ["reef", "tide"],
-        "a small look removes nothing"
-    );
+    assert_eq!(names(&second), ["reef", "tide"], "a small look removes nothing");
     assert!(second.catalog().sources[0].problem.is_none());
 }
 
@@ -218,17 +207,12 @@ fn marks_survive_and_need_a_disk() {
     *lock(&fake.names) = vec!["reef"];
     let id = ItemId::new("fake:reef");
     let first = host(&desk, &fake);
-    first
-        .mark(&id, |mark| mark.tags = Some(vec!["sea".to_string()]))
-        .expect("it saves");
+    first.mark(&id, |mark| mark.tags = Some(vec!["sea".to_string()])).expect("it saves");
     first.opened(&id).expect("it saves");
     let second = host(&desk, &fake);
     let catalog = second.catalog();
     let item = &catalog.get(&id).expect("it is there").item;
-    assert_eq!(
-        (item.tags.as_slice(), item.opened),
-        (&["sea".to_string()][..], Some(1_000))
-    );
+    assert_eq!((item.tags.as_slice(), item.opened), (&["sea".to_string()][..], Some(1_000)));
 
     desk.full.store(true, Ordering::SeqCst);
     assert!(second.mark(&id, |mark| mark.tags = None).is_err());
@@ -245,11 +229,7 @@ fn a_live_search_joins_and_leaves() {
     assert!(host.searching());
     desk.work();
     assert!(!host.searching());
-    assert_eq!(
-        names(&host),
-        ["reef", "shark"],
-        "only the last search counts"
-    );
+    assert_eq!(names(&host), ["reef", "shark"], "only the last search counts");
     host.search("");
     desk.work();
     assert_eq!(names(&host), ["reef"]);
@@ -311,21 +291,16 @@ fn the_closest_level_says_which_previews_show() {
     let host = host(&desk, &fake);
     let item = |name: &str| Item::new(ItemId::new(format!("fake:{name}")), "repo", name);
     let (reef, tide) = (item("reef"), item("tide"));
-    let off = |key: &str| Arrangement {
-        off: vec![key.to_string()],
-        ..Arrangement::default()
-    };
+    let off = |key: &str| Arrangement { off: vec![key.to_string()], ..Arrangement::default() };
     let level = |item: &Item| host.layout(item).0;
     assert_eq!(level(&reef), Level::All);
-    host.set_layout(&reef, &Level::Item, Some(off("fake/about")))
-        .expect("it saves");
+    host.set_layout(&reef, &Level::Item, Some(off("fake/about"))).expect("it saves");
     desk.work();
     assert!(host.tabs(&reef).is_empty() && host.tabs(&tide).len() == 1);
     let [_, (like, name), _] = host.levels(&reef);
     assert_eq!(name, "Repos elsewhere");
     // A wider level takes over: the item says nothing any more.
-    host.use_level(&reef, &like, Some(off("fake/about")))
-        .expect("it saves");
+    host.use_level(&reef, &like, Some(off("fake/about"))).expect("it saves");
     desk.work();
     assert_eq!((level(&reef), level(&tide)), (like.clone(), like.clone()));
     assert!(host.tabs(&tide).is_empty());
@@ -377,10 +352,7 @@ fn a_preview_shows_what_it_knew_first() {
     };
     assert_eq!(look(), [("reef 1".to_string(), true)]);
     lock(&fake.names).push("tide");
-    assert_eq!(
-        look(),
-        [("reef 1".to_string(), false), ("reef 2".to_string(), true)]
-    );
+    assert_eq!(look(), [("reef 1".to_string(), false), ("reef 2".to_string(), true)]);
 }
 
 #[test]
@@ -426,11 +398,8 @@ fn what_came_before_a_failure_is_kept_and_a_small_look_hides_no_problem() {
 fn a_short_action_gets_its_fields() {
     let (desk, fake) = (Arc::new(Desk::default()), Arc::new(Fake::default()));
     let host = host(&desk, &fake);
-    let mut short = Action {
-        id: "clone".to_string(),
-        plugin: "fake".to_string(),
-        ..Action::default()
-    };
+    let mut short =
+        Action { id: "clone".to_string(), plugin: "fake".to_string(), ..Action::default() };
     short.values = [("address", "x/y"), ("more", "1")]
         .map(|(key, value)| (key.to_string(), value.to_string()))
         .into();
@@ -491,20 +460,14 @@ fn a_plugin_from_a_folder_can_change() {
     let (desk, fake) = (Arc::new(Desk::default()), Arc::new(Fake::default()));
     *lock(&fake.names) = vec!["reef"];
     let at = Some("/plugins/fake".to_string());
-    let first = Arc::new(Fake {
-        folder: at.clone(),
-        ..Fake::default()
-    });
+    let first = Arc::new(Fake { folder: at.clone(), ..Fake::default() });
     *lock(&first.names) = vec!["reef"];
     let host = host(&desk, &first);
     assert_eq!(names(&host), ["reef"]);
     let news = Arc::new(Mutex::new(Vec::new()));
     let heard = Arc::clone(&news);
     host.on_change(move |change| lock(&heard).push(change.clone()));
-    let next = Arc::new(Fake {
-        folder: at,
-        ..Fake::default()
-    });
+    let next = Arc::new(Fake { folder: at, ..Fake::default() });
     *lock(&next.names) = vec!["tide"];
     host.use_folder_plugins(vec![next]);
     desk.work();
@@ -547,21 +510,12 @@ fn action_overrides_hide_and_reorder_plugin_actions() {
     struct Two;
     impl Plugin for Two {
         fn info(&self) -> Info {
-            Info {
-                id: "two".to_string(),
-                ..Info::default()
-            }
+            Info { id: "two".to_string(), ..Info::default() }
         }
         fn actions(&self, _: &Item) -> Vec<Action> {
             vec![
-                Action {
-                    rank: 20,
-                    ..Action::new("first", "First", "")
-                },
-                Action {
-                    rank: 10,
-                    ..Action::new("second", "Second", "")
-                },
+                Action { rank: 20, ..Action::new("first", "First", "") },
+                Action { rank: 10, ..Action::new("second", "Second", "") },
             ]
         }
     }
@@ -594,10 +548,7 @@ fn actions_follow_what_a_plugin_looks_up_in_a_job() {
     struct Slow(Arc<AtomicBool>);
     impl Plugin for Slow {
         fn info(&self) -> Info {
-            Info {
-                id: "slow".to_string(),
-                ..Info::default()
-            }
+            Info { id: "slow".to_string(), ..Info::default() }
         }
         fn actions(&self, _: &Item) -> Vec<Action> {
             let known = self.0.load(Ordering::SeqCst);
@@ -636,9 +587,7 @@ fn two_programs_keep_the_marks_of_each_other() {
     let (app, shell) = (host(&desk, &fake), host(&desk, &fake));
     let (reef, tide) = (ItemId::new("fake:reef"), ItemId::new("fake:tide"));
     let tags = Some(vec!["focus".to_string()]);
-    shell
-        .mark(&reef, |mark| mark.tags.clone_from(&tags))
-        .expect("it saves");
+    shell.mark(&reef, |mark| mark.tags.clone_from(&tags)).expect("it saves");
     app.opened(&tide).expect("it saves");
     assert_eq!(app.marked(&reef).tags, tags);
     assert_eq!(app.marked(&tide).opened, Some(1_000));
@@ -670,10 +619,7 @@ struct Slow(Mutex<Vec<(String, Sink<Batch>)>>);
 
 impl Plugin for Slow {
     fn info(&self) -> Info {
-        Info {
-            id: "slow".to_string(),
-            ..Info::default()
-        }
+        Info { id: "slow".to_string(), ..Info::default() }
     }
     fn scan(&self, scan: &Scan, sink: Sink<Batch>) {
         let path = scan.options["path"].as_str().unwrap_or_default();
@@ -739,8 +685,7 @@ fn a_note_stays_when_the_clone_comes_and_goes() {
     };
     put(Batch::Put(vec![page.clone()]));
     let note = Some("precious".to_string());
-    host.mark(&page.id, |mark| mark.note.clone_from(&note))
-        .expect("it saves");
+    host.mark(&page.id, |mark| mark.note.clone_from(&note)).expect("it saves");
     put(Batch::Put(vec![clone.clone()]));
     host.opened(&clone.id).expect("it saves");
     desk.work();
@@ -809,11 +754,7 @@ struct Counting {
 
 impl Plugin for Counting {
     fn info(&self) -> Info {
-        Info {
-            id: self.id.to_string(),
-            paths: self.paths,
-            ..Info::default()
-        }
+        Info { id: self.id.to_string(), paths: self.paths, ..Info::default() }
     }
     fn scan(&self, scan: &Scan, sink: Sink<Batch>) {
         lock(&self.looks).push(scan.changed.clone());
@@ -830,26 +771,14 @@ impl Plugin for Counting {
 
 #[test]
 fn only_those_who_live_from_files_hear_of_the_disk() {
-    let plugin = |id, paths| {
-        Arc::new(Counting {
-            id,
-            paths,
-            looks: Mutex::default(),
-        })
-    };
-    let (files, fleet, other) = (
-        plugin("files", true),
-        plugin("fleet", false),
-        plugin("other", false),
-    );
+    let plugin = |id, paths| Arc::new(Counting { id, paths, looks: Mutex::default() });
+    let (files, fleet, other) =
+        (plugin("files", true), plugin("fleet", false), plugin("other", false));
     let desk = Arc::new(Desk::default());
     let config = ["files", "fleet", "other"].map(|id| format!("[[sources]]\nplugin = \"{id}\"\n"));
     lock(&desk.files).insert((Place::Config, FILE.to_string()), config.concat());
     let all = [&files, &fleet, &other];
-    let host = Host::start(
-        Arc::clone(&desk) as _,
-        all.map(|one| Arc::clone(one) as _).to_vec(),
-    );
+    let host = Host::start(Arc::clone(&desk) as _, all.map(|one| Arc::clone(one) as _).to_vec());
     desk.work();
     let looks = || {
         desk.work();
@@ -859,10 +788,7 @@ fn only_those_who_live_from_files_hear_of_the_disk() {
     host.refresh(&["/code/reef".to_string()]);
     assert_eq!(looks(), [1, 0, 0]);
     // Its own action changed one of its items.
-    let action = Action {
-        plugin: "fleet".to_string(),
-        ..Action::default()
-    };
+    let action = Action { plugin: "fleet".to_string(), ..Action::default() };
     host.run(None, &action, &Values::new(), |_| {});
     assert_eq!(looks(), [1, 1, 0]);
 
@@ -893,8 +819,7 @@ fn an_old_config_has_a_way_out() {
     let name = host.fresh_config().expect("it works");
     assert_eq!(name.as_deref(), Some("config.old-2.toml"));
     assert_eq!(lock(&desk.files)[&file("config.old-2.toml")], old);
-    host.set_config("look.size", &serde_json::json!(20))
-        .expect("settings work again");
+    host.set_config("look.size", &serde_json::json!(20)).expect("settings work again");
 }
 
 #[test]
@@ -916,17 +841,10 @@ fn a_failed_look_is_due_again_soon() {
 
 #[test]
 fn a_stopped_run_that_finished_says_so() {
-    let fleet = Arc::new(Counting {
-        id: "fleet",
-        paths: false,
-        looks: Mutex::default(),
-    });
+    let fleet = Arc::new(Counting { id: "fleet", paths: false, looks: Mutex::default() });
     let desk = Arc::new(Desk::default());
     let host = Host::start(Arc::clone(&desk) as _, vec![fleet]);
-    let action = Action {
-        plugin: "fleet".to_string(),
-        ..Action::default()
-    };
+    let action = Action { plugin: "fleet".to_string(), ..Action::default() };
     let heard = Arc::new(Mutex::new(Vec::new()));
     let put = Arc::clone(&heard);
     let cancel = host.run(None, &action, &Values::new(), move |event| {
@@ -942,11 +860,7 @@ fn a_glance_does_not_wait_again_for_a_source_with_nothing() {
     struct Empty(AtomicUsize);
     impl Plugin for Empty {
         fn info(&self) -> Info {
-            Info {
-                id: "empty".to_string(),
-                slow: true,
-                ..Info::default()
-            }
+            Info { id: "empty".to_string(), slow: true, ..Info::default() }
         }
         fn scan(&self, _: &Scan, sink: Sink<Batch>) {
             self.0.fetch_add(1, Ordering::SeqCst);

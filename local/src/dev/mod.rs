@@ -159,10 +159,8 @@ fn doc(sites: &[String]) -> Option<Doc> {
             to: Some(Link::Url(url.clone())),
         })
         .collect::<Vec<_>>();
-    let more = (!rows.is_empty()).then(|| Block::Rows {
-        title: Some("Also running".to_string()),
-        rows,
-    });
+    let more =
+        (!rows.is_empty()).then(|| Block::Rows { title: Some("Also running".to_string()), rows });
     Some(Doc::of(more.into_iter().chain([site])))
 }
 
@@ -302,10 +300,7 @@ mod tests {
         let dev = Dev::default();
         let acorn = item(&root.path().join("acorn"), kind::REPO);
         assert!(dev.tabs(&acorn)[0].maybe);
-        let site = Block::Site(Site {
-            url: format!("http://localhost:{port}/"),
-            trusted: true,
-        });
+        let site = Block::Site(Site { url: format!("http://localhost:{port}/"), trusted: true });
         assert_eq!(look(&dev, &acorn), [Doc::of([site])]);
         let two = item(&other, kind::REPO);
         assert!(look(&dev, &two).is_empty(), "a name that only starts alike");

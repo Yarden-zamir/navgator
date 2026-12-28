@@ -150,9 +150,7 @@ pub fn look(dark: bool) {
 
 /// Tell a site to be light or dark, whatever the system says.
 fn dress(frame: &HtmlIFrameElement, dark: bool) {
-    let page = frame
-        .content_document()
-        .and_then(|page| page.document_element());
+    let page = frame.content_document().and_then(|page| page.document_element());
     if let Some(page) = page {
         let scheme = if dark { "dark" } else { "light" };
         // It only fails for a name that is not valid.
@@ -164,16 +162,8 @@ impl Frames {
     fn draw(&self) {
         for (url, frame) in &self.open {
             let shows = !self.covered && self.shown.contains(url);
-            set(
-                frame,
-                "visibility",
-                if shows { "visible" } else { "hidden" },
-            );
-            set(
-                frame,
-                "clip-path",
-                if self.says { "inset(0 0 56px)" } else { "none" },
-            );
+            set(frame, "visibility", if shows { "visible" } else { "hidden" });
+            set(frame, "clip-path", if self.says { "inset(0 0 56px)" } else { "none" });
         }
     }
 }
@@ -187,11 +177,7 @@ fn frame() -> Option<HtmlIFrameElement> {
     let document = web_sys::window()?.document()?;
     let frame = document.create_element("iframe").ok()?;
     let frame = frame.dyn_into::<HtmlIFrameElement>().ok()?;
-    for (name, value) in [
-        ("position", "fixed"),
-        ("border", "0"),
-        ("visibility", "hidden"),
-    ] {
+    for (name, value) in [("position", "fixed"), ("border", "0"), ("visibility", "hidden")] {
         set(&frame, name, value);
     }
     document.body()?.append_child(&frame).ok()?;

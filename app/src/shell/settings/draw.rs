@@ -24,9 +24,7 @@ impl Render for Page {
         let ui = Ui::get(cx).clone();
         let palette = ui.palette;
         let narrow = window.viewport_size().width < px(ui.rem * NARROW * 1.2);
-        let parts = (0..self.parts.len())
-            .map(|at| self.part(at, &ui, cx))
-            .collect::<Vec<_>>();
+        let parts = (0..self.parts.len()).map(|at| self.part(at, &ui, cx)).collect::<Vec<_>>();
         div()
             .id("settings")
             .track_focus(&self.root)
@@ -44,26 +42,21 @@ impl Render for Page {
             }))
             .child(self.header(&ui, cx))
             .child(
-                div()
-                    .flex_1()
-                    .min_h_0()
-                    .flex()
-                    .child(self.sections(narrow, &ui, cx))
-                    .child(
-                        div()
-                            .id("setting-rows")
-                            .flex_1()
-                            .min_w_0()
-                            .h_full()
-                            .overflow_y_scroll()
-                            .track_scroll(&self.scroll)
-                            .px(rems(ui.size.pane))
-                            .pt(rems(ui.size.pane * 0.6))
-                            .pb(rems(1.5))
-                            .flex()
-                            .flex_col()
-                            .children(parts),
-                    ),
+                div().flex_1().min_h_0().flex().child(self.sections(narrow, &ui, cx)).child(
+                    div()
+                        .id("setting-rows")
+                        .flex_1()
+                        .min_w_0()
+                        .h_full()
+                        .overflow_y_scroll()
+                        .track_scroll(&self.scroll)
+                        .px(rems(ui.size.pane))
+                        .pt(rems(ui.size.pane * 0.6))
+                        .pb(rems(1.5))
+                        .flex()
+                        .flex_col()
+                        .children(parts),
+                ),
             )
             .child(self.footer(&ui, cx))
             .text_color(palette.ink)
@@ -85,12 +78,7 @@ impl Page {
             .text_color(palette.bar_ink)
             .border_b_1()
             .border_color(palette.hairline)
-            .child(
-                div()
-                    .flex_none()
-                    .font_weight(palette.strong())
-                    .child("Settings"),
-            )
+            .child(div().flex_none().font_weight(palette.strong()).child("Settings"))
             .child(
                 div()
                     .flex_1()
@@ -138,9 +126,7 @@ impl Page {
                 } else {
                     palette.muted
                 }))
-                .when(!narrow, |row| {
-                    row.child(div().flex_1().child(section.title()))
-                })
+                .when(!narrow, |row| row.child(div().flex_1().child(section.title())))
                 .when(narrow, |row| row.tooltip(tip(section.title(), None)))
                 .when(bad && !narrow, |row| {
                     row.child(glyph("\u{f071}", ui).text_color(palette.error_ink))
@@ -290,12 +276,8 @@ impl Page {
                         .bg(palette.accent),
                 )
             })
-            .when(!on, |part| {
-                part.hover(move |style| style.bg(palette.raised.opacity(0.5)))
-            })
-            .when(enter.is_some(), |part| {
-                part.cursor(CursorStyle::PointingHand)
-            })
+            .when(!on, |part| part.hover(move |style| style.bg(palette.raised.opacity(0.5))))
+            .when(enter.is_some(), |part| part.cursor(CursorStyle::PointingHand))
             .on_click(cx.listener(move |this, _, window, cx| {
                 cx.stop_propagation();
                 match &enter {
@@ -397,10 +379,7 @@ impl Page {
                 Some(Ask::Press) => vec![(Command::Back, "Stop")],
                 Some(Ask::Taken(_)) => Vec::new(),
                 None if fields.suggestions.picked.is_some() => {
-                    vec![
-                        (Command::Confirm, done),
-                        (Command::Back, "Back to the text"),
-                    ]
+                    vec![(Command::Confirm, done), (Command::Back, "Back to the text")]
                 }
                 None => vec![
                     (Command::Confirm, done),
@@ -473,13 +452,7 @@ impl Page {
                     .flex()
                     .items_center()
                     .gap(rems(0.5))
-                    .child(
-                        div()
-                            .min_w_0()
-                            .truncate()
-                            .text_color(palette.muted)
-                            .child(last),
-                    )
+                    .child(div().min_w_0().truncate().text_color(palette.muted).child(last))
                     .child(
                         Button::of(Command::Undo, Kind::Plain)
                             .within(match &self.editor {

@@ -272,10 +272,7 @@ impl Editor {
     }
 
     fn id(&self) -> &str {
-        self.old
-            .get("id")
-            .and_then(Value::as_str)
-            .unwrap_or_default()
+        self.old.get("id").and_then(Value::as_str).unwrap_or_default()
     }
 
     fn text(&self, key: &str, cx: &App) -> String {
@@ -315,10 +312,7 @@ impl Editor {
         self.problem = None;
         let draft = self.draft(cx);
         let action = serde_json::from_value::<UserAction>(Value::Object(
-            draft
-                .into_iter()
-                .filter(|(key, _)| !key.starts_with('#'))
-                .collect(),
+            draft.into_iter().filter(|(key, _)| !key.starts_with('#')).collect(),
         ));
         let action = match action {
             Ok(action) => action,

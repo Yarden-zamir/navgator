@@ -22,11 +22,7 @@ pub fn problem_card(
 ) -> Div {
     let palette = &ui.palette;
     let fixes = problem.fixes.iter().enumerate().map(|(index, fix)| {
-        let kind = if index == 0 {
-            Kind::Primary
-        } else {
-            Kind::Plain
-        };
+        let kind = if index == 0 { Kind::Primary } else { Kind::Plain };
         Button::of(Does::action(fix.clone(), about.cloned()), kind)
     });
     let again = again.filter(|_| problem.again);
@@ -48,16 +44,9 @@ pub fn problem_card(
                 .flex()
                 .flex_col()
                 .gap(rems(0.3))
-                .child(
-                    div()
-                        .font_weight(palette.strong())
-                        .child(problem.title.clone()),
-                )
+                .child(div().font_weight(palette.strong()).child(problem.title.clone()))
                 .children(problem.cause.clone().map(|cause| {
-                    div()
-                        .font_family(MONO)
-                        .text_size(rems(ui.size.small))
-                        .child(cause)
+                    div().font_family(MONO).text_size(rems(ui.size.small)).child(cause)
                 }))
                 .when(ways_out, |card| {
                     card.child(

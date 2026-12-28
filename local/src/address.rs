@@ -19,12 +19,10 @@ pub fn is_private(url: &Url) -> bool {
             let name = name.trim_end_matches('.');
             // A name without a dot can only be one of the own network.
             !name.contains('.')
-                || ["localhost", "local", "internal", "lan", "home.arpa"]
-                    .iter()
-                    .any(|end| {
-                        name.strip_suffix(end)
-                            .is_some_and(|rest| rest.is_empty() || rest.ends_with('.'))
-                    })
+                || ["localhost", "local", "internal", "lan", "home.arpa"].iter().any(|end| {
+                    name.strip_suffix(end)
+                        .is_some_and(|rest| rest.is_empty() || rest.ends_with('.'))
+                })
         }
         None => true,
     }
@@ -89,10 +87,7 @@ pub fn private_patterns() -> Vec<String> {
     for start in ["::", "f[cd][0-9a-f][0-9a-f]:", "fe[89ab][0-9a-f]:"] {
         hosts.push(format!(r"\[{start}[0-9a-f:.]*\]"));
     }
-    hosts
-        .into_iter()
-        .map(|host| format!("{start}{host}{end}"))
-        .collect()
+    hosts.into_iter().map(|host| format!("{start}{host}{end}")).collect()
 }
 
 #[cfg(test)]
@@ -134,12 +129,7 @@ mod tests {
 
     #[test]
     fn only_the_web_is_a_website() {
-        for bad in [
-            "file:///etc/hosts",
-            "javascript:alert(1)",
-            "example.com",
-            "",
-        ] {
+        for bad in ["file:///etc/hosts", "javascript:alert(1)", "example.com", ""] {
             assert!(web(bad).is_none(), "{bad}");
         }
     }

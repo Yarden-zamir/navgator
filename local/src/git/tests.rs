@@ -7,20 +7,14 @@ use serde_json::json;
 use std::sync::Mutex;
 
 fn item(path: &Path, word: &str) -> Item {
-    let mut item = Item::new(
-        ItemId::path(&path.to_string_lossy()),
-        word,
-        read::name(path),
-    );
+    let mut item = Item::new(ItemId::path(&path.to_string_lossy()), word, read::name(path));
     item.path = Some(path.to_string_lossy().into_owned());
     item
 }
 
 fn values(pairs: &[(&str, &str)]) -> Values {
     let pairs = pairs.iter();
-    pairs
-        .map(|(key, value)| (key.to_string(), value.to_string()))
-        .collect()
+    pairs.map(|(key, value)| (key.to_string(), value.to_string())).collect()
 }
 
 fn answers<T: Send + 'static>(ask: impl FnOnce(Sink<T>)) -> (Vec<T>, Option<Problem>) {
@@ -52,10 +46,7 @@ fn each_item_offers_what_fits() {
     let tree = item(&desk.path("code/acorn/lantern/main"), kind::WORKTREE);
     assert_eq!(ids(&git.actions(&clone)), ["worktree", "fetch", "switch"]);
     assert_eq!(ids(&git.actions(&bare)), ["worktree", "fetch"]);
-    assert_eq!(
-        ids(&git.actions(&tree)),
-        ["worktree", "fetch", "switch", "remove"]
-    );
+    assert_eq!(ids(&git.actions(&tree)), ["worktree", "fetch", "switch", "remove"]);
     let folder = item(&desk.path("code"), kind::FOLDER);
     assert!(git.actions(&folder).is_empty() && git.tabs(&folder).is_empty());
 
@@ -67,10 +58,7 @@ fn each_item_offers_what_fits() {
     let form = &git.creators(Some(&away))[1].fields;
     assert_eq!(form.len(), 3);
     assert_eq!(actions[0].fields[1..], form[1..], "the same form");
-    assert_eq!(
-        actions[0].fields[0].value,
-        "https://github.com/acorn/kettle"
-    );
+    assert_eq!(actions[0].fields[0].value, "https://github.com/acorn/kettle");
     assert!(git.tabs(&away).is_empty());
 
     assert_eq!(ids(&git.creators(None)), ["new", "clone"]);
@@ -100,10 +88,7 @@ fn the_form_shows_the_path_that_it_makes() {
     assert_eq!(outcome.select, Some(ItemId::path(&made.to_string_lossy())));
     assert!(steps.len() > 1, "it says what it does");
     // Now it is open, and opening it again leads there.
-    assert_eq!(
-        look("worktree", &ask).result,
-        shown("tidepool.fix-the-tide")
-    );
+    assert_eq!(look("worktree", &ask).result, shown("tidepool.fix-the-tide"));
 
     assert_eq!(look("worktree", &[("branch", "a..b")]).wrong[0].0, "branch");
     let folder = code.to_string_lossy();
@@ -111,10 +96,7 @@ fn the_form_shows_the_path_that_it_makes() {
     assert_eq!(taken.wrong[0].0, "folder");
     assert_eq!(look("new", &[("name", "kettle")]).result, shown("kettle"));
     assert_eq!(look("new", &[("name", "tidepool")]).wrong[0].0, "name");
-    assert_eq!(
-        look("clone", &[("url", "acorn/kettle")]).result,
-        shown("kettle")
-    );
+    assert_eq!(look("clone", &[("url", "acorn/kettle")]).result, shown("kettle"));
 }
 
 #[test]
@@ -134,10 +116,7 @@ fn suggestions_come_from_here_and_then_from_the_remote() {
     };
     assert_eq!(
         ask("branch", "reef"),
-        [
-            vec!["origin/feat/reef"],
-            vec!["origin/feat/reef", "origin/reef-new"]
-        ]
+        [vec!["origin/feat/reef"], vec!["origin/feat/reef", "origin/reef-new"]]
     );
     assert_eq!(ask("base", "main"), [["main"]]);
     let start = desk.path("code/ac");
@@ -150,8 +129,7 @@ fn a_problem_names_what_is_wrong() {
     let desk = Desk::new();
     let git = Git::default();
     assert!(git.configure(&json!({ "worktree": "x" })).is_err());
-    git.configure(&json!({ "run": ["wt-new", "{branch}"] }))
-        .expect("valid");
+    git.configure(&json!({ "run": ["wt-new", "{branch}"] })).expect("valid");
     assert_eq!(git.settings().run.len(), 2);
 
     let gone = item(&desk.path("gone"), kind::REPO);
@@ -235,10 +213,7 @@ fn a_fetch_never_writes_over_commits_that_are_only_here() {
     desk.git_in(&tree, &["checkout", "-q", "--detach"]);
     let tip = |name: &str| desk.git_in(&mirror, &["rev-parse", name]);
     let problem = fetch(&mirror).expect_err("it would go").to_string();
-    assert!(
-        problem.contains("feat/reef") && !problem.contains("main"),
-        "{problem}"
-    );
+    assert!(problem.contains("feat/reef") && !problem.contains("main"), "{problem}");
     assert_eq!(tip("feat/reef"), mine);
     // The same for a new worktree that asks for the branch there.
     let mut ask = values(&[("branch", "new"), ("base", "origin/feat/reef")]);

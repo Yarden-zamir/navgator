@@ -22,9 +22,7 @@ const TIME: Duration = Duration::from_millis(400);
 
 pub fn show(folder: &Path, sink: &Sink<Doc>) -> Result<(), Problem> {
     let no = |error: io::Error| {
-        Problem::new(format!("Cannot list {}", paths::show(folder)))
-            .because(error)
-            .try_again()
+        Problem::new(format!("Cannot list {}", paths::show(folder))).because(error).try_again()
     };
     // The first level is there at once, whatever is below.
     let (first, _) = tree(folder, 1, &sink.cancel).map_err(no)?;
@@ -111,12 +109,7 @@ fn tree(folder: &Path, deep: usize, cancel: &Cancel) -> io::Result<(Vec<Node>, b
 }
 
 fn note(name: String, parent: Option<usize>) -> Found {
-    let node = Node {
-        name,
-        path: None,
-        folder: false,
-        children: Vec::new(),
-    };
+    let node = Node { name, path: None, folder: false, children: Vec::new() };
     Found { node, parent }
 }
 
@@ -147,12 +140,7 @@ mod tests {
     fn folders_come_first_and_big_ones_end() {
         let folder = tempfile::tempdir().expect("a folder");
         let root = folder.path();
-        for path in [
-            "src/deep/er/and/on",
-            "node_modules/x",
-            ".git/objects",
-            "many",
-        ] {
+        for path in ["src/deep/er/and/on", "node_modules/x", ".git/objects", "many"] {
             fs::create_dir_all(root.join(path)).expect("a folder");
         }
         for path in ["b.txt", "A.txt", "src/lib.rs", ".DS_Store"] {
@@ -164,10 +152,7 @@ mod tests {
         std::os::unix::fs::symlink(root, root.join("src/around")).expect("a link");
         let (nodes, cut) = tree(root, DEEP, &Cancel::default()).expect("readable");
         assert!(!cut);
-        assert_eq!(
-            names(&nodes),
-            [".git", "many", "node_modules", "src", "A.txt", "b.txt"]
-        );
+        assert_eq!(names(&nodes), [".git", "many", "node_modules", "src", "A.txt", "b.txt"]);
         assert!(nodes[0].children.is_empty() && nodes[2].children.is_empty());
         assert_eq!(nodes[1].children.len(), WIDE + 1);
         assert_eq!(nodes[1].children[WIDE].name, "and 5 more");

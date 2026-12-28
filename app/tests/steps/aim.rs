@@ -13,8 +13,7 @@ fn press(ui: &mut Ui, name: &str, held: Modifiers) {
     let row = rows.iter().position(|row| row.trim() == name);
     let row = row.unwrap_or_else(|| panic!("no {name} in {rows:?}"));
     let at = point(px(200.), px(36. + 4. + 24.5 * (row as f32 + 0.5)));
-    ui.cx
-        .simulate_mouse_move(ui.window, at, None, Modifiers::default());
+    ui.cx.simulate_mouse_move(ui.window, at, None, Modifiers::default());
     ui.cx.simulate_click(ui.window, at, held);
     ui.settle();
 }
@@ -45,9 +44,7 @@ fn end_all(ui: &mut Ui) {
 pub fn no_row(ui: &mut Ui) {
     let hide = |ui: &Ui, on: Option<bool>| {
         let gravel = id("acorn/gravel");
-        ui.host
-            .mark(&gravel, |mark| mark.hidden = on)
-            .expect("it saves");
+        ui.host.mark(&gravel, |mark| mark.hidden = on).expect("it saves");
     };
     hide(ui, Some(true));
     ui.settle();
@@ -87,9 +84,7 @@ pub fn found_command(ui: &mut Ui) {
     ui.keys("enter");
     assert!(hidden(ui, "acorn/lantern/dark-paper"), "{}", ui.toast());
     assert!(!hidden(ui, "acorn/tidepool"));
-    ui.host
-        .mark(&id("acorn/lantern/dark-paper"), |mark| mark.hidden = None)
-        .expect("it saves");
+    ui.host.mark(&id("acorn/lantern/dark-paper"), |mark| mark.hidden = None).expect("it saves");
 }
 
 pub fn one_is_left(ui: &mut Ui) {
@@ -104,14 +99,7 @@ pub fn one_is_left(ui: &mut Ui) {
 
 pub fn edit_ends(ui: &mut Ui) {
     let before = ui.host.catalog();
-    let tags = |name: &str| {
-        before
-            .get(&id(name))
-            .expect("it is there")
-            .item
-            .tags
-            .clone()
-    };
+    let tags = |name: &str| before.get(&id(name)).expect("it is there").item.tags.clone();
     let tidepool = tags("acorn/tidepool");
     press(ui, "lantern", Modifiers::default());
     ui.keys("ctrl-t");
@@ -255,9 +243,7 @@ pub fn changed_action_asks(ui: &mut Ui) {
     // Other changes of the config leave a question alone.
     ui.keys("cmd-k enter");
     assert_eq!(ui.above(), "confirm");
-    ui.host
-        .set_config("look.size", &15.into())
-        .expect("it saves");
+    ui.host.set_config("look.size", &15.into()).expect("it saves");
     ui.settle();
     assert_eq!(ui.above(), "confirm");
     ui.keys("enter");
@@ -282,11 +268,7 @@ pub fn late_choices(ui: &mut Ui) {
     assert_eq!(target.as_ref(), Some(&item), "it is still for that one");
     scripts(ui, &["just test"]);
     assert_eq!(ui.selected(), before, "the user stays where they are");
-    assert!(
-        ui.rows().contains(&"just test".to_string()),
-        "{:?}",
-        ui.rows()
-    );
+    assert!(ui.rows().contains(&"just test".to_string()), "{:?}", ui.rows());
     ui.keys("escape");
     scripts(ui, &[]);
 }

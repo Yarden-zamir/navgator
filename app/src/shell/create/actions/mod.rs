@@ -119,11 +119,8 @@ impl Shell {
         let Some(target) = self.target.clone() else {
             return self.say("Nothing is selected", window, cx);
         };
-        let above = self
-            .host
-            .catalog()
-            .get(&target.id)
-            .and_then(|entry| entry.above.last().cloned());
+        let above =
+            self.host.catalog().get(&target.id).and_then(|entry| entry.above.last().cloned());
         let title = match above {
             Some(above) => format!("{above} / {}", target.name),
             None => target.name.clone(),
@@ -355,8 +352,7 @@ impl Shell {
             menu.text.pop();
             menu.filter();
         } else if keys::types(keystroke) {
-            menu.text
-                .push_str(keystroke.key_char.as_deref().unwrap_or_default());
+            menu.text.push_str(keystroke.key_char.as_deref().unwrap_or_default());
             menu.filter();
             self.overlay_scroll.scroll_to_item(0);
         }

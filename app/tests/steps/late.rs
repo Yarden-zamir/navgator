@@ -56,15 +56,10 @@ pub fn link(ui: &mut Ui) {
     ui.text("kettle");
     ui.with(|shell, _, cx| {
         let id = navgator_demo::id("acorn/lantern/dark-paper");
-        shell
-            .preview
-            .update(cx, |_, cx| cx.emit(PreviewEvent::Go(id)));
+        shell.preview.update(cx, |_, cx| cx.emit(PreviewEvent::Go(id)));
     });
     ui.settle();
-    assert_eq!(
-        (ui.query().as_str(), ui.selected().as_str()),
-        ("", "  dark-paper")
-    );
+    assert_eq!((ui.query().as_str(), ui.selected().as_str()), ("", "  dark-paper"));
 }
 
 pub fn on_its_way(ui: &mut Ui) {
@@ -89,15 +84,8 @@ pub fn selects(ui: &mut Ui) {
     ui.keys("escape");
     ui.text("kettle");
     end(ui, &sink, selects_dark_paper());
-    assert_eq!(
-        (ui.query().as_str(), ui.selected().as_str()),
-        ("kettle", "kettle")
-    );
-    assert!(
-        ui.toast().contains("The worktree is ready"),
-        "{}",
-        ui.toast()
-    );
+    assert_eq!((ui.query().as_str(), ui.selected().as_str()), ("kettle", "kettle"));
+    assert!(ui.toast().contains("The worktree is ready"), "{}", ui.toast());
     ui.shot("late-result");
     ui.with(|shell, window, cx| shell.read_toast(window, cx));
     ui.settle();
@@ -124,10 +112,7 @@ pub fn fails(ui: &mut Ui) {
     let sink = slow(ui);
     ui.keys("escape");
     ui.text("kett");
-    let fix = Action {
-        plugin: "hands".to_string(),
-        ..Action::new("install", "Install it", "")
-    };
+    let fix = Action { plugin: "hands".to_string(), ..Action::new("install", "Install it", "") };
     sink.done(Err(Problem::new("No network").fix(fix)));
     ui.settle();
     assert_eq!((ui.above(), ui.toast().as_str()), ("nothing", "No network"));
@@ -144,10 +129,7 @@ pub fn goes_on(ui: &mut Ui) {
         values: Values::from([("branch".to_string(), "feat/steam".to_string())]),
         ..Action::new("worktree", "New worktree", "")
     };
-    let outcome = Outcome {
-        then: Some(Effect::Action(Box::new(next))),
-        ..Outcome::default()
-    };
+    let outcome = Outcome { then: Some(Effect::Action(Box::new(next))), ..Outcome::default() };
     end(ui, &sink, outcome);
     assert_eq!(ui.above(), "nothing");
     ui.with(|shell, window, cx| shell.read_toast(window, cx));
@@ -155,10 +137,7 @@ pub fn goes_on(ui: &mut Ui) {
     assert_eq!(ui.above(), "form");
     ui.keys("enter");
     let ran = ran(ui);
-    assert!(
-        ran[0].starts_with("worktree moon-phase branch=feat/steam"),
-        "{ran:?}"
-    );
+    assert!(ran[0].starts_with("worktree moon-phase branch=feat/steam"), "{ran:?}");
 }
 
 pub fn hidden(ui: &mut Ui) {
@@ -167,10 +146,7 @@ pub fn hidden(ui: &mut Ui) {
     ui.settle();
     sink.done(Err(Problem::new("The remote hung up")));
     ui.settle();
-    assert!(
-        !ui.visible(),
-        "it does not take the keyboard of another app"
-    );
+    assert!(!ui.visible(), "it does not take the keyboard of another app");
     ui.wait(Duration::from_secs(60));
     ui.with(|shell, window, cx| shell.show(window, cx));
     ui.settle();
@@ -190,11 +166,7 @@ pub fn live_search(ui: &mut Ui) {
     };
     ui.plugin.searches.lock().unwrap().clear();
     assert!(type_on(ui, "wha").1);
-    assert_eq!(
-        type_on(ui, "l"),
-        (true, true),
-        "they stay for the next letter"
-    );
+    assert_eq!(type_on(ui, "l"), (true, true), "they stay for the next letter");
     assert_eq!(*ui.plugin.searches.lock().unwrap(), ["wha", "whal"]);
     ui.keys("escape");
     ui.settle();
@@ -213,10 +185,7 @@ pub fn show(ui: &mut Ui) {
     ui.settle();
     assert_eq!(ui.plugin.scans.load(Ordering::SeqCst), scans);
     ui.keys("cmd-r");
-    assert!(
-        ui.plugin.scans.load(Ordering::SeqCst) > scans,
-        "asking does"
-    );
+    assert!(ui.plugin.scans.load(Ordering::SeqCst) > scans, "asking does");
     ui.plugin.clock.store(0, Ordering::SeqCst);
 }
 
@@ -230,9 +199,7 @@ pub fn hidden_preview(ui: &mut Ui) {
     ui.settle();
     seen(ui);
     ui.with(|shell, window, cx| {
-        shell
-            .list
-            .update(cx, |list, cx| list.command(Command::Down, cx));
+        shell.list.update(cx, |list, cx| list.command(Command::Down, cx));
         shell.dismiss(false, window, cx);
     });
     ui.settle();
@@ -249,10 +216,7 @@ pub fn badge(ui: &mut Ui) {
     ui.settle();
     let (badge, time) = ui.with(|shell, _, cx| {
         let list = shell.list.read(cx);
-        let at = list
-            .catalog
-            .at(&navgator_demo::id("acorn/lantern"))
-            .unwrap();
+        let at = list.catalog.at(&navgator_demo::id("acorn/lantern")).unwrap();
         let row = (0..)
             .map_while(|line| list.lines.get(line).map(|_| line))
             .filter_map(|line| list.row_at(line))
@@ -281,14 +245,10 @@ pub fn badge(ui: &mut Ui) {
         })
     };
     let last = stands(ui).expect("a worktree");
-    ui.host
-        .mark(&last, |mark| mark.hidden = Some(true))
-        .expect("it saves");
+    ui.host.mark(&last, |mark| mark.hidden = Some(true)).expect("it saves");
     ui.settle();
     let next = stands(ui);
-    ui.host
-        .mark(&last, |mark| mark.hidden = None)
-        .expect("it saves");
+    ui.host.mark(&last, |mark| mark.hidden = None).expect("it saves");
     ui.settle();
     assert!(next.is_some_and(|next| next != last), "the next one shows");
     assert_eq!(stands(ui), Some(last));
@@ -297,20 +257,12 @@ pub fn badge(ui: &mut Ui) {
 pub fn footer(ui: &mut Ui) {
     let offered = |ui: &mut Ui| {
         let hints = ui.with(|shell, _, cx| shell.hinted(cx));
-        hints
-            .into_iter()
-            .map(|(command, _)| command)
-            .collect::<Vec<_>>()
+        hints.into_iter().map(|(command, _)| command).collect::<Vec<_>>()
     };
     assert!(offered(ui).contains(&Command::Actions));
     ui.text("zzqqxx");
     let none = offered(ui);
-    for command in [
-        Command::Open,
-        Command::Actions,
-        Command::CopyPath,
-        Command::EditTags,
-    ] {
+    for command in [Command::Open, Command::Actions, Command::CopyPath, Command::EditTags] {
         assert!(!none.contains(&command), "{command:?} has no item");
     }
     assert!(none.contains(&Command::Create));
@@ -332,15 +284,10 @@ pub fn footer(ui: &mut Ui) {
     ui.keys("ctrl-t");
     ui.text("never");
     run(ui, Command::Back);
-    assert!(
-        !tags(ui).contains(&"never".to_string()),
-        "and this one does not"
-    );
+    assert!(!tags(ui).contains(&"never".to_string()), "and this one does not");
     assert!(ui.visible());
     let id = navgator_demo::id("acorn/tidepool");
-    ui.host
-        .mark(&id, |mark| mark.tags = None)
-        .expect("it saves");
+    ui.host.mark(&id, |mark| mark.tags = None).expect("it saves");
 }
 
 pub fn key_names(ui: &mut Ui) {
@@ -352,17 +299,10 @@ pub fn key_names(ui: &mut Ui) {
     });
     let place = |name: &str| {
         let group = keys.iter().find(|(at, _)| *at == name).expect("a group");
-        group
-            .1
-            .iter()
-            .map(|(name, _)| name.clone())
-            .collect::<Vec<_>>()
+        group.1.iter().map(|(name, _)| name.clone()).collect::<Vec<_>>()
     };
     let everywhere = place("Everywhere");
-    assert!(
-        everywhere.contains(&"Run the tests".to_string()),
-        "{everywhere:?}"
-    );
+    assert!(everywhere.contains(&"Run the tests".to_string()), "{everywhere:?}");
     assert!(!everywhere.contains(&"test".to_string()));
     let preview = place("In the preview");
     assert!(preview.len() > 5, "{preview:?}");
@@ -370,9 +310,7 @@ pub fn key_names(ui: &mut Ui) {
     ui.keys("escape");
     let old = crate::demo::CONFIG;
     let own = "[[actions]]\nid = \"polish\"\nlabel = \"Polish the brass\"\nwhen = \"zzqqxx\"\nrun = [\"polish\"]\n";
-    ui.host
-        .write_config(&format!("{old}\"cmd+u\" = \"polish\"\n\n{own}"))
-        .expect("valid");
+    ui.host.write_config(&format!("{old}\"cmd+u\" = \"polish\"\n\n{own}")).expect("valid");
     ui.settle();
     ui.keys("f1");
     let names = ui.with(|shell, _, cx| match &shell.overlay {
@@ -458,10 +396,7 @@ pub fn hidden_search(ui: &mut Ui) {
     hide(ui, false);
     assert_eq!(seen(ui), Vec::<String>::new(), "nobody waits for it");
     show(ui);
-    assert_eq!(
-        (ui.query().as_str(), seen(ui)),
-        ("whale", vec!["whale".into()])
-    );
+    assert_eq!((ui.query().as_str(), seen(ui)), ("whale", vec!["whale".into()]));
     assert_eq!(ui.rows(), ["whale-song"]);
     // It is done, so the next look starts nothing.
     hide(ui, false);
@@ -502,11 +437,7 @@ pub fn stopped_too_late(ui: &mut Ui) {
     };
     let sink = stopped(ui);
     end(ui, &sink, selects_dark_paper());
-    assert!(
-        ui.toast().contains("The worktree is ready"),
-        "{}",
-        ui.toast()
-    );
+    assert!(ui.toast().contains("The worktree is ready"), "{}", ui.toast());
     assert_eq!(ui.selected(), "tidepool", "it takes nothing over");
     ui.with(|shell, window, cx| shell.read_toast(window, cx));
     ui.settle();

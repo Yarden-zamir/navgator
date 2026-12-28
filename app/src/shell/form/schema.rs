@@ -26,9 +26,7 @@ impl Part {
             return found;
         }
         let further = |schema: &Value| Self::of(root, schema, depth + 1);
-        let named = part["$ref"]
-            .as_str()
-            .and_then(|name| name.strip_prefix('#'));
+        let named = part["$ref"].as_str().and_then(|name| name.strip_prefix('#'));
         let named = named.and_then(|name| root.pointer(name));
         for schema in named.into_iter().chain(each(&part["allOf"])) {
             let more = further(schema);
@@ -101,9 +99,7 @@ impl Part {
 
     fn pairs(&self) -> Vec<Pair> {
         let values = self.values.iter();
-        values
-            .map(|(value, _)| (value.clone(), name(value)))
-            .collect()
+        values.map(|(value, _)| (value.clone(), name(value))).collect()
     }
 
     /// `None` for what no field can hold, such as an object. It stays in the
@@ -265,10 +261,7 @@ mod tests {
         let plans = plans(&schema);
         let plan = |key: &str| plans.iter().find(|plan| plan.key == key);
         let shape = |key: &str| plan(key).map(|plan| plan.shape.clone());
-        let pairs = vec![
-            (json!("clone"), "Clone".into()),
-            (json!("bare"), "Bare".into()),
-        ];
+        let pairs = vec![(json!("clone"), "Clone".into()), (json!("bare"), "Bare".into())];
         assert_eq!(shape("layout"), Some(Shape::One(pairs.clone())));
         assert_eq!(
             plan("layout").map(|plan| plan.hint.to_string()).as_deref(),
@@ -291,9 +284,7 @@ mod tests {
     fn every_built_in_schema_has_its_fields() {
         let world = std::sync::Arc::new(navgator_local::world::Mac::new());
         let infos = navgator_local::plugins(&world).into_iter();
-        let infos = infos
-            .map(|plugin| plugin.info())
-            .filter(|info| info.folder.is_none());
+        let infos = infos.map(|plugin| plugin.info()).filter(|info| info.folder.is_none());
         let mut told = Vec::new();
         for info in infos {
             for (part, schema) in [("source", info.source), ("settings", info.settings)] {

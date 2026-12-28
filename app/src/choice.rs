@@ -138,10 +138,7 @@ pub fn sorts(now: Sort) -> Vec<Choice> {
 }
 
 pub fn sort_icon(sort: Sort) -> Option<Icon> {
-    sorts(sort)
-        .into_iter()
-        .find(|choice| choice.row.on)
-        .and_then(|choice| choice.row.icon)
+    sorts(sort).into_iter().find(|choice| choice.row.on).and_then(|choice| choice.row.icon)
 }
 
 pub fn densities(now: Density) -> Vec<Choice> {
@@ -176,13 +173,7 @@ fn themes(all: &[Theme], now: &str) -> Vec<Choice> {
     all.iter()
         .map(|theme| {
             let value = Value::from(theme.id.as_str());
-            Choice::set(
-                "\u{f1fc}",
-                &theme.name,
-                "look.theme",
-                value,
-                theme.id == now,
-            )
+            Choice::set("\u{f1fc}", &theme.name, "look.theme", value, theme.id == now)
         })
         .collect()
 }
@@ -262,8 +253,7 @@ pub fn find(choices: &[Choice], text: &str) -> Vec<usize> {
             let mut cost = 0;
             for word in &words {
                 let starts = |text: &str| {
-                    text.split(|ch: char| !ch.is_alphanumeric())
-                        .any(|part| part.starts_with(word))
+                    text.split(|ch: char| !ch.is_alphanumeric()).any(|part| part.starts_with(word))
                 };
                 cost += if label.starts_with(word) {
                     0
@@ -292,11 +282,8 @@ mod tests {
 
     #[test]
     fn commands_are_found_by_any_of_their_words() {
-        let ui = Ui::new(
-            Palette::new(&theme::builtin()[0], false),
-            Density::Normal,
-            Keymap::default(),
-        );
+        let ui =
+            Ui::new(Palette::new(&theme::builtin()[0], false), Density::Normal, Keymap::default());
         let choices = commands(&Config::default(), &theme::builtin(), &[], None, &ui);
         let first = |text: &str| {
             let found = find(&choices, text);
@@ -311,9 +298,7 @@ mod tests {
         let key = |command| {
             let title = Command::title(command);
             let choice = choices.iter().find(|choice| choice.row.label == title);
-            choice
-                .and_then(|choice| choice.row.key.clone())
-                .map(|key| key.signs())
+            choice.and_then(|choice| choice.row.key.clone()).map(|key| key.signs())
         };
         assert_eq!(key(Command::Themes).as_deref(), Some("⌘T"));
     }

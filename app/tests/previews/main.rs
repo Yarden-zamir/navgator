@@ -72,13 +72,7 @@ impl Ui {
                 navgator_app::shell(root.read(cx))
             })
             .expect("the window is open");
-        let mut ui = Self {
-            cx,
-            window: window.into(),
-            shell,
-            host,
-            handle,
-        };
+        let mut ui = Self { cx, window: window.into(), shell, host, handle };
         ui.with(|shell, window, cx| shell.show(window, cx));
         ui.settle();
         ui.text("tidepool");
@@ -160,9 +154,7 @@ impl Ui {
     fn picture(&mut self, folder: &Path, name: &str) {
         self.cx.run_until_parked();
         let image = self.cx.capture_screenshot(self.window).expect("it draws");
-        image
-            .save(folder.join(format!("{name}.png")))
-            .expect("writable");
+        image.save(folder.join(format!("{name}.png"))).expect("writable");
     }
 }
 
@@ -188,12 +180,7 @@ fn server() -> String {
 }
 
 fn rows_lead_somewhere(ui: &mut Ui) {
-    assert!(
-        ui.tabs()
-            .starts_with("*Overview README Code Picture Stranger"),
-        "{}",
-        ui.tabs()
-    );
+    assert!(ui.tabs().starts_with("*Overview README Code Picture Stranger"), "{}", ui.tabs());
     ui.keys("tab down down");
     assert_eq!(ui.body(), "row #12 Show the moon");
     platform::performed();
@@ -226,11 +213,7 @@ fn a_long_text_scrolls_to_its_end(ui: &mut Ui) {
     assert!(ui.pane(|pane, _| pane.is_at_end()));
     ui.keys("cmd-up pagedown");
     assert!(!ui.pane(|pane, _| pane.is_at_end()));
-    assert!(
-        start.elapsed() < Duration::from_secs(20),
-        "{:?}",
-        start.elapsed()
-    );
+    assert!(start.elapsed() < Duration::from_secs(20), "{:?}", start.elapsed());
 }
 
 fn a_failure_offers_another_try(ui: &mut Ui) {
@@ -281,11 +264,7 @@ fn a_site_comes_to_the_front_when_it_is_there(ui: &mut Ui) {
     ui.keys("enter cmd-shift-]");
     assert!(ui.tabs().contains("*Overview"));
     ui.keys("down");
-    assert_eq!(
-        ui.body(),
-        "row moon-phase",
-        "the pane has the keyboard back"
-    );
+    assert_eq!(ui.body(), "row moon-phase", "the pane has the keyboard back");
     // The panel hides: nothing of the page may stay on the screen.
     ui.keys("cmd-shift-[");
     assert!(ui.pane(|pane, cx| pane.paints_page(cx)));
@@ -306,9 +285,7 @@ fn a_site_does_not_take_the_place_of_a_choice(ui: &mut Ui) {
     let missing = format!("{}/missing", server());
     *ui.handle.site.lock().unwrap() = Some(missing);
     fresh(ui);
-    ui.until("answer", |ui| {
-        ui.tabs().contains("Website") && !ui.tabs().contains('~')
-    });
+    ui.until("answer", |ui| ui.tabs().contains("Website") && !ui.tabs().contains('~'));
     assert!(ui.tabs().starts_with("*Overview"), "{}", ui.tabs());
 }
 
@@ -334,10 +311,7 @@ fn a_stranger_waits_for_a_yes(ui: &mut Ui) {
     ui.keys("enter");
     ui.until("message", |ui| {
         ui.with(|shell, _, _| {
-            shell
-                .toast
-                .as_ref()
-                .is_some_and(|toast| toast.text.contains("fresh"))
+            shell.toast.as_ref().is_some_and(|toast| toast.text.contains("fresh"))
         })
     });
     ui.text("tidepool");
@@ -442,11 +416,7 @@ fn previews_have_two_rows(ui: &mut Ui) {
     ui.text("upper");
     ui.keys("enter");
     assert_eq!(below(ui), "");
-    assert_eq!(
-        pane(ui),
-        PaneId::Preview,
-        "nobody is left without the keyboard"
-    );
+    assert_eq!(pane(ui), PaneId::Preview, "nobody is left without the keyboard");
     assert!(ui.tabs().contains("README"), "{}", ui.tabs());
     // An item without such a preview has one row.
     let two = format!("{SOURCES}[preview]\nbottom = [\"looks/readme\"]\n");
@@ -575,15 +545,11 @@ fn a_tab_can_be_hidden_from_its_menu(ui: &mut Ui) {
 
 /// Press the right button on a tab.
 fn menu_of(ui: &mut Ui, lower: bool, key: &str) {
-    let spot = Spot::Tab {
-        below: lower,
-        key: key.to_string(),
-    };
+    let spot = Spot::Tab { below: lower, key: key.to_string() };
     ui.with(|shell, _, cx| {
         let row = if lower { &shell.below } else { &shell.preview };
         let place = gpui::point(px(700.), px(40.));
-        row.clone()
-            .update(cx, |_, cx| cx.emit(PreviewEvent::Menu(spot, place)));
+        row.clone().update(cx, |_, cx| cx.emit(PreviewEvent::Menu(spot, place)));
     });
     ui.settle();
 }
@@ -624,8 +590,7 @@ fn rows_of_one_item_change_at_once(ui: &mut Ui) {
     let shift = |ui: &mut Ui, lower: bool, to: To| {
         ui.with(|shell, _, cx| {
             let row = if lower { &shell.below } else { &shell.preview };
-            row.clone()
-                .update(cx, |row, cx| row.shift_tab("looks/readme", &to, true, cx));
+            row.clone().update(cx, |row, cx| row.shift_tab("looks/readme", &to, true, cx));
         });
         ui.settle();
     };
@@ -667,9 +632,7 @@ fn the_menu_of_a_tab_is_for_that_tab(ui: &mut Ui) {
     // With another item selected, its row is still about the pinned one.
     let item = ui.pane(|pane, _| pane.item.clone()).expect("an item");
     let own = ui.host.layout(&item).1;
-    ui.host
-        .set_layout(&item, &Level::Item, Some(own))
-        .expect("it saves");
+    ui.host.set_layout(&item, &Level::Item, Some(own)).expect("it saves");
     to(ui, "lantern");
     menu_of(ui, true, "looks/readme");
     ui.text("hide");
@@ -684,9 +647,7 @@ fn the_menu_of_a_tab_is_for_that_tab(ui: &mut Ui) {
     // Another item came into the preview while the menu was open.
     to(ui, "tidepool");
     menu_of(ui, false, "looks/code");
-    ui.host
-        .mark(&item.id, |mark| mark.hidden = Some(true))
-        .expect("it saves");
+    ui.host.mark(&item.id, |mark| mark.hidden = Some(true)).expect("it saves");
     ui.with(|shell, window, cx| shell.set_search("", window, cx));
     ui.settle();
     let now = ui.pane(|pane, _| pane.item.clone()).expect("an item");
@@ -738,9 +699,7 @@ fn commands_are_for_the_preview_with_the_keyboard(ui: &mut Ui) {
     // News about it counts at once, not after the next move.
     let id = ui.with(|shell, _, _| shell.target.as_ref().map(|item| item.id.clone()));
     let tags = Some(vec!["fresh".to_string()]);
-    ui.host
-        .mark(&id.expect("a target"), |mark| mark.tags.clone_from(&tags))
-        .expect("it saves");
+    ui.host.mark(&id.expect("a target"), |mark| mark.tags.clone_from(&tags)).expect("it saves");
     ui.settle();
     let now = ui.with(|shell, _, _| shell.target.as_ref().map(|item| item.tags.clone()));
     assert_eq!(now, tags);
@@ -814,10 +773,7 @@ fn a_server_waits_until_the_user_looks(ui: &mut Ui) {
     ui.host.write_config(&one).expect("valid");
     to(ui, "kettle");
     assert_eq!(asked(ui), 0, "it is only selected");
-    assert_eq!(
-        (ui.tabs().as_str(), ui.body().as_str()),
-        ("*Servers", "look")
-    );
+    assert_eq!((ui.tabs().as_str(), ui.body().as_str()), ("*Servers", "look"));
     // A panel that comes back is no look either.
     ui.with(|shell, window, cx| shell.dismiss(false, window, cx));
     ui.settle();
@@ -839,9 +795,7 @@ fn a_server_waits_until_the_user_looks(ui: &mut Ui) {
     ui.keys("cmd-shift-]");
     assert_eq!(asked(ui), 3);
     let sink = ui.handle.waiting.lock().unwrap().pop().expect("it runs");
-    sink.put(Doc::of([Block::Note {
-        text: "One server".to_string(),
-    }]));
+    sink.put(Doc::of([Block::Note { text: "One server".to_string() }]));
     sink.done(Ok(()));
     ui.settle();
     assert_eq!(ui.body(), "2 pieces");
@@ -856,55 +810,25 @@ type Check = (&'static str, fn(&mut Ui));
 const CHECKS: &[Check] = &[
     ("rows lead somewhere", rows_lead_somewhere),
     ("a tree folds with the arrows", a_tree_folds_with_the_arrows),
-    (
-        "a long text scrolls to its end",
-        a_long_text_scrolls_to_its_end,
-    ),
+    ("a long text scrolls to its end", a_long_text_scrolls_to_its_end),
     ("a failure offers another try", a_failure_offers_another_try),
-    (
-        "a site comes to the front",
-        a_site_comes_to_the_front_when_it_is_there,
-    ),
-    (
-        "a site leaves a choice alone",
-        a_site_does_not_take_the_place_of_a_choice,
-    ),
+    ("a site comes to the front", a_site_comes_to_the_front_when_it_is_there),
+    ("a site leaves a choice alone", a_site_does_not_take_the_place_of_a_choice),
     ("a stranger waits for a yes", a_stranger_waits_for_a_yes),
-    (
-        "a server waits until the user looks",
-        a_server_waits_until_the_user_looks,
-    ),
+    ("a server waits until the user looks", a_server_waits_until_the_user_looks),
     ("previews have two rows", previews_have_two_rows),
-    (
-        "a change holds for one, for some or for all",
-        a_change_holds_for_one_for_some_or_for_all,
-    ),
+    ("a change holds for one, for some or for all", a_change_holds_for_one_for_some_or_for_all),
     ("a pinned preview stays", a_pinned_preview_stays),
     ("numbers go to tabs", numbers_go_to_tabs),
-    (
-        "an item comes back with its tab",
-        an_item_comes_back_with_its_tab,
-    ),
-    (
-        "a tab can be hidden from its menu",
-        a_tab_can_be_hidden_from_its_menu,
-    ),
-    (
-        "a refresh leaves the user in a site",
-        a_refresh_leaves_the_user_in_a_site,
-    ),
-    (
-        "rows of one item change at once",
-        rows_of_one_item_change_at_once,
-    ),
+    ("an item comes back with its tab", an_item_comes_back_with_its_tab),
+    ("a tab can be hidden from its menu", a_tab_can_be_hidden_from_its_menu),
+    ("a refresh leaves the user in a site", a_refresh_leaves_the_user_in_a_site),
+    ("rows of one item change at once", rows_of_one_item_change_at_once),
     (
         "a message about a move ends with the next change",
         a_message_about_a_move_ends_with_the_next_change,
     ),
-    (
-        "the menu of a tab is for that tab",
-        the_menu_of_a_tab_is_for_that_tab,
-    ),
+    ("the menu of a tab is for that tab", the_menu_of_a_tab_is_for_that_tab),
     (
         "a tab lands where it is dropped beside a site",
         a_tab_lands_where_it_is_dropped_beside_a_site,
@@ -914,14 +838,8 @@ const CHECKS: &[Check] = &[
         commands_are_for_the_preview_with_the_keyboard,
     ),
     ("a yes holds in both rows", a_yes_holds_in_both_rows),
-    (
-        "all previews can be in the lower row",
-        all_previews_can_be_in_the_lower_row,
-    ),
-    (
-        "the plus tab turns previews on and off",
-        the_plus_tab_turns_previews_on_and_off,
-    ),
+    ("all previews can be in the lower row", all_previews_can_be_in_the_lower_row),
+    ("the plus tab turns previews on and off", the_plus_tab_turns_previews_on_and_off),
 ];
 
 /// `NAVGATOR_GALLERY` names the theme and `NAVGATOR_MODE` light or dark, so that
@@ -942,16 +860,8 @@ fn gallery(folder: &Path, cache: &Path) {
             let name = |what: &str| format!("{theme}-{mode}-{density}-{what}");
             ui.keys("tab down down");
             ui.picture(folder, &name("all"));
-            let tabs = [
-                ("README", "readme"),
-                ("Code", "code"),
-                ("Stranger", "stranger"),
-            ];
-            let more = [
-                ("Picture", "picture"),
-                ("Broken", "broken"),
-                ("Slow", "slow"),
-            ];
+            let tabs = [("README", "readme"), ("Code", "code"), ("Stranger", "stranger")];
+            let more = [("Picture", "picture"), ("Broken", "broken"), ("Slow", "slow")];
             let more = more.iter().filter(|_| density == "normal");
             for (tab, what) in tabs.iter().chain(more) {
                 ui.tab(tab);

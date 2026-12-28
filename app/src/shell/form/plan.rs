@@ -121,10 +121,7 @@ impl Plan {
 }
 
 pub fn on_off() -> Shape {
-    Shape::One(vec![
-        (json!(true), "On".into()),
-        (json!(false), "Off".into()),
-    ])
+    Shape::One(vec![(json!(true), "On".into()), (json!(false), "Off".into())])
 }
 
 /// Off is the same as nothing.

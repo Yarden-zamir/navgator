@@ -58,12 +58,7 @@ impl Plan {
             "" => default_base(repo).unwrap_or_else(|| "HEAD".to_string()),
             base => base.to_string(),
         };
-        Ok(Self {
-            want,
-            base,
-            path,
-            open,
-        })
+        Ok(Self { want, base, path, open })
     }
 }
 
@@ -84,8 +79,7 @@ pub fn default_base(repo: &Repo) -> Option<String> {
             return Some(format!("{remote}/{branch}"));
         }
     }
-    repo.has_ref(&format!("refs/heads/{branch}"))
-        .then_some(branch)
+    repo.has_ref(&format!("refs/heads/{branch}")).then_some(branch)
 }
 
 pub fn done(repo: &Repo, path: &Path, say: String) -> Outcome {
@@ -124,11 +118,7 @@ pub fn add(
         return Ok(done(repo, path, text));
     }
     if let Some(Checkout { path, .. }) = &plan.open {
-        let text = format!(
-            "{} is already open in {}",
-            plan.want.branch(),
-            paths::show(path)
-        );
+        let text = format!("{} is already open in {}", plan.want.branch(), paths::show(path));
         return Ok(done(repo, path, text));
     }
     if matches!(plan.want, Want::New(_)) && repo.refs("refs/").is_empty() {
@@ -213,10 +203,7 @@ struct Got {
 
 impl Got {
     fn start(from: String) -> Self {
-        Self {
-            start: Some(from),
-            note: None,
-        }
+        Self { start: Some(from), note: None }
     }
 }
 
@@ -313,10 +300,7 @@ fn catch_up(
     if repo.has_ref(&to) {
         // Without an old version: when the remote started over, the commits
         // from before can be nowhere but here.
-        let new = Pull {
-            new: to.clone(),
-            old: None,
-        };
+        let new = Pull { new: to.clone(), old: None };
         match bring_forward(repo, branch, &new, None, cancel) {
             Ok(Forward::Same) => {}
             Ok(Forward::Behind) => notes.push(format!("It follows {name} to its last version")),
@@ -361,10 +345,7 @@ fn fetch_pull(
     let what = format!("+{from}:{to}");
     fetch::one(git, remote, &what, say)
         .map_err(|failed| failed.so(format!("Cannot get pull request {number}")))?;
-    Ok(Pull {
-        new: to,
-        old: old.ok().map(|old| old.trim().to_string()),
-    })
+    Ok(Pull { new: to, old: old.ok().map(|old| old.trim().to_string()) })
 }
 
 /// How a branch here stands to the pull request it came from.
@@ -435,11 +416,7 @@ fn compare(repo: &Repo, branch: &str, pull: &Pull) -> Result<Compared, Problem> 
     // version are not the work of the user.
     let mut own = vec![here.as_str(), "--not", &new];
     own.extend(pull.old.as_deref());
-    let state = if count(&own)? {
-        Forward::Differs
-    } else {
-        Forward::Behind
-    };
+    let state = if count(&own)? { Forward::Differs } else { Forward::Behind };
     Ok(Compared { state, here, new })
 }
 
@@ -501,18 +478,8 @@ fn replace(
     if head.trim() != compared.here {
         return Err(Problem::new(title).because("Someone committed there just now"));
     }
-    let args = [
-        "checkout",
-        "--quiet",
-        "--no-overwrite-ignore",
-        "--no-track",
-        "-B",
-        branch,
-        new,
-    ];
-    git.work(&args, &|_| {})
-        .map(|_| ())
-        .map_err(|failed| failed.so(title))
+    let args = ["checkout", "--quiet", "--no-overwrite-ignore", "--no-track", "-B", branch, new];
+    git.work(&args, &|_| {}).map(|_| ()).map_err(|failed| failed.so(title))
 }
 
 fn make(
@@ -562,10 +529,7 @@ fn follow(repo: &Repo, want: &Want, branch: &str, say: &dyn Fn(&str)) {
         Want::Remote { remote, branch } => (remote, format!("refs/heads/{branch}")),
         Want::Pull { remote, number } => {
             let merge = repo.remote().map(|remote| remote.pull_ref(*number));
-            (
-                remote,
-                merge.unwrap_or_else(|| format!("refs/pull/{number}/head")),
-            )
+            (remote, merge.unwrap_or_else(|| format!("refs/pull/{number}/head")))
         }
         Want::Local(_) | Want::New(_) => return,
     };
@@ -620,9 +584,8 @@ pub fn prune_action(lost: usize) -> Action {
 
 pub fn prune(repo: &Repo) -> Result<Outcome, Problem> {
     let title = "Cannot clean up the worktrees";
-    let (_, lost) = repo
-        .linked()
-        .map_err(|error| Problem::new("Cannot read the worktrees").because(error))?;
+    let (_, lost) =
+        repo.linked().map_err(|error| Problem::new("Cannot read the worktrees").because(error))?;
     let count = lost.len();
     let gitdirs = lost.into_iter().map(|one| one.gitdir).collect::<Vec<_>>();
     let kept = kept::keep(repo, &gitdirs).map_err(|failed| failed.so(title))?;
@@ -703,22 +666,16 @@ pub fn remove(
     let keep = |cause: String| Problem::new(format!("{name} stays")).because(cause);
     // The names of ignored files are the same everywhere, so a yes for one
     // worktree must never count for another.
-    let meant = values
-        .get(WORKTREE)
-        .map(|meant| paths::real(Path::new(meant)));
+    let meant = values.get(WORKTREE).map(|meant| paths::real(Path::new(meant)));
     let fine = values.get(IGNORED).map_or("", String::as_str);
-    let other = meant
-        .as_ref()
-        .is_some_and(|meant| *meant != paths::real(path));
+    let other = meant.as_ref().is_some_and(|meant| *meant != paths::real(path));
     if other || meant.is_none() && !fine.is_empty() {
         return Err(keep("You said yes to another worktree".to_string()));
     }
     let repo = match look(path) {
         Ok(Found::Worktree(repo)) => repo,
         Ok(Found::Repo(_)) => {
-            return Err(keep(
-                "It is the repo itself, not a worktree of it".to_string(),
-            ))
+            return Err(keep("It is the repo itself, not a worktree of it".to_string()))
         }
         Ok(Found::Nothing) => return Err(keep("It is not a git worktree".to_string())),
         Err(error) => return Err(keep(error.to_string())),
@@ -734,11 +691,7 @@ pub fn remove(
     }
     if let Some(reason) = &checkout.locked {
         let reason = reason.trim();
-        let because = if reason.is_empty() {
-            "without a reason"
-        } else {
-            reason
-        };
+        let because = if reason.is_empty() { "without a reason" } else { reason };
         return Err(keep(format!("Someone locked it: {because}")));
     }
     let unsure = format!("{name} stays, because git cannot say if it is safe");
@@ -748,18 +701,12 @@ pub fn remove(
     if !only.inside.is_empty() {
         let inside = only.inside.iter().map(|path| paths::show(path));
         let inside = inside.collect::<Vec<_>>();
-        return Err(keep(format!(
-            "Other worktrees or repos are inside: {}",
-            some(&inside)
-        )));
+        return Err(keep(format!("Other worktrees or repos are inside: {}", some(&inside))));
     }
     for (files, what) in [
         (&only.changed, "It has changes that no commit has"),
         (&only.new, "It has new files that no commit has"),
-        (
-            &only.hidden,
-            "Git was told not to look at some files, and they have changes",
-        ),
+        (&only.hidden, "Git was told not to look at some files, and they have changes"),
     ] {
         if !files.is_empty() {
             return Err(keep(format!("{what}: {}", some(files))));
@@ -771,23 +718,13 @@ pub fn remove(
 
     say("Looking for commits that are only here");
     let Some(branch) = checkout.branch() else {
-        return Err(keep(
-            "It has no branch, so nothing would lead to its commits".to_string(),
-        ));
+        return Err(keep("It has no branch, so nothing would lead to its commits".to_string()));
     };
     let pulls = format!("--glob={PULLS}/*");
     let old_pulls = format!("--glob={FOLLOWED}/*");
     let count = Git::at(&real)
         .until(cancel)
-        .read(&[
-            "rev-list",
-            "--count",
-            "HEAD",
-            "--not",
-            "--remotes",
-            &pulls,
-            &old_pulls,
-        ])
+        .read(&["rev-list", "--count", "HEAD", "--not", "--remotes", &pulls, &old_pulls])
         .map_err(|failed| failed.so(unsure))?;
     match count.trim().parse::<usize>() {
         Ok(0) => {}
@@ -810,10 +747,7 @@ pub fn remove(
             ]),
             ..Action::new("remove", "Delete the ignored files too", "\u{f1f8}")
         };
-        let cause = format!(
-            "Git ignores some files that are only here: {}",
-            some(&ignored)
-        );
+        let cause = format!("Git ignores some files that are only here: {}", some(&ignored));
         return Err(keep(cause).fix(action));
     }
 
@@ -843,10 +777,7 @@ fn keep_files(checkout: &Checkout, to: &str, cancel: &Cancel, title: &str) -> Re
     if lost.is_empty() {
         return Ok(());
     }
-    let cause = format!(
-        "It would overwrite files that are only here: {}",
-        some(&lost)
-    );
+    let cause = format!("It would overwrite files that are only here: {}", some(&lost));
     Err(Problem::new(title).because(cause))
 }
 

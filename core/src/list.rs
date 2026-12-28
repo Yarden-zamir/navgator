@@ -79,10 +79,9 @@ impl View {
             .terms
             .iter()
             .filter_map(|term| match &term.test {
-                Test::Text { text, exact } if !term.not => Some(Word {
-                    text: text.as_str(),
-                    exact: *exact,
-                }),
+                Test::Text { text, exact } if !term.not => {
+                    Some(Word { text: text.as_str(), exact: *exact })
+                }
                 _ => None,
             })
             .collect();
@@ -144,11 +143,7 @@ impl View {
             did_you_mean = found > 0;
         }
 
-        let mut view = Self {
-            rows: Vec::new(),
-            found,
-            total: count,
-        };
+        let mut view = Self { rows: Vec::new(), found, total: count };
         if found == 0 {
             return view;
         }
@@ -193,9 +188,7 @@ impl View {
         if depth == 0 {
             return None;
         }
-        (0..index)
-            .rev()
-            .find(|&i| matches!(&self.rows[i], Row::Item(item) if item.depth < depth))
+        (0..index).rev().find(|&i| matches!(&self.rows[i], Row::Item(item) if item.depth < depth))
     }
 
     /// The next sibling row at the same depth (skipping subtrees), for `Opt+Down`.
@@ -282,11 +275,7 @@ impl Build<'_> {
         if let Some(cached) = self.best_score_cache[at] {
             return cached;
         }
-        let mut best = if self.fits[at] {
-            self.scores[at]
-        } else {
-            i32::MIN / 4
-        };
+        let mut best = if self.fits[at] { self.scores[at] } else { i32::MIN / 4 };
         let len = self.catalog.entries[at].children.len();
         for i in 0..len {
             let child = self.catalog.entries[at].children[i];
@@ -337,11 +326,7 @@ impl Build<'_> {
             .iter()
             .map(|&at| {
                 let entry = &self.catalog.entries[at];
-                let score = if use_search_score {
-                    self.best_score(at)
-                } else {
-                    0
-                };
+                let score = if use_search_score { self.best_score(at) } else { 0 };
                 let time = match self.ask.sort {
                     Sort::Name => 0,
                     _ => self.time(at).0,
@@ -353,27 +338,25 @@ impl Build<'_> {
         let catalog = self.catalog;
         if use_search_score {
             keyed.sort_by(|a, b| {
-                b.1.cmp(&a.1)
-                    .then_with(|| a.3.cmp(&b.3))
-                    .then_with(|| b.4.cmp(&a.4))
-                    .then_with(|| {
+                b.1.cmp(&a.1).then_with(|| a.3.cmp(&b.3)).then_with(|| b.4.cmp(&a.4)).then_with(
+                    || {
                         cmp_ascii_ci(
                             &catalog.entries[a.0].item.name,
                             &catalog.entries[b.0].item.name,
                         )
-                    })
+                    },
+                )
             });
         } else {
             keyed.sort_by(|a, b| {
-                b.2.cmp(&a.2)
-                    .then_with(|| a.3.cmp(&b.3))
-                    .then_with(|| b.4.cmp(&a.4))
-                    .then_with(|| {
+                b.2.cmp(&a.2).then_with(|| a.3.cmp(&b.3)).then_with(|| b.4.cmp(&a.4)).then_with(
+                    || {
                         cmp_ascii_ci(
                             &catalog.entries[a.0].item.name,
                             &catalog.entries[b.0].item.name,
                         )
-                    })
+                    },
+                )
             });
         }
 
@@ -479,11 +462,7 @@ impl Build<'_> {
                 self.emit_unmatched(rows, child, depth + 1);
             }
             if hidden > 0 {
-                rows.push(Row::More {
-                    parent: at,
-                    hidden,
-                    depth: depth + 1,
-                });
+                rows.push(Row::More { parent: at, hidden, depth: depth + 1 });
             }
         }
     }

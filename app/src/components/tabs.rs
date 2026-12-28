@@ -166,14 +166,9 @@ impl RenderOnce for TabStrip {
             let sign = match tab.state {
                 TabState::Loading => Some(spinner(format!("{id}-{index}"), cx).into_any_element()),
                 TabState::Failed => Some(
-                    super::glyph("\u{f071}", &ui)
-                        .text_color(palette.error_ink)
-                        .into_any_element(),
+                    super::glyph("\u{f071}", &ui).text_color(palette.error_ink).into_any_element(),
                 ),
-                _ => tab
-                    .icon
-                    .as_ref()
-                    .map(|own| icon(own, &tab.title, &ui).into_any_element()),
+                _ => tab.icon.as_ref().map(|own| icon(own, &tab.title, &ui).into_any_element()),
             };
             div()
                 .id((id.clone(), index))
@@ -200,19 +195,15 @@ impl RenderOnce for TabStrip {
                 // The key lies over the icon, so that nothing moves for it.
                 .map(|view| match (number, sign) {
                     (Some(key), Some(sign)) => view.child(
-                        div()
-                            .relative()
-                            .flex_none()
-                            .child(div().opacity(0.).child(sign))
-                            .child(
-                                div()
-                                    .absolute()
-                                    .inset_0()
-                                    .flex()
-                                    .items_center()
-                                    .justify_center()
-                                    .child(keycap(&key, true, &ui)),
-                            ),
+                        div().relative().flex_none().child(div().opacity(0.).child(sign)).child(
+                            div()
+                                .absolute()
+                                .inset_0()
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .child(keycap(&key, true, &ui)),
+                        ),
                     ),
                     (Some(key), None) => view.child(
                         div()
@@ -225,13 +216,7 @@ impl RenderOnce for TabStrip {
                 })
                 .child(div().min_w_0().truncate().child(tab.title.clone()))
                 .when(tab.state == TabState::News, |view| {
-                    view.child(
-                        div()
-                            .flex_none()
-                            .size(px(6.))
-                            .rounded_full()
-                            .bg(palette.accent),
-                    )
+                    view.child(div().flex_none().size(px(6.)).rounded_full().bg(palette.accent))
                 })
                 .when_some(tab.tip, |view, text| view.tooltip(tip(text, None)))
                 .on_click(move |_, window, cx| {

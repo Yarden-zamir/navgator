@@ -15,15 +15,8 @@ const LINES: usize = 2_000;
 pub fn of(path: &Path) -> Result<Doc, Problem> {
     let shown = paths::show(path);
     let no = |error: std::io::Error| Problem::new(format!("Cannot read {shown}")).because(error);
-    let end = path
-        .extension()
-        .unwrap_or_default()
-        .to_string_lossy()
-        .to_lowercase();
-    if matches!(
-        end.as_str(),
-        "png" | "jpg" | "jpeg" | "gif" | "webp" | "svg" | "ico" | "bmp"
-    ) {
+    let end = path.extension().unwrap_or_default().to_string_lossy().to_lowercase();
+    if matches!(end.as_str(), "png" | "jpg" | "jpeg" | "gif" | "webp" | "svg" | "ico" | "bmp") {
         std::fs::metadata(path).map_err(no)?;
         let icon = Icon::File(path.to_string_lossy().into_owned());
         return Ok(Doc::of([Block::Image { icon }]));
@@ -49,15 +42,11 @@ pub fn of(path: &Path) -> Result<Doc, Problem> {
         });
     } else {
         let mut lines = text.lines();
-        let shown = lines.by_ref().take(LINES).map(|line| {
-            vec![Span {
-                text: line.to_string(),
-                ..Span::default()
-            }]
-        });
-        blocks.push(Block::Lines {
-            lines: shown.collect(),
-        });
+        let shown = lines
+            .by_ref()
+            .take(LINES)
+            .map(|line| vec![Span { text: line.to_string(), ..Span::default() }]);
+        blocks.push(Block::Lines { lines: shown.collect() });
         cut |= lines.next().is_some();
     }
     if cut {
@@ -89,19 +78,11 @@ mod tests {
             fs::write(&path, content).expect("written");
             of(&path).expect("a preview").blocks
         };
-        let Block::Markdown {
-            text,
-            base,
-            pictures,
-        } = &show("a.md", b"# Tide")[0]
-        else {
+        let Block::Markdown { text, base, pictures } = &show("a.md", b"# Tide")[0] else {
             panic!("Markdown");
         };
         assert_eq!(text, "# Tide");
-        assert_eq!(
-            base.as_deref(),
-            Some(format!("{}/", folder.path().display()).as_str())
-        );
+        assert_eq!(base.as_deref(), Some(format!("{}/", folder.path().display()).as_str()));
         let here = folder.path().to_str().map(str::to_string);
         assert_eq!(pictures, &here, "no pictures from elsewhere");
         assert!(matches!(&show("a.rs", b"a\nb")[..], [Block::Lines { lines }] if lines.len() == 2));

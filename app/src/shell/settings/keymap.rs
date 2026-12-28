@@ -64,22 +64,15 @@ impl Page {
             .control(Control::Button("Press it".into()))
             .enter(|page, window, cx| page.record(Recording::Find, window, cx));
         if let Some(chord) = &self.pressed {
-            find = find
-                .value(chord.signs())
-                .more("Show all keys", |page, _, cx| {
-                    page.pressed = None;
-                    page.refresh(cx);
-                });
+            find = find.value(chord.signs()).more("Show all keys", |page, _, cx| {
+                page.pressed = None;
+                page.refresh(cx);
+            });
         }
         let mut parts = vec![Part::from(find)];
-        for at in [
-            Where::Always,
-            Where::List,
-            Where::Preview,
-            Where::Menu,
-            Where::Form,
-            Where::Settings,
-        ] {
+        for at in
+            [Where::Always, Where::List, Where::Preview, Where::Menu, Where::Form, Where::Settings]
+        {
             let commands = Command::ALL.iter().filter(|command| command.place() == at);
             let rows = commands.filter_map(|command| {
                 let row = self.key_row(&keymap, Bound::Command(*command))?;
@@ -96,10 +89,7 @@ impl Page {
         let mut folded = 0;
         if !self.searches() && self.pressed.is_none() {
             let many = self.brings.values().map(|brings| &brings.actions);
-            for id in many
-                .filter(|all| all.len() > MANY)
-                .flat_map(|all| all.keys())
-            {
+            for id in many.filter(|all| all.len() > MANY).flat_map(|all| all.keys()) {
                 let free = keymap.chords(&Bound::Action(id.clone())).is_empty();
                 if free && known.remove(id).is_some() {
                     folded += 1;
@@ -113,10 +103,7 @@ impl Page {
         });
         let actions = actions.collect::<Vec<Part>>();
         if !actions.is_empty() {
-            parts.push(Part::Title(
-                "Actions".into(),
-                "for the selected item".into(),
-            ));
+            parts.push(Part::Title("Actions".into(), "for the selected item".into()));
             parts.extend(actions);
         }
         if folded > 0 {
@@ -145,9 +132,7 @@ impl Page {
             Bound::Action(id) => format!("action/{id}"),
             Bound::Off => return None,
         };
-        let signs = chords
-            .iter()
-            .map(|chord| format!("{} {chord}", chord.signs()));
+        let signs = chords.iter().map(|chord| format!("{} {chord}", chord.signs()));
         let words = format!("key shortcut {id} {}", signs.collect::<Vec<_>>().join(" "));
         let keys = chords.into_iter().cloned().map(|chord| {
             let (from, taken) = (bound.clone(), chord.clone());

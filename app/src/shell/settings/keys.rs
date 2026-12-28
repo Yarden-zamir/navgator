@@ -18,12 +18,10 @@ pub enum Took {
 pub(super) fn command_at(places: &[Where], chords: &[Chord], cx: &App) -> Option<Command> {
     let keymap = &Ui::get(cx).keymap;
     places.iter().find_map(|place| {
-        chords
-            .iter()
-            .find_map(|chord| match keymap.find(*place, chord) {
-                Some(Bound::Command(command)) if command.place() == *place => Some(*command),
-                _ => None,
-            })
+        chords.iter().find_map(|chord| match keymap.find(*place, chord) {
+            Some(Bound::Command(command)) if command.place() == *place => Some(*command),
+            _ => None,
+        })
     })
 }
 
@@ -74,11 +72,7 @@ impl Page {
                 return Took::No;
             }
             Some(Command::Back) => {
-                return if self.back(window, cx) {
-                    Took::Yes
-                } else {
-                    Took::No
-                };
+                return if self.back(window, cx) { Took::Yes } else { Took::No };
             }
             _ => {}
         }

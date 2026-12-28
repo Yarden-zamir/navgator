@@ -68,11 +68,7 @@ impl Wire for Tape {
 }
 
 pub fn reply(status: u16, body: &str) -> Reply {
-    Reply {
-        status,
-        heads: Vec::new(),
-        body: body.as_bytes().to_vec(),
-    }
+    Reply { status, heads: Vec::new(), body: body.as_bytes().to_vec() }
 }
 
 /// Files in memory and a clock.

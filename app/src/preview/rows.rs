@@ -67,9 +67,7 @@ impl Rows {
             };
             let next = match down {
                 true => row.get(at + 1).map(|tab| To::After(tab.key())),
-                false => at
-                    .checked_sub(1)
-                    .map(|before| To::Before(row[before].key())),
+                false => at.checked_sub(1).map(|before| To::Before(row[before].key())),
             };
             return next.or(match (below, down) {
                 (false, true) => Some(To::First { below: true }),

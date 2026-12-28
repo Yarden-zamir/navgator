@@ -22,18 +22,11 @@ pub fn enter(ui: &mut Ui) {
         panic!("one program: {effects:?}");
     };
     assert_eq!(program, "code");
-    assert_eq!(
-        args,
-        &["/code/acorn/lantern/dark-paper"],
-        "the worktree of the row"
-    );
+    assert_eq!(args, &["/code/acorn/lantern/dark-paper"], "the worktree of the row");
     assert!(!ui.visible());
     assert_eq!(ui.query(), "", "the next time starts fresh");
     ran(ui);
-    let opened = ui
-        .host
-        .marked(&navgator_demo::id("acorn/lantern/dark-paper"))
-        .opened;
+    let opened = ui.host.marked(&navgator_demo::id("acorn/lantern/dark-paper")).opened;
     assert!(opened.is_some(), "it counts as opened");
 }
 
@@ -44,10 +37,7 @@ pub fn menu(ui: &mut Ui) {
     ui.text("term");
     ui.keys("enter");
     assert_eq!(ui.above(), "nothing");
-    assert!(matches!(
-        ui.effects().as_slice(),
-        [Effect::Terminal { program: None, .. }]
-    ));
+    assert!(matches!(ui.effects().as_slice(), [Effect::Terminal { program: None, .. }]));
     ran(ui);
 }
 
@@ -80,8 +70,7 @@ fn keys(ui: &mut Ui) -> Vec<String> {
         let mut fields = editor.fields.all.iter();
         let keys = fields.find(|one| one.plan.key == "#keys").expect("keys");
         let all = keys.value.as_array().into_iter().flatten();
-        all.filter_map(|key| key.as_str().map(str::to_string))
-            .collect()
+        all.filter_map(|key| key.as_str().map(str::to_string)).collect()
     })
 }
 
@@ -128,9 +117,7 @@ rank = 7
         assert_eq!(action.confirm.as_deref(), Some("Really?"));
 
         // Without the action, its key does nothing.
-        ui.host
-            .set_config("keys.f5", &"deploy".into())
-            .expect("valid");
+        ui.host.set_config("keys.f5", &"deploy".into()).expect("valid");
         ui.settle();
         if in_settings {
             ui.keys("cmd-backspace");
@@ -205,11 +192,7 @@ pub fn action_editor_and_plugins(ui: &mut Ui) {
     assert!(!editing(ui));
     assert_eq!(ui.above(), "actions");
     assert!(
-        ui.host
-            .config()
-            .actions
-            .iter()
-            .any(|action| action.label == "Open Docs"),
+        ui.host.config().actions.iter().any(|action| action.label == "Open Docs"),
         "saved to config"
     );
     assert_eq!(
@@ -225,12 +208,7 @@ pub fn action_editor_and_plugins(ui: &mut Ui) {
 
     // Plugin action hide & move up persist to action_overrides in config.
     let first_plugin = ui.with(|shell, _, _| {
-        shell
-            .actions
-            .iter()
-            .find(|a| a.plugin == "hands")
-            .cloned()
-            .expect("a plugin action")
+        shell.actions.iter().find(|a| a.plugin == "hands").cloned().expect("a plugin action")
     });
     let second_plugin = ui.with(|shell, _, _| {
         shell
@@ -268,9 +246,7 @@ pub fn action_editor_and_plugins(ui: &mut Ui) {
     ui.shot("actions-customized");
     // Delete the user action we created and restore config for subsequent steps.
     ui.keys("escape");
-    ui.host
-        .write_config(crate::demo::CONFIG)
-        .expect("restore config");
+    ui.host.write_config(crate::demo::CONFIG).expect("restore config");
     ui.settle();
 }
 
@@ -289,11 +265,7 @@ pub fn failure(ui: &mut Ui) {
     ui.shot("problem");
     ran(ui);
     ui.keys("enter");
-    assert_eq!(
-        ran(ui),
-        ["install moon-phase"],
-        "enter takes the first way out"
-    );
+    assert_eq!(ran(ui), ["install moon-phase"], "enter takes the first way out");
 }
 
 pub fn long_run(ui: &mut Ui) {
@@ -374,10 +346,7 @@ pub fn pick(ui: &mut Ui) {
     let wait = ask(ui);
     ui.shot("pick");
     ui.keys("enter");
-    assert_eq!(
-        wait.recv(),
-        Ok(Reply::Picked("/code/acorn/kettle".to_string()))
-    );
+    assert_eq!(wait.recv(), Ok(Reply::Picked("/code/acorn/kettle".to_string())));
     assert!(!ui.visible() && ui.effects().is_empty(), "nothing opens");
     let wait = ask(ui);
     ui.keys("escape escape");
@@ -418,10 +387,7 @@ pub fn make(ui: &mut Ui) {
     let wait = ask(ui, "tide-map", "/code/acorn/kettle/src");
     ui.shot("make");
     let (near, _, text) = sheet(ui);
-    assert_eq!(
-        (near.as_deref(), text.as_str()),
-        (Some("kettle"), "tide-map")
-    );
+    assert_eq!((near.as_deref(), text.as_str()), (Some("kettle"), "tide-map"));
     to(ui, "scratch");
     ui.keys("enter");
     assert_eq!(wait.try_recv(), made("/scratch/tide-map"));
@@ -445,10 +411,7 @@ pub fn make(ui: &mut Ui) {
     let wait = ask(ui, "https://github.com/acorn/tidepool", "/code");
     assert_eq!(sheet(ui).1, "clone");
     ui.keys("enter");
-    assert_eq!(
-        (ui.above(), wait.try_recv()),
-        ("form", Err(TryRecvError::Empty))
-    );
+    assert_eq!((ui.above(), wait.try_recv()), ("form", Err(TryRecvError::Empty)));
     ui.keys("enter");
     assert_eq!(wait.try_recv(), made("/scratch/copy"));
 
@@ -506,18 +469,9 @@ pub fn trouble(ui: &mut Ui) {
         Some(Problem::new("GitHub is not signed in").because("gh auth status: no account"));
     ui.keys("cmd-r");
     ui.shot("trouble");
-    let problems = ui
-        .host
-        .catalog()
-        .sources
-        .iter()
-        .filter(|one| one.problem.is_some())
-        .count();
+    let problems = ui.host.catalog().sources.iter().filter(|one| one.problem.is_some()).count();
     assert_eq!(problems, 1);
-    assert!(
-        ui.rows().iter().any(|row| row == "tidepool"),
-        "the rest stays"
-    );
+    assert!(ui.rows().iter().any(|row| row == "tidepool"), "the rest stays");
     *ui.plugin.trouble.lock().unwrap() = None;
     ui.keys("cmd-r");
 }

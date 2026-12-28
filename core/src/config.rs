@@ -65,12 +65,7 @@ pub struct Look {
 
 impl Default for Look {
     fn default() -> Self {
-        Self {
-            theme: "quiet".to_string(),
-            mode: Mode::Auto,
-            density: Density::Normal,
-            size: 14.,
-        }
+        Self { theme: "quiet".to_string(), mode: Mode::Auto, density: Density::Normal, size: 14. }
     }
 }
 
@@ -106,11 +101,7 @@ pub struct App {
 
 impl Default for App {
     fn default() -> Self {
-        Self {
-            hotkey: "alt+space".to_string(),
-            hide_on_blur: true,
-            terminal: None,
-        }
+        Self { hotkey: "alt+space".to_string(), hide_on_blur: true, terminal: None }
     }
 }
 
@@ -174,11 +165,7 @@ impl Default for PreviewSettings {
 
 impl PreviewSettings {
     pub fn rows(&self) -> Arrangement {
-        Arrangement {
-            off: self.off.clone(),
-            top: self.top.clone(),
-            bottom: self.bottom.clone(),
-        }
+        Arrangement { off: self.off.clone(), top: self.top.clone(), bottom: self.bottom.clone() }
     }
 
     pub fn set(&mut self, rows: Arrangement) {
@@ -207,11 +194,7 @@ pub struct Layout {
 
 impl Layout {
     pub fn rows(&self) -> Arrangement {
-        Arrangement {
-            off: self.off.clone(),
-            top: self.top.clone(),
-            bottom: self.bottom.clone(),
-        }
+        Arrangement { off: self.off.clone(), top: self.top.clone(), bottom: self.bottom.clone() }
     }
 
     pub fn set(&mut self, rows: Arrangement) {
@@ -497,17 +480,10 @@ mod tests {
 
     #[test]
     fn previews_have_two_rows_and_an_order() {
-        let list = |text: &str| {
-            text.split_whitespace()
-                .map(str::to_string)
-                .collect::<Vec<_>>()
-        };
+        let list = |text: &str| text.split_whitespace().map(str::to_string).collect::<Vec<_>>();
         let mut rows = Arrangement::default();
         rows.arrange(&list("readme files"), &list("git"), false);
-        assert_eq!(
-            (rows.top.join(" "), rows.bottom.join(" ")),
-            (String::new(), "git".into())
-        );
+        assert_eq!((rows.top.join(" "), rows.bottom.join(" ")), (String::new(), "git".into()));
         assert!(rows.is_below("git") && !rows.is_below("readme"));
         assert_eq!((rows.place("git"), rows.place("readme")), (Some(0), None));
         rows.arrange(&list("files readme"), &list("git"), true);
@@ -550,28 +526,17 @@ mod tests {
         assert_eq!(config.sources.len(), 1);
         assert_eq!(config.sources[0].name(), "folders");
         assert_eq!(config.sources[0].options["path"], "~/code");
-        assert!(
-            !config.rules.is_empty(),
-            "the other parts keep their default"
-        );
+        assert!(!config.rules.is_empty(), "the other parts keep their default");
     }
 
     #[test]
     fn a_text_size_that_nobody_can_read_keeps_the_rest() {
-        for (size, used) in [
-            ("0", 8.),
-            ("-10", 8.),
-            ("900", 40.),
-            ("inf", 40.),
-            ("nan", 14.),
-            ("17.5", 17.5),
-        ] {
+        for (size, used) in
+            [("0", 8.), ("-10", 8.), ("900", 40.), ("inf", 40.), ("nan", 14.), ("17.5", 17.5)]
+        {
             let text = format!("[look]\nsize = {size}\ntheme = \"console\"\n");
             let config = Config::parse(&text).expect("the rest works");
-            assert_eq!(
-                (config.look.size, config.look.theme.as_str()),
-                (used, "console")
-            );
+            assert_eq!((config.look.size, config.look.theme.as_str()), (used, "console"));
         }
     }
 }

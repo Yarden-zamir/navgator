@@ -16,14 +16,7 @@ use std::sync::Arc;
 const FIRST: usize = 6;
 
 fn choice(icon: &str, label: impl Into<SharedString>, pick: Pick) -> Choice {
-    Choice {
-        row: MenuRow {
-            icon: sign(icon),
-            label: label.into(),
-            ..MenuRow::default()
-        },
-        pick,
-    }
+    Choice { row: MenuRow { icon: sign(icon), label: label.into(), ..MenuRow::default() }, pick }
 }
 
 /// Parts of a menu, with a line between them.
@@ -114,18 +107,9 @@ impl Shell {
                     places.push(command(Command::OpenPage));
                 }
                 places.push(command(Command::Create));
-                let marks = [
-                    Command::EditTags,
-                    Command::EditNote,
-                    Command::Rename,
-                    Command::Hide,
-                ];
+                let marks = [Command::EditTags, Command::EditNote, Command::Rename, Command::Hide];
                 let marks = marks.map(command).to_vec();
-                let marks = if target.kind == kind::GROUP {
-                    Vec::new()
-                } else {
-                    marks
-                };
+                let marks = if target.kind == kind::GROUP { Vec::new() } else { marks };
                 (target.name.clone().into(), parts([acts, places, marks]))
             }
             Spot::List => (
@@ -133,9 +117,7 @@ impl Shell {
                 parts([
                     [Command::Sort, Command::Group].map(command).to_vec(),
                     [Command::UnfoldAll, Command::FoldAll].map(command).to_vec(),
-                    [Command::Refresh, Command::Sources, Command::Settings]
-                        .map(command)
-                        .to_vec(),
+                    [Command::Refresh, Command::Sources, Command::Settings].map(command).to_vec(),
                 ]),
             ),
             Spot::Chip(term) => {
@@ -143,14 +125,8 @@ impl Shell {
                     || (format!("Leave out {term}"), format!("!{term}")),
                     |only| (format!("Only {only}"), only.to_string()),
                 );
-                let turned = Pick::Filter {
-                    off: Some(term.clone()),
-                    on: Some(other.1),
-                };
-                let gone = Pick::Filter {
-                    off: Some(term.clone()),
-                    on: None,
-                };
+                let turned = Pick::Filter { off: Some(term.clone()), on: Some(other.1) };
+                let gone = Pick::Filter { off: Some(term.clone()), on: None };
                 (
                     term.clone().into(),
                     vec![
@@ -160,19 +136,12 @@ impl Shell {
                 )
             }
             Spot::Tag(name) => {
-                let filter = |term: String| Pick::Filter {
-                    off: None,
-                    on: Some(term),
-                };
+                let filter = |term: String| Pick::Filter { off: None, on: Some(term) };
                 (
                     format!("#{name}").into(),
                     parts([
                         vec![
-                            choice(
-                                "\u{f0b0}",
-                                format!("Only #{name}"),
-                                filter(format!("#{name}")),
-                            ),
+                            choice("\u{f0b0}", format!("Only #{name}"), filter(format!("#{name}"))),
                             choice(
                                 "\u{f070}",
                                 format!("Leave out #{name}"),
@@ -184,11 +153,7 @@ impl Shell {
                 )
             }
             Spot::Tab { below, key } => {
-                let pane = if *below {
-                    PaneId::Below
-                } else {
-                    PaneId::Preview
-                };
+                let pane = if *below { PaneId::Below } else { PaneId::Preview };
                 self.tab_context(pane, key, cx)
             }
             Spot::Link(link, text, item) => {
@@ -211,10 +176,9 @@ impl Shell {
                 choices.push(copy("Copy the text".to_string(), text));
                 (text.clone().into(), choices)
             }
-            Spot::Text(text, what) => (
-                text.clone().into(),
-                vec![copy(format!("Copy the {what}"), text)],
-            ),
+            Spot::Text(text, what) => {
+                (text.clone().into(), vec![copy(format!("Copy the {what}"), text)])
+            }
             Spot::Site(url) => {
                 let open = Pick::Effect(Effect::OpenUrl(url.clone()));
                 (
@@ -307,18 +271,16 @@ impl Shell {
                     self.keep(item, key.to_string(), window, cx);
                 }
             }
-            TabDo::Reload => self
-                .preview_of(pane)
-                .clone()
-                .update(cx, |preview, cx| preview.reload_tab(key, cx)),
+            TabDo::Reload => {
+                self.preview_of(pane).clone().update(cx, |preview, cx| preview.reload_tab(key, cx))
+            }
             TabDo::Move(to) => self
                 .preview_of(pane)
                 .clone()
                 .update(cx, |preview, cx| preview.shift_tab(key, to, true, cx)),
-            TabDo::Hide => self
-                .preview_of(pane)
-                .clone()
-                .update(cx, |preview, cx| preview.hide_tab(key, cx)),
+            TabDo::Hide => {
+                self.preview_of(pane).clone().update(cx, |preview, cx| preview.hide_tab(key, cx))
+            }
         }
     }
 }

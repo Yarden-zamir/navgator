@@ -135,11 +135,7 @@ impl Task<'_> {
         let path = path();
         let mut command = found(&self.command, &path).ok_or(End::Missing)?;
         command
-            .stdin(if self.input.is_empty() {
-                Stdio::null()
-            } else {
-                Stdio::piped()
-            })
+            .stdin(if self.input.is_empty() { Stdio::null() } else { Stdio::piped() })
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
             // So `stop` reaches everything that the program starts.
@@ -177,10 +173,8 @@ impl Task<'_> {
             let open = pipes.are_open();
             pipes.wait(if open { 20 } else { 1 });
             pipes.write();
-            if pipes.read(
-                |bytes| out.extend_from_slice(bytes),
-                |bytes| err.add(bytes, self.say),
-            ) && (self.enough)(&out)
+            if pipes.read(|bytes| out.extend_from_slice(bytes), |bytes| err.add(bytes, self.say))
+                && (self.enough)(&out)
             {
                 if ended.is_none() {
                     stop(&mut child);
@@ -322,11 +316,7 @@ impl Pipes {
             events,
             revents: 0,
         };
-        let mut all = [
-            ask(input, libc::POLLOUT),
-            ask(out, libc::POLLIN),
-            ask(err, libc::POLLIN),
-        ];
+        let mut all = [ask(input, libc::POLLOUT), ask(out, libc::POLLIN), ask(err, libc::POLLIN)];
         // SAFETY: the list has this many entries. An error only means that we
         // look earlier.
         unsafe { libc::poll(all.as_mut_ptr(), all.len() as libc::nfds_t, most) };
@@ -453,10 +443,7 @@ mod tests {
         assert!(!mine.expect("the code").contains(copies) && !git.contains(copies));
 
         let mut bare = Command::new("sh");
-        bare.arg("-c")
-            .env("A", "1")
-            .env_remove("B")
-            .current_dir("/");
+        bare.arg("-c").env("A", "1").env_remove("B").current_dir("/");
         let same = found(&bare, OsStr::new("/nowhere:/bin")).expect("it is there");
         assert_eq!(same.get_program(), "/bin/sh");
         assert_eq!(same.get_envs().count(), 2);
@@ -478,20 +465,13 @@ mod tests {
         let place = place.to_string_lossy();
         let said = sh("pwd -P", Some(&place), PATIENCE).expect("it works");
         assert_eq!(said.trim(), place);
-        let failed = sh(
-            "echo no; printf '\\033[31mbad\\033[0m tide' >&2; exit 3",
-            None,
-            PATIENCE,
-        );
+        let failed = sh("echo no; printf '\\033[31mbad\\033[0m tide' >&2; exit 3", None, PATIENCE);
         let problem = failed.expect_err("it fails");
         assert_eq!(problem.cause.as_deref(), Some("bad tide"));
         let gone = sh("true", Some("/no/such/folder"), PATIENCE);
         assert!(gone.expect_err("no folder").to_string().contains("gone"));
         let missing = output("no-such-tool", &[], None, &Cancel::default());
-        assert!(missing
-            .expect_err("no tool")
-            .to_string()
-            .contains("not installed"));
+        assert!(missing.expect_err("no tool").to_string().contains("not installed"));
     }
 
     #[test]
@@ -547,10 +527,7 @@ mod tests {
         };
         let long = (0..1 << 20).map(|n| (n % 251) as u8).collect::<Vec<_>>();
         assert!(task("cat", long.clone()).run().expect("it reads") == long);
-        assert!(task("true", long)
-            .run()
-            .expect("it reads nothing")
-            .is_empty());
+        assert!(task("true", long).run().expect("it reads nothing").is_empty());
     }
 
     #[test]

@@ -39,9 +39,7 @@ impl Address {
         }
         let is_name = |part: &str| {
             !part.is_empty()
-                && part
-                    .chars()
-                    .all(|ch| ch.is_ascii_alphanumeric() || "-_.".contains(ch))
+                && part.chars().all(|ch| ch.is_ascii_alphanumeric() || "-_.".contains(ch))
         };
         let short = text
             .split_once('/')
@@ -60,11 +58,7 @@ impl Address {
             if let (true, Some(owner), Some(name)) = (remote.host == "github.com", owner, name) {
                 let deeper = parts.next().is_some();
                 return Ok(Self {
-                    url: if deeper {
-                        format!("https://github.com/{owner}/{name}")
-                    } else {
-                        url
-                    },
+                    url: if deeper { format!("https://github.com/{owner}/{name}") } else { url },
                     owner: Some(owner.to_string()),
                     name: name.to_string(),
                 });
@@ -80,11 +74,7 @@ impl Address {
         if !url.starts_with('/') && !url.starts_with("file://") || name.is_empty() {
             return Err("This is no address of a repo".to_string());
         }
-        Ok(Self {
-            url,
-            owner: None,
-            name,
-        })
+        Ok(Self { url, owner: None, name })
     }
 }
 
@@ -105,19 +95,14 @@ pub fn target(
             return Err(("name", "Give it a name".to_string()));
         }
         if name.contains(['/', ':']) || name.starts_with('.') && name != ".github" {
-            return Err((
-                "name",
-                "A name has no slash and starts with no dot".to_string(),
-            ));
+            return Err(("name", "A name has no slash and starts with no dot".to_string()));
         }
         (None, name.to_string())
     };
     let path = match text("inside") {
         "" => settings.repo(near, owner.as_deref(), &name),
         inside => Some(
-            paths::full(inside)
-                .ok_or(("inside", "Start with / or ~/".to_string()))?
-                .join(&name),
+            paths::full(inside).ok_or(("inside", "Start with / or ~/".to_string()))?.join(&name),
         ),
     };
     let path = path.ok_or(("inside", "Say which folder it goes into".to_string()))?;
@@ -245,9 +230,7 @@ pub fn clone(
     let made = fill(&path, &title, |path| {
         let git = Git::at(path).until(cancel);
         if layout(settings, values) == NewLayout::Clone {
-            return git
-                .work(&["clone", "--progress", "--", url, "."], say)
-                .map(|_| ());
+            return git.work(&["clone", "--progress", "--", url, "."], say).map(|_| ());
         }
         git.read(&["init", "--bare", ".bare"])?;
         let bare = path.join(".bare");
@@ -260,9 +243,7 @@ pub fn clone(
         git.read(&["symbolic-ref", "HEAD", &format!("refs/heads/{branch}")])?;
         let folder = format!("../{}", branch.replace('/', "-"));
         let start = format!("origin/{branch}");
-        let args = [
-            "worktree", "add", "--track", "-b", &branch, "--", &folder, &start,
-        ];
+        let args = ["worktree", "add", "--track", "-b", &branch, "--", &folder, &start];
         git.work(&args, say).map(|_| ())
     })?;
     reconnect(&made)?;
@@ -294,11 +275,7 @@ pub fn create(
 
 /// The branch to start with after a fetch. An empty repo has none.
 fn default_branch(git: &Git) -> Result<Option<String>, Failed> {
-    let list = git.read(&[
-        "for-each-ref",
-        "--format=%(refname)",
-        "refs/remotes/origin/",
-    ])?;
+    let list = git.read(&["for-each-ref", "--format=%(refname)", "refs/remotes/origin/"])?;
     let names = list
         .lines()
         .filter_map(|name| name.strip_prefix("refs/remotes/origin/"))
@@ -317,10 +294,7 @@ fn default_branch(git: &Git) -> Result<Option<String>, Failed> {
     let head = head.unwrap_or_default();
     let head = head.trim().strip_prefix("refs/remotes/origin/");
     let usual = [head, Some("main"), Some("master")];
-    let found = usual
-        .into_iter()
-        .flatten()
-        .find(|name| names.contains(name));
+    let found = usual.into_iter().flatten().find(|name| names.contains(name));
     match (found, failed) {
         (Some(name), _) => Ok(Some(name.to_string())),
         // The remote answered, and it has no default branch.
@@ -335,9 +309,7 @@ fn default_branch(git: &Git) -> Result<Option<String>, Failed> {
 
 /// What the user calls the first branch.
 fn first_branch(git: &Git) -> String {
-    let name = git
-        .read(&["config", "init.defaultBranch"])
-        .unwrap_or_default();
+    let name = git.read(&["config", "init.defaultBranch"]).unwrap_or_default();
     match name.trim() {
         "" => "main".to_string(),
         name => name.to_string(),
@@ -366,19 +338,13 @@ mod tests {
 
     fn values(pairs: &[(&str, &str)]) -> Values {
         let pairs = pairs.iter();
-        pairs
-            .map(|(key, value)| (key.to_string(), value.to_string()))
-            .collect()
+        pairs.map(|(key, value)| (key.to_string(), value.to_string())).collect()
     }
 
     #[test]
     fn an_address_can_be_short_or_a_page() {
         for (text, url, owner) in [
-            (
-                "acorn/tidepool",
-                "https://github.com/acorn/tidepool",
-                Some("acorn"),
-            ),
+            ("acorn/tidepool", "https://github.com/acorn/tidepool", Some("acorn")),
             (
                 "https://github.com/acorn/tidepool/pull/7",
                 "https://github.com/acorn/tidepool",
@@ -390,17 +356,10 @@ mod tests {
                 Some("acorn"),
             ),
             ("/srv/tidepool.git", "/srv/tidepool.git", None),
-            (
-                "https://gitlab.com/a/b/tidepool",
-                "https://gitlab.com/a/b/tidepool",
-                Some("a/b"),
-            ),
+            ("https://gitlab.com/a/b/tidepool", "https://gitlab.com/a/b/tidepool", Some("a/b")),
         ] {
             let address = Address::read(text).expect(text);
-            assert_eq!(
-                (address.url.as_str(), address.owner.as_deref()),
-                (url, owner)
-            );
+            assert_eq!((address.url.as_str(), address.owner.as_deref()), (url, owner));
             assert_eq!(address.name, "tidepool", "{text}");
         }
         for text in ["", "tidepool", "--upload-pack=x", "a b"] {
@@ -434,10 +393,7 @@ mod tests {
             assert_eq!(repo.refs("refs/heads/"), ["refs/heads/main"]);
             assert!(repo.has_ref("refs/remotes/origin/feat/reef"));
             let again = clone(&settings, None, &values, &cancel, &|_| {});
-            assert!(again
-                .expect_err("it is there")
-                .to_string()
-                .contains("already"));
+            assert!(again.expect_err("it is there").to_string().contains("already"));
             assert!(files.join("README.md").is_file(), "it is untouched");
         }
     }
@@ -463,11 +419,7 @@ mod tests {
             let name = format!("refs/remotes/origin/{name}");
             desk.git_in(&bare, &["update-ref", "-d", &name]);
         };
-        let copy = [
-            "update-ref",
-            "refs/remotes/origin/tide",
-            "refs/remotes/origin/main",
-        ];
+        let copy = ["update-ref", "refs/remotes/origin/tide", "refs/remotes/origin/main"];
         desk.git_in(&bare, &copy);
         drop("main");
         assert!(default_branch(&git).is_err(), "nobody can say which");
@@ -503,13 +455,7 @@ mod tests {
                 ("inside", inside.to_str().expect("text")),
                 ("layout", layout),
             ]);
-            let result = clone(
-                &Settings::default(),
-                None,
-                &values,
-                &Cancel::default(),
-                &|_| {},
-            );
+            let result = clone(&Settings::default(), None, &values, &Cancel::default(), &|_| {});
             assert!(result.expect_err("no repo").cause.is_some());
             let left = fs::read_dir(&inside).expect("a folder").count();
             assert_eq!(left, 0, "{layout}");
@@ -561,12 +507,7 @@ mod tests {
             desk.commit(&files, "first");
             assert_eq!(desk.git_in(&files, &["branch", "--show-current"]), "main");
         }
-        let nowhere = create(
-            &Settings::default(),
-            None,
-            &values(&[("name", "x")]),
-            &|_| {},
-        );
+        let nowhere = create(&Settings::default(), None, &values(&[("name", "x")]), &|_| {});
         assert!(nowhere.is_err());
     }
 }

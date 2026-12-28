@@ -29,11 +29,7 @@ pub struct Memory {
 
 impl Memory {
     pub fn new(run: impl Fn(Job) + Send + Sync + 'static) -> Self {
-        Self {
-            files: Mutex::default(),
-            run: Box::new(run),
-            clock: Box::new(|| NOW),
-        }
+        Self { files: Mutex::default(), run: Box::new(run), clock: Box::new(|| NOW) }
     }
 
     /// Let the time go on, so that what was opened last comes first.
@@ -126,9 +122,7 @@ pub struct Demo {
 impl Default for Demo {
     fn default() -> Self {
         let items = include_str!("items.json");
-        Self {
-            items: serde_json::from_str(items).expect("the demo items are valid"),
-        }
+        Self { items: serde_json::from_str(items).expect("the demo items are valid") }
     }
 }
 
@@ -153,28 +147,18 @@ impl Plugin for Demo {
     }
 
     fn tabs(&self, _item: &Item) -> Vec<Tab> {
-        vec![Tab {
-            id: "about".to_string(),
-            title: "About".to_string(),
-            ..Tab::default()
-        }]
+        vec![Tab { id: "about".to_string(), title: "About".to_string(), ..Tab::default() }]
     }
 
     fn preview(&self, item: &Item, _tab: &str, sink: Sink<Doc>) {
-        let facts = item.facts.iter().map(|(key, value)| Fact {
-            icon: None,
-            text: format!("{key} {value}"),
-        });
+        let facts = item
+            .facts
+            .iter()
+            .map(|(key, value)| Fact { icon: None, text: format!("{key} {value}") });
         sink.put(Doc::of([
-            Block::Title {
-                text: item.name.clone(),
-            },
-            Block::Facts {
-                facts: facts.collect(),
-            },
-            Block::Note {
-                text: item.about.clone().unwrap_or_default(),
-            },
+            Block::Title { text: item.name.clone() },
+            Block::Facts { facts: facts.collect() },
+            Block::Note { text: item.about.clone().unwrap_or_default() },
         ]));
         sink.done(Ok(()));
     }
@@ -200,11 +184,7 @@ mod tests {
     fn search_a_repo_fold_it_and_go_on() {
         let host = host(|job| job());
         let catalog = host.catalog();
-        let mut ask = Ask {
-            text: "tide".to_string(),
-            now: NOW,
-            ..Ask::default()
-        };
+        let mut ask = Ask { text: "tide".to_string(), now: NOW, ..Ask::default() };
         let rows = |ask: &Ask| {
             View::of(&catalog, ask)
                 .rows

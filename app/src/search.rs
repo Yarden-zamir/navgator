@@ -85,11 +85,7 @@ impl Search {
         let mut text = self.text();
         if let Some(option) = self.options.first() {
             let word = option.range.clone();
-            if !self
-                .options
-                .iter()
-                .any(|one| one.text == text[word.clone()])
-            {
+            if !self.options.iter().any(|one| one.text == text[word.clone()]) {
                 text.replace_range(word, "");
             }
         }
@@ -106,9 +102,7 @@ impl Search {
 
     /// The text after `>`, which searches commands instead of items.
     pub fn command(&self) -> Option<&str> {
-        self.typed
-            .strip_prefix('>')
-            .filter(|_| self.chips.is_empty())
+        self.typed.strip_prefix('>').filter(|_| self.chips.is_empty())
     }
 
     /// Only the list calls this, and it reads the new text at once. An event
@@ -123,8 +117,7 @@ impl Search {
 
     fn set_typed(&mut self, typed: String, window: &mut Window, cx: &mut Context<Self>) {
         self.typed.clone_from(&typed);
-        self.input
-            .update(cx, |input, cx| input.set_value(typed, window, cx));
+        self.input.update(cx, |input, cx| input.set_value(typed, window, cx));
     }
 
     /// Add a filter, or take it away when it is there.
@@ -220,11 +213,7 @@ impl Search {
     /// Keys that the box needs before the list gets them.
     pub fn on_key(&mut self, chord: &Chord, window: &mut Window, cx: &mut Context<Self>) -> bool {
         let plain = chord.mods == Mods::default();
-        let cmd = chord.mods
-            == Mods {
-                cmd: true,
-                ..Mods::default()
-            };
+        let cmd = chord.mods == Mods { cmd: true, ..Mods::default() };
         let choosing = self.choosing();
         match chord.key.as_str() {
             "backspace" if self.typed.is_empty() && !self.chips.is_empty() && (plain || cmd) => {
@@ -258,12 +247,10 @@ impl Search {
         let palette = ui.palette;
         let rows = self.options.iter().enumerate().map(|(index, option)| {
             crate::components::row(("option", index), index == self.picked, true, &ui)
-                .child(
-                    match option.text.trim_start_matches('!').strip_prefix('#') {
-                        Some(name) => tag(name, false, &ui).into_any_element(),
-                        None => div().child(option.text.clone()).into_any_element(),
-                    },
-                )
+                .child(match option.text.trim_start_matches('!').strip_prefix('#') {
+                    Some(name) => tag(name, false, &ui).into_any_element(),
+                    None => div().child(option.text.clone()).into_any_element(),
+                })
                 .child(
                     div()
                         .flex_1()
@@ -332,9 +319,8 @@ impl Render for Search {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let ui = Ui::get(cx).clone();
         let palette = ui.palette;
-        let chips = (0..self.chips.len())
-            .map(|index| self.chip(index, &ui, cx))
-            .collect::<Vec<_>>();
+        let chips =
+            (0..self.chips.len()).map(|index| self.chip(index, &ui, cx)).collect::<Vec<_>>();
         div()
             .size_full()
             .min_w_0()
@@ -382,10 +368,7 @@ mod tests {
         assert_eq!(parts("#maps "), same("#maps", ""));
         assert_eq!(parts("tide #maps x"), same("#maps", "tide x"));
         assert_eq!(parts("lang: x"), same("", "lang: x"));
-        assert_eq!(
-            parts("@\"two words\" !is:fork "),
-            same("@\"two words\" !is:fork", "")
-        );
+        assert_eq!(parts("@\"two words\" !is:fork "), same("@\"two words\" !is:fork", ""));
         assert_eq!(parts("@\"two words"), same("", "@\"two words"));
         assert_eq!(parts("tide pool "), same("", "tide pool "));
     }

@@ -18,33 +18,13 @@ const DOWN: &str = "down";
 
 /// Environment, host, region and its services.
 const FLEET: &[(&str, &str, &str, &[&str])] = &[
-    (
-        "production",
-        "lantern-1",
-        "eu-west",
-        &["web", "worker", "postgres"],
-    ),
+    ("production", "lantern-1", "eu-west", &["web", "worker", "postgres"]),
     ("production", "lantern-2", "eu-west", &["web", "worker"]),
     ("production", "lantern-3", "us-east", &["web", "queue"]),
-    (
-        "production",
-        "gauge-1",
-        "eu-west",
-        &["ingest", "clickhouse"],
-    ),
-    (
-        "staging",
-        "buoy-1",
-        "eu-west",
-        &["web", "worker", "postgres"],
-    ),
+    ("production", "gauge-1", "eu-west", &["ingest", "clickhouse"]),
+    ("staging", "buoy-1", "eu-west", &["web", "worker", "postgres"]),
     ("staging", "buoy-2", "eu-west", &["queue"]),
-    (
-        "development",
-        "dinghy",
-        "home",
-        &["web", "postgres", "mailpit"],
-    ),
+    ("development", "dinghy", "home", &["web", "postgres", "mailpit"]),
     ("development", "raspberry", "home", &["mqtt", "lamp"]),
 ];
 
@@ -70,11 +50,7 @@ fn host(environment: &str, name: &str, region: &str) -> Item {
     item.icon = glyph("\u{f233}");
     item.tags = vec![region.to_string()];
     item.changed = Some(NOW - 600 - dice(&item, 40) as i64 * 7200);
-    for (key, value) in [
-        ("environment", environment),
-        ("region", region),
-        ("host", name),
-    ] {
+    for (key, value) in [("environment", environment), ("region", region), ("host", name)] {
         item.facts.insert(key.to_string(), value.to_string());
     }
     item
@@ -108,71 +84,44 @@ impl Fleet {
             items.extend(services.iter().map(|name| service(&host, name)));
             items.push(host);
         }
-        Self {
-            items: Arc::new(Mutex::new(items)),
-            later,
-        }
+        Self { items: Arc::new(Mutex::new(items)), later }
     }
 
     fn items(&self) -> Vec<Item> {
-        self.items
-            .lock()
-            .expect("no job panics with the lock")
-            .clone()
+        self.items.lock().expect("no job panics with the lock").clone()
     }
 
     fn status(&self, item: &Item) -> Doc {
         let down = item.is(DOWN);
-        let fact = |icon: &str, text: String| Fact {
-            icon: glyph(icon),
-            text,
-        };
+        let fact = |icon: &str, text: String| Fact { icon: glyph(icon), text };
         let mut blocks = vec![Block::Facts {
             facts: vec![
                 match down {
                     true => fact("\u{f071}", "down for 4 minutes".to_string()),
                     false => fact("\u{f00c}", format!("up for {} days", 3 + dice(item, 90))),
                 },
-                fact(
-                    "\u{f0ac}",
-                    item.facts.get("region").cloned().unwrap_or_default(),
-                ),
+                fact("\u{f0ac}", item.facts.get("region").cloned().unwrap_or_default()),
             ],
         }];
-        let bars = ["CPU", "Memory", "Disk"]
-            .iter()
-            .zip(1..)
-            .map(|(name, salt)| {
-                let used = if down {
-                    0
-                } else {
-                    8 + (dice(item, 97) * salt * 7) % 78
-                };
-                let full = used / 4;
-                let tone = match used {
-                    0..=59 => Tone::Good,
-                    60..=79 => Tone::Wait,
-                    _ => Tone::Bad,
-                };
-                let span = |text: String, tone| Span {
-                    text,
-                    tone,
-                    bold: false,
-                };
-                vec![
-                    span(format!("{name:<8}"), Tone::Quiet),
-                    span("█".repeat(full), tone),
-                    span("░".repeat(25 - full), Tone::Quiet),
-                    span(format!(" {used:>3} %"), Tone::Plain),
-                ]
-            });
-        blocks.push(Block::Lines {
-            lines: bars.collect(),
+        let bars = ["CPU", "Memory", "Disk"].iter().zip(1..).map(|(name, salt)| {
+            let used = if down { 0 } else { 8 + (dice(item, 97) * salt * 7) % 78 };
+            let full = used / 4;
+            let tone = match used {
+                0..=59 => Tone::Good,
+                60..=79 => Tone::Wait,
+                _ => Tone::Bad,
+            };
+            let span = |text: String, tone| Span { text, tone, bold: false };
+            vec![
+                span(format!("{name:<8}"), Tone::Quiet),
+                span("█".repeat(full), tone),
+                span("░".repeat(25 - full), Tone::Quiet),
+                span(format!(" {used:>3} %"), Tone::Plain),
+            ]
         });
+        blocks.push(Block::Lines { lines: bars.collect() });
         let all = self.items();
-        let inside = all
-            .iter()
-            .filter(|one| one.parent.as_ref() == Some(&item.id));
+        let inside = all.iter().filter(|one| one.parent.as_ref() == Some(&item.id));
         let rows = inside.map(|one| Row {
             icon: one.icon.clone(),
             text: one.name.clone(),
@@ -182,10 +131,7 @@ impl Fleet {
         });
         let rows = rows.collect::<Vec<_>>();
         if !rows.is_empty() {
-            blocks.push(Block::Rows {
-                title: Some("Services".to_string()),
-                rows,
-            });
+            blocks.push(Block::Rows { title: Some("Services".to_string()), rows });
         }
         Doc::of(blocks)
     }
@@ -193,19 +139,8 @@ impl Fleet {
 
 fn logs(item: &Item) -> Doc {
     let line = |time: &str, tone, text: &str| {
-        let quiet = Span {
-            text: format!("{time}  "),
-            tone: Tone::Quiet,
-            bold: false,
-        };
-        vec![
-            quiet,
-            Span {
-                text: text.to_string(),
-                tone,
-                bold: false,
-            },
-        ]
+        let quiet = Span { text: format!("{time}  "), tone: Tone::Quiet, bold: false };
+        vec![quiet, Span { text: text.to_string(), tone, bold: false }]
     };
     let lines = if item.is(DOWN) {
         vec![
@@ -217,11 +152,7 @@ fn logs(item: &Item) -> Doc {
     } else {
         vec![
             line("03:15:40", Tone::Plain, "GET /tides/north-quay 200 in 4 ms"),
-            line(
-                "03:15:41",
-                Tone::Plain,
-                "GET /tides/lamp-island 200 in 3 ms",
-            ),
+            line("03:15:41", Tone::Plain, "GET /tides/lamp-island 200 in 3 ms"),
             line("03:15:47", Tone::Wait, "GET /moon 429, slow down"),
             line("03:15:52", Tone::Good, "health check passed"),
         ]
@@ -254,10 +185,9 @@ impl Plugin for Fleet {
 
     fn tabs(&self, item: &Item) -> Vec<Tab> {
         match item.kind.as_str() {
-            "host" | "service" => vec![
-                tab("status", "Status", "\u{f21e}", 60),
-                tab("logs", "Logs", "\u{f0f6}", 50),
-            ],
+            "host" | "service" => {
+                vec![tab("status", "Status", "\u{f21e}", 60), tab("logs", "Logs", "\u{f0f6}", 50)]
+            }
             kind::GROUP if item.path.is_none() => vec![tab("status", "Overview", "\u{f0ca}", 60)],
             _ => Vec::new(),
         }
@@ -268,9 +198,7 @@ impl Plugin for Fleet {
             "logs" => logs(item),
             _ if item.kind == kind::GROUP => {
                 let all = self.items();
-                let hosts = all
-                    .iter()
-                    .filter(|one| one.parent.as_ref() == Some(&item.id));
+                let hosts = all.iter().filter(|one| one.parent.as_ref() == Some(&item.id));
                 Doc::of([Block::Rows {
                     title: Some("Hosts".to_string()),
                     rows: hosts
@@ -327,17 +255,9 @@ impl Plugin for Fleet {
         ];
         if item.kind == "service" {
             actions.push(Action {
-                confirm: Some(format!(
-                    "Restart {}? It is away for some seconds.",
-                    item.name
-                )),
+                confirm: Some(format!("Restart {}? It is away for some seconds.", item.name)),
                 stay: true,
-                ..ranked(
-                    "restart",
-                    "Restart",
-                    "\u{f021}",
-                    if item.is(DOWN) { 95 } else { 80 },
-                )
+                ..ranked("restart", "Restart", "\u{f021}", if item.is(DOWN) { 95 } else { 80 })
             });
         }
         actions
@@ -369,12 +289,8 @@ impl Plugin for Fleet {
     }
 
     fn run(&self, item: Option<&Item>, action: &str, values: &Values, sink: Sink<Step>) {
-        let get = |key: &str| {
-            values
-                .get(key)
-                .map(|text| text.trim().to_string())
-                .unwrap_or_default()
-        };
+        let get =
+            |key: &str| values.get(key).map(|text| text.trim().to_string()).unwrap_or_default();
         let items = Arc::clone(&self.items);
         if action == "add" {
             let new = host(&get("environment"), &get("host"), "home");
@@ -387,12 +303,7 @@ impl Plugin for Fleet {
                     items.push(group);
                 }
                 items.push(new);
-                Outcome {
-                    say: "The host is in the list".to_string(),
-                    select,
-                    changed,
-                    then: None,
-                }
+                Outcome { say: "The host is in the list".to_string(), select, changed, then: None }
             });
         }
         let Some(item) = item else {
@@ -432,10 +343,7 @@ impl Plugin for Fleet {
             "copy" => Effect::Copy(host),
             _ => return sink.done(Err(Problem::new("This action does not fit the item"))),
         };
-        sink.put(Step::Finished(Outcome {
-            then: Some(then),
-            ..Outcome::default()
-        }));
+        sink.put(Step::Finished(Outcome { then: Some(then), ..Outcome::default() }));
         sink.done(Ok(()));
     }
 
@@ -444,19 +352,12 @@ impl Plugin for Fleet {
         if action != "add" || get("host").is_empty() {
             return Outlook::default();
         }
-        let taken = self
-            .items()
-            .iter()
-            .any(|item| item.id.as_str() == format!("ssh:{}", get("host")));
+        let taken =
+            self.items().iter().any(|item| item.id.as_str() == format!("ssh:{}", get("host")));
         Outlook {
             result: format!("{} / {}", get("environment"), get("host")),
             wrong: taken
-                .then(|| {
-                    (
-                        "host".to_string(),
-                        "This host is already in the list".to_string(),
-                    )
-                })
+                .then(|| ("host".to_string(), "This host is already in the list".to_string()))
                 .into_iter()
                 .collect(),
         }

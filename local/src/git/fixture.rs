@@ -16,10 +16,7 @@ impl Desk {
         let folder = tempfile::tempdir().expect("a folder");
         // The temp folder of a Mac is behind a link.
         let root = folder.path().canonicalize().expect("it exists");
-        Self {
-            _folder: folder,
-            root,
-        }
+        Self { _folder: folder, root }
     }
 
     pub fn path(&self, name: &str) -> PathBuf {
@@ -35,11 +32,8 @@ impl Desk {
 
     /// Run git without the config of the user.
     pub fn git_in(&self, folder: &Path, args: &[&str]) -> String {
-        let folder = if folder.join(".bare").is_dir() {
-            folder.join(".bare")
-        } else {
-            folder.to_path_buf()
-        };
+        let folder =
+            if folder.join(".bare").is_dir() { folder.join(".bare") } else { folder.to_path_buf() };
         let output = Command::new("git")
             .args(["-c", "user.name=Navgator Test"])
             .args(["-c", "user.email=navgator@example.invalid"])
@@ -55,9 +49,7 @@ impl Desk {
             .expect("git runs");
         let error = String::from_utf8_lossy(&output.stderr);
         assert!(output.status.success(), "git {args:?}: {error}");
-        String::from_utf8_lossy(&output.stdout)
-            .trim_end()
-            .to_string()
+        String::from_utf8_lossy(&output.stdout).trim_end().to_string()
     }
 
     /// Change a file and commit it.
@@ -93,18 +85,8 @@ impl Desk {
         let from = "from refs/heads/main\n";
         let stream = [
             commit("refs/heads/main", "start", "", &first.concat()),
-            commit(
-                "refs/heads/feat/reef",
-                "reef",
-                from,
-                &file("file.txt", "reef"),
-            ),
-            commit(
-                "refs/pull/7/head",
-                "proposal",
-                from,
-                &file("file.txt", "proposal"),
-            ),
+            commit("refs/heads/feat/reef", "reef", from, &file("file.txt", "reef")),
+            commit("refs/pull/7/head", "proposal", from, &file("file.txt", "proposal")),
         ];
         let stream_file = self.path("stream");
         fs::write(&stream_file, stream.concat()).expect("written");
@@ -146,16 +128,7 @@ impl Desk {
         self.git_in(&path, &["config", &key, &url]);
         self.git_in(&path, &["remote", "add", "origin", &url]);
         self.git_in(&path, &["fetch", "-q", "origin"]);
-        let args = [
-            "worktree",
-            "add",
-            "-q",
-            "--track",
-            "-b",
-            "main",
-            "../main",
-            "origin/main",
-        ];
+        let args = ["worktree", "add", "-q", "--track", "-b", "main", "../main", "origin/main"];
         self.git_in(&path, &args);
         path
     }

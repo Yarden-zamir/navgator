@@ -106,18 +106,13 @@ impl Editor {
     /// The entry as the config had it, without what only the form needs.
     fn was(&self) -> Value {
         let own = self.old.iter().filter(|(key, _)| !key.starts_with('#'));
-        own.map(|(key, value)| (key.clone(), value.clone()))
-            .collect()
+        own.map(|(key, value)| (key.clone(), value.clone())).collect()
     }
 
     pub(super) fn save_plugin(&self, id: &str, cx: &mut Context<Self>) -> Result<(), Problem> {
         self.edits.change(&format!("Settings of {id}"), |now| {
             let plugins = now.part("plugins")?;
-            let mut entry = plugins
-                .get(id)
-                .and_then(Value::as_object)
-                .cloned()
-                .unwrap_or_default();
+            let mut entry = plugins.get(id).and_then(Value::as_object).cloned().unwrap_or_default();
             self.fields.patch(&mut entry, cx);
             if entry.is_empty() {
                 plugins.remove(id);
@@ -130,11 +125,7 @@ impl Editor {
 
     pub(super) fn make_plugin(&self, cx: &mut Context<Self>) -> Result<(), Problem> {
         let name = self.text("id", cx);
-        let id = if starter::valid_id(&name) {
-            name
-        } else {
-            slug(&name)
-        };
+        let id = if starter::valid_id(&name) { name } else { slug(&name) };
         let world = self.host.world();
         let folder = starter::create(world.as_ref(), &id)?;
         let path = world.path(navgator_core::world::Place::Config, &folder);
@@ -163,18 +154,12 @@ impl Editor {
 
     /// The keys that the user gave and took, for the `[keys]` of the config.
     fn change_keys(&self, id: &str, now: &mut Now) -> Result<(), Problem> {
-        let Some(field) = self
-            .fields
-            .all
-            .iter()
-            .find(|one| one.plan.shape == Shape::Keys)
-        else {
+        let Some(field) = self.fields.all.iter().find(|one| one.plan.shape == Shape::Keys) else {
             return Ok(());
         };
         let chords = |value: Option<&Value>| {
             let all = value.and_then(Value::as_array).into_iter().flatten();
-            all.filter_map(|key| key.as_str()?.parse::<Chord>().ok())
-                .collect::<Vec<_>>()
+            all.filter_map(|key| key.as_str()?.parse::<Chord>().ok()).collect::<Vec<_>>()
         };
         let before = chords(self.old.get(&field.plan.key));
         let after = chords(Some(&field.value));

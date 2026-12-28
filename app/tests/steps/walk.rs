@@ -16,10 +16,7 @@ pub fn first_look(ui: &mut Ui) {
 
 pub fn fold_and_go_on(ui: &mut Ui) {
     ui.text("t");
-    let next = ui
-        .rows()
-        .into_iter()
-        .filter(|row| !row.starts_with(' ') && !row.starts_with('+'));
+    let next = ui.rows().into_iter().filter(|row| !row.starts_with(' ') && !row.starts_with('+'));
     let repos = next.collect::<Vec<_>>();
     assert!(repos.len() > 2, "{repos:?}");
     assert_eq!(ui.selected(), repos[0]);
@@ -71,17 +68,11 @@ pub fn fold_all(ui: &mut Ui) {
 pub fn groups(ui: &mut Ui) {
     ui.keys("cmd-g cmd-up");
     let rows = ui.rows();
-    let at = rows
-        .iter()
-        .position(|row| row == "acorn")
-        .expect("the owner");
+    let at = rows.iter().position(|row| row == "acorn").expect("the owner");
     assert!(ui.host.config().list.group);
     ui.with(|shell, _, cx| shell.list.update(cx, |list, cx| list.select(at, cx)));
     ui.keys("enter");
-    assert!(
-        ui.rows().iter().any(|row| row == "  tidepool"),
-        "enter unfolds a group"
-    );
+    assert!(ui.rows().iter().any(|row| row == "  tidepool"), "enter unfolds a group");
     assert!(ui.visible() && ui.plugin.ran.lock().unwrap().is_empty());
     ui.shot("groups");
     ui.keys("cmd-g");
@@ -91,25 +82,13 @@ pub fn groups(ui: &mut Ui) {
 pub fn stands_for(ui: &mut Ui) {
     let target =
         |ui: &mut Ui| ui.with(|shell, _, _| shell.target.as_ref().map(|item| item.name.clone()));
-    assert_eq!(
-        target(ui).as_deref(),
-        Some("moon-phase"),
-        "what the row names"
-    );
+    assert_eq!(target(ui).as_deref(), Some("moon-phase"), "what the row names");
     ui.keys("right");
-    assert_eq!(
-        target(ui).as_deref(),
-        Some("tidepool"),
-        "unfolded, it is itself"
-    );
+    assert_eq!(target(ui).as_deref(), Some("tidepool"), "unfolded, it is itself");
     ui.fresh();
     ui.text("lantern");
     assert!(ui.rows().len() > 1, "the search unfolds it");
-    assert_eq!(
-        target(ui).as_deref(),
-        Some("dark-paper"),
-        "Enter opens the same"
-    );
+    assert_eq!(target(ui).as_deref(), Some("dark-paper"), "Enter opens the same");
 }
 
 pub fn news(ui: &mut Ui) {
@@ -141,17 +120,11 @@ pub fn chips(ui: &mut Ui) {
 
 pub fn completions(ui: &mut Ui) {
     ui.text("#m");
-    assert!(
-        ui.rows().len() > 5,
-        "an unfinished filter does not empty the list"
-    );
+    assert!(ui.rows().len() > 5, "an unfinished filter does not empty the list");
     ui.keys("backspace");
     let options = ui.with(|shell, _, cx| {
         let options = &shell.list.read(cx).search.read(cx).options;
-        options
-            .iter()
-            .map(|one| one.text.clone())
-            .collect::<Vec<_>>()
+        options.iter().map(|one| one.text.clone()).collect::<Vec<_>>()
     });
     assert!(options.len() > 2, "{options:?}");
     let row = ui.selected();
@@ -182,11 +155,7 @@ pub fn live_search(ui: &mut Ui) {
     ui.text("whale");
     ui.wait(std::time::Duration::from_millis(400));
     ui.settle();
-    assert_eq!(
-        *ui.plugin.searches.lock().unwrap(),
-        ["whale"],
-        "once, at the end"
-    );
+    assert_eq!(*ui.plugin.searches.lock().unwrap(), ["whale"], "once, at the end");
     assert_eq!(ui.selected(), "whale-song");
     ui.keys("escape");
     ui.settle();
@@ -214,8 +183,7 @@ pub fn hover_buttons(_: &mut Ui) {
     let hovered = |ui: &mut Ui| ui.with(|shell, _, cx| shell.list.read(cx).hovered);
     let to = |ui: &mut Ui, x: f32, row: f32| {
         let at = point(px(x), px(36. + 4. + 24.5 * (row + 0.5)));
-        ui.cx
-            .simulate_mouse_move(ui.window, at, None, Modifiers::default());
+        ui.cx.simulate_mouse_move(ui.window, at, None, Modifiers::default());
         ui.settle();
     };
     // The end of a row, where the time or the buttons are.
@@ -283,8 +251,7 @@ pub fn clicks(ui: &mut Ui) {
     ui.keys("backspace");
     let at = gpui::point(gpui::px(x), gpui::px(y));
     let window = ui.window;
-    ui.cx
-        .simulate_mouse_down(window, at, MouseButton::Right, Modifiers::default());
+    ui.cx.simulate_mouse_down(window, at, MouseButton::Right, Modifiers::default());
     ui.settle();
     assert_eq!(ui.above(), "menu");
     ui.keys("escape");
@@ -302,8 +269,7 @@ pub fn menus(ui: &mut Ui) {
     let press = |ui: &mut Ui, x: f32, y: f32| {
         let at = point(px(x), px(y));
         let window = ui.window;
-        ui.cx
-            .simulate_mouse_down(window, at, MouseButton::Right, Modifiers::default());
+        ui.cx.simulate_mouse_down(window, at, MouseButton::Right, Modifiers::default());
         ui.settle();
     };
     press(ui, 200., 36. + 4. + 24.5 * 1.5);
@@ -342,8 +308,7 @@ pub fn low_menu(_: &mut Ui) {
     for (x, y) in [(8., 300.), (463., 300.), (200., 54.)] {
         let window = ui.window;
         let at = point(px(x), px(y));
-        ui.cx
-            .simulate_mouse_down(window, at, MouseButton::Right, Modifiers::default());
+        ui.cx.simulate_mouse_down(window, at, MouseButton::Right, Modifiers::default());
         ui.settle();
         assert_eq!(ui.above(), "menu");
         // Up from the first one is the last one.
@@ -371,10 +336,7 @@ pub fn from_the_preview(ui: &mut Ui) {
     ui.text("l");
     assert_eq!((pane(ui), ui.query().as_str()), (PaneId::List, "kettl"));
     ui.text("e");
-    assert_eq!(
-        (ui.query().as_str(), ui.selected().as_str()),
-        ("kettle", "kettle")
-    );
+    assert_eq!((ui.query().as_str(), ui.selected().as_str()), ("kettle", "kettle"));
     // Copy takes the path, unless some of the text is selected.
     let copied = |ui: &mut Ui| {
         ui.effects();

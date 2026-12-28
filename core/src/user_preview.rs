@@ -21,9 +21,7 @@ const PROGRAM: &str = "run";
 impl UserPreview {
     fn command(&self, item: &Item) -> Option<Vec<String>> {
         let parts = self.run.iter();
-        parts
-            .map(|part| fill(part, Some(item), &Values::new()))
-            .collect()
+        parts.map(|part| fill(part, Some(item), &Values::new())).collect()
     }
 
     /// The item has everything that the texts ask for.
@@ -50,9 +48,7 @@ impl UserPreview {
         let (program, args) = command.split_first().ok_or_else(missing)?;
         // A file has no inside; its program runs in the usual place.
         let folder = item.path.as_deref().filter(|_| item.kind != kind::FILE);
-        world
-            .output(program, args, folder, cancel)
-            .map(|text| show(&text))
+        world.output(program, args, folder, cancel).map(|text| show(&text))
     }
 }
 
@@ -70,21 +66,10 @@ fn show(text: &str) -> Doc {
     let start = text.trim_start();
     if start.starts_with("# ") || start.starts_with("## ") {
         let text = text.to_string();
-        return Doc::of([Block::Markdown {
-            text,
-            base: None,
-            pictures: None,
-        }]);
+        return Doc::of([Block::Markdown { text, base: None, pictures: None }]);
     }
-    let lines = text.lines().map(|line| {
-        vec![Span {
-            text: line.to_string(),
-            ..Span::default()
-        }]
-    });
-    Doc::of([Block::Lines {
-        lines: lines.collect(),
-    }])
+    let lines = text.lines().map(|line| vec![Span { text: line.to_string(), ..Span::default() }]);
+    Doc::of([Block::Lines { lines: lines.collect() }])
 }
 
 /// The form for a new preview, filled in for this item.
@@ -148,10 +133,7 @@ pub(crate) fn places(item: &Item) -> Vec<Suggestion> {
         place(format!("kind:{}", item.kind), "All of its kind"),
     ];
     if let Some(lang) = item.facts.get("lang") {
-        places.push(place(
-            format!("lang:{}", lang.to_lowercase()),
-            "Its language",
-        ));
+        places.push(place(format!("lang:{}", lang.to_lowercase()), "Its language"));
     }
     let tags = item.tags.iter();
     places.extend(tags.map(|tag| place(format!("#{tag}"), "Its tag")));
@@ -165,11 +147,7 @@ fn read(values: &Values) -> UserPreview {
         title: get("title").to_string(),
         when: get("when").to_string(),
         site: site.then(|| get(SITE).to_string()),
-        run: if site {
-            Vec::new()
-        } else {
-            words(get(PROGRAM))
-        },
+        run: if site { Vec::new() } else { words(get(PROGRAM)) },
         ..UserPreview::default()
     }
 }
@@ -181,10 +159,8 @@ pub(crate) fn outlook(item: Option<&Item>, values: &Values) -> Outlook {
         Some(site) => (SITE, vec![site.clone()]),
         None => (PROGRAM, preview.run.clone()),
     };
-    let filled = parts
-        .iter()
-        .map(|part| fill(part, item, &Values::new()))
-        .collect::<Option<Vec<_>>>();
+    let filled =
+        parts.iter().map(|part| fill(part, item, &Values::new())).collect::<Option<Vec<_>>>();
     match filled {
         Some(filled) => outlook.result = filled.join(" "),
         None => {
@@ -374,14 +350,8 @@ mod tests {
         assert!(
             matches!(show("a  b\nc").blocks[0], Block::Lines { ref lines } if lines.len() == 2)
         );
-        assert!(matches!(
-            show("\n# Title\ntext").blocks[0],
-            Block::Markdown { .. }
-        ));
+        assert!(matches!(show("\n# Title\ntext").blocks[0], Block::Markdown { .. }));
         assert!(matches!(show(" \n").blocks[0], Block::Note { .. }));
-        assert_eq!(
-            words(r#"a 'b c' "d \" e"f \g ''"#),
-            ["a", "b c", "d \" ef", "g", ""]
-        );
+        assert_eq!(words(r#"a 'b c' "d \" e"f \g ''"#), ["a", "b c", "d \" ef", "g", ""]);
     }
 }

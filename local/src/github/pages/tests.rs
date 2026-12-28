@@ -13,8 +13,7 @@ fn item(kind: &str) -> Item {
     let mut item = Item::new(ItemId::path("/code/tidepool"), kind, "tidepool");
     item.url = Some("https://github.com/acorn/tidepool".to_string());
     item.about = Some("From the list".to_string());
-    item.facts
-        .insert("branch".to_string(), "feat/moon".to_string());
+    item.facts.insert("branch".to_string(), "feat/moon".to_string());
     item
 }
 
@@ -29,12 +28,7 @@ fn room() -> Room {
     let tape = Tape::default();
     let (api, desk) = desk(&tape);
     let pictures = tempfile::tempdir().expect("a folder");
-    Room {
-        tape,
-        api,
-        desk,
-        pictures,
-    }
+    Room { tape, api, desk, pictures }
 }
 
 impl Room {
@@ -83,26 +77,15 @@ fn the_page_shows_what_is_known_and_grows() {
         "default_branch": "main", "topics": ["sea"], "homepage": "tides.example.com",
         "license": {"spdx_id": "MIT"}, "private": false});
     room.tape.on(REPO, answer(repo));
-    room.tape.on(
-        &format!("{REPO}/readme"),
-        answer(readme("# Tides\n![a](x.png)")),
-    );
+    room.tape.on(&format!("{REPO}/readme"), answer(readme("# Tides\n![a](x.png)")));
     let heard = room.look(&item("repo"), PAGE);
     assert_eq!(heard.end(), &Ok(()));
-    assert!(
-        words(&heard.items[0]).contains("From the list"),
-        "before any answer"
-    );
+    assert!(words(&heard.items[0]).contains("From the list"), "before any answer");
     assert_eq!(heard.items.len(), 3, "each answer shows when it is here");
     let last = words(&heard.items[2]);
-    for word in [
-        "acorn/tidepool",
-        "Tide charts",
-        "MIT",
-        "#sea",
-        "tides.example.com",
-        "/raw/main/x.png",
-    ] {
+    for word in
+        ["acorn/tidepool", "Tide charts", "MIT", "#sea", "tides.example.com", "/raw/main/x.png"]
+    {
         assert!(last.contains(word), "{word} is in {last}");
     }
     // The next time it is all there at once, and young: no question.
@@ -116,8 +99,7 @@ fn the_page_shows_what_is_known_and_grows() {
     assert_eq!((later.items.len(), room.tape.calls().len()), (1, 2));
     // Without a connection the page stays, with the reason.
     room.desk.wait(100);
-    room.tape
-        .break_with(Some(Broken::Network("offline".to_string())));
+    room.tape.break_with(Some(Broken::Network("offline".to_string())));
     let broken = room.look(&item("repo"), PAGE);
     assert_eq!(broken.items[0], again.items[0]);
     assert_eq!(broken.end(), &Ok(()), "what is known is no failure");
@@ -132,10 +114,7 @@ fn used_up(room: &Room, paths: &[String]) {
     for path in paths {
         let until = until.clone();
         room.tape.on(path, move |_| {
-            let mut reply = reply(
-                403,
-                r#"{"message":"API rate limit exceeded for user ID 1."}"#,
-            );
+            let mut reply = reply(403, r#"{"message":"API rate limit exceeded for user ID 1."}"#);
             reply.heads = vec![
                 ("x-ratelimit-remaining".to_string(), "0".to_string()),
                 ("x-ratelimit-reset".to_string(), until.clone()),
@@ -178,14 +157,7 @@ fn the_page_and_the_checks_have_a_second_way() {
     let heard = room.look(&item("repo"), PAGE);
     assert_eq!(heard.end(), &Ok(()));
     let last = words(heard.items.last().expect("a page"));
-    for word in [
-        "Tide charts",
-        "MIT",
-        "#sea",
-        "\"3\"",
-        "# Tides",
-        "/raw/main/x.png",
-    ] {
+    for word in ["Tide charts", "MIT", "#sea", "\"3\"", "# Tides", "/raw/main/x.png"] {
         assert!(last.contains(word), "{word} is in {last}");
     }
     assert!(!last.contains("no more requests"), "{last}");
@@ -205,10 +177,7 @@ fn with_both_ways_closed_the_page_says_so_quietly() {
     assert_eq!(heard.end(), &Ok(()));
     let last = words(heard.items.last().expect("a page"));
     assert!(last.contains("From the list"), "{last}");
-    assert!(
-        last.contains("GitHub takes no more requests for 38 minutes\""),
-        "{last}"
-    );
+    assert!(last.contains("GitHub takes no more requests for 38 minutes\""), "{last}");
     // A list that nobody has seen yet cannot show anything else.
     assert!(room.look(&item("repo"), PULLS).end().is_err());
 }
@@ -228,26 +197,18 @@ fn pictures_of_a_private_repo_come_from_the_disk() {
     let room = room();
     room.tape.on(REPO, answer(json!({"private": true})));
     let text = "![a](docs/tide.png) ![b](gone.png)";
-    room.tape
-        .on(&format!("{REPO}/readme"), answer(readme(text)));
-    room.tape
-        .on("repos/acorn/tidepool/contents/docs/tide.png", |call| {
-            assert_eq!(call.accept, Some("application/vnd.github.raw"));
-            reply(200, "picture")
-        });
+    room.tape.on(&format!("{REPO}/readme"), answer(readme(text)));
+    room.tape.on("repos/acorn/tidepool/contents/docs/tide.png", |call| {
+        assert_eq!(call.accept, Some("application/vnd.github.raw"));
+        reply(200, "picture")
+    });
     let heard = room.look(&item("repo"), PAGE);
     assert_eq!(heard.end(), &Ok(()));
     let last = words(heard.items.last().expect("a page"));
     let start = last.find("file://").expect("a picture on this disk") + 7;
     let end = start + last[start..].find(')').expect("the end of the link");
-    assert_eq!(
-        fs::read_to_string(&last[start..end]).expect("the file"),
-        "picture"
-    );
-    assert!(
-        last.contains("/raw/main/gone.png"),
-        "a missing one stays as it is"
-    );
+    assert_eq!(fs::read_to_string(&last[start..end]).expect("the file"), "picture");
+    assert!(last.contains("/raw/main/gone.png"), "a missing one stays as it is");
 }
 
 fn pull(number: u64, more: Value) -> Value {
@@ -290,19 +251,11 @@ fn the_pull_request_of_the_branch_comes_first() {
     assert_eq!(heard.end(), &Ok(()));
     let rows = rows(&heard.items[0]);
     let titles = rows.iter().map(|(title, rows)| (*title, rows.len()));
-    let expected = [
-        (Some("This branch"), 1),
-        (Some("Yours"), 1),
-        (Some("Open"), 1),
-        (None, 1),
-    ];
+    let expected = [(Some("This branch"), 1), (Some("Yours"), 1), (Some("Open"), 1), (None, 1)];
     assert_eq!(titles.collect::<Vec<_>>(), expected);
     let first = rows[0].1[0];
     assert_eq!((first.text.as_str(), first.tone), ("#4 Moon", Tone::Bad));
-    assert_eq!(
-        first.about.as_deref(),
-        Some("checks fail · approved · bo · 2h")
-    );
+    assert_eq!(first.about.as_deref(), Some("checks fail · approved · bo · 2h"));
     assert_eq!(rows[1].1[0].about.as_deref(), Some("draft · bo · 2h"));
     assert_eq!(rows[3].1[0].text, "42 more on GitHub");
     let asked = room.tape.calls()[0].body.clone().expect("a question");
@@ -326,8 +279,7 @@ fn issues_show_or_say_why_not() {
     let rows = rows(&heard.items[0]);
     assert_eq!(rows[0].1[0].about.as_deref(), Some("bug · 1 comment · 2h"));
     room.desk.wait(100);
-    room.tape
-        .on("graphql", with(json!({"hasIssuesEnabled": false})));
+    room.tape.on("graphql", with(json!({"hasIssuesEnabled": false})));
     let heard = room.look(&item("repo"), ISSUES);
     assert!(words(&heard.items[1]).contains("no issues page"));
 }
@@ -348,19 +300,13 @@ fn failed_checks_come_first() {
     ]});
     let states =
         json!({"statuses": [{"state": "success", "context": "deploy", "description": "ok"}]});
-    room.tape
-        .on(&format!("{commit}/check-runs?per_page=100"), answer(runs));
-    room.tape
-        .on(&format!("{commit}/status?per_page=100"), answer(states));
+    room.tape.on(&format!("{commit}/check-runs?per_page=100"), answer(runs));
+    room.tape.on(&format!("{commit}/status?per_page=100"), answer(states));
     let heard = room.look(&item("worktree"), CHECKS);
     assert_eq!(heard.end(), &Ok(()));
     let rows = rows(&heard.items[0]);
     assert_eq!(rows[1].1[0].text, "100 more on GitHub");
-    let names = rows[0]
-        .1
-        .iter()
-        .map(|row| row.text.as_str())
-        .collect::<Vec<_>>();
+    let names = rows[0].1.iter().map(|row| row.text.as_str()).collect::<Vec<_>>();
     assert_eq!(names, ["test", "lint", "fmt", "deploy", "docs"]);
     assert_eq!(rows[0].1[0].about.as_deref(), Some("2m 5s"));
     let all = words(&heard.items[0]);
@@ -399,11 +345,7 @@ fn an_owner_shows_its_latest_repos() {
     let all = words(&heard.items[0]);
     assert!(all.contains("Trees") && all.contains("80 repos"), "{all}");
     let url = Link::Url("https://github.com/acorn/tidepool".to_string());
-    assert_eq!(
-        rows(&heard.items[0])[0].1[0].to,
-        Some(url),
-        "it is not in the list"
-    );
+    assert_eq!(rows(&heard.items[0])[0].1[0].to, Some(url), "it is not in the list");
 }
 
 #[test]

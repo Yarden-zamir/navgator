@@ -44,11 +44,7 @@ impl Options {
             Some(path) => path.to_string_lossy().into_owned(),
             None => text.trim_matches('/').to_string(),
         });
-        Ok(Self {
-            path,
-            depth: entry.depth,
-            hide: hide.collect(),
-        })
+        Ok(Self { path, depth: entry.depth, hide: hide.collect() })
     }
 
     pub fn schema() -> Value {
@@ -60,11 +56,7 @@ impl Options {
 
     /// Look a few levels into this folder.
     pub fn below(path: PathBuf, depth: usize) -> Self {
-        Self {
-            path,
-            depth: Some(depth),
-            hide: Vec::new(),
-        }
+        Self { path, depth: Some(depth), hide: Vec::new() }
     }
 
     pub fn hides(&self, path: &Path, name: &str) -> bool {

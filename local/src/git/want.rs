@@ -71,9 +71,8 @@ impl Want {
         }
         let mut names = Vec::from_iter(repo.remote_name());
         names.extend(repo.remote_names());
-        let found = names
-            .iter()
-            .find_map(|remote| Some((remote.to_string(), there(remote, &branch)?)));
+        let found =
+            names.iter().find_map(|remote| Some((remote.to_string(), there(remote, &branch)?)));
         Ok(match found {
             Some((remote, branch)) => Self::Remote { remote, branch },
             None => Self::New(branch),
@@ -99,10 +98,9 @@ impl Want {
         };
         let name = format!("refs/heads/{branch}");
         match git.read(&["ls-remote", "--heads", remote, &name]) {
-            Ok(found) if found.contains(&name) => Self::Remote {
-                remote: remote.to_string(),
-                branch: branch.clone(),
-            },
+            Ok(found) if found.contains(&name) => {
+                Self::Remote { remote: remote.to_string(), branch: branch.clone() }
+            }
             // Without a network, what this disk knows has to do.
             _ => self,
         }
@@ -118,19 +116,14 @@ fn pull_number(text: &str) -> Option<u64> {
     if !text.starts_with("https://") {
         return None;
     }
-    let (_, rest) = text
-        .split_once("/pull/")
-        .or_else(|| text.split_once("/merge_requests/"))?;
+    let (_, rest) = text.split_once("/pull/").or_else(|| text.split_once("/merge_requests/"))?;
     number(rest.split(['/', '?', '#']).next()?)
 }
 
 /// The rules of `git check-ref-format`.
 fn check(branch: &str) -> Result<(), String> {
     let bad = |what: &str| Err(format!("A branch name cannot {what}"));
-    if let Some(ch) = branch
-        .chars()
-        .find(|ch| ch.is_control() || "~^:?*[\\".contains(*ch))
-    {
+    if let Some(ch) = branch.chars().find(|ch| ch.is_control() || "~^:?*[\\".contains(*ch)) {
         return bad(&format!("have {ch:?}"));
     }
     if branch.starts_with('-') {
@@ -163,34 +156,24 @@ mod tests {
     #[test]
     fn a_text_means_what_a_person_means() {
         let desk = Desk::new();
-        for path in [
-            desk.clone_of("acorn/tidepool"),
-            desk.container_of("acorn/lantern"),
-        ] {
+        for path in [desk.clone_of("acorn/tidepool"), desk.container_of("acorn/lantern")] {
             let repo = Repo::around(&path).expect("readable").expect("a repo");
             let page = repo.remote().expect("a remote").page().expect("a page");
             let read = |text: &str| Want::read(&repo, text);
-            let reef = Want::Remote {
-                remote: "origin".to_string(),
-                branch: "feat/reef".to_string(),
-            };
+            let reef =
+                Want::Remote { remote: "origin".to_string(), branch: "feat/reef".to_string() };
             assert_eq!(read(" main "), Ok(Want::Local("main".to_string())));
             assert_eq!(read("origin/main"), Ok(Want::Local("main".to_string())));
             assert_eq!(read("feat/reef").as_ref(), Ok(&reef));
             assert_eq!(read("origin/feat/reef").as_ref(), Ok(&reef));
             assert_eq!(read(&format!("{page}/tree/feat/reef")), Ok(reef));
-            assert_eq!(
-                read("fix the tide"),
-                Ok(Want::New("fix-the-tide".to_string()))
-            );
+            assert_eq!(read("fix the tide"), Ok(Want::New("fix-the-tide".to_string())));
             for text in ["#7", "pr/7", &format!("{page}/pull/7/files")] {
                 assert_eq!(read(text).expect(text).branch(), "pr-7");
             }
             let other = read("https://github.com/ferry/islands/pull/7");
             assert!(other.expect_err("not here").contains("is not of acorn/"));
-            for text in [
-                "", "a..b", "-x", "a/", "a//b", "x.lock", "a:b", ".a", "HEAD",
-            ] {
+            for text in ["", "a..b", "-x", "a/", "a//b", "x.lock", "a:b", ".a", "HEAD"] {
                 assert!(read(text).is_err(), "{text}");
             }
         }

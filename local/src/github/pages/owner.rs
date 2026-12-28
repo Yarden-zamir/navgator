@@ -52,10 +52,7 @@ pub fn owner_page(
                 )
             }
         });
-        blocks.push(Block::Rows {
-            title: Some("Latest".to_string()),
-            rows: rows.collect(),
-        });
+        blocks.push(Block::Rows { title: Some("Latest".to_string()), rows: rows.collect() });
         Doc { blocks }
     };
     let question = Question {

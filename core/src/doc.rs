@@ -15,9 +15,7 @@ pub struct Doc {
 
 impl Doc {
     pub fn of(blocks: impl IntoIterator<Item = Block>) -> Self {
-        Self {
-            blocks: blocks.into_iter().collect(),
-        }
+        Self { blocks: blocks.into_iter().collect() }
     }
 }
 

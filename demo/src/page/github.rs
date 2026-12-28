@@ -26,11 +26,7 @@ pub struct GitHub {
 
 impl GitHub {
     pub fn new(data: Arc<Data>, later: Later) -> Self {
-        Self {
-            data,
-            later,
-            flipped: Arc::default(),
-        }
+        Self { data, later, flipped: Arc::default() }
     }
 
     fn items(&self) -> Vec<Item> {
@@ -77,11 +73,8 @@ impl Plugin for GitHub {
             let text = text.to_lowercase();
             let found = self.data.far.iter().filter(|item| {
                 let about = item.about.as_deref().unwrap_or_default();
-                let all = format!(
-                    "{} {} {about}",
-                    item.prefix.as_deref().unwrap_or_default(),
-                    item.name
-                );
+                let all =
+                    format!("{} {} {about}", item.prefix.as_deref().unwrap_or_default(), item.name);
                 let all = all.to_lowercase();
                 text.split_whitespace().all(|word| all.contains(word))
             });
@@ -120,17 +113,9 @@ impl Plugin for GitHub {
         if !is_on_github(item) {
             return Vec::new();
         }
-        let on_open = |tab: Tab| Tab {
-            load: Load::OnOpen,
-            ..tab
-        };
+        let on_open = |tab: Tab| Tab { load: Load::OnOpen, ..tab };
         vec![
-            tab(
-                "page",
-                "GitHub",
-                "\u{f408}",
-                if item.path.is_some() { 18 } else { 45 },
-            ),
+            tab("page", "GitHub", "\u{f408}", if item.path.is_some() { 18 } else { 45 }),
             on_open(tab("pulls", "Pull requests", "\u{f407}", 15)),
             on_open(tab("issues", "Issues", "\u{f41b}", 14)),
         ]
@@ -140,9 +125,7 @@ impl Plugin for GitHub {
         let story = self.data.story(item);
         let name = data::full_name(item).unwrap_or_default();
         let url = |rest: String| Some(Link::Url(format!("https://github.com/{name}/{rest}")));
-        let nothing = |text: &str| Block::Note {
-            text: text.to_string(),
-        };
+        let nothing = |text: &str| Block::Note { text: text.to_string() };
         let first = tab == "page";
         let doc = match tab {
             "pulls" if story.pulls.is_empty() => Doc::of([nothing("No open pull requests")]),
@@ -185,10 +168,7 @@ impl Plugin for GitHub {
             _ => {
                 let fact = |icon: &str, key: &str| {
                     let text = item.facts.get(key)?.clone();
-                    Some(Fact {
-                        icon: glyph(icon),
-                        text,
-                    })
+                    Some(Fact { icon: glyph(icon), text })
                 };
                 let mut facts = [fact("\u{f41e}", "stars"), fact("\u{f121}", "lang")]
                     .into_iter()
@@ -199,15 +179,9 @@ impl Plugin for GitHub {
                     text: format!("{} pull requests", story.pulls.len()),
                 });
                 Doc::of([
-                    Block::Note {
-                        text: item.about.clone().unwrap_or_default(),
-                    },
+                    Block::Note { text: item.about.clone().unwrap_or_default() },
                     Block::Facts { facts },
-                    Block::Markdown {
-                        text: story.readme,
-                        base: None,
-                        pictures: None,
-                    },
+                    Block::Markdown { text: story.readme, base: None, pictures: None },
                 ])
             }
         };
@@ -230,11 +204,7 @@ impl Plugin for GitHub {
             ..Action::new("open", "Open on GitHub", "\u{f408}")
         }];
         if item.path.is_none() {
-            let label = if item.is(flag::STARRED) {
-                "Remove the star"
-            } else {
-                "Star"
-            };
+            let label = if item.is(flag::STARRED) { "Remove the star" } else { "Star" };
             actions.push(Action {
                 rank: -20,
                 stay: true,
@@ -250,21 +220,13 @@ impl Plugin for GitHub {
         };
         if action == "star" {
             let (flipped, id) = (Arc::clone(&self.flipped), item.id.to_string());
-            let say = if item.is(flag::STARRED) {
-                "The star is gone"
-            } else {
-                "Starred"
-            };
+            let say = if item.is(flag::STARRED) { "The star is gone" } else { "Starred" };
             return play(&self.later, &["Asking GitHub"], sink, move || {
                 let mut flipped = flipped.lock().expect("no job panics with the lock");
                 if !flipped.remove(&id) {
                     flipped.insert(id.clone());
                 }
-                Outcome {
-                    say: say.to_string(),
-                    changed: vec![id],
-                    ..Outcome::default()
-                }
+                Outcome { say: say.to_string(), changed: vec![id], ..Outcome::default() }
             });
         }
         let name = data::full_name(item).unwrap_or_default();
@@ -298,12 +260,7 @@ impl Plugin for Web {
                 true => Load::Auto,
                 false => Load::OnConfirm,
             },
-            ..tab(
-                "site",
-                site.url.trim_start_matches("https://"),
-                "\u{f0ac}",
-                30,
-            )
+            ..tab("site", site.url.trim_start_matches("https://"), "\u{f0ac}", 30)
         })
         .collect()
     }

@@ -27,11 +27,7 @@ pub struct Entry {
 
 impl Entry {
     pub fn around(&self, now: i64) -> Around<'_> {
-        Around {
-            now,
-            sources: &self.sources,
-            above: &self.above,
-        }
+        Around { now, sources: &self.sources, above: &self.above }
     }
 }
 
@@ -73,10 +69,7 @@ impl Catalog {
         };
         let own = &self.entries[at].item.id;
         let mut names = vec![own.clone()];
-        let others = self
-            .index
-            .iter()
-            .filter(|(id, to)| **to == at && *id != own);
+        let others = self.index.iter().filter(|(id, to)| **to == at && *id != own);
         names.extend(others.map(|(id, _)| id.clone()));
         names[1..].sort();
         names
@@ -280,8 +273,7 @@ impl Catalog {
             }
         }
         let said = names.into_iter();
-        said.map(|(at, names)| (at, Mark::of(&names, marks)))
-            .collect()
+        said.map(|(at, names)| (at, Mark::of(&names, marks))).collect()
     }
 
     fn mark(&mut self, said: &BTreeMap<usize, Mark>) {
@@ -301,17 +293,10 @@ impl Catalog {
     }
 
     fn rule(&mut self, rules: &[Rule], now: i64) {
-        let rules = rules
-            .iter()
-            .map(|rule| (Query::parse(&rule.when), rule))
-            .collect::<Vec<_>>();
+        let rules = rules.iter().map(|rule| (Query::parse(&rule.when), rule)).collect::<Vec<_>>();
         for entry in &mut self.entries {
             for (when, rule) in &rules {
-                let around = Around {
-                    now,
-                    sources: &entry.sources,
-                    above: &entry.above,
-                };
+                let around = Around { now, sources: &entry.sources, above: &entry.above };
                 if !when.matches(&entry.item, around) {
                     continue;
                 }
@@ -363,11 +348,7 @@ mod tests {
     use super::*;
 
     fn item(id: &str, parent: Option<&str>, tier: Tier, same: &str) -> Item {
-        let mut item = Item::new(
-            ItemId::new(id),
-            "repo",
-            id.rsplit('/').next().expect("a name"),
-        );
+        let mut item = Item::new(ItemId::new(id), "repo", id.rsplit('/').next().expect("a name"));
         item.parent = parent.map(ItemId::new);
         item.tier = tier;
         if !same.is_empty() {
@@ -402,9 +383,7 @@ mod tests {
         assert_eq!(entry.sources, ["code", "github"]);
         assert_eq!(entry.children.len(), 2, "the worktree and the issue");
         assert_eq!(catalog.roots.len(), 2, "two clones stay two");
-        assert!(catalog
-            .get(&second.id)
-            .is_some_and(|entry| entry.item.about.is_some()));
+        assert!(catalog.get(&second.id).is_some_and(|entry| entry.item.about.is_some()));
         assert_eq!(catalog.get(&tree.id).expect("it is there").above, ["tide"]);
     }
 
@@ -429,10 +408,7 @@ mod tests {
             tags: vec!["seen".to_string()],
             ..Rule::default()
         };
-        let rules = [
-            rule("tide", Some(true), None),
-            rule("in:code", None, Some(3)),
-        ];
+        let rules = [rule("tide", Some(true), None), rule("in:code", None, Some(3))];
         let mark = Mark {
             hidden: Some(false),
             name: Some("Tides".to_string()),
@@ -462,10 +438,7 @@ mod tests {
         };
         let mut far = mark("far", true);
         far.tags = Some(vec!["sea".to_string()]);
-        let marks = Marks::from([
-            (clone.id.clone(), mark("near", false)),
-            (page.id.clone(), far),
-        ]);
+        let marks = Marks::from([(clone.id.clone(), mark("near", false)), (page.id.clone(), far)]);
         let catalog = build([("code", &clone), ("web", &page)], &marks, &[], 0);
         let entry = catalog.get(&clone.id).expect("it is there");
         let said = Mark::of(&catalog.names(&clone.id), &marks);

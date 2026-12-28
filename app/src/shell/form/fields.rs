@@ -218,16 +218,14 @@ impl Fields {
             })
         });
         if let Some(input) = &input {
-            self._changes.push(
-                cx.subscribe_in(input, window, |this, input, event, window, cx| {
-                    let did = match event {
-                        InputEvent::Change => Did::Changed,
-                        InputEvent::Focus => Did::Into(input.entity_id()),
-                        _ => return,
-                    };
-                    this.did(did, window, cx);
-                }),
-            );
+            self._changes.push(cx.subscribe_in(input, window, |this, input, event, window, cx| {
+                let did = match event {
+                    InputEvent::Change => Did::Changed,
+                    InputEvent::Focus => Did::Into(input.entity_id()),
+                    _ => return,
+                };
+                this.did(did, window, cx);
+            }));
         }
         let nothing = given.is_null() && plan.default.is_null();
         let value = match &plan.shape {
@@ -244,13 +242,7 @@ impl Fields {
             _ if given.is_null() => plan.default.clone(),
             _ => given,
         };
-        let mut field = Field {
-            plan,
-            input,
-            value,
-            at: 0,
-            before: Value::Null,
-        };
+        let mut field = Field { plan, input, value, at: 0, before: Value::Null };
         let chosen = matches!(&field.plan.shape, Shape::One(all) if !is_switch(all)) && nothing;
         if !chosen {
             field.before = field.now(cx);
@@ -303,16 +295,13 @@ impl Fields {
         let Some((other, wanted)) = &self.all[at].plan.only else {
             return true;
         };
-        self.find(other)
-            .is_some_and(|field| field.word(cx) == *wanted)
+        self.find(other).is_some_and(|field| field.word(cx) == *wanted)
     }
 
     /// The values as texts, for an action.
     pub fn values(&self, cx: &App) -> Values {
         let fields = self.all.iter().filter(|field| !field.plan.is_own());
-        fields
-            .map(|field| (field.plan.key.clone(), field.word(cx)))
-            .collect()
+        fields.map(|field| (field.plan.key.clone(), field.word(cx))).collect()
     }
 
     /// Change what the user edited in an entry of the config, and nothing else.
@@ -472,9 +461,7 @@ mod tests {
 
     #[test]
     fn many_keep_their_order() {
-        let pairs = ["a", "b", "c"]
-            .map(|name| (json!(name), name.into()))
-            .to_vec();
+        let pairs = ["a", "b", "c"].map(|name| (json!(name), name.into())).to_vec();
         let mut field = Field {
             plan: Plan::new("show", "Show", Shape::Many(pairs)),
             input: None,

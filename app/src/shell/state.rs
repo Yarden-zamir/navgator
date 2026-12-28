@@ -18,11 +18,7 @@ pub struct Saved {
 
 impl Default for Saved {
     fn default() -> Self {
-        Self {
-            zoom: 1.,
-            list: None,
-            rows: None,
-        }
+        Self { zoom: 1., list: None, rows: None }
     }
 }
 
@@ -88,18 +84,7 @@ mod tests {
 
     #[test]
     fn odd_sizes_do_not_break_the_panel() {
-        let odd = Saved {
-            zoom: 90.,
-            list: Some(4.),
-            rows: Some(f32::NAN),
-        };
-        assert_eq!(
-            odd.checked(),
-            Saved {
-                zoom: 2.,
-                list: None,
-                rows: None
-            }
-        );
+        let odd = Saved { zoom: 90., list: Some(4.), rows: Some(f32::NAN) };
+        assert_eq!(odd.checked(), Saved { zoom: 2., list: None, rows: None });
     }
 }

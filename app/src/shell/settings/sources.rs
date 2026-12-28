@@ -37,10 +37,7 @@ fn told(options: &Map<String, Value>) -> String {
         Value::String(text) => text.clone(),
         other => other.to_string(),
     });
-    texts
-        .filter(|text| !text.is_empty())
-        .collect::<Vec<_>>()
-        .join(" · ")
+    texts.filter(|text| !text.is_empty()).collect::<Vec<_>>().join(" · ")
 }
 
 fn name_plan(plugin: &str) -> Plan {
@@ -69,9 +66,7 @@ impl Page {
             parts.push(self.source_row(at, source, &all, status).into());
         }
         if config.sources.is_empty() {
-            parts.push(Part::Note(
-                "Nothing brings items now. Add a source below.".into(),
-            ));
+            parts.push(Part::Note("Nothing brings items now. Add a source below.".into()));
         }
         let offers = self.offers.iter().filter(|offer| !self.has(offer));
         let offers = offers.map(|offer| {
@@ -93,10 +88,7 @@ impl Page {
         });
         let offers = offers.collect::<Vec<Part>>();
         if !offers.is_empty() {
-            parts.push(Part::Title(
-                "Found on this Mac".into(),
-                "folders that hold repos".into(),
-            ));
+            parts.push(Part::Title("Found on this Mac".into(), "folders that hold repos".into()));
             parts.extend(offers);
         }
         parts.push(title("Add a source"));
@@ -122,15 +114,10 @@ impl Page {
         status: Option<&navgator_core::catalog::Status>,
     ) -> Row {
         let info = self.info(&source.plugin);
-        let plugin = info
-            .as_ref()
-            .map_or_else(|| source.plugin.clone(), |info| info.name.clone());
+        let plugin = info.as_ref().map_or_else(|| source.plugin.clone(), |info| info.name.clone());
         let mut about = told(&source.options);
         if about.is_empty() && source.name.is_none() {
-            about = info
-                .as_ref()
-                .map(|info| info.about.clone())
-                .unwrap_or_default();
+            about = info.as_ref().map(|info| info.about.clone()).unwrap_or_default();
         } else if source.name.is_some() {
             about = [plugin.clone(), about]
                 .into_iter()
@@ -203,10 +190,7 @@ impl Page {
         let schema = self.info(plugin).and_then(|info| info.source);
         let mut plans = plans(&schema.unwrap_or_default());
         plans.push(name_plan(plugin));
-        let edit = Edit::Source {
-            plugin: plugin.to_string(),
-            at,
-        };
+        let edit = Edit::Source { plugin: plugin.to_string(), at };
         self.edit(edit, plans, old, window, cx);
     }
 
@@ -230,18 +214,17 @@ impl Page {
                 continue;
             }
             let (send, plugin, field) = (self.news.clone(), info.id.clone(), plan.key.clone());
-            self.host
-                .suggest_source(&info.id, &plan.key, &Values::new(), move |event| {
-                    let Event::Item(all) = event else { return };
-                    for one in all {
-                        // The page may be closed by now.
-                        let _ = send.send(News::Place(Offer {
-                            plugin: plugin.clone(),
-                            field: field.clone(),
-                            one,
-                        }));
-                    }
-                });
+            self.host.suggest_source(&info.id, &plan.key, &Values::new(), move |event| {
+                let Event::Item(all) = event else { return };
+                for one in all {
+                    // The page may be closed by now.
+                    let _ = send.send(News::Place(Offer {
+                        plugin: plugin.clone(),
+                        field: field.clone(),
+                        one,
+                    }));
+                }
+            });
         }
     }
 

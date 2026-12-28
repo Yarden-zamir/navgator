@@ -32,17 +32,11 @@ pub fn action_form(ui: &mut Ui) {
     ui.keys("cmd-a backspace");
     ui.text("a b");
     ui.keys("enter");
-    assert!(
-        ui.plugin.ran.lock().unwrap().is_empty(),
-        "the outlook says it is wrong"
-    );
+    assert!(ui.plugin.ran.lock().unwrap().is_empty(), "the outlook says it is wrong");
     ui.keys("cmd-a backspace");
     ui.text("taken");
     ui.keys("enter");
-    assert_eq!(
-        create_problem(ui).as_deref(),
-        Some("The branch taken is in use")
-    );
+    assert_eq!(create_problem(ui).as_deref(), Some("The branch taken is in use"));
     ui.shot("create-problem");
     ui.keys("cmd-a backspace");
     ui.text("feat/dusk");
@@ -101,11 +95,7 @@ pub fn create_smart_and_tab(ui: &mut Ui) {
     ui.keys("tab");
     let after = active_id(ui);
     assert_ne!(before, after, "Tab switches creator kind");
-    assert_eq!(
-        smart_text(ui),
-        "my-tool",
-        "Tab changes nothing the user typed"
-    );
+    assert_eq!(smart_text(ui), "my-tool", "Tab changes nothing the user typed");
     // Tab to Scratch folder and check live outlook.
     while active_id(ui) != "scratch" {
         ui.keys("tab");
@@ -120,9 +110,9 @@ pub fn dependent_field(ui: &mut Ui) {
     ui.keys("cmd-n");
     let shown = |ui: &mut Ui| {
         ui.with(|shell, _, cx| match &shell.overlay {
-            Some(Overlay::Create(sheet)) => (1..sheet.fields.all.len())
-                .filter(|&at| sheet.fields.shows(at, cx))
-                .count(),
+            Some(Overlay::Create(sheet)) => {
+                (1..sheet.fields.all.len()).filter(|&at| sheet.fields.shows(at, cx)).count()
+            }
             _ => 0,
         })
     };
@@ -137,10 +127,7 @@ pub fn dependent_field(ui: &mut Ui) {
         Some(Overlay::Create(sheet)) => sheet.values(cx),
         _ => panic!("the create sheet is open"),
     });
-    assert_eq!(
-        (values["branch"].as_str(), values["remote"].as_str()),
-        ("y", "originx")
-    );
+    assert_eq!((values["branch"].as_str(), values["remote"].as_str()), ("y", "originx"));
 }
 
 /// Which field of the create sheet has the keyboard.
@@ -175,11 +162,7 @@ pub fn past_the_suggestions(ui: &mut Ui) {
     };
     let before = kind(ui);
     ui.keys("tab");
-    assert_eq!(
-        (at(ui), kind(ui)),
-        (0, before.clone()),
-        "only the first field switches"
-    );
+    assert_eq!((at(ui), kind(ui)), (0, before.clone()), "only the first field switches");
     // Up from the text is the last field, and then the text again.
     ui.keys("up down");
     assert_eq!(at(ui), 0);
@@ -211,10 +194,7 @@ pub fn marks(ui: &mut Ui) {
     ui.keys("escape");
     let entry = |ui: &Ui| {
         let catalog = ui.host.catalog();
-        catalog
-            .get(&navgator_demo::id("acorn/kettle"))
-            .expect("it is there")
-            .clone()
+        catalog.get(&navgator_demo::id("acorn/kettle")).expect("it is there").clone()
     };
     assert_eq!(entry(ui).item.tags, ["mac"], "Esc puts back");
 
@@ -260,11 +240,7 @@ pub fn marks(ui: &mut Ui) {
     ui.keys("enter");
     assert_eq!(entry(ui).item.name, "Teapot");
     ui.keys("f2 cmd-a backspace enter");
-    assert_eq!(
-        entry(ui).item.name,
-        "kettle",
-        "empty brings its own name back"
-    );
+    assert_eq!(entry(ui).item.name, "kettle", "empty brings its own name back");
 }
 
 pub fn inline_edit_failed_save(_ui: &mut Ui) {
@@ -308,11 +284,7 @@ pub fn inline_edit_failed_save(_ui: &mut Ui) {
         fail_user: AtomicBool::new(true),
     });
     let host = Host::start(world, vec![Arc::new(Demo::default()) as Arc<dyn Plugin>]);
-    let mut ui = Ui::on(
-        host,
-        crate::demo::Handle::default(),
-        size(px(1280.), px(800.)),
-    );
+    let mut ui = Ui::on(host, crate::demo::Handle::default(), size(px(1280.), px(800.)));
     ui.text("kettle");
     ui.keys("f2 cmd-a backspace");
     ui.text("Unsaved Name");

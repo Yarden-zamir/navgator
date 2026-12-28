@@ -125,11 +125,7 @@ pub fn looks() -> Vec<String> {
     let names = with(|page| {
         let look = page.host.config().look.clone();
         let word = |value: serde_json::Value| value.as_str().unwrap_or_default().to_string();
-        vec![
-            look.theme,
-            word(json!(look.mode)),
-            word(json!(look.density)),
-        ]
+        vec![look.theme, word(json!(look.mode)), word(json!(look.density))]
     });
     names.unwrap_or_default()
 }

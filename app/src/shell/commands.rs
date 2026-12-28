@@ -76,11 +76,7 @@ impl Shell {
                 panes.extend((!self.skips_upper(cx)).then_some(PaneId::Preview));
                 panes.extend(self.has_below(cx).then_some(PaneId::Below));
                 let at = panes.iter().position(|pane| *pane == self.pane);
-                let by = if command == Command::NextPane {
-                    1
-                } else {
-                    panes.len() - 1
-                };
+                let by = if command == Command::NextPane { 1 } else { panes.len() - 1 };
                 let next = (at.unwrap_or(0) + by) % panes.len();
                 self.focus(panes[next], window, cx);
             }
@@ -152,8 +148,7 @@ impl Shell {
             Command::Leave => self.dismiss(false, window, cx),
             // The button of the footer; the editor takes the key itself.
             Command::Confirm if self.list.read(cx).editing().is_some() => {
-                self.list
-                    .update(cx, |list, cx| list.commit_edit(window, cx));
+                self.list.update(cx, |list, cx| list.commit_edit(window, cx));
             }
             // The list, the preview, a menu or a form does these.
             _ => {}
@@ -199,10 +194,8 @@ impl Shell {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.below
-            .update(cx, |below, cx| below.pin(Some((item, key)), cx));
-        self.preview
-            .update(cx, |preview, cx| preview.set_whole(true, cx));
+        self.below.update(cx, |below, cx| below.pin(Some((item, key)), cx));
+        self.preview.update(cx, |preview, cx| preview.set_whole(true, cx));
         self.focus(PaneId::List, window, cx);
     }
 
@@ -217,8 +210,7 @@ impl Shell {
             below.show(None, window, cx);
             below.show(item, window, cx);
         });
-        self.preview
-            .update(cx, |preview, cx| preview.set_whole(false, cx));
+        self.preview.update(cx, |preview, cx| preview.set_whole(false, cx));
         self.selected(window, cx);
     }
 
@@ -229,9 +221,7 @@ impl Shell {
             return self.go_back(window, cx);
         }
         if self.list.read(cx).editing().is_some() {
-            return self
-                .list
-                .update(cx, |list, cx| list.cancel_edit(window, cx));
+            return self.list.update(cx, |list, cx| list.cancel_edit(window, cx));
         }
         if self.pane != PaneId::List {
             let preview = self.preview_of(self.pane).clone();
@@ -259,14 +249,9 @@ impl Shell {
         // Those of the config are known also when they are for other items.
         let own = self.config.actions.iter();
         names.extend(
-            own.filter(|one| !one.label.is_empty())
-                .map(|one| (one.id.clone(), one.label.clone())),
+            own.filter(|one| !one.label.is_empty()).map(|one| (one.id.clone(), one.label.clone())),
         );
-        names.extend(
-            self.actions
-                .iter()
-                .map(|one| (one.id.clone(), one.label.clone())),
-        );
+        names.extend(self.actions.iter().map(|one| (one.id.clone(), one.label.clone())));
         names
     }
 
@@ -415,16 +400,12 @@ impl Shell {
         cx: &mut Context<Self>,
     ) {
         // The field stands in the row of the item.
-        if self
-            .about_pinned(cx)
-            .is_some_and(|pinned| pinned.id == item.id)
-        {
+        if self.about_pinned(cx).is_some_and(|pinned| pinned.id == item.id) {
             self.go(item.id.clone(), window, cx);
         }
         self.focus(PaneId::List, window, cx);
         let item = item.clone();
-        self.list
-            .update(cx, |list, cx| list.start_edit(kind, &item, window, cx));
+        self.list.update(cx, |list, cx| list.start_edit(kind, &item, window, cx));
     }
 
     /// Open the config in the editor of the user. What they save there shows at
@@ -471,10 +452,8 @@ impl Shell {
             self.say(format!("Copied {} paths", paths.len()), window, cx);
             return self.perform(Effect::Copy(paths.join("\n")), window, cx);
         }
-        let text = self
-            .target
-            .as_ref()
-            .and_then(|item| item.path.clone().or_else(|| item.url.clone()));
+        let text =
+            self.target.as_ref().and_then(|item| item.path.clone().or_else(|| item.url.clone()));
         match text {
             Some(text) => {
                 let shown = self.host.world().show_path(&text);
@@ -514,18 +493,12 @@ impl Shell {
     }
 
     fn toggle_hidden(&mut self, item: &Item, window: &mut Window, cx: &mut Context<Self>) {
-        let hidden = self
-            .host
-            .catalog()
-            .get(&item.id)
-            .is_some_and(|entry| entry.hidden);
+        let hidden = self.host.catalog().get(&item.id).is_some_and(|entry| entry.hidden);
         match self.host.mark(&item.id, |mark| mark.hidden = Some(!hidden)) {
             Ok(()) if hidden => self.say(format!("{} shows again", item.name), window, cx),
-            Ok(()) => self.say(
-                format!("{} is hidden. A search still finds it.", item.name),
-                window,
-                cx,
-            ),
+            Ok(()) => {
+                self.say(format!("{} is hidden. A search still finds it.", item.name), window, cx)
+            }
             Err(problem) => self.trouble(problem, window, cx),
         }
     }
@@ -642,11 +615,10 @@ impl Shell {
         cx: &mut Context<Self>,
     ) -> bool {
         let catalog = self.host.catalog();
-        let found = std::iter::successors(Some(path), |path| {
-            path.rsplit_once('/').map(|(above, _)| above)
-        })
-        .map(ItemId::path)
-        .find(|id| catalog.at(id).is_some());
+        let found =
+            std::iter::successors(Some(path), |path| path.rsplit_once('/').map(|(above, _)| above))
+                .map(ItemId::path)
+                .find(|id| catalog.at(id).is_some());
         let there = found.is_some();
         if let Some(id) = found {
             self.go(id, window, cx);

@@ -33,10 +33,7 @@ pub struct EntryScore {
 /// Case-insensitive fuzzy match with byte positions in `haystack`.
 pub fn fuzzy(needle: &str, haystack: &str) -> Option<Match> {
     if needle.is_empty() {
-        return Some(Match {
-            score: 0,
-            hits: Vec::new(),
-        });
+        return Some(Match { score: 0, hits: Vec::new() });
     }
     if haystack.is_empty() {
         return None;
@@ -51,10 +48,7 @@ pub fn fuzzy(needle: &str, haystack: &str) -> Option<Match> {
 /// Case-insensitive contiguous substring match (for `"quoted"` terms).
 pub fn exact(needle: &str, haystack: &str) -> Option<Match> {
     if needle.is_empty() {
-        return Some(Match {
-            score: 0,
-            hits: Vec::new(),
-        });
+        return Some(Match { score: 0, hits: Vec::new() });
     }
     if haystack.is_empty() {
         return None;
@@ -81,11 +75,8 @@ pub fn score_entry(entry: &Entry, words: &[Word<'_>], now: i64) -> Option<EntryS
         let mut best: Option<i32> = None;
 
         // 1. Name (highest priority, contributes highlight ranges).
-        let name_hit = if word.exact {
-            exact(word.text, &item.name)
-        } else {
-            close(word.text, &item.name)
-        };
+        let name_hit =
+            if word.exact { exact(word.text, &item.name) } else { close(word.text, &item.name) };
         if let Some(found) = name_hit {
             best = Some(found.score + 100);
             hits.extend(found.hits);
@@ -111,21 +102,14 @@ pub fn score_entry(entry: &Entry, words: &[Word<'_>], now: i64) -> Option<EntryS
         for above in &entry.above {
             better(contains(word, above), 25);
         }
-        better(
-            item.path.as_deref().and_then(|path| contains(word, path)),
-            15,
-        );
+        better(item.path.as_deref().and_then(|path| contains(word, path)), 15);
 
         total += best?;
     }
 
     merge_hits(&mut hits);
     total += base_signals(entry, now);
-    Some(EntryScore {
-        score: total,
-        hits,
-        own,
-    })
+    Some(EntryScore { score: total, hits, own })
 }
 
 /// Typo-tolerant fallback score when the primary fuzzy pass finds zero items.
@@ -553,10 +537,7 @@ fn one_hit(start: usize, end: usize) -> Vec<Range<usize>> {
 
 fn exact_ascii(needle: &[u8], haystack: &[u8]) -> Option<Match> {
     let (start, score) = best_exact_ascii_pos(needle, haystack)?;
-    Some(Match {
-        score,
-        hits: one_hit(start, start + needle.len()),
-    })
+    Some(Match { score, hits: one_hit(start, start + needle.len()) })
 }
 
 fn fuzzy_ascii(needle: &[u8], haystack: &[u8]) -> Option<Match> {
@@ -576,21 +557,14 @@ fn fuzzy_ascii_matched(needle: &[u8], haystack: &[u8], want_hits: bool) -> Optio
         if start == 0 || !want_hits {
             return Some(Match {
                 score,
-                hits: if want_hits {
-                    one_hit(start, start + nlen)
-                } else {
-                    Vec::new()
-                },
+                hits: if want_hits { one_hit(start, start + nlen) } else { Vec::new() },
             });
         }
         // Even if contiguous match exists later in the string, a boundary
         // subsequence (e.g. `mp` in `moon-phase` vs `mp` inside `example`) could
         // beat it if nlen is small; fall through to DP when small.
         if nlen > 64 || hlen > 256 {
-            return Some(Match {
-                score,
-                hits: one_hit(start, start + nlen),
-            });
+            return Some(Match { score, hits: one_hit(start, start + nlen) });
         }
     }
 
@@ -714,10 +688,7 @@ fn fuzzy_ascii_matched(needle: &[u8], haystack: &[u8], want_hits: bool) -> Optio
     }
 
     if !want_hits {
-        return Some(Match {
-            score: final_score,
-            hits: Vec::new(),
-        });
+        return Some(Match { score: final_score, hits: Vec::new() });
     }
 
     // Reconstruct matched byte positions and coalesce into contiguous ranges.
@@ -739,10 +710,7 @@ fn fuzzy_ascii_matched(needle: &[u8], haystack: &[u8], want_hits: bool) -> Optio
         }
     }
 
-    Some(Match {
-        score: final_score,
-        hits,
-    })
+    Some(Match { score: final_score, hits })
 }
 
 fn greedy_ascii(needle: &[u8], haystack: &[u8], want_hits: bool) -> Match {
@@ -788,10 +756,8 @@ fn low(ch: char) -> char {
 
 fn exact_unicode(needle: &str, haystack: &str) -> Option<Match> {
     let needle_low: Vec<char> = needle.chars().map(low).collect();
-    let hay_chars: Vec<(usize, usize, char)> = haystack
-        .char_indices()
-        .map(|(start, ch)| (start, start + ch.len_utf8(), ch))
-        .collect();
+    let hay_chars: Vec<(usize, usize, char)> =
+        haystack.char_indices().map(|(start, ch)| (start, start + ch.len_utf8(), ch)).collect();
     let hay_low: Vec<char> = hay_chars.iter().map(|&(_, _, ch)| low(ch)).collect();
     let nlen = needle_low.len();
     let hlen = hay_low.len();
@@ -809,10 +775,7 @@ fn exact_unicode(needle: &str, haystack: &str) -> Option<Match> {
                     score += 120;
                 }
             }
-            return Some(Match {
-                score,
-                hits: one_hit(byte_start, byte_end),
-            });
+            return Some(Match { score, hits: one_hit(byte_start, byte_end) });
         }
     }
     None
@@ -950,18 +913,9 @@ mod tests {
         let found = score_entry(
             &entry,
             &[
-                Word {
-                    text: "acorn",
-                    exact: false,
-                },
-                Word {
-                    text: "tide",
-                    exact: false,
-                },
-                Word {
-                    text: "pool",
-                    exact: false,
-                },
+                Word { text: "acorn", exact: false },
+                Word { text: "tide", exact: false },
+                Word { text: "pool", exact: false },
             ],
             1_800_000_000,
         )
@@ -980,10 +934,7 @@ mod tests {
             entry.item.opened = Some(0);
             entry
         };
-        let word = [Word {
-            text: "reef",
-            exact: false,
-        }];
+        let word = [Word { text: "reef", exact: false }];
         let score = |boost| score_entry(&entry(boost), &word, 0).expect("it fits").score;
         assert!(score(i32::MAX) > score(9));
         assert!(score(i32::MIN) < score(-9));

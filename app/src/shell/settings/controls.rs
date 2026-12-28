@@ -72,13 +72,7 @@ impl Page {
                     .items_center()
                     .gap(rems(0.3))
                     .child(button("less", "−", less))
-                    .child(
-                        div()
-                            .w(rems(2.2))
-                            .flex()
-                            .justify_center()
-                            .child(text.clone()),
-                    )
+                    .child(div().w(rems(2.2)).flex().justify_center().child(text.clone()))
                     .child(button("more", "+", more))
                     .into_any_element()
             }
@@ -99,11 +93,8 @@ impl Page {
                 }
                 let caps = keys.iter().enumerate().map(|(index, key)| {
                     let remove = key.remove.clone().filter(|_| at == self.at);
-                    div()
-                        .flex()
-                        .items_center()
-                        .child(keycap(&key.chord, false, ui))
-                        .children(remove.map(|act| {
+                    div().flex().items_center().child(keycap(&key.chord, false, ui)).children(
+                        remove.map(|act| {
                             div()
                                 .id(SharedString::from(format!("unbind-{at}-{index}")))
                                 .px(rems(0.2))
@@ -114,7 +105,8 @@ impl Page {
                                 .on_click(cx.listener(move |this, _, window, cx| {
                                     this.press(at, &act, window, cx);
                                 }))
-                        }))
+                        }),
+                    )
                 });
                 div()
                     .flex_none()
@@ -141,11 +133,7 @@ impl Page {
                 .flex_col()
                 .gap(rems(0.25))
                 .border_2()
-                .border_color(if on {
-                    palette.accent
-                } else {
-                    gpui::transparent_black()
-                })
+                .border_color(if on { palette.accent } else { gpui::transparent_black() })
                 .rounded(palette.card_corner())
                 .cursor(CursorStyle::PointingHand)
                 .child(sample(&Palette::new(theme, palette.dark), ui))
@@ -163,12 +151,7 @@ impl Page {
                     this.focus(window, cx);
                 }))
         });
-        div()
-            .pt(rems(0.3))
-            .flex()
-            .flex_wrap()
-            .gap(rems(0.25))
-            .children(tiles)
+        div().pt(rems(0.3)).flex().flex_wrap().gap(rems(0.25)).children(tiles)
     }
 
     /// The key that the user pressed belongs to something else.
@@ -220,11 +203,7 @@ pub fn switch(on: bool, ui: &Ui) -> Div {
         .when(on, |track| track.justify_end())
         .rounded(round(0.6))
         .border(palette.edge())
-        .border_color(if on && !palette.cards {
-            palette.accent
-        } else {
-            palette.line
-        })
+        .border_color(if on && !palette.cards { palette.accent } else { palette.line })
         .bg(if on { palette.accent } else { palette.surface })
         .cursor(CursorStyle::PointingHand)
         .child(div().size(rems(0.68)).rounded(round(0.4)).bg(if on {

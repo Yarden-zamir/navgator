@@ -20,10 +20,7 @@ thread_local! {
 pub fn listen(requests: UnboundedSender<Request>) -> Result<(), Problem> {
     let manager = GlobalHotKeyManager::new()
         .map_err(|error| Problem::new("There is no key from everywhere").because(error))?;
-    HOTKEYS.set(Some(Hotkeys {
-        manager,
-        current: None,
-    }));
+    HOTKEYS.set(Some(Hotkeys { manager, current: None }));
     GlobalHotKeyEvent::set_event_handler(Some(move |event: GlobalHotKeyEvent| {
         if event.state == HotKeyState::Pressed {
             // A closed channel means that the app quits.
@@ -108,10 +105,7 @@ fn system_hotkey(chord: &Chord) -> Result<HotKey, String> {
         "right" => "ArrowRight",
         _ => "",
     };
-    let function = chord
-        .key
-        .strip_prefix('f')
-        .is_some_and(|number| number.parse::<u8>().is_ok());
+    let function = chord.key.strip_prefix('f').is_some_and(|number| number.parse::<u8>().is_ok());
     let only = chord.key.chars().next().filter(|_| chord.key.len() == 1);
     let key = match only {
         _ if !named.is_empty() => named.to_string(),
@@ -126,19 +120,14 @@ fn system_hotkey(chord: &Chord) -> Result<HotKey, String> {
     if !(mods.cmd || mods.ctrl || mods.alt || function) {
         return Err("it needs cmd, ctrl or alt, or no other app gets the key".to_string());
     }
-    [
-        (mods.ctrl, "control"),
-        (mods.alt, "alt"),
-        (mods.shift, "shift"),
-        (mods.cmd, "super"),
-    ]
-    .into_iter()
-    .filter_map(|(held, name)| held.then_some(name))
-    .chain([key.as_str()])
-    .collect::<Vec<_>>()
-    .join("+")
-    .parse()
-    .map_err(|error| format!("{error:?}"))
+    [(mods.ctrl, "control"), (mods.alt, "alt"), (mods.shift, "shift"), (mods.cmd, "super")]
+        .into_iter()
+        .filter_map(|(held, name)| held.then_some(name))
+        .chain([key.as_str()])
+        .collect::<Vec<_>>()
+        .join("+")
+        .parse()
+        .map_err(|error| format!("{error:?}"))
 }
 
 #[cfg(test)]
@@ -152,10 +141,7 @@ mod tests {
     #[test]
     fn keys_become_system_keys() {
         assert_eq!(hotkey("alt+space"), Ok("alt+Space".parse().expect("valid")));
-        assert_eq!(
-            hotkey("cmd+shift+k"),
-            Ok("shift+super+KeyK".parse().expect("valid"))
-        );
+        assert_eq!(hotkey("cmd+shift+k"), Ok("shift+super+KeyK".parse().expect("valid")));
         assert!(hotkey("f13").is_ok());
         assert!(hotkey("alt+f").is_ok());
         assert!(hotkey("cmd+menu").is_err());

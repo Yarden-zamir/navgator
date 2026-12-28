@@ -169,11 +169,7 @@ mod tests {
         assert_eq!((trial.found(), trial.news()), ("Looking".into(), "".into()));
         let mut tree = item("main", "worktree");
         tree.parent = Some(ItemId::new("tide"));
-        trial.hear(Answer::Items(vec![
-            item("reef", "repo"),
-            item("tide", "repo"),
-            tree,
-        ]));
+        trial.hear(Answer::Items(vec![item("reef", "repo"), item("tide", "repo"), tree]));
         assert_eq!(trial.found(), "2 repos, 1 worktree so far");
         trial.hear(Answer::Items(vec![item("tide", "repo")]));
         trial.hear(Answer::Done(Ok(())));

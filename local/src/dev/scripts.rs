@@ -40,10 +40,7 @@ impl Script {
             "dev", "start", "serve", "run", "up", "watch", "test", "build", "check", "lint",
             "format", "fmt",
         ];
-        USUAL
-            .iter()
-            .position(|name| *name == self.name)
-            .unwrap_or(USUAL.len())
+        USUAL.iter().position(|name| *name == self.name).unwrap_or(USUAL.len())
     }
 }
 
@@ -90,11 +87,7 @@ pub(super) fn find(folder: &Path) -> Vec<Script> {
     for file in ["deno.json", "deno.jsonc"] {
         if let Some(deno) = json(file) {
             let names = keys(deno["tasks"].as_object());
-            scripts.extend(
-                names
-                    .iter()
-                    .map(|name| Script::new(&["deno", "task", name], name)),
-            );
+            scripts.extend(names.iter().map(|name| Script::new(&["deno", "task", name], name)));
         }
     }
     if let Some(cargo) = toml("Cargo.toml") {
@@ -111,14 +104,8 @@ pub(super) fn find(folder: &Path) -> Vec<Script> {
         scripts.push(Script::new(&["go", "test", "./..."], "test"));
     }
     if let Some(python) = toml("pyproject.toml").filter(|_| has("uv.lock")) {
-        let list = python
-            .get("project")
-            .and_then(|project| project.get("scripts"));
-        for name in list
-            .and_then(toml::Value::as_table)
-            .into_iter()
-            .flat_map(toml::Table::keys)
-        {
+        let list = python.get("project").and_then(|project| project.get("scripts"));
+        for name in list.and_then(toml::Value::as_table).into_iter().flat_map(toml::Table::keys) {
             scripts.push(Script::new(&["uv", "run", name], name));
         }
     }
@@ -130,29 +117,17 @@ pub(super) fn find(folder: &Path) -> Vec<Script> {
             break;
         }
     }
-    if let Some(text) = ["GNUmakefile", "makefile", "Makefile"]
-        .iter()
-        .find_map(|name| read(name))
-    {
+    if let Some(text) = ["GNUmakefile", "makefile", "Makefile"].iter().find_map(|name| read(name)) {
         let names = targets(&text);
         scripts.extend(names.iter().map(|name| Script::new(&["make", name], name)));
     }
     for file in ["mise.toml", ".mise.toml"] {
         let tasks = toml(file).and_then(|mut mise| mise.remove("tasks"));
-        for name in tasks
-            .iter()
-            .filter_map(toml::Value::as_table)
-            .flat_map(toml::Table::keys)
-        {
+        for name in tasks.iter().filter_map(toml::Value::as_table).flat_map(toml::Table::keys) {
             scripts.push(Script::new(&["mise", "run", name], name));
         }
     }
-    let compose = [
-        "compose.yaml",
-        "compose.yml",
-        "docker-compose.yml",
-        "docker-compose.yaml",
-    ];
+    let compose = ["compose.yaml", "compose.yml", "docker-compose.yml", "docker-compose.yaml"];
     if compose.iter().any(|name| has(name)) {
         scripts.push(Script::new(&["docker", "compose", "up"], "up"));
     }
@@ -170,15 +145,10 @@ fn runner(package: &Value, has: impl Fn(&str) -> bool) -> &'static str {
     if let Some(name) = known.iter().find(|name| **name == named) {
         return name;
     }
-    [
-        ("pnpm-lock.yaml", "pnpm"),
-        ("yarn.lock", "yarn"),
-        ("bun.lock", "bun"),
-        ("bun.lockb", "bun"),
-    ]
-    .iter()
-    .find(|(file, _)| has(file))
-    .map_or("npm", |(_, name)| name)
+    [("pnpm-lock.yaml", "pnpm"), ("yarn.lock", "yarn"), ("bun.lock", "bun"), ("bun.lockb", "bun")]
+        .iter()
+        .find(|(file, _)| has(file))
+        .map_or("npm", |(_, name)| name)
 }
 
 /// By name: the order in the file depends on how serde_json was built.
@@ -191,9 +161,7 @@ fn keys(object: Option<&serde_json::Map<String, Value>>) -> Vec<String> {
 
 fn is_name(name: &str) -> bool {
     name.starts_with(|ch: char| ch.is_ascii_alphanumeric())
-        && name
-            .chars()
-            .all(|ch| ch.is_ascii_alphanumeric() || matches!(ch, '-' | '_' | '.' | ':'))
+        && name.chars().all(|ch| ch.is_ascii_alphanumeric() || matches!(ch, '-' | '_' | '.' | ':'))
 }
 
 /// The recipes of a justfile that run without an argument.
@@ -313,10 +281,7 @@ mod tests {
                 ("src/main.rs", ""),
                 ("compose.yaml", ""),
                 ("mise.toml", "[tasks.deploy]\nrun = \"x\"\n"),
-                (
-                    "t3.json",
-                    r#"{"scripts": [{"name": "Preview", "command": "a && b"}]}"#
-                ),
+                ("t3.json", r#"{"scripts": [{"name": "Preview", "command": "a && b"}]}"#),
             ]),
             [
                 "Preview",

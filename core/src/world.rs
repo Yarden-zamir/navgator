@@ -71,8 +71,7 @@ pub trait World: Send + Sync + 'static {
     /// The names of the files in a folder of ours, sorted. None when there is no
     /// such folder.
     fn list(&self, place: Place, folder: &str) -> Result<Vec<String>, Problem> {
-        self.inner()
-            .map_or(Ok(Vec::new()), |inner| inner.list(place, folder))
+        self.inner().map_or(Ok(Vec::new()), |inner| inner.list(place, folder))
     }
 
     /// The full path of a file or folder of ours, there or not. A page has none.
@@ -109,7 +108,6 @@ pub trait World: Send + Sync + 'static {
 
     /// Text that people read, such as `~/x` for a path in the home folder.
     fn show_path(&self, path: &str) -> String {
-        self.inner()
-            .map_or_else(|| path.to_string(), |inner| inner.show_path(path))
+        self.inner().map_or_else(|| path.to_string(), |inner| inner.show_path(path))
     }
 }

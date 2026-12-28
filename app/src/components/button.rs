@@ -147,9 +147,7 @@ impl RenderOnce for Button {
                 .rounded(palette.corner())
                 .text_color(palette.muted)
                 .when(self.on, |button| {
-                    button
-                        .bg(palette.accent.opacity(0.16))
-                        .text_color(palette.accent)
+                    button.bg(palette.accent.opacity(0.16)).text_color(palette.accent)
                 })
                 .hover(move |style| style.bg(palette.raised).text_color(palette.ink))
                 .tooltip(tip(self.title, self.does))

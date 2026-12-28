@@ -101,11 +101,7 @@ impl Palette {
             canvas: color(colors.canvas),
             surface: color(colors.surface),
             raised: color(colors.raised),
-            stripe: color(if shape.row_stripe {
-                colors.stripe
-            } else {
-                colors.surface
-            }),
+            stripe: color(if shape.row_stripe { colors.stripe } else { colors.surface }),
             ink: color(colors.ink),
             muted: color(colors.muted),
             hairline: color(colors.hairline),
@@ -211,11 +207,7 @@ impl Palette {
     /// Bring the component library, which draws text fields and Markdown, in
     /// line with the theme.
     pub fn install(&self, cx: &mut App) {
-        let mode = if self.dark {
-            ThemeMode::Dark
-        } else {
-            ThemeMode::Light
-        };
+        let mode = if self.dark { ThemeMode::Dark } else { ThemeMode::Light };
         gpui_component::Theme::change(mode, None, cx);
         let palette = *self;
         gpui_component::Theme::update(cx, move |theme| {
@@ -266,7 +258,5 @@ pub fn load_fonts(cx: &App) {
         include_bytes!("../../assets/fonts/JetBrainsMonoNerdFontMono-Regular.ttf").into(),
         include_bytes!("../../assets/fonts/JetBrainsMonoNerdFontMono-Bold.ttf").into(),
     ];
-    cx.text_system()
-        .add_fonts(fonts)
-        .expect("the bundled fonts load");
+    cx.text_system().add_fonts(fonts).expect("the bundled fonts load");
 }

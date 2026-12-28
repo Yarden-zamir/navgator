@@ -62,11 +62,7 @@ pub(super) fn photo(bytes: &[u8], px: u32) -> Option<Drawn> {
     // Without pixels it is a drawing, which is sharp at any size.
     let parts = image.representations();
     let wide = parts.iter().map(|part| part.pixelsWide()).max()?;
-    let wide = if wide > 0 {
-        wide as f64
-    } else {
-        size.width * 2.
-    };
+    let wide = if wide > 0 { wide as f64 } else { size.width * 2. };
     let width = wide.min(f64::from(px)).max(1.);
     let height = (width * size.height / size.width).max(1.);
     if height > LARGEST as f64 {
@@ -130,12 +126,7 @@ fn paint(image: &NSImage, width: u32, height: u32, place: NSRect) -> Option<Draw
     }?;
     Some(Drawn {
         is_banner: false,
-        picture: Picture {
-            width,
-            height,
-            shade: shade(&rgba),
-            rgba,
-        },
+        picture: Picture { width, height, shade: shade(&rgba), rgba },
         png: png.to_vec(),
     })
 }
@@ -160,12 +151,7 @@ fn pixels(bitmap: &NSBitmapImageRep, length: usize) -> Option<Vec<u8>> {
 
 fn shade(rgba: &[u8]) -> Shade {
     let (mut dark, mut light, mut all) = (0, 0, 0);
-    for pixel in rgba
-        .as_chunks::<4>()
-        .0
-        .iter()
-        .filter(|pixel| pixel[3] > 100)
-    {
+    for pixel in rgba.as_chunks::<4>().0.iter().filter(|pixel| pixel[3] > 100) {
         let [red, green, blue] = [pixel[0], pixel[1], pixel[2]].map(u32::from);
         let bright = (red * 299 + green * 587 + blue * 114) / 1000;
         all += 1;

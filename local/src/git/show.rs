@@ -28,10 +28,7 @@ const COMMIT: &str = "\u{f417}";
 const REMOTE: &str = "\u{f0c2}";
 
 fn fact(icon: &str, text: impl Into<String>) -> Fact {
-    Fact {
-        icon: Some(Icon::Glyph(icon.to_string())),
-        text: text.into(),
-    }
+    Fact { icon: Some(Icon::Glyph(icon.to_string())), text: text.into() }
 }
 
 /// A repo or a worktree. `whole` also shows what belongs to the repo. The
@@ -45,17 +42,11 @@ pub fn checkout(
     let facts = match checkout.map(|one| &one.head) {
         Some(Head::Branch(branch)) => vec![fact(BRANCH, branch)],
         Some(Head::Detached(id)) => {
-            vec![fact(
-                COMMIT,
-                format!("no branch, at {}", &id[..id.len().min(8)]),
-            )]
+            vec![fact(COMMIT, format!("no branch, at {}", &id[..id.len().min(8)]))]
         }
         None => vec![fact(BRANCH, "no worktree yet")],
     };
-    let mut page = Page {
-        facts,
-        ..Page::default()
-    };
+    let mut page = Page { facts, ..Page::default() };
     if let Some(busy) = checkout.and_then(unfinished) {
         page.facts.push(fact("\u{f071}", busy));
     }
@@ -100,15 +91,12 @@ pub fn checkout(
     page.commits = Some(commits);
     page.branches = branches.flatten();
     // Everything else is good even when the status is not.
-    let status = status
-        .transpose()
-        .map_err(|failed| failed.so("Cannot say what changed here"));
+    let status = status.transpose().map_err(|failed| failed.so("Cannot say what changed here"));
     let mut dirty = None;
     if let Ok(Some(status)) = &status {
         let status = Status::read(status);
         dirty = Some(!status.files.is_empty());
-        page.facts
-            .extend(status.facts(checkout.and_then(Checkout::branch)));
+        page.facts.extend(status.facts(checkout.and_then(Checkout::branch)));
         page.changes = status.lines(&line_counts(sizes.as_deref().unwrap_or_default()));
     }
     sink.put(page.doc());
@@ -122,10 +110,7 @@ pub fn branch(
     remote: Option<&str>,
     sink: &Sink<Doc>,
 ) -> Result<(), Problem> {
-    let mut page = Page {
-        facts: vec![fact(BRANCH, name)],
-        ..Page::default()
-    };
+    let mut page = Page { facts: vec![fact(BRANCH, name)], ..Page::default() };
     page.facts.push(match remote {
         Some(remote) => fact(REMOTE, format!("on {remote}")),
         None => fact("\u{f108}", "only on this Mac, without a worktree"),
@@ -140,12 +125,9 @@ pub fn branch(
         let range = format!("{base}...{full}");
         // Two branches without a common past have no distance.
         if let Ok(counts) = git.read(&["rev-list", "--left-right", "--count", &range]) {
-            let mut counts = counts
-                .split_whitespace()
-                .filter_map(|text| text.parse().ok());
+            let mut counts = counts.split_whitespace().filter_map(|text| text.parse().ok());
             let (behind, ahead) = (counts.next().unwrap_or(0), counts.next().unwrap_or(0));
-            page.facts
-                .push(fact("\u{f0ec}", distance(ahead, behind, &base)));
+            page.facts.push(fact("\u{f0ec}", distance(ahead, behind, &base)));
         }
     }
     page.commits = Some(commits(repo, &git, &full));
@@ -165,13 +147,9 @@ struct Page {
 
 impl Page {
     fn doc(&self) -> Doc {
-        let mut blocks = vec![Block::Facts {
-            facts: self.facts.clone(),
-        }];
+        let mut blocks = vec![Block::Facts { facts: self.facts.clone() }];
         if !self.changes.is_empty() {
-            blocks.push(Block::Lines {
-                lines: self.changes.clone(),
-            });
+            blocks.push(Block::Lines { lines: self.changes.clone() });
         }
         let parts = [&self.commits, &self.worktrees, &self.branches];
         blocks.extend(parts.into_iter().flatten().cloned());
@@ -195,10 +173,7 @@ fn unfinished(checkout: &Checkout) -> Option<&'static str> {
 }
 
 fn worktrees(linked: &[Checkout], lost: usize) -> Option<Block> {
-    let mut linked = linked
-        .iter()
-        .map(|one| (one.changed(), one))
-        .collect::<Vec<_>>();
+    let mut linked = linked.iter().map(|one| (one.changed(), one)).collect::<Vec<_>>();
     linked.sort_by_key(|(changed, _)| std::cmp::Reverse(*changed));
     let more = linked.len().saturating_sub(TREES);
     let mut rows = linked
@@ -230,20 +205,11 @@ fn worktrees(linked: &[Checkout], lost: usize) -> Option<Block> {
             ..quiet(format!("{lost} lost their folder. Forget them"))
         });
     }
-    (!rows.is_empty()).then(|| Block::Rows {
-        title: Some("Worktrees".to_string()),
-        rows,
-    })
+    (!rows.is_empty()).then(|| Block::Rows { title: Some("Worktrees".to_string()), rows })
 }
 
 fn quiet(text: String) -> Row {
-    Row {
-        icon: None,
-        text,
-        about: None,
-        tone: Tone::Quiet,
-        to: None,
-    }
+    Row { icon: None, text, about: None, tone: Tone::Quiet, to: None }
 }
 
 /// The last commits, and which of them no remote has.
@@ -255,14 +221,7 @@ fn commits(repo: &Repo, git: &Git, at: &str) -> Block {
             let args = ["rev-list", &count, at, "--not", "--remotes"];
             git.read(&args).unwrap_or_default()
         });
-        let log = git.read(&[
-            "log",
-            &count,
-            "-z",
-            "--format=%H%x1f%s%x1f%ct%x1f%an",
-            at,
-            "--",
-        ]);
+        let log = git.read(&["log", &count, "-z", "--format=%H%x1f%s%x1f%ct%x1f%an", at, "--"]);
         (log, here.join().expect("no look panics"))
     });
     let log = match log {
@@ -270,11 +229,7 @@ fn commits(repo: &Repo, git: &Git, at: &str) -> Block {
         // A repo without a commit is fine. Anything else says why.
         Err(failed) => {
             let none = repo.refs("refs/heads/").is_empty();
-            let text = if none {
-                "No commits yet".to_string()
-            } else {
-                failed.cause
-            };
+            let text = if none { "No commits yet".to_string() } else { failed.cause };
             return Block::Note { text };
         }
     };
@@ -286,10 +241,7 @@ fn commits(repo: &Repo, git: &Git, at: &str) -> Block {
         let time = parts.next()?.parse().ok()?;
         let author = parts.next()?;
         let new = here.contains(id) && remote.is_some();
-        let page = remote
-            .as_ref()
-            .filter(|_| !new)
-            .and_then(|one| one.commit_page(id));
+        let page = remote.as_ref().filter(|_| !new).and_then(|one| one.commit_page(id));
         let mut about = format!("{author} · {}", paths::ago(time));
         if new {
             about.push_str(" · not pushed");
@@ -302,19 +254,13 @@ fn commits(repo: &Repo, git: &Git, at: &str) -> Block {
             to: page.map(Link::Url),
         })
     });
-    Block::Rows {
-        title,
-        rows: rows.collect(),
-    }
+    Block::Rows { title, rows: rows.collect() }
 }
 
 /// The last branches that have no checkout. Each opens in a worktree.
 fn branches(repo: &Repo, linked: &[Checkout], cancel: &Cancel) -> Option<Block> {
     let own = repo.own();
-    let open = linked
-        .iter()
-        .chain(own.as_ref())
-        .filter_map(Checkout::branch);
+    let open = linked.iter().chain(own.as_ref()).filter_map(Checkout::branch);
     let open = open.collect::<HashSet<_>>();
     // Ask for more, because some have a checkout.
     let count = format!("--count={}", BRANCHES + 2 * open.len() + 1);
@@ -332,9 +278,7 @@ fn branches(repo: &Repo, linked: &[Checkout], cancel: &Cancel) -> Option<Block> 
         let mut parts = line.split('\u{1f}');
         let name = parts.next()?;
         let (remote, branch) = match name.strip_prefix("refs/remotes/") {
-            Some(name) => name
-                .split_once('/')
-                .map(|(remote, branch)| (Some(remote), branch))?,
+            Some(name) => name.split_once('/').map(|(remote, branch)| (Some(remote), branch))?,
             None => (None, name.strip_prefix("refs/heads/")?),
         };
         if branch == "HEAD" || open.contains(branch) || !seen.insert(branch) {
@@ -353,10 +297,8 @@ fn branches(repo: &Repo, linked: &[Checkout], cancel: &Cancel) -> Option<Block> 
         })
     });
     let rows = rows.take(BRANCHES).collect::<Vec<_>>();
-    (!rows.is_empty()).then(|| Block::Rows {
-        title: Some("Branches without a worktree".to_string()),
-        rows,
-    })
+    (!rows.is_empty())
+        .then(|| Block::Rows { title: Some("Branches without a worktree".to_string()), rows })
 }
 
 /// Open one branch in a worktree, without a form.
@@ -453,11 +395,7 @@ impl Status {
     }
 
     fn lines(&self, counts: &HashMap<&str, (&str, &str)>) -> Vec<Vec<Span>> {
-        let span = |text: String, tone| Span {
-            text,
-            tone,
-            bold: false,
-        };
+        let span = |text: String, tone| Span { text, tone, bold: false };
         let mut lines = self
             .files
             .iter()
@@ -471,10 +409,8 @@ impl Status {
                     _ => Tone::Wait,
                 };
                 let sign = if *sign == '?' { '+' } else { *sign };
-                let mut line = vec![
-                    span(format!("{sign} "), tone),
-                    span(file.clone(), Tone::Plain),
-                ];
+                let mut line =
+                    vec![span(format!("{sign} "), tone), span(file.clone(), Tone::Plain)];
                 if let Some((plus, minus)) = counts.get(file.as_str()) {
                     line.push(span(format!("  +{plus}"), Tone::Good));
                     line.push(span(format!(" -{minus}"), Tone::Bad));
@@ -587,15 +523,7 @@ mod tests {
                     u UU N... 100644 100644 100644 100644 1f 2f 3f both ways\0? x y\0";
         let status = Status::read(text);
         assert_eq!(status.apart, Some((2, 3)));
-        let files = [
-            ('M', "a b  c.txt"),
-            ('A', "new"),
-            ('U', "both ways"),
-            ('?', "x y"),
-        ];
-        assert_eq!(
-            status.files,
-            files.map(|(sign, name)| (sign, name.to_string()))
-        );
+        let files = [('M', "a b  c.txt"), ('A', "new"), ('U', "both ways"), ('?', "x y")];
+        assert_eq!(status.files, files.map(|(sign, name)| (sign, name.to_string())));
     }
 }

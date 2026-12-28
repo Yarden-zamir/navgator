@@ -53,12 +53,7 @@ impl PreviewPane {
     }
 
     fn header(&self, ui: &Ui, cx: &mut Context<Self>) -> Div {
-        let row = div()
-            .size_full()
-            .px(rems(ui.size.pane))
-            .flex()
-            .items_center()
-            .gap(rems(0.6));
+        let row = div().size_full().px(rems(ui.size.pane)).flex().items_center().gap(rems(0.6));
         let Some(item) = &self.item else {
             return row.child(if self.below { "" } else { "Nothing selected" });
         };
@@ -66,12 +61,7 @@ impl PreviewPane {
         let tabs = shown.iter().map(|slot| TabView {
             key: slot.key.clone().into(),
             title: slot.of.tab.title.clone().into(),
-            icon: slot
-                .of
-                .tab
-                .icon
-                .clone()
-                .or_else(|| crate::choice::sign("\u{f06e}")),
+            icon: slot.of.tab.icon.clone().or_else(|| crate::choice::sign("\u{f06e}")),
             state: self.tab_state(slot, cx),
             tip: None,
         });
@@ -127,11 +117,7 @@ impl PreviewPane {
                         .child(item.name.clone()),
                 )
                 .child(div().flex_1().min_w_0().child(strip))
-                .child(
-                    Button::of(Command::Pin, Kind::Tool)
-                        .title("Let it go")
-                        .on(true),
-                );
+                .child(Button::of(Command::Pin, Kind::Tool).title("Let it go").on(true));
         }
         // What is about the item stands in the upper row.
         if self.below {
@@ -173,9 +159,7 @@ impl PreviewPane {
                     tools.child(Button::of(Command::OpenPage, Kind::Tool))
                 })
                 .child(Button::of(Command::Actions, Kind::Tool))
-                .when(!self.whole, |tools| {
-                    tools.child(Button::of(Command::Pin, Kind::Tool))
-                })
+                .when(!self.whole, |tools| tools.child(Button::of(Command::Pin, Kind::Tool)))
                 .child(Button::of(Command::WidePreview, Kind::Tool)),
         )
     }
@@ -208,11 +192,7 @@ impl PreviewPane {
             .relative()
             .size_full()
             .on_scroll(cx.listener(|this, _, _, _| this.strip.touched = true))
-            .child(
-                list(self.list.clone(), draw)
-                    .size_full()
-                    .py(rems(ui.size.pane + 0.1)),
-            )
+            .child(list(self.list.clone(), draw).size_full().py(rems(ui.size.pane + 0.1)))
             .vertical_scrollbar(&self.list)
             .into_any_element()
     }
@@ -225,20 +205,14 @@ impl PreviewPane {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let above = (1..self.pieces.len().min(8))
-            .map(|at| self.piece(at, window, cx))
-            .collect::<Vec<_>>();
+        let above =
+            (1..self.pieces.len().min(8)).map(|at| self.piece(at, window, cx)).collect::<Vec<_>>();
         div()
             .size_full()
             .flex()
             .flex_col()
             .when(!above.is_empty(), |body| {
-                body.child(
-                    div()
-                        .flex_none()
-                        .py(rems(ui.size.pane * 0.5))
-                        .children(above),
-                )
+                body.child(div().flex_none().py(rems(ui.size.pane * 0.5)).children(above))
             })
             .child(div().flex_1().min_h_0().child(site))
             .into_any_element()
@@ -253,11 +227,7 @@ impl PreviewPane {
         };
         let palette = &ui.palette;
         let block = || {
-            div()
-                .w_full()
-                .px(rems(ui.size.pane + 0.3))
-                .pb(rems(0.7))
-                .text_size(rems(ui.size.text))
+            div().w_full().px(rems(ui.size.pane + 0.3)).pb(rems(0.7)).text_size(rems(ui.size.text))
         };
         match piece {
             Piece::Place => match self.item.as_ref().filter(|_| !self.below) {
@@ -300,11 +270,7 @@ impl PreviewPane {
                 .child(div().max_w(rems(COLUMN)).child(text.clone()))
                 .into_any_element(),
             Piece::Facts(facts) => block().child(facts_row(facts, ui)).into_any_element(),
-            Piece::Markdown {
-                text,
-                base,
-                pictures,
-            } => block()
+            Piece::Markdown { text, base, pictures } => block()
                 .child(self.markdown(at, text, (base.as_deref(), pictures.as_deref()), ui, cx))
                 .into_any_element(),
             Piece::Line { spans, first, last } => line(spans, *first, *last, ui),
@@ -372,10 +338,8 @@ impl PreviewPane {
         cx: &mut Context<Self>,
     ) -> Div {
         let palette = &ui.palette;
-        let (base, page) = (
-            base.map(str::to_string),
-            self.item.as_ref().and_then(|item| item.url.clone()),
-        );
+        let (base, page) =
+            (base.map(str::to_string), self.item.as_ref().and_then(|item| item.url.clone()));
         let this = cx.weak_entity();
         let (folder, shows) = (base.clone(), shows.map(str::to_string));
         let pictures = Arc::clone(&ui.pictures);
@@ -385,9 +349,7 @@ impl PreviewPane {
         let view = TextView::markdown(SharedString::from(id), text.clone())
             .selectable(true)
             .inline_code_style(
-                StyleRefinement::default()
-                    .bg(palette.raised)
-                    .text_color(palette.ink),
+                StyleRefinement::default().bg(palette.raised).text_color(palette.ink),
             )
             .image_source(move |address| {
                 let address = pieces::picture(address, folder.as_deref());
@@ -424,20 +386,12 @@ impl PreviewPane {
             Link::Action(_) => "\u{f0e7}",
         });
         let view = self
-            .with_menu(
-                at,
-                frame(("link", at), goes.is_some(), selected, self.focused, ui),
-                cx,
-            )
+            .with_menu(at, frame(("link", at), goes.is_some(), selected, self.focused, ui), cx)
             .w_full()
             .rounded(palette.corner())
             .group("link")
             .children(entry.icon.as_ref().map(|own| {
-                let color = if bright {
-                    quiet
-                } else {
-                    palette.tone(tone_of(entry))
-                };
+                let color = if bright { quiet } else { palette.tone(tone_of(entry)) };
                 icon(own, &entry.text, ui).text_color(color)
             }))
             .child(
@@ -490,11 +444,7 @@ impl PreviewPane {
         let palette = &ui.palette;
         let selected = self.cursor == Some(at);
         let bright = selected && self.focused;
-        let quiet = if bright {
-            palette.select_ink
-        } else {
-            palette.muted
-        };
+        let quiet = if bright { palette.select_ink } else { palette.muted };
         let sign = match (branch.folder, branch.open) {
             (true, Some(true)) => glyph("\u{f07c}", ui).text_color(quiet),
             (true, _) => glyph("\u{f07b}", ui).text_color(quiet),
@@ -515,27 +465,18 @@ impl PreviewPane {
         };
         let folds = branch.open.is_some();
         let view = self
-            .with_menu(
-                at,
-                frame(("branch", at), folds, selected, self.focused, ui),
-                cx,
-            )
+            .with_menu(at, frame(("branch", at), folds, selected, self.focused, ui), cx)
             .w_full()
             .h(rems(ui.size.row * 0.86))
             .rounded(palette.corner())
             .font_family(MONO)
             .text_size(rems(ui.size.small + 0.06))
-            .child(
-                div()
-                    .flex_none()
-                    .w(rems(branch.depth as f32 * ui.size.indent)),
-            )
+            .child(div().flex_none().w(rems(branch.depth as f32 * ui.size.indent)))
             .child(glyph(fold, ui).text_color(quiet))
             .child(sign)
             .child(div().min_w_0().truncate().child(branch.name.clone()));
         if folds {
-            view.on_click(cx.listener(move |this, _, _, cx| this.follow(at, cx)))
-                .into_any_element()
+            view.on_click(cx.listener(move |this, _, _, cx| this.follow(at, cx))).into_any_element()
         } else {
             view.into_any_element()
         }
@@ -545,11 +486,7 @@ impl PreviewPane {
 /// The text of a row stands below the other text, and its plate goes a little
 /// further out.
 fn wide(row: AnyElement, ui: &Ui) -> AnyElement {
-    div()
-        .w_full()
-        .px(rems(ui.size.pane + 0.3 - ui.size.side))
-        .child(row)
-        .into_any_element()
+    div().w_full().px(rems(ui.size.pane + 0.3 - ui.size.side)).child(row).into_any_element()
 }
 
 /// A row that leads nowhere looks the same, but does not answer the pointer.
@@ -587,33 +524,31 @@ fn ending(name: &str) -> Option<&'static str> {
     if name.eq_ignore_ascii_case("dockerfile") {
         return Some("dockerfile");
     }
-    Some(
-        match name.rsplit_once('.')?.1.to_ascii_lowercase().as_str() {
-            "rs" => "rust",
-            "ts" | "tsx" | "mts" => "typescript",
-            "js" | "jsx" | "mjs" | "cjs" => "javascript",
-            "go" => "go",
-            "py" => "python",
-            "swift" => "swift",
-            "md" | "mdx" => "markdown",
-            "sh" | "bash" | "zsh" => "shell",
-            "java" => "java",
-            "kt" => "kotlin",
-            "rb" => "ruby",
-            "c" | "h" => "c",
-            "cpp" | "cc" | "hpp" => "c++",
-            "cs" => "c#",
-            "html" => "html",
-            "css" | "scss" => "css",
-            "php" => "php",
-            "lua" => "lua",
-            "nix" => "nix",
-            "zig" => "zig",
-            "vue" => "vue",
-            "svelte" => "svelte",
-            _ => return None,
-        },
-    )
+    Some(match name.rsplit_once('.')?.1.to_ascii_lowercase().as_str() {
+        "rs" => "rust",
+        "ts" | "tsx" | "mts" => "typescript",
+        "js" | "jsx" | "mjs" | "cjs" => "javascript",
+        "go" => "go",
+        "py" => "python",
+        "swift" => "swift",
+        "md" | "mdx" => "markdown",
+        "sh" | "bash" | "zsh" => "shell",
+        "java" => "java",
+        "kt" => "kotlin",
+        "rb" => "ruby",
+        "c" | "h" => "c",
+        "cpp" | "cc" | "hpp" => "c++",
+        "cs" => "c#",
+        "html" => "html",
+        "css" | "scss" => "css",
+        "php" => "php",
+        "lua" => "lua",
+        "nix" => "nix",
+        "zig" => "zig",
+        "vue" => "vue",
+        "svelte" => "svelte",
+        _ => return None,
+    })
 }
 
 fn facts_row(facts: &[Fact], ui: &Ui) -> Div {
@@ -685,24 +620,15 @@ fn image(own: &Icon, ui: &Ui) -> Div {
         let size = found.image.size(0);
         let scale = wide as f32 / COLUMN;
         let (width, height) = (size.width.0 as f32 / scale, size.height.0 as f32 / scale);
-        return div().child(
-            img(found.image)
-                .w(rems(width))
-                .h(rems(height))
-                .rounded(ui.palette.corner()),
-        );
+        return div()
+            .child(img(found.image).w(rems(width)).h(rems(height)).rounded(ui.palette.corner()));
     }
-    match ui
-        .pictures
-        .get(Subject::Icon(own), (side * ui.rem * 2.) as u32)
-    {
+    match ui.pictures.get(Subject::Icon(own), (side * ui.rem * 2.) as u32) {
         Some(found) => div().child(img(found.image).size(rems(side))),
         None => match own {
-            Icon::Glyph(sign) => div().child(
-                glyph(sign.clone(), ui)
-                    .w(rems(side * 0.6))
-                    .text_size(rems(side * 0.5)),
-            ),
+            Icon::Glyph(sign) => {
+                div().child(glyph(sign.clone(), ui).w(rems(side * 0.6)).text_size(rems(side * 0.5)))
+            }
             _ => div().text_color(ui.palette.muted).child("No picture yet"),
         },
     }
@@ -719,11 +645,7 @@ impl Render for PreviewPane {
         self.hand_over(window, cx);
         let header = self.header(&ui, cx);
         div()
-            .id(if self.below {
-                "preview-below"
-            } else {
-                "preview"
-            })
+            .id(if self.below { "preview-below" } else { "preview" })
             .size_full()
             .track_focus(&self.focus)
             .on_key_down(cx.listener(Self::on_key))
@@ -732,11 +654,7 @@ impl Render for PreviewPane {
                 cx.listener(|_, _, _, cx| cx.emit(PreviewEvent::Focus)),
             )
             .child(Pane::new(
-                if self.below {
-                    "preview-pane-below"
-                } else {
-                    "preview-pane"
-                },
+                if self.below { "preview-pane-below" } else { "preview-pane" },
                 self.focused,
                 header,
                 body,

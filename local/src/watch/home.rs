@@ -57,9 +57,7 @@ impl Seen {
             config: print(&config.join(FILE)),
             marks: [MARKS, KEPT].map(|name| print(&user.join(name))),
             themes: themes.map(|path| (path.clone(), print(&path))).collect(),
-            plugins: plugins
-                .map(|path| (path.clone(), print(&path.join(MANIFEST))))
-                .collect(),
+            plugins: plugins.map(|path| (path.clone(), print(&path.join(MANIFEST)))).collect(),
         }
     }
 }
@@ -84,11 +82,8 @@ fn folders(config: &Path, user: &Path) -> Vec<PathBuf> {
     }));
     all.extend(inside(&config.join(FOLDER)).filter_map(|path| there(&path)));
     // A folder covers what is below it.
-    let covered = |path: &PathBuf| {
-        path.ancestors()
-            .skip(1)
-            .any(|above| all.contains(&above.to_path_buf()))
-    };
+    let covered =
+        |path: &PathBuf| path.ancestors().skip(1).any(|above| all.contains(&above.to_path_buf()));
     all.iter().filter(|path| !covered(path)).cloned().collect()
 }
 
@@ -228,13 +223,9 @@ mod tests {
         let made = starter::create(host.world().as_ref(), "reef").expect("it is made");
         let plugin = config.join(made);
         let info = || host.plugins().find(|info| info.id == "reef");
-        until("plugin", || {
-            info().is_some_and(|info| info.problem.is_none())
-        });
+        until("plugin", || info().is_some_and(|info| info.problem.is_none()));
         fs::write(plugin.join(MANIFEST), "id = \"reef\"\nname = 3\n").expect("written");
-        until("problem", || {
-            info().is_some_and(|info| info.problem.is_some())
-        });
+        until("problem", || info().is_some_and(|info| info.problem.is_some()));
 
         // A plugin that writes beside its manifest is no news.
         let before = count(&Change::Plugins);
@@ -245,10 +236,7 @@ mod tests {
         until("bigger text", || host.config().look.size == 21.);
         assert_eq!(count(&Change::Plugins), before);
         for bad in ["reef", "../reef"] {
-            assert!(
-                starter::create(host.world().as_ref(), bad).is_err(),
-                "{bad}"
-            );
+            assert!(starter::create(host.world().as_ref(), bad).is_err(), "{bad}");
         }
     }
 }

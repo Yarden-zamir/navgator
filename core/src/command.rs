@@ -268,18 +268,14 @@ impl Keymap {
     pub fn with(keys: &BTreeMap<String, String>) -> Result<Self, String> {
         let mut keymap = Self::default();
         for (key, name) in keys {
-            let chord = key
-                .parse::<Chord>()
-                .map_err(|error| format!("keys.{key:?}: {error}"))?;
+            let chord = key.parse::<Chord>().map_err(|error| format!("keys.{key:?}: {error}"))?;
             let command = Command::ALL.iter().find(|command| command.id() == name);
             // A key of the panes has one meaning, wherever it had others before.
             // Menus and forms keep theirs, or Enter for an action would leave
             // no way to choose in a menu.
             let place = command.map_or(Where::Always, |command| command.place());
             if place == Where::Always {
-                keymap
-                    .bound
-                    .retain(|(at, have), _| at.is_above() || *have != chord);
+                keymap.bound.retain(|(at, have), _| at.is_above() || *have != chord);
             }
             let bound = match (command, name.as_str()) {
                 (Some(command), _) => Bound::Command(*command),
@@ -292,9 +288,7 @@ impl Keymap {
     }
 
     pub fn find(&self, place: Where, chord: &Chord) -> Option<&Bound> {
-        [place, Where::Always]
-            .into_iter()
-            .find_map(|place| self.bound.get(&(place, chord.clone())))
+        [place, Where::Always].into_iter().find_map(|place| self.bound.get(&(place, chord.clone())))
     }
 
     /// The key does this where these places count, the inner one first.
@@ -313,10 +307,7 @@ impl Keymap {
             .collect::<Vec<_>>();
         let weight = |chord: &Chord| {
             let mods = chord.mods;
-            [mods.cmd, mods.ctrl, mods.alt, mods.shift]
-                .iter()
-                .filter(|held| **held)
-                .count()
+            [mods.cmd, mods.ctrl, mods.alt, mods.shift].iter().filter(|held| **held).count()
         };
         // Cmd is the key that people on a Mac expect.
         chords.sort_by_key(|chord| (weight(chord), !chord.mods.cmd, chord.key.len()));
@@ -330,14 +321,11 @@ impl Keymap {
     /// The built-in keys of a command.
     pub fn built_in(command: Command) -> Vec<Chord> {
         let keys = command.keys().iter();
-        keys.map(|key| key.parse().expect("a built-in key is valid"))
-            .collect()
+        keys.map(|key| key.parse().expect("a built-in key is valid")).collect()
     }
 
     pub fn all(&self) -> impl Iterator<Item = (Where, &Chord, &Bound)> {
-        self.bound
-            .iter()
-            .map(|((place, chord), bound)| (*place, chord, bound))
+        self.bound.iter().map(|((place, chord), bound)| (*place, chord, bound))
     }
 }
 
@@ -375,9 +363,7 @@ mod tests {
     #[test]
     fn the_config_changes_keys() {
         let keys = [("cmd+j", "actions"), ("cmd+t", "off"), ("enter", "open-t3")];
-        let keys = keys
-            .map(|(key, name)| (key.to_string(), name.to_string()))
-            .into();
+        let keys = keys.map(|(key, name)| (key.to_string(), name.to_string())).into();
         let keymap = Keymap::with(&keys).expect("valid keys");
         let find = |key: &str| {
             let chord = key.parse().expect("a key");

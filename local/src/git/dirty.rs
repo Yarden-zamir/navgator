@@ -74,13 +74,7 @@ fn cache() -> PathBuf {
 /// Ask git. It stops at the first change, and it runs with a low priority.
 pub fn look(checkout: &Path, cancel: &Cancel) -> Result<bool, Failed> {
     // The config can hide new files, and those are only here too.
-    let args = [
-        "status",
-        "--porcelain",
-        "-z",
-        "--no-renames",
-        "--untracked-files=normal",
-    ];
+    let args = ["status", "--porcelain", "-z", "--no-renames", "--untracked-files=normal"];
     Git::at(checkout).until(cancel).says_anything(&args)
 }
 
@@ -93,10 +87,7 @@ impl Flags {
             .and_then(|text| serde_json::from_slice(&text).ok());
         Self {
             file,
-            state: Mutex::new(State {
-                kept: kept.unwrap_or_default(),
-                ..State::default()
-            }),
+            state: Mutex::new(State { kept: kept.unwrap_or_default(), ..State::default() }),
             bell: Condvar::new(),
         }
     }
@@ -127,14 +118,8 @@ impl Flags {
         let unsure = (began - 1..began + 60).contains(&changed);
         let mut state = self.lock();
         let old = unsure || state.edited.contains(checkout);
-        let new = Known {
-            dirty,
-            changed: (!old).then_some(changed),
-        };
-        let before = state
-            .kept
-            .checkouts
-            .insert(checkout.to_string(), new.clone());
+        let new = Known { dirty, changed: (!old).then_some(changed) };
+        let before = state.kept.checkouts.insert(checkout.to_string(), new.clone());
         state.unsaved |= before.as_ref() != Some(&new);
         if before.is_some_and(|before| before.dirty) != dirty {
             state.rings += 1;
@@ -156,10 +141,7 @@ impl Flags {
         let mut state = self.lock();
         state.edited.insert(checkout.to_string());
         let known = state.kept.checkouts.entry(checkout.to_string());
-        let known = known.or_insert(Known {
-            dirty: false,
-            changed: Some(0),
-        });
+        let known = known.or_insert(Known { dirty: false, changed: Some(0) });
         if known.changed.take().is_some() {
             state.unsaved = true;
         }
@@ -169,13 +151,7 @@ impl Flags {
 
     /// The system lost count below `folder`.
     pub fn edited_below(&self, folder: &Path) {
-        let known = self
-            .lock()
-            .kept
-            .checkouts
-            .keys()
-            .cloned()
-            .collect::<Vec<_>>();
+        let known = self.lock().kept.checkouts.keys().cloned().collect::<Vec<_>>();
         for path in known {
             if Path::new(&path).starts_with(folder) || folder.starts_with(&path) {
                 self.edited(&path);
@@ -216,9 +192,7 @@ impl Flags {
     /// Wait for news after `rings`, at most for `limit`.
     pub fn wait(&self, rings: u64, limit: Duration) -> u64 {
         let state = self.lock();
-        let waited = self
-            .bell
-            .wait_timeout_while(state, limit, |state| state.rings == rings);
+        let waited = self.bell.wait_timeout_while(state, limit, |state| state.rings == rings);
         waited.unwrap_or_else(|bad| bad.into_inner()).0.rings
     }
 
@@ -295,10 +269,7 @@ mod tests {
         assert_eq!(again.get("/nowhere"), None, "it is gone");
 
         flags.edited(there);
-        assert!(
-            flags.is_dirty(there) && changed().is_none(),
-            "the old flag stays"
-        );
+        assert!(flags.is_dirty(there) && changed().is_none(), "the old flag stays");
         flags.begin(there);
         flags.edited(there);
         flags.learn(there, false, Some(10), 100);

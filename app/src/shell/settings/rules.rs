@@ -54,15 +54,10 @@ fn effect(rule: &Rule) -> String {
 
 fn glyph(rule: &Rule) -> &'static str {
     match rule {
-        Rule {
-            hide: Some(true), ..
-        } => "\u{f070}",
+        Rule { hide: Some(true), .. } => "\u{f070}",
         Rule { hide: Some(_), .. } => "\u{f06e}",
         Rule { boost: Some(_), .. } => "\u{f0dc}",
-        Rule {
-            trust_site: Some(_),
-            ..
-        } => "\u{f0ac}",
+        Rule { trust_site: Some(_), .. } => "\u{f0ac}",
         _ => "\u{f02b}",
     }
 }
@@ -82,10 +77,8 @@ impl Page {
         let config = self.host.config();
         let catalog = self.host.catalog();
         let now = self.host.world().now();
-        let mut parts = vec![Part::Title(
-            "Your rules".into(),
-            "a later one wins over an earlier one".into(),
-        )];
+        let mut parts =
+            vec![Part::Title("Your rules".into(), "a later one wins over an earlier one".into())];
         let all = entries(&config, "rules");
         for (at, rule) in config.rules.iter().enumerate() {
             let found = list::rule_matches(&catalog, &rule.when, now, 3);
@@ -230,10 +223,7 @@ mod tests {
         };
         assert_eq!(effect(&rule), "Hide · Later in the list · Tag old");
         assert_eq!(effect(&Rule::default()), "Changes nothing");
-        let found = Matches {
-            count: 5,
-            names: vec!["reef".to_string(), "tide".to_string()],
-        };
+        let found = Matches { count: 5, names: vec!["reef".to_string(), "tide".to_string()] };
         assert_eq!(names(&found), "reef, tide and 3 more");
     }
 }

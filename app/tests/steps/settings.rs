@@ -155,11 +155,8 @@ impl Plugin for Harbor {
     }
 
     fn tabs(&self, item: &Item) -> Vec<Tab> {
-        let mut tabs = vec![Tab {
-            id: "cargo".to_string(),
-            title: "Cargo".to_string(),
-            ..Tab::default()
-        }];
+        let mut tabs =
+            vec![Tab { id: "cargo".to_string(), title: "Cargo".to_string(), ..Tab::default() }];
         if item.site.is_some() {
             tabs.push(Tab {
                 id: "site".to_string(),
@@ -200,11 +197,8 @@ impl Plugin for Broken {
 fn open_with(config: &str, page: gpui::Size<gpui::Pixels>) -> (Ui, Arc<Memory>) {
     let world = Memory::new(|job| job()).with(Place::Config, FILE, config);
     let world = Arc::new(world);
-    let plugins: Vec<Arc<dyn Plugin>> = vec![
-        Arc::new(Demo::default()),
-        Arc::new(Harbor),
-        Arc::new(Broken),
-    ];
+    let plugins: Vec<Arc<dyn Plugin>> =
+        vec![Arc::new(Demo::default()), Arc::new(Harbor), Arc::new(Broken)];
     let host = Host::start(Arc::clone(&world) as _, plugins);
     (Ui::on(host, Handle::default(), page), world)
 }
@@ -244,11 +238,7 @@ fn row(ui: &mut Ui, key: &str) -> Option<Row> {
 }
 
 fn selected(ui: &mut Ui) -> String {
-    page(ui, |page| {
-        page.row()
-            .map(|row| row.key.to_string())
-            .unwrap_or_default()
-    })
+    page(ui, |page| page.row().map(|row| row.key.to_string()).unwrap_or_default())
 }
 
 /// Walk to a row with the arrow keys, as the user does.
@@ -293,11 +283,7 @@ pub fn beside(_: &mut Ui) {
             (list.focused, preview.focused)
         })
     };
-    assert_eq!(
-        focused(&mut ui),
-        (false, false),
-        "the settings have the keys"
-    );
+    assert_eq!(focused(&mut ui), (false, false), "the settings have the keys");
     // The list is still there, and a click on it goes back to it.
     ui.click(200., 300.);
     assert_eq!(ui.above(), "nothing");
@@ -323,10 +309,7 @@ pub fn undo(_: &mut Ui) {
     assert!(row_height(&mut ui) < normal, "the list has it at once");
     assert!(text(&ui).starts_with("# Mine"), "{}", text(&ui));
     ui.keys("left");
-    assert!(
-        text(&ui).contains("compact"),
-        "there is nothing further left"
-    );
+    assert!(text(&ui).contains("compact"), "there is nothing further left");
     go(&mut ui, "look.size");
     ui.keys("right right");
     assert_eq!(ui.host.config().look.size, 16.);
@@ -416,10 +399,7 @@ pub fn sources(_: &mut Ui) {
 pub fn new_source(_: &mut Ui) {
     let mut ui = open();
     section(&mut ui, Section::Sources);
-    assert!(
-        row(&mut ui, "offer:harbor:~/harbor").is_none(),
-        "a source has it already"
-    );
+    assert!(row(&mut ui, "offer:harbor:~/harbor").is_none(), "a source has it already");
     assert!(row(&mut ui, "offer:harbor:~/docks").is_some());
     go(&mut ui, "add:harbor");
     ui.keys("enter");
@@ -449,10 +429,7 @@ pub fn new_source(_: &mut Ui) {
     let config = ui.host.config();
     let source = config.sources.last().expect("a new one");
     assert_eq!(source.options["path"], "~/docks");
-    assert_eq!(
-        source.options["show"],
-        serde_json::json!(["sail", "motor", "sunk"])
-    );
+    assert_eq!(source.options["show"], serde_json::json!(["sail", "motor", "sunk"]));
     assert_eq!(selected(&mut ui), "source:2", "the new one is selected");
 
     // One click takes what the plugin found.
@@ -474,19 +451,14 @@ pub fn rules(_: &mut Ui) {
     assert!(edits(&mut ui), "a rule needs a search");
     ui.text("@harbor");
     ui.keys("down enter");
-    let count = editor(&mut ui, |editor| {
-        editor.matches.as_ref().map(|found| found.count)
-    });
+    let count = editor(&mut ui, |editor| editor.matches.as_ref().map(|found| found.count));
     assert_eq!(count, Some(8), "six boats and two of the demo");
     ui.shot("settings-rule");
     assert!(shown(&mut ui, "gull"));
     ui.keys("enter");
     assert!(!shown(&mut ui, "gull"));
     let rule = ui.host.config().rules[1].clone();
-    assert_eq!(
-        (rule.when.as_str(), rule.hide),
-        ("@harbor-labs", Some(true))
-    );
+    assert_eq!((rule.when.as_str(), rule.hide), ("@harbor-labs", Some(true)));
 
     // It becomes one that marks, and a rule without an effect is none.
     ui.keys("enter tab right enter");
@@ -633,10 +605,7 @@ pub fn keys(_: &mut Ui) {
     assert!(row(&mut ui, "key:action/horn").is_some(), "of a plugin");
     assert!(row(&mut ui, "key:action/row-7").is_none(), "too many");
     ui.text("row 7");
-    assert!(
-        row(&mut ui, "key:action/row-7").is_some(),
-        "a search has it"
-    );
+    assert!(row(&mut ui, "key:action/row-7").is_some(), "a search has it");
 }
 
 pub fn find_key(_: &mut Ui) {
@@ -644,15 +613,8 @@ pub fn find_key(_: &mut Ui) {
     section(&mut ui, Section::Keys);
     assert_eq!(selected(&mut ui), "keys.find");
     ui.keys("enter enter");
-    let found = page(&mut ui, |page| {
-        rows(page)
-            .map(|row| row.key.to_string())
-            .collect::<Vec<_>>()
-    });
-    assert_eq!(
-        found,
-        ["keys.find", "key:open", "key:menu-pick", "key:confirm"]
-    );
+    let found = page(&mut ui, |page| rows(page).map(|row| row.key.to_string()).collect::<Vec<_>>());
+    assert_eq!(found, ["keys.find", "key:open", "key:menu-pick", "key:confirm"]);
     ui.shot("settings-find-key");
     ui.keys("escape");
     assert!(page(&mut ui, |page| rows(page).count()) > 20);
@@ -692,9 +654,7 @@ pub fn theme_files(_: &mut Ui) {
         })
     };
     assert_eq!(names(&mut ui).len(), 5);
-    let copy = row(&mut ui, "look.theme").expect("the themes").more[0]
-        .1
-        .clone();
+    let copy = row(&mut ui, "look.theme").expect("the themes").more[0].1.clone();
     ui.with(|shell, window, cx| {
         let Some(Overlay::Settings(page)) = &shell.overlay else {
             panic!("the settings are open");
@@ -703,10 +663,7 @@ pub fn theme_files(_: &mut Ui) {
     });
     ui.settle();
     assert_eq!(ui.host.config().look.theme, "quiet-copy");
-    assert_eq!(
-        names(&mut ui).last().map(String::as_str),
-        Some("quiet-copy")
-    );
+    assert_eq!(names(&mut ui).last().map(String::as_str), Some("quiet-copy"));
     let opened = ui.effects();
     assert!(
         matches!(&opened[..], [Effect::Launch { args, .. }]
@@ -751,11 +708,7 @@ pub fn first_source(_: &mut Ui) {
     assert!(ui.rows().is_empty());
     ui.text("tide");
     ui.keys("enter");
-    assert_eq!(
-        ui.above(),
-        "nothing",
-        "a search without a result adds no source"
-    );
+    assert_eq!(ui.above(), "nothing", "a search without a result adds no source");
     ui.keys("cmd-a backspace enter");
     assert_eq!(ui.above(), "settings");
 }
@@ -785,16 +738,9 @@ pub fn plugins(_: &mut Ui) {
     ui.keys("enter");
     let harbor = ui.host.config().plugins["harbor"].clone();
     assert_eq!(harbor["berth"], "buoy", "a choice, also behind a reference");
-    assert_eq!(
-        harbor["run"],
-        serde_json::json!(["tow", "--rope", "3 m", "{boat}"])
-    );
+    assert_eq!(harbor["run"], serde_json::json!(["tow", "--rope", "3 m", "{boat}"]));
     ui.keys("enter cmd-a backspace tab space tab left tab cmd-a backspace enter");
-    assert!(
-        ui.host.config().plugins.is_empty(),
-        "nothing is left behind: {}",
-        text(&ui)
-    );
+    assert!(ui.host.config().plugins.is_empty(), "nothing is left behind: {}", text(&ui));
 
     go(&mut ui, "add:plugin");
     ui.keys("enter");
@@ -897,9 +843,7 @@ fn behind(world: &Memory, change: impl FnOnce(&str) -> String) -> String {
 const OTHER: &str = "[[sources]]\nplugin = \"harbor\"\npath = \"~/other\"\n\n# The harbor";
 
 fn problem(ui: &mut Ui) -> String {
-    let own = page(ui, |page| {
-        page.problem.as_ref().map(|(_, one)| one.to_string())
-    });
+    let own = page(ui, |page| page.problem.as_ref().map(|(_, one)| one.to_string()));
     own.unwrap_or_else(|| {
         let has = edits(ui);
         let one = has.then(|| editor(ui, |editor| editor.problem.clone()));
@@ -983,11 +927,7 @@ pub fn moved_entry(_: &mut Ui) {
     let (mut ui, world) = section_of(CONFIG, Section::Rules);
     go(&mut ui, "rule:0");
     behind(&world, |text| {
-        text.replacen(
-            "[[rules]]",
-            "[[rules]]\nwhen = \"@acorn\"\nhide = true\n\n[[rules]]",
-            1,
-        )
+        text.replacen("[[rules]]", "[[rules]]\nwhen = \"@acorn\"\nhide = true\n\n[[rules]]", 1)
     });
     ui.keys("cmd-backspace");
     let rules = ui.host.config().rules.clone();
@@ -1006,9 +946,7 @@ pub fn move_after_a_deletion(_: &mut Ui) {
     ui.host.reload_config().expect("valid");
     ui.settle();
     assert!(row(&mut ui, "source:1").is_none());
-    let at = page(&mut ui, |page| page.problem.clone())
-        .expect("the reason")
-        .0;
+    let at = page(&mut ui, |page| page.problem.clone()).expect("the reason").0;
     assert!(row(&mut ui, &at).is_some(), "it hangs at {at}");
 }
 
@@ -1066,10 +1004,7 @@ pub fn undo_in_a_new_section(_: &mut Ui) {
     ui.settle();
     ui.keys("cmd-z");
     let now = text(&ui);
-    assert!(
-        !now.contains("density") && now.contains("mode = \"dark\""),
-        "{now}"
-    );
+    assert!(!now.contains("density") && now.contains("mode = \"dark\""), "{now}");
 }
 
 /// Shift with = is + on many keyboards, which is a key of its own.
@@ -1094,11 +1029,7 @@ pub fn both_names_of_a_key(_: &mut Ui) {
     ui.keys("cmd-z");
     go(&mut ui, "keys.find");
     ui.keys("enter cmd-shift-=");
-    let found = page(&mut ui, |page| {
-        rows(page)
-            .map(|row| row.key.to_string())
-            .collect::<Vec<_>>()
-    });
+    let found = page(&mut ui, |page| rows(page).map(|row| row.key.to_string()).collect::<Vec<_>>());
     assert_eq!(found, ["keys.find", "key:bigger"]);
 }
 
@@ -1198,10 +1129,7 @@ pub fn low_sidebar(_: &mut Ui) {
                 let one = one.expect("it is drawn") + page.sidebar.offset();
                 (page.section, page.sidebar.bounds(), one)
             });
-            assert!(
-                list.bottom() < px(height - 30.),
-                "above the footer: {list:?}"
-            );
+            assert!(list.bottom() < px(height - 30.), "above the footer: {list:?}");
             let inside = one.top() >= list.top() && one.bottom() <= list.bottom();
             assert!(inside, "{at:?}: {one:?} in {list:?}");
             if at == Section::Actions {
@@ -1232,18 +1160,11 @@ pub fn pictures(look: &str, name: &str) {
             _ => continue,
         };
         go(&mut ui, key);
-        ui.keys(if one == Section::Sources {
-            "enter"
-        } else {
-            keys
-        });
+        ui.keys(if one == Section::Sources { "enter" } else { keys });
         if one == Section::Sources {
             ui.keys("down enter");
         }
-        ui.picture(&format!(
-            "{name}-settings-{}-open",
-            one.title().to_lowercase()
-        ));
+        ui.picture(&format!("{name}-settings-{}-open", one.title().to_lowercase()));
         ui.keys("escape");
     }
 }

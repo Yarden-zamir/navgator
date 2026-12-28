@@ -59,11 +59,7 @@ pub struct Git<'a> {
 impl<'a> Git<'a> {
     /// `folder` is a checkout or a git folder.
     pub fn at(folder: &'a Path) -> Self {
-        Self {
-            folder,
-            cancel: None,
-            index: None,
-        }
+        Self { folder, cancel: None, index: None }
     }
 
     /// Stop the program when nobody waits any more.
@@ -122,10 +118,7 @@ pub fn program(
     say: &dyn Fn(&str),
 ) -> Result<String, Failed> {
     let mut command = Command::new(program);
-    command
-        .args(args)
-        .current_dir(folder)
-        .env_remove("GIT_INDEX_FILE");
+    command.args(args).current_dir(folder).env_remove("GIT_INDEX_FILE");
     run(command, LONG, None, say)
 }
 
@@ -178,9 +171,7 @@ fn prepare(command: &mut Command) {
         .env_remove("GIT_WORK_TREE")
         .env_remove("GIT_COMMON_DIR");
     if cfg!(test) {
-        command
-            .env("GIT_CONFIG_GLOBAL", "/dev/null")
-            .env("GIT_CONFIG_NOSYSTEM", "1");
+        command.env("GIT_CONFIG_GLOBAL", "/dev/null").env("GIT_CONFIG_NOSYSTEM", "1");
     }
 }
 
@@ -221,10 +212,7 @@ mod tests {
             assert!(failed.cause.contains("longer"), "{failed}");
         }
         // It ended well, but left something behind that holds the output.
-        assert_eq!(
-            shell("sleep 20 & echo hi", QUICK, None).as_deref(),
-            Ok("hi\n")
-        );
+        assert_eq!(shell("sleep 20 & echo hi", QUICK, None).as_deref(), Ok("hi\n"));
         let cancel = Cancel::default();
         cancel.cancel();
         let failed = shell("sleep 20", QUICK, Some(&cancel)).expect_err("cancelled");
@@ -234,19 +222,12 @@ mod tests {
 
     #[test]
     fn the_cause_is_what_the_program_said() {
-        let failed = shell(
-            "echo 'fatal: no' >&2; echo 'hint: x' >&2; exit 3",
-            QUICK,
-            None,
-        );
+        let failed = shell("echo 'fatal: no' >&2; echo 'hint: x' >&2; exit 3", QUICK, None);
         assert_eq!(failed.expect_err("it failed").cause, "no");
         let silent = shell("exit 3", QUICK, None).expect_err("it failed");
         assert!(silent.cause.contains("said nothing"));
         let missing = run(Command::new("no-such-tool"), QUICK, None, &|_| {});
-        assert!(missing
-            .expect_err("missing")
-            .cause
-            .contains("not installed"));
+        assert!(missing.expect_err("missing").cause.contains("not installed"));
     }
 
     #[test]

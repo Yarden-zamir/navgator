@@ -22,12 +22,7 @@ pub struct Problem {
 
 impl Problem {
     pub fn new(title: impl Into<String>) -> Self {
-        Self {
-            title: title.into(),
-            cause: None,
-            fixes: Vec::new(),
-            again: false,
-        }
+        Self { title: title.into(), cause: None, fixes: Vec::new(), again: false }
     }
 
     pub fn because(mut self, cause: impl fmt::Display) -> Self {

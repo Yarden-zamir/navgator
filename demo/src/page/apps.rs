@@ -50,23 +50,16 @@ impl Plugin for Apps {
         let then = match action {
             "editor" => Some(launch("your editor")),
             "finder" => Some(launch("open")),
-            "terminal" => Some(Effect::Terminal {
-                program: None,
-                args: Vec::new(),
-                folder: path.clone(),
-            }),
-            "site" => item
-                .and_then(|item| item.site.clone())
-                .map(|site| Effect::OpenUrl(site.url)),
+            "terminal" => {
+                Some(Effect::Terminal { program: None, args: Vec::new(), folder: path.clone() })
+            }
+            "site" => item.and_then(|item| item.site.clone()).map(|site| Effect::OpenUrl(site.url)),
             _ => None,
         };
         let Some(then) = then else {
             return sink.done(Err(Problem::new("This action does not fit the item")));
         };
-        sink.put(Step::Finished(Outcome {
-            then: Some(then),
-            ..Outcome::default()
-        }));
+        sink.put(Step::Finished(Outcome { then: Some(then), ..Outcome::default() }));
         sink.done(Ok(()));
     }
 }

@@ -49,11 +49,7 @@ impl Home {
     }
     fn ok(&self, args: &[&str]) -> String {
         let out = self.exec(args);
-        assert!(
-            out.status.success(),
-            "{args:?}: {}",
-            String::from_utf8_lossy(&out.stderr)
-        );
+        assert!(out.status.success(), "{args:?}: {}", String::from_utf8_lossy(&out.stderr));
         String::from_utf8(out.stdout).unwrap().trim_end().to_owned()
     }
     /// Make a new plugin. How fast it answers says how busy this Mac is, and
@@ -107,26 +103,16 @@ fn scaffold_scan_mark_and_run() {
     let dir = h.plugin("acorn");
     h.fails(&["plugin", "new", "acorn"]);
     assert_eq!(h.json(&["plugin", "check", &dir])["id"], "acorn");
-    assert!(h
-        .json(&["plugin", "list"])
-        .as_array()
-        .unwrap()
-        .iter()
-        .any(|i| i["id"] == "acorn"));
+    assert!(h.json(&["plugin", "list"]).as_array().unwrap().iter().any(|i| i["id"] == "acorn"));
     h.ok(&["source", "add", "acorn"]);
     let id = "acorn:acorn";
     assert_eq!(h.json(&["list", "--json"])[0]["id"], id);
-    assert!(h
-        .ok(&["list", "--tsv"])
-        .starts_with("acorn:acorn\tproject\tAcorn"));
+    assert!(h.ok(&["list", "--tsv"]).starts_with("acorn:acorn\tproject\tAcorn"));
     h.ok(&["tag", id, "+green", "+green"]);
     h.ok(&["note", id, "keep", "--fresh", "words"]);
     assert_eq!(h.ok(&["note", id]), "keep --fresh words");
     h.ok(&["note", id, "ready"]);
-    assert_eq!(
-        h.json(&["list", "#green", "--json"])[0]["tags"],
-        json!(["green"])
-    );
+    assert_eq!(h.json(&["list", "#green", "--json"])[0]["tags"], json!(["green"]));
     assert_eq!(h.json(&["show", id])["note"], "ready");
     h.ok(&["tag", id, "-green"]);
     // Agents work at the same time.
@@ -168,15 +154,9 @@ fn app_protocol() {
             (json!({"pick":{"query":"a b"}}), json!({"picked":"/a b"})),
             (json!({"open":{"id":"x"}}), json!("opened")),
             (json!({"pick":{"query":""}}), json!("cancelled")),
-            (
-                json!({"make":{"text":"new tide","path":here}}),
-                json!({"made":"/new tide"}),
-            ),
+            (json!({"make":{"text":"new tide","path":here}}), json!({"made":"/new tide"})),
             (json!({"make":{"text":"","path":here}}), json!("cancelled")),
-            (
-                json!({"open":{"id":"y"}}),
-                json!({"failed":{"title":"missing"}}),
-            ),
+            (json!({"open":{"id":"y"}}), json!({"failed":{"title":"missing"}})),
         ] {
             let (mut socket, _) = server.accept().unwrap();
             let mut line = String::new();
@@ -213,11 +193,8 @@ fn fleet_never_uses_real_ssh() {
     patient(&copy.join("plugin.toml"));
     symlink(&copy, plugins.join("ssh-fleet")).unwrap();
     fs::create_dir(h.path().join(".ssh")).unwrap();
-    fs::write(
-        h.path().join(".ssh/config"),
-        "Host * !skip -oProxyCommand=x\nHost acorn ferry\n",
-    )
-    .unwrap();
+    fs::write(h.path().join(".ssh/config"), "Host * !skip -oProxyCommand=x\nHost acorn ferry\n")
+        .unwrap();
     fs::write(h.path().join("hosts"), "prod acorn api").unwrap();
     h.ok(&["source", "add", "ssh-fleet"]);
     h.ok(&["config", "set", "plugins.ssh-fleet.inventory", "~/hosts"]);
@@ -253,19 +230,10 @@ fn fleet_never_uses_real_ssh() {
     h.fails(&["run", id, "tunnel", "remote=65536"]);
     h.ok(&["run", id, "copy"]);
     assert_eq!(fs::read_to_string(h.path().join("input")).unwrap(), "acorn");
-    h.ok(&[
-        "run",
-        "-",
-        "ssh-fleet:add",
-        "host=lantern",
-        "environment=dev",
-    ]);
+    h.ok(&["run", "-", "ssh-fleet:add", "host=lantern", "environment=dev"]);
     h.fails(&["run", id, "add", "host=lantern", "environment=dev"]);
     h.fails(&["run", id, "add", "host=-bad", "environment=dev"]);
-    assert_eq!(
-        h.json(&["show", "ssh:lantern"])["facts"]["environment"],
-        "dev"
-    );
+    assert_eq!(h.json(&["show", "ssh:lantern"])["facts"]["environment"], "dev");
 }
 
 #[test]
@@ -295,32 +263,18 @@ end
 "#,
     )
     .unwrap();
-    h.ok(&[
-        "source",
-        "add",
-        "fixture",
-        &format!("path={}", repo.display()),
-    ]);
-    assert_eq!(
-        h.json(&["list", "--json"])[0]["path"],
-        repo.to_str().unwrap()
-    );
+    h.ok(&["source", "add", "fixture", &format!("path={}", repo.display())]);
+    assert_eq!(h.json(&["list", "--json"])[0]["path"], repo.to_str().unwrap());
     let text = fs::read_to_string(&script).unwrap();
     fs::write(
         &script,
-        text.replace(
-            "  path = request",
-            "  warn 'scan failed'\n  exit 4\n  path = request",
-        ),
+        text.replace("  path = request", "  warn 'scan failed'\n  exit 4\n  path = request"),
     )
     .unwrap();
     let failed = h.exec(&["list", "--json"]);
     assert!(!failed.status.success());
     assert!(String::from_utf8_lossy(&failed.stderr).contains("scan failed"));
-    assert_eq!(
-        serde_json::from_slice::<Value>(&failed.stdout).unwrap()[0]["id"],
-        "fixture:acorn"
-    );
+    assert_eq!(serde_json::from_slice::<Value>(&failed.stdout).unwrap()[0]["id"], "fixture:acorn");
     fs::create_dir_all(h.path().join("user")).unwrap();
     let marks = h.path().join("user/marks.json");
     fs::write(&marks, "broken").unwrap();
@@ -335,11 +289,7 @@ fn checking_and_listing_read_only_the_manifest() {
     let dir = Path::new(&dir);
     fs::write(dir.join("main.rb"), "File.write('ran', 'yes')").unwrap();
     let manifest = dir.join("plugin.toml");
-    fs::write(
-        &manifest,
-        "id='acorn'\nname='Acorn'\nprotocol=1\nrun=['ruby','main.rb']\n",
-    )
-    .unwrap();
+    fs::write(&manifest, "id='acorn'\nname='Acorn'\nprotocol=1\nrun=['ruby','main.rb']\n").unwrap();
     assert_eq!(home.json(&["plugin", "check", "acorn"])["name"], "Acorn");
     home.ok(&["plugin", "list"]);
     assert!(!dir.join("ran").exists());
@@ -348,16 +298,8 @@ fn checking_and_listing_read_only_the_manifest() {
     fs::write(&manifest, text).unwrap();
     home.fails(&["plugin", "check", "acorn"]);
     let list = home.json(&["plugin", "list"]);
-    let plugin = list
-        .as_array()
-        .unwrap()
-        .iter()
-        .find(|p| p["id"] == "acorn")
-        .unwrap();
-    assert!(plugin["problem"]["cause"]
-        .as_str()
-        .unwrap()
-        .contains("timout_ms"));
+    let plugin = list.as_array().unwrap().iter().find(|p| p["id"] == "acorn").unwrap();
+    assert!(plugin["problem"]["cause"].as_str().unwrap().contains("timout_ms"));
 }
 
 #[test]
@@ -382,12 +324,7 @@ fn a_new_user_makes_a_worktree_of_a_plain_clone() {
         let done = Command::new("git")
             .env("GIT_CONFIG_GLOBAL", "/dev/null")
             .env("GIT_CONFIG_NOSYSTEM", "1")
-            .args([
-                "-c",
-                "user.name=Test",
-                "-c",
-                "user.email=test@example.invalid",
-            ])
+            .args(["-c", "user.name=Test", "-c", "user.email=test@example.invalid"])
             .args(args)
             .status();
         assert!(done.unwrap().success(), "{args:?}");
@@ -403,10 +340,7 @@ fn a_new_user_makes_a_worktree_of_a_plain_clone() {
     let actions = h.exec(&["actions", id]);
     let actions = serde_json::from_slice::<Value>(&actions.stdout).unwrap();
     let worktree = |one: &&Value| one["plugin"] == "git" && one["id"] == "worktree";
-    assert_eq!(
-        actions.as_array().unwrap().iter().filter(worktree).count(),
-        1
-    );
+    assert_eq!(actions.as_array().unwrap().iter().filter(worktree).count(), 1);
     let made = h.exec(&["run", id, "git:worktree", "branch=tide"]);
     let said = String::from_utf8_lossy(&made.stderr);
     assert!(made.status.success(), "{said}");
@@ -460,10 +394,7 @@ fn a_yes_answers_only_the_question_of_the_action_that_was_started() {
     let text = said(&out);
     assert_eq!(out.status.code(), Some(1), "{text}");
     assert!(out.stdout.is_empty(), "two never ran");
-    assert!(
-        text.contains("Did one") && text.contains("Do two?"),
-        "{text}"
-    );
+    assert!(text.contains("Did one") && text.contains("Do two?"), "{text}");
     // The command is ready for a shell, and does not repeat the first step.
     let next = text.lines().find_map(|line| {
         let at = line.find("navgator run ")?;
@@ -501,10 +432,7 @@ fn a_next_action_that_needs_more_says_how_to_go_on() {
     let text = said(&out);
     assert_eq!(out.status.code(), Some(1), "{text}");
     assert!(text.contains("Did one"), "{text}");
-    assert!(
-        text.contains("navgator run acorn:acorn acorn:two"),
-        "{text}"
-    );
+    assert!(text.contains("navgator run acorn:acorn acorn:two"), "{text}");
     assert!(text.contains("depth=..."), "{text}");
 }
 
@@ -586,9 +514,7 @@ fn words_that_look_like_options_stay_words() {
             let text = ask.pointer("/pick/query").or(ask.pointer("/make/text"));
             text.unwrap().as_str().unwrap().to_owned()
         };
-        (0..5)
-            .map(|_| asked(server.accept().unwrap()))
-            .collect::<Vec<_>>()
+        (0..5).map(|_| asked(server.accept().unwrap())).collect::<Vec<_>>()
     });
     for args in [
         &["pick", "--fresh"][..],
@@ -599,10 +525,7 @@ fn words_that_look_like_options_stay_words() {
     ] {
         assert_eq!(h.exec(args).status.code(), Some(130), "{args:?}");
     }
-    assert_eq!(
-        job.join().unwrap(),
-        ["--fresh", "--fresh", "--fresh", "--", "a --fresh"]
-    );
+    assert_eq!(job.join().unwrap(), ["--fresh", "--fresh", "--fresh", "--", "a --fresh"]);
     h.plugin("acorn");
     h.ok(&["source", "add", "acorn"]);
     let id = "acorn:acorn";
@@ -610,10 +533,7 @@ fn words_that_look_like_options_stay_words() {
         h.ok(args);
         h.ok(&["note", id])
     };
-    assert_eq!(
-        note(&["--fresh", "note", id, "keep", "--fresh"]),
-        "keep --fresh"
-    );
+    assert_eq!(note(&["--fresh", "note", id, "keep", "--fresh"]), "keep --fresh");
     assert_eq!(note(&["note", id, "--fresh"]), "--fresh");
     assert_eq!(note(&["note", "--fresh", id, "--", "--fresh"]), "--fresh");
     // Where it is an option, it may come anywhere before the marker.
@@ -656,10 +576,7 @@ fn config_set_changes_an_inline_table() {
     assert_eq!(h.json(&["config", "get", "look.theme"]), "console");
     assert_eq!(h.json(&["config", "get", "look.mode"]), "dark");
     let text = fs::read_to_string(&path).unwrap();
-    assert!(
-        text.contains("size = 12") && text.contains("# keep"),
-        "{text}"
-    );
+    assert!(text.contains("size = 12") && text.contains("# keep"), "{text}");
     fs::write(&path, "sources = []\nplugins = {}\n").unwrap();
     h.ok(&["config", "set", "plugins.acorn.depth", "2"]);
     assert_eq!(h.json(&["config", "get", "plugins.acorn.depth"]), 2);

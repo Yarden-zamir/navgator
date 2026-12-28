@@ -119,12 +119,7 @@ impl Walk {
                     }
                 }
                 let queue = if is_link { &mut links } else { &mut next };
-                queue.push_back(Stop {
-                    path,
-                    name,
-                    parent: Some(at),
-                    depth: stop.depth + 1,
-                });
+                queue.push_back(Stop { path, name, parent: Some(at), depth: stop.depth + 1 });
             }
             walk.nodes.push(Node {
                 path: stop.path,

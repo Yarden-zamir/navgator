@@ -192,9 +192,7 @@ impl Ui {
     }
 
     fn first(&self, chords: Vec<&Chord>) -> Option<Chord> {
-        let held = chords
-            .iter()
-            .find(|chord| self.held.is_some_and(|held| chord.mods == held));
+        let held = chords.iter().find(|chord| self.held.is_some_and(|held| chord.mods == held));
         held.or(chords.first()).map(|chord| (*chord).clone())
     }
 

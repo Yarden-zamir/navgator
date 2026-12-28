@@ -31,17 +31,11 @@ impl Render for ListPane {
             .search
             .update(cx, |search, cx| search.popover(cx))
             .map(|options| deferred(div().absolute().top(px(2.)).left(rems(3.4)).child(options)));
-        let body = div()
-            .size_full()
-            .child(self.body(&ui, cx))
-            .children(popover);
+        let body = div().size_full().child(self.body(&ui, cx)).children(popover);
         div()
             .id("list")
             .size_full()
-            .on_mouse_down(
-                MouseButton::Left,
-                cx.listener(|_, _, _, cx| cx.emit(ListEvent::Focus)),
-            )
+            .on_mouse_down(MouseButton::Left, cx.listener(|_, _, _, cx| cx.emit(ListEvent::Focus)))
             .on_mouse_down(
                 MouseButton::Right,
                 cx.listener(|_, event: &MouseDownEvent, _, cx| {
@@ -65,12 +59,7 @@ impl ListPane {
             .gap(rems(0.5))
             .pl(rems(ui.size.pane + 0.1))
             .pr(rems(ui.size.pane * 0.7))
-            .child(
-                eyes(palette, look, self.busy)
-                    .flex_none()
-                    .h(rems(0.85))
-                    .w(rems(1.95)),
-            )
+            .child(eyes(palette, look, self.busy).flex_none().h(rems(0.85)).w(rems(1.95)))
             .child(div().flex_1().min_w_0().h_full().child(self.search.clone()))
             .when(self.beyond, |header| header.child(spinner("beyond", cx)))
             .when(self.chosen.len() > 1, |header| {
@@ -173,15 +162,10 @@ impl ListPane {
         }
         page.child(format!("Nothing matches {text}"))
             .children(chips.into_iter().enumerate().map(|(index, chip)| {
-                Button::new(
-                    format!("drop-{index}"),
-                    format!("Without {chip}"),
-                    Kind::Plain,
-                )
-                .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
-                    this.search
-                        .update(cx, |search, cx| search.toggle(&chip, window, cx));
-                }))
+                Button::new(format!("drop-{index}"), format!("Without {chip}"), Kind::Plain)
+                    .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                        this.search.update(cx, |search, cx| search.toggle(&chip, window, cx));
+                    }))
             }))
             .when(!command, |page| {
                 page.child(Button::of(Command::Create, Kind::Plain).label("Make something new"))
@@ -199,11 +183,7 @@ impl ListPane {
                 .clicks(at, frame, cx)
                 .child(self.indent(*depth, ui))
                 // Where the names of the others start.
-                .child(
-                    div()
-                        .flex_none()
-                        .w(rems(0.75 + ui.size.gap + ui.size.icon * 1.2)),
-                )
+                .child(div().flex_none().w(rems(0.75 + ui.size.gap + ui.size.icon * 1.2)))
                 .child(
                     div()
                         .text_size(rems(ui.size.small))
@@ -291,17 +271,13 @@ impl ListPane {
 
     /// The room of the levels above, with a thin line for each.
     fn indent(&self, depth: usize, ui: &Ui) -> Div {
-        div()
-            .flex_none()
-            .h_full()
-            .flex()
-            .children((0..depth).map(|_| {
-                div()
-                    .h_full()
-                    .w(rems(ui.size.indent))
-                    .pl(rems(0.38))
-                    .child(div().h_full().w(px(1.)).bg(ui.palette.line.opacity(0.45)))
-            }))
+        div().flex_none().h_full().flex().children((0..depth).map(|_| {
+            div()
+                .h_full()
+                .w(rems(ui.size.indent))
+                .pl(rems(0.38))
+                .child(div().h_full().w(px(1.)).bg(ui.palette.line.opacity(0.45)))
+        }))
     }
 
     fn choice_row(
@@ -318,13 +294,7 @@ impl ListPane {
                 Some(own) => icon(own, &entry.label, ui).opacity(0.8),
                 None => glyph("", ui),
             })
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .truncate()
-                    .child(entry.label.clone()),
-            )
+            .child(div().flex_1().min_w_0().truncate().child(entry.label.clone()))
             .child(
                 div()
                     .flex_none()
@@ -351,16 +321,9 @@ impl ListPane {
         let entry = &self.catalog.entries[row.entry];
         let selected = at == self.at;
         let strong = selected && self.focused;
-        let quiet = if strong {
-            palette.select_ink.opacity(0.85)
-        } else {
-            palette.muted
-        };
+        let quiet = if strong { palette.select_ink.opacity(0.85) } else { palette.muted };
         let small = |text: Div| {
-            text.flex_none()
-                .whitespace_nowrap()
-                .text_size(rems(ui.size.small))
-                .text_color(quiet)
+            text.flex_none().whitespace_nowrap().text_size(rems(ui.size.small)).text_color(quiet)
         };
         let named = self
             .stands_for(row)
@@ -387,14 +350,11 @@ impl ListPane {
         self.clicks(at, frame, cx)
             .when(hovered, |row| row.group("row"))
             .on_hover(cx.listener(move |this, on: &bool, _, cx| this.hover(at, *on, cx)))
-            .when(
-                at % 2 == 1 && !selected && palette.stripe != palette.surface,
-                |row| row.bg(palette.stripe),
-            )
-            .when(entry.hidden || archived, |row| row.opacity(0.7))
-            .when(self.is_chosen(at) && !selected, |row| {
-                row.bg(palette.select.opacity(0.7))
+            .when(at % 2 == 1 && !selected && palette.stripe != palette.surface, |row| {
+                row.bg(palette.stripe)
             })
+            .when(entry.hidden || archived, |row| row.opacity(0.7))
+            .when(self.is_chosen(at) && !selected, |row| row.bg(palette.select.opacity(0.7)))
             .child(self.indent(row.depth, ui))
             .child(self.chevron(at, row, ui, cx).text_color(quiet))
             .child(item_icon(&entry.item, strong.then_some(quiet), ui))
@@ -418,11 +378,7 @@ impl ListPane {
                         .flex_none()
                         .size(rems(0.42))
                         .rounded_full()
-                        .bg(if strong {
-                            quiet
-                        } else {
-                            palette.hue(36. / 360.)
-                        })
+                        .bg(if strong { quiet } else { palette.hue(36. / 360.) })
                         .tooltip(tip("Has changes that are not committed", None)),
                 )
             })
@@ -487,23 +443,11 @@ impl ListPane {
         // Below its group, the prefix would only repeat it.
         let above = entry.parent.map(|at| &self.catalog.entries[at].item);
         let below_group = row.depth > 0 && above.is_some_and(|item| item.kind == kind::GROUP);
-        let prefix = item
-            .prefix
-            .as_deref()
-            .filter(|_| !below_group)
-            .unwrap_or("");
+        let prefix = item.prefix.as_deref().filter(|_| !below_group).unwrap_or("");
         let text = format!("{prefix}{}", item.name);
-        let quiet = if strong {
-            palette.select_ink.opacity(0.8)
-        } else {
-            palette.muted
-        };
+        let quiet = if strong { palette.select_ink.opacity(0.8) } else { palette.muted };
         let hit = HighlightStyle {
-            background_color: Some(if strong {
-                palette.accent.opacity(0.3)
-            } else {
-                palette.hit
-            }),
+            background_color: Some(if strong { palette.accent.opacity(0.3) } else { palette.hit }),
             font_weight: Some(FontWeight::BOLD),
             ..HighlightStyle::default()
         };
@@ -519,21 +463,14 @@ impl ListPane {
                 },
             ));
         }
-        marks.extend(
-            row.hits
-                .iter()
-                .map(|range| (range.start + start..range.end + start, hit)),
-        );
+        marks.extend(row.hits.iter().map(|range| (range.start + start..range.end + start, hit)));
         let place = item
             .path
             .as_deref()
             .map(|path| self.host.world().show_path(path))
             .or_else(|| item.url.clone());
-        let about = [item.about.clone(), place]
-            .into_iter()
-            .flatten()
-            .collect::<Vec<_>>()
-            .join("  ·  ");
+        let about =
+            [item.about.clone(), place].into_iter().flatten().collect::<Vec<_>>().join("  ·  ");
         div()
             .id(("name", at))
             .min_w_0()
@@ -558,11 +495,7 @@ impl ListPane {
             _ => 2,
         };
         let chips = &self.search.read(cx).chips;
-        let asked = |name: &str| {
-            chips
-                .iter()
-                .any(|chip| chip.strip_prefix('#') == Some(name))
-        };
+        let asked = |name: &str| chips.iter().any(|chip| chip.strip_prefix('#') == Some(name));
         let mut tags = entry.item.tags.iter().collect::<Vec<_>>();
         tags.sort_by_key(|name| !asked(name));
         tags.truncate(room);
@@ -591,8 +524,7 @@ impl ListPane {
                     )
                     .on_click(cx.listener(move |this, _, window, cx| {
                         cx.stop_propagation();
-                        this.search
-                            .update(cx, |search, cx| search.toggle(&term, window, cx));
+                        this.search.update(cx, |search, cx| search.toggle(&term, window, cx));
                     }))
                     .child(if on {
                         tag(&short, true, ui)
@@ -623,16 +555,10 @@ impl ListPane {
     /// How many it holds: `10`, or `3/10` during a search.
     fn count(&self, entry: &Entry, row: &ItemRow, _: &Ui) -> Option<Div> {
         let (fit, all) = row.children;
-        let worktrees = entry
-            .children
-            .iter()
-            .any(|&at| self.catalog.entries[at].item.kind == kind::WORKTREE);
+        let worktrees =
+            entry.children.iter().any(|&at| self.catalog.entries[at].item.kind == kind::WORKTREE);
         (all > 0).then(|| {
-            let text = if fit < all {
-                format!("{fit}/{all}")
-            } else {
-                all.to_string()
-            };
+            let text = if fit < all { format!("{fit}/{all}") } else { all.to_string() };
             div()
                 .font_family(MONO)
                 .flex()
@@ -701,11 +627,6 @@ impl ListPane {
             .invisible()
             .group_hover("row", |style| style.visible())
             .child(button("open", "\u{f08e}", Command::Open, ListEvent::Open))
-            .child(button(
-                "more",
-                "\u{f141}",
-                Command::Actions,
-                ListEvent::Actions,
-            ))
+            .child(button("more", "\u{f141}", Command::Actions, ListEvent::Actions))
     }
 }

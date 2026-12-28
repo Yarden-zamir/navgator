@@ -40,21 +40,12 @@ pub fn menu(
         .track_scroll(scroll)
         .py(rems(0.3))
         .when(rows.is_empty(), |list| {
-            list.child(
-                div()
-                    .px(rems(0.8))
-                    .py(rems(0.4))
-                    .text_color(palette.muted)
-                    .child(empty),
-            )
+            list.child(div().px(rems(0.8)).py(rems(0.4)).text_color(palette.muted).child(empty))
         })
         .children(rows.iter().enumerate().map(|(index, entry)| {
             let pick = Rc::clone(&pick);
-            let quiet = if index == selected {
-                palette.select_ink.opacity(0.85)
-            } else {
-                palette.muted
-            };
+            let quiet =
+                if index == selected { palette.select_ink.opacity(0.85) } else { palette.muted };
             row(("menu-row", index), index == selected, true, ui)
                 .px(rems(0.8))
                 .when(entry.line && index > 0, |row| {
@@ -74,9 +65,7 @@ pub fn menu(
                         .text_color(quiet)
                         .child(entry.about.clone()),
                 )
-                .when(entry.on, |row| {
-                    row.child(super::glyph("\u{f00c}", ui).text_color(quiet))
-                })
+                .when(entry.on, |row| row.child(super::glyph("\u{f00c}", ui).text_color(quiet)))
                 .children(entry.key.as_ref().map(|key| keycap(key, ui.lit(key), ui)))
                 .on_click(move |_, window, cx| {
                     cx.stop_propagation();

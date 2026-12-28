@@ -73,11 +73,7 @@ pub struct Api {
 
 impl Api {
     pub fn new(wire: Arc<dyn Wire>, world: Arc<dyn World>) -> Self {
-        Self {
-            wire: RwLock::new(wire),
-            world,
-            closed: Mutex::default(),
-        }
+        Self { wire: RwLock::new(wire), world, closed: Mutex::default() }
     }
 
     pub fn use_wire(&self, wire: Arc<dyn Wire>) {
@@ -131,10 +127,7 @@ impl Api {
             .map(|error| self.graph_fault(title, error, &reply));
         match answer["data"].take() {
             Value::Null => Err(fault.unwrap_or_else(|| {
-                Fault::new(
-                    Why::Other,
-                    Problem::new(title).because("GitHub sent an empty answer"),
-                )
+                Fault::new(Why::Other, Problem::new(title).because("GitHub sent an empty answer"))
             })),
             data => Ok((data, fault)),
         }
@@ -170,21 +163,14 @@ impl Api {
             Err(fault) if fault.why == Why::Later && self.is_closed(limit_of(&call)) => {
                 let twin = Twin::of(path).ok_or(fault.clone())?;
                 let body = self.ask_twin(title, &twin, cancel, fault)?;
-                let kept = Kept {
-                    at: self.now(),
-                    etag: None,
-                    body,
-                };
+                let kept = Kept { at: self.now(), etag: None, body };
                 self.keep(path, &kept);
                 return Ok(kept.body);
             }
             answer => answer?,
         };
         let kept = match (reply.status, kept) {
-            (304, Some(kept)) => Kept {
-                at: self.now(),
-                ..kept
-            },
+            (304, Some(kept)) => Kept { at: self.now(), ..kept },
             _ => Kept {
                 at: self.now(),
                 etag: reply.head("etag").map(str::to_string),
@@ -245,12 +231,7 @@ impl Api {
         body: Option<Value>,
         cancel: &Cancel,
     ) -> Result<Value, Fault> {
-        let call = Call {
-            method,
-            path: path.to_string(),
-            body,
-            ..Call::default()
-        };
+        let call = Call { method, path: path.to_string(), body, ..Call::default() };
         let reply = self.send(title, &call, cancel)?;
         match reply.status {
             204 => Ok(Value::Null),
@@ -289,9 +270,7 @@ impl Api {
                 ),
                 Broken::Network(message) => Fault::new(
                     Why::Later,
-                    problem
-                        .because(format!("No connection to GitHub: {message}"))
-                        .try_again(),
+                    problem.because(format!("No connection to GitHub: {message}")).try_again(),
                 ),
             }
         })
@@ -351,10 +330,9 @@ impl Api {
                     .try_again()
                     .fix(open("GitHub status", "https://www.githubstatus.com")),
             ),
-            status if message.is_empty() => Fault::new(
-                Why::Other,
-                problem.because(format!("GitHub said no ({status})")),
-            ),
+            status if message.is_empty() => {
+                Fault::new(Why::Other, problem.because(format!("GitHub said no ({status})")))
+            }
             _ => Fault::new(Why::Other, problem.because(message)),
         }
     }
@@ -362,18 +340,17 @@ impl Api {
     fn graph_fault(&self, title: &str, error: &Value, reply: &Reply) -> Fault {
         let problem = Problem::new(title);
         let message = error["message"].as_str().unwrap_or("GitHub said no");
-        let graph = Call {
-            path: "graphql".to_string(),
-            ..Call::default()
-        };
+        let graph = Call { path: "graphql".to_string(), ..Call::default() };
         match error["type"].as_str().unwrap_or_default() {
             "RATE_LIMITED" | "RATE_LIMIT" => self.limited(title, &graph, reply),
             "NOT_FOUND" => Fault::new(Why::Missing, problem.because(message)),
             "INSUFFICIENT_SCOPES" => Fault::new(
                 Why::Other,
-                problem
-                    .because("The login of the GitHub CLI has too few rights")
-                    .fix(fix("scopes", "Ask for the rights", "\u{f408}")),
+                problem.because("The login of the GitHub CLI has too few rights").fix(fix(
+                    "scopes",
+                    "Ask for the rights",
+                    "\u{f408}",
+                )),
             ),
             _ if message.contains("SAML") => Fault::new(Why::Other, single_sign_on(problem, reply)),
             _ if message.starts_with("Something went wrong") => {
@@ -402,10 +379,7 @@ fn limit_of(call: &Call) -> &'static str {
 
 /// An action of this plugin that repairs something.
 fn fix(id: &str, label: &str, icon: &str) -> Action {
-    Action {
-        plugin: super::ID.to_string(),
-        ..Action::new(id, label, icon)
-    }
+    Action { plugin: super::ID.to_string(), ..Action::new(id, label, icon) }
 }
 
 fn open(label: &str, url: &str) -> Action {
@@ -416,9 +390,7 @@ fn open(label: &str, url: &str) -> Action {
 }
 
 fn signed_out(problem: Problem) -> Problem {
-    problem
-        .because("The GitHub CLI is signed out")
-        .fix(fix("sign-in", "Sign in", "\u{f408}"))
+    problem.because("The GitHub CLI is signed out").fix(fix("sign-in", "Sign in", "\u{f408}"))
 }
 
 fn single_sign_on(problem: Problem, reply: &Reply) -> Problem {
@@ -495,10 +467,7 @@ mod tests {
         let (api, desk) = desk(&tape);
         let ask = || api.graph("No list", "{x}", Value::Null, &Cancel::default());
         let fault = ask().expect_err("limited");
-        assert_eq!(
-            cause(&fault),
-            "GitHub takes no more requests for 10 minutes"
-        );
+        assert_eq!(cause(&fault), "GitHub takes no more requests for 10 minutes");
         assert!(fault.problem.again);
         ask().expect_err("still limited");
         assert_eq!(tape.calls().len(), 1);
@@ -535,10 +504,8 @@ mod tests {
             assert_eq!(fixes.first().map(|fix| fix.id.as_str()), id);
             assert!(fixes.iter().all(|fix| fix.plugin == "github"));
         }
-        let broken = [
-            (Broken::NoProgram("gh".to_string()), "install"),
-            (Broken::SignedOut, "sign-in"),
-        ];
+        let broken =
+            [(Broken::NoProgram("gh".to_string()), "install"), (Broken::SignedOut, "sign-in")];
         for (broken, id) in broken {
             tape.break_with(Some(broken));
             let fault = api.ask("No page", "x", &Cancel::default()).expect_err("no");
@@ -556,9 +523,8 @@ mod tests {
             )
         });
         let (api, _) = desk(&tape);
-        let (data, fault) = api
-            .graph("No list", "{a b}", Value::Null, &Cancel::default())
-            .expect("half");
+        let (data, fault) =
+            api.graph("No list", "{a b}", Value::Null, &Cancel::default()).expect("half");
         assert_eq!(data["a"], 1);
         assert_eq!(fault.map(|fault| fault.why), Some(Why::Missing));
     }

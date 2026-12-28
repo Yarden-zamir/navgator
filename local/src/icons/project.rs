@@ -43,14 +43,7 @@ const FOLDERS: &[&str] = &[
     "assets/images",
 ];
 /// Best first.
-const NAMES: &[&str] = &[
-    "favicon",
-    "icon",
-    "logo",
-    "app-icon",
-    "appicon",
-    "apple-icon",
-];
+const NAMES: &[&str] = &["favicon", "icon", "logo", "app-icon", "appicon", "apple-icon"];
 const ENDINGS: &[&str] = &["svg", "icns", "png", "ico", "webp", "jpg"];
 
 /// Large pictures are banners or photos.
@@ -112,10 +105,7 @@ fn best_in(folder: &Path) -> Option<((usize, usize), PathBuf)> {
             let (name, ending) = (lower(path.file_stem())?, lower(path.extension())?);
             let name = NAMES.iter().position(|have| *have == name)?;
             let ending = ENDINGS.iter().position(|have| *have == ending)?;
-            let size = fs::metadata(&path)
-                .ok()
-                .filter(fs::Metadata::is_file)?
-                .len();
+            let size = fs::metadata(&path).ok().filter(fs::Metadata::is_file)?.len();
             (0 < size && size <= LARGEST).then_some(((name, ending), path))
         })
         .min()

@@ -70,11 +70,7 @@ pub fn taken(keys: &Keys, chord: &Chord, wanted: &Bound) -> Vec<Owner> {
         .unwrap_or_default()
         .all()
         .filter(|(_, have, bound)| *have == chord && *bound != wanted && **bound != Bound::Off)
-        .map(|(at, _, bound)| Owner {
-            at,
-            bound: bound.clone(),
-            stays: stays(at, bound),
-        })
+        .map(|(at, _, bound)| Owner { at, bound: bound.clone(), stays: stays(at, bound) })
         .filter(|owner| !owner.stays || meets(owner.at, &owner.bound, mine, wanted))
         .collect()
 }
@@ -150,11 +146,7 @@ pub fn reset(keys: &mut Keys, bound: &Bound) {
 
 /// It has other keys than the built-in ones.
 pub fn is_changed(keymap: &Keymap, bound: &Bound) -> bool {
-    let mut now = keymap
-        .chords(bound)
-        .into_iter()
-        .cloned()
-        .collect::<Vec<_>>();
+    let mut now = keymap.chords(bound).into_iter().cloned().collect::<Vec<_>>();
     let mut before = match bound {
         Bound::Command(command) => Keymap::built_in(*command),
         _ => Vec::new(),
@@ -183,11 +175,7 @@ mod tests {
         let mut keys = Keys::new();
         let themes = Bound::Command(Command::Themes);
         let key = chord("cmd+k");
-        let owner = |at, command, stays| Owner {
-            at,
-            bound: Bound::Command(command),
-            stays,
-        };
+        let owner = |at, command, stays| Owner { at, bound: Bound::Command(command), stays };
         assert_eq!(
             taken(&keys, &key, &themes),
             [owner(Where::Always, Command::Actions, false)],
@@ -207,11 +195,7 @@ mod tests {
     #[test]
     fn a_built_in_key_goes_only_with_a_word() {
         let mut keys = Keys::from([("Command+J".to_string(), "actions".to_string())]);
-        unbind(
-            &mut keys,
-            &chord("cmd+j"),
-            &Bound::Command(Command::Actions),
-        );
+        unbind(&mut keys, &chord("cmd+j"), &Bound::Command(Command::Actions));
         assert!(keys.is_empty(), "it was only in the config");
         unbind(&mut keys, &chord("cmd+t"), &Bound::Command(Command::Themes));
         assert_eq!(keys["cmd+t"], "off");
@@ -228,10 +212,7 @@ mod tests {
         let open = Bound::Action("open-t3".to_string());
         let enter = taken(&keys, &chord("enter"), &open);
         assert_eq!(enter.len(), 1, "{enter:?}");
-        assert_eq!(
-            (enter[0].at, &enter[0].bound),
-            (Where::List, &Bound::Command(Command::Open))
-        );
+        assert_eq!((enter[0].at, &enter[0].bound), (Where::List, &Bound::Command(Command::Open)));
         assert!(!can_unbind(&chord("enter"), &menu));
         assert!(can_unbind(&chord("ctrl+m"), &menu));
     }
@@ -241,8 +222,7 @@ mod tests {
         let command = Bound::Command;
         let who = |keys: &Keys, key: &str, wanted: Command| {
             let all = taken(keys, &chord(key), &command(wanted)).into_iter();
-            all.map(|one| (name(&one.bound).to_string(), one.stays))
-                .collect::<Vec<_>>()
+            all.map(|one| (name(&one.bound).to_string(), one.stays)).collect::<Vec<_>>()
         };
         let one = |name: &str, stays| vec![(name.to_string(), stays)];
         let none = Keys::new();

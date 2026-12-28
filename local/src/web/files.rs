@@ -111,11 +111,7 @@ mod tests {
         ];
         for case in cases {
             let site = found(&[case]);
-            assert_eq!(
-                site.as_deref(),
-                Some("https://tides.example.com"),
-                "{case:?}"
-            );
+            assert_eq!(site.as_deref(), Some("https://tides.example.com"), "{case:?}");
         }
     }
 

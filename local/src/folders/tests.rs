@@ -19,20 +19,14 @@ struct Answer {
 
 impl Host {
     fn new(options: Value) -> Self {
-        Self {
-            folders: Folders::default(),
-            options,
-            items: BTreeMap::new(),
-        }
+        Self { folders: Folders::default(), options, items: BTreeMap::new() }
     }
 
     fn ask(&mut self, changed: &[&Path], search: Option<&str>) -> Answer {
         let events = Arc::new(Mutex::new(Vec::new()));
         let put = Arc::clone(&events);
         let sink = Sink::new(Cancel::default(), move |event| lock(&put).push(event));
-        let changed = changed
-            .iter()
-            .map(|path| path.to_string_lossy().into_owned());
+        let changed = changed.iter().map(|path| path.to_string_lossy().into_owned());
         let scan = Scan {
             source: "code".to_string(),
             options: self.options.clone(),
@@ -41,11 +35,7 @@ impl Host {
             ..Scan::default()
         };
         self.folders.scan(&scan, sink);
-        let mut answer = Answer {
-            put: Vec::new(),
-            gone: 0,
-            problem: None,
-        };
+        let mut answer = Answer { put: Vec::new(), gone: 0, problem: None };
         let mut done = false;
         for event in std::mem::take(&mut *lock(&events)) {
             match event {
@@ -132,33 +122,19 @@ fn owners_are_groups_and_worktrees_belong_to_their_repo() {
     assert_eq!(repo.parent, Some(items::id(&desk.path("code/acorn"))));
     assert_eq!(repo.prefix.as_deref(), Some("acorn/"));
     assert_eq!(repo.same_as, ["git:github.com/acorn/tidepool"]);
-    assert_eq!(
-        repo.url.as_deref(),
-        Some("https://github.com/acorn/tidepool")
-    );
+    assert_eq!(repo.url.as_deref(), Some("https://github.com/acorn/tidepool"));
     assert_eq!(repo.facts["layout"], "clone");
     assert_eq!(repo.facts["branch"], "main");
     assert_eq!(repo.facts["lang"], "Rust");
-    assert!(repo.facts["files"]
-        .split('\n')
-        .any(|name| name == "Cargo.toml"));
+    assert!(repo.facts["files"].split('\n').any(|name| name == "Cargo.toml"));
     assert!(repo.changed.is_some() && repo.created.is_some());
 
     let repo = host.get(&container);
     assert_eq!(repo.facts["layout"], "bare");
-    assert_eq!(
-        repo.facts["checkout"],
-        container.join("main").to_string_lossy()
-    );
-    assert_eq!(
-        repo.facts["lang"], "Rust",
-        "from the files of its main worktree"
-    );
+    assert_eq!(repo.facts["checkout"], container.join("main").to_string_lossy());
+    assert_eq!(repo.facts["lang"], "Rust", "from the files of its main worktree");
     let main = host.get(&container.join("main"));
-    assert_eq!(
-        main.url.as_deref(),
-        Some("https://github.com/acorn/lantern/tree/main")
-    );
+    assert_eq!(main.url.as_deref(), Some("https://github.com/acorn/lantern/tree/main"));
     let repo_page = host.get(&clone).url.clone();
     for path in [&beside, &far] {
         let tree = host.get(path);
@@ -178,31 +154,13 @@ fn a_source_can_be_one_thing() {
     fs::write(desk.path("downloads/x.txt"), "").expect("written");
     for (options, all) in [
         (json!({ "path": clone }), vec!["repo tidepool"]),
-        (
-            json!({ "path": desk.path("downloads") }),
-            vec!["folder downloads"],
-        ),
-        (
-            json!({ "path": desk.path("downloads/x.txt") }),
-            vec!["file x.txt"],
-        ),
-        (
-            json!({ "path": desk.path("code"), "depth": 0 }),
-            vec!["folder code"],
-        ),
-        (
-            json!({ "path": desk.path("downloads"), "depth": 1 }),
-            vec!["folder a"],
-        ),
-        (
-            json!({ "path": desk.path("code/acorn"), "hide": ["lan*"] }),
-            vec!["repo tidepool"],
-        ),
+        (json!({ "path": desk.path("downloads") }), vec!["folder downloads"]),
+        (json!({ "path": desk.path("downloads/x.txt") }), vec!["file x.txt"]),
+        (json!({ "path": desk.path("code"), "depth": 0 }), vec!["folder code"]),
+        (json!({ "path": desk.path("downloads"), "depth": 1 }), vec!["folder a"]),
+        (json!({ "path": desk.path("code/acorn"), "hide": ["lan*"] }), vec!["repo tidepool"]),
         // The repo is not in this source.
-        (
-            json!({ "path": container.join("main") }),
-            vec!["worktree main"],
-        ),
+        (json!({ "path": container.join("main") }), vec!["worktree main"]),
     ] {
         let mut host = Host::new(options.clone());
         assert!(host.look().problem.is_none(), "{options}");
@@ -245,10 +203,7 @@ fn a_folder_that_cannot_be_read_keeps_what_it_had() {
     let problem = answer.problem.expect("it says so");
     assert!(problem.title.contains("acorn"), "{problem}");
     assert!(host.items.contains_key(&items::id(&locked)));
-    assert!(
-        !host.items.contains_key(&items::id(&other)),
-        "this one is gone"
-    );
+    assert!(!host.items.contains_key(&items::id(&other)), "this one is gone");
     let group = host.get(&owner);
     assert!(group.is("unreadable") && group.about.is_some());
 
@@ -303,10 +258,7 @@ fn a_search_finds_branches_without_a_checkout() {
     let container = desk.container_of("ferry/lantern");
     desk.git_in(&clone, &["branch", "reef-local"]);
     let mut host = Host::new(json!({ "path": desk.path("code") }));
-    assert!(
-        host.ask(&[], Some("reef")).put.is_empty(),
-        "nobody looked yet"
-    );
+    assert!(host.ask(&[], Some("reef")).put.is_empty(), "nobody looked yet");
     host.look();
     let mut find = |text: &str| {
         let mut found = host.ask(&[], Some(text)).put;
@@ -317,20 +269,13 @@ fn a_search_finds_branches_without_a_checkout() {
     assert_eq!(find("tide reef"), ["feat/reef", "reef-local"]);
     assert_eq!(find("@ferry reef"), ["feat/reef"]);
     assert_eq!(find("reef !is:remote"), ["reef-local"]);
-    assert_eq!(
-        find("kind:branch @ferry"),
-        ["feat/reef"],
-        "main has a checkout"
-    );
+    assert_eq!(find("kind:branch @ferry"), ["feat/reef"], "main has a checkout");
     assert!(find("tidepool").is_empty(), "that is a repo");
     assert!(find("re").is_empty(), "too short");
     let id = ItemId::new(format!("branch:{}#feat/reef", container.display()));
     let branch = &host.items[&id];
     assert_eq!(branch.parent, Some(items::id(&container)));
-    assert_eq!(
-        branch.url.as_deref(),
-        Some("https://github.com/ferry/lantern/tree/feat/reef")
-    );
+    assert_eq!(branch.url.as_deref(), Some("https://github.com/ferry/lantern/tree/feat/reef"));
 }
 
 #[test]
@@ -354,15 +299,8 @@ fn a_group_shows_its_projects() {
         serde_json::to_string(&doc).expect("JSON")
     };
     let warm = show(&host.folders);
-    assert!(
-        warm.contains("2 repos") && warm.contains("1 worktree"),
-        "{warm}"
-    );
-    assert_eq!(
-        show(&Folders::default()),
-        warm,
-        "also before the first look"
-    );
+    assert!(warm.contains("2 repos") && warm.contains("1 worktree"), "{warm}");
+    assert_eq!(show(&Folders::default()), warm, "also before the first look");
 }
 
 /// Someone keeps worktrees in one clone and forgot about an old second one.

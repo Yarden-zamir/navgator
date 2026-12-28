@@ -51,10 +51,7 @@ impl External {
         })
     }
     fn unexpected(&self) -> Problem {
-        Problem::new(format!(
-            "{} returned an unexpected answer",
-            self.manifest.name
-        ))
+        Problem::new(format!("{} returned an unexpected answer", self.manifest.name))
     }
     fn send<T: 'static>(&self, ask: Ask, sink: Sink<T>, decode: fn(Answer) -> Option<T>) {
         // Only provisional documents and progress are safe before success.
@@ -93,10 +90,7 @@ impl External {
 
 impl Plugin for External {
     fn info(&self) -> Info {
-        Info {
-            folder: Some(self.dir.to_string_lossy().into_owned()),
-            ..self.manifest.info()
-        }
+        Info { folder: Some(self.dir.to_string_lossy().into_owned()), ..self.manifest.info() }
     }
     fn configure(&self, settings: &Value) -> Result<(), Problem> {
         *self.settings.write().unwrap_or_else(|e| e.into_inner()) = settings.clone();
@@ -106,17 +100,13 @@ impl Plugin for External {
         if self.manifest.source.is_none() {
             return sink.done(Err(self.unexpected()));
         }
-        self.send(
-            Ask::Scan { scan: scan.clone() },
-            sink,
-            |answer| match answer {
-                Answer::Put(items) => Some(Batch::Put(items)),
-                Answer::Gone(ids) => Some(Batch::Gone(ids)),
-                Answer::Unsure(ids) => Some(Batch::Unsure(ids)),
-                Answer::Complete => Some(Batch::Complete),
-                _ => None,
-            },
-        )
+        self.send(Ask::Scan { scan: scan.clone() }, sink, |answer| match answer {
+            Answer::Put(items) => Some(Batch::Put(items)),
+            Answer::Gone(ids) => Some(Batch::Gone(ids)),
+            Answer::Unsure(ids) => Some(Batch::Unsure(ids)),
+            Answer::Complete => Some(Batch::Complete),
+            _ => None,
+        })
     }
     fn tabs(&self, item: &Item) -> Vec<Tab> {
         self.manifest
@@ -127,28 +117,16 @@ impl Plugin for External {
             .collect()
     }
     fn preview(&self, item: &Item, tab: &str, sink: Sink<Doc>) {
-        if !self
-            .manifest
-            .previews
-            .iter()
-            .any(|e| e.value.id == tab && e.matches(Some(item)))
-        {
+        if !self.manifest.previews.iter().any(|e| e.value.id == tab && e.matches(Some(item))) {
             return sink.done(Err(self.unexpected()));
         }
-        self.send(
-            Ask::Preview {
-                item: item.clone(),
-                tab: tab.into(),
-            },
-            sink,
-            |a| {
-                if let Answer::Doc(d) = a {
-                    Some(d)
-                } else {
-                    None
-                }
-            },
-        )
+        self.send(Ask::Preview { item: item.clone(), tab: tab.into() }, sink, |a| {
+            if let Answer::Doc(d) = a {
+                Some(d)
+            } else {
+                None
+            }
+        })
     }
     fn actions(&self, item: &Item) -> Vec<Action> {
         self.manifest
@@ -174,11 +152,7 @@ impl Plugin for External {
             return sink.done(Err(self.unexpected()));
         }
         self.send(
-            Ask::Run {
-                item: item.cloned(),
-                action: action.into(),
-                values: values.clone(),
-            },
+            Ask::Run { item: item.cloned(), action: action.into(), values: values.clone() },
             sink,
             |a| match a {
                 Answer::Say(s) => Some(Step::Say(s)),

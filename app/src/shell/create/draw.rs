@@ -47,12 +47,7 @@ impl Shell {
                             .hover(move |style| style.bg(palette.raised).text_color(palette.ink))
                     }
                 })
-                .children(
-                    creator
-                        .icon
-                        .as_ref()
-                        .map(|own| icon(own, &creator.label, ui)),
-                )
+                .children(creator.icon.as_ref().map(|own| icon(own, &creator.label, ui)))
                 .child(creator.label.clone())
                 .on_click(cx.listener(move |this, _, window, cx| {
                     cx.stop_propagation();
@@ -83,13 +78,11 @@ impl Shell {
         let first = form.fields.active == 0;
         if kinds.all.len() > 1 && first {
             let next = (kinds.at + 1) % kinds.all.len();
-            hints.push(
-                Button::of(Command::Accept, Kind::Hint)
-                    .label("Switch kind")
-                    .on_click(cx.listener(move |this, _, window, cx| {
-                        this.choose_kind(next, true, window, cx);
-                    })),
-            );
+            hints.push(Button::of(Command::Accept, Kind::Hint).label("Switch kind").on_click(
+                cx.listener(move |this, _, window, cx| {
+                    this.choose_kind(next, true, window, cx);
+                }),
+            ));
         }
         let more = (1..form.fields.all.len()).any(|at| form.fields.shows(at, cx));
         if more && first {

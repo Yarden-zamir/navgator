@@ -58,15 +58,7 @@ impl Ui {
         if let Some(shots) = &shots {
             std::fs::create_dir_all(shots).expect("a folder for the screenshots");
         }
-        let mut ui = Self {
-            cx,
-            window: window.into(),
-            shell,
-            host,
-            plugin,
-            shots,
-            count: 0,
-        };
+        let mut ui = Self { cx, window: window.into(), shell, host, plugin, shots, count: 0 };
         ui.with(|shell, window, cx| shell.show(window, cx));
         ui.settle();
         ui
@@ -109,19 +101,14 @@ impl Ui {
     }
 
     pub fn hold(&mut self, modifiers: Modifiers) {
-        let event = ModifiersChangedEvent {
-            modifiers,
-            capslock: gpui::Capslock::default(),
-        };
+        let event = ModifiersChangedEvent { modifiers, capslock: gpui::Capslock::default() };
         self.cx.simulate_event(self.window, event);
     }
 
     pub fn click(&mut self, x: f32, y: f32) {
         let at = point(px(x), px(y));
-        self.cx
-            .simulate_mouse_move(self.window, at, None, Modifiers::default());
-        self.cx
-            .simulate_click(self.window, at, Modifiers::default());
+        self.cx.simulate_mouse_move(self.window, at, None, Modifiers::default());
+        self.cx.simulate_click(self.window, at, Modifiers::default());
         self.settle();
     }
 
@@ -174,10 +161,7 @@ impl Ui {
 
     pub fn toast(&mut self) -> String {
         self.with(|shell, _, _| {
-            shell
-                .toast
-                .as_ref()
-                .map_or_else(String::new, |toast| toast.text.clone())
+            shell.toast.as_ref().map_or_else(String::new, |toast| toast.text.clone())
         })
     }
 
@@ -191,18 +175,14 @@ impl Ui {
         let catalog = self.host.catalog();
         for entry in &catalog.entries {
             if self.host.marked(&entry.item.id).opened.is_some() {
-                self.host
-                    .mark(&entry.item.id, |mark| mark.opened = None)
-                    .expect("it saves");
+                self.host.mark(&entry.item.id, |mark| mark.opened = None).expect("it saves");
             }
         }
         self.plugin.ran.lock().unwrap().clear();
         self.hold(Modifiers::default());
         self.with(|shell, window, cx| {
             shell.overlay = None;
-            shell
-                .list
-                .update(cx, |list, cx| list.cancel_edit(window, cx));
+            shell.list.update(cx, |list, cx| list.cancel_edit(window, cx));
             shell.dismiss(true, window, cx);
         });
         self.settle();
@@ -224,9 +204,7 @@ impl Ui {
     pub fn image(&mut self) -> image::RgbaImage {
         self.with(|_, window, _| window.refresh());
         self.cx.run_until_parked();
-        self.cx
-            .capture_screenshot(self.window)
-            .expect("the app draws")
+        self.cx.capture_screenshot(self.window).expect("the app draws")
     }
 
     pub fn picture(&mut self, name: &str) {
@@ -237,13 +215,8 @@ impl Ui {
         std::thread::sleep(Duration::from_millis(130));
         self.with(|_, window, _| window.refresh());
         self.cx.run_until_parked();
-        let image = self
-            .cx
-            .capture_screenshot(self.window)
-            .expect("the app draws");
-        image
-            .save(folder.join(format!("{name}.png")))
-            .expect("the screenshot is written");
+        let image = self.cx.capture_screenshot(self.window).expect("the app draws");
+        image.save(folder.join(format!("{name}.png"))).expect("the screenshot is written");
     }
 }
 
@@ -258,10 +231,7 @@ fn main() {
     // The folders of this Mac, only to look at. Never put the pictures in the
     // repo. `NAVGATOR_HOME` keeps the files of the app apart.
     if std::env::var_os("NAVGATOR_REAL").is_some() {
-        assert!(
-            std::env::var_os("NAVGATOR_HOME").is_some(),
-            "set NAVGATOR_HOME to a temp folder"
-        );
+        assert!(std::env::var_os("NAVGATOR_HOME").is_some(), "set NAVGATOR_HOME to a temp folder");
         speed::real();
         std::process::exit(0);
     }
@@ -297,9 +267,6 @@ fn main() {
             ui = Ui::open(demo::CONFIG, page);
         }
     }
-    println!(
-        "\n{count} UI checks passed, {} failed {failed:?}",
-        failed.len()
-    );
+    println!("\n{count} UI checks passed, {} failed {failed:?}", failed.len());
     std::process::exit(i32::from(!failed.is_empty()));
 }

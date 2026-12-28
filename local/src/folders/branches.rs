@@ -64,31 +64,20 @@ pub fn search(
             continue;
         };
         let mut above = Vec::from_iter(
-            parent
-                .prefix
-                .as_ref()
-                .map(|prefix| prefix.trim_end_matches('/').to_string()),
+            parent.prefix.as_ref().map(|prefix| prefix.trim_end_matches('/').to_string()),
         );
         above.push(parent.name.clone());
-        let around = Around {
-            now: 0,
-            sources: &sources,
-            above: &above,
-        };
+        let around = Around { now: 0, sources: &sources, above: &above };
         let place = above.join("/").to_lowercase();
         let fits = |branch: &str| {
             let branch = branch.to_lowercase();
             // One word can name the repo, but not all of them.
-            words
-                .iter()
-                .all(|word| branch.contains(word) || place.contains(word))
+            words.iter().all(|word| branch.contains(word) || place.contains(word))
                 && (asked || words.iter().any(|word| branch.contains(word)))
         };
         let seen = open.entry(same(parent)).or_default();
         let (local, remote) = (repo.refs("refs/heads/"), repo.refs("refs/remotes/"));
-        let local = local
-            .iter()
-            .filter_map(|name| Some((None, name.strip_prefix("refs/heads/")?)));
+        let local = local.iter().filter_map(|name| Some((None, name.strip_prefix("refs/heads/")?)));
         let remote = remote.iter().filter_map(|name| {
             let (remote, branch) = name.strip_prefix("refs/remotes/")?.split_once('/')?;
             Some((Some(remote), branch))

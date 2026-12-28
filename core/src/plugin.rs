@@ -361,21 +361,13 @@ pub struct Sink<T> {
 
 impl<T> Clone for Sink<T> {
     fn clone(&self) -> Self {
-        Self {
-            send: Arc::clone(&self.send),
-            counts: self.counts,
-            cancel: self.cancel.clone(),
-        }
+        Self { send: Arc::clone(&self.send), counts: self.counts, cancel: self.cancel.clone() }
     }
 }
 
 impl<T> Sink<T> {
     pub fn new(cancel: Cancel, send: impl Fn(Event<T>) + Send + Sync + 'static) -> Self {
-        Self {
-            send: Arc::new(send),
-            counts: |_| false,
-            cancel,
-        }
+        Self { send: Arc::new(send), counts: |_| false, cancel }
     }
 
     /// These get through although nobody waits any more: what was done is done,

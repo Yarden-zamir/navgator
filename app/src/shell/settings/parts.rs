@@ -91,11 +91,7 @@ pub struct Row {
 
 impl Row {
     pub fn new(key: impl Into<SharedString>, label: impl Into<SharedString>) -> Self {
-        Self {
-            key: key.into(),
-            label: label.into(),
-            ..Self::default()
-        }
+        Self { key: key.into(), label: label.into(), ..Self::default() }
     }
 
     pub fn entry(mut self, entry: Value) -> Self {

@@ -128,11 +128,7 @@ fn follow(folder: &Path, text: &str) -> io::Result<Option<Found>> {
         return Ok(None);
     }
     // A submodule, or a git folder kept apart, is a clone like any other.
-    let layout = if target == folder.join(".bare") {
-        Layout::Container
-    } else {
-        Layout::Clone
-    };
+    let layout = if target == folder.join(".bare") { Layout::Container } else { Layout::Clone };
     Repo::open(folder.to_path_buf(), target, layout).map(|repo| Some(Found::Repo(repo)))
 }
 
@@ -152,12 +148,7 @@ impl Repo {
             Err(error) if error.kind() == ErrorKind::NotFound => Config::default(),
             Err(error) => return Err(error),
         };
-        Ok(Self {
-            root,
-            common,
-            layout,
-            config,
-        })
+        Ok(Self { root, common, layout, config })
     }
 
     /// The repo with this shared git folder.
@@ -342,11 +333,7 @@ impl Repo {
     pub fn remote_name(&self) -> Option<&str> {
         let mut names = self.remote_names();
         let first = names.next()?;
-        Some(if first == "origin" || names.any(|name| name == "origin") {
-            "origin"
-        } else {
-            first
-        })
+        Some(if first == "origin" || names.any(|name| name == "origin") { "origin" } else { first })
     }
 
     pub fn remote_names(&self) -> impl Iterator<Item = &str> {
@@ -405,9 +392,7 @@ impl Repo {
         };
         let usual = || {
             let mut names = ["main", "master", "trunk"].into_iter();
-            names
-                .find(|name| self.has_ref(&format!("refs/heads/{name}")))
-                .map(str::to_string)
+            names.find(|name| self.has_ref(&format!("refs/heads/{name}"))).map(str::to_string)
         };
         match self.layout {
             Layout::Clone => usual().or(head),
@@ -442,9 +427,7 @@ impl Repo {
         let names = self.refs(start);
         let mut names = names.iter().filter_map(|name| name.strip_prefix(start));
         let exact = names.clone().find(|name| *name == branch);
-        exact
-            .or_else(|| names.find(|name| self.is_same(name, branch)))
-            .map(str::to_string)
+        exact.or_else(|| names.find(|name| self.is_same(name, branch))).map(str::to_string)
     }
 
     /// All refs that start with `start`, sorted, such as `refs/remotes/`.
@@ -452,11 +435,7 @@ impl Repo {
         if self.uses_reftable() {
             let args = ["for-each-ref", "--format=%(refname)", start];
             let names = super::run::Git::at(&self.common).read(&args);
-            return names
-                .unwrap_or_default()
-                .lines()
-                .map(str::to_string)
-                .collect();
+            return names.unwrap_or_default().lines().map(str::to_string).collect();
         }
         let packed = self.packed();
         let mut names = packed
@@ -502,11 +481,7 @@ impl Checkout {
     /// The last time that someone committed, switched, or changed files. Git
     /// writes its index after edits as soon as anything asks for the status.
     pub fn changed(&self) -> Option<i64> {
-        let files = [
-            self.gitdir.join("logs/HEAD"),
-            self.gitdir.join("index"),
-            self.path.clone(),
-        ];
+        let files = [self.gitdir.join("logs/HEAD"), self.gitdir.join("index"), self.path.clone()];
         files.iter().filter_map(|file| modified(file)).max()
     }
 }
@@ -526,15 +501,9 @@ pub fn name(path: &Path) -> String {
 fn waiting(gitdir: &Path) -> Vec<String> {
     let read = |file: &str| fs::read_to_string(gitdir.join(file)).unwrap_or_default();
     let mut names = Vec::new();
-    for file in [
-        "rebase-merge/head-name",
-        "rebase-apply/head-name",
-        "rebase-merge/update-refs",
-    ] {
+    for file in ["rebase-merge/head-name", "rebase-apply/head-name", "rebase-merge/update-refs"] {
         let text = read(file);
-        let refs = text
-            .lines()
-            .filter_map(|line| line.strip_prefix("refs/heads/"));
+        let refs = text.lines().filter_map(|line| line.strip_prefix("refs/heads/"));
         names.extend(refs.map(str::to_string));
     }
     // It has the short name, or the id of a commit.
@@ -550,11 +519,7 @@ fn short(name: &str) -> &str {
 
 fn loose(common: &Path, at: &str, names: &mut Vec<String>) {
     // No such folder means no such refs.
-    for entry in fs::read_dir(common.join(at))
-        .into_iter()
-        .flatten()
-        .flatten()
-    {
+    for entry in fs::read_dir(common.join(at)).into_iter().flatten().flatten() {
         let name = format!("{at}/{}", entry.file_name().to_string_lossy());
         if entry.file_type().is_ok_and(|kind| kind.is_dir()) {
             loose(common, &name, names);
@@ -657,11 +622,9 @@ mod tests {
         let container = desk.container_of("acorn/lantern");
         let naked = desk.path("naked.git");
         desk.git(".", &["init", "-q", "--bare", "naked.git"]);
-        for (path, layout) in [
-            (&clone, Layout::Clone),
-            (&container, Layout::Container),
-            (&naked, Layout::Bare),
-        ] {
+        for (path, layout) in
+            [(&clone, Layout::Clone), (&container, Layout::Container), (&naked, Layout::Bare)]
+        {
             let repo = repo(path);
             assert_eq!((repo.layout, &repo.root), (layout, path));
         }
@@ -691,16 +654,7 @@ mod tests {
             desk.git_in(&clone, &["worktree", "add", "-q", "-b", branch, path]);
         }
         desk.git_in(&far, &["checkout", "-q", "--detach"]);
-        desk.git_in(
-            &clone,
-            &[
-                "worktree",
-                "lock",
-                "--reason",
-                "mine",
-                far.to_str().unwrap(),
-            ],
-        );
+        desk.git_in(&clone, &["worktree", "lock", "--reason", "mine", far.to_str().unwrap()]);
         let repo = repo(&clone);
         let (found, lost) = repo.linked().expect("readable");
         assert!(lost.is_empty());
@@ -738,17 +692,7 @@ mod tests {
         assert!(empty.remote().is_none());
 
         // Refs that are no files.
-        desk.git(
-            ".",
-            &[
-                "init",
-                "-q",
-                "-b",
-                "start",
-                "--ref-format=reftable",
-                "table",
-            ],
-        );
+        desk.git(".", &["init", "-q", "-b", "start", "--ref-format=reftable", "table"]);
         let table = desk.path("table");
         desk.commit(&table, "one");
         let table = repo(&table);
@@ -773,10 +717,7 @@ mod tests {
         let other = desk.origin("acorn/lantern");
         let other = other.to_str().expect("text");
         let allow = "protocol.file.allow=always";
-        desk.git_in(
-            &clone,
-            &["-c", allow, "submodule", "--quiet", "add", other, "lib"],
-        );
+        desk.git_in(&clone, &["-c", allow, "submodule", "--quiet", "add", other, "lib"]);
         let module = repo(&clone.join("lib"));
         assert_eq!(module.root, clone.join("lib"));
         assert_eq!(module.layout, Layout::Clone);

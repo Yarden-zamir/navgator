@@ -67,12 +67,7 @@ pub fn preview(
     let result = match (Spot::of(item), tab) {
         (Some(Spot::Owner(owner)), _) => owner::owner_page(api, options, &owner, sink),
         (Some(Spot::Repo { owner, name }), tab) => {
-            let of = Of {
-                api,
-                owner,
-                name,
-                branch: branch(item),
-            };
+            let of = Of { api, owner, name, branch: branch(item) };
             match tab {
                 PULLS => of.pulls(sink),
                 ISSUES => of.issues(sink),
@@ -102,16 +97,11 @@ fn row(icon: &str, tone: Tone, text: String, about: String, url: Option<&str>) -
 }
 
 fn fact(icon: &str, text: impl Into<String>) -> Fact {
-    Fact {
-        icon: Some(Icon::Glyph(icon.to_string())),
-        text: text.into(),
-    }
+    Fact { icon: Some(Icon::Glyph(icon.to_string())), text: text.into() }
 }
 
 fn note(text: &str) -> Block {
-    Block::Note {
-        text: text.to_string(),
-    }
+    Block::Note { text: text.to_string() }
 }
 
 /// The parts that are there, with a dot between them.
@@ -184,14 +174,7 @@ impl Question<'_> {
             sink.put(doc(&body));
         }
         let at = api.now();
-        api.keep(
-            self.name,
-            &Kept {
-                at,
-                etag: None,
-                body,
-            },
-        );
+        api.keep(self.name, &Kept { at, etag: None, body });
         Ok(())
     }
 }
@@ -223,14 +206,9 @@ impl Of<'_> {
         let repo_path = format!("repos/{}", self.full().to_lowercase());
         let readme_path = format!("{repo_path}/readme");
         let known = [&repo_path, &readme_path].map(|path| self.api.known(path));
-        let young = known
-            .each_ref()
-            .map(|known| matches!(known, Some((_, true))));
+        let young = known.each_ref().map(|known| matches!(known, Some((_, true))));
         let [repo, readme] = known.map(|known| known.map(|(body, _)| body));
-        let state = Mutex::new(State {
-            repo: repo.unwrap_or_default(),
-            readme,
-        });
+        let state = Mutex::new(State { repo: repo.unwrap_or_default(), readme });
         let show = |state: &State| {
             sink.put(self.page_doc(item, &state.repo, state.readme.as_ref(), pictures));
         };
@@ -290,9 +268,7 @@ impl Of<'_> {
         // Until GitHub answers, show what the list knows.
         let about = text("description").or(item.about.as_deref());
         blocks.extend(about.map(note));
-        blocks.push(Block::Facts {
-            facts: self.facts(item, repo),
-        });
+        blocks.push(Block::Facts { facts: self.facts(item, repo) });
         let mut rows = Vec::new();
         if let Some(home) = text("homepage").and_then(crate::web::address::website) {
             let shown = crate::web::address::host(&home).to_string();
@@ -340,10 +316,7 @@ impl Of<'_> {
         if let Some(stars) = stars.as_deref().or(known("stars")) {
             facts.push(fact("\u{f41e}", stars));
         }
-        for (key, icon) in [
-            ("forks_count", "\u{f402}"),
-            ("open_issues_count", "\u{f41b}"),
-        ] {
+        for (key, icon) in [("forks_count", "\u{f402}"), ("open_issues_count", "\u{f41b}")] {
             if let Some(count) = count(key).filter(|count| *count > 0) {
                 facts.push(fact(icon, count.to_string()));
             }
@@ -361,23 +334,17 @@ impl Of<'_> {
             }
         }
         for flag in [flag::PRIVATE, flag::ARCHIVED, flag::TEMPLATE] {
-            let key = if flag == flag::TEMPLATE {
-                "is_template"
-            } else {
-                flag
-            };
+            let key = if flag == flag::TEMPLATE { "is_template" } else { flag };
             if repo[key].as_bool().unwrap_or_else(|| item.is(flag)) {
-                facts.push(Fact {
-                    icon: None,
-                    text: flag.to_string(),
-                });
+                facts.push(Fact { icon: None, text: flag.to_string() });
             }
         }
         let topics = repo["topics"].as_array().into_iter().flatten();
-        facts.extend(topics.filter_map(Value::as_str).map(|topic| Fact {
-            icon: None,
-            text: format!("#{topic}"),
-        }));
+        facts.extend(
+            topics
+                .filter_map(Value::as_str)
+                .map(|topic| Fact { icon: None, text: format!("#{topic}") }),
+        );
         facts
     }
 
@@ -449,11 +416,7 @@ impl Of<'_> {
     ) -> Result<(), Fault> {
         let question = Question {
             title,
-            name: &format!(
-                "{key} {} {}",
-                self.full(),
-                self.branch.as_deref().unwrap_or("")
-            ),
+            name: &format!("{key} {} {}", self.full(), self.branch.as_deref().unwrap_or("")),
             query,
             variables: json!({
                 "owner": self.owner,
@@ -487,11 +450,7 @@ impl Of<'_> {
         let mut here = list("here");
         here.retain(|pull| pull["isCrossRepository"] != true || pull["viewerDidAuthor"] == true);
         let open_one = here.iter().position(|pull| pull["state"] == "OPEN");
-        here = here
-            .into_iter()
-            .skip(open_one.unwrap_or(0))
-            .take(1)
-            .collect();
+        here = here.into_iter().skip(open_one.unwrap_or(0)).take(1).collect();
         let is_here = |pull: &Value| here.iter().any(|have| have["number"] == pull["number"]);
         let open = list("open").into_iter().filter(|pull| !is_here(pull));
         let (yours, others): (Vec<_>, Vec<_>) =
@@ -553,13 +512,7 @@ impl Of<'_> {
         let more = total.checked_sub(shown).filter(|more| *more > 0)?;
         let text = format!("{more} more on GitHub");
         let url = self.url(page);
-        let rows = vec![row(
-            "\u{f46c}",
-            Tone::Quiet,
-            text,
-            String::new(),
-            Some(&url),
-        )];
+        let rows = vec![row("\u{f46c}", Tone::Quiet, text, String::new(), Some(&url))];
         Some(Block::Rows { title: None, rows })
     }
 
@@ -571,9 +524,7 @@ impl Of<'_> {
             labels(first:4){nodes{name}} assignees(first:5){nodes{login}}}}}}";
         let me = lists::known_me(self.api).map(|kept| kept.body.login);
         let title = format!("No issues of {}", self.full());
-        self.graph(&title, ISSUES, QUERY, sink, |body| {
-            self.issues_doc(body, me.as_deref())
-        })
+        self.graph(&title, ISSUES, QUERY, sink, |body| self.issues_doc(body, me.as_deref()))
     }
 
     fn issues_doc(&self, body: &Value, me: Option<&str>) -> Doc {
@@ -602,10 +553,7 @@ impl Of<'_> {
                     };
                     self.numbered(issue, "\u{f41b}", Tone::Good, [&labels, &talk, ""])
                 });
-                blocks.push(Block::Rows {
-                    title: Some(title.to_string()),
-                    rows: rows.collect(),
-                });
+                blocks.push(Block::Rows { title: Some(title.to_string()), rows: rows.collect() });
             }
         }
         if total == 0 {

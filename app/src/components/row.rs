@@ -26,9 +26,7 @@ pub fn row(id: impl Into<ElementId>, selected: bool, strong: bool, ui: &Ui) -> S
                 .text_color(palette.select_ink)
                 .when(palette.cards, |row| row.font_weight(FontWeight::BOLD)),
             (true, false) => row.bg(palette.raised).text_color(palette.ink),
-            (false, _) => row
-                .text_color(palette.ink)
-                .hover(move |style| style.bg(palette.raised)),
+            (false, _) => row.text_color(palette.ink).hover(move |style| style.bg(palette.raised)),
         })
         .when(selected && palette.mark > 0., |row| {
             row.child(

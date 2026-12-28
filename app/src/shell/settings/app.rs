@@ -54,17 +54,14 @@ impl Page {
         let mut parts = vec![
             title("Window"),
             row.control(Control::Keys(keys.collect())).into(),
-            Row::new(
-                "app.hide_on_blur",
-                "Hide when another window takes the keyboard",
-            )
-            .words("blur focus")
-            .control(switch(
-                "Hide when another window takes the keyboard",
-                "app.hide_on_blur",
-                app.hide_on_blur,
-            ))
-            .into(),
+            Row::new("app.hide_on_blur", "Hide when another window takes the keyboard")
+                .words("blur focus")
+                .control(switch(
+                    "Hide when another window takes the keyboard",
+                    "app.hide_on_blur",
+                    app.hide_on_blur,
+                ))
+                .into(),
         ];
         if let Some(on) = platform::starts_at_login() {
             parts.push(
@@ -91,11 +88,7 @@ impl Page {
                 .enter(|page, window, cx| page.edit_terminal(window, cx))
                 .into(),
         );
-        let clear_sites = if self.is_sure("app.sites") {
-            "Clear it now"
-        } else {
-            "Clear"
-        };
+        let clear_sites = if self.is_sure("app.sites") { "Clear it now" } else { "Clear" };
         parts.extend([
             title("Files"),
             Row::new("app.config", "Config file")

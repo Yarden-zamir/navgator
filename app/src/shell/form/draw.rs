@@ -88,9 +88,7 @@ fn one(fields: &Fields, at: usize, hear: &Hear, ui: &Ui, cx: &App) -> AnyElement
                 .flex()
                 .items_center()
                 .gap(rems(0.3))
-                .when(!text.trim().is_empty(), |line| {
-                    line.child(icon(&shown, text.trim(), ui))
-                })
+                .when(!text.trim().is_empty(), |line| line.child(icon(&shown, text.trim(), ui)))
                 .child(div().flex_1().child(input))
                 .into_any_element()
         }
@@ -224,17 +222,9 @@ fn many(own: &Field, all: &[Pair], at: usize, active: bool, hear: &Hear, ui: &Ui
             .text_size(rems(ui.size.small + 0.04))
             .outlined(&palette)
             .cursor(CursorStyle::PointingHand)
-            .when(on, |chip| {
-                chip.bg(palette.select).text_color(palette.select_ink)
-            })
-            .when(active && index == own.at, |chip| {
-                chip.border_color(palette.accent)
-            })
-            .child(glyph(sign, ui).text_color(if on {
-                palette.select_ink
-            } else {
-                palette.muted
-            }))
+            .when(on, |chip| chip.bg(palette.select).text_color(palette.select_ink))
+            .when(active && index == own.at, |chip| chip.border_color(palette.accent))
+            .child(glyph(sign, ui).text_color(if on { palette.select_ink } else { palette.muted }))
             .child(label.clone())
             .on_click(move |_, window, cx| {
                 cx.stop_propagation();
@@ -242,12 +232,7 @@ fn many(own: &Field, all: &[Pair], at: usize, active: bool, hear: &Hear, ui: &Ui
             })
     });
     let chips = chips.collect::<Vec<_>>();
-    div()
-        .flex()
-        .flex_wrap()
-        .gap(rems(0.35))
-        .children(chips)
-        .into_any_element()
+    div().flex().flex_wrap().gap(rems(0.35)).children(chips).into_any_element()
 }
 
 /// The keys of an action, and the recorder.
@@ -259,23 +244,19 @@ fn keys(fields: &Fields, at: usize, hear: &Hear, ui: &Ui) -> AnyElement {
     let chords = have.filter_map(|key| key.as_str()?.parse::<Chord>().ok());
     let caps = chords.enumerate().map(|(index, chord)| {
         let hear = hear.clone();
-        div()
-            .flex()
-            .items_center()
-            .child(keycap(&chord, false, ui))
-            .child(
-                div()
-                    .id(("drop-key", index))
-                    .px(rems(0.2))
-                    .text_color(palette.muted)
-                    .cursor(CursorStyle::PointingHand)
-                    .hover(move |style| style.text_color(palette.error_ink))
-                    .child("×")
-                    .on_click(move |_, window, cx| {
-                        cx.stop_propagation();
-                        hear(Did::Drop(at, index), window, cx);
-                    }),
-            )
+        div().flex().items_center().child(keycap(&chord, false, ui)).child(
+            div()
+                .id(("drop-key", index))
+                .px(rems(0.2))
+                .text_color(palette.muted)
+                .cursor(CursorStyle::PointingHand)
+                .hover(move |style| style.text_color(palette.error_ink))
+                .child("×")
+                .on_click(move |_, window, cx| {
+                    cx.stop_propagation();
+                    hear(Did::Drop(at, index), window, cx);
+                }),
+        )
     });
     let caps = caps.collect::<Vec<_>>();
     let press = hear.clone();
@@ -299,12 +280,9 @@ fn keys(fields: &Fields, at: usize, hear: &Hear, ui: &Ui) -> AnyElement {
 /// Something to do now. It is a stop of Tab like a field.
 fn press(own: &Field, at: usize, active: bool, hear: &Hear, ui: &Ui) -> Div {
     let hear = hear.clone();
-    let button = Button::new(
-        SharedString::from(format!("press-{at}")),
-        own.plan.label.clone(),
-        Kind::Plain,
-    )
-    .on_click(move |_, window, cx| hear(Did::Press(at), window, cx));
+    let button =
+        Button::new(SharedString::from(format!("press-{at}")), own.plan.label.clone(), Kind::Plain)
+            .on_click(move |_, window, cx| hear(Did::Press(at), window, cx));
     div()
         .flex()
         .items_center()
@@ -329,11 +307,7 @@ fn focused(control: AnyElement, active: bool, ui: &Ui) -> Div {
         .p(rems(0.1))
         .border_2()
         .rounded(palette.corner())
-        .border_color(if active {
-            palette.accent
-        } else {
-            gpui::transparent_black()
-        })
+        .border_color(if active { palette.accent } else { gpui::transparent_black() })
         .child(control)
 }
 
@@ -375,11 +349,7 @@ fn suggestions(fields: &Fields, hear: &Hear, ui: &Ui) -> Option<AnyElement> {
         return Some(cells.into_any_element());
     }
     let rows = list.all.iter().enumerate().map(|(index, one)| {
-        let label = if one.label.is_empty() {
-            &one.value
-        } else {
-            &one.label
-        };
+        let label = if one.label.is_empty() { &one.value } else { &one.label };
         let hear = hear.clone();
         row(("suggestion", index), list.picked == Some(index), true, ui)
             .children(one.icon.as_ref().map(|own| icon(own, label, ui)))
@@ -432,84 +402,73 @@ impl Shell {
         });
         let running = form.running.and_then(|id| self.running(id));
         let result = form.outlook.result.clone();
-        Dialog::new(
-            form.title.clone(),
-            if form.kinds.is_some() { 42. } else { 38. },
-        )
-        .note(form.note.clone())
-        .child(
-            div()
-                .id("fields")
-                .flex_shrink(1.)
-                .min_h_0()
-                .overflow_y_scroll()
-                .track_scroll(&form.fields.scroll)
-                .p(rems(0.9))
-                .flex()
-                .flex_col()
-                .gap(rems(0.75))
-                .children(fields)
-                .when(!result.is_empty(), |page| {
-                    page.child(
+        Dialog::new(form.title.clone(), if form.kinds.is_some() { 42. } else { 38. })
+            .note(form.note.clone())
+            .child(
+                div()
+                    .id("fields")
+                    .flex_shrink(1.)
+                    .min_h_0()
+                    .overflow_y_scroll()
+                    .track_scroll(&form.fields.scroll)
+                    .p(rems(0.9))
+                    .flex()
+                    .flex_col()
+                    .gap(rems(0.75))
+                    .children(fields)
+                    .when(!result.is_empty(), |page| {
+                        page.child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap(rems(0.4))
+                                .px(rems(0.5))
+                                .py(rems(0.3))
+                                .rounded(palette.corner())
+                                .bg(palette.raised)
+                                .font_family(MONO)
+                                .text_size(rems(ui.size.small))
+                                .text_color(palette.muted)
+                                .child("→")
+                                .child(
+                                    div()
+                                        .min_w_0()
+                                        .truncate()
+                                        .child(self.host.world().show_path(&result)),
+                                ),
+                        )
+                    })
+                    .children(
+                        form.problem
+                            .as_ref()
+                            .map(|problem| problem_card(problem, form.item.as_ref(), None, ui)),
+                    )
+                    .children(running.map(|run| {
+                        let last = run.messages.last().cloned().unwrap_or_default();
                         div()
                             .flex()
                             .items_center()
-                            .gap(rems(0.4))
-                            .px(rems(0.5))
-                            .py(rems(0.3))
-                            .rounded(palette.corner())
-                            .bg(palette.raised)
-                            .font_family(MONO)
-                            .text_size(rems(ui.size.small))
-                            .text_color(palette.muted)
-                            .child("→")
-                            .child(
-                                div()
-                                    .min_w_0()
-                                    .truncate()
-                                    .child(self.host.world().show_path(&result)),
-                            ),
-                    )
-                })
-                .children(
-                    form.problem
-                        .as_ref()
-                        .map(|problem| problem_card(problem, form.item.as_ref(), None, ui)),
-                )
-                .children(running.map(|run| {
-                    let last = run.messages.last().cloned().unwrap_or_default();
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap(rems(0.5))
-                        .child(spinner("form-runs", cx))
-                        .child(last)
-                })),
-        )
-        .footer(
-            div()
-                .flex_1()
-                .flex()
-                .items_center()
-                .gap(rems(0.75))
-                .children(self.kind_hints(form, cx)),
-        )
-        .footer(
-            Button::of(Command::Back, Kind::Plain)
-                .label("Cancel")
-                .icon(None),
-        )
-        .footer(
-            Button::of(Command::Confirm, Kind::Primary)
-                .within(form.fields.sends())
-                .label(if form.kinds.is_some() {
-                    "Create"
-                } else {
-                    "Do it"
-                })
-                .icon(None)
-                .on_click(cx.listener(|this, _, window, cx| this.submit(window, cx))),
-        )
-        .into_any_element()
+                            .gap(rems(0.5))
+                            .child(spinner("form-runs", cx))
+                            .child(last)
+                    })),
+            )
+            .footer(
+                div()
+                    .flex_1()
+                    .flex()
+                    .items_center()
+                    .gap(rems(0.75))
+                    .children(self.kind_hints(form, cx)),
+            )
+            .footer(Button::of(Command::Back, Kind::Plain).label("Cancel").icon(None))
+            .footer(
+                Button::of(Command::Confirm, Kind::Primary)
+                    .within(form.fields.sends())
+                    .label(if form.kinds.is_some() { "Create" } else { "Do it" })
+                    .icon(None)
+                    .on_click(cx.listener(|this, _, window, cx| this.submit(window, cx))),
+            )
+            .into_any_element()
     }
 }

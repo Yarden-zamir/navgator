@@ -202,11 +202,7 @@ impl Shell {
                 return true;
             }
         }
-        self.say(
-            "The list changed meanwhile, so nothing was done",
-            window,
-            cx,
-        );
+        self.say("The list changed meanwhile, so nothing was done", window, cx);
         false
     }
 
@@ -268,8 +264,7 @@ impl Shell {
                     menu.text.pop();
                     menu.find();
                 } else if crate::keys::types(keystroke) {
-                    menu.text
-                        .push_str(keystroke.key_char.as_deref().unwrap_or_default());
+                    menu.text.push_str(keystroke.key_char.as_deref().unwrap_or_default());
                     menu.find();
                     self.overlay_scroll.scroll_to_item(0);
                 }
@@ -292,11 +287,7 @@ impl Shell {
             Some(Overlay::Problem(problem, about, again)) if pick => {
                 let fix = problem.fixes.first().cloned();
                 let about = about.clone();
-                let again = if problem.again {
-                    again.clone()
-                } else {
-                    Again::No
-                };
+                let again = if problem.again { again.clone() } else { Again::No };
                 self.close(window, cx);
                 if let Some(fix) = fix {
                     self.start(fix, about, window, cx);

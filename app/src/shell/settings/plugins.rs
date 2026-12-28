@@ -32,9 +32,7 @@ impl Page {
                 page.edit(Edit::NewPlugin, vec![plan], Map::new(), window, cx);
             });
         let world = self.host.world();
-        let some = world
-            .list(Place::Config, FOLDER)
-            .is_ok_and(|all| !all.is_empty());
+        let some = world.list(Place::Config, FOLDER).is_ok_and(|all| !all.is_empty());
         if some || self.host.plugins().any(|info| info.folder.is_some()) {
             if let Some(folder) = world.path(Place::Config, FOLDER) {
                 new = new.more("Open the plugins folder", move |page, _, cx| {
@@ -59,10 +57,7 @@ impl Page {
             0 => {}
             some => has.push(count(some, "source")),
         }
-        for (some, word) in [
-            (brings.previews.len(), "preview"),
-            (brings.actions.len(), "action"),
-        ] {
+        for (some, word) in [(brings.previews.len(), "preview"), (brings.actions.len(), "action")] {
             if some > 0 {
                 has.push(count(some, word));
             }
@@ -76,14 +71,12 @@ impl Page {
             .words(words);
         if let Some(schema) = &info.settings {
             let (id, plans) = (info.id.clone(), plans(schema));
-            row = row
-                .control(Control::Button("Change".into()))
-                .enter(move |page, window, cx| {
-                    let config = page.host.config();
-                    let old = config.plugins.get(&id).and_then(Value::as_object);
-                    let old = old.cloned().unwrap_or_default();
-                    page.edit(Edit::Plugin(id.clone()), plans.clone(), old, window, cx);
-                });
+            row = row.control(Control::Button("Change".into())).enter(move |page, window, cx| {
+                let config = page.host.config();
+                let old = config.plugins.get(&id).and_then(Value::as_object);
+                let old = old.cloned().unwrap_or_default();
+                page.edit(Edit::Plugin(id.clone()), plans.clone(), old, window, cx);
+            });
         }
         if let Some(folder) = info.folder.clone() {
             let open = folder.clone();

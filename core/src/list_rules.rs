@@ -22,19 +22,12 @@ pub enum HiddenReason {
 /// How many items in `catalog` match `when` at timestamp `now`.
 pub fn rule_count(catalog: &Catalog, when: &str, now: i64) -> usize {
     let query = Query::parse(when);
-    catalog
-        .entries
-        .iter()
-        .filter(|entry| query.matches(&entry.item, entry.around(now)))
-        .count()
+    catalog.entries.iter().filter(|entry| query.matches(&entry.item, entry.around(now))).count()
 }
 
 /// Match count for each rule in `rules`, in order.
 pub fn rule_counts(catalog: &Catalog, rules: &[Rule], now: i64) -> Vec<usize> {
-    rules
-        .iter()
-        .map(|rule| rule_count(catalog, &rule.when, now))
-        .collect()
+    rules.iter().map(|rule| rule_count(catalog, &rule.when, now)).collect()
 }
 
 /// What a search finds, for a rule that the user writes.
@@ -86,10 +79,7 @@ pub fn suggest_rules(catalog: &Catalog, rules: &[Rule], now: i64) -> Vec<Suggest
             "Hide repos of others without a push in 90 days",
             "is:remote kind:repo !is:mine !is:starred changed:>90d",
         ),
-        (
-            "Hide templates that are not cloned",
-            "is:remote is:template",
-        ),
+        ("Hide templates that are not cloned", "is:remote is:template"),
     ]
     .map(|(label, when)| (label.to_string(), when.to_string()))
     .to_vec();
@@ -126,11 +116,7 @@ pub fn suggest_rules(catalog: &Catalog, rules: &[Rule], now: i64) -> Vec<Suggest
             Suggested {
                 label,
                 hides: matches(hides, 4),
-                rule: Rule {
-                    when,
-                    hide: Some(true),
-                    ..Rule::default()
-                },
+                rule: Rule { when, hide: Some(true), ..Rule::default() },
             }
         })
         .filter(|idea| idea.hides.count > 0)
@@ -162,10 +148,7 @@ pub fn why_hidden(
         }
     }
     match last_hide {
-        Some((index, true)) => Some(HiddenReason::Rule {
-            index,
-            when: rules[index].when.clone(),
-        }),
+        Some((index, true)) => Some(HiddenReason::Rule { index, when: rules[index].when.clone() }),
         _ => {
             let parent = &catalog.entries[entry.parent?];
             let below = entry.hidden && parent.hidden;
@@ -236,53 +219,22 @@ mod tests {
         let active = Item::new(ItemId::new("github:acorn/live"), kind::REPO, "live");
 
         let rules = [
-            Rule {
-                when: "is:archived".to_string(),
-                hide: Some(true),
-                ..Rule::default()
-            },
-            Rule {
-                when: "in:github".to_string(),
-                boost: Some(1),
-                ..Rule::default()
-            },
+            Rule { when: "is:archived".to_string(), hide: Some(true), ..Rule::default() },
+            Rule { when: "in:github".to_string(), boost: Some(1), ..Rule::default() },
         ];
 
-        let catalog = build(
-            [("github", &archived), ("github", &active)],
-            &Marks::new(),
-            &rules,
-            0,
-        );
+        let catalog = build([("github", &archived), ("github", &active)], &Marks::new(), &rules, 0);
         assert_eq!(rule_counts(&catalog, &rules, 0), vec![1, 2]);
         assert_eq!(
             why_hidden(&catalog, &archived.id, &Marks::new(), &rules, 0),
-            Some(HiddenReason::Rule {
-                index: 0,
-                when: "is:archived".to_string(),
-            })
+            Some(HiddenReason::Rule { index: 0, when: "is:archived".to_string() })
         );
-        assert_eq!(
-            why_hidden(&catalog, &active.id, &Marks::new(), &rules, 0),
-            None
-        );
+        assert_eq!(why_hidden(&catalog, &active.id, &Marks::new(), &rules, 0), None);
 
         // User mark overrides rules in both directions.
         let mut marks = Marks::new();
-        marks.insert(
-            archived.id.clone(),
-            Mark {
-                hidden: Some(false),
-                ..Mark::default()
-            },
-        );
-        marks.insert(
-            active.id.clone(),
-            Mark {
-                hidden: Some(true),
-                ..Mark::default()
-            },
-        );
+        marks.insert(archived.id.clone(), Mark { hidden: Some(false), ..Mark::default() });
+        marks.insert(active.id.clone(), Mark { hidden: Some(true), ..Mark::default() });
         assert_eq!(why_hidden(&catalog, &archived.id, &marks, &rules, 0), None);
         assert_eq!(
             why_hidden(&catalog, &active.id, &marks, &rules, 0),
@@ -297,16 +249,10 @@ mod tests {
         let mut page = Item::new(ItemId::new("github:x/tide"), kind::REPO, "tide");
         page.same_as.clone_from(&clone.same_as);
         page.tier = crate::item::Tier::Mine;
-        let hide = Mark {
-            hidden: Some(true),
-            ..Mark::default()
-        };
+        let hide = Mark { hidden: Some(true), ..Mark::default() };
         let marks = Marks::from([(page.id.clone(), hide)]);
         let catalog = build([("code", &clone), ("github", &page)], &marks, &[], 0);
         assert!(catalog.get(&clone.id).is_some_and(|entry| entry.hidden));
-        assert_eq!(
-            why_hidden(&catalog, &clone.id, &marks, &[], 0),
-            Some(HiddenReason::UserMark)
-        );
+        assert_eq!(why_hidden(&catalog, &clone.id, &marks, &[], 0), Some(HiddenReason::UserMark));
     }
 }

@@ -57,11 +57,7 @@ fn place(window: &mut Window, cx: &mut App) {
     if let Some(native) = native_window(window) {
         // `hide` may have hidden the whole app.
         NSApplication::sharedApplication(marker).unhideWithoutActivation();
-        let frame = usable(
-            screen.frame(),
-            screen.visibleFrame(),
-            screen.safeAreaInsets().top,
-        );
+        let frame = usable(screen.frame(), screen.visibleFrame(), screen.safeAreaInsets().top);
         native.setFrame_display(frame, true);
         // gpui is busy with this update and misses the resize.
         window.defer(cx, |window, cx| window.bounds_changed(cx));
@@ -78,10 +74,7 @@ fn contains(frame: NSRect, point: NSPoint) -> bool {
 fn usable(screen: NSRect, visible: NSRect, notch: f64) -> NSRect {
     let top =
         (visible.origin.y + visible.size.height).min(screen.origin.y + screen.size.height - notch);
-    NSRect::new(
-        screen.origin,
-        NSSize::new(screen.size.width, top - screen.origin.y),
-    )
+    NSRect::new(screen.origin, NSSize::new(screen.size.width, top - screen.origin.y))
 }
 
 pub fn reduce_motion() -> bool {

@@ -171,22 +171,17 @@ fn act(ui: &mut Ui, dice: &mut Dice) -> String {
         }
         80..=84 => {
             let at = place(dice);
-            ui.cx
-                .simulate_mouse_down(window, at, MouseButton::Right, none);
-            ui.cx
-                .simulate_mouse_up(window, at, MouseButton::Right, none);
+            ui.cx.simulate_mouse_down(window, at, MouseButton::Right, none);
+            ui.cx.simulate_mouse_up(window, at, MouseButton::Right, none);
             format!("right click {at:?}")
         }
         85..=88 => {
             let (from, to) = (place(dice), place(dice));
             ui.cx.simulate_mouse_move(window, from, None, none);
-            ui.cx
-                .simulate_mouse_down(window, from, MouseButton::Left, none);
-            ui.cx
-                .simulate_mouse_move(window, to, MouseButton::Left, none);
+            ui.cx.simulate_mouse_down(window, from, MouseButton::Left, none);
+            ui.cx.simulate_mouse_move(window, to, MouseButton::Left, none);
             ui.cx.run_until_parked();
-            ui.cx
-                .simulate_mouse_move(window, to, MouseButton::Left, none);
+            ui.cx.simulate_mouse_move(window, to, MouseButton::Left, none);
             ui.cx.simulate_mouse_up(window, to, MouseButton::Left, none);
             format!("drag {from:?} {to:?}")
         }
@@ -233,10 +228,7 @@ fn act(ui: &mut Ui, dice: &mut Dice) -> String {
 /// What is wrong now, in words.
 fn wrong(ui: &mut Ui) -> Option<String> {
     let parsed = navgator_core::config::Config::parse(
-        &ui.host
-            .world()
-            .read(navgator_core::world::Place::Config, "config.toml")
-            .ok()??,
+        &ui.host.world().read(navgator_core::world::Place::Config, "config.toml").ok()??,
     );
     if let Err(problem) = parsed {
         return Some(format!("the config is broken: {problem:?}"));
@@ -288,10 +280,7 @@ fn stuck(ui: &mut Ui) -> Option<String> {
     Some(ui.with(|shell, _, cx| {
         let run = matches!(shell.overlay, Some(Overlay::Progress(_)));
         let text = shell.list.read(cx).search.read(cx).text();
-        format!(
-            "Esc does not lead out: {above}, run {run}, {:?}, {text:?}",
-            shell.pane
-        )
+        format!("Esc does not lead out: {above}, run {run}, {:?}, {text:?}", shell.pane)
     }))
 }
 
@@ -330,17 +319,8 @@ pub fn run() {
             };
             if let Some(problem) = problem {
                 failed += 1;
-                let last = done
-                    .iter()
-                    .rev()
-                    .take(14)
-                    .rev()
-                    .cloned()
-                    .collect::<Vec<_>>();
-                println!(
-                    "SEED {seed} STEP {step}: {problem}\n    {}",
-                    last.join("\n    ")
-                );
+                let last = done.iter().rev().take(14).rev().cloned().collect::<Vec<_>>();
+                println!("SEED {seed} STEP {step}: {problem}\n    {}", last.join("\n    "));
                 break;
             }
         }

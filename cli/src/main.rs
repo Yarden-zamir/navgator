@@ -77,9 +77,7 @@ fn options<'a>(args: &'a [String], known: &[&str]) -> (Vec<&'a str>, Vec<String>
         Some(at) => (&args[..at], &args[at + 1..]),
         None => (args, &[][..]),
     };
-    let (found, words) = before
-        .iter()
-        .partition::<Vec<_>, _>(|arg| known.contains(&arg.as_str()));
+    let (found, words) = before.iter().partition::<Vec<_>, _>(|arg| known.contains(&arg.as_str()));
     let words = words.into_iter().chain(after).cloned().collect();
     (found.into_iter().map(String::as_str).collect(), words)
 }
@@ -131,20 +129,10 @@ fn command(args: &[String], mut fresh: bool) -> Result<()> {
                 },
             );
         }
-        ("open", [id]) => {
-            return remote::send(
-                &mac,
-                Request::Open {
-                    id: ItemId::new(id),
-                },
-            )
-        }
+        ("open", [id]) => return remote::send(&mac, Request::Open { id: ItemId::new(id) }),
         ("plugin", [op]) if op == "list" => {
             let session = Session::start(mac, false)?;
-            say!(
-                "{}",
-                serde_json::to_string(&session.host.plugins().collect::<Vec<_>>())?
-            );
+            say!("{}", serde_json::to_string(&session.host.plugins().collect::<Vec<_>>())?);
             return Ok(());
         }
         ("plugin", _) => return plugins::command(&mac, args),
@@ -263,11 +251,7 @@ fn rows(host: &Host, text: String) -> Vec<Value> {
         sort: host.config().list.sort,
         group: true,
         now: host.world().now(),
-        open: catalog
-            .entries
-            .iter()
-            .map(|e| (e.item.id.clone(), true))
-            .collect(),
+        open: catalog.entries.iter().map(|e| (e.item.id.clone(), true)).collect(),
         ..Ask::default()
     };
     let query = navgator_core::query::Query::parse(&ask.text);
@@ -296,12 +280,7 @@ fn list(host: &Host, found: &[&str], words: &[String]) -> Result<()> {
     }
     // What a command or a script goes on with, and what only tells about it.
     let fields = if format == "--tsv" {
-        &[
-            ("id", true),
-            ("kind", false),
-            ("name", false),
-            ("path", true),
-        ][..]
+        &[("id", true), ("kind", false), ("name", false), ("path", true)][..]
     } else {
         &[("id", true), ("name", false)][..]
     };

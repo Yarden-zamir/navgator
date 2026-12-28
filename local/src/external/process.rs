@@ -23,13 +23,7 @@ struct Reader<F> {
 
 impl<F: Fn(Answer) -> Option<Answer>> Reader<F> {
     fn new(early: F) -> Self {
-        Self {
-            early,
-            at: 0,
-            answers: Vec::new(),
-            done: false,
-            wrong: None,
-        }
+        Self { early, at: 0, answers: Vec::new(), done: false, wrong: None }
     }
 
     /// `out` is everything so far. Without a line end, the last line may grow.
@@ -76,11 +70,7 @@ impl External {
         };
         let request = Request {
             protocol: PROTOCOL,
-            settings: self
-                .settings
-                .read()
-                .unwrap_or_else(|e| e.into_inner())
-                .clone(),
+            settings: self.settings.read().unwrap_or_else(|e| e.into_inner()).clone(),
             ask,
         };
         let mut input = serde_json::to_vec(&request).map_err(|e| problem(e.to_string()))?;

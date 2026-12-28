@@ -25,10 +25,7 @@ fn choices(name: &'static str, all: Vec<Choice>) -> Control {
         });
         (label, set)
     });
-    Control::Choice {
-        all: all.collect(),
-        on,
-    }
+    Control::Choice { all: all.collect(), on }
 }
 
 pub(super) fn switch(name: &'static str, path: &'static str, on: bool) -> Control {
@@ -162,9 +159,7 @@ impl Page {
         let config = self.host.config();
         let id = &config.look.theme;
         let all = &self.themes.all;
-        all.iter()
-            .position(|theme| theme.id.eq_ignore_ascii_case(id))
-            .unwrap_or(0)
+        all.iter().position(|theme| theme.id.eq_ignore_ascii_case(id)).unwrap_or(0)
     }
 
     pub(super) fn use_theme(&mut self, at: usize, cx: &mut Context<Self>) {
@@ -191,11 +186,7 @@ impl Page {
         if !self.finish(written) {
             return self.refresh(cx);
         }
-        self.themes.all.push(theme::Theme {
-            id: id.clone(),
-            name: name.clone(),
-            ..from
-        });
+        self.themes.all.push(theme::Theme { id: id.clone(), name: name.clone(), ..from });
         self.set(&format!("Theme: {name}"), "look.theme", json!(id), cx);
         self.open_file(&file(&id), cx);
     }

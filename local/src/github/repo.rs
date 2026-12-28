@@ -137,8 +137,7 @@ impl Repo {
         if let Some(lang) = &self.lang {
             item.facts.insert("lang".to_string(), lang.clone());
         }
-        item.facts
-            .insert("stars".to_string(), self.stars.to_string());
+        item.facts.insert("stars".to_string(), self.stars.to_string());
         item.changed = self.changed();
         item.created = self.created;
         item.tier = tier(me, &self.owner, why.contains(&Show::Contributed));
@@ -209,10 +208,9 @@ impl Spot {
         let mut parts = path.split('/').filter(|part| !part.is_empty());
         let owner = parts.next()?.to_string();
         match parts.next() {
-            Some(name) => Some(Self::Repo {
-                owner,
-                name: name.trim_end_matches(".git").to_string(),
-            }),
+            Some(name) => {
+                Some(Self::Repo { owner, name: name.trim_end_matches(".git").to_string() })
+            }
             None if item.kind == kind::GROUP => Some(Self::Owner(owner)),
             None => None,
         }
@@ -260,10 +258,7 @@ pub mod tests {
         assert_eq!(item.tier, Tier::Mine);
         let flags = item.flags.iter().map(String::as_str).collect::<Vec<_>>();
         assert_eq!(flags, ["mine", "private", "remote", "starred"]);
-        assert_eq!(
-            (&*item.facts["lang"], &*item.facts["stars"]),
-            ("Rust", "12")
-        );
+        assert_eq!((&*item.facts["lang"], &*item.facts["stars"]), ("Rust", "12"));
         assert_eq!(item.changed, time::parse("2026-12-20T10:00:00Z"));
 
         // An empty repo has no language, no push and no texts.
@@ -317,10 +312,7 @@ pub mod tests {
             item.same_as = same.iter().map(|name| name.to_string()).collect();
             Spot::of(&item)
         };
-        let repo = Some(Spot::Repo {
-            owner: "acorn".to_string(),
-            name: "tidepool".to_string(),
-        });
+        let repo = Some(Spot::Repo { owner: "acorn".to_string(), name: "tidepool".to_string() });
         let tree = Some("https://github.com/acorn/tidepool/tree/feat/x");
         assert_eq!(spot("repo", None, &["git:github.com/acorn/tidepool"]), repo);
         assert_eq!(spot("worktree", tree, &[]), repo);

@@ -52,11 +52,7 @@ pub struct Detected {
 pub fn classify(raw: &str) -> Detected {
     let text = raw.trim();
     if text.is_empty() {
-        return Detected {
-            kinds: Vec::new(),
-            badge: None,
-            strong: false,
-        };
+        return Detected { kinds: Vec::new(), badge: None, strong: false };
     }
 
     // Pull request / issue URLs (GitHub / GitLab style).
@@ -83,11 +79,7 @@ pub fn classify(raw: &str) -> Detected {
                 strong: true,
             };
         }
-        return Detected {
-            kinds: vec![InputKind::Url],
-            badge: Some("URL"),
-            strong: true,
-        };
+        return Detected { kinds: vec![InputKind::Url], badge: Some("URL"), strong: true };
     }
 
     // SSH git URL (`git@github.com:owner/repo.git`).
@@ -117,13 +109,10 @@ pub fn classify(raw: &str) -> Detected {
             let clean = |part: &str| {
                 !part.is_empty()
                     && !part.starts_with('.')
-                    && part
-                        .chars()
-                        .all(|ch| ch.is_ascii_alphanumeric() || "-_.".contains(ch))
+                    && part.chars().all(|ch| ch.is_ascii_alphanumeric() || "-_.".contains(ch))
             };
-            let is_branch_prefix = BRANCH_PREFIXES
-                .iter()
-                .any(|prefix| prefix.eq_ignore_ascii_case(first));
+            let is_branch_prefix =
+                BRANCH_PREFIXES.iter().any(|prefix| prefix.eq_ignore_ascii_case(first));
             if is_two_part && !is_branch_prefix && clean(first) && clean(rest) {
                 return Detected {
                     kinds: vec![InputKind::Repo, InputKind::Branch],
@@ -140,11 +129,7 @@ pub fn classify(raw: &str) -> Detected {
     }
 
     // Plain single-segment name or branch.
-    Detected {
-        kinds: vec![InputKind::Name, InputKind::Branch],
-        badge: None,
-        strong: false,
-    }
+    Detected { kinds: vec![InputKind::Name, InputKind::Branch], badge: None, strong: false }
 }
 
 fn is_url(text: &str) -> bool {
@@ -201,10 +186,7 @@ pub fn primary_field_index(creator: &Action, detected: &Detected) -> Option<usiz
 }
 
 fn is_text_field(field: &Field) -> bool {
-    matches!(
-        field.kind,
-        FieldKind::Text | FieldKind::Pick | FieldKind::Folder
-    )
+    matches!(field.kind, FieldKind::Text | FieldKind::Pick | FieldKind::Folder)
 }
 
 /// Choose the best creator index for `detected`, given `creators` sorted best-first.
@@ -213,25 +195,16 @@ pub fn pick_creator(creators: &[Action], detected: &Detected) -> usize {
         return 0;
     }
     let accepts_any = |creator: &Action, kinds: &[InputKind]| {
-        creator
-            .fields
-            .iter()
-            .any(|field| kinds.iter().any(|kind| field.takes.contains(kind)))
+        creator.fields.iter().any(|field| kinds.iter().any(|kind| field.takes.contains(kind)))
     };
     let accepts = |creator: &Action, kind: InputKind| {
-        creator
-            .fields
-            .iter()
-            .any(|field| field.takes.contains(&kind))
+        creator.fields.iter().any(|field| field.takes.contains(&kind))
     };
 
     if !detected.strong {
         // Ambiguous plain text: keep the default creator if it accepts any
         // matching kind or declares no `takes` hints.
-        let default_has_hints = creators[0]
-            .fields
-            .iter()
-            .any(|field| !field.takes.is_empty());
+        let default_has_hints = creators[0].fields.iter().any(|field| !field.takes.is_empty());
         if !default_has_hints || accepts_any(&creators[0], &detected.kinds) {
             return 0;
         }
@@ -264,33 +237,18 @@ mod tests {
 
     #[test]
     fn classifies_common_inputs() {
-        assert_eq!(
-            classify("https://github.com/acorn/tidepool/pull/12").kinds[0],
-            InputKind::Pull
-        );
+        assert_eq!(classify("https://github.com/acorn/tidepool/pull/12").kinds[0], InputKind::Pull);
         assert_eq!(
             classify("https://github.com/acorn/tidepool/issues/7").kinds[0],
             InputKind::Issue
         );
-        assert_eq!(
-            classify("https://github.com/acorn/tidepool").kinds[0],
-            InputKind::Repo
-        );
-        assert_eq!(
-            classify("git@github.com:acorn/tidepool.git").kinds[0],
-            InputKind::Repo
-        );
+        assert_eq!(classify("https://github.com/acorn/tidepool").kinds[0], InputKind::Repo);
+        assert_eq!(classify("git@github.com:acorn/tidepool.git").kinds[0], InputKind::Repo);
         assert_eq!(classify("#42").kinds, [InputKind::Pull, InputKind::Issue]);
-        assert_eq!(
-            classify("acorn/tidepool").kinds,
-            [InputKind::Repo, InputKind::Branch]
-        );
+        assert_eq!(classify("acorn/tidepool").kinds, [InputKind::Repo, InputKind::Branch]);
         assert_eq!(classify("feat/dusk").kinds, [InputKind::Branch]);
         assert_eq!(classify("fix/leak").kinds, [InputKind::Branch]);
-        assert_eq!(
-            classify("lantern").kinds,
-            [InputKind::Name, InputKind::Branch]
-        );
+        assert_eq!(classify("lantern").kinds, [InputKind::Name, InputKind::Branch]);
     }
 
     #[test]
@@ -308,10 +266,7 @@ mod tests {
         // PR stays on worktree.
         assert_eq!(pick_creator(&creators, &classify("#12")), 0);
         // GitHub URL switches to clone.
-        assert_eq!(
-            pick_creator(&creators, &classify("https://github.com/acorn/tidepool")),
-            2
-        );
+        assert_eq!(pick_creator(&creators, &classify("https://github.com/acorn/tidepool")), 2);
         // owner/name switches to clone.
         assert_eq!(pick_creator(&creators, &classify("acorn/tidepool")), 2);
     }

@@ -27,10 +27,7 @@ impl Readme {
         };
         let folder = path.rfind('/').map_or("", |end| &path[..=end]);
         Some(Self {
-            root: page
-                .strip_suffix(&encode(path))
-                .unwrap_or(&page)
-                .to_string(),
+            root: page.strip_suffix(&encode(path)).unwrap_or(&page).to_string(),
             page,
             text: String::from_utf8_lossy(&text).into_owned(),
             folder: folder.to_string(),
@@ -92,11 +89,7 @@ impl Readme {
         }
         let end = link.find(['?', '#']).unwrap_or(link.len());
         let (link, rest) = link.split_at(end);
-        let start = if link.starts_with('/') {
-            ""
-        } else {
-            &self.folder
-        };
+        let start = if link.starts_with('/') { "" } else { &self.folder };
         let mut parts = Vec::new();
         for part in start.split('/').chain(link.split('/')) {
             match part {
@@ -132,10 +125,7 @@ fn spots(text: &str) -> Vec<Spot> {
             // Links and pictures share these; the ending tells them apart.
             let address = address(text, range.start + start + 2, range.end);
             let picture = is_picture(&text[address.clone()]);
-            spots.push(Spot {
-                range: address,
-                picture,
-            });
+            spots.push(Spot { range: address, picture });
         }
     }
     for (event, range) in parser.into_offset_iter() {
@@ -146,10 +136,8 @@ fn spots(text: &str) -> Vec<Spot> {
                 let picture = text[range.clone()].starts_with('!');
                 if let Some(start) = text[range.clone()].rfind("](") {
                     let end = range.end.saturating_sub(1);
-                    spots.push(Spot {
-                        range: address(text, range.start + start + 2, end),
-                        picture,
-                    });
+                    spots
+                        .push(Spot { range: address(text, range.start + start + 2, end), picture });
                 }
             }
             Event::Html(_) | Event::InlineHtml(_) => html(text, range, &mut spots),
@@ -197,10 +185,7 @@ fn html(text: &str, range: Range<usize>, spots: &mut Vec<Spot>) {
                 // `srcset` can hold a size after the address.
                 let first = part[start..start + end].split([' ', ',']).next();
                 let end = start + first.unwrap_or_default().len();
-                spots.push(Spot {
-                    range: range.start + start..range.start + end,
-                    picture,
-                });
+                spots.push(Spot { range: range.start + start..range.start + end, picture });
             }
         }
     }
@@ -347,9 +332,6 @@ mod tests {
         let readme = readme("README.md", "![a](a/x.png) ![b](https://example.com/b.png)");
         assert_eq!(readme.pictures(), BTreeSet::from(["a/x.png".to_string()]));
         let done = readme.complete(|path| Some(format!("file:///cache/{path}")));
-        assert_eq!(
-            done,
-            "![a](file:///cache/a/x.png) ![b](https://example.com/b.png)"
-        );
+        assert_eq!(done, "![a](file:///cache/a/x.png) ![b](https://example.com/b.png)");
     }
 }

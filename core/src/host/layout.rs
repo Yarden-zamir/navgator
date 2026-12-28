@@ -25,22 +25,13 @@ pub enum Level {
 fn alike(item: &Item) -> (String, String) {
     let here = item.is(flag::LOCAL);
     match item.kind.as_str() {
-        kind::REPO if here => (
-            "kind:repo is:local".to_string(),
-            "Repos on this Mac".to_string(),
-        ),
-        kind::REPO => (
-            "kind:repo !is:local".to_string(),
-            "Repos elsewhere".to_string(),
-        ),
+        kind::REPO if here => ("kind:repo is:local".to_string(), "Repos on this Mac".to_string()),
+        kind::REPO => ("kind:repo !is:local".to_string(), "Repos elsewhere".to_string()),
         kind::BRANCH => ("kind:branch".to_string(), "Branches".to_string()),
         other => {
             let mut letters = other.chars();
             let first = letters.next().map(|one| one.to_uppercase().to_string());
-            (
-                format!("kind:{other}"),
-                format!("{}{}s", first.unwrap_or_default(), letters.as_str()),
-            )
+            (format!("kind:{other}"), format!("{}{}s", first.unwrap_or_default(), letters.as_str()))
         }
     }
 }
@@ -58,10 +49,7 @@ fn say(preview: &mut PreviewSettings, level: &Level, rows: Option<Arrangement>) 
     match (at, rows) {
         (Some(at), Some(rows)) => preview.layouts[at].set(rows),
         (None, Some(rows)) => {
-            let mut layout = Layout {
-                when: when.clone(),
-                ..Layout::default()
-            };
+            let mut layout = Layout { when: when.clone(), ..Layout::default() };
             layout.set(rows);
             preview.layouts.push(layout);
         }
@@ -83,11 +71,7 @@ impl Host {
             }
             _ => (Level::Like(own), name),
         };
-        [
-            (Level::Item, format!("Only {}", item.name)),
-            like,
-            (Level::All, "All items".to_string()),
-        ]
+        [(Level::Item, format!("Only {}", item.name)), like, (Level::All, "All items".to_string())]
     }
 
     /// What holds for an item, and the level that says so.

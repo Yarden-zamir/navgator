@@ -82,11 +82,9 @@ impl ListPane {
                 Vec::new(),
             ),
             EditKind::Tags => (String::new(), "Add a tag…", item.tags.clone()),
-            EditKind::Note => (
-                marked.note.unwrap_or_default(),
-                "Write a note (searchable)…",
-                Vec::new(),
-            ),
+            EditKind::Note => {
+                (marked.note.unwrap_or_default(), "Write a note (searchable)…", Vec::new())
+            }
         };
         let mut others = Vec::new();
         let (mut tags, mut placeholder) = (tags, placeholder.to_string());
@@ -162,8 +160,7 @@ impl ListPane {
             // Space or comma commits the typed tag into a chip immediately.
             if text.ends_with(' ') || text.ends_with(',') {
                 let rest = commit_tag_tokens(&text, &mut edit.tags);
-                edit.input
-                    .update(cx, |input, cx| input.set_value(rest, window, cx));
+                edit.input.update(cx, |input, cx| input.set_value(rest, window, cx));
             }
             self.update_tag_suggestions(cx);
             self.scroll_to_inline_editor();
@@ -180,20 +177,9 @@ impl ListPane {
             edit.picked = None;
             return;
         }
-        let needle = edit
-            .input
-            .read(cx)
-            .value()
-            .trim()
-            .trim_start_matches('#')
-            .to_lowercase();
+        let needle = edit.input.read(cx).value().trim().trim_start_matches('#').to_lowercase();
         let mut counts = BTreeMap::<String, usize>::new();
-        for tag_name in self
-            .catalog
-            .entries
-            .iter()
-            .flat_map(|entry| &entry.item.tags)
-        {
+        for tag_name in self.catalog.entries.iter().flat_map(|entry| &entry.item.tags) {
             if edit.tags.contains(tag_name) {
                 continue;
             }
@@ -236,8 +222,7 @@ impl ListPane {
             edit.tags.push(name);
         }
         edit.problem = None;
-        edit.input
-            .update(cx, |input, cx| input.set_value(String::new(), window, cx));
+        edit.input.update(cx, |input, cx| input.set_value(String::new(), window, cx));
         self.update_tag_suggestions(cx);
         self.scroll_to_inline_editor();
         cx.notify();
@@ -409,13 +394,9 @@ impl ListPane {
         let end = (at + EDIT_WINDOW + 1).min(count);
         let depth = self.row_at(at).map_or(0, |row| row.depth);
 
-        let before = (start..=at)
-            .map(|i| self.line(i, ui, cx))
-            .collect::<Vec<_>>();
+        let before = (start..=at).map(|i| self.line(i, ui, cx)).collect::<Vec<_>>();
         let editor = self.inline_under_row(edit, depth, ui, cx);
-        let after = ((at + 1)..end)
-            .map(|i| self.line(i, ui, cx))
-            .collect::<Vec<_>>();
+        let after = ((at + 1)..end).map(|i| self.line(i, ui, cx)).collect::<Vec<_>>();
 
         div()
             .id("rows-edit")
@@ -508,17 +489,8 @@ impl ListPane {
                 }))
                 .into_any_element()
         });
-        let suggestions = edit
-            .suggestions
-            .iter()
-            .enumerate()
-            .map(|(index, (name, count))| {
-                row(
-                    ("edit-tag-opt", index),
-                    edit.picked == Some(index),
-                    true,
-                    ui,
-                )
+        let suggestions = edit.suggestions.iter().enumerate().map(|(index, (name, count))| {
+            row(("edit-tag-opt", index), edit.picked == Some(index), true, ui)
                 .child(tag(name, false, ui))
                 .child(
                     div()
@@ -532,7 +504,7 @@ impl ListPane {
                     cx.stop_propagation();
                     this.accept_tag_suggestion(index, window, cx);
                 }))
-            });
+        });
         div()
             .p(rems(0.45))
             .flex()

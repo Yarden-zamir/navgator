@@ -49,15 +49,9 @@ pub const KEYS: &[(&str, &[&str])] = &[
     ("Next or last row, or scroll", &["up", "down"]),
     ("Scroll by a page", &["pageup", "pagedown", "space"]),
     ("Go to the start or the end", &["cmd+up", "cmd+down"]),
-    (
-        "Open the row, use the website, or open the item",
-        &["enter"],
-    ),
+    ("Open the row, use the website, or open the item", &["enter"]),
     ("Unfold, or go to the next preview", &["right"]),
-    (
-        "Fold, or go to the previous preview and the list",
-        &["left"],
-    ),
+    ("Fold, or go to the previous preview and the list", &["left"]),
     ("Back and forward in a website", &["cmd+[", "cmd+]"]),
 ];
 
@@ -152,10 +146,8 @@ impl EventEmitter<PreviewEvent> for PreviewPane {}
 impl Focusable for PreviewPane {
     /// Once the user goes into a page, it takes the keyboard itself.
     fn focus_handle(&self, cx: &gpui::App) -> FocusHandle {
-        let page = self
-            .page()
-            .filter(|_| self.inside)
-            .and_then(|_| self.sites.read(cx).focus_handle(cx));
+        let page =
+            self.page().filter(|_| self.inside).and_then(|_| self.sites.read(cx).focus_handle(cx));
         page.unwrap_or_else(|| self.focus.clone())
     }
 }
@@ -534,8 +526,7 @@ impl PreviewPane {
 
     pub fn title_of(&self, key: &str) -> gpui::SharedString {
         let slot = self.strip.slot(key);
-        slot.map(|slot| slot.of.tab.title.clone().into())
-            .unwrap_or_default()
+        slot.map(|slot| slot.of.tab.title.clone().into()).unwrap_or_default()
     }
 
     /// The menu for what the keyboard is on: the row, else the tab.
@@ -545,10 +536,7 @@ impl PreviewPane {
     }
 
     fn tab_spot(&self, key: &str) -> Spot {
-        Spot::Tab {
-            below: self.below,
-            key: key.to_string(),
-        }
+        Spot::Tab { below: self.below, key: key.to_string() }
     }
 
     /// What the right button can do with a piece.

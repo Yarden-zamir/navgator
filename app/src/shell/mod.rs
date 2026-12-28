@@ -113,19 +113,8 @@ impl Request {
     pub fn from_remote(request: remote::Request, answer: Answer) -> Self {
         use remote::Request as Remote;
         let request = match request {
-            Remote::Pick { query } => {
-                return Self::Pick {
-                    text: query,
-                    answer,
-                }
-            }
-            Remote::Make { text, path } => {
-                return Self::Make {
-                    text,
-                    near: path,
-                    answer,
-                }
-            }
+            Remote::Pick { query } => return Self::Pick { text: query, answer },
+            Remote::Make { text, path } => return Self::Make { text, near: path, answer },
             Remote::Open { id } => return Self::Open { id, answer },
             Remote::Show => Self::Show,
             Remote::Toggle => Self::Toggle,
@@ -349,13 +338,10 @@ impl Shell {
                 while let Ok(more) = incoming.try_recv() {
                     all.push(more);
                 }
-                let quiet = all
-                    .iter()
-                    .all(|news| matches!(news, News::Changed(Change::Catalog)));
+                let quiet = all.iter().all(|news| matches!(news, News::Changed(Change::Catalog)));
                 let updated = this.update_in(cx, |this, window, cx| {
                     let changed = |change: &Change| {
-                        all.iter()
-                            .any(|news| matches!(news, News::Changed(have) if have == change))
+                        all.iter().any(|news| matches!(news, News::Changed(have) if have == change))
                     };
                     if changed(&Change::Config) || changed(&Change::Themes) {
                         let before = Arc::clone(&this.config);
@@ -456,17 +442,12 @@ impl Shell {
     /// The built-in themes and those of the user, which are files in the config
     /// folder. The name of the file is the id.
     fn read_themes(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let mut themes = settings::Themes {
-            all: core_theme::builtin(),
-            broken: Vec::new(),
-        };
+        let mut themes = settings::Themes { all: core_theme::builtin(), broken: Vec::new() };
         let world = self.host.world();
-        let names = world
-            .list(Place::Config, "themes")
-            .unwrap_or_else(|problem| {
-                themes.broken.push(("themes".to_string(), problem));
-                Vec::new()
-            });
+        let names = world.list(Place::Config, "themes").unwrap_or_else(|problem| {
+            themes.broken.push(("themes".to_string(), problem));
+            Vec::new()
+        });
         for id in names.iter().filter_map(|name| name.strip_suffix(".toml")) {
             let read = world.read(Place::Config, &format!("themes/{id}.toml"));
             match read.and_then(|text| core_theme::parse(&text.unwrap_or_default())) {
@@ -480,10 +461,7 @@ impl Shell {
             }
         }
         let id = &self.config.look.theme;
-        let there = themes
-            .all
-            .iter()
-            .any(|theme| theme.id.eq_ignore_ascii_case(id));
+        let there = themes.all.iter().any(|theme| theme.id.eq_ignore_ascii_case(id));
         let problem = (!there).then(|| {
             let broken = themes.broken.iter().find(|(broken, _)| broken == id);
             broken.map_or_else(
@@ -527,24 +505,24 @@ impl Shell {
     }
 
     pub fn open_settings(&mut self, section: Section, window: &mut Window, cx: &mut Context<Self>) {
-        let page = self.settings().unwrap_or_else(|| {
-            let (host, edits) = (Arc::clone(&self.host), self.edits.clone());
-            let (themes, zoom) = (self.themes.clone(), self.saved.zoom);
-            let page = cx.new(|cx| Page::new(host, edits, themes, zoom, window, cx));
-            self._settings = Some(
-                cx.subscribe_in(&page, window, |this, _, event, window, cx| {
-                    match event.clone() {
-                        SettingsEvent::Do(effect) => this.perform(effect, window, cx),
-                        SettingsEvent::Say(text) => this.say(text, window, cx),
-                        SettingsEvent::Go(id) => {
-                            this.close(window, cx);
-                            this.go(id, window, cx);
+        let page =
+            self.settings().unwrap_or_else(|| {
+                let (host, edits) = (Arc::clone(&self.host), self.edits.clone());
+                let (themes, zoom) = (self.themes.clone(), self.saved.zoom);
+                let page = cx.new(|cx| Page::new(host, edits, themes, zoom, window, cx));
+                self._settings =
+                    Some(cx.subscribe_in(&page, window, |this, _, event, window, cx| {
+                        match event.clone() {
+                            SettingsEvent::Do(effect) => this.perform(effect, window, cx),
+                            SettingsEvent::Say(text) => this.say(text, window, cx),
+                            SettingsEvent::Go(id) => {
+                                this.close(window, cx);
+                                this.go(id, window, cx);
+                            }
                         }
-                    }
-                }),
-            );
-            page
-        });
+                    }));
+                page
+            });
         let target = self.target.clone();
         page.update(cx, |page, cx| {
             page.item = target;
@@ -717,10 +695,7 @@ impl Shell {
                 self.host.learn(item);
             }
             self.settle_soon(cx);
-            self.actions = target
-                .as_ref()
-                .map(|item| self.host.actions(item))
-                .unwrap_or_default();
+            self.actions = target.as_ref().map(|item| self.host.actions(item)).unwrap_or_default();
             self.target = target;
             let actions = self.actions.clone();
             let target = self.target.clone();
@@ -823,10 +798,7 @@ impl Shell {
                 cx.notify();
             }
         });
-        for (id, preview) in [
-            (PaneId::Preview, &self.preview),
-            (PaneId::Below, &self.below),
-        ] {
+        for (id, preview) in [(PaneId::Preview, &self.preview), (PaneId::Below, &self.below)] {
             let focused = free && self.pane == id;
             preview.update(cx, |view, cx| view.set_focused(focused, cx));
         }
@@ -891,8 +863,7 @@ impl Shell {
     }
 
     pub fn set_search(&mut self, text: &str, window: &mut Window, cx: &mut Context<Self>) {
-        self.list
-            .update(cx, |list, cx| list.set_search(text, window, cx));
+        self.list.update(cx, |list, cx| list.set_search(text, window, cx));
     }
 
     /// Ask the sources for more when the lists hold little that fits.
@@ -920,9 +891,7 @@ impl Shell {
         );
         let changes = changes.map(|term| term.to_string());
         self._live = Some(cx.spawn_in(window, async move |this, cx| {
-            cx.background_executor()
-                .timer(Duration::from_millis(300))
-                .await;
+            cx.background_executor().timer(Duration::from_millis(300)).await;
             let _ = this.update(cx, |this, cx| {
                 let few = this.list.read(cx).found_here() < ENOUGH;
                 let text = if let Some(changes) = changes {
@@ -1147,9 +1116,7 @@ impl Shell {
             _ => 10,
         };
         cx.spawn_in(window, async move |this, cx| {
-            cx.background_executor()
-                .timer(Duration::from_secs(seconds))
-                .await;
+            cx.background_executor().timer(Duration::from_secs(seconds)).await;
             let _ = this.update(cx, |this, cx| {
                 if this.toast.as_ref().is_some_and(|toast| toast.id == id) {
                     this.toast = None;

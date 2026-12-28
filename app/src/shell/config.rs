@@ -213,19 +213,13 @@ pub struct Edits {
 
 impl Edits {
     pub fn new(host: Arc<Host>) -> Self {
-        Self {
-            host,
-            past: Rc::default(),
-        }
+        Self { host, past: Rc::default() }
     }
 
     fn done(&self, what: &str, change: Change) {
         let mut past = self.past.borrow_mut();
         past.undone.clear();
-        past.done.push(Step {
-            what: what.to_string(),
-            change,
-        });
+        past.done.push(Step { what: what.to_string(), change });
         if past.done.len() > MOST {
             past.done.remove(0);
         }
@@ -274,9 +268,7 @@ impl Edits {
         path: &str,
         value: impl FnOnce(&Config) -> Result<Value, Problem>,
     ) -> Result<(), Problem> {
-        self.save(what, |text| {
-            with_value(text, path, &value(&Config::parse(text)?)?)
-        })
+        self.save(what, |text| with_value(text, path, &value(&Config::parse(text)?)?))
     }
 
     /// `Some(false)` shows an item whatever the rules say, `None` leaves it to
@@ -299,11 +291,7 @@ impl Edits {
     pub fn step(&self, again: bool) -> Result<Option<String>, Problem> {
         let step = {
             let mut past = self.past.borrow_mut();
-            let from = if again {
-                &mut past.undone
-            } else {
-                &mut past.done
-            };
+            let from = if again { &mut past.undone } else { &mut past.done };
             from.pop()
         };
         let Some(step) = step else { return Ok(None) };
@@ -311,11 +299,7 @@ impl Edits {
         let what = step.what.clone();
         let mut past = self.past.borrow_mut();
         // After a failure it stays where it was, to try it again.
-        let to = if again == result.is_ok() {
-            &mut past.done
-        } else {
-            &mut past.undone
-        };
+        let to = if again == result.is_ok() { &mut past.done } else { &mut past.undone };
         to.push(step);
         drop(past);
         result?;
@@ -326,11 +310,7 @@ impl Edits {
     fn apply(&self, change: &Change, again: bool) -> Result<(), Problem> {
         match change {
             Change::Config { before, after } => {
-                let (from, to) = if again {
-                    (before, after)
-                } else {
-                    (after, before)
-                };
+                let (from, to) = if again { (before, after) } else { (after, before) };
                 let undo = |now: Option<&str>| edit::undo(to, from, now.unwrap_or_default());
                 rewrite(&self.host, undo).map(|_| ())
             }

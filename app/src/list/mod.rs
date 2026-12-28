@@ -152,19 +152,14 @@ impl ListPane {
     /// Search for this text now. What the caller does next, such as selecting an
     /// item, stays.
     pub fn set_search(&mut self, text: &str, window: &mut Window, cx: &mut Context<Self>) {
-        self.search
-            .update(cx, |search, cx| search.set_text(text, window, cx));
+        self.search.update(cx, |search, cx| search.set_text(text, window, cx));
         self.searched(cx);
     }
 
     fn searched(&mut self, cx: &mut Context<Self>) {
         let search = self.search.read(cx);
         let commands = search.command().is_some();
-        let text = if commands {
-            String::new()
-        } else {
-            search.asked()
-        };
+        let text = if commands { String::new() } else { search.asked() };
         if text != self.ask.text {
             // Folds during a search belong to that search.
             if self.ask.text.is_empty() {
@@ -219,8 +214,7 @@ impl ListPane {
         self.catalog = self.host.catalog();
         self.ask.now = self.host.world().now();
         let catalog = Arc::clone(&self.catalog);
-        self.search
-            .update(cx, |search, _| search.set_catalog(&catalog));
+        self.search.update(cx, |search, _| search.set_catalog(&catalog));
         self.busy = self.catalog.sources.iter().any(|source| source.loading);
         self.beyond = self.host.searching();
         if self.choice().is_some() {
@@ -239,10 +233,7 @@ impl ListPane {
                 item,
                 Ui::get(cx),
             );
-            self.lines = choice::find(&self.choices, &text)
-                .into_iter()
-                .map(Line::Choice)
-                .collect();
+            self.lines = choice::find(&self.choices, &text).into_iter().map(Line::Choice).collect();
             self.at = self.at.min(self.lines.len().saturating_sub(1));
             self.scroll.scroll_to_item(self.at, ScrollStrategy::Center);
             cx.notify();
@@ -273,10 +264,7 @@ impl ListPane {
         let before = self.at;
         let from = self.at.min(self.lines.len().saturating_sub(1));
         self.at = known.unwrap_or_else(|| {
-            (from..self.lines.len())
-                .chain((0..from).rev())
-                .find(|&at| self.rests(at))
-                .unwrap_or(0)
+            (from..self.lines.len()).chain((0..from).rev()).find(|&at| self.rests(at)).unwrap_or(0)
         });
         self.settled(self.at != before || self.at == 0, cx);
     }
@@ -288,10 +276,7 @@ impl ListPane {
 
     /// Open everything above an item, so that its row exists.
     fn reveal(&mut self, id: &ItemId) {
-        let mut at = self
-            .catalog
-            .at(id)
-            .and_then(|at| self.catalog.entries[at].parent);
+        let mut at = self.catalog.at(id).and_then(|at| self.catalog.entries[at].parent);
         while let Some(parent) = at {
             let entry = &self.catalog.entries[parent];
             self.ask.open.insert(entry.item.id.clone(), true);
@@ -342,11 +327,7 @@ impl ListPane {
     fn sibling(&self, ahead: bool) -> usize {
         let mut from = Some(self.at);
         while let Some(at) = from {
-            let next = if ahead {
-                self.view.next_sibling(at)
-            } else {
-                self.view.prev_sibling(at)
-            };
+            let next = if ahead { self.view.next_sibling(at) } else { self.view.prev_sibling(at) };
             let above = self.view.parent_row(at);
             match (next, above) {
                 (Some(next), _) => return next,
@@ -390,8 +371,7 @@ impl ListPane {
             // While `>` searches commands, they are about the item from before.
             .or_else(|| {
                 let commands = matches!(self.lines.get(self.at), Some(Line::Choice(_)));
-                self.catalog
-                    .get(self.selected.as_ref().filter(|_| commands)?)
+                self.catalog.get(self.selected.as_ref().filter(|_| commands)?)
             })
     }
 
@@ -429,18 +409,12 @@ impl ListPane {
             .copied()
             .filter(|&at| self.catalog.entries[at].item.kind == kind::WORKTREE)
             .filter(|&at| entry.hidden || !self.catalog.entries[at].hidden);
-        row.because
-            .filter(|&at| self.catalog.entries[at].item.kind == kind::WORKTREE)
-            .or_else(|| {
-                let bare = entry
-                    .item
-                    .facts
-                    .get("layout")
-                    .is_some_and(|layout| layout == "bare");
-                checkouts
-                    .max_by_key(|&at| self.catalog.entries[at].item.recent())
-                    .filter(|_| bare)
-            })
+        row.because.filter(|&at| self.catalog.entries[at].item.kind == kind::WORKTREE).or_else(
+            || {
+                let bare = entry.item.facts.get("layout").is_some_and(|layout| layout == "bare");
+                checkouts.max_by_key(|&at| self.catalog.entries[at].item.recent()).filter(|_| bare)
+            },
+        )
     }
 
     pub fn choice(&self) -> Option<&Choice> {
@@ -494,9 +468,8 @@ impl ListPane {
         // While the selected item has no row, the range begins right here.
         let start = if self.wanted.is_some() { at } else { self.at };
         let anchor = self.anchor.clone().or_else(|| self.id_at(start));
-        let from = anchor
-            .as_ref()
-            .and_then(|id| self.lines.iter().position(|line| self.is(line, id)));
+        let from =
+            anchor.as_ref().and_then(|id| self.lines.iter().position(|line| self.is(line, id)));
         let from = from.unwrap_or(start);
         self.anchor = anchor;
         self.go_to(at, cx);
@@ -548,8 +521,7 @@ impl ListPane {
 
     pub fn chosen_ids(&self) -> Vec<ItemId> {
         let rows = self.chosen_rows().into_iter();
-        rows.map(|row| self.catalog.entries[row.entry].item.id.clone())
-            .collect()
+        rows.map(|row| self.catalog.entries[row.entry].item.id.clone()).collect()
     }
 
     /// What an action for all selected items is for.
@@ -650,11 +622,7 @@ impl ListPane {
         cx: &mut Context<Self>,
     ) -> Option<usize> {
         let id = self.id_at(at);
-        if self
-            .edit
-            .as_ref()
-            .is_none_or(|edit| Some(&edit.id) == id.as_ref())
-        {
+        if self.edit.as_ref().is_none_or(|edit| Some(&edit.id) == id.as_ref()) {
             return Some(at);
         }
         self.commit_edit(window, cx);
@@ -699,9 +667,7 @@ impl ListPane {
         if !open {
             let mut top = self.row_at(self.at).map(|row| (row.entry, row.depth));
             while let Some((entry, depth)) = top.filter(|(_, depth)| *depth > 0) {
-                top = self.catalog.entries[entry]
-                    .parent
-                    .map(|parent| (parent, depth - 1));
+                top = self.catalog.entries[entry].parent.map(|parent| (parent, depth - 1));
             }
             if let Some((entry, _)) = top {
                 self.selected = Some(self.catalog.entries[entry].item.id.clone());

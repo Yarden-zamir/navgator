@@ -64,9 +64,7 @@ pub struct Around<'a> {
 
 impl Query {
     pub fn parse(text: &str) -> Self {
-        Self {
-            terms: words(text).iter().filter_map(|word| term(word)).collect(),
-        }
+        Self { terms: words(text).iter().filter_map(|word| term(word)).collect() }
     }
 
     pub fn is_empty(&self) -> bool {
@@ -263,18 +261,11 @@ fn term(word: &str) -> Option<Term> {
                     Some(b'>') => (Op::More, &value[1..]),
                     _ => (Op::Is, value),
                 };
-                Test::Fact {
-                    key: key.to_string(),
-                    op,
-                    values: list(value)?,
-                }
+                Test::Fact { key: key.to_string(), op, values: list(value)? }
             }
         }
     } else {
-        Test::Text {
-            text: some(body)?,
-            exact: body.starts_with('"'),
-        }
+        Test::Text { text: some(body)?, exact: body.starts_with('"') }
     };
     Some(Term { not, test })
 }
@@ -339,19 +330,14 @@ mod tests {
         item.flags.insert("dirty".to_string());
         item.facts.insert("lang".to_string(), "Rust".to_string());
         item.facts.insert("stars".to_string(), "120".to_string());
-        item.facts
-            .insert("files".to_string(), "Cargo.toml\nREADME.md".to_string());
+        item.facts.insert("files".to_string(), "Cargo.toml\nREADME.md".to_string());
         item.changed = Some(1_000_000 - 3 * 86_400);
         item
     }
 
     fn holds(query: &str) -> bool {
         let sources = ["code".to_string()];
-        let around = Around {
-            now: 1_000_000,
-            sources: &sources,
-            above: &[],
-        };
+        let around = Around { now: 1_000_000, sources: &sources, above: &[] };
         Query::parse(query).matches(&repo(), around)
     }
 

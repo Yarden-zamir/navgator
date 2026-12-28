@@ -239,15 +239,8 @@ fn is_inside(path: &Path, catalog: &Catalog) -> bool {
 /// The checkout that has other files now. What git or a build writes for
 /// itself is no edit; what git does shows in the time of its files.
 fn edited(path: &Path, catalog: &Catalog) -> Option<String> {
-    const NOISE: [&str; 7] = [
-        ".git",
-        ".bare",
-        "node_modules",
-        "target",
-        "__pycache__",
-        "venv",
-        ".venv",
-    ];
+    const NOISE: [&str; 7] =
+        [".git", ".bare", "node_modules", "target", "__pycache__", "venv", ".venv"];
     let noise = |part: Component| NOISE.iter().any(|name| part.as_os_str() == *name);
     if path.components().any(noise) {
         return None;
@@ -264,18 +257,14 @@ fn relevant(path: &Path, catalog: &Catalog) -> Option<PathBuf> {
     let parts = path.components().collect::<Vec<_>>();
     let git = |part: &Component| part.as_os_str() == ".git" || part.as_os_str() == ".bare";
     if let Some(at) = parts.iter().position(git) {
-        let inside = parts[at + 1..]
-            .iter()
-            .map(|part| part.as_os_str().to_string_lossy());
+        let inside = parts[at + 1..].iter().map(|part| part.as_os_str().to_string_lossy());
         let inside = inside.collect::<Vec<_>>();
         let inside = inside.iter().map(AsRef::as_ref).collect::<Vec<&str>>();
         // Commits, fetched branches and submodules change no item.
         if matches!(
             inside[..],
-            [
-                "objects" | "refs" | "lfs" | "modules" | "hooks" | "info" | "rr-cache",
-                ..
-            ] | ["logs", _, ..]
+            ["objects" | "refs" | "lfs" | "modules" | "hooks" | "info" | "rr-cache", ..]
+                | ["logs", _, ..]
         ) {
             return None;
         }

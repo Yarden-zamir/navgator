@@ -151,9 +151,7 @@ impl Shell {
 }
 
 pub(super) fn name(item: Option<&Item>) -> SharedString {
-    item.map(|item| item.name.clone())
-        .unwrap_or_default()
-        .into()
+    item.map(|item| item.name.clone()).unwrap_or_default().into()
 }
 
 impl Filled for Shell {

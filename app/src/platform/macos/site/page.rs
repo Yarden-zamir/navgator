@@ -178,9 +178,7 @@ define_class!(
 fn address_of(action: &WKNavigationAction) -> String {
     // SAFETY: a getter without conditions.
     let url = unsafe { action.request() }.URL();
-    url.and_then(|url| url.absoluteString())
-        .map(|url| url.to_string())
-        .unwrap_or_default()
+    url.and_then(|url| url.absoluteString()).map(|url| url.to_string()).unwrap_or_default()
 }
 
 impl Delegate {
@@ -209,13 +207,8 @@ impl Delegate {
             let click = action.navigationType() == WKNavigationType::LinkActivated;
             (frame, click, action.shouldPerformDownload())
         };
-        let verdict = judge(&Ask {
-            url: &url,
-            frame,
-            click,
-            download,
-            from_private: ears.private.get(),
-        });
+        let verdict =
+            judge(&Ask { url: &url, frame, click, download, from_private: ears.private.get() });
         if frame == Frame::Main {
             ears.click.set(click);
         }
@@ -259,13 +252,8 @@ impl Delegate {
 
     fn look_at(&self, answer: &WKNavigationResponse) -> bool {
         // SAFETY: getters without conditions.
-        let (main, shows, response) = unsafe {
-            (
-                answer.isForMainFrame(),
-                answer.canShowMIMEType(),
-                answer.response(),
-            )
-        };
+        let (main, shows, response) =
+            unsafe { (answer.isForMainFrame(), answer.canShowMIMEType(), answer.response()) };
         if !main {
             return shows;
         }
@@ -381,9 +369,7 @@ impl Page {
             config.setMediaTypesRequiringUserActionForPlayback(WKAudiovisualMediaTypes::All);
             config.setAllowsAirPlayForMediaPlayback(false);
             config.setApplicationNameForUserAgent(Some(&NSString::from_str(BROWSER)));
-            config
-                .preferences()
-                .setJavaScriptCanOpenWindowsAutomatically(false);
+            config.preferences().setJavaScriptCanOpenWindowsAutomatically(false);
             let frame = NSRect::new(NSPoint::new(0., 0.), NSSize::new(800., 600.));
             let web =
                 WKWebView::initWithFrame_configuration(WKWebView::alloc(main), frame, &config);
@@ -435,13 +421,8 @@ impl Page {
         // SAFETY: the names are constants of AppKit, and the calls have no
         // conditions.
         unsafe {
-            let name = if dark {
-                NSAppearanceNameDarkAqua
-            } else {
-                NSAppearanceNameAqua
-            };
-            self.web
-                .setAppearance(NSAppearance::appearanceNamed(name).as_deref());
+            let name = if dark { NSAppearanceNameDarkAqua } else { NSAppearanceNameAqua };
+            self.web.setAppearance(NSAppearance::appearanceNamed(name).as_deref());
             self.web.setPageZoom(f64::from(zoom));
         }
     }
@@ -449,8 +430,7 @@ impl Page {
     pub fn quiet(&self, quiet: bool) {
         // SAFETY: the handler may be missing.
         unsafe {
-            self.web
-                .setAllMediaPlaybackSuspended_completionHandler(quiet, None);
+            self.web.setAllMediaPlaybackSuspended_completionHandler(quiet, None);
         }
     }
 

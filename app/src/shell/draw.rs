@@ -73,18 +73,14 @@ impl Render for Shell {
             .track_focus(&self.root)
             .on_modifiers_changed(cx.listener(Self::modifiers))
             .on_any_mouse_down(cx.listener(|this, _, window, cx| this.keep_focus(window, cx)))
-            .when(palette.cards, |page| {
-                page.child(dots(palette).absolute().inset_0())
-            })
+            .when(palette.cards, |page| page.child(dots(palette).absolute().inset_0()))
             .child(self.panes(rem, palette, cx))
             .child(self.footer(&ui, cx))
             .children(self.above(&ui, window, cx))
             .children(self.toast_layer(&ui, cx));
         if self.closing {
-            page.with_animation("leave", Animation::new(FADE), |page, t| {
-                page.opacity(1. - t)
-            })
-            .into_any_element()
+            page.with_animation("leave", Animation::new(FADE), |page, t| page.opacity(1. - t))
+                .into_any_element()
         } else {
             page.into_any_element()
         }
@@ -104,11 +100,7 @@ impl Shell {
     fn panes(&mut self, rem: Pixels, palette: Palette, cx: &mut Context<Self>) -> impl IntoElement {
         let narrow = self.page < rem * NARROW;
         let alone = narrow || self.wide;
-        let list_width = if alone {
-            self.page
-        } else {
-            self.list_width(rem)
-        };
+        let list_width = if alone { self.page } else { self.list_width(rem) };
         self.list.update(cx, |list, _| {
             list.width = list_width / rem;
             list.narrow = narrow;
@@ -139,9 +131,7 @@ impl Shell {
                 )
             })
             .when(!alone, |panes| panes.child(self.line(palette, cx)))
-            .when(shows(false), |panes| {
-                panes.child(self.previews(palette, cx))
-            })
+            .when(shows(false), |panes| panes.child(self.previews(palette, cx)))
     }
 
     /// The upper row, and the lower one when it has something.
@@ -317,10 +307,8 @@ impl Shell {
             .sources
             .iter()
             .filter_map(|source| Some((source.source.clone(), source.problem.clone()?)));
-        let plugins = self
-            .host
-            .plugins()
-            .filter_map(|info| Some((info.name.clone(), info.problem.clone()?)));
+        let plugins =
+            self.host.plugins().filter_map(|info| Some((info.name.clone(), info.problem.clone()?)));
         let troubles = sources
             .chain(plugins)
             .enumerate()
@@ -395,11 +383,7 @@ impl Shell {
     fn hints(&self, cx: &Context<Self>) -> Vec<AnyElement> {
         let hints = self.hinted(cx).into_iter();
         hints
-            .map(|(command, label)| {
-                Button::of(command, Kind::Hint)
-                    .label(label)
-                    .into_any_element()
-            })
+            .map(|(command, label)| Button::of(command, Kind::Hint).label(label).into_any_element())
             .collect()
     }
 
@@ -412,10 +396,7 @@ impl Shell {
         let named = |command: Command, label: &str| (command, label.to_string());
         let list = self.list.read(cx);
         if list.editing().is_some() {
-            return vec![
-                named(Command::Confirm, "Save"),
-                named(Command::Back, "Cancel"),
-            ];
+            return vec![named(Command::Confirm, "Save"), named(Command::Back, "Cancel")];
         }
         if !self.many.is_empty() && self.pane == PaneId::List {
             let count = self.many.len();
@@ -508,9 +489,7 @@ impl Shell {
                 .child("No keys with this")
                 .into_any_element()];
         }
-        keys.into_iter()
-            .map(|(does, _)| Button::of(does, Kind::Hint).into_any_element())
-            .collect()
+        keys.into_iter().map(|(does, _)| Button::of(does, Kind::Hint).into_any_element()).collect()
     }
 
     // --------------------------------------------------------------- above
@@ -540,20 +519,12 @@ impl Shell {
                 .collect::<Vec<_>>(),
             _ => Vec::new(),
         };
-        let card = toast(
-            note.text.clone(),
-            matches!(note.lead, Lead::Problem(..)),
-            ui,
-        )
-        .children(leads.map(|text| {
-            div()
-                .flex_none()
-                .font_weight(gpui::FontWeight::BOLD)
-                .underline()
-                .child(text)
-        }))
-        .children(levels)
-        .on_click(cx.listener(|this, _, window, cx| this.read_toast(window, cx)));
+        let card = toast(note.text.clone(), matches!(note.lead, Lead::Problem(..)), ui)
+            .children(leads.map(|text| {
+                div().flex_none().font_weight(gpui::FontWeight::BOLD).underline().child(text)
+            }))
+            .children(levels)
+            .on_click(cx.listener(|this, _, window, cx| this.read_toast(window, cx)));
         // Above the footer, also that of the settings.
         let above = if matches!(self.overlay, Some(Overlay::Settings(_))) {
             ui.size.footer + 1.4
@@ -583,22 +554,10 @@ impl Shell {
             Overlay::Themes(at) => self.themes_card(*at, ui, cx),
             Overlay::Form(form) | Overlay::Create(form) => self.form_card(form, ui, cx),
             Overlay::Confirm(action, item, _) => Dialog::new(action.label.clone(), 30.)
-                .note(
-                    item.as_ref()
-                        .map(|item| item.name.clone())
-                        .unwrap_or_default(),
-                )
-                .child(
-                    div()
-                        .p(rems(0.9))
-                        .child(action.confirm.clone().unwrap_or_default()),
-                )
+                .note(item.as_ref().map(|item| item.name.clone()).unwrap_or_default())
+                .child(div().p(rems(0.9)).child(action.confirm.clone().unwrap_or_default()))
                 .footer(div().flex_1())
-                .footer(
-                    Button::of(Command::Back, Kind::Plain)
-                        .label("Cancel")
-                        .icon(None),
-                )
+                .footer(Button::of(Command::Back, Kind::Plain).label("Cancel").icon(None))
                 .footer(
                     Button::of(Command::Confirm, Kind::Danger)
                         .label(action.label.clone())
@@ -623,11 +582,7 @@ impl Shell {
                             .children(super::many::told(jobs)),
                     )
                     .footer(div().flex_1())
-                    .footer(
-                        Button::of(Command::Back, Kind::Plain)
-                            .label("Cancel")
-                            .icon(None),
-                    )
+                    .footer(Button::of(Command::Back, Kind::Plain).label("Cancel").icon(None))
                     .footer(
                         Button::of(Command::Confirm, Kind::Danger)
                             .label(format!("{label}: all {}", jobs.len()))

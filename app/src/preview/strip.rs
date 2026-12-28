@@ -105,17 +105,15 @@ impl Strip {
             let mut old = std::mem::take(&mut strip.slots);
             strip.slots = tabs
                 .into_iter()
-                .map(
-                    |of| match old.iter().position(|slot| slot.key == of.key()) {
-                        Some(at) => {
-                            let slot = old.remove(at);
-                            // Where the user put it counts more than the front.
-                            let front = slot.front.filter(|_| !of.fixed);
-                            Slot { of, front, ..slot }
-                        }
-                        None => Slot::new(of),
-                    },
-                )
+                .map(|of| match old.iter().position(|slot| slot.key == of.key()) {
+                    Some(at) => {
+                        let slot = old.remove(at);
+                        // Where the user put it counts more than the front.
+                        let front = slot.front.filter(|_| !of.fixed);
+                        Slot { of, front, ..slot }
+                    }
+                    None => Slot::new(of),
+                })
                 .collect();
             for gone in old {
                 gone.cancel.cancel();
@@ -139,11 +137,7 @@ impl Strip {
 
     /// What the user sees, in order.
     pub fn visible(&self) -> Vec<&Slot> {
-        let mut shown = self
-            .slots
-            .iter()
-            .filter(|slot| slot.shows())
-            .collect::<Vec<_>>();
+        let mut shown = self.slots.iter().filter(|slot| slot.shows()).collect::<Vec<_>>();
         // The sort is stable, so the rest keeps the order of the host.
         shown.sort_by_key(|slot| slot.front.unwrap_or(usize::MAX));
         shown
@@ -156,8 +150,7 @@ impl Strip {
     pub fn at(&self) -> usize {
         let shown = self.visible();
         let mut keys = shown.iter().map(|slot| Some(slot.key.as_str()));
-        keys.position(|key| key == self.active.as_deref())
-            .unwrap_or(0)
+        keys.position(|key| key == self.active.as_deref()).unwrap_or(0)
     }
 
     /// Change a tab, then look again at which ones show. The selected tab stays
@@ -171,9 +164,7 @@ impl Strip {
             self.active = self.wish.take();
             return result;
         }
-        let still = shown
-            .iter()
-            .any(|slot| Some(slot.key.as_str()) == self.active.as_deref());
+        let still = shown.iter().any(|slot| Some(slot.key.as_str()) == self.active.as_deref());
         if !still {
             let next = shown.get(at).or(shown.last());
             self.active = next.map(|slot| slot.key.clone());
@@ -236,17 +227,10 @@ impl Strip {
     /// the eyes of the user is worse than a dot on a tab.
     pub fn ready(&mut self, key: &str) {
         let first = self.slots.iter().all(|slot| slot.front.is_none());
-        let next = self
-            .slots
-            .iter()
-            .filter(|slot| slot.front.is_some())
-            .count();
+        let next = self.slots.iter().filter(|slot| slot.front.is_some()).count();
         let (touched, active) = (self.touched, self.active.as_deref() == Some(key));
-        let earlier = self
-            .visible()
-            .iter()
-            .position(|slot| slot.key == key)
-            .is_some_and(|at| at < self.at());
+        let earlier =
+            self.visible().iter().position(|slot| slot.key == key).is_some_and(|at| at < self.at());
         let Some(slot) = self.slots.iter_mut().find(|slot| slot.key == key) else {
             return;
         };
@@ -299,15 +283,11 @@ mod tests {
 
     fn show(strip: &Strip) -> String {
         let at = strip.at();
-        let shown = strip
-            .visible()
-            .into_iter()
-            .enumerate()
-            .map(|(index, slot)| {
-                let mark = if index == at { "*" } else { "" };
-                let news = if slot.news { "!" } else { "" };
-                format!("{mark}{}{news}", slot.of.tab.id)
-            });
+        let shown = strip.visible().into_iter().enumerate().map(|(index, slot)| {
+            let mark = if index == at { "*" } else { "" };
+            let news = if slot.news { "!" } else { "" };
+            format!("{mark}{}{news}", slot.of.tab.id)
+        });
         shown.collect::<Vec<_>>().join(" ")
     }
 
@@ -407,11 +387,7 @@ mod tests {
         assert_eq!(show(&strip), "*readme maybe2");
         strip.pick(1);
         answer(&mut strip, "p/maybe2", None, true);
-        assert_eq!(
-            show(&strip),
-            "*readme",
-            "the neighbor of a tab that is gone"
-        );
+        assert_eq!(show(&strip), "*readme", "the neighbor of a tab that is gone");
     }
 
     #[test]

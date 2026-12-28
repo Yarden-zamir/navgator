@@ -29,21 +29,11 @@ fn glyph(sign: &str) -> Option<Icon> {
 }
 
 fn span(text: &str, tone: Tone) -> Span {
-    Span {
-        text: text.to_string(),
-        tone,
-        bold: false,
-    }
+    Span { text: text.to_string(), tone, bold: false }
 }
 
 fn row(sign: &str, text: &str, about: &str, tone: Tone, to: Option<Link>) -> Row {
-    Row {
-        icon: glyph(sign),
-        text: text.to_string(),
-        about: Some(about.to_string()),
-        tone,
-        to,
-    }
+    Row { icon: glyph(sign), text: text.to_string(), about: Some(about.to_string()), tone, to }
 }
 
 fn node(name: &str, children: Option<Vec<Node>>) -> Node {
@@ -158,11 +148,7 @@ impl Handle {
 
 impl Plugin for Looks {
     fn info(&self) -> Info {
-        Info {
-            id: "looks".to_string(),
-            name: "Looks".to_string(),
-            ..Info::default()
-        }
+        Info { id: "looks".to_string(), name: "Looks".to_string(), ..Info::default() }
     }
 
     fn tabs(&self, item: &Item) -> Vec<Tab> {
@@ -191,24 +177,14 @@ impl Plugin for Looks {
             tab("readme", "README", "\u{f48a}", 80),
             tab("code", "Code", "\u{f121}", 70),
             tab("picture", "Picture", "\u{f03e}", 60),
-            Tab {
-                promote: true,
-                maybe: true,
-                ..tab("site", "Website", "\u{f0ac}", 50)
-            },
+            Tab { promote: true, maybe: true, ..tab("site", "Website", "\u{f0ac}", 50) },
             Tab {
                 load: Load::OnConfirm,
                 promote: true,
                 ..tab("stranger", "Stranger", "\u{f0ac}", 40)
             },
-            Tab {
-                load: Load::OnOpen,
-                ..tab("fail", "Broken", "\u{f0ad}", 30)
-            },
-            Tab {
-                load: Load::OnOpen,
-                ..tab("wait", "Slow", "\u{f252}", 20)
-            },
+            Tab { load: Load::OnOpen, ..tab("fail", "Broken", "\u{f0ad}", 30) },
+            Tab { load: Load::OnOpen, ..tab("wait", "Slow", "\u{f252}", 20) },
         ]
     }
 
@@ -222,9 +198,7 @@ impl Plugin for Looks {
             "all" => handle.blocks(),
             "readme" => {
                 let picture = handle.picture.lock().unwrap().clone();
-                let folder = picture
-                    .rsplit_once('/')
-                    .map(|(folder, _)| folder.to_string());
+                let folder = picture.rsplit_once('/').map(|(folder, _)| folder.to_string());
                 vec![Block::Markdown {
                     pictures: folder,
                     text: README.replace("PICTURE", &picture),
@@ -239,13 +213,11 @@ impl Plugin for Looks {
                         span(&format!("tide_{n} = {n};"), Tone::Plain),
                     ]
                 };
-                vec![Block::Lines {
-                    lines: (1..=3000).map(line).collect(),
-                }]
+                vec![Block::Lines { lines: (1..=3000).map(line).collect() }]
             }
-            "picture" => vec![Block::Image {
-                icon: Icon::File(handle.picture.lock().unwrap().clone()),
-            }],
+            "picture" => {
+                vec![Block::Image { icon: Icon::File(handle.picture.lock().unwrap().clone()) }]
+            }
             "site" => site(&handle.site, true).into_iter().collect(),
             "stranger" => site(&handle.stranger, false).into_iter().collect(),
             "fail" if *handle.fails.lock().unwrap() => {
@@ -253,9 +225,7 @@ impl Plugin for Looks {
                 return sink.done(Err(problem.try_again()));
             }
             "wait" => return handle.waiting.lock().unwrap().push(sink),
-            _ => vec![Block::Note {
-                text: "It works again".to_string(),
-            }],
+            _ => vec![Block::Note { text: "It works again".to_string() }],
         };
         if !blocks.is_empty() {
             sink.put(Doc::of(blocks));

@@ -32,20 +32,12 @@ load="on-open"
         ),
     )
     .unwrap();
-    fs::write(
-        dir.path().join("test.sh"),
-        format!("read -r request\n{body}\n"),
-    )
-    .unwrap();
+    fs::write(dir.path().join("test.sh"), format!("read -r request\n{body}\n")).unwrap();
     dir
 }
 #[test]
 fn no_partial_scan_and_last_diagnostic() {
-    for end in [
-        "echo invalid",
-        "exit 9",
-        r#"echo '{"failed":{"title":"offline"}}'"#,
-    ] {
+    for end in ["echo invalid", "exit 9", r#"echo '{"failed":{"title":"offline"}}'"#] {
         let dir = fixture(
             1,
             &format!(
@@ -55,10 +47,7 @@ echo '"complete"'; echo first >&2; echo last >&2; {end}"#
         );
         let plugin = External::load(dir.path()).unwrap();
         let (tx, rx) = std::sync::mpsc::channel();
-        plugin.scan(
-            &Scan::default(),
-            Sink::new(Cancel::default(), move |e| tx.send(e).unwrap()),
-        );
+        plugin.scan(&Scan::default(), Sink::new(Cancel::default(), move |e| tx.send(e).unwrap()));
         let Event::Done(Err(problem)) = rx.recv().unwrap() else {
             panic!("published a failed scan")
         };
@@ -69,11 +58,7 @@ echo '"complete"'; echo first >&2; echo last >&2; {end}"#
         );
     }
     let dir = fixture(77, "touch ran");
-    assert!(External::load(dir.path())
-        .err()
-        .unwrap()
-        .to_string()
-        .contains("77"));
+    assert!(External::load(dir.path()).err().unwrap().to_string().contains("77"));
     assert!(!dir.path().join("ran").exists());
 }
 /// Wait for the event itself, however busy the Mac is.
@@ -95,13 +80,7 @@ fn timeout_and_cancel_stop_descendants() {
         let token = Cancel::default();
         let other = token.clone();
         let job = thread::spawn(move || {
-            plugin.exchange(
-                Ask::Scan {
-                    scan: Scan::default(),
-                },
-                &other,
-                Some,
-            )
+            plugin.exchange(Ask::Scan { scan: Scan::default() }, &other, Some)
         });
         let ready = dir.path().join("ready");
         // The time can be over before the shell came so far.
@@ -110,10 +89,7 @@ fn timeout_and_cancel_stop_descendants() {
             token.cancel()
         }
         let err = job.join().unwrap().unwrap_err().to_string();
-        assert!(
-            err.contains(if cancel { "cancelled" } else { "timed out" }),
-            "{err}"
-        );
+        assert!(err.contains(if cancel { "cancelled" } else { "timed out" }), "{err}");
         if let Ok(pid) = fs::read_to_string(&ready) {
             let pid = pid.trim().parse::<i32>().unwrap();
             // SAFETY: signal 0 only asks whether the process is there.
@@ -128,9 +104,7 @@ fn a_helper_that_stays_holds_up_nobody() {
     let dir = fixture(1, body);
     let plugin = External::load(dir.path()).unwrap();
     let start = Instant::now();
-    let ask = Ask::Scan {
-        scan: Scan::default(),
-    };
+    let ask = Ask::Scan { scan: Scan::default() };
     let answers = plugin.exchange(ask, &Cancel::default(), Some).unwrap();
     assert_eq!(answers, [Answer::Put(vec![])]);
     // The limit of the plugin is a minute.
@@ -142,16 +116,10 @@ fn a_helper_that_stays_holds_up_nobody() {
 
 #[test]
 fn a_program_can_say_where_it_could_not_look() {
-    let dir = fixture(
-        1,
-        r#"echo '{"unsure":["acorn:ferry"]}'; printf '"complete"'"#,
-    );
+    let dir = fixture(1, r#"echo '{"unsure":["acorn:ferry"]}'; printf '"complete"'"#);
     let plugin = External::load(dir.path()).unwrap();
     let (tx, rx) = std::sync::mpsc::channel();
-    plugin.scan(
-        &Scan::default(),
-        Sink::new(Cancel::default(), move |e| tx.send(e).unwrap()),
-    );
+    plugin.scan(&Scan::default(), Sink::new(Cancel::default(), move |e| tx.send(e).unwrap()));
     let batches = rx.iter().map_while(|event| match event {
         Event::Item(batch) => Some(batch),
         Event::Done(result) => {
@@ -269,15 +237,9 @@ fn live_actions_belong_to_the_preview_plugin() {
         "a",
         Sink::new(Cancel::default(), move |event| tx.send(event).unwrap()),
     );
-    let Event::Item(doc) = rx.recv().unwrap() else {
-        panic!("missing document")
-    };
-    let Block::Rows { rows, .. } = &doc.blocks[0] else {
-        panic!("missing rows")
-    };
-    let Some(Link::Action(action)) = &rows[0].to else {
-        panic!("missing action")
-    };
+    let Event::Item(doc) = rx.recv().unwrap() else { panic!("missing document") };
+    let Block::Rows { rows, .. } = &doc.blocks[0] else { panic!("missing rows") };
+    let Some(Link::Action(action)) = &rows[0].to else { panic!("missing action") };
     assert_eq!(action.plugin, "acorn");
 }
 
@@ -301,9 +263,7 @@ esac"#,
         &Values::new(),
         Sink::new(Cancel::default(), move |event| tx.send(event).unwrap()),
     );
-    let Event::Item(suggestions) = rx.recv().unwrap() else {
-        panic!("missing suggestions")
-    };
+    let Event::Item(suggestions) = rx.recv().unwrap() else { panic!("missing suggestions") };
     assert_eq!(suggestions[0].value, "ferry");
 }
 
@@ -380,9 +340,7 @@ fn long_messages_of_a_program_make_a_short_problem() {
     let body = "head -c 3000000 /dev/zero | tr '\\0' a >&2; exit 1";
     let dir = fixture(1, body);
     let plugin = External::load(dir.path()).unwrap();
-    let ask = Ask::Scan {
-        scan: Scan::default(),
-    };
+    let ask = Ask::Scan { scan: Scan::default() };
     let problem = plugin.exchange(ask, &Cancel::default(), Some).unwrap_err();
     let size = problem.to_string().len();
     assert!(size > 100 && size < 10_000, "{size} bytes");

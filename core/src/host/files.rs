@@ -11,16 +11,11 @@ impl Host {
         let found = found.into_iter().map(|plugin| (plugin.info(), plugin));
         let found = found.collect::<Vec<_>>();
         self.configure(&self.config(), &found);
-        let mut changed = found
-            .iter()
-            .map(|(info, _)| info.id.clone())
-            .collect::<HashSet<_>>();
+        let mut changed = found.iter().map(|(info, _)| info.id.clone()).collect::<HashSet<_>>();
         {
             let mut plugins = self.plugins.write().expect("the lock is fine");
-            let (old, mut all): (Vec<_>, Vec<_>) = plugins
-                .iter()
-                .cloned()
-                .partition(|(info, _)| info.folder.is_some());
+            let (old, mut all): (Vec<_>, Vec<_>) =
+                plugins.iter().cloned().partition(|(info, _)| info.folder.is_some());
             changed.extend(old.into_iter().map(|(info, _)| info.id));
             all.extend(found);
             *plugins = Arc::new(all);

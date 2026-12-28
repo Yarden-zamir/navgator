@@ -74,10 +74,7 @@ impl Git {
     fn repo(item: &Item) -> Option<(String, bool)> {
         let name = data::full_name(item)?;
         let bare = match item.kind.as_str() {
-            kind::REPO => item
-                .facts
-                .get("layout")
-                .is_some_and(|layout| layout == "bare"),
+            kind::REPO => item.facts.get("layout").is_some_and(|layout| layout == "bare"),
             _ => !item.path.as_deref()?.contains('.'),
         };
         Some((format!("/code/{name}"), bare))
@@ -93,15 +90,12 @@ impl Git {
         };
         let pulls = self.data.story(item).pulls;
         let pull = pulls.into_iter().find(|pull| pull.0 == number);
-        pull.map(|pull| pull.2)
-            .ok_or_else(|| format!("There is no pull request {text}"))
+        pull.map(|pull| pull.2).ok_or_else(|| format!("There is no pull request {text}"))
     }
 
     /// The branch and the folder of a new worktree.
     fn plan(&self, item: Option<&Item>, values: &Values) -> Result<(String, String), String> {
-        let item = item
-            .filter(|item| is_git(item))
-            .ok_or("Select a repo first")?;
+        let item = item.filter(|item| is_git(item)).ok_or("Select a repo first")?;
         let (repo, bare) = Self::repo(item).ok_or("Select a repo first")?;
         let branch = self.branch(item, value(values, git::BRANCH))?;
         let short = branch.rsplit('/').next().unwrap_or_default();
@@ -231,19 +225,11 @@ impl Git {
                     Ok(name) => name,
                     Err(wrong) => return Err((sink, wrong)),
                 };
-                play(later, &["git init"], sink, move || {
-                    Self::add_repo(&disk, &name, None)
-                });
+                play(later, &["git init"], sink, move || Self::add_repo(&disk, &name, None));
             }
-            ("fetch", _) => play(
-                later,
-                &["Asking origin", "2 new commits on main"],
-                sink,
-                || Outcome {
-                    say: "2 new commits on main".to_string(),
-                    ..Outcome::default()
-                },
-            ),
+            ("fetch", _) => play(later, &["Asking origin", "2 new commits on main"], sink, || {
+                Outcome { say: "2 new commits on main".to_string(), ..Outcome::default() }
+            }),
             ("remove", Some(item)) => {
                 if item.is(flag::DIRTY) {
                     let count = item.facts.get("changes").map_or("some", String::as_str);
@@ -267,54 +253,31 @@ impl Git {
 
     fn page(&self, item: &Item) -> Doc {
         let story = self.data.story(item);
-        let fact = |icon: &str, text: String| Fact {
-            icon: glyph(icon),
-            text,
-        };
+        let fact = |icon: &str, text: String| Fact { icon: glyph(icon), text };
         let branch = item.facts.get("branch").cloned();
         let ahead = dice(item, 4);
-        let mut facts = vec![fact(
-            BRANCH,
-            branch.clone().unwrap_or_else(|| "main".to_string()),
-        )];
+        let mut facts = vec![fact(BRANCH, branch.clone().unwrap_or_else(|| "main".to_string()))];
         if item.kind == kind::WORKTREE && branch.as_deref() != Some("main") {
-            facts.push(fact(
-                "\u{f0ec}",
-                format!("{} ahead, {} behind main", ahead + 1, ahead / 2),
-            ));
+            facts.push(fact("\u{f0ec}", format!("{} ahead, {} behind main", ahead + 1, ahead / 2)));
         }
         let mut blocks = vec![Block::Facts { facts }];
         if item.is(flag::DIRTY) {
-            let count = item
-                .facts
-                .get("changes")
-                .and_then(|count| count.parse().ok())
-                .unwrap_or(3);
-            blocks.push(Block::Lines {
-                lines: changes(count),
-            });
+            let count = item.facts.get("changes").and_then(|count| count.parse().ok()).unwrap_or(3);
+            blocks.push(Block::Lines { lines: changes(count) });
         }
         let ids = ["a41f0c2", "7be2d95", "19c04ea", "d3370b8", "5fa91e6"];
-        let commits = story
-            .commits
-            .iter()
-            .zip(ids)
-            .enumerate()
-            .map(|(at, (text, id))| {
-                let hours = i64::try_from(at * at * 9 + 2).unwrap_or(0);
-                let time = item.changed.unwrap_or(NOW) - hours * 3600;
-                Row {
-                    icon: glyph("\u{f417}"),
-                    text: text.clone(),
-                    about: Some(format!("{id} · {}", ago(time))),
-                    tone: Tone::Plain,
-                    to: None,
-                }
-            });
-        blocks.push(Block::Rows {
-            title: Some("Commits".to_string()),
-            rows: commits.collect(),
+        let commits = story.commits.iter().zip(ids).enumerate().map(|(at, (text, id))| {
+            let hours = i64::try_from(at * at * 9 + 2).unwrap_or(0);
+            let time = item.changed.unwrap_or(NOW) - hours * 3600;
+            Row {
+                icon: glyph("\u{f417}"),
+                text: text.clone(),
+                about: Some(format!("{id} · {}", ago(time))),
+                tone: Tone::Plain,
+                to: None,
+            }
         });
+        blocks.push(Block::Rows { title: Some("Commits".to_string()), rows: commits.collect() });
         let inside = self.disk.inside(&item.id);
         if !inside.is_empty() {
             let rows = inside.iter().map(|one| Row {
@@ -324,10 +287,7 @@ impl Git {
                 tone: Tone::Plain,
                 to: Some(Link::Item(one.id.clone())),
             });
-            blocks.push(Block::Rows {
-                title: Some("Worktrees".to_string()),
-                rows: rows.collect(),
-            });
+            blocks.push(Block::Rows { title: Some("Worktrees".to_string()), rows: rows.collect() });
         }
         if item.kind == kind::REPO {
             // A branch without a worktree is one Enter away from having one.
@@ -349,10 +309,7 @@ impl Git {
             });
             let rows = rows.collect::<Vec<_>>();
             if !rows.is_empty() {
-                blocks.push(Block::Rows {
-                    title: Some("Remote branches".to_string()),
-                    rows,
-                });
+                blocks.push(Block::Rows { title: Some("Remote branches".to_string()), rows });
             }
         }
         Doc::of(blocks)
@@ -368,11 +325,7 @@ fn changes(count: usize) -> Vec<Vec<Span>> {
         ("D", "src/old_moon.rs", 0, 77),
         ("A", "docs/why.md", 22, 0),
     ];
-    let span = |text: String, tone| Span {
-        text,
-        tone,
-        bold: false,
-    };
+    let span = |text: String, tone| Span { text, tone, bold: false };
     let lines = files.iter().cycle().take(count.min(files.len()));
     lines
         .map(|(state, file, plus, minus)| {
@@ -382,10 +335,7 @@ fn changes(count: usize) -> Vec<Vec<Span>> {
                 _ => Tone::Wait,
             };
             vec![
-                Span {
-                    bold: true,
-                    ..span(format!("{state}  "), tone)
-                },
+                Span { bold: true, ..span(format!("{state}  "), tone) },
                 span(format!("{file:<20}"), Tone::Plain),
                 span(format!("+{plus:<5}"), Tone::Good),
                 span(format!("-{minus}"), Tone::Bad),
@@ -407,10 +357,7 @@ impl Plugin for Git {
 
     fn tabs(&self, item: &Item) -> Vec<Tab> {
         let rank = if item.kind == kind::REPO { 40 } else { 60 };
-        is_git(item)
-            .then(|| tab("git", "Git", BRANCH, rank))
-            .into_iter()
-            .collect()
+        is_git(item).then(|| tab("git", "Git", BRANCH, rank)).into_iter().collect()
     }
 
     fn preview(&self, item: &Item, _: &str, sink: Sink<Doc>) {
@@ -420,10 +367,8 @@ impl Plugin for Git {
 
     fn actions(&self, item: &Item) -> Vec<Action> {
         if item.kind == kind::REPO && item.path.is_none() {
-            let values = Values::from([(
-                git::ADDRESS.to_string(),
-                item.url.clone().unwrap_or_default(),
-            )]);
+            let values =
+                Values::from([(git::ADDRESS.to_string(), item.url.clone().unwrap_or_default())]);
             return vec![Action {
                 rank: 60,
                 stay: true,
@@ -436,11 +381,7 @@ impl Plugin for Git {
         }
         let mut actions = vec![
             worktree_action(),
-            Action {
-                rank: 20,
-                stay: true,
-                ..Action::new("fetch", "Fetch", "\u{f0ed}")
-            },
+            Action { rank: 20, stay: true, ..Action::new("fetch", "Fetch", "\u{f0ed}") },
         ];
         if item.kind == kind::WORKTREE {
             actions.push(Action {
@@ -463,20 +404,12 @@ impl Plugin for Git {
         }
         let mut creators = Vec::new();
         if near.is_some_and(is_git) {
-            creators.push(Action {
-                rank: 60,
-                ..worktree_action()
-            });
+            creators.push(Action { rank: 60, ..worktree_action() });
         }
         creators.push(Action {
             rank: 50,
             stay: true,
-            fields: vec![field(
-                "name",
-                "Name",
-                FieldKind::Text,
-                "It goes into ~/code/acorn",
-            )],
+            fields: vec![field("name", "Name", FieldKind::Text, "It goes into ~/code/acorn")],
             ..Action::new("new", "New repo", "\u{f067}")
         });
         let away = near.filter(|item| item.path.is_none() && item.kind == kind::REPO);
@@ -520,15 +453,12 @@ impl Plugin for Git {
             (git::ADDRESS, _) => {
                 let away = self.data.away.iter().chain(&self.data.far);
                 let away = away.filter_map(|one| Some((data::full_name(one)?, one.about.clone())));
-                away.map(|(name, about)| (name, about.unwrap_or_default()))
-                    .collect()
+                away.map(|(name, about)| (name, about.unwrap_or_default())).collect()
             }
             ("base", _) => vec![("main".to_string(), String::new())],
             (_, Some(item)) => {
                 let pulls = self.data.story(item).pulls.into_iter();
-                pulls
-                    .map(|pull| (pull.2, format!("#{} {}", pull.0, pull.1)))
-                    .collect()
+                pulls.map(|pull| (pull.2, format!("#{} {}", pull.0, pull.1))).collect()
             }
             _ => Vec::new(),
         };
@@ -539,11 +469,7 @@ impl Plugin for Git {
             fit.map(|(value, about)| Suggestion {
                 value,
                 about,
-                icon: glyph(if name == git::ADDRESS {
-                    "\u{f408}"
-                } else {
-                    BRANCH
-                }),
+                icon: glyph(if name == git::ADDRESS { "\u{f408}" } else { BRANCH }),
                 ..Suggestion::default()
             })
             .collect(),
@@ -556,26 +482,16 @@ impl Plugin for Git {
             git::WORKTREE => (git::BRANCH, self.plan(item, values).map(|(_, path)| path)),
             git::CLONE => (
                 git::ADDRESS,
-                self.address(value(values, git::ADDRESS))
-                    .map(|name| format!("/code/{name}")),
+                self.address(value(values, git::ADDRESS)).map(|name| format!("/code/{name}")),
             ),
-            "new" => (
-                "name",
-                self.new_name(values).map(|name| format!("/code/{name}")),
-            ),
+            "new" => ("name", self.new_name(values).map(|name| format!("/code/{name}"))),
             _ => return Outlook::default(),
         };
         match result {
-            Ok(path) => Outlook {
-                result: format!("~{path}"),
-                wrong: Vec::new(),
-            },
+            Ok(path) => Outlook { result: format!("~{path}"), wrong: Vec::new() },
             // An empty field is no mistake yet; the form says that it is needed.
             Err(_) if value(values, key).is_empty() => Outlook::default(),
-            Err(wrong) => Outlook {
-                result: String::new(),
-                wrong: vec![(key.to_string(), wrong)],
-            },
+            Err(wrong) => Outlook { result: String::new(), wrong: vec![(key.to_string(), wrong)] },
         }
     }
 }

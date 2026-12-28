@@ -44,9 +44,8 @@ impl Color {
     }
 
     pub fn parse(hex: &str) -> Result<Self, String> {
-        let digits = hex
-            .strip_prefix('#')
-            .ok_or_else(|| format!("color {hex:?} must start with '#'"))?;
+        let digits =
+            hex.strip_prefix('#').ok_or_else(|| format!("color {hex:?} must start with '#'"))?;
         if digits.len() != 6 || !digits.bytes().all(|byte| byte.is_ascii_hexdigit()) {
             return Err(format!("color {hex:?} must be #RRGGBB"));
         }
@@ -300,25 +299,17 @@ pub fn parse(text: &str) -> Result<Theme, Problem> {
 
 /// All five built-in themes in display order.
 pub fn builtin() -> Vec<Theme> {
-    BUILTIN_TOML
-        .iter()
-        .map(|text| parse(text).expect("built-in theme TOML is valid"))
-        .collect()
+    BUILTIN_TOML.iter().map(|text| parse(text).expect("built-in theme TOML is valid")).collect()
 }
 
 /// Find a built-in theme by id (case-insensitive).
 pub fn find(id: &str) -> Option<Theme> {
-    builtin()
-        .into_iter()
-        .find(|theme| theme.id.eq_ignore_ascii_case(id))
+    builtin().into_iter().find(|theme| theme.id.eq_ignore_ascii_case(id))
 }
 
 /// Find a theme by id in `custom` first, then built-ins, falling back to Quiet.
 pub fn resolve(id: &str, custom: &[Theme]) -> Theme {
-    if let Some(theme) = custom
-        .iter()
-        .find(|theme| theme.id.eq_ignore_ascii_case(id))
-    {
+    if let Some(theme) = custom.iter().find(|theme| theme.id.eq_ignore_ascii_case(id)) {
         return theme.clone();
     }
     find(id).unwrap_or_else(|| parse(BUILTIN_TOML[0]).expect("quiet theme is valid"))
@@ -326,9 +317,9 @@ pub fn resolve(id: &str, custom: &[Theme]) -> Theme {
 
 /// The hue of a tag (0.0..1.0): FNV-1a over its bytes, matching the other front ends.
 pub fn tag_hue(tag: &str) -> f32 {
-    let hash = tag.bytes().fold(2_166_136_261_u32, |hash, byte| {
-        (hash ^ u32::from(byte)).wrapping_mul(16_777_619)
-    });
+    let hash = tag
+        .bytes()
+        .fold(2_166_136_261_u32, |hash, byte| (hash ^ u32::from(byte)).wrapping_mul(16_777_619));
     (hash % 360) as f32 / 360.0
 }
 
@@ -340,16 +331,7 @@ mod tests {
     fn all_five_builtin_themes_parse_and_roundtrip() {
         let themes = builtin();
         let ids: Vec<&str> = themes.iter().map(|theme| theme.id.as_str()).collect();
-        assert_eq!(
-            ids,
-            [
-                "quiet",
-                "neo-brutalism",
-                "console",
-                "catppuccin",
-                "tokyo-night"
-            ]
-        );
+        assert_eq!(ids, ["quiet", "neo-brutalism", "console", "catppuccin", "tokyo-night"]);
         for theme in &themes {
             assert!(!theme.name.is_empty(), "{} has a name", theme.id);
             assert!(!theme.license.is_empty(), "{} has a license", theme.id);
@@ -382,10 +364,7 @@ mod tests {
         custom.id = "custom-pastel".to_string();
         custom.name = "Custom Pastel".to_string();
 
-        assert_eq!(
-            resolve("custom-pastel", &[custom.clone()]).id,
-            "custom-pastel"
-        );
+        assert_eq!(resolve("custom-pastel", &[custom.clone()]).id, "custom-pastel");
         assert_eq!(resolve("TOKYO-NIGHT", &[custom.clone()]).id, "tokyo-night");
         assert_eq!(resolve("missing-theme", &[custom]).id, "quiet");
     }
@@ -401,9 +380,7 @@ mod tests {
         assert_eq!((&copy.light, &copy.shape), (&quiet.light, &quiet.shape));
         assert!(faint(&copy).is_empty());
         copy.dark.muted = copy.dark.surface;
-        assert!(faint(&copy)
-            .iter()
-            .any(|(name, dark, _)| *name == "muted/surface" && *dark));
+        assert!(faint(&copy).iter().any(|(name, dark, _)| *name == "muted/surface" && *dark));
     }
 
     #[test]

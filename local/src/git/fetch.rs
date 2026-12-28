@@ -12,8 +12,7 @@ const MOST: usize = 15_000;
 /// Fetch only `what`. Without `--refmap`, git also does what the config says,
 /// and in a mirror that writes over the branch here.
 pub fn one(git: &Git, remote: &str, what: &str, say: &dyn Fn(&str)) -> Result<(), Failed> {
-    git.work(&["fetch", "--progress", "--refmap=", remote, what], say)
-        .map(|_| ())
+    git.work(&["fetch", "--progress", "--refmap=", remote, what], say).map(|_| ())
 }
 
 /// Fetch what the config says, from all remotes.
@@ -51,11 +50,7 @@ impl Rule {
     fn read(key: &str, text: &str) -> Option<Self> {
         let remote = key.strip_prefix("remote.")?.strip_suffix(".fetch")?;
         let (from, to) = text.trim_start_matches('+').split_once(':')?;
-        let to = if to.starts_with("refs/") {
-            to.to_string()
-        } else {
-            format!("{HEADS}{to}")
-        };
+        let to = if to.starts_with("refs/") { to.to_string() } else { format!("{HEADS}{to}") };
         Some(Self {
             remote: remote.to_string(),
             force: text.starts_with('+'),
@@ -97,11 +92,7 @@ fn overwritten(git: &Git, say: &dyn Fn(&str)) -> Result<Vec<String>, Failed> {
     let list = git.read(&["for-each-ref", "--format=%(objectname) %(refname)"])?;
     let here = list.lines().filter_map(|line| line.split_once(' '));
     // What navgator fetched itself is no work of anyone here.
-    let theirs = [
-        "refs/remotes/",
-        "refs/navgator/pull/",
-        "refs/navgator/followed/",
-    ];
+    let theirs = ["refs/remotes/", "refs/navgator/pull/", "refs/navgator/followed/"];
     let here = here.filter(|(_, name)| !theirs.iter().any(|start| name.starts_with(start)));
     let here = here.collect::<Vec<_>>();
 
@@ -111,9 +102,7 @@ fn overwritten(git: &Git, say: &dyn Fn(&str)) -> Result<Vec<String>, Failed> {
         say(&format!("Asking {remote} for its branches"));
         let list = git.read(&["ls-remote", remote])?;
         let there = list.lines().filter_map(|line| line.split_once('\t'));
-        let there = there
-            .map(|(id, name)| (name, id))
-            .collect::<BTreeMap<_, _>>();
+        let there = there.map(|(id, name)| (name, id)).collect::<BTreeMap<_, _>>();
         let prunes = [format!("remote.{remote}.prune"), "fetch.prune".to_string()]
             .iter()
             .find_map(|key| git.read(&["config", "--type=bool", "--get", key]).ok())

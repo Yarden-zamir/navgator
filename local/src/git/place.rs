@@ -48,18 +48,13 @@ impl Settings {
         };
         let settings = serde_json::from_value::<Self>(value.clone())
             .map_err(|error| bad(error.to_string()))?;
-        for (key, text) in [
-            ("worktrees", &settings.worktrees),
-            ("repos", &settings.repos),
-        ] {
+        for (key, text) in [("worktrees", &settings.worktrees), ("repos", &settings.repos)] {
             let Some(text) = text else { continue };
             if !text.starts_with("{repo}") && paths::full(text).is_none() {
                 return Err(bad(format!("{key} must start with / or ~/")));
             }
             if key == "worktrees" && !text.contains("{branch}") {
-                return Err(bad(
-                    "worktrees needs {branch}, or two worktrees collide".into()
-                ));
+                return Err(bad("worktrees needs {branch}, or two worktrees collide".into()));
             }
             if key == "repos" && !text.contains("{name}") {
                 return Err(bad("repos needs {name}, or two repos collide".into()));
@@ -89,9 +84,9 @@ impl Settings {
         let last = branch.rsplit('/').next().unwrap_or(branch);
         let named = |branch: &str| match repo.layout {
             Layout::Container => repo.root.join(branch),
-            Layout::Clone | Layout::Bare => repo
-                .root
-                .with_file_name(format!("{}.{branch}", repo.name())),
+            Layout::Clone | Layout::Bare => {
+                repo.root.with_file_name(format!("{}.{branch}", repo.name()))
+            }
         };
         let short = named(last);
         if short.symlink_metadata().is_ok() {
@@ -166,33 +161,17 @@ mod tests {
     #[test]
     fn a_worktree_goes_where_its_repo_has_the_others() {
         let desk = Desk::new();
-        let clone = Repo::around(&desk.clone_of("acorn/tidepool"))
-            .unwrap()
-            .unwrap();
-        let bare = Repo::around(&desk.container_of("acorn/lantern"))
-            .unwrap()
-            .unwrap();
+        let clone = Repo::around(&desk.clone_of("acorn/tidepool")).unwrap().unwrap();
+        let bare = Repo::around(&desk.container_of("acorn/lantern")).unwrap().unwrap();
         let usual = Settings::default();
         let code = desk.path("code/acorn");
-        assert_eq!(
-            usual.worktree(&clone, "feat/reef"),
-            code.join("tidepool.reef")
-        );
-        assert_eq!(
-            usual.worktree(&bare, "feat/reef"),
-            code.join("lantern/reef")
-        );
+        assert_eq!(usual.worktree(&clone, "feat/reef"), code.join("tidepool.reef"));
+        assert_eq!(usual.worktree(&bare, "feat/reef"), code.join("lantern/reef"));
         // The short name is taken.
-        assert_eq!(
-            usual.worktree(&bare, "fix/main"),
-            code.join("lantern/fix-main")
-        );
+        assert_eq!(usual.worktree(&bare, "fix/main"), code.join("lantern/fix-main"));
         let own = json!({ "worktrees": "/trees/{name}/{branch}" });
         let own = Settings::read(&own).expect("valid");
-        assert_eq!(
-            own.worktree(&clone, "feat/reef"),
-            Path::new("/trees/tidepool/feat-reef")
-        );
+        assert_eq!(own.worktree(&clone, "feat/reef"), Path::new("/trees/tidepool/feat-reef"));
     }
 
     #[test]
@@ -206,28 +185,16 @@ mod tests {
         let code = desk.path("code");
         for near in [&repo, &group] {
             assert_eq!(place(Some(near), None), Some(code.join("acorn/new")));
-            assert_eq!(
-                place(Some(near), Some("Acorn")),
-                Some(code.join("acorn/new"))
-            );
-            assert_eq!(
-                place(Some(near), Some("ferry")),
-                Some(code.join("ferry/new"))
-            );
+            assert_eq!(place(Some(near), Some("Acorn")), Some(code.join("acorn/new")));
+            assert_eq!(place(Some(near), Some("ferry")), Some(code.join("ferry/new")));
         }
         assert_eq!(place(Some(&flat), Some("ferry")), Some(code.join("new")));
         assert_eq!(place(None, Some("ferry")), None);
 
         let own = json!({ "repos": "/src/{owner}/{name}" });
         let own = Settings::read(&own).expect("valid");
-        assert_eq!(
-            own.repo(None, Some("ferry"), "x"),
-            Some("/src/ferry/x".into())
-        );
-        assert_eq!(
-            own.repo(Some(&repo), None, "x"),
-            Some("/src/acorn/x".into())
-        );
+        assert_eq!(own.repo(None, Some("ferry"), "x"), Some("/src/ferry/x".into()));
+        assert_eq!(own.repo(Some(&repo), None, "x"), Some("/src/acorn/x".into()));
         assert_eq!(own.repo(None, None, "x"), None);
     }
 

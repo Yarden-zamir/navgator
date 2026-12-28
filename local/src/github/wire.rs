@@ -57,10 +57,7 @@ impl Gh {
     /// Without a name, look where programs usually are: an app that the Dock
     /// started has a short PATH.
     pub fn new(program: Option<&str>) -> Self {
-        Self {
-            program: program.map_or_else(find, OsString::from),
-            limit: LIMIT,
-        }
+        Self { program: program.map_or_else(find, OsString::from), limit: LIMIT }
     }
 }
 

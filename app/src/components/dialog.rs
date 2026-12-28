@@ -103,12 +103,7 @@ impl RenderOnce for Dialog {
                     .text_color(ink)
                     .border_b_1()
                     .border_color(palette.hairline)
-                    .child(
-                        div()
-                            .flex_none()
-                            .font_weight(palette.strong())
-                            .child(self.title),
-                    )
+                    .child(div().flex_none().font_weight(palette.strong()).child(self.title))
                     .child(
                         div()
                             .flex_1()

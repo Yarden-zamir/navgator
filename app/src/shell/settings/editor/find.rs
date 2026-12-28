@@ -47,11 +47,8 @@ impl Editor {
             return;
         };
         let text = field.text(cx);
-        let cursor = field
-            .input
-            .as_ref()
-            .map_or(0, |input| input.read(cx).cursor())
-            .min(text.len());
+        let cursor =
+            field.input.as_ref().map_or(0, |input| input.read(cx).cursor()).min(text.len());
         let all = match (&self.edit, &field.plan.shape) {
             (Edit::Lookup, _) => {
                 let (found, all) = self.look_up(&text);
@@ -63,14 +60,12 @@ impl Editor {
             (Edit::Source { plugin, .. }, _) if field.plan.suggests => {
                 let (send, values) = (self.news.clone(), self.fields.values(cx));
                 let key = field.plan.key.clone();
-                let cancel = self
-                    .host
-                    .suggest_source(plugin, &key, &values, move |event| {
-                        if let Event::Item(all) = event {
-                            // The form may be closed by now.
-                            let _ = send.send(News::Suggested(turn, all));
-                        }
-                    });
+                let cancel = self.host.suggest_source(plugin, &key, &values, move |event| {
+                    if let Event::Item(all) = event {
+                        // The form may be closed by now.
+                        let _ = send.send(News::Suggested(turn, all));
+                    }
+                });
                 self.fields.suggestions.until(cancel);
                 return;
             }
@@ -134,11 +129,7 @@ impl Editor {
                 about,
                 icon: entry.item.icon.clone(),
             });
-            found.push(if entry.hidden {
-                Found::Hidden(id, name)
-            } else {
-                Found::Shown(id)
-            });
+            found.push(if entry.hidden { Found::Hidden(id, name) } else { Found::Shown(id) });
         }
         if found.is_empty() && !words.is_empty() {
             found.push(Found::Nowhere);
@@ -156,9 +147,7 @@ impl Editor {
 /// Ways to go on with a search. The value is the whole new text.
 fn complete(host: &Host, text: &str, cursor: usize) -> Vec<Suggestion> {
     let options = list::complete(&host.catalog(), text, cursor);
-    let finished = options
-        .iter()
-        .any(|one| one.text == text[one.range.clone()]);
+    let finished = options.iter().any(|one| one.text == text[one.range.clone()]);
     if finished {
         return Vec::new();
     }
@@ -171,12 +160,7 @@ fn complete(host: &Host, text: &str, cursor: usize) -> Vec<Suggestion> {
             if !value.ends_with(':') {
                 value.push(' ');
             }
-            Suggestion {
-                value,
-                label: one.text,
-                about: one.about,
-                icon: None,
-            }
+            Suggestion { value, label: one.text, about: one.about, icon: None }
         })
         .collect()
 }
@@ -185,9 +169,7 @@ fn complete(host: &Host, text: &str, cursor: usize) -> Vec<Suggestion> {
 fn signs(text: &str) -> Vec<Suggestion> {
     let text = text.trim().to_lowercase();
     let known = text.is_empty() || SIGNS.iter().any(|(sign, _)| *sign == text);
-    let fit = SIGNS
-        .iter()
-        .filter(|(_, name)| known || name.to_lowercase().contains(&text));
+    let fit = SIGNS.iter().filter(|(_, name)| known || name.to_lowercase().contains(&text));
     fit.map(|(sign, name)| Suggestion {
         value: sign.to_string(),
         label: name.to_string(),
@@ -206,9 +188,7 @@ fn insert(text: &str, cursor: usize, item: Option<&Item>) -> Vec<Suggestion> {
     };
     let typed = &before[start..];
     let facts = item.into_iter().flat_map(|item| item.facts.keys());
-    let facts = facts
-        .filter(|key| *key != "files")
-        .map(|key| format!("{{{key}}}"));
+    let facts = facts.filter(|key| *key != "files").map(|key| format!("{{{key}}}"));
     let names = VALUES.iter().map(ToString::to_string).chain(facts);
     let nothing = navgator_core::plugin::Values::new();
     names
@@ -246,11 +226,7 @@ mod tests {
     #[test]
     fn signs_are_found_by_name() {
         assert_eq!(signs("").len(), SIGNS.len());
-        assert_eq!(
-            signs(SIGNS[3].0).len(),
-            SIGNS.len(),
-            "to choose another one"
-        );
+        assert_eq!(signs(SIGNS[3].0).len(), SIGNS.len(), "to choose another one");
         assert_eq!(signs("term")[0].value, SIGNS[1].0);
         assert!(signs("https://x.dev/a.png").is_empty());
     }

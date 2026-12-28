@@ -40,21 +40,13 @@ struct Panel {
 
 impl Render for Panel {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let page = self.url.clone().and_then(|url| {
-            self.sites
-                .update(cx, |sites, cx| sites.view(&url, window, cx))
-        });
-        div()
-            .size_full()
-            .flex()
-            .bg(rgb(0x00dd_eeff))
-            .child(div().w(px(SIDE)).flex_none())
-            .child(
-                div()
-                    .flex_1()
-                    .h_full()
-                    .children(page.map(|page| page.expect("gpui takes the page"))),
-            )
+        let page = self
+            .url
+            .clone()
+            .and_then(|url| self.sites.update(cx, |sites, cx| sites.view(&url, window, cx)));
+        div().size_full().flex().bg(rgb(0x00dd_eeff)).child(div().w(px(SIDE)).flex_none()).child(
+            div().flex_1().h_full().children(page.map(|page| page.expect("gpui takes the page"))),
+        )
     }
 }
 
@@ -103,23 +95,15 @@ impl Bench {
                     window_background: WindowBackgroundAppearance::Transparent,
                     ..Default::default()
                 },
-                move |_, cx| {
-                    cx.new(|_| Panel {
-                        sites: shown,
-                        url: None,
-                    })
-                },
+                move |_, cx| cx.new(|_| Panel { sites: shown, url: None }),
             )
         });
         cx.run_until_parked();
         let handle = futures::executor::block_on(opening).expect("a window");
-        let panel = cx
-            .update(|cx| handle.update(cx, |_, _, cx| cx.entity()))
-            .expect("the panel");
+        let panel = cx.update(|cx| handle.update(cx, |_, _, cx| cx.entity())).expect("the panel");
         let window = AnyWindowHandle::from(handle);
-        let view = cx
-            .update_window(window, |_, window, _| native_view(window))
-            .expect("the window");
+        let view =
+            cx.update_window(window, |_, window, _| native_view(window)).expect("the window");
         let events = Rc::<RefCell<Vec<SiteEvent>>>::default();
         let keys = Rc::<RefCell<Vec<String>>>::default();
         let (heard, typed) = (Rc::clone(&events), Rc::clone(&keys));
@@ -138,15 +122,7 @@ impl Bench {
             })
             .detach();
         });
-        let bench = Self {
-            cx,
-            window,
-            view,
-            panel,
-            sites,
-            events,
-            keys,
-        };
+        let bench = Self { cx, window, view, panel, sites, events, keys };
         bench.assert_hidden();
         bench
     }
@@ -262,10 +238,7 @@ impl Bench {
             .and_then(|view| unsafe { view.superview() })
             .expect("the frame of the window");
         let target = frame.hitTest(at).expect("a view at this place");
-        for (kind, pressure) in [
-            (NSEventType::LeftMouseDown, 1.),
-            (NSEventType::LeftMouseUp, 0.),
-        ] {
+        for (kind, pressure) in [(NSEventType::LeftMouseDown, 1.), (NSEventType::LeftMouseUp, 0.)] {
             let event = NSEvent::mouseEventWithType_location_modifierFlags_timestamp_windowNumber_context_eventNumber_clickCount_pressure(
                 kind, at, NSEventModifierFlags::empty(), 0., window.windowNumber(), None, 0, 1, pressure,
             )
@@ -314,11 +287,7 @@ impl Server {
                 });
             }
         });
-        Self {
-            url: format!("http://127.0.0.1:{port}"),
-            port,
-            calls,
-        }
+        Self { url: format!("http://127.0.0.1:{port}"), port, calls }
     }
 
     fn at(&self, path: &str) -> String {
@@ -389,9 +358,7 @@ fn no_page_waits_for_macos(bench: &mut Bench, server: &Server, allow: Sender<()>
     bench.pump_for(Duration::from_millis(200));
     assert_eq!(bench.state(&url), Some(State::Loading));
     assert_eq!(server.calls("/early"), 0);
-    bench
-        .sites
-        .update(&mut bench.cx, |sites, cx| sites.forget(|| {}, cx));
+    bench.sites.update(&mut bench.cx, |sites, cx| sites.forget(|| {}, cx));
     assert_eq!(bench.state(&url), None);
     allow.send(()).expect("the question is open");
     // The page made ahead is the first one, and it does all that the others do.
@@ -435,9 +402,7 @@ fn a_site_loads_and_follows_the_panel(bench: &mut Bench, server: &Server) {
     bench.until_title(&url, &format!("light {width}"));
     bench.show(Some(&url));
     let look = |bench: &mut Bench, dark, zoom| {
-        bench
-            .sites
-            .update(&mut bench.cx, |sites, _| sites.look(dark, zoom));
+        bench.sites.update(&mut bench.cx, |sites, _| sites.look(dark, zoom));
     };
     look(bench, true, 1.);
     bench.until_title(&url, &format!("dark {width}"));
@@ -445,9 +410,7 @@ fn a_site_loads_and_follows_the_panel(bench: &mut Bench, server: &Server) {
     bench.until_title(&url, &format!("dark {}", width * 2 / 3));
     look(bench, false, 1.);
     bench.until_title(&url, &format!("light {width}"));
-    bench
-        .sites
-        .update(&mut bench.cx, |sites, cx| sites.reload(&url, cx));
+    bench.sites.update(&mut bench.cx, |sites, cx| sites.reload(&url, cx));
     assert_eq!(bench.state(&url), Some(State::Loading));
     bench.until_ready(&url);
     assert_eq!(server.calls("/look"), 2);
@@ -534,25 +497,17 @@ fn a_click_opens_the_browser(bench: &mut Bench, server: &Server) {
     bench.load(&url);
     bench.until_ready(&url);
     bench.show(Some(&url));
-    for (y, wanted) in [
-        (100., "https://a.example/".to_string()),
-        (400., server.at("/file")),
-    ] {
+    for (y, wanted) in [(100., "https://a.example/".to_string()), (400., server.at("/file"))] {
         bench.events.borrow_mut().clear();
         bench.click(600., y);
         let wanted = SiteEvent::Outside(wanted);
         bench.until("browser", |bench| bench.events.borrow().contains(&wanted));
     }
-    assert!(
-        bench.state(&url).is_some_and(|state| state.is_good()),
-        "the page stays"
-    );
+    assert!(bench.state(&url).is_some_and(|state| state.is_good()), "the page stays");
 }
 
 fn the_pool_keeps_what_is_on_the_screen(bench: &mut Bench, server: &Server) {
-    let urls = (0..5)
-        .map(|n| server.at(&format!("/{n}")))
-        .collect::<Vec<_>>();
+    let urls = (0..5).map(|n| server.at(&format!("/{n}"))).collect::<Vec<_>>();
     bench.load(&urls[0]);
     bench.show(Some(&urls[0]));
     for url in &urls[1..] {
@@ -642,9 +597,7 @@ fn main() {
     run("keys", &|b| our_keys_never_reach_the_page(b, &server));
     run("tricks", &|b| a_page_cannot_do_things_by_itself(b, &server));
     run("click", &|b| a_click_opens_the_browser(b, &server));
-    run("pool", &|b| {
-        the_pool_keeps_what_is_on_the_screen(b, &server)
-    });
+    run("pool", &|b| the_pool_keeps_what_is_on_the_screen(b, &server));
     run("shield", &|b| {
         a_public_page_cannot_ask_this_mac(b, &server, cache.path());
     });

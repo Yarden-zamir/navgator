@@ -90,10 +90,7 @@ pub fn keep(repo: &Repo, going: &[PathBuf]) -> Result<Option<String>, Failed> {
     }
     Ok(Some(match &only[..] {
         [id] => format!("A commit that no branch has is kept as {KEPT}/{id}."),
-        _ => format!(
-            "{} commits that no branch has are kept under {KEPT}/.",
-            only.len()
-        ),
+        _ => format!("{} commits that no branch has are kept under {KEPT}/.", only.len()),
     }))
 }
 
@@ -151,8 +148,5 @@ fn entries(folder: &Path) -> Result<Vec<PathBuf>, Failed> {
 }
 
 fn failed(path: &Path, error: &std::io::Error) -> Failed {
-    Failed {
-        cause: format!("Cannot read {}: {error}", path.display()),
-        cancelled: false,
-    }
+    Failed { cause: format!("Cannot read {}: {error}", path.display()), cancelled: false }
 }

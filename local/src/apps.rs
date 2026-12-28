@@ -52,12 +52,7 @@ struct Kind {
 }
 
 const fn app(id: &'static str, name: &'static str, role: Role) -> Kind {
-    Kind {
-        id,
-        name,
-        role,
-        take: Take::Document,
-    }
+    Kind { id, name, role, take: Take::Document }
 }
 
 /// The usual order. The editor that opens source files in Finder goes first.
@@ -65,21 +60,13 @@ const APPS: &[Kind] = &[
     app("dev.zed.Zed", "Zed", Role::Editor),
     app("com.todesktop.230313mzl4w4u92", "Cursor", Role::Editor),
     app("com.microsoft.VSCode", "VS Code", Role::Editor),
-    app(
-        "com.microsoft.VSCodeInsiders",
-        "VS Code Insiders",
-        Role::Editor,
-    ),
+    app("com.microsoft.VSCodeInsiders", "VS Code Insiders", Role::Editor),
     app("com.vscodium", "VSCodium", Role::Editor),
     app("com.exafunction.windsurf", "Windsurf", Role::Editor),
     app("dev.zed.Zed-Preview", "Zed Preview", Role::Editor),
     app("com.sublimetext.4", "Sublime Text", Role::Editor),
     app("com.jetbrains.intellij", "IntelliJ IDEA", Role::Editor),
-    app(
-        "com.jetbrains.intellij.ce",
-        "IntelliJ IDEA CE",
-        Role::Editor,
-    ),
+    app("com.jetbrains.intellij.ce", "IntelliJ IDEA CE", Role::Editor),
     app("com.jetbrains.WebStorm", "WebStorm", Role::Editor),
     app("com.jetbrains.pycharm", "PyCharm", Role::Editor),
     app("com.jetbrains.pycharm.ce", "PyCharm CE", Role::Editor),
@@ -300,11 +287,7 @@ impl Found {
 }
 
 fn launch(args: Vec<String>) -> Effect {
-    Effect::Launch {
-        program: "/usr/bin/open".to_string(),
-        args,
-        folder: None,
-    }
+    Effect::Launch { program: "/usr/bin/open".to_string(), args, folder: None }
 }
 
 /// The last list, for the start of the app. The path of an app says nothing
@@ -372,16 +355,8 @@ impl Apps {
         let text = world.read(Place::Cache, LIST).ok().flatten();
         let saved = text.and_then(|text| serde_json::from_str::<Vec<Saved>>(&text).ok());
         let apps = saved.into_iter().flatten().map(Found::load).collect();
-        let state = State {
-            settings: Settings::default(),
-            apps,
-            looked: None,
-            looking: false,
-        };
-        Self {
-            world,
-            state: Arc::new(Mutex::new(state)),
-        }
+        let state = State { settings: Settings::default(), apps, looked: None, looking: false };
+        Self { world, state: Arc::new(Mutex::new(state)) }
     }
 
     fn apps(&self) -> Vec<Found> {
@@ -460,9 +435,7 @@ fn effect(item: &Item, action: &str, apps: &[Found]) -> Result<Effect, Problem> 
             .because(format!("{} is not there any more", app.path.display())));
     }
     if what != "path" {
-        return address_of(item, what)
-            .map(|url| app.open(url))
-            .ok_or_else(missing);
+        return address_of(item, what).map(|url| app.open(url)).ok_or_else(missing);
     }
     let path = item.path.as_deref().ok_or_else(missing)?;
     if !Path::new(path).exists() {
@@ -542,10 +515,7 @@ impl Plugin for Apps {
             .ok_or_else(|| Problem::new("There is nothing to open"))
             .and_then(|item| effect(item, action, &self.apps()));
         sink.done(result.map(|effect| {
-            sink.put(Step::Finished(Outcome {
-                then: Some(effect),
-                ..Outcome::default()
-            }));
+            sink.put(Step::Finished(Outcome { then: Some(effect), ..Outcome::default() }));
         }));
     }
 }
@@ -612,9 +582,7 @@ mod tests {
 
     #[test]
     fn the_editor_comes_first_and_the_user_decides() {
-        let all = [
-            "Zed", "VS Code", "Kitty", "Terminal", "Finder", "Safari", "Fork",
-        ];
+        let all = ["Zed", "VS Code", "Kitty", "Terminal", "Finder", "Safari", "Fork"];
         let apps = order(mac(&all, &["VS Code"]), &Settings::default());
         assert_eq!(
             labels(&repo(), &apps),
@@ -631,18 +599,12 @@ mod tests {
             hide: vec!["Fork".to_string(), "terminal".to_string()],
         };
         let apps = order(mac(&all, &["VS Code"]), &settings);
-        assert_eq!(
-            labels(&repo(), &apps),
-            ["Open in Zed", "Open in Finder", "Open in VS Code"]
-        );
+        assert_eq!(labels(&repo(), &apps), ["Open in Zed", "Open in Finder", "Open in VS Code"]);
     }
 
     #[test]
     fn each_kind_of_item_has_what_fits() {
-        let apps = mac(
-            &["Zed", "Terminal", "Finder", "Safari", "Chrome"],
-            &["Chrome"],
-        );
+        let apps = mac(&["Zed", "Terminal", "Finder", "Safari", "Chrome"], &["Chrome"]);
         let mut item = repo();
         item.kind = kind::GROUP.to_string();
         assert_eq!(labels(&item, &apps)[0], "Open in Finder");
@@ -652,18 +614,9 @@ mod tests {
         item.kind = kind::REPO.to_string();
         item.path = None;
         item.url = Some("https://github.com/acorn/ferry".to_string());
-        item.site = Some(Site {
-            url: "https://ferry.example".to_string(),
-            trusted: false,
-        });
-        assert_eq!(
-            labels(&item, &apps),
-            ["Open website in Chrome", "Open page in Chrome"]
-        );
-        let settings = Settings {
-            first: vec!["safari".to_string()],
-            ..Settings::default()
-        };
+        item.site = Some(Site { url: "https://ferry.example".to_string(), trusted: false });
+        assert_eq!(labels(&item, &apps), ["Open website in Chrome", "Open page in Chrome"]);
+        let settings = Settings { first: vec!["safari".to_string()], ..Settings::default() };
         let named = order(mac(&["Safari", "Chrome"], &["Chrome"]), &settings);
         assert!(labels(&item, &named).contains(&"Open page in Safari".to_string()));
         item.url = Some("file:///etc".to_string());
@@ -683,10 +636,7 @@ mod tests {
         };
         let mut item = repo();
         assert_eq!(args(&item, "path:dev.zed.Zed"), "-a / /");
-        assert_eq!(
-            args(&item, "path:net.kovidgoyal.kitty"),
-            "-n -a / --args --directory /"
-        );
+        assert_eq!(args(&item, "path:net.kovidgoyal.kitty"), "-n -a / --args --directory /");
         item.kind = kind::FILE.to_string();
         assert_eq!(args(&item, "path:com.apple.finder"), "-R /");
         item.path = Some("/no/such/folder".to_string());

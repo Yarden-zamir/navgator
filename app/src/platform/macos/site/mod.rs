@@ -153,10 +153,7 @@ impl Sites {
         // its news to a moment of our own.
         cx.spawn(async move |this, cx| {
             while let Some((number, news)) = incoming.recv().await {
-                if this
-                    .update(cx, |this, cx| this.hear(number, news, cx))
-                    .is_err()
-                {
+                if this.update(cx, |this, cx| this.hear(number, news, cx)).is_err() {
                     return;
                 }
             }
@@ -168,9 +165,7 @@ impl Sites {
             let _ = ready.send(rules);
         });
         cx.spawn(async move |this, cx| {
-            let rules = compiled
-                .await
-                .unwrap_or_else(|_| Err("WebKit gave no answer".to_string()));
+            let rules = compiled.await.unwrap_or_else(|_| Err("WebKit gave no answer".to_string()));
             let _ = this.update(cx, |this, cx| this.arm(rules, cx));
         })
         .detach();
@@ -363,9 +358,7 @@ impl Sites {
                     // does not like the port.
                     State::Failed(broken().because("WebKit does not open this address"))
                 } else {
-                    State::Ready {
-                        status: warm.status,
-                    }
+                    State::Ready { status: warm.status }
                 };
             }
             News::Finished | News::Settled => {}
@@ -425,8 +418,7 @@ impl Sites {
 
     /// Whether [`Self::step`] leads somewhere: back, and forward.
     pub fn steps(&self, url: &str) -> (bool, bool) {
-        self.at(url)
-            .map_or((false, false), |at| self.pages[at].page.steps())
+        self.at(url).map_or((false, false), |at| self.pages[at].page.steps())
     }
 
     /// Forget every sign-in and everything else that sites stored. Open pages
@@ -474,11 +466,7 @@ impl Sites {
             self.shown = Some(number);
             self.listen();
         }
-        Some(Ok(div()
-            .key_context(CONTEXT)
-            .size_full()
-            .child(native)
-            .into_any_element()))
+        Some(Ok(div().key_context(CONTEXT).size_full().child(native).into_any_element()))
     }
 
     /// No page is on the screen now. It keeps its state, without sound.
@@ -523,10 +511,7 @@ impl Sites {
 
     /// Of the page on the screen.
     pub fn focus_handle(&self, cx: &App) -> Option<FocusHandle> {
-        let shown = self
-            .pages
-            .iter()
-            .find(|page| Some(page.number) == self.shown)?;
+        let shown = self.pages.iter().find(|page| Some(page.number) == self.shown)?;
         Some(shown.native.as_ref()?.focus_handle(cx))
     }
 
@@ -540,8 +525,7 @@ impl Sites {
     }
 
     pub fn is_focused(&self, window: &Window, cx: &App) -> bool {
-        self.focus_handle(cx)
-            .is_some_and(|handle| handle.is_focused(window))
+        self.focus_handle(cx).is_some_and(|handle| handle.is_focused(window))
     }
 
     /// Do what a key means in a page, such as copy. `false` when the page does
@@ -554,10 +538,7 @@ impl Sites {
             Keystroke::parse(name)
                 .is_ok_and(|known| known.key == key.key && known.modifiers == key.modifiers)
         });
-        let shown = self
-            .pages
-            .iter()
-            .find(|page| Some(page.number) == self.shown);
+        let shown = self.pages.iter().find(|page| Some(page.number) == self.shown);
         match (wanted, shown) {
             (Some((_, edit)), Some(warm)) => {
                 warm.page.edit(*edit);
@@ -595,18 +576,12 @@ pub fn reserve_keys(keymap: &Keymap, cx: &mut App) {
 
 fn modifiers(chord: &Chord) -> usize {
     let mods = chord.mods;
-    [mods.cmd, mods.ctrl, mods.alt, mods.shift]
-        .iter()
-        .filter(|held| **held)
-        .count()
+    [mods.cmd, mods.ctrl, mods.alt, mods.shift].iter().filter(|held| **held).count()
 }
 
 /// Letters, arrows and Tab belong to the page, and so do the Control keys that
 /// move the text cursor on a Mac.
 fn is_ours(chord: &Chord) -> bool {
-    let function = chord
-        .key
-        .strip_prefix('f')
-        .is_some_and(|number| number.parse::<u8>().is_ok());
+    let function = chord.key.strip_prefix('f').is_some_and(|number| number.parse::<u8>().is_ok());
     chord.mods.cmd || chord.key == "escape" || function || (chord.mods.ctrl && chord.key == "tab")
 }

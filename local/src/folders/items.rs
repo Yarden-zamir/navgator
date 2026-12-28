@@ -236,19 +236,12 @@ fn look_inside(item: &mut Item, folder: &Path) {
 fn language(names: &[String]) -> Option<&'static str> {
     let has = |name: &str| names.iter().any(|have| have == name);
     let ends = |end: &str| names.iter().any(|have| have.ends_with(end));
-    let script = if has("tsconfig.json") || has("deno.json") {
-        "TypeScript"
-    } else {
-        "JavaScript"
-    };
+    let script = if has("tsconfig.json") || has("deno.json") { "TypeScript" } else { "JavaScript" };
     let signs = [
         (has("Cargo.toml"), "Rust"),
         (has("package.json") || has("deno.json"), script),
         (has("go.mod"), "Go"),
-        (
-            has("pyproject.toml") || has("setup.py") || has("requirements.txt"),
-            "Python",
-        ),
+        (has("pyproject.toml") || has("setup.py") || has("requirements.txt"), "Python"),
         (has("pom.xml") || has("build.gradle"), "Java"),
         (has("build.gradle.kts"), "Kotlin"),
         (has("Gemfile"), "Ruby"),
@@ -302,9 +295,6 @@ fn count_groups(items: &mut [Item]) {
         // The folder has the name of an owner, and holds a repo of that owner.
         let end = format!("/{}", item.name.to_lowercase());
         let owner = group.owners.into_iter().flatten();
-        item.same_as = owner
-            .filter(|owner| owner.ends_with(&end))
-            .take(1)
-            .collect();
+        item.same_as = owner.filter(|owner| owner.ends_with(&end)).take(1).collect();
     }
 }

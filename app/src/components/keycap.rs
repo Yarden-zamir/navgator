@@ -24,13 +24,9 @@ pub fn keycap(chord: &Chord, lit: bool, ui: &Ui) -> Div {
         .whitespace_nowrap()
         .map(|cap| {
             if lit {
-                cap.bg(palette.accent)
-                    .border_color(palette.accent)
-                    .text_color(palette.accent_ink)
+                cap.bg(palette.accent).border_color(palette.accent).text_color(palette.accent_ink)
             } else {
-                cap.bg(palette.surface)
-                    .border_color(palette.line)
-                    .text_color(palette.muted)
+                cap.bg(palette.surface).border_color(palette.line).text_color(palette.muted)
             }
         })
         .child(keys::signs(chord))

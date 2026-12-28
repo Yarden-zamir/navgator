@@ -103,13 +103,8 @@ impl Of<'_> {
             let (_, icon, tone, _) = look(state);
             row(icon, tone, name.to_string(), about, url)
         });
-        let mut blocks = vec![
-            Block::Facts { facts },
-            Block::Rows {
-                title: None,
-                rows: rows.collect(),
-            },
-        ];
+        let mut blocks =
+            vec![Block::Facts { facts }, Block::Rows { title: None, rows: rows.collect() }];
         blocks.extend(self.rest(total, shown, "/actions"));
         Doc { blocks }
     }

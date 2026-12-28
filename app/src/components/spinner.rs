@@ -16,9 +16,7 @@ pub fn spinner(id: impl Into<SharedString>, cx: &App) -> impl IntoElement {
         .text_color(ui.palette.accent)
         .with_animation(
             id.into(),
-            Animation::new(Duration::from_millis(800))
-                .repeat()
-                .with_steps(FRAMES.len()),
+            Animation::new(Duration::from_millis(800)).repeat().with_steps(FRAMES.len()),
             |spinner, t| {
                 let frame = (t * FRAMES.len() as f32) as usize;
                 spinner.child(FRAMES[frame.min(FRAMES.len() - 1)])

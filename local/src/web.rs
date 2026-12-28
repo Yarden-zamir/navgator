@@ -55,10 +55,7 @@ impl Plugin for Web {
                 ..tab(host(&site.url))
             }],
             // Looking into the files takes time, so `preview` does it.
-            None if may_name_one(item) => vec![Tab {
-                maybe: true,
-                ..tab("Website")
-            }],
+            None if may_name_one(item) => vec![Tab { maybe: true, ..tab("Website") }],
             None => Vec::new(),
         }
     }
