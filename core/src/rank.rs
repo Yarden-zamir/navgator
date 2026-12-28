@@ -43,17 +43,16 @@ pub fn score(entry: &Entry, words: &[Word<'_>], typos: bool, now: i64) -> Option
         let mut best = None;
         for (at, place) in places(entry).enumerate() {
             let fit = if word.exact { Fit::Run } else { place.fit };
-            if let Some(found) = find(word.text, place.text, fit) {
-                best = best.max(Some(found.score + place.worth));
+            let typo = place.typo.filter(|_| typos && !word.exact);
+            let ways = [Some((fit, place.worth)), typo.map(|worth| (Fit::Typo, worth))];
+            for (fit, worth) in ways.into_iter().flatten() {
+                let Some(found) = find(word.text, place.text, fit) else {
+                    continue;
+                };
+                best = best.max(Some(found.score + worth));
                 all.own |= place.own;
                 if at == 0 {
                     all.hits.extend(found.hits);
-                }
-            }
-            if let Some(worth) = place.typo.filter(|_| typos && !word.exact) {
-                if let Some(found) = find(word.text, place.text, Fit::Typo) {
-                    best = best.max(Some(found.score + worth));
-                    all.own |= place.own;
                 }
             }
         }
@@ -316,9 +315,11 @@ mod tests {
 
     #[test]
     fn the_better_a_word_stands_the_more_it_counts() {
-        let texts = ["tide", "tidepool", "my-tide-app", "t_i_d_e_x", "reef"];
+        let texts = ["tide", "tidepool", "my-tide-app", "app-my-tide", "t_i_d_e_x", "reef"];
         let worth = texts.map(|text| worth("tide", text, Fit::Loose));
         assert!(worth.is_sorted_by(|better, worse| better > worse), "{worth:?}");
+        let run = |text| self::worth("tide", text, Fit::Run);
+        assert!(run("my tide") > run("mytide "));
         for (word, text, hits) in [
             ("tide", "tidepool", vec![0..4]),
             ("mp", "example-moon-phase", vec![8..9, 13..14]),

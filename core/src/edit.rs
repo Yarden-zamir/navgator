@@ -76,62 +76,40 @@ pub fn undo(before: &str, after: &str, now: &str) -> Result<String, Problem> {
     if now == after {
         return Ok(before.to_string());
     }
-    let values = rebase(&toml_to_json(after)?, &toml_to_json(now)?, &toml_to_json(before)?)?;
-    apply_values(now, &values)
+    let [before, after, current] = [before, after, now].map(toml_to_json);
+    apply_values(now, &merge(&after?, &current?, &before?, "")?)
 }
 
 /// Move the edit from `base` to `edited` onto `current`. Tables merge key by
 /// key, and one that is not there is an empty one. Any other value that changed
-/// on both sides is a conflict.
-pub fn rebase(base: &Value, current: &Value, edited: &Value) -> Result<Value, Problem> {
-    let mut conflicts = Vec::new();
-    let merged = merge(base, current, edited, "", &mut conflicts);
-    match conflicts.first() {
-        None => Ok(merged),
-        Some(at) => Err(Problem::new(format!("{at} changed on disk")).because(
-            "It changed after you opened the settings, and you changed it too. Open the settings again to see the new value.",
-        )),
-    }
-}
-
-/// As [`rebase`], but on a conflict the edit wins. For an open form, which
-/// shows the result to the user before it is saved.
-pub fn rebase_draft(base: &Value, current: &Value, draft: &Value) -> Value {
-    merge(base, current, draft, "", &mut Vec::new())
-}
-
-fn merge(
-    base: &Value,
-    current: &Value,
-    edited: &Value,
-    at: &str,
-    conflicts: &mut Vec<String>,
-) -> Value {
+/// on both sides is a conflict. `at` is the path of the value.
+fn merge(base: &Value, current: &Value, edited: &Value, at: &str) -> Result<Value, Problem> {
     if base == edited {
-        return current.clone();
+        return Ok(current.clone());
     }
     if base == current || current == edited {
-        return edited.clone();
+        return Ok(edited.clone());
     }
     let sides = [base, current, edited];
     if !sides.iter().all(|side| side.is_object() || side.is_null()) {
-        conflicts.push(at.to_string());
-        return edited.clone();
+        return Err(Problem::new(format!("{at} changed on disk")).because(
+            "It changed after you opened the settings, and you changed it too. Open the settings again to see the new value.",
+        ));
     }
     let mut merged = Map::new();
     for key in [current, edited].into_iter().filter_map(Value::as_object).flat_map(Map::keys) {
         let at = if at.is_empty() { key.clone() } else { format!("{at}.{key}") };
         let [base, current, edited] = sides.map(|side| side.get(key).unwrap_or(&Value::Null));
         if !merged.contains_key(key) {
-            let value = merge(base, current, edited, &at, conflicts);
+            let value = merge(base, current, edited, &at)?;
             merged.insert(key.clone(), value);
         }
     }
     merged.retain(|_, value| !value.is_null());
     if merged.is_empty() && (current.is_null() || edited.is_null()) {
-        return Value::Null;
+        return Ok(Value::Null);
     }
-    Value::Object(merged)
+    Ok(Value::Object(merged))
 }
 
 /// Make a table that held `old` hold `new`. `inline` is true inside an inline
@@ -306,6 +284,9 @@ name = "a"
 id = "two"
 label = "Two"
 
+[[actions.fields]]
+name = "b"
+
 [keys]
 "cmd+j" = "actions"
 "#;
@@ -385,11 +366,10 @@ label = "Two"
         let edited = json!({ "list": {}, "look": { "mode": "light" } });
         let mut now = json!({ "list": { "sort": "name", "group": true }, "look": { "mode": "dark" }, "app": {} });
         let merged = json!({ "list": { "group": true }, "look": { "mode": "light" }, "app": {} });
-        assert_eq!(rebase(&base, &now, &edited).expect("no conflict"), merged);
+        assert_eq!(merge(&base, &now, &edited, "").expect("no conflict"), merged);
         now["look"]["mode"] = json!("auto");
-        let error = rebase(&base, &now, &edited).expect_err("a conflict");
+        let error = merge(&base, &now, &edited, "").expect_err("a conflict");
         assert!(error.title.starts_with("look.mode changed on disk"), "{error}");
-        assert_eq!(rebase_draft(&base, &now, &edited), merged, "in a form, the edit wins");
     }
 
     #[test]
