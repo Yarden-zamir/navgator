@@ -39,6 +39,32 @@ pub fn found_command(ui: &mut Ui) {
     assert_eq!(hidden("acorn/tidepool"), None);
 }
 
+/// News moves the selection below an open menu.
+pub fn menu_keeps_its_item(ui: &mut Ui) {
+    let go = |ui: &mut Ui, name: &str| {
+        let id = id(name);
+        ui.with(|shell, _, cx| shell.list.update(cx, |list, cx| list.want(id, cx)));
+        ui.settle();
+    };
+    let hide = |ui: &mut Ui| {
+        ui.text("hide");
+        ui.keys("enter");
+        ["acorn/kettle", "acorn/lantern"].map(|name| ui.host.marked(&id(name)).hidden)
+    };
+    go(ui, "acorn/kettle");
+    ui.keys("shift-f10");
+    go(ui, "acorn/lantern");
+    assert_eq!(hide(ui), [Some(true), None], "it is for the one that it names");
+    // Of several, nobody knows any more which ones were meant.
+    ui.fresh();
+    ui.keys("shift-down shift-f10");
+    go(ui, "acorn/lantern");
+    ui.with(|shell, _, cx| shell.list.update(cx, |list, cx| list.choose_one(cx)));
+    ui.settle();
+    assert_eq!(hide(ui), [None, None]);
+    assert!(ui.toast().contains("nothing was done"), "{}", ui.toast());
+}
+
 pub fn edit_ends(ui: &mut Ui) {
     let before = ui.tags(&id("acorn/tidepool"));
     ui.press("lantern", Modifiers::default());

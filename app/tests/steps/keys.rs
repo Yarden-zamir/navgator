@@ -61,6 +61,34 @@ pub fn hold(ui: &mut Ui) {
     assert!(held(ui), "after its release it counts");
 }
 
+/// Another window takes the keyboard. Work stays in sight.
+pub fn blur(ui: &mut Ui) {
+    let stays = |ui: &mut Ui| {
+        ui.with(|shell, window, cx| shell.blurred(window, cx));
+        ui.settle();
+        ui.visible()
+    };
+    for (keys, wanted) in [
+        ("cmd-n", true),
+        ("ctrl-t", true),
+        ("cmd-,", true),
+        ("cmd-k up enter", true),
+        ("cmd-k", false),
+        ("down", false),
+    ] {
+        ui.fresh();
+        ui.keys(keys);
+        assert_eq!(stays(ui), wanted, "{keys}");
+    }
+    ui.fresh();
+    ui.start("slow");
+    assert!(stays(ui), "a run");
+    ui.fresh();
+    ui.host.set_config("app.hide_on_blur", &false.into()).expect("valid");
+    ui.settle();
+    assert!(stays(ui));
+}
+
 pub fn from_config(ui: &mut Ui) {
     let sign = |ui: &mut Ui| {
         let key = ui.with(|_, _, cx| Look::get(cx).key(&Command::Themes.into()));

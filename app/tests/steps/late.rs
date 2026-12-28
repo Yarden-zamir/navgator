@@ -204,6 +204,13 @@ pub fn hidden_search(ui: &mut Ui) {
     hide(ui, false);
     ui.show();
     assert!(asked(ui).is_empty());
+    // Neither does one that comes while nobody looks.
+    ui.hide(false);
+    ui.with(|shell, window, cx| shell.set_search("whal", window, cx));
+    ui.wait(Duration::from_secs(1));
+    assert!(asked(ui).is_empty());
+    ui.show();
+    assert_eq!(asked(ui), ["whal"]);
     // One that runs already stops, and starts again.
     ui.keys("cmd-a backspace");
     ui.text("whelk");
