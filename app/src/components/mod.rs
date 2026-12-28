@@ -20,7 +20,7 @@ pub use dialog::{scrim, Dialog};
 pub use field::{field, input, Field};
 pub use icon::{glyph, icon, item_icon, language, tile};
 pub use keycap::{keycap, tip};
-pub use menu::{menu, MenuRow};
+pub use menu::{menu, MenuRow, ROW};
 pub use pane::Pane;
 pub use problem::problem_card;
 pub use row::row;

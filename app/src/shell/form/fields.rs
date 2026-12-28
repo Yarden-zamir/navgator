@@ -53,17 +53,6 @@ fn texts(value: &Value) -> Vec<String> {
     all.filter_map(Value::as_str).map(str::to_string).collect()
 }
 
-/// How a value reads in the text field of this shape.
-fn shown(shape: &Shape, value: &Value) -> String {
-    match (shape, value) {
-        (_, Value::Null) => String::new(),
-        (Shape::Words, value) => join_words(&texts(value)),
-        (_, Value::Array(_)) => join_list(&texts(value)),
-        (_, Value::String(text)) => text.clone(),
-        (_, other) => other.to_string(),
-    }
-}
-
 /// A value as the text that an action gets.
 fn word(value: &Value) -> String {
     match value {
@@ -71,6 +60,20 @@ fn word(value: &Value) -> String {
         Value::String(text) => text.clone(),
         other => other.to_string(),
     }
+}
+
+/// How a value reads in the text field of this shape.
+fn shown(shape: &Shape, value: &Value) -> String {
+    match (shape, value) {
+        (Shape::Words, Value::Array(_)) => join_words(&texts(value)),
+        (_, Value::Array(_)) => join_list(&texts(value)),
+        _ => word(value),
+    }
+}
+
+/// `by` steps on, but not past the ends.
+fn step(at: usize, by: isize, count: usize) -> usize {
+    at.saturating_add_signed(by).min(count.saturating_sub(1))
 }
 
 impl Field {
@@ -81,25 +84,20 @@ impl Field {
 
     /// `Null` when the default holds, so that the config stays short.
     pub fn now(&self, cx: &App) -> Value {
-        let value = if self.input.is_some() {
-            let text = self.text(cx);
-            let text = text.trim();
-            match self.plan.shape {
-                _ if text.is_empty() => Value::Null,
-                Shape::Words => json!(split_words(text)),
-                Shape::List => json!(split_list(text)),
-                // A wrong number stays as it is, and the plugin says why.
-                Shape::Number => serde_json::from_str(text).unwrap_or_else(|_| json!(text)),
-                _ => json!(text),
-            }
-        } else {
-            self.value.clone()
+        let text = self.text(cx);
+        let value = match (&self.plan.shape, text.trim()) {
+            _ if self.input.is_none() => self.value.clone(),
+            (_, "") => Value::Null,
+            (Shape::Words, text) => json!(split_words(text)),
+            (Shape::List, text) => json!(split_list(text)),
+            // A wrong number stays as it is, and the plugin says why.
+            (Shape::Number, text) => serde_json::from_str(text).unwrap_or_else(|_| json!(text)),
+            (_, text) => json!(text),
         };
         if value == self.plan.default {
-            Value::Null
-        } else {
-            value
+            return Value::Null;
         }
+        value
     }
 
     /// As the text that an action gets.
@@ -123,28 +121,31 @@ impl Field {
         self.input.as_ref().map(input)
     }
 
+    /// The place of the value among those to choose from.
+    fn place(&self) -> Option<usize> {
+        let Shape::One(all) = &self.plan.shape else { return None };
+        all.iter().position(|(value, _)| *value == self.value)
+    }
+
     /// Left and right in a choice.
     pub(super) fn turn(&mut self, by: isize) {
-        let step = |at: usize, count: usize| {
-            (at as isize + by).clamp(0, count.saturating_sub(1) as isize) as usize
-        };
+        let place = self.place().unwrap_or(0);
         match &self.plan.shape {
             Shape::One(all) if !all.is_empty() => {
-                let at = all.iter().position(|(value, _)| *value == self.value);
-                self.value = all[step(at.unwrap_or(0), all.len())].0.clone();
+                self.value = all[step(place, by, all.len())].0.clone();
             }
-            Shape::Many(all) => self.at = step(self.at, all.len()),
+            Shape::Many(all) => self.at = step(self.at, by, all.len()),
             _ => {}
         }
     }
 
     /// The next one, and round at the end.
     pub(super) fn next(&mut self) {
+        let next = self.place().map_or(0, |at| at + 1);
         match &self.plan.shape {
             Shape::Many(_) => self.flip(self.at),
             Shape::One(all) if !all.is_empty() => {
-                let at = all.iter().position(|(value, _)| *value == self.value);
-                self.value = all[at.map_or(0, |at| (at + 1) % all.len())].0.clone();
+                self.value = all[next % all.len()].0.clone();
             }
             _ => {}
         }
@@ -152,9 +153,7 @@ impl Field {
 
     /// Take one of `Many` in or out. They keep the order of the schema.
     pub fn flip(&mut self, at: usize) {
-        let Shape::Many(all) = &self.plan.shape else {
-            return;
-        };
+        let Shape::Many(all) = &self.plan.shape else { return };
         self.at = at;
         let have = self.value.as_array().cloned().unwrap_or_default();
         let new = all.iter().enumerate();
@@ -199,24 +198,26 @@ impl Fields {
         cx: &mut Context<T>,
     ) {
         let given = given.get(&plan.key).cloned().unwrap_or(Value::Null);
-        let types = matches!(
-            plan.shape,
-            Shape::Text | Shape::Query | Shape::Words | Shape::List | Shape::Number | Shape::Icon
-        );
-        let input = input.or_else(|| {
-            types.then(|| {
-                let empty = match shown(&plan.shape, &plan.default) {
-                    text if text.is_empty() => plan.empty.to_string(),
-                    text => format!("{text}, if you leave it empty"),
-                };
+        let empty = match shown(&plan.shape, &plan.default) {
+            text if text.is_empty() => plan.empty.clone(),
+            text => format!("{text}, if you leave it empty").into(),
+        };
+        let types =
+            !matches!(plan.shape, Shape::One(_) | Shape::Many(_) | Shape::Keys | Shape::Press);
+        let input = match input {
+            Some(input) => {
+                input.update(cx, |input, cx| input.set_placeholder(empty, window, cx));
+                Some(input)
+            }
+            None => types.then(|| {
                 cx.new(|cx| {
                     let mut input = InputState::new(window, cx).placeholder(empty);
                     // Unlike a default value, this puts the cursor behind it.
                     input.set_value(shown(&plan.shape, &given), window, cx);
                     input
                 })
-            })
-        });
+            }),
+        };
         if let Some(input) = &input {
             self._changes.push(cx.subscribe_in(input, window, |this, input, event, window, cx| {
                 let did = match event {
@@ -227,24 +228,22 @@ impl Fields {
                 this.did(did, window, cx);
             }));
         }
-        let nothing = given.is_null() && plan.default.is_null();
-        let value = match &plan.shape {
-            Shape::One(all) if nothing => {
-                // A switch without a word is off, and any other choice without
-                // a "not set" is its first one.
-                let has = |wanted: &Value| all.iter().any(|(value, _)| value == wanted);
-                match all.first() {
-                    _ if has(&Value::Null) => Value::Null,
-                    _ if is_switch(all) => json!(false),
-                    first => first.map_or(Value::Null, |(value, _)| value.clone()),
-                }
-            }
-            _ if given.is_null() => plan.default.clone(),
-            _ => given,
+        // A choice that nobody made yet. A switch is off then, and any other one
+        // without a "not set" is at its first value, which counts as edited.
+        let open = match &plan.shape {
+            Shape::One(all) if given.is_null() && plan.default.is_null() => Some(all),
+            _ => None,
+        };
+        let is_first = open.is_some_and(|all| !is_switch(all));
+        let value = match open {
+            Some(all) if is_switch(all) => json!(false),
+            Some(all) if all.iter().any(|(value, _)| value.is_null()) => Value::Null,
+            Some(all) => all.first().map(|(value, _)| value.clone()).unwrap_or_default(),
+            None if given.is_null() => plan.default.clone(),
+            None => given,
         };
         let mut field = Field { plan, input, value, at: 0, before: Value::Null };
-        let chosen = matches!(&field.plan.shape, Shape::One(all) if !is_switch(all)) && nothing;
-        if !chosen {
+        if !is_first {
             field.before = field.now(cx);
         }
         self.all.push(field);
@@ -265,20 +264,17 @@ impl Fields {
     /// Put a text into a field, or a choice to this value.
     pub fn set_text(&mut self, at: usize, text: &str, window: &mut Window, cx: &mut App) {
         let field = &mut self.all[at];
-        match &field.input {
-            Some(input) => {
+        match (&field.input, &field.plan.shape) {
+            (Some(input), _) => {
                 let text = text.to_string();
                 input.update(cx, |input, cx| input.set_value(text, window, cx));
             }
-            None => match &field.plan.shape {
-                Shape::One(all) => {
-                    let known = all.iter().find(|(value, _)| word(value) == text);
-                    if let Some((value, _)) = known {
-                        field.value = value.clone();
-                    }
+            (None, Shape::One(all)) => {
+                if let Some((value, _)) = all.iter().find(|(value, _)| word(value) == text) {
+                    field.value = value.clone();
                 }
-                _ => field.value = json!(text),
-            },
+            }
+            _ => field.value = json!(text),
         }
     }
 
@@ -292,9 +288,7 @@ impl Fields {
 
     /// The field counts only while another one has a certain value.
     pub fn shows(&self, at: usize, cx: &App) -> bool {
-        let Some((other, wanted)) = &self.all[at].plan.only else {
-            return true;
-        };
+        let Some((other, wanted)) = &self.all[at].plan.only else { return true };
         self.find(other).is_some_and(|field| field.word(cx) == *wanted)
     }
 
@@ -311,23 +305,23 @@ impl Fields {
             if field.plan.is_own() || matches!(field.plan.shape, Shape::Keys | Shape::Press) {
                 continue;
             }
-            if !self.shows(at, cx) {
+            let edited = match &field.plan.only {
                 // The user chose something else in its place.
-                let other = field.plan.only.as_ref();
-                let other = other.and_then(|(other, _)| self.find(other));
-                if other.is_some_and(|other| other.is_edited(cx)) {
-                    entry.remove(key);
+                Some((other, _)) if !self.shows(at, cx) => {
+                    if self.find(other).is_some_and(|other| other.is_edited(cx)) {
+                        entry.remove(key);
+                    }
+                    false
                 }
+                _ => field.is_edited(cx),
+            };
+            if !edited {
                 continue;
             }
-            if !field.is_edited(cx) {
-                continue;
-            }
-            let off = matches!(&field.plan.shape, Shape::One(all) if is_switch(all))
-                && field.plan.default.is_null();
+            let switch = matches!(&field.plan.shape, Shape::One(all) if is_switch(all));
             match field.now(cx) {
                 Value::Null => entry.remove(key),
-                Value::Bool(false) if off => entry.remove(key),
+                Value::Bool(false) if switch && field.plan.default.is_null() => entry.remove(key),
                 value => entry.insert(key.clone(), value),
             };
         }
@@ -336,11 +330,11 @@ impl Fields {
     pub fn wrong(&self, at: usize, cx: &App) -> Option<SharedString> {
         let field = &self.all[at];
         let told = self.wrong.iter().find(|(key, _)| *key == field.plan.key);
-        if let Some((_, text)) = told {
-            return Some(text.clone().into());
-        }
-        let missing = self.tried && field.is_missing(cx);
-        missing.then(|| format!("{} is missing", field.plan.label).into())
+        let missing = || {
+            let missing = self.tried && field.is_missing(cx);
+            missing.then(|| format!("{} is missing", field.plan.label))
+        };
+        told.map(|(_, text)| text.clone()).or_else(missing).map(Into::into)
     }
 
     /// Everything that it needs is there. Else go to the first gap.
@@ -357,34 +351,30 @@ impl Fields {
 
     /// The next field that shows, and round at the end.
     pub(super) fn walk(&mut self, by: isize, cx: &App) {
-        let count = self.all.len() as isize;
-        let mut at = self.active as isize;
-        for _ in 0..count {
-            at = (at + by).rem_euclid(count);
-            if self.shows(at as usize, cx) {
-                break;
-            }
-        }
-        self.active = at as usize;
+        let count = self.all.len();
+        let on = |step: usize| {
+            let by = by * step as isize;
+            (self.active as isize + by).rem_euclid(count as isize) as usize
+        };
+        let next = (1..=count).map(on).find(|&at| self.shows(at, cx));
+        self.active = next.unwrap_or(self.active);
         self.asks = None;
         self.follow.set(true);
     }
 
     pub(super) fn go_into(&mut self, input: EntityId) -> bool {
         let is = |field: &Field| field.input.as_ref().map(Entity::entity_id) == Some(input);
-        let at = self.all.iter().position(is);
-        let new = at.filter(|at| *at != self.active);
-        if let Some(at) = new {
+        let at = self.all.iter().position(is).filter(|at| *at != self.active);
+        if let Some(at) = at {
             self.active = at;
             self.asks = None;
         }
-        new.is_some()
+        at.is_some()
     }
 
     /// What Enter does now when it does not send the form.
     pub fn enters(&self) -> Option<&'static str> {
-        let shape = self.field().map(|field| &field.plan.shape);
-        match shape {
+        match self.field().map(|field| &field.plan.shape) {
             _ if self.suggestions.picked.is_some() => Some("Take it"),
             Some(Shape::Keys) => Some("Record a key"),
             Some(Shape::Press) => Some("Try it"),
@@ -403,51 +393,40 @@ impl Fields {
 
     /// What a key does in a form. The same everywhere.
     pub fn key(&mut self, command: Option<Command>, chord: &Chord) -> Did {
-        let plain = chord.mods == Mods::default();
         let at = self.active;
         let picked = self.suggestions.picked;
         let Some(field) = self.all.get(at) else {
-            return match command {
-                Some(Command::Confirm) => Did::Submit,
-                _ => Did::Nothing,
-            };
+            return if command == Some(Command::Confirm) { Did::Submit } else { Did::Nothing };
         };
-        let types = field.input.is_some();
-        let does = matches!(field.plan.shape, Shape::Keys | Shape::Press);
-        match (command, chord.key.as_str()) {
-            (Some(Command::Confirm | Command::Accept), _) if picked.is_some() => {
-                Did::Accept(picked.unwrap_or(0))
+        let shape = &field.plan.shape;
+        let does = matches!(shape, Shape::Keys | Shape::Press);
+        match command {
+            Some(Command::Confirm | Command::Accept) if picked.is_some() => {
+                return Did::Accept(picked.unwrap_or(0));
             }
-            (Some(Command::Confirm), _) if does => Did::Press(at),
-            (Some(Command::Confirm), _) => Did::Submit,
-            (Some(Command::Accept), _) => Did::Go(1),
-            (Some(Command::PreviousPane), _) => Did::Go(-1),
-            (_, "down" | "up") if plain => {
-                let by = if chord.key == "down" { 1 } else { -1 };
-                match self.suggestions.step(by) {
-                    true => Did::Nothing,
-                    false => Did::Go(by),
-                }
-            }
+            Some(Command::Confirm) if does => return Did::Press(at),
+            Some(Command::Confirm) => return Did::Submit,
+            Some(Command::Accept) => return Did::Go(1),
+            Some(Command::PreviousPane) => return Did::Go(-1),
+            _ => {}
+        }
+        let key = if chord.mods == Mods::default() { chord.key.as_str() } else { "" };
+        let by = if matches!(key, "down" | "right") { 1 } else { -1 };
+        match key {
+            "down" | "up" if self.suggestions.step(by) => Did::Nothing,
+            "down" | "up" => Did::Go(by),
             // The signs stand side by side.
-            (_, "left" | "right")
-                if plain && picked.is_some() && field.plan.shape == Shape::Icon =>
-            {
-                let by = if chord.key == "right" { 1 } else { -1 };
+            "left" | "right" if picked.is_some() && *shape == Shape::Icon => {
                 self.suggestions.step(by);
                 Did::Nothing
             }
-            _ if types => Did::Text,
-            (_, "left") if plain => Did::Turn(at, -1),
-            (_, "right") if plain => Did::Turn(at, 1),
-            (_, "space") if plain && does => Did::Press(at),
-            (_, "space") if plain => Did::Next(at),
-            (_, "backspace") if plain && field.plan.shape == Shape::Keys => {
-                let count = field.value.as_array().map_or(0, Vec::len);
-                match count.checked_sub(1) {
-                    Some(last) => Did::Drop(at, last),
-                    None => Did::Nothing,
-                }
+            _ if field.input.is_some() => Did::Text,
+            "left" | "right" => Did::Turn(at, by),
+            "space" if does => Did::Press(at),
+            "space" => Did::Next(at),
+            "backspace" if *shape == Shape::Keys => {
+                let last = field.value.as_array().and_then(|keys| keys.len().checked_sub(1));
+                last.map_or(Did::Nothing, |last| Did::Drop(at, last))
             }
             // The keys of the app sleep while a form is open.
             _ => Did::Nothing,

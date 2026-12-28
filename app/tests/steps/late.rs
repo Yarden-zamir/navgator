@@ -4,6 +4,7 @@ use super::actions::ran;
 use crate::Ui;
 use gpui::{px, size};
 use navgator_app::{
+    choice::Pick,
     platform,
     preview::PreviewEvent,
     shell::{Overlay, Request, Shell},
@@ -328,7 +329,7 @@ pub fn app_fix(ui: &mut Ui) {
     };
     let problem = Problem::new("No folder to look in").fix(fix);
     ui.with(|shell, window, cx| {
-        shell.trouble(problem, window, cx);
+        shell.trouble(problem, cx);
         shell.read_toast(window, cx);
     });
     ui.settle();
@@ -494,10 +495,14 @@ pub fn quit_anyway(ui: &mut Ui) {
 
 fn menu(ui: &mut Ui) -> (Vec<String>, usize) {
     ui.with(|shell, _, _| {
-        let Some(Overlay::Actions(menu)) = &shell.overlay else {
+        let Some(Overlay::Menu(menu)) = &shell.overlay else {
             panic!("the action menu is open");
         };
-        (menu.describe(), menu.at)
+        let rows = menu.shown.iter().map(|at| match &menu.choices[*at].pick {
+            Pick::Action(_) => "-".to_string(),
+            _ => menu.choices[*at].row.label.to_string(),
+        });
+        (rows.collect(), menu.at)
     })
 }
 

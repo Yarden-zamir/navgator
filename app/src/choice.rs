@@ -20,8 +20,6 @@ use std::sync::Arc;
 #[derive(Clone, Debug, PartialEq)]
 pub enum Pick {
     Does(Does),
-    /// Run an action for this item, whatever is selected by now.
-    Run(Arc<Action>, Option<Arc<Item>>),
     /// Set one value of the config, such as `look.theme`.
     Set(&'static str, Value),
     /// Open the settings at this section.
@@ -35,8 +33,10 @@ pub enum Pick {
         off: Option<String>,
         on: Option<String>,
     },
-    /// An action, by its plugin and id, for every selected item.
-    Many(String, String),
+    /// This action for every selected item.
+    Many(Arc<Action>),
+    /// Something with the menu of actions, which stays open.
+    Action(ActionDo),
     /// Select only the item that the keyboard is on.
     One,
     /// Something with a tab of the preview, by its key, while it shows this
@@ -54,6 +54,18 @@ pub enum TabDo {
     Pin,
 }
 
+#[derive(Clone, Debug, PartialEq)]
+pub enum ActionDo {
+    /// Edit the own action with this id, or a new one.
+    Edit(Option<String>),
+    /// Hide an action everywhere, or show it again.
+    Hide(Action, bool),
+    /// Put it before the one above it.
+    MoveUp(Action),
+    /// Show those that are hidden too, or not any more.
+    ShowHidden,
+}
+
 #[derive(Clone, Debug)]
 pub struct Choice {
     pub row: MenuRow,
@@ -65,16 +77,15 @@ pub fn sign(glyph: &str) -> Option<Icon> {
 }
 
 impl Choice {
+    pub fn new(icon: &str, label: impl Into<SharedString>, pick: Pick) -> Self {
+        let row = MenuRow { icon: sign(icon), label: label.into(), ..MenuRow::default() };
+        Self { row, pick }
+    }
+
     fn set(icon: &str, label: &str, key: &'static str, value: Value, on: bool) -> Self {
-        Self {
-            row: MenuRow {
-                icon: sign(icon),
-                label: label.to_string().into(),
-                on,
-                ..MenuRow::default()
-            },
-            pick: Pick::Set(key, value),
-        }
+        let mut choice = Self::new(icon, label.to_string(), Pick::Set(key, value));
+        choice.row.on = on;
+        choice
     }
 
     /// For the `>` search, where a value stands without the name of its menu.
@@ -83,40 +94,25 @@ impl Choice {
         self
     }
 
-    pub fn command(command: Command, ui: &Ui) -> Self {
-        let does = Does::from(command);
-        Self {
-            row: MenuRow {
-                icon: does.icon(),
-                label: does.title(),
-                key: ui.key(&does),
-                ..MenuRow::default()
-            },
-            pick: Pick::Does(does),
-        }
+    /// A command, or an action for an item, whatever is selected by now.
+    pub fn of(does: impl Into<Does>, ui: &Ui) -> Self {
+        let does = does.into();
+        let row = MenuRow {
+            icon: does.icon(),
+            label: does.title(),
+            key: ui.key(&does),
+            ..MenuRow::default()
+        };
+        Self { row, pick: Pick::Does(does) }
     }
 
     /// The same one in a newer list.
     pub fn id(&self) -> SharedString {
         match &self.pick {
             Pick::Does(does) => does.id(),
-            Pick::Run(action, _) => format!("{}/{}", action.plugin, action.id).into(),
+            Pick::Action(ActionDo::Hide(action, _)) => Does::action(action.clone(), None).id(),
             Pick::Set(key, value) => format!("{key}={value}").into(),
             _ => self.row.label.clone(),
-        }
-    }
-
-    pub fn action(action: Action, item: Option<Arc<Item>>, ui: &Ui) -> Self {
-        let action = Arc::new(action);
-        let does = Does::Action(Arc::clone(&action), item.clone());
-        Self {
-            row: MenuRow {
-                icon: does.icon(),
-                label: does.title(),
-                key: ui.key(&does),
-                ..MenuRow::default()
-            },
-            pick: Pick::Run(action, item),
         }
     }
 }
@@ -201,11 +197,11 @@ pub fn commands(
         .iter()
         .filter(|command| matches!(command.place(), Where::Always | Where::List))
         .filter(|command| !hidden.contains(command) && !Command::TABS.contains(command))
-        .map(|&command| Choice::command(command, ui))
+        .map(|&command| Choice::of(command, ui))
         .collect::<Vec<_>>();
     if let Some(item) = item {
         choices.extend(actions.iter().map(|action| {
-            let mut choice = Choice::action(action.clone(), Some(Arc::clone(&item)), ui);
+            let mut choice = Choice::of(Does::action(action.clone(), Some(Arc::clone(&item))), ui);
             choice.row.about = item.name.clone().into();
             choice
         }));
@@ -217,14 +213,8 @@ pub fn commands(
     choices.extend(named(modes(config.look.mode), "Light or dark"));
     choices.extend(named(densities(config.look.density), "Row height"));
     choices.extend(named(sorts(config.list.sort), "Sort by"));
-    choices.extend(Section::ALL.map(|section| Choice {
-        row: MenuRow {
-            icon: sign(section.icon()),
-            label: section.title().into(),
-            about: "Settings".into(),
-            ..MenuRow::default()
-        },
-        pick: Pick::Settings(section),
+    choices.extend(Section::ALL.map(|section| {
+        Choice::new(section.icon(), section.title(), Pick::Settings(section)).about("Settings")
     }));
     let blur = config.app.hide_on_blur;
     choices.push(

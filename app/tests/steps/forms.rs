@@ -9,7 +9,7 @@ fn command(ui: &mut Ui, command: Command) {
 
 fn create_problem(ui: &mut Ui) -> Option<String> {
     ui.with(|shell, _, _| match &shell.overlay {
-        Some(Overlay::Create(sheet)) => sheet.problem.as_ref().map(|problem| problem.title.clone()),
+        Some(Overlay::Form(sheet)) => sheet.problem.as_ref().map(|problem| problem.title.clone()),
         _ => None,
     })
 }
@@ -25,7 +25,7 @@ pub fn action_form(ui: &mut Ui) {
     ui.shot("create");
     ui.keys("down enter");
     let value = ui.with(|shell, _, cx| match &shell.overlay {
-        Some(Overlay::Create(sheet)) => sheet.values(cx)["branch"].clone(),
+        Some(Overlay::Form(sheet)) => sheet.fields.values(cx)["branch"].clone(),
         _ => panic!("the create sheet is open"),
     });
     assert_eq!(value, "feat/lamps", "the suggestion went into the field");
@@ -64,19 +64,19 @@ pub fn create_smart_and_tab(ui: &mut Ui) {
     assert_eq!(ui.above(), "create");
     let active_id = |ui: &mut Ui| {
         ui.with(|shell, _, _| match &shell.overlay {
-            Some(Overlay::Create(sheet)) => sheet.action.id.clone(),
+            Some(Overlay::Form(sheet)) => sheet.job.action.id.clone(),
             _ => String::new(),
         })
     };
     let smart_text = |ui: &mut Ui| {
         ui.with(|shell, _, cx| match &shell.overlay {
-            Some(Overlay::Create(sheet)) => sheet.fields.all[0].text(cx),
+            Some(Overlay::Form(sheet)) => sheet.fields.all[0].text(cx),
             _ => String::new(),
         })
     };
     let outlook = |ui: &mut Ui| {
         ui.with(|shell, _, _| match &shell.overlay {
-            Some(Overlay::Create(sheet)) => sheet.outlook.result.clone(),
+            Some(Overlay::Form(sheet)) => sheet.outlook.result.clone(),
             _ => String::new(),
         })
     };
@@ -110,7 +110,7 @@ pub fn dependent_field(ui: &mut Ui) {
     ui.keys("cmd-n");
     let shown = |ui: &mut Ui| {
         ui.with(|shell, _, cx| match &shell.overlay {
-            Some(Overlay::Create(sheet)) => {
+            Some(Overlay::Form(sheet)) => {
                 (1..sheet.fields.all.len()).filter(|&at| sheet.fields.shows(at, cx)).count()
             }
             _ => 0,
@@ -124,7 +124,7 @@ pub fn dependent_field(ui: &mut Ui) {
     ui.keys("down");
     ui.text("x");
     let values = ui.with(|shell, _, cx| match &shell.overlay {
-        Some(Overlay::Create(sheet)) => sheet.values(cx),
+        Some(Overlay::Form(sheet)) => sheet.fields.values(cx),
         _ => panic!("the create sheet is open"),
     });
     assert_eq!((values["branch"].as_str(), values["remote"].as_str()), ("y", "originx"));
@@ -133,7 +133,7 @@ pub fn dependent_field(ui: &mut Ui) {
 /// Which field of the create sheet has the keyboard.
 fn at(ui: &mut Ui) -> usize {
     ui.with(|shell, _, _| match &shell.overlay {
-        Some(Overlay::Create(sheet)) => sheet.fields.active,
+        Some(Overlay::Form(sheet)) => sheet.fields.active,
         _ => panic!("the create sheet is open"),
     })
 }
@@ -143,7 +143,7 @@ pub fn past_the_suggestions(ui: &mut Ui) {
     ui.keys("down");
     let picked = |ui: &mut Ui| {
         ui.with(|shell, _, _| match &shell.overlay {
-            Some(Overlay::Create(sheet)) => sheet.fields.suggestions.picked,
+            Some(Overlay::Form(sheet)) => sheet.fields.suggestions.picked,
             _ => None,
         })
     };
@@ -156,7 +156,7 @@ pub fn past_the_suggestions(ui: &mut Ui) {
     assert_eq!((at(ui), picked(ui)), (1, None));
     let kind = |ui: &mut Ui| {
         ui.with(|shell, _, _| match &shell.overlay {
-            Some(Overlay::Create(sheet)) => sheet.action.id.clone(),
+            Some(Overlay::Form(sheet)) => sheet.job.action.id.clone(),
             _ => String::new(),
         })
     };
@@ -175,7 +175,7 @@ pub fn a_kind_remembers(ui: &mut Ui) {
     ui.text("y");
     let remote = |ui: &mut Ui| {
         ui.with(|shell, _, cx| match &shell.overlay {
-            Some(Overlay::Create(sheet)) => sheet.values(cx).get("from").cloned(),
+            Some(Overlay::Form(sheet)) => sheet.fields.values(cx).get("from").cloned(),
             _ => None,
         })
     };

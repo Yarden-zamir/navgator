@@ -5,7 +5,7 @@ mod frame;
 mod shapes;
 
 pub use frame::{dots, edge, eyes};
-pub use shapes::Shapes;
+pub use shapes::{Presses, Shapes};
 
 use crate::ui::Ui;
 use gpui::{hsla, point, px, rgb, App, BoxShadow, FontWeight, Hsla, Pixels};
@@ -78,14 +78,10 @@ fn color(color: Color) -> Hsla {
 fn font(name: &str) -> &'static str {
     static NAMES: Mutex<BTreeSet<&'static str>> = Mutex::new(BTreeSet::new());
     let mut names = NAMES.lock().expect("no thread panics with the lock");
-    match names.get(name) {
-        Some(known) => known,
-        None => {
-            let name: &'static str = Box::leak(name.to_string().into_boxed_str());
-            names.insert(name);
-            name
-        }
+    if !names.contains(name) {
+        names.insert(name.to_string().leak());
     }
+    names.get(name).expect("it is there now")
 }
 
 impl Palette {
@@ -155,14 +151,18 @@ impl Palette {
         px(self.card_radius)
     }
 
+    /// Quiet text in a row. On a `bright` one, the selection at full strength,
+    /// it is quiet beside the other text there.
+    pub fn quiet(&self, bright: bool) -> Hsla {
+        if bright {
+            self.select_ink.opacity(0.85)
+        } else {
+            self.muted
+        }
+    }
+
     pub fn hard_shadow(&self, offset: f32, color: Hsla) -> Vec<BoxShadow> {
-        vec![BoxShadow {
-            color,
-            offset: point(px(offset), px(offset)),
-            blur_radius: px(0.),
-            spread_radius: px(0.),
-            inset: false,
-        }]
+        shadow(color, offset, offset, 0.)
     }
 
     /// The shadow under menus and dialogs.
@@ -170,38 +170,33 @@ impl Palette {
         match self.shadow {
             Shadow::None => Vec::new(),
             Shadow::Hard => self.hard_shadow(self.shadow_offset + 1., self.shade),
-            Shadow::Soft => vec![BoxShadow {
-                color: gpui::black().opacity(if self.dark { 0.45 } else { 0.16 }),
-                offset: point(px(0.), px(8.)),
-                blur_radius: px(28.),
-                spread_radius: px(0.),
-                inset: false,
-            }],
+            Shadow::Soft => {
+                let color = gpui::black().opacity(if self.dark { 0.45 } else { 0.16 });
+                shadow(color, 0., 8., 28.)
+            }
         }
     }
 
     /// A readable color of a hue, for icons and words.
     pub fn hue(&self, hue: f32) -> Hsla {
-        if self.dark {
-            hsla(hue, 0.55, 0.74, 1.)
-        } else {
-            hsla(hue, 0.6, 0.33, 1.)
-        }
+        let (strength, light) = if self.dark { (0.55, 0.74) } else { (0.6, 0.33) };
+        hsla(hue, strength, light, 1.)
     }
 
     pub fn tone(&self, tone: Tone) -> Hsla {
-        match tone {
-            Tone::Plain => self.ink,
-            Tone::Quiet => self.muted,
-            Tone::Accent => self.accent,
-            Tone::Bad | Tone::Red => self.error_ink,
-            Tone::Good | Tone::Green => self.hue(140. / 360.),
-            Tone::Wait | Tone::Yellow => self.hue(42. / 360.),
-            Tone::Orange => self.hue(24. / 360.),
-            Tone::Cyan => self.hue(188. / 360.),
-            Tone::Blue => self.hue(215. / 360.),
-            Tone::Purple => self.hue(275. / 360.),
-        }
+        let degrees = match tone {
+            Tone::Plain => return self.ink,
+            Tone::Quiet => return self.muted,
+            Tone::Accent => return self.accent,
+            Tone::Bad | Tone::Red => return self.error_ink,
+            Tone::Good | Tone::Green => 140.,
+            Tone::Wait | Tone::Yellow => 42.,
+            Tone::Orange => 24.,
+            Tone::Cyan => 188.,
+            Tone::Blue => 215.,
+            Tone::Purple => 275.,
+        };
+        self.hue(degrees / 360.)
     }
 
     /// Bring the component library, which draws text fields and Markdown, in
@@ -236,6 +231,11 @@ impl Palette {
             colors.scrollbar_thumb_hover = palette.muted;
         });
     }
+}
+
+fn shadow(color: Hsla, x: f32, y: f32, blur: f32) -> Vec<BoxShadow> {
+    let (offset, blur_radius) = (point(px(x), px(y)), px(blur));
+    vec![BoxShadow { color, offset, blur_radius, spread_radius: px(0.), inset: false }]
 }
 
 /// Light or dark, as the config and the system say.

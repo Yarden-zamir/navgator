@@ -445,7 +445,7 @@ fn a_change_holds_for_one_for_some_or_for_all(ui: &mut Ui) {
     shot(ui, "level");
     // Only for this one: the others go back.
     let [_, (like, name), _] = ui.host.levels(&tidepool);
-    ui.with(|shell, window, cx| shell.move_for(&Level::Item, "", window, cx));
+    ui.with(|shell, _, cx| shell.move_for(&Level::Item, "", cx));
     ui.settle();
     assert_eq!(ui.host.layout(&tidepool).0, Level::Item);
     assert!(ui.host.config().preview.top.is_empty());
@@ -453,7 +453,7 @@ fn a_change_holds_for_one_for_some_or_for_all(ui: &mut Ui) {
     // The next one starts there, and goes wider.
     drop(ui, "looks/code", Drop::Before(0));
     assert_eq!(ui.host.layout(&tidepool).0, Level::Item);
-    ui.with(|shell, window, cx| shell.move_for(&like, &name, window, cx));
+    ui.with(|shell, _, cx| shell.move_for(&like, &name, cx));
     ui.settle();
     assert_eq!(ui.host.layout(&tidepool).0, like);
     assert!(ui.tabs().starts_with("Code README "), "{}", ui.tabs());
@@ -595,7 +595,7 @@ fn rows_of_one_item_change_at_once(ui: &mut Ui) {
         ui.settle();
     };
     shift(ui, false, To::First { below: false });
-    ui.with(|shell, window, cx| shell.move_for(&Level::Item, "", window, cx));
+    ui.with(|shell, _, cx| shell.move_for(&Level::Item, "", cx));
     ui.settle();
     shift(ui, false, To::Last { below: true });
     assert_eq!(below(ui), "*README");

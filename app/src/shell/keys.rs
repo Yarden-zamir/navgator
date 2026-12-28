@@ -19,10 +19,8 @@ impl Shell {
             if window.window_handle() != mine {
                 return;
             }
-            let handled = this
-                .update(cx, |this, cx| this.on_key(&event.keystroke, window, cx))
-                .unwrap_or(false);
-            if handled {
+            let took = this.update(cx, |this, cx| this.on_key(&event.keystroke, window, cx));
+            if took.unwrap_or(false) {
                 cx.stop_propagation();
             }
         })
@@ -46,51 +44,41 @@ impl Shell {
                 return self.list.update(cx, |list, cx| list.edit_key(&chords[0], window, cx));
             }
             let search = self.list.read(cx).search.clone();
-            let took = search.update(cx, |search, cx| search.on_key(&chords[0], window, cx));
-            if took {
+            if search.update(cx, |search, cx| search.on_key(&chords[0], window, cx)) {
                 return true;
             }
         }
-        let place = if list { Where::List } else { Where::Preview };
-        if self.is_for_text(place, &chords, window, cx) {
-            return false;
-        }
-        match self.bound(place, &chords, cx) {
+        match self.bound(if list { Where::List } else { Where::Preview }, &chords, cx) {
+            Some(Bound::Command(Command::Copy)) if self.is_for_text(window, cx) => false,
+            // Commands have no tree; there the arrows move in the text.
+            Some(Bound::Command(Command::Fold | Command::LookInside))
+                if self.list.read(cx).choice().is_some() =>
+            {
+                false
+            }
             Some(Bound::Command(command)) => {
-                // Commands have no tree; there the arrows move in the text.
-                let text = matches!(command, Command::Fold | Command::LookInside)
-                    && self.list.read(cx).choice().is_some();
-                if !text {
-                    self.command(command, window, cx);
-                }
-                !text
+                self.command(command, window, cx);
+                true
             }
             Some(Bound::Action(id)) => {
                 self.start_named(&id, window, cx);
                 true
             }
             Some(Bound::Off) => false,
-            None if !list && self.types_on(keystroke, window, cx) => true,
-            None if !list && self.preview_of(self.pane).read(cx).takes_keys(window, cx) => false,
-            None if !list => self.preview_key(&chords[0], window, cx),
-            None => false,
+            None if list => false,
+            None => {
+                self.types_on(keystroke, window, cx)
+                    || !self.preview_of(self.pane).read(cx).takes_keys(window, cx)
+                        && self.preview_key(&chords[0], window, cx)
+            }
         }
     }
 
     /// A page has its own Copy, and so has a text with a selection.
-    fn is_for_text(
-        &self,
-        place: Where,
-        chords: &[Chord],
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> bool {
-        if !matches!(self.bound(place, chords, cx), Some(Bound::Command(Command::Copy))) {
-            return false;
-        }
-        if place == Where::List {
-            let input = self.list.read(cx).search.read(cx).input.clone();
-            return !input.read(cx).selected_value().is_empty();
+    fn is_for_text(&self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        if self.pane == PaneId::List {
+            let search = self.list.read(cx).search.read(cx);
+            return !search.input.read(cx).selected_value().is_empty();
         }
         self.preview_of(self.pane).read(cx).has_page_focus(cx)
             || TextSelection::has_selection(window, cx)
@@ -104,12 +92,9 @@ impl Shell {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
-        let held = keystroke.modifiers;
-        let text = keystroke.key_char.clone();
-        let text = text.filter(|text| !text.trim().is_empty() && !text.contains(char::is_control));
-        let (Some(text), false) = (text, held.platform || held.control || held.function) else {
-            return false;
-        };
+        let text = keystroke.key_char.clone().filter(|text| !text.trim().is_empty());
+        let types = keys::types(keystroke) && !keystroke.modifiers.function;
+        let Some(text) = text.filter(|_| types) else { return false };
         if self.preview_of(self.pane).read(cx).has_page_focus(cx) {
             return false;
         }
@@ -118,18 +103,14 @@ impl Shell {
         true
     }
 
-    pub(super) fn bound(
-        &self,
-        place: Where,
-        chords: &[Chord],
-        cx: &Context<Self>,
-    ) -> Option<Bound> {
+    fn bound(&self, place: Where, chords: &[Chord], cx: &Context<Self>) -> Option<Bound> {
         let keymap = &Ui::get(cx).keymap;
         chords.iter().find_map(|chord| keymap.find(place, chord)).cloned()
     }
 
     /// The arrows scroll the preview. A website takes them itself.
     fn preview_key(&mut self, chord: &Chord, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let preview = self.preview_of(self.pane).clone();
         let lines = match chord.to_string().as_str() {
             "up" => -2.,
             "down" => 2.,
@@ -137,15 +118,13 @@ impl Shell {
             "pagedown" => 20.,
             "cmd+up" => -1e6,
             "cmd+down" => 1e6,
-            "left" | "right" => {
-                let by = if chord.key == "left" { -1 } else { 1 };
-                let preview = self.preview_of(self.pane).clone();
+            side @ ("left" | "right") => {
+                let by = if side == "left" { -1 } else { 1 };
                 preview.update(cx, |preview, cx| preview.turn(by, cx));
                 return true;
             }
             _ => return false,
         };
-        let preview = self.preview_of(self.pane).clone();
         preview.update(cx, |preview, cx| preview.scroll_by(lines, window, cx));
         true
     }
@@ -157,56 +136,47 @@ impl Shell {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
-        let took = match &self.overlay {
+        let (place, took) = match &self.overlay {
             Some(Overlay::Settings(page)) => {
-                let page = page.clone();
-                Some(page.update(cx, |page, cx| page.on_key(chords, window, cx)))
+                let took = page.clone().update(cx, |page, cx| page.on_key(chords, window, cx));
+                (Where::Menu, took)
             }
-            Some(Overlay::Actions(menu)) => menu
-                .editor
-                .clone()
-                .map(|editor| editor.update(cx, |editor, cx| editor.on_key(chords, window, cx))),
-            _ => None,
+            Some(Overlay::Menu(menu)) => match menu.editor().cloned() {
+                Some(editor) => {
+                    let took = editor.update(cx, |editor, cx| editor.on_key(chords, window, cx));
+                    (Where::Form, took)
+                }
+                None => (Where::Menu, Took::No),
+            },
+            Some(Overlay::Form(_)) => (Where::Form, Took::No),
+            _ => (Where::Menu, Took::No),
         };
-        if let Some(took) = took {
-            match took {
-                Took::Yes => return true,
-                Took::Text => return false,
-                Took::No => {}
-            }
+        if took != Took::No {
+            return took == Took::Yes;
         }
-        let place = match &self.overlay {
-            Some(Overlay::Form(_) | Overlay::Create(_)) => Where::Form,
-            Some(Overlay::Actions(menu)) if menu.editor.is_some() => Where::Form,
-            _ => Where::Menu,
-        };
         let command = match self.bound(place, chords, cx) {
             Some(Bound::Command(command)) => Some(command),
             _ => None,
         };
-        match command {
-            Some(Command::Back) => {
-                self.back(window, cx);
-                return true;
+        match (command, &self.overlay) {
+            // These work in every dialog.
+            (
+                Some(
+                    command @ (Command::Back
+                    | Command::Leave
+                    | Command::Bigger
+                    | Command::Smaller
+                    | Command::NormalSize),
+                ),
+                _,
+            ) => self.command(command, window, cx),
+            (_, Some(Overlay::Form(_))) => return self.form_key(command, &chords[0], window, cx),
+            (_, Some(Overlay::Menu(_))) => {
+                self.menu_key(command, keystroke, &chords[0], window, cx);
             }
-            Some(Command::Leave) => {
-                self.dismiss(false, window, cx);
-                return true;
-            }
-            Some(Command::Bigger | Command::Smaller | Command::NormalSize) => {
-                self.command(command.expect("it is one of these"), window, cx);
-                return true;
-            }
-            _ => {}
+            _ => self.dialog_key(command, &chords[0], window, cx),
         }
-        if let Some(Overlay::Form(_) | Overlay::Create(_)) = self.overlay {
-            return self.form_key(command, &chords[0], window, cx);
-        }
-        if let Some(Overlay::Actions(_)) = self.overlay {
-            return self.action_menu_key(command, keystroke, &chords[0], window, cx);
-        }
-        self.menu_key(command, keystroke, &chords[0], window, cx);
-        // Nothing below a menu takes keys.
+        // Nothing below a dialog takes keys.
         true
     }
 }

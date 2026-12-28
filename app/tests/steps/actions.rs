@@ -1,5 +1,8 @@
 use crate::Ui;
-use navgator_app::shell::{settings::Editor, Overlay, Request, Section};
+use navgator_app::{
+    choice::ActionDo,
+    shell::{settings::Editor, Overlay, Request, Section},
+};
 use navgator_core::{
     config::FILE,
     item::ItemId,
@@ -43,9 +46,7 @@ pub fn menu(ui: &mut Ui) {
 
 fn editor<R>(ui: &mut Ui, read: impl FnOnce(&Editor) -> R) -> R {
     ui.with(|shell, _, cx| match &shell.overlay {
-        Some(Overlay::Actions(menu)) => {
-            read(menu.editor.as_ref().expect("the editor is open").read(cx))
-        }
+        Some(Overlay::Menu(menu)) => read(menu.editor().expect("the editor is open").read(cx)),
         _ => panic!("the action menu is open"),
     })
 }
@@ -124,8 +125,8 @@ rank = 7
         } else {
             ui.keys("cmd-e");
             ui.with(|shell, _, cx| match &shell.overlay {
-                Some(Overlay::Actions(menu)) => {
-                    let editor = menu.editor.clone().expect("the editor");
+                Some(Overlay::Menu(menu)) => {
+                    let editor = menu.editor().cloned().expect("the editor");
                     editor.update(cx, |editor, cx| editor.remove(cx));
                 }
                 _ => panic!("the menu is open"),
@@ -147,7 +148,7 @@ pub fn action_editor_and_plugins(ui: &mut Ui) {
     ui.keys("enter");
     let editing = |ui: &mut Ui| {
         ui.with(|shell, _, _| match &shell.overlay {
-            Some(Overlay::Actions(menu)) => menu.editor.is_some(),
+            Some(Overlay::Menu(menu)) => menu.editor().is_some(),
             _ => false,
         })
     };
@@ -219,7 +220,8 @@ pub fn action_editor_and_plugins(ui: &mut Ui) {
             .cloned()
             .expect("second plugin action")
     });
-    ui.with(|shell, window, cx| shell.move_plugin_action_up(&second_plugin, window, cx));
+    let up = ActionDo::MoveUp(second_plugin.clone());
+    ui.with(|shell, window, cx| shell.do_action(up, window, cx));
     ui.settle();
     assert!(
         ui.host
@@ -229,7 +231,8 @@ pub fn action_editor_and_plugins(ui: &mut Ui) {
             .is_some(),
         "move up writes rank override"
     );
-    ui.with(|shell, window, cx| shell.toggle_hide_plugin_action(&first_plugin, true, window, cx));
+    let hide = ActionDo::Hide(first_plugin.clone(), true);
+    ui.with(|shell, window, cx| shell.do_action(hide, window, cx));
     ui.settle();
     assert!(
         ui.host
@@ -368,9 +371,9 @@ pub fn make(ui: &mut Ui) {
     };
     let sheet = |ui: &mut Ui| {
         ui.with(|shell, _, cx| match &shell.overlay {
-            Some(Overlay::Create(sheet)) => (
-                sheet.item.as_ref().map(|item| item.name.clone()),
-                sheet.action.id.clone(),
+            Some(Overlay::Form(sheet)) => (
+                sheet.job.item.as_ref().map(|item| item.name.clone()),
+                sheet.job.action.id.clone(),
                 sheet.fields.all[0].text(cx),
             ),
             _ => panic!("the sheet shows"),

@@ -35,17 +35,14 @@ impl Page {
             Control::None | Control::Themes => return None,
             Control::Choice { all, on } => {
                 let (all, on) = (all.clone(), *on);
-                let values = all.iter().enumerate();
-                let values = values
-                    .map(|(index, (label, _))| (index.to_string(), label.to_string()))
-                    .collect::<Vec<_>>();
+                let labels = all.iter().map(|(label, _)| label.clone()).collect::<Vec<_>>();
                 let turn = move |by: isize, window: &mut Window, cx: &mut gpui::App| {
                     let act = all[(on as isize + by) as usize].1.clone();
                     let _ = this.update(cx, |this, cx| this.press(at, &act, window, cx));
                 };
                 div()
                     .flex_none()
-                    .child(segments(300 + at, &values, &on.to_string(), ui, turn))
+                    .child(segments(300 + at, &labels, Some(on), ui, turn))
                     .into_any_element()
             }
             Control::Switch { on, turn } => {
@@ -136,7 +133,7 @@ impl Page {
                 .border_color(if on { palette.accent } else { gpui::transparent_black() })
                 .rounded(palette.card_corner())
                 .cursor(CursorStyle::PointingHand)
-                .child(sample(&Palette::new(theme, palette.dark), ui))
+                .child(sample(&Palette::new(theme, palette.dark)))
                 .child(
                     div()
                         .truncate()

@@ -52,7 +52,7 @@ pub fn no_row(ui: &mut Ui) {
     ui.with(|shell, window, cx| shell.request(Request::Actions(path), window, cx));
     ui.settle();
     let about = ui.with(|shell, _, _| match &shell.overlay {
-        Some(Overlay::Actions(menu)) => menu.item.name.clone(),
+        Some(Overlay::Menu(menu)) => menu.acting.as_ref().expect("actions").item.name.clone(),
         _ => "nothing".to_string(),
     });
     assert_eq!(about, "gravel", "and not the first row");
@@ -166,7 +166,7 @@ pub fn stop(ui: &mut Ui) {
     ui.settle();
     assert_eq!(ui.above(), "many", "so many need a yes");
     ui.keys("enter");
-    assert_eq!(ui.above(), "batch");
+    assert_eq!(ui.above(), "progress");
     ui.shot("batch");
     let began = ran(ui).len();
     assert!(began < 8, "some wait for their turn");
@@ -230,7 +230,7 @@ pub fn changed_action_asks(ui: &mut Ui) {
     ui.effects();
     own(ui, "rm", ask);
     let first = ui.with(|shell, _, _| match &shell.overlay {
-        Some(Overlay::Actions(menu)) => menu.describe()[menu.at].clone(),
+        Some(Overlay::Menu(menu)) => menu.choices[menu.shown[menu.at]].row.label.to_string(),
         _ => "no menu".to_string(),
     });
     assert_eq!(first, "Mine rm", "it says what it does now");
