@@ -155,17 +155,11 @@ pub(super) fn favicon<T>(
     use_it: impl Fn(&[u8]) -> Result<T, Miss>,
 ) -> Result<T, Miss> {
     let page = get(&address::web(site).ok_or(Miss::Gone)?)?;
-    let private = address::is_private(&page.from);
-    let mut wanted = links(&String::from_utf8_lossy(&page.bytes), px);
-    wanted.push("/favicon.ico".to_string());
     let mut miss = Miss::Gone;
-    for url in wanted.iter().filter_map(|link| page.from.join(link).ok()) {
-        let bytes = if url.scheme() == "data" {
-            data(&url)
-        } else if address::is_private(&url) && !private {
-            continue;
-        } else {
-            get(&url).map(|got| got.bytes)
+    for url in wanted(&page.from, &String::from_utf8_lossy(&page.bytes), px) {
+        let bytes = match url.scheme() {
+            "data" => data(&url),
+            _ => get(&url).map(|got| got.bytes),
         };
         match bytes.and_then(|bytes| use_it(&bytes)) {
             Err(Miss::Gone) => {}
@@ -174,6 +168,18 @@ pub(super) fn favicon<T>(
         }
     }
     Err(miss)
+}
+
+/// The icons of a page, best first. A public one must not lead into the own
+/// network.
+fn wanted(page: &Url, html: &str, px: u32) -> Vec<Url> {
+    let mut links = links(html, px);
+    links.push("/favicon.ico".to_string());
+    let icons = links.iter().filter_map(|link| page.join(link).ok());
+    let may = |url: &Url| {
+        url.scheme() == "data" || address::is_private(page) || !address::is_private(url)
+    };
+    icons.filter(may).collect()
 }
 
 /// A picture that is written into its address.
@@ -276,6 +282,25 @@ pub(super) mod tests {
             <link rel="icon" type="image/svg+xml" href="/logo.svg" /><link rel="icon"><link"##;
         let best = ["/logo.svg", "/big.png?a=1&b=2", "/touch.png", "/small.png", "/dark.svg"];
         assert_eq!(links(html, 32), best);
+    }
+
+    #[test]
+    fn a_public_page_names_no_icon_in_the_own_network() {
+        let html = "<link rel=icon href=http://192.168.1.1/x.svg><link rel=icon href=data:,x>";
+        let icons = |page: &str| {
+            let icons = wanted(&url(page), html, 32).into_iter();
+            icons.map(String::from).collect::<Vec<_>>()
+        };
+        let own = "https://tides.example.com/favicon.ico";
+        assert_eq!(icons("https://tides.example.com/map"), ["data:,x", own]);
+        let router = ["http://192.168.1.1/x.svg", "data:,x", "http://router/favicon.ico"];
+        assert_eq!(icons("http://router/"), router);
+    }
+
+    #[test]
+    fn a_huge_file_is_not_loaded() {
+        let (address, _) = server(|_| ("200 OK", "x".repeat(3_000_001)));
+        assert_eq!(get(&url(&address)).err(), Some(Miss::Gone));
     }
 
     #[test]
