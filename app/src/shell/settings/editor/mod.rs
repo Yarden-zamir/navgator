@@ -315,15 +315,16 @@ impl Filled for Editor {
     }
 
     fn press(&mut self, at: usize, _: &mut Window, cx: &mut Context<Self>) {
-        let is_keys = self.fields.all[at].plan.shape == Shape::Keys;
         match self.fields.asks.take() {
-            Some(Ask::Taken(taken)) if is_keys => self.add_key(taken.chord, taken.owners),
-            None if is_keys => {
+            _ if self.fields.all[at].plan.shape != Shape::Keys => {
+                self.problem = self.try_it(cx).err();
+            }
+            Some(Ask::Taken(taken)) => self.add_key(taken.chord, taken.owners),
+            Some(Ask::Press) => {}
+            None => {
                 self.problem = None;
                 self.fields.asks = Some(Ask::Press);
             }
-            _ if is_keys => {}
-            _ => self.problem = self.try_it(cx).err(),
         }
         cx.emit(EditorEvent::Focus);
     }
