@@ -1,13 +1,10 @@
 use super::*;
-use crate::{
-    files::paths::entries,
-    world::{cannot, Mac},
-};
+use crate::world::{cannot, Mac};
 use navgator_core::{
     starter::{valid_id, FOLDER},
     world::Place,
 };
-use std::{collections::HashSet, fs::DirEntry, sync::Arc};
+use std::{collections::HashSet, fs, io::ErrorKind, sync::Arc};
 
 struct Unavailable(Info);
 
@@ -44,13 +41,23 @@ pub fn find(world: &Mac) -> Vec<Arc<dyn Plugin>> {
 }
 
 pub(crate) fn discover(root: &Path) -> Vec<Arc<dyn Plugin>> {
-    let entries = match entries(root) {
+    let error = |error| broken(root, cannot("list", root)(error));
+    let entries = match fs::read_dir(root) {
         Ok(entries) => entries,
-        Err(error) => return vec![broken(root, cannot("list", root)(error))],
+        Err(none) if none.kind() == ErrorKind::NotFound => return vec![],
+        Err(other) => return vec![error(other)],
     };
     let mut plugins = Vec::new();
     let mut dirs = Vec::new();
-    for path in entries.iter().map(DirEntry::path) {
+    for entry in entries {
+        // The others still load.
+        let path = match entry {
+            Ok(entry) => entry.path(),
+            Err(other) => {
+                plugins.push(error(other));
+                continue;
+            }
+        };
         match path.metadata() {
             Ok(meta) if meta.is_dir() => dirs.push(path),
             Ok(_) => (),

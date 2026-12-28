@@ -4,7 +4,7 @@ use crate::git::{
     kept::KEPT,
 };
 use navgator_core::plugin::values;
-use std::os::unix::fs::symlink;
+use std::os::unix::fs::{symlink, PermissionsExt};
 
 const REEF: &str = "refs/heads/feat/reef";
 const PULL: &str = "refs/pull/7/head";
@@ -422,6 +422,37 @@ fn commits_without_a_branch_stay_after_the_worktree() {
     kept::keep(&at.repo(), &[commondir.with_file_name("")]).expect_err("the same");
     at.desk.rename("commondir", &commondir);
     assert!(gone(&other).contains(&last[2]));
+}
+
+/// Git leaves out what it cannot read of a log, and says nothing. What only that
+/// log leads to would go without a word.
+#[test]
+fn a_log_that_git_cannot_read_still_counts() {
+    let at = Project::new();
+    let lost = |name: &str| {
+        let tree = at.tree(name);
+        at.desk.git(&tree, "checkout -q --detach");
+        let only = at.desk.commit(&tree, name);
+        at.desk.git(&tree, &format!("checkout -q {name}"));
+        at.desk.remove(&tree);
+        (only, at.path.join(format!(".git/worktrees/tidepool.{name}/logs/HEAD")))
+    };
+    // The last line broke off behind its two ids, as after a crash.
+    let (only, log) = lost("broken");
+    let text = at.desk.read(&log);
+    let line = text.lines().find(|line| line.split(' ').nth(1) == Some(&only)).expect("its line");
+    at.desk.write(&log, &line[..90]);
+    let say = prune(&at.repo()).expect("forgotten").say;
+    assert!(say.contains(&only), "{say}");
+    assert_eq!(at.desk.id(&at.path, &format!("{KEPT}/{only}")), only);
+
+    let (only, log) = lost("closed");
+    let mode = |mode| fs::set_permissions(&log, fs::Permissions::from_mode(mode)).expect("ours");
+    mode(0o000);
+    let problem = prune(&at.repo()).expect_err("nobody can say what goes");
+    assert!(problem.to_string().contains("logs/HEAD"), "{problem}");
+    mode(0o600);
+    assert!(prune(&at.repo()).expect("forgotten").say.contains(&only));
 }
 
 /// Its logs are no files, and git writes none when the config says so.

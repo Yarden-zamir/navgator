@@ -332,6 +332,20 @@ mod tests {
         clone(&Settings::default(), None, &ask, &Cancel::default(), &say)
     }
 
+    /// Another program can take the name while the clone still loads.
+    #[test]
+    fn a_folder_that_came_meanwhile_stays() {
+        let desk = Desk::new();
+        let path = desk.path("tidepool");
+        let work = |new: &Path| {
+            fs::create_dir_all(new)?;
+            Ok(fs::create_dir(&path)?)
+        };
+        let failed = fill(&path, work).expect_err("it is taken");
+        assert!(failed.cause.contains("is already there"), "{}", failed.cause);
+        assert_eq!(fs::read_dir(desk.path("")).expect("the desk").count(), 1, "only theirs");
+    }
+
     #[test]
     fn an_address_can_be_short_or_a_page() {
         let page = "https://github.com/acorn/tidepool";

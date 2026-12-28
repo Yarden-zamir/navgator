@@ -7,6 +7,8 @@ use super::{
 };
 use std::{
     collections::BTreeSet,
+    fs,
+    io::ErrorKind,
     path::{Path, PathBuf},
 };
 
@@ -27,8 +29,11 @@ pub fn keep(repo: &Repo, going: &[PathBuf]) -> Result<Option<String>, Failed> {
             Head::Detached(id) => id,
             Head::Branch(_) => String::new(),
         };
-        // Its own log, and with it those of all branches.
-        let ids = list(gitdir, &["--no-walk", "--ignore-missing", "--stdin", "--reflog"], &head)?;
+        // Its own log, and with it those of all branches. Git says nothing about
+        // what it cannot read there, so its file counts too.
+        let mut known = logged(&gitdir.join("logs/HEAD"))?;
+        known.extend(Some(head).filter(|id| !id.is_empty()));
+        let ids = list(gitdir, &["--no-walk", "--ignore-missing", "--stdin", "--reflog"], &known)?;
         only.extend(ids.lines().map(str::to_string));
     }
     // What a branch, a tag or a log leads to is safe, with all below it.
@@ -55,9 +60,8 @@ pub fn keep(repo: &Repo, going: &[PathBuf]) -> Result<Option<String>, Failed> {
 /// The last commits of what `ids` lead to, but no ref and no log that counts in
 /// this git folder.
 fn beyond(gitdir: &Path, ids: &BTreeSet<String>) -> Result<BTreeSet<String>, Failed> {
-    let ids = Vec::from_iter(ids.iter().map(String::as_str)).join("\n");
     let args = ["--parents", "--ignore-missing", "--stdin", "--not", "--all", "--reflog"];
-    let list = list(gitdir, &args, &ids)?;
+    let list = list(gitdir, &args, ids)?;
     let (mut found, mut below) = (BTreeSet::new(), BTreeSet::new());
     for line in list.lines() {
         let mut ids = line.split(' ').map(str::to_string);
@@ -67,9 +71,26 @@ fn beyond(gitdir: &Path, ids: &BTreeSet<String>) -> Result<BTreeSet<String>, Fai
     Ok(&found - &below)
 }
 
+/// The ids in the file of a log. Each line starts with the commit before and the
+/// one after. A repo with reftable has no such file.
+fn logged(log: &Path) -> Result<BTreeSet<String>, Failed> {
+    let text = match fs::read(log) {
+        Ok(text) => text,
+        Err(error) if error.kind() == ErrorKind::NotFound => return Ok(BTreeSet::new()),
+        Err(error) => return Err(format!("Cannot read {}: {error}", log.display()).into()),
+    };
+    let text = String::from_utf8_lossy(&text);
+    // The start of a branch has only zeros.
+    let is_id = |id: &&str| id.len() >= 40 && id.bytes().all(|b| b.is_ascii_hexdigit());
+    let ids = text.lines().flat_map(|line| line.split(' ').take(2));
+    Ok(ids.filter(is_id).map(str::to_string).collect())
+}
+
 /// Ask only this git folder. Git would look for another one when it is broken,
 /// and nobody would hear that its log is missing.
-fn list(gitdir: &Path, args: &[&str], ids: &str) -> Result<String, Failed> {
+fn list(gitdir: &Path, args: &[&str], ids: &BTreeSet<String>) -> Result<String, Failed> {
+    // An empty line would end the list.
+    let ids = Vec::from_iter(ids.iter().map(String::as_str)).join("\n");
     let only_it = ["--git-dir=.", "rev-list", "--single-worktree"];
-    Git::at(gitdir).given(ids).read(&[&only_it, args].concat())
+    Git::at(gitdir).given(&ids).read(&[&only_it, args].concat())
 }

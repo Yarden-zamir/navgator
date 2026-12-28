@@ -121,7 +121,12 @@ fn arguments(id: &str) -> Option<&'static [&'static str]> {
 
 /// The path as the user writes it: `~` is the home folder.
 pub(crate) fn full_path(path: &str) -> PathBuf {
-    paths::full(path).unwrap_or_else(|| PathBuf::from(path))
+    match path.strip_prefix('~') {
+        Some(rest) if rest.is_empty() || rest.starts_with('/') => {
+            paths::home().join(rest.trim_start_matches('/'))
+        }
+        _ => PathBuf::from(path),
+    }
 }
 
 /// An app from its bundle id, name or path.

@@ -154,6 +154,14 @@ fn the_host_follows_the_disk() {
     wait("the new one", || mac.has(&other.join("tide")) && source().problem.is_none());
     desk.git(&other, "init -q later");
     wait("it is watched again", || mac.has(&other.join("later")));
+
+    // Another folder takes its name at once, so the source never goes.
+    desk.git(".", "init -q spare/fresh");
+    desk.rename("other", "gone");
+    desk.rename("spare", "other");
+    wait("the new folder", || mac.has(&other.join("fresh")) && !mac.has(&other.join("later")));
+    desk.git(&other, "init -q after");
+    wait("a change in the new folder", || mac.has(&other.join("after")));
 }
 
 /// `worktrees = "~/trees/{name}/{branch}"` puts them outside of every source.

@@ -35,14 +35,23 @@ type Said = Result<Option<String>>;
 
 /// The program that reads the output ended, as `head` does. It is an error for
 /// a script, and nobody has to read about it.
-fn has_no_reader(error: &(dyn std::error::Error + 'static)) -> bool {
-    let error = error.downcast_ref::<std::io::Error>();
-    error.is_some_and(|error| error.kind() == ErrorKind::BrokenPipe)
+#[derive(Debug)]
+struct NoReader;
+
+impl std::fmt::Display for NoReader {
+    fn fmt(&self, out: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        out.write_str("nobody reads the output")
+    }
 }
+
+impl std::error::Error for NoReader {}
 
 /// `println!`, which fails and never panics when the reader left.
 fn say(text: &str) -> Result<()> {
-    Ok(writeln!(std::io::stdout(), "{text}")?)
+    writeln!(std::io::stdout(), "{text}").map_err(|error| match error.kind() {
+        ErrorKind::BrokenPipe => NoReader.into(),
+        _ => error.into(),
+    })
 }
 
 const HELP: &str = "Usage: navgator list [QUERY] [--json|--tsv]
@@ -88,7 +97,7 @@ fn main() -> ExitCode {
     match said.and_then(|text| text.map_or(Ok(()), |text| say(&text))) {
         Ok(()) => ExitCode::SUCCESS,
         Err(e) => {
-            if !has_no_reader(&*e) {
+            if !e.is::<NoReader>() {
                 tell!("navgator: {e}");
             }
             ExitCode::FAILURE

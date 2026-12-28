@@ -475,6 +475,18 @@ fn text_never_shows_the_id_of_something_else() {
     assert!(h.ok("list --tsv").contains("acorn:c\trepo\tOdd one"));
 }
 
+/// The app can end while it reads the question. That is no reader that left.
+#[test]
+fn an_app_that_ends_in_the_middle_is_named() {
+    let home = Home::new();
+    fs::create_dir_all(home.path("cache")).unwrap();
+    let server = UnixListener::bind(home.path("cache/app.sock")).unwrap();
+    thread::spawn(move || drop(server.accept().unwrap()));
+    // More than fits into a socket.
+    let out = home.exec("pick $(head -c 200000 /dev/zero | tr '\\0' a)");
+    assert!(!out.status.success() && !said(&out).trim().is_empty(), "{}", said(&out));
+}
+
 #[test]
 fn a_reader_that_left_is_no_crash() {
     let h = Home::new();
