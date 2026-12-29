@@ -165,6 +165,11 @@ impl Host {
         }
     }
 
+    /// Something changed for the sources of this plugin alone.
+    pub fn refresh_plugin(self: &Arc<Self>, id: &str) {
+        self.look(&[], false, |found, _| found.source.plugin == id);
+    }
+
     /// Look at everything, also where a plugin thinks that it knows enough.
     pub fn renew(self: &Arc<Self>) {
         self.look(&[], true, |_, _| true);
@@ -300,17 +305,30 @@ impl Host {
     /// Search beyond the lists, for example on GitHub. What it finds joins the
     /// catalog until the next search. An empty text ends the search.
     pub fn search(self: &Arc<Self>, text: &str) {
+        self.search_in(text, true);
+    }
+
+    /// Without `far`, only the plugins that answer in a moment look.
+    pub fn search_in(self: &Arc<Self>, text: &str, far: bool) {
+        let plugins = self.all_plugins();
+        let asks = |source: &Source| {
+            let mut infos = plugins.iter().map(|(info, _)| info);
+            infos.any(|info| info.id == source.plugin && (far || info.near))
+        };
         let mut state = self.state.held();
         let sources = state.found.iter().map(|found| found.source.clone());
         let mut sources = sources.collect::<Vec<_>>();
-        sources.retain(|source| !text.is_empty() && self.plugin(&source.plugin).is_some());
+        sources.retain(|source| !text.is_empty() && asks(source));
         let live = &mut state.live;
         live.cancel.cancel();
         live.cancel = Cancel::default();
         live.turn += 1;
         live.open = sources.len();
         let (turn, cancel) = (live.turn, live.cancel.clone());
-        let had = text.is_empty() && !std::mem::take(&mut live.items).is_empty();
+        // Nobody replaces what a source brought that is not asked now.
+        let had = live.items.len();
+        live.items.retain(|_, (from, ..)| sources.iter().any(|source| source.name() == from));
+        let had = live.items.len() < had;
         drop(state);
         if had {
             self.later();

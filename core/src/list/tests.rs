@@ -3,6 +3,7 @@ use crate::{
     catalog::{build, Mark, Marks},
     config::Rule,
     item::{Item, Tier},
+    memory::NOW,
 };
 
 fn item(kind: &str, name: &str, parent: &str, changed: i64) -> Item {
@@ -177,4 +178,66 @@ fn a_hidden_child_never_stands_for_its_repo() {
     let all = ["moon-phase", "main", "dst-offset"];
     assert_eq!(row(&all, ""), (None, "tidepool".to_string()), "nothing to unfold");
     assert_eq!(row(&all, "tidepool").0, Some(true), "a search can still show them");
+}
+
+/// Apps on a shelf, clips on another, beside a repo.
+fn shelves() -> Catalog {
+    let mut items = Vec::new();
+    for (shelf, word, names) in [
+        ("Apps", kind::APP, ["Tide", "Moon"]),
+        ("Clipboard", kind::CLIP, ["zebra", "tide at noon"]),
+    ] {
+        let id = ItemId::new(shelf);
+        items.push(Item::new(id.clone(), kind::SHELF, shelf));
+        for (at, name) in names.into_iter().enumerate() {
+            let mut item = Item::new(ItemId::new(format!("{shelf}:{name}")), word, name);
+            item.parent = Some(id.clone());
+            item.changed = Some(NOW - at as i64);
+            items.push(item);
+        }
+    }
+    items.push(Item::new(ItemId::path("/a/acorn"), kind::REPO, "acorn"));
+    let named = |item: &Item| {
+        let clip = item.id.as_str().starts_with("Clip");
+        if clip {
+            "clips"
+        } else {
+            "code"
+        }
+    };
+    let items = items.iter().map(|item| (named(item), item));
+    build(items, &Marks::new(), &[], NOW)
+}
+
+fn shown(catalog: &Catalog, ask: &Ask) -> Vec<(usize, String)> {
+    let view = View::of(catalog, ask);
+    let rows = view.rows.iter().filter_map(|row| match row {
+        Row::Item(row) => Some((row.depth, catalog.entries[row.entry].item.name.clone())),
+        _ => None,
+    });
+    rows.collect()
+}
+
+#[test]
+fn a_shelf_waits_at_the_top_and_steps_aside_for_a_search() {
+    let catalog = shelves();
+    let mut ask = Ask { sort: Sort::Name, now: NOW, ..Ask::default() };
+    let names = |ask: &Ask| {
+        let rows = shown(&catalog, ask).into_iter();
+        rows.map(|(depth, name)| format!("{depth} {name}")).collect::<Vec<_>>()
+    };
+    assert_eq!(names(&ask), ["0 Apps", "0 Clipboard", "0 acorn"]);
+    ask.open.insert(ItemId::new("Clipboard"), true);
+    assert_eq!(
+        names(&ask),
+        ["0 Apps", "0 Clipboard", "1 zebra", "1 tide at noon", "0 acorn"],
+        "the newest copy first, whatever the order of the list"
+    );
+    ask.open.clear();
+    ask.text = "tide".to_string();
+    assert_eq!(names(&ask), ["0 Tide", "0 tide at noon"]);
+    ask.text = "in:clips".to_string();
+    assert_eq!(names(&ask), ["0 zebra", "0 tide at noon"]);
+    ask.text = "clipboard".to_string();
+    assert_eq!(names(&ask)[0], "0 Clipboard", "the shelf has a name too");
 }

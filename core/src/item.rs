@@ -49,12 +49,24 @@ impl fmt::Display for ItemId {
 pub mod kind {
     /// Only holds other items, such as an owner folder.
     pub const GROUP: &str = "group";
+    /// Holds things of one sort, such as the apps of this Mac. It stays folded
+    /// at the top of the list, and a search looks through it as if it was not
+    /// there.
+    pub const SHELF: &str = "shelf";
     pub const REPO: &str = "repo";
     pub const WORKTREE: &str = "worktree";
     /// A branch without a checkout.
     pub const BRANCH: &str = "branch";
     pub const FOLDER: &str = "folder";
     pub const FILE: &str = "file";
+    pub const APP: &str = "app";
+    /// Something that the user copied.
+    pub const CLIP: &str = "clip";
+
+    /// Enter unfolds it, and what is done with it would be for all it holds.
+    pub fn only_holds(kind: &str) -> bool {
+        matches!(kind, GROUP | SHELF)
+    }
 }
 
 /// Words for `Item::flags`, which `is:` finds.
@@ -72,6 +84,10 @@ pub mod flag {
     /// A fork without a push since it was made.
     pub const UNTOUCHED: &str = "untouched";
     pub const TEMPLATE: &str = "template";
+    /// An app that runs now.
+    pub const RUNNING: &str = "running";
+    /// The user wants it to stay, so it comes first on its shelf.
+    pub const KEPT: &str = "kept";
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]

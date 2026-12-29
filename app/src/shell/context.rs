@@ -141,7 +141,7 @@ impl Shell {
         ];
         let places = places.into_iter().flatten().map(|one| Choice::of(one, ui)).collect();
         let marks = match target.kind.as_str() {
-            kind::GROUP => Vec::new(),
+            kind::GROUP | kind::SHELF => Vec::new(),
             _ => {
                 commands([Command::EditTags, Command::EditNote, Command::Rename, Command::Hide], ui)
             }

@@ -362,7 +362,7 @@ impl Shell {
             let first = self.actions.first().map(|action| action.label.as_str());
             let label = match target.kind.as_str() {
                 _ if self.is_picking() => Some("Give the path to the shell"),
-                kind::GROUP => Some("Fold or unfold"),
+                kind::GROUP | kind::SHELF => Some("Fold or unfold"),
                 _ => first,
             };
             hints.extend(label.map(|label| hint(Command::Open, label)));

@@ -45,11 +45,15 @@ What the app does in detail, by number:
 
 - Shift with Up, Down or a click selects a range, Cmd with a click one more or one less. Enter, the actions, tags, Copy path and Hide are then for all of them. Only actions that each of them has and that ask for no values are offered. One question comes before something that cannot be undone or opens more than 6, four run at a time, and one message tells the end. A search, an arrow or Esc selects one again.
 
+- A shelf holds things of one sort, such as the apps, the clipboard and the recent files. Shelves stay folded at the top, in the order of their sources, and their newest thing comes first, whatever the order of the list. A search looks through a shelf as if it was not there. Enter only unfolds it.
+
 ## Search
 
 14. A finished filter becomes a chip. Backspace in the empty field removes the last one.
 15. The arrow keys belong to the completions while there are any. A filter that is only begun does not filter yet.
 16. Fewer than 8 results in the lists for 3 or more letters, or for an `@owner`, ask the sources for more, 300 ms after the last key. The sources get the whole search with its filters and quotes. A hidden panel asks nothing; the same search goes on when it shows. The header shows that it runs. The results of the last question stay until the new ones are there. `is:dirty` asks for a look at old checkouts and never searches on GitHub.
+- A source that is `near`, such as Spotlight, is asked for each search of 3 or more letters, also when the lists hold enough.
+- `app.jumps` has more keys from everywhere, each with its search, such as `"ctrl+alt+v" = "in:clipboard"`. The same key again hides the panel. `navgator-app search TEXT` does it from a script.
 17. `>` finds commands, the actions of the selected item and the values of the settings.
 18. A search without a result says so and offers ways on.
 
@@ -85,6 +89,15 @@ What the app does in detail, by number:
 27. A failure shows what did not happen, why, and buttons that fix it.
 
 - An action that a plugin finds after the selection takes its place at once. When the user had time to read the others, it goes to the end, so that no key and no row changes its meaning.
+
+## Launcher
+
+- `launcher` brings the apps of this Mac, `clipboard` what the user copied and `finder` every file. Each is a source like any other, and off until the config has it.
+- An app opens without waiting: the panel goes at once, however long the app takes.
+- What a password manager marks as secret is never kept, and nothing copied in one. The history is in the folder of the user's notes, which only they can read. A clip that is forgotten is gone from every file. Its previews are `private` and never reach the disk.
+- A paste goes to the app that had the keyboard before, as soon as the panel is gone. Without the permission of macOS it stays a copy, and says so.
+- Where Spotlight is off, `finder` reads the list of names that Tinycast keeps, and looks itself at the Desktop, Documents and Downloads, where new files land. It then finds names only, not what is in a file. It never crawls the disk.
+- Spotlight gets 1.2 seconds for each question. Files that the user opened themselves come first. Copies of one file, such as in many worktrees, count as one.
 
 ## Settings
 

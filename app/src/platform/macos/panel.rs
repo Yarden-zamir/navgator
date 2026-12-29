@@ -19,6 +19,12 @@ fn native_window(window: &Window) -> Option<Retained<NSWindow>> {
 }
 
 static OFFSCREEN: AtomicBool = AtomicBool::new(false);
+static UP: AtomicBool = AtomicBool::new(false);
+
+/// The panel is on the screen, from any thread.
+pub(super) fn is_up() -> bool {
+    UP.load(Ordering::SeqCst)
+}
 
 /// Tests call this first: from then on nothing here moves, shows or hides a
 /// window, starts a program or touches the clipboard, so a test can never
@@ -36,6 +42,7 @@ pub fn bring_up(window: &mut Window, cx: &mut App) {
     if is_offscreen() {
         return;
     }
+    UP.store(true, Ordering::SeqCst);
     place(window, cx);
     window.activate_window();
 }
@@ -98,6 +105,7 @@ pub fn hide(window: &Window) {
             app.hide(None);
         }
     }
+    UP.store(false, Ordering::SeqCst);
 }
 
 #[cfg(test)]

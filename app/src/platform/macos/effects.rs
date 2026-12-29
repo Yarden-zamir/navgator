@@ -1,6 +1,6 @@
 //! What an action asks of the system: open an address, copy, run a program.
 
-use super::{panel::is_offscreen, process::cache_folder};
+use super::{panel::is_offscreen, paste, process::cache_folder};
 use gpui::{App, ClipboardItem};
 use navgator_core::{plugin::Effect, problem::Problem};
 use objc2::rc::autoreleasepool;
@@ -54,6 +54,17 @@ pub fn perform(
             cx.write_to_clipboard(ClipboardItem::new_string(text));
             done(Ok(String::new()));
         }
+        Effect::Hand { what, paste } => done(paste::hand(&what, paste)),
+        // It can take an app many seconds to start, and the panel must not wait
+        // for that. The plugin looked whether the app is there.
+        Effect::OpenUrl(url) if url.starts_with("file://") && url.ends_with(".app/") => {
+            done(Ok(String::new()));
+            std::thread::spawn(move || {
+                if let Err(problem) = open(&url) {
+                    eprintln!("navgator-app: {problem}");
+                }
+            });
+        }
         // macOS can hold up a start until the user allows it, and the program
         // may run as long as it likes. So it gets a thread of its own, and only
         // this thread waits for it: quitting the app leaves it alone.
@@ -75,7 +86,7 @@ fn run(effect: &Effect, terminal: Option<Vec<String>>) -> Result<(), Problem> {
         }
         Effect::OpenUrl(url) => open(url),
         // `perform` and the shell did these.
-        Effect::Copy(_) | Effect::Action(_) => Ok(()),
+        Effect::Copy(_) | Effect::Hand { .. } | Effect::Action(_) => Ok(()),
     }
 }
 

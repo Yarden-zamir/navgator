@@ -53,6 +53,14 @@ pub struct Info {
     /// shows the last known list.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub slow: bool,
+    /// It answers a search from this Mac within a moment, so it is always asked
+    /// and not only when the lists hold little.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub near: bool,
+    /// Its previews show what the user may want to forget again, such as
+    /// something copied. They are never kept on the disk.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub private: bool,
     /// Its items are files, so it wants to hear when some of them change. All
     /// others look again from time to time.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
@@ -416,6 +424,13 @@ impl Outcome {
 pub enum Effect {
     OpenUrl(String),
     Copy(String),
+    /// Put it on the clipboard, and with `paste` also into the app that had the
+    /// keyboard before.
+    Hand {
+        what: Hand,
+        #[serde(default)]
+        paste: bool,
+    },
     /// Run a program without a window of ours. It may run as long as it likes,
     /// also when the app is gone.
     Launch {
@@ -435,6 +450,17 @@ pub enum Effect {
     /// It has a plugin, an id and values; [`crate::host::Host::complete`] adds
     /// the fields, so the user sees the form with these values in it.
     Action(Box<Action>),
+}
+
+/// What can go to another app.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum Hand {
+    Text(String),
+    /// These files themselves, by their paths.
+    Files(Vec<String>),
+    /// The picture in this PNG file, not the file.
+    Picture(String),
 }
 
 /// The creators of git that other plugins hand over to, and their fields.

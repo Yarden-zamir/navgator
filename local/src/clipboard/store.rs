@@ -1,0 +1,218 @@
+//! The things that the user copied, on the disk of this Mac and nowhere else.
+
+use navgator_core::{
+    problem::Problem,
+    world::{Place, World},
+};
+use serde::{Deserialize, Serialize};
+use std::{
+    fs::{self, OpenOptions},
+    io::Write,
+    os::unix::fs::{DirBuilderExt, OpenOptionsExt},
+    path::{Path, PathBuf},
+};
+
+const FILE: &str = "clipboard/clips.json";
+const FOLDER: &str = "clipboard";
+/// The oldest ones go first, but never one that the user keeps.
+const MOST: usize = 500;
+const MOST_PICTURES: usize = 100;
+const DAYS: i64 = 90;
+/// Longer texts are files that someone copied by accident.
+pub const LONGEST: usize = 512 * 1024;
+pub const LARGEST: usize = 24 << 20;
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum Body {
+    Text(String),
+    Files(Vec<String>),
+    /// The name of a PNG file in our folder, and its size.
+    Picture {
+        name: String,
+        width: u32,
+        height: u32,
+    },
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Clip {
+    /// It says nothing about what is in it, because other files name it.
+    pub id: String,
+    /// Unix seconds.
+    pub at: i64,
+    /// The app where it was copied: a bundle id or a path.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub from: Option<String>,
+    #[serde(default)]
+    pub kept: bool,
+    pub body: Body,
+}
+
+#[derive(Default, Serialize, Deserialize)]
+pub struct Store {
+    /// The newest first.
+    pub clips: Vec<Clip>,
+    /// The user does not want it to look for now.
+    #[serde(default)]
+    pub paused: bool,
+    #[serde(default)]
+    next: u64,
+}
+
+impl Store {
+    pub fn read(world: &dyn World) -> Result<Self, Problem> {
+        let Some(text) = world.read(Place::User, FILE)? else {
+            return Ok(Self::default());
+        };
+        serde_json::from_str(&text)
+            .map_err(|error| Problem::new("Cannot read what you copied").because(error))
+    }
+
+    pub fn write(&self, world: &dyn World) -> Result<(), Problem> {
+        let text = serde_json::to_string(self)
+            .map_err(|error| Problem::new("Cannot save what you copied").because(error))?;
+        world.write(Place::User, FILE, &text)
+    }
+
+    pub fn get(&self, id: &str) -> Option<&Clip> {
+        self.clips.iter().find(|clip| clip.id == id)
+    }
+
+    fn id(&mut self, now: i64) -> String {
+        self.next += 1;
+        format!("{now:x}-{:x}", self.next)
+    }
+
+    /// What was copied before comes to the front and stays the same clip.
+    pub fn put(&mut self, body: Body, from: Option<String>, at: i64) {
+        let old = self.clips.iter().position(|clip| clip.body == body);
+        let clip = match old {
+            Some(old) => {
+                let clip = self.clips.remove(old);
+                Clip { at, from, ..clip }
+            }
+            None => Clip { id: self.id(at), at, from, kept: false, body },
+        };
+        self.clips.insert(0, clip);
+    }
+
+    /// Add old ones of another app, where nothing newer is the same.
+    pub fn take_in(&mut self, clips: impl IntoIterator<Item = Clip>) -> usize {
+        let before = self.clips.len();
+        for mut clip in clips {
+            if self.clips.iter().any(|have| have.body == clip.body) {
+                continue;
+            }
+            clip.id = self.id(clip.at);
+            self.clips.push(clip);
+        }
+        self.clips.sort_by_key(|clip| std::cmp::Reverse(clip.at));
+        self.clips.len() - before
+    }
+
+    /// Let go of what is too old or too much.
+    pub fn trim(&mut self, now: i64) {
+        let (mut all, mut pictures) = (0, 0);
+        self.clips.retain(|clip| {
+            all += 1;
+            let picture = matches!(clip.body, Body::Picture { .. });
+            pictures += usize::from(picture);
+            clip.kept
+                || all <= MOST
+                    && now - clip.at < DAYS * 86_400
+                    && (!picture || pictures <= MOST_PICTURES)
+        });
+    }
+
+    /// The files of pictures that no clip has any more.
+    pub fn sweep(&self, folder: &Path) {
+        let used = |name: &str| {
+            self.clips
+                .iter()
+                .any(|clip| matches!(&clip.body, Body::Picture { name: own, .. } if own == name))
+        };
+        for entry in fs::read_dir(folder).into_iter().flatten().flatten() {
+            let name = entry.file_name().to_string_lossy().into_owned();
+            if name.ends_with(".png") && !used(&name) {
+                // It tries again after the next copy.
+                let _ = fs::remove_file(entry.path());
+            }
+        }
+    }
+}
+
+pub fn folder(user: &Path) -> PathBuf {
+    user.join(FOLDER)
+}
+
+/// Make the folder, for the user alone.
+pub fn prepare(folder: &Path) -> std::io::Result<()> {
+    let mut options = fs::DirBuilder::new();
+    options.recursive(true).mode(0o700).create(folder)
+}
+
+/// Save a picture under a name that is the same for the same picture.
+pub fn save_picture(folder: &Path, png: &[u8]) -> std::io::Result<String> {
+    use std::hash::{DefaultHasher, Hash, Hasher};
+    let mut hash = DefaultHasher::new();
+    png.hash(&mut hash);
+    let name = format!("{:016x}-{:x}.png", hash.finish(), png.len());
+    let path = folder.join(&name);
+    if !path.exists() {
+        prepare(folder)?;
+        let part = path.with_extension("part");
+        let mut options = OpenOptions::new();
+        let mut file = options.write(true).create(true).truncate(true).mode(0o600).open(&part)?;
+        file.write_all(png)?;
+        fs::rename(part, path)?;
+    }
+    Ok(name)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn text(text: &str) -> Body {
+        Body::Text(text.to_string())
+    }
+
+    #[test]
+    fn a_second_copy_moves_to_the_front() {
+        let mut store = Store::default();
+        for (at, word) in ["tide", "moon", "tide"].into_iter().enumerate() {
+            store.put(text(word), None, at as i64);
+        }
+        let bodies = store.clips.iter().map(|clip| &clip.body).collect::<Vec<_>>();
+        assert_eq!(bodies, [&text("tide"), &text("moon")]);
+        assert_eq!(store.clips[0].at, 2);
+        assert_ne!(store.clips[0].id, store.clips[1].id);
+    }
+
+    #[test]
+    fn what_the_user_keeps_never_goes() {
+        let mut store = Store::default();
+        store.put(text("old and kept"), None, 0);
+        store.clips[0].kept = true;
+        store.put(text("old"), None, 1);
+        let now = (DAYS + 1) * 86_400;
+        for at in 0..=MOST as i64 {
+            store.put(text(&at.to_string()), None, now + at);
+        }
+        store.trim(now + MOST as i64);
+        assert_eq!(store.clips.len(), MOST + 1);
+        assert_eq!(store.clips.last().map(|clip| &clip.body), Some(&text("old and kept")));
+    }
+
+    #[test]
+    fn old_ones_come_in_once() {
+        let mut store = Store::default();
+        store.put(text("tide"), None, 50);
+        let old =
+            |at, word| Clip { id: String::new(), at, from: None, kept: false, body: text(word) };
+        assert_eq!(store.take_in([old(9, "tide"), old(60, "moon"), old(3, "moon")]), 1);
+        assert_eq!(store.clips[0].body, text("moon"));
+        assert!(!store.clips[0].id.is_empty());
+    }
+}

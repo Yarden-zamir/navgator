@@ -333,6 +333,57 @@ fn a_world_may_run_each_job_at_once() {
 }
 
 #[test]
+fn only_a_near_source_is_always_asked() {
+    let mut near = fake("near", &["shell"]);
+    near.info.near = true;
+    let config = format!("{ONE}[[sources]]\nplugin = \"near\"\n");
+    let scene = Scene::new(&config, [fake("fake", &["reef"]), near]);
+    let asked = |far: bool| {
+        scene.fakes.iter().for_each(|fake| {
+            fake.looks();
+        });
+        scene.host.search_in("whale", far);
+        scene.work();
+        [0, 1].map(|at| scene.fakes[at].looks())
+    };
+    assert_eq!(asked(false), [0, 1]);
+    assert_eq!(asked(true), [1, 1]);
+    assert_eq!(scene.names(), ["reef", "shell", "whale"]);
+}
+
+#[test]
+fn a_far_find_leaves_when_only_near_sources_are_asked() {
+    let mut near = fake("near", &["shell"]);
+    near.info.near = true;
+    near.waits = true;
+    let config = format!("{ONE}[[sources]]\nplugin = \"near\"\n");
+    let scene = Scene::new(&config, [fake("fake", &["reef"]), near]);
+    scene.host.search_in("whale", true);
+    assert_eq!(scene.names(), ["reef", "whale"]);
+    scene.host.search_in("whales", false);
+    assert_eq!(scene.names(), ["reef"]);
+}
+
+#[test]
+fn a_private_preview_never_reaches_the_disk() {
+    let mut private = fake("private", &["shell"]);
+    private.info.private = true;
+    let scene = Scene::new(ONE, [fake("fake", &["reef"]), private]);
+    let item = item("reef");
+    let tabs = scene.host.all_tabs(&item);
+    for tab in &tabs {
+        scene.host.preview(&item, tab, |_| {});
+    }
+    scene.work();
+    let known = |host: &Host| {
+        let known = tabs.iter().filter(|tab| host.known_preview(&item, tab).is_some());
+        known.map(|tab| tab.plugin.clone()).collect::<Vec<_>>()
+    };
+    assert_eq!(known(&scene.host), ["fake", "private"]);
+    assert_eq!(known(&scene.again()), ["fake"]);
+}
+
+#[test]
 fn an_opened_branch_does_not_outlive_its_use() {
     let scene = Scene::new(ONE, [fake("fake", &["reef", "tide"])]);
     let branch = Item { parent: Some(id("reef")), ..Item::new(id("whale"), kind::BRANCH, "whale") };

@@ -388,7 +388,7 @@ impl ListPane {
         let entry = &self.catalog.entries[row.entry];
         // A search unfolds by itself. That must not change what Enter opens.
         let by_hand = self.ask.open.get(&entry.item.id) == Some(&true);
-        if row.open.is_none() || by_hand || entry.item.kind == kind::GROUP {
+        if row.open.is_none() || by_hand || kind::only_holds(&entry.item.kind) {
             return None;
         }
         let is_worktree = |at: &usize| self.item_of(*at).kind == kind::WORKTREE;
@@ -439,7 +439,7 @@ impl ListPane {
     /// The item of a row that can be one of several. A group is not: what is
     /// done with it would be for all that it holds.
     fn single_at(&self, at: usize) -> Option<ItemId> {
-        let item = self.item_at(at).filter(|item| item.kind != kind::GROUP);
+        let item = self.item_at(at).filter(|item| !kind::only_holds(&item.kind));
         item.map(|item| item.id.clone())
     }
 

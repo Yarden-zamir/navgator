@@ -232,6 +232,7 @@ impl Shell {
         match request {
             Request::Toggle if self.visible => self.dismiss(false, window, cx),
             Request::Show | Request::Toggle => self.show(window, cx),
+            Request::Search(text) => self.jump(&text, window, cx),
             Request::Settings => self.command(Command::Settings, window, cx),
             Request::Actions(path) => {
                 self.near(path, window, cx);
@@ -262,6 +263,25 @@ impl Shell {
             Request::Open { id, answer } => self.open_from_outside(&id, answer, window, cx),
             Request::Quit => self.quit(window, cx),
         }
+    }
+
+    /// Show the panel with this search. The same key again hides it.
+    fn jump(&mut self, text: &str, window: &mut Window, cx: &mut Context<Self>) {
+        // A form or a run goes on, and keeps the panel.
+        if self.overlay.is_some() {
+            return self.show(window, cx);
+        }
+        // With a space, the filter is finished and becomes a chip.
+        let text = format!("{} ", text.trim());
+        let same = self.list.read(cx).ask.text.trim() == text.trim();
+        if self.visible && same {
+            return self.dismiss(true, window, cx);
+        }
+        self.no_make();
+        self.show(window, cx);
+        self.focus(PaneId::List, window, cx);
+        self.set_search(&text, window, cx);
+        self.list.update(cx, |list, cx| list.to_top(cx));
     }
 
     /// Open an item as Enter does, once the plugins know what they can do with

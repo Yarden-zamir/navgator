@@ -4,7 +4,7 @@
 use crate::{
     catalog::Catalog,
     config::Sort,
-    item::{kind, ItemId},
+    item::{flag, kind, ItemId},
     query::{Query, Test},
     rank::{self, Match, Word},
 };
@@ -156,6 +156,11 @@ fn fitting(
         if !owns[at] && catalog.above(at).any(|above| owns[above]) {
             *fit = None;
         }
+        // A shelf is in the way of a search, unless the search is for it.
+        let shelf = catalog.entries[at].item.kind == kind::SHELF;
+        if shelf && !query.is_empty() && (words.is_empty() || !owns[at]) {
+            *fit = None;
+        }
     }
     fits
 }
@@ -194,20 +199,29 @@ impl List<'_> {
         for &at in order.iter().rev() {
             self.branches[at] = self.branch(at);
         }
-        let mut first = self.catalog.roots.clone();
-        if !self.ask.group {
-            // A group can hold groups, such as company/team/repo.
-            let mut open = std::mem::take(&mut first);
-            while let Some(at) = open.pop() {
-                let entry = &self.catalog.entries[at];
-                match entry.item.kind == kind::GROUP {
-                    true => open.extend(&entry.children),
-                    false => first.push(at),
-                }
+        let mut first = Vec::new();
+        // A group can hold groups, such as company/team/repo.
+        let mut open = self.catalog.roots.clone();
+        while let Some(at) = open.pop() {
+            let entry = &self.catalog.entries[at];
+            let through = match entry.item.kind.as_str() {
+                kind::GROUP => !self.ask.group,
+                kind::SHELF => self.searching && self.fits[at].is_none(),
+                _ => false,
+            };
+            match through {
+                true => open.extend(&entry.children),
+                false => first.push(at),
             }
         }
         first.retain(|at| self.branches[*at].score.is_some());
-        for at in self.sorted(first, self.by_score) {
+        let mut first = self.sorted(first, self.by_score);
+        if !self.searching {
+            // Always in the same place, in the order of the sources.
+            let is_shelf = |at: usize| self.catalog.entries[at].item.kind == kind::SHELF;
+            first.sort_by_key(|&at| if is_shelf(at) { at } else { usize::MAX });
+        }
+        for at in first {
             self.node(at, 0, rows);
         }
     }
@@ -235,7 +249,20 @@ impl List<'_> {
         }
     }
 
+    fn is_on_shelf(&self, at: usize) -> bool {
+        let entries = &self.catalog.entries;
+        entries[at].parent.is_some_and(|at| entries[at].item.kind == kind::SHELF)
+    }
+
     fn sorted(&self, mut items: Vec<usize>, by_score: bool) -> Vec<usize> {
+        // Nobody looks for what they copied last by its name.
+        if !by_score && items.iter().all(|&at| self.is_on_shelf(at)) {
+            items.sort_by_key(|&at| {
+                let entry = &self.catalog.entries[at];
+                Reverse((entry.boost, entry.item.is(flag::KEPT), entry.item.recent()))
+            });
+            return items;
+        }
         let key = |at: usize| {
             let entry = &self.catalog.entries[at];
             let worth = if by_score { self.branches[at].score } else { Some(entry.boost) };

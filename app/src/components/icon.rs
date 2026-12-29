@@ -79,7 +79,7 @@ fn app_name(app: &str) -> &str {
 pub fn item_icon(item: &Item, plain: Option<Hsla>, ui: &Ui) -> Div {
     let of_kind = match item.kind.as_str() {
         kind::REPO => "\u{f401}",
-        kind::GROUP => "\u{f07c}",
+        kind::GROUP | kind::SHELF => "\u{f07c}",
         kind::WORKTREE => "\u{e725}",
         kind::BRANCH => "\u{f0c2}",
         kind::FOLDER => "\u{f07b}",

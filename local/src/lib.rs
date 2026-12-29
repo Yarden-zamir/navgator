@@ -5,15 +5,18 @@
 
 pub mod address;
 pub mod apps;
+pub mod clipboard;
 pub mod dev;
 pub mod external;
 pub mod files;
+pub mod finder;
 pub mod first;
 pub mod folders;
 pub mod git;
 pub mod github;
 mod html;
 pub mod icons;
+pub mod launcher;
 pub mod run;
 pub mod watch;
 pub mod web;
@@ -39,6 +42,9 @@ pub fn plugins(world: &Arc<world::Mac>) -> Vec<Arc<dyn Plugin>> {
         Arc::new(web::Web::default()),
         Arc::new(dev::Dev::default()),
         Arc::new(apps::Apps::new(Arc::clone(world) as _)),
+        Arc::new(launcher::Launcher::default()),
+        Arc::new(clipboard::Clipboard::open(world)),
+        Arc::new(finder::Finder::default()),
     ];
     plugins.extend(external::find(world));
     plugins
@@ -55,11 +61,14 @@ pub fn start_with(world: Arc<world::Mac>) -> Arc<Host> {
     let first = first::config(&world);
     let plugins = plugins(&world);
     let config = world.folder(Place::Config).to_path_buf();
+    let mac = Arc::clone(&world);
     let host = Host::start(world, plugins);
     if let Err(problem) = first {
         host.tell(&Change::Trouble(problem));
     }
     watch::follow(&host);
+    launcher::follow(&host);
+    clipboard::follow(&host, &mac);
     watch::follow_config(&host, &config);
     host
 }

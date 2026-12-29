@@ -81,6 +81,8 @@ fn places(entry: &Entry) -> impl Iterator<Item = Place<'_>> {
     let prose = |text, worth, typo, own| Place { text, fit: Fit::Run, worth, typo, own };
     let owner = item.prefix.iter().map(|prefix| prefix.trim_end_matches('/'));
     let about = item.about.iter().chain(&entry.note);
+    // What is in it, such as the whole of a copied text.
+    let about = about.map(String::as_str).chain(item.fact("holds"));
     std::iter::once(name(&item.name, 100, Some(60)))
         .chain(owner.map(move |owner| name(owner, 45, Some(25))))
         .chain(item.tags.iter().map(move |tag| name(tag, 35, Some(20))))

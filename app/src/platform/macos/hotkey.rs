@@ -3,13 +3,22 @@
 use crate::shell::Request;
 use global_hotkey::{hotkey::HotKey, GlobalHotKeyEvent, GlobalHotKeyManager, HotKeyState};
 use navgator_core::{command::Chord, problem::Problem};
-use std::cell::RefCell;
+use std::{
+    cell::RefCell,
+    collections::BTreeMap,
+    sync::{Mutex, PoisonError},
+};
 use tokio::sync::mpsc::UnboundedSender;
 
 struct Hotkeys {
     manager: GlobalHotKeyManager,
     current: Option<(Chord, HotKey)>,
+    jumps: Vec<HotKey>,
 }
+
+/// The searches of the jump keys, by the number of the key. macOS tells of a
+/// key on a thread of its own.
+static JUMPS: Mutex<BTreeMap<u32, String>> = Mutex::new(BTreeMap::new());
 
 thread_local! {
     static HOTKEYS: RefCell<Option<Hotkeys>> = const { RefCell::new(None) };
@@ -20,11 +29,15 @@ thread_local! {
 pub fn listen(requests: UnboundedSender<Request>) -> Result<(), Problem> {
     let manager = GlobalHotKeyManager::new()
         .map_err(|error| Problem::new("There is no key from everywhere").because(error))?;
-    HOTKEYS.set(Some(Hotkeys { manager, current: None }));
+    HOTKEYS.set(Some(Hotkeys { manager, current: None, jumps: Vec::new() }));
     GlobalHotKeyEvent::set_event_handler(Some(move |event: GlobalHotKeyEvent| {
         if event.state == HotKeyState::Pressed {
             // A closed channel means that the app quits.
-            let _ = requests.send(Request::Toggle);
+            let jumps = JUMPS.lock().unwrap_or_else(PoisonError::into_inner);
+            let _ = requests.send(match jumps.get(&event.id) {
+                Some(text) => Request::Search(text.clone()),
+                None => Request::Toggle,
+            });
         }
     }));
     Ok(())
@@ -47,7 +60,7 @@ pub fn set_hotkey(text: &str) -> Result<(), Problem> {
     };
     HOTKEYS.with_borrow_mut(|hotkeys| {
         // A test or a second window listens to no key.
-        let Some(Hotkeys { manager, current }) = hotkeys else {
+        let Some(Hotkeys { manager, current, .. }) = hotkeys else {
             return Ok(());
         };
         let now = current.as_ref().map(|(chord, _)| chord);
@@ -71,6 +84,45 @@ pub fn set_hotkey(text: &str) -> Result<(), Problem> {
                 .map_err(|error| Problem::new("The old key still works too").because(error))?;
         }
         Ok(())
+    })
+}
+
+/// Use these keys, each with its search. One that macOS refuses does not keep
+/// the others from working.
+pub fn set_jumps(wanted: &BTreeMap<String, String>) -> Result<(), Problem> {
+    HOTKEYS.with_borrow_mut(|hotkeys| {
+        let Some(hotkeys) = hotkeys else {
+            return Ok(());
+        };
+        let mut wrong = Vec::new();
+        for old in hotkeys.jumps.drain(..) {
+            if let Err(error) = hotkeys.manager.unregister(old) {
+                wrong.push(error.to_string());
+            }
+        }
+        let mut texts = BTreeMap::new();
+        for (key, text) in wanted {
+            let hotkey = key.parse::<Chord>().map_err(|error| error.to_string());
+            let hotkey = hotkey.and_then(|chord| system_hotkey(&chord));
+            let ready = hotkey.and_then(|hotkey| {
+                let result = hotkeys.manager.register(hotkey);
+                result.map(|()| hotkey).map_err(|error| error.to_string())
+            });
+            match ready {
+                Ok(hotkey) => {
+                    texts.insert(hotkey.id(), text.clone());
+                    hotkeys.jumps.push(hotkey);
+                }
+                Err(error) => wrong.push(format!("{key}: {error}")),
+            }
+        }
+        *JUMPS.lock().unwrap_or_else(PoisonError::into_inner) = texts;
+        match wrong.is_empty() {
+            true => Ok(()),
+            false => {
+                Err(Problem::new("Some keys of app.jumps do not work").because(wrong.join("\n")))
+            }
+        }
     })
 }
 

@@ -375,8 +375,9 @@ impl Shell {
             cx.background_executor().timer(TYPED).await;
             let _ = this.update(cx, |this, cx| {
                 let few = this.list.read(cx).found_here() < ENOUGH;
-                let beyond = (few && asks).then_some(text);
-                this.host.search(&changes.or(beyond).unwrap_or_default());
+                let far = few || changes.is_some();
+                let text = changes.or(asks.then_some(text)).unwrap_or_default();
+                this.host.search_in(&text, far);
                 this.list.update(cx, |list, cx| list.refresh(cx));
             });
         }));

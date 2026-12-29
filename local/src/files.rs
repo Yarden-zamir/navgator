@@ -1,7 +1,7 @@
 //! What is in a folder: its README, its files, and one file as text.
 
 pub mod paths;
-mod text;
+pub mod text;
 mod tree;
 
 use navgator_core::{

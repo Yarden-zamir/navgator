@@ -73,6 +73,37 @@ terminal = true
 "cmd+j" = "tests"
 ```
 
+## Apps, clipboard and files
+
+Add these to open apps, find what you copied and find every file with the same search:
+
+```toml
+[app.jumps]
+"ctrl+alt+v" = "in:clipboard"
+"ctrl+alt+f" = "in:finder"
+
+[[sources]]
+plugin = "launcher"
+
+[[sources]]
+plugin = "clipboard"
+
+[[sources]]
+plugin = "finder"
+
+[plugins.finder]
+enter = "paste"
+```
+
+| Type | Finds |
+| --- | --- |
+| `slack` | the app, and what else has the name |
+| `is:running` | the apps that run, with their memory |
+| `what:link` | copied links; also `color`, `json`, `code`, `path`, `picture`, `files` |
+| `from:slack` | what was copied in Slack |
+| `invoice ext:pdf` | files by name and kind |
+| `"paid in full"` | also what is in the files |
+
 ## Plugins
 
 A plugin is a folder with a manifest and a program in any language. The program reads one line of JSON and writes some back. This one adds an action that copies a `cd` command:

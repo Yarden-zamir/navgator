@@ -70,6 +70,8 @@ pub type Answer = Box<dyn FnOnce(Reply) + Send>;
 pub enum Request {
     Show,
     Toggle,
+    /// Show the panel with this search, or hide it when it shows that already.
+    Search(String),
     /// The actions of this path, or of the selected item.
     Actions(Option<String>),
     /// The ways to create something, or one of them by its id.
@@ -108,6 +110,7 @@ impl Request {
             Remote::Open { id } => return Self::Open { id, answer },
             Remote::Show => Self::Show,
             Remote::Toggle => Self::Toggle,
+            Remote::Search { text } => Self::Search(text),
             Remote::Settings => Self::Settings,
             Remote::Actions { path } => Self::Actions(path),
             Remote::Create { recipe, path } => Self::Create { recipe, near: path },
@@ -420,6 +423,7 @@ impl Shell {
             view.ask.group = list.group;
         });
         self.check(platform::set_hotkey(&self.config.app.hotkey), cx);
+        self.check(platform::set_jumps(&self.config.app.jumps), cx);
         self.apply_look(cx);
     }
 

@@ -7,7 +7,11 @@ pub use frames::make_room;
 use crate::shell::Request;
 use gpui::{App, ClipboardItem, Window, WindowHandle, WindowOptions};
 use gpui_component::Root;
-use navgator_core::{host::Host, plugin::Effect, problem::Problem};
+use navgator_core::{
+    host::Host,
+    plugin::{Effect, Hand},
+    problem::Problem,
+};
 use std::sync::Arc;
 
 /// After it hides, the app starts over at once.
@@ -42,6 +46,10 @@ pub fn set_hotkey(_: &str) -> Result<(), Problem> {
     Ok(())
 }
 
+pub fn set_jumps(_: &std::collections::BTreeMap<String, String>) -> Result<(), Problem> {
+    Ok(())
+}
+
 /// A page has no login.
 pub fn starts_at_login() -> Option<bool> {
     None
@@ -73,6 +81,15 @@ pub fn perform(
             let said = format!("Copied {text}");
             cx.write_to_clipboard(ClipboardItem::new_string(text));
             said
+        }
+        Effect::Hand { what, paste } => {
+            if let Hand::Text(text) = what {
+                cx.write_to_clipboard(ClipboardItem::new_string(text));
+            }
+            match paste {
+                true => "Demo: this would paste it into the app behind the panel".to_string(),
+                false => "Copied".to_string(),
+            }
         }
         Effect::Launch { program, args, .. } => would(&program, &args),
         Effect::Terminal { program: Some(program), args, .. } => {

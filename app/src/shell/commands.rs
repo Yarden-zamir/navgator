@@ -47,7 +47,7 @@ impl Shell {
             Command::Open => self.open(window, cx),
             Command::Actions => self.show_actions(window, cx),
             Command::Create => self.show_create_sheet(None, window, cx),
-            Command::Copy => self.copy(cx),
+            Command::Copy => self.copy(window, cx),
             Command::CopyPath => self.copy_path(cx),
             Command::OpenPage => self.open_page(cx),
             Command::EditTags => self.edit(EditKind::Tags, window, cx),
@@ -224,7 +224,7 @@ impl Shell {
                 answer(Reply::Picked(path.clone()));
             }
             self.dismiss(true, window, cx);
-        } else if target.kind == kind::GROUP {
+        } else if kind::only_holds(&target.kind) {
             self.list.update(cx, |list, cx| list.toggle(at, cx));
         } else if let Some(action) = self.actions.first() {
             self.start(Job::new(action.clone(), Some(target)), window, cx);
@@ -287,9 +287,11 @@ impl Shell {
     }
 
     /// What the keyboard is on: a row of the preview, else the path.
-    fn copy(&mut self, cx: &mut Context<Self>) {
+    fn copy(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         match self.row_text(cx) {
             Some(text) => self.copy_text(text.clone(), &text, cx),
+            // It has no path, and people expect what they copied before.
+            None if self.many.is_empty() && self.is_clip() => self.start_named("copy", window, cx),
             None => self.copy_path(cx),
         }
     }
@@ -300,6 +302,10 @@ impl Shell {
             PaneId::List => None,
             pane => self.preview_of(pane).read(cx).row_text(),
         }
+    }
+
+    fn is_clip(&self) -> bool {
+        self.target.as_ref().is_some_and(|item| item.kind == kind::CLIP)
     }
 
     fn copy_path(&mut self, cx: &mut Context<Self>) {

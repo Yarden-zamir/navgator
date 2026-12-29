@@ -293,6 +293,7 @@ mod tests {
             [
                 "apps first: list",
                 "apps hide: list",
+                "finder enter: one of 2",
                 "folders depth: number",
                 "folders hide: list",
                 "folders path: text",
