@@ -10,7 +10,10 @@ use crate::{
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
-use std::{collections::BTreeMap, fmt::Display};
+use std::{
+    collections::{BTreeMap, HashMap},
+    fmt::Display,
+};
 
 pub const FILE: &str = "config.toml";
 
@@ -441,6 +444,12 @@ impl Source {
 }
 
 impl Config {
+    /// The searches behind each `view:`, by its word.
+    pub fn searches(&self) -> HashMap<String, Vec<Query>> {
+        let parse = |view: &View| view.show.iter().map(|text| Query::parse(text)).collect();
+        self.views.iter().map(|view| (view.word(), parse(view))).collect()
+    }
+
     fn empty() -> Self {
         Self {
             schema: None,

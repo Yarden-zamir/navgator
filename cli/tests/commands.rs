@@ -449,6 +449,32 @@ fn the_next_action_gets_only_what_was_handed_over() {
     }
 }
 
+/// A pull request stands on the line of its worktree in the app. A script asks
+/// for it alone, by the name of a view.
+#[test]
+fn a_view_lists_what_is_in_it_and_nothing_around_it() {
+    let h = Home::new();
+    h.acorn();
+    let mut config = h.read(CONFIG);
+    config.push_str("\n[[views]]\nname = \"Needs me\"\nshow = [\"kind:pull #red\"]\n");
+    h.write(CONFIG, config);
+    let pull = |id: &str, tag: &str| {
+        json!({"id": id, "name": id, "kind": "pull", "tags": [tag],
+            "parent": "acorn:oak", "on": ["acorn:oak"], "part": true})
+    };
+    let put = json!({"put": [{"id": "acorn:oak", "name": "Oak", "kind": "repo"},
+        pull("acorn:1", "red"), pull("acorn:2", "green")]});
+    h.write(MAIN, format!("puts <<'END'\n{put}\n\"complete\"\nEND\n"));
+    let ids = |args: &str| {
+        let rows = h.json(args);
+        let ids = rows.as_array().unwrap().iter().map(|row| row["id"].as_str().unwrap().to_owned());
+        ids.collect::<Vec<_>>()
+    };
+    assert_eq!(ids("list view:needs-me --json"), ["acorn:1"]);
+    assert_eq!(ids("list kind:pull --json").len(), 2);
+    assert!(ids("list view:nobody-knows --json").is_empty());
+}
+
 #[test]
 fn text_never_shows_the_id_of_something_else() {
     let h = Home::new();

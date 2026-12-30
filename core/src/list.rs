@@ -4,7 +4,7 @@
 use crate::{
     catalog::Catalog,
     config::Sort,
-    item::{flag, kind, ItemId},
+    item::{flag, kind, Item, ItemId},
     query::{Query, Test},
     rank::{self, Match, Word},
 };
@@ -40,6 +40,15 @@ pub struct Ask {
     /// Parents that show every child, also those that the search leaves out.
     pub all: HashSet<ItemId>,
     pub now: i64,
+}
+
+impl Ask {
+    /// Whether an item is what was asked for, whatever its name. Parents that
+    /// only lead to one are not.
+    pub fn filters(&self, item: &Item) -> bool {
+        let (views, query) = in_views(Query::parse(&self.text), &self.views);
+        query.filters(item, self.now) && views.iter().all(|view| is_in(view, item, self.now))
+    }
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -96,10 +105,7 @@ impl View {
             let mut fits =
                 fitting(catalog, &query, &words, inside.as_ref(), searching, typos, ask.now);
             for (fit, entry) in fits.iter_mut().zip(&catalog.entries) {
-                let is_in = |view: &(bool, &[Query])| {
-                    view.1.iter().any(|query| query.matches(&entry.item, ask.now)) != view.0
-                };
-                if !views.iter().all(is_in) {
+                if !views.iter().all(|view| is_in(view, &entry.item, ask.now)) {
                     *fit = None;
                 }
             }
@@ -174,6 +180,10 @@ fn in_views(query: Query, views: &HashMap<String, Vec<Query>>) -> (Vec<(bool, &[
         }
     }
     (asked, rest)
+}
+
+fn is_in((not, searches): &(bool, &[Query]), item: &Item, now: i64) -> bool {
+    searches.iter().any(|query| query.matches(item, now)) != *not
 }
 
 /// The list from inside of one item.

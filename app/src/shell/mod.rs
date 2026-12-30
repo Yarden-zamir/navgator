@@ -45,7 +45,6 @@ use navgator_core::{
     item::{Item, ItemId},
     plugin::{Action, Event, Step, Suggestion},
     problem::Problem,
-    query::Query,
     remote::{self, Reply},
     theme as core_theme, user,
     world::Place,
@@ -428,11 +427,7 @@ impl Shell {
         self.config = self.host.config();
         self.read_themes(cx);
         let list = self.config.list;
-        let views =
-            self.config.views.iter().map(|view| {
-                (view.word(), view.show.iter().map(|text| Query::parse(text)).collect())
-            });
-        let views = views.collect();
+        let views = self.config.searches();
         self.list.update(cx, |view, _| {
             view.ask.sort = list.sort;
             view.ask.group = list.group;
