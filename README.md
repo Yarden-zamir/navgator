@@ -85,6 +85,7 @@ At the first start, navgator asks what you want it for: projects, a launcher in 
 | `kind:pull checks:fail` | your pull requests, each with its worktree |
 | `kind:agent` `is:active` | threads of coding agents, from [Atuin](https://atuin.sh) |
 | `kind:window` `left half` | open windows, and places for the front one |
+| `in:pointer` | context menu, back, forward, Mission Control, music |
 | `in:menus export` | everything in the menus of the app in front |
 | `12 ft to cm` `lock` `rocket` | sums, commands of macOS, emoji |
 
@@ -97,6 +98,8 @@ off = ["web"]                       # this plugin does nothing
 "ctrl+alt+v" = "in:clipboard"
 "ctrl+alt+l" = { run = "system:run", on = "system:lock" }
 "ctrl+alt+left" = { run = "windows:run", on = "windows:left-half" }
+force-click = { run = "pointer:run", on = "pointer:menu" }  # in place of Look Up
+mouse-4 = { press = "cmd+[" }       # another key for the app in front
 
 [app]
 hotkey = "left-cmd"                 # one modifier, pressed and let go alone

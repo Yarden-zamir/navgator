@@ -21,7 +21,9 @@ pub mod icons;
 pub mod keyboard;
 pub mod launcher;
 pub mod menus;
+pub mod pointer;
 pub mod run;
+pub mod strike;
 pub mod tools;
 pub mod watch;
 pub mod web;
@@ -63,6 +65,7 @@ pub fn plugins(world: &Arc<world::Mac>) -> Vec<Arc<dyn Plugin>> {
         Arc::new(tools::dock::Dock),
         Arc::new(windows::Windows::default()),
         Arc::new(menus::Search::default()),
+        Arc::new(pointer::Pointer),
         Arc::new(keyboard::Keyboard::default()),
     ];
     plugins.extend(external::find(world));

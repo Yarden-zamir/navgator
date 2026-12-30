@@ -29,6 +29,8 @@ extern "C" {
     static kAXTrustedCheckOptionPrompt: *const NSString;
     fn AXIsProcessTrustedWithOptions(options: Ref) -> bool;
     fn AXUIElementCreateApplication(pid: i32) -> Ref;
+    fn AXUIElementCreateSystemWide() -> Ref;
+    fn AXUIElementCopyElementAtPosition(app: Ref, x: f32, y: f32, element: *mut Ref) -> i32;
     fn AXUIElementSetMessagingTimeout(element: Ref, seconds: f32) -> i32;
     fn AXUIElementCopyAttributeValue(element: Ref, name: Ref, value: *mut Ref) -> i32;
     fn AXUIElementCopyMultipleAttributeValues(
@@ -82,6 +84,20 @@ pub fn need() -> Result<(), Problem> {
              If it is on already, remove it from the list and add it again.",
         )
     })
+}
+
+/// What is at a place on the screen, such as `AXButton`.
+pub fn role_at(x: f64, y: f64) -> Option<String> {
+    let mut element = ptr::null();
+    // SAFETY: a good answer is a new object that belongs to us, and so is the
+    // object that asks.
+    let element = unsafe {
+        let all = Value(AXUIElementCreateSystemWide());
+        AXUIElementSetMessagingTimeout(all.0, PATIENCE);
+        let done = AXUIElementCopyElementAtPosition(all.0, x as f32, y as f32, &mut element);
+        (done == DONE && !element.is_null()).then(|| Value(element))
+    };
+    element?.get("AXRole")?.text()
 }
 
 /// Something that an app answered: an element of its interface, a text, a list.

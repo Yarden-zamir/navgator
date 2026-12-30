@@ -46,6 +46,10 @@ pub fn set_hotkey(_: &str) -> Result<(), Problem> {
     Ok(())
 }
 
+pub fn press(_: &str) -> Result<(), Problem> {
+    Ok(())
+}
+
 pub fn set_shortcuts(
     _: &std::collections::BTreeMap<String, navgator_core::config::Shortcut>,
 ) -> Result<(), Problem> {

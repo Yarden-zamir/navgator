@@ -326,6 +326,15 @@ pub enum Shortcut {
     /// Show the panel with this search, or hide it when it shows that already.
     Search(String),
     Run(Doing),
+    Press(Press),
+}
+
+/// Another key, in the app that has the keyboard.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct Press {
+    /// The keys, such as "cmd+[".
+    pub press: String,
 }
 
 /// An action, without the panel.

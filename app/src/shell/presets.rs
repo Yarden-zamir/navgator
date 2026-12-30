@@ -158,6 +158,7 @@ impl Shell {
                     known.map_or_else(|| text.clone(), |info| info.name)
                 }
                 Shortcut::Run(doing) => doing.run.clone(),
+                Shortcut::Press(keys) => format!("presses {}", keys.press),
             };
             let signs = key.parse::<navgator_core::command::Chord>().map(|chord| chord.signs());
             div()

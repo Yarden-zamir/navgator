@@ -240,6 +240,9 @@ impl Shell {
             Request::Show | Request::Toggle => self.show(window, cx),
             Request::Search(text) => self.jump(&text, window, cx),
             Request::Do(doing) => self.do_shortcut(&doing, window, cx),
+            Request::Press(keys) => {
+                self.check(platform::press(&keys), cx);
+            }
             Request::Settings => self.command(Command::Settings, window, cx),
             Request::Actions(path) => {
                 self.near(path, window, cx);

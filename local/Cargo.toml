@@ -15,6 +15,7 @@ fend-core = "1.5"
 libc = "0.2"
 navgator-core = { path = "../core" }
 objc2 = "0.6"
+objc2-core-graphics = "0.3"
 objc2-foundation = "0.3"
 objc2-uniform-type-identifiers = "0.3"
 percent-encoding = "2.3.2"
@@ -28,7 +29,7 @@ url = "2"
 [dependencies.objc2-app-kit]
 version = "0.3"
 default-features = false
-features = ["std", "libc", "objc2-uniform-type-identifiers", "NSBitmapImageRep", "NSGraphics", "NSGraphicsContext", "NSImage", "NSImageRep", "NSPasteboard", "NSPasteboardItem", "NSRunningApplication", "NSScreen", "NSWorkspace"]
+features = ["std", "libc", "objc2-core-graphics", "objc2-uniform-type-identifiers", "NSBitmapImageRep", "NSEvent", "NSGraphics", "NSGraphicsContext", "NSImage", "NSImageRep", "NSPasteboard", "NSPasteboardItem", "NSRunningApplication", "NSScreen", "NSWorkspace"]
 
 [dev-dependencies]
 tempfile = "3"

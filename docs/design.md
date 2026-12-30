@@ -136,3 +136,5 @@ What the app does in detail, by number:
 - Menus are read when the user first searches in them, and forgotten when the panel opens again. No menu opens for that.
 - Swapped keys are a table that macOS keeps for each keyboard. Navgator only writes it, also after the Mac slept or a keyboard came, and leaves what other programs put there. So no key press waits for navgator, and the keys stay swapped when it ends.
 - A modifier alone, such as `left-cmd`, needs an ear for the keyboard. It only listens, starts with the first such key in the config, and keeps nothing.
+- A deep press on the trackpad (`force-click`) and the extra buttons of a mouse (`mouse-3` to `mouse-5`) are keys too. For these, navgator stands in the way of the events of the mouse, and only while the config has one of them. It never sees the keyboard there. An app has seen a click when the press gets deep, so the click ends where it does nothing: a link is not followed and a button is not pressed.
+- `{ press = "cmd+[" }` presses another key in the app in front. `pointer:back` first looks for "Back" in the menus of the app, and else uses the button of a mouse.
