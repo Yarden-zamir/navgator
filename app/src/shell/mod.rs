@@ -76,6 +76,8 @@ pub enum Request {
     Search(String),
     /// Run an action, without the panel when it asks nothing.
     Do(Doing),
+    /// A key for the app that has the keyboard.
+    Press(String),
     /// The actions of this path, or of the selected item.
     Actions(Option<String>),
     /// The ways to create something, or one of them by its id.

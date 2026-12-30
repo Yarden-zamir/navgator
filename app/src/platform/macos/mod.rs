@@ -11,9 +11,10 @@ pub mod pictures;
 mod process;
 pub mod site;
 mod socket;
+mod touch;
 
 pub use effects::{perform, performed, stay_open};
-pub use hotkey::{asked_hotkey, set_hotkey, set_shortcuts};
+pub use hotkey::{asked_hotkey, press, set_hotkey, set_shortcuts};
 pub use login::{set_start_at_login, starts_at_login};
 pub use panel::{bring_up, hide, is_offscreen, reduce_motion, stay_offscreen};
 pub use process::run;

@@ -12,6 +12,8 @@ use navgator_core::{
 };
 use navgator_local::world::Mac;
 use std::{
+    io::Write,
+    os::unix::fs::OpenOptionsExt,
     path::{Path, PathBuf},
     process::{Command, ExitCode},
     sync::{Arc, OnceLock},
@@ -139,6 +141,7 @@ fn start(args: &[String], request: remote::Request) -> Result<(), Problem> {
         // Another process started a moment ago. Give it time to listen.
         return if quiet { Ok(()) } else { hand_over(&socket, &request) };
     };
+    note_crashes();
     extend_path();
 
     // Listen first: the first look at the folders can wait for a permission of
@@ -195,6 +198,31 @@ fn start(args: &[String], request: remote::Request) -> Result<(), Problem> {
         .detach();
     });
     Ok(())
+}
+
+/// macOS keeps a report of a crash, but not what went wrong. Write that down,
+/// and what the user had in the panel stays out of it.
+fn note_crashes() {
+    let before = std::panic::take_hook();
+    std::panic::set_hook(Box::new(move |info| {
+        let seconds = std::time::UNIX_EPOCH.elapsed().map_or(0, |time| time.as_secs());
+        let place = info.location().map(ToString::to_string).unwrap_or_default();
+        let text = info.payload().downcast_ref::<&str>().map(|text| (*text).to_string());
+        let text = text.or_else(|| info.payload().downcast_ref::<String>().cloned());
+        // What comes after a ` can be a text of the user.
+        let text = text.unwrap_or_default();
+        let text = text.split('`').next().unwrap_or_default();
+        let version = env!("CARGO_PKG_VERSION");
+        let note = format!("{seconds} {version} {place}: {text}\n");
+        let mut options = std::fs::OpenOptions::new();
+        let file =
+            options.create(true).append(true).mode(0o600).open(cache_folder().join("crashes"));
+        if let Ok(mut file) = file {
+            // There is nobody left to tell.
+            let _ = file.write_all(note.as_bytes());
+        }
+        before(info);
+    }));
 }
 
 /// Send the request to an app that is still starting.

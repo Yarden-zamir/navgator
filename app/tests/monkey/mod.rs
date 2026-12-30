@@ -36,7 +36,7 @@ const KEYS: &str = "\
     cmd-p cmd-r cmd-s cmd-t cmd-w cmd-z cmd-shift-z cmd-, cmd-/ cmd-= cmd-- cmd-0 \
     cmd-shift-] cmd-shift-[ cmd-shift-enter cmd-shift-c cmd-shift-n cmd-shift-p cmd-shift-r \
     cmd-shift-left cmd-shift-right ctrl-enter ctrl-n ctrl-o ctrl-t ctrl-tab f1 f2 shift-f10 \
-    cmd-e cmd-backspace";
+    cmd-e cmd-backspace alt-right alt-right alt-left";
 const TEXTS: &[&str] = &[
     "t",
     "tide",
@@ -54,6 +54,8 @@ const TEXTS: &[&str] = &[
     ":",
     "é漢🐊",
     "both ",
+    "kind:pull ",
+    "in:hands ",
     "hide",
     "remove",
     "1",

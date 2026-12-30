@@ -1,6 +1,6 @@
 //! The key that shows the panel from every app.
 
-use super::lone;
+use super::{lone, panel, touch};
 use crate::shell::Request;
 use global_hotkey::{hotkey::HotKey, GlobalHotKeyEvent, GlobalHotKeyManager, HotKeyState};
 use navgator_core::{
@@ -8,6 +8,7 @@ use navgator_core::{
     config::Shortcut,
     problem::Problem,
 };
+use navgator_local::{access, strike};
 use std::{
     cell::RefCell,
     collections::{BTreeMap, BTreeSet},
@@ -26,18 +27,24 @@ struct Hotkeys {
 enum Key {
     System(HotKey),
     Lone(u16),
+    Touch(u16),
 }
 
 impl Key {
     fn of(chord: &Chord) -> Result<Self, String> {
-        let lone = lone::code(&chord.key).filter(|_| chord.mods == Mods::default());
-        lone.map_or_else(|| system_hotkey(chord).map(Self::System), |code| Ok(Self::Lone(code)))
+        let alone = chord.mods == Mods::default();
+        match (lone::code(&chord.key), touch::code(&chord.key)) {
+            (Some(code), _) if alone => Ok(Self::Lone(code)),
+            (_, Some(code)) if alone => Ok(Self::Touch(code)),
+            (None, None) => system_hotkey(chord).map(Self::System),
+            _ => Err("it takes no other key with it".to_string()),
+        }
     }
 
     fn id(self) -> u32 {
         match self {
             Self::System(key) => key.id(),
-            Self::Lone(code) => u32::from(code),
+            Self::Lone(code) | Self::Touch(code) => u32::from(code),
         }
     }
 }
@@ -46,25 +53,29 @@ impl Hotkeys {
     fn register(&self, key: Key) -> Result<(), String> {
         match key {
             Key::System(key) => self.manager.register(key).map_err(|error| error.to_string()),
-            Key::Lone(_) => Ok(()),
+            Key::Lone(_) | Key::Touch(_) => Ok(()),
         }
     }
 
     fn unregister(&self, key: Key) -> Result<(), String> {
         match key {
             Key::System(key) => self.manager.unregister(key).map_err(|error| error.to_string()),
-            Key::Lone(_) => Ok(()),
+            Key::Lone(_) | Key::Touch(_) => Ok(()),
         }
     }
 
-    /// Tell the listener which modifiers count alone.
+    /// Tell the listeners which modifiers count alone, and what the fingers do.
     fn listen(&self) {
-        let current = self.current.iter().map(|(_, key)| key);
-        let codes = current.chain(&self.jumps).filter_map(|key| match key {
-            Key::Lone(code) => Some(*code),
-            Key::System(_) => None,
-        });
-        lone::want(codes.collect::<BTreeSet<_>>());
+        let (mut lone, mut touch) = (BTreeSet::new(), BTreeSet::new());
+        for key in self.current.iter().map(|(_, key)| key).chain(&self.jumps) {
+            match key {
+                Key::Lone(code) => drop(lone.insert(*code)),
+                Key::Touch(code) => drop(touch.insert(*code)),
+                Key::System(_) => {}
+            }
+        }
+        lone::want(lone);
+        touch::want(touch);
     }
 }
 
@@ -89,11 +100,13 @@ pub fn listen(requests: UnboundedSender<Request>) -> Result<(), Problem> {
             Some(Shortcut::Search(text)) if text.trim().is_empty() => Request::Toggle,
             Some(Shortcut::Search(text)) => Request::Search(text.clone()),
             Some(Shortcut::Run(doing)) => Request::Do(doing.clone()),
+            Some(Shortcut::Press(keys)) => Request::Press(keys.press.clone()),
             None => Request::Toggle,
         });
     };
-    let alone = pressed.clone();
+    let (alone, touched) = (pressed.clone(), pressed.clone());
     lone::on_tap(move |code| alone(u32::from(code)));
+    touch::on_touch(move |code| touched(u32::from(code)));
     GlobalHotKeyEvent::set_event_handler(Some(move |event: GlobalHotKeyEvent| {
         if event.state == HotKeyState::Pressed {
             pressed(event.id);
@@ -179,6 +192,27 @@ pub fn set_shortcuts(wanted: &BTreeMap<String, Shortcut>) -> Result<(), Problem>
             }
         }
     })
+}
+
+/// Press other keys in place of the one that the user pressed.
+pub fn press(keys: &str) -> Result<(), Problem> {
+    let chord = keys.parse::<Chord>();
+    let chord =
+        chord.map_err(|error| Problem::new("The shortcut presses nothing").because(error))?;
+    if panel::is_offscreen() {
+        return Ok(());
+    }
+    if !access::is_allowed(false) {
+        std::thread::spawn(|| access::is_allowed(true));
+        return access::told();
+    }
+    // The user still holds the first keys for a moment, and this thread draws.
+    std::thread::spawn(move || {
+        if let Err(problem) = strike::press(&chord) {
+            eprintln!("navgator-app: {problem}");
+        }
+    });
+    Ok(())
 }
 
 fn system_hotkey(chord: &Chord) -> Result<HotKey, String> {

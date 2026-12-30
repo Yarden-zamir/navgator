@@ -113,6 +113,25 @@ fn read(pid: i32) -> Vec<Entry> {
     entries
 }
 
+/// Choose the first entry with one of these names, right below a menu. `None`
+/// when the app has none, or it is off now.
+pub(crate) fn choose(pid: i32, names: &[&str]) -> Option<()> {
+    let bar = Value::app(pid)?.get("AXMenuBar")?;
+    for menu in bar.get("AXChildren")?.list().iter().skip(1) {
+        let inside = menu.get("AXChildren").map(|all| all.list()).unwrap_or_default();
+        let entries = inside.iter().filter_map(|menu| menu.get("AXChildren"));
+        for entry in entries.flat_map(|all| all.list()) {
+            let about = entry.all(&["AXTitle", "AXEnabled"]);
+            let title = about.first().and_then(Value::text).unwrap_or_default();
+            if names.contains(&title.trim()) && about.get(1).and_then(Value::yes) == Some(true) {
+                entry.press("AXPress");
+                return Some(());
+            }
+        }
+    }
+    None
+}
+
 /// Go the same way again: the menu can be another one by now.
 fn press(pid: i32, path: &[String]) -> Option<()> {
     let mut at = Value::app(pid)?.get("AXMenuBar")?;

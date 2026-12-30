@@ -2,6 +2,7 @@
 
 use super::panel;
 use navgator_core::{plugin::Hand, problem::Problem};
+use navgator_local::access;
 use objc2::{rc::autoreleasepool, runtime::ProtocolObject};
 use objc2_app_kit::{
     NSPasteboard, NSPasteboardTypePNG, NSPasteboardTypeString, NSPasteboardWriting,
@@ -37,7 +38,10 @@ pub fn hand(what: &Hand, paste: bool) -> Result<String, Problem> {
     if !paste {
         return Ok("Copied".to_string());
     }
-    if !navgator_local::access::is_allowed(true) {
+    if !access::is_allowed(false) {
+        // The question of macOS can bring events of its own, and this is in the
+        // middle of one.
+        thread::spawn(|| access::is_allowed(true));
         return Err(Problem::new("Copied, but not pasted").because(
             "macOS lets an app paste into others only after you allow it: \
              System Settings, Privacy & Security, Accessibility. If it is on there already, remove \

@@ -1,15 +1,19 @@
 //! Keys that act as other keys, such as Caps Lock as Escape.
 //!
-//! macOS does it itself: each keyboard has a table, and navgator only writes
-//! that. So it costs nothing for a key press, works in every app and for every
+//! macOS does it itself: each keyboard has a table, and navgator only has it
+//! written by `hidutil`, the tool of Apple for it. macOS also takes a table from
+//! any other program, shows it to who asks, and then does not use it. So what
+//! counts here is the table that the filter of the keyboard has.
+//!
+//! So it costs nothing for a key press, works in every app and for every
 //! password, and goes on when navgator is gone. A restart of the Mac or a new
 //! connection of a keyboard empties the table, and then navgator writes it
 //! again.
 
-use crate::tools::plain;
+use crate::{run, tools::plain};
 use navgator_core::{
     item::Icon,
-    plugin::{Info, News, Plugin},
+    plugin::{Cancel, Info, News, Plugin},
     problem::Problem,
     sync::Held,
 };
@@ -21,6 +25,7 @@ use serde_json::{json, Value};
 use std::{
     collections::BTreeMap,
     ffi::{c_char, c_void},
+    ptr,
     sync::{
         mpsc::{self, Sender},
         Arc, Mutex, OnceLock,
@@ -39,6 +44,8 @@ const FROM: &str = "HIDKeyboardModifierMappingSrc";
 const TO: &str = "HIDKeyboardModifierMappingDst";
 /// A new keyboard is not ready at once.
 const SETTLE: Duration = Duration::from_millis(500);
+/// Until a keyboard uses its new table.
+const TAKES: Duration = Duration::from_millis(200);
 
 /// The names of keys that are not one letter, with their numbers in the
 /// standard of USB. A name says the place on a keyboard of the US.
@@ -173,7 +180,8 @@ extern "C" {
     fn IOHIDEventSystemClientCopyServices(client: Ref) -> *mut NSArray<AnyObject>;
     fn IOHIDServiceClientConformsTo(service: Ref, page: u32, usage: u32) -> u8;
     fn IOHIDServiceClientCopyProperty(service: Ref, key: Ref) -> *mut AnyObject;
-    fn IOHIDServiceClientSetProperty(service: Ref, key: Ref, value: Ref) -> u8;
+    fn IOHIDServiceClientGetRegistryID(service: Ref) -> *const AnyObject;
+    fn IOHIDEventSystemClientCopyProperty(client: Ref, key: Ref) -> *mut AnyObject;
     fn IONotificationPortCreate(port: u32) -> *mut c_void;
     fn IONotificationPortSetDispatchQueue(port: *mut c_void, queue: *mut c_void);
     fn IOServiceMatching(name: *const c_char) -> *mut c_void;
@@ -193,96 +201,136 @@ extern "C" {
     fn dispatch_queue_create(label: *const c_char, attributes: *mut c_void) -> *mut c_void;
 }
 
+/// One keyboard that is here now.
+#[derive(Clone, Debug, Default, PartialEq)]
 struct Board {
-    service: Retained<AnyObject>,
+    id: u64,
     built_in: bool,
+    /// What tells it apart from the others, for `hidutil`.
+    marks: BTreeMap<&'static str, u64>,
+    /// What it does now.
+    table: Table,
 }
 
-impl Board {
-    fn at(&self) -> Ref {
-        Retained::as_ptr(&self.service).cast()
-    }
-
-    fn property(&self, key: &str) -> Option<Retained<AnyObject>> {
-        let key = NSString::from_str(key);
-        // SAFETY: a copy belongs to us, and null is nothing.
-        unsafe {
-            let value = IOHIDServiceClientCopyProperty(self.at(), Retained::as_ptr(&key).cast());
-            Retained::from_raw(value)
-        }
-    }
-
-    fn table(&self) -> Table {
-        let number = |entry: &AnyObject, key: &str| {
-            let entry = entry.downcast_ref::<NSDictionary>()?;
-            let key = NSString::from_str(key);
-            // SAFETY: a dictionary answers for every key.
-            let value: Option<Retained<AnyObject>> =
-                unsafe { msg_send![entry, objectForKey: &*key] };
-            Some(value?.downcast_ref::<NSNumber>()?.as_u64())
-        };
-        let table = self.property(TABLE);
-        let entries = table.as_deref().and_then(|table| table.downcast_ref::<NSArray>());
-        let entries = entries.map(NSArray::to_vec).unwrap_or_default();
-        entries.iter().filter_map(|one| Some((number(one, FROM)?, number(one, TO)?))).collect()
-    }
-
-    fn write(&self, table: &Table) -> bool {
-        let keys = [NSString::from_str(FROM), NSString::from_str(TO)];
-        let entries = table.iter().map(|(from, to)| {
-            let numbers = [NSNumber::new_u64(*from), NSNumber::new_u64(*to)];
-            NSDictionary::from_slices(&[&*keys[0], &*keys[1]], &[&*numbers[0], &*numbers[1]])
-        });
-        let entries = NSArray::from_retained_slice(&entries.collect::<Vec<_>>());
-        let key = NSString::from_str(TABLE);
-        // SAFETY: a plain list of dictionaries with numbers, as Apple's own
-        // `hidutil` writes it.
-        unsafe {
-            let entries = Retained::as_ptr(&entries).cast();
-            IOHIDServiceClientSetProperty(self.at(), Retained::as_ptr(&key).cast(), entries) != 0
-        }
-    }
+fn number_of(value: &AnyObject) -> Option<u64> {
+    value.downcast_ref::<NSNumber>().map(NSNumber::as_u64)
 }
 
-/// The keyboards that are here now. The client has to live as long as they do.
-fn boards() -> Option<(Retained<AnyObject>, Vec<Board>)> {
-    // SAFETY: `Create` and `Copy` give objects that belong to us.
+fn get(from: &AnyObject, key: &str) -> Option<Retained<AnyObject>> {
+    let from = from.downcast_ref::<NSDictionary>()?;
+    let key = NSString::from_str(key);
+    // SAFETY: a dictionary answers for every key.
+    unsafe { msg_send![from, objectForKey: &*key] }
+}
+
+fn list_in(from: &AnyObject, key: &str) -> Vec<Retained<AnyObject>> {
+    let list = get(from, key);
+    let list = list.as_deref().and_then(|list| list.downcast_ref::<NSArray>());
+    list.map(NSArray::to_vec).unwrap_or_default()
+}
+
+/// The tables that the filters of the keyboards use, by the number of each one.
+fn used(client: &AnyObject) -> BTreeMap<u64, Table> {
+    let key = NSString::from_str("ServiceRecords");
+    // SAFETY: a copy belongs to us, and null is nothing.
+    let records = unsafe {
+        let client = ptr::from_ref(client).cast();
+        let records = IOHIDEventSystemClientCopyProperty(client, Retained::as_ptr(&key).cast());
+        Retained::from_raw(records)
+    };
+    let records = records.as_deref().and_then(|records| records.downcast_ref::<NSArray>());
+    let records = records.map(NSArray::to_vec).unwrap_or_default();
+    let table = |record: &Retained<AnyObject>| {
+        let id = number_of(&*get(record, "IORegistryEntryID")?)?;
+        let mut filters = list_in(record, "ServiceFilterDebug").into_iter();
+        let entries = filters.find_map(|filter| {
+            let plugin = get(&filter, "plugin")?;
+            get(&plugin, TABLE).is_some().then(|| list_in(&plugin, TABLE))
+        })?;
+        let number = |entry: &AnyObject, key: &str| number_of(&*get(entry, key)?);
+        let entry = |one: &Retained<AnyObject>| Some((number(one, "Src")?, number(one, "Dst")?));
+        Some((id, entries.iter().filter_map(entry).collect()))
+    };
+    records.iter().filter_map(table).collect()
+}
+
+fn boards() -> Option<Vec<Board>> {
+    // SAFETY: `Create` and `Copy` give objects that belong to us. The number of
+    // a service belongs to the service. The client lives until all is read.
     unsafe {
-        let client =
-            Retained::from_raw(IOHIDEventSystemClientCreateSimpleClient(std::ptr::null()))?;
+        let client = Retained::from_raw(IOHIDEventSystemClientCreateSimpleClient(ptr::null()))?;
         let services = IOHIDEventSystemClientCopyServices(Retained::as_ptr(&client).cast());
-        let services = Retained::from_raw(services)?;
-        let boards = services.to_vec().into_iter().filter(|service| {
+        let services = Retained::from_raw(services)?.to_vec();
+        let used = used(&client);
+        let boards = services.iter().filter_map(|service| {
+            let at: Ref = Retained::as_ptr(service).cast();
             // Page 1, usage 6: a keyboard.
-            IOHIDServiceClientConformsTo(Retained::as_ptr(service).cast(), 1, 6) != 0
+            if IOHIDServiceClientConformsTo(at, 1, 6) == 0 {
+                return None;
+            }
+            let property = |key: &str| {
+                let key = NSString::from_str(key);
+                let value = IOHIDServiceClientCopyProperty(at, Retained::as_ptr(&key).cast());
+                number_of(&*Retained::from_raw(value)?)
+            };
+            let id = IOHIDServiceClientGetRegistryID(at).as_ref().and_then(number_of)?;
+            let marks = ["VendorID", "ProductID", "LocationID"].into_iter();
+            Some(Board {
+                id,
+                built_in: property("Built-In").is_some_and(|yes| yes != 0),
+                marks: marks.filter_map(|key| Some((key, property(key)?))).collect(),
+                table: used.get(&id).cloned().unwrap_or_default(),
+            })
         });
-        let boards = boards.map(|service| {
-            let board = Board { service, built_in: false };
-            let built_in = board.property("Built-In");
-            let number = built_in.as_deref().and_then(|yes| yes.downcast_ref::<NSNumber>());
-            Board { built_in: number.is_some_and(NSNumber::as_bool), ..board }
-        });
-        Some((client, boards.collect()))
+        Some(boards.collect())
     }
+}
+
+/// What `hidutil` has to do for a keyboard: which one it is, and its table.
+fn order(board: &Board, table: &Table) -> [String; 2] {
+    let mut which = json!({ "PrimaryUsagePage": 1, "PrimaryUsage": 6 });
+    for (key, mark) in &board.marks {
+        which[*key] = json!(mark);
+    }
+    if board.built_in {
+        which["Built-In"] = json!(true);
+    }
+    let entries = table.iter().map(|(from, to)| json!({ FROM: from, TO: to }));
+    let table = json!({ TABLE: entries.collect::<Vec<_>>() });
+    [which.to_string(), table.to_string()]
 }
 
 /// Write the tables where they are not there yet.
 fn write(wanted: &Tables, before: &Tables) -> Result<(), Problem> {
-    let no = || {
-        Problem::new("Your swapped keys do not work")
-            .because("macOS does not let navgator write the table of the keyboard.")
-    };
-    let (_client, boards) = boards().ok_or_else(no)?;
-    for board in boards {
+    let no = |why: &str| Problem::new("Your swapped keys do not work").because(why);
+    let look = || boards().ok_or_else(|| no("macOS does not say which keyboards there are."));
+    let table = |board: &Board| {
         let (wanted, before) = match board.built_in {
             true => (&wanted.built_in, &before.built_in),
             false => (&wanted.external, &before.external),
         };
-        let now = board.table();
-        let table = merged(&now, before, wanted);
-        if table != now && !board.write(&table) {
-            return Err(no());
+        merged(&board.table, before, wanted)
+    };
+    let mut wrote = BTreeMap::new();
+    for board in look()? {
+        let table = table(&board);
+        if table != board.table {
+            let [which, what] = order(&board, &table);
+            let args = ["property", "--matching", &which, "--set", &what].map(str::to_string);
+            run::output("/usr/bin/hidutil", &args, None, &Cancel::default())?;
+            wrote.insert(board.id, table);
         }
+    }
+    if wrote.is_empty() {
+        return Ok(());
+    }
+    // It says nothing when the keyboard does not take it.
+    thread::sleep(TAKES);
+    let wrong = look()?
+        .into_iter()
+        .any(|board| wrote.get(&board.id).is_some_and(|table| *table != board.table));
+    if wrong {
+        return Err(no("macOS took the table and does not use it."));
     }
     Ok(())
 }
@@ -309,7 +357,7 @@ fn on_new_board(send: Sender<()>) {
     // SAFETY: the port, the queue and `info` stay until the process ends.
     unsafe {
         let port = IONotificationPortCreate(0);
-        let queue = dispatch_queue_create(c"navgator.keyboard".as_ptr(), std::ptr::null_mut());
+        let queue = dispatch_queue_create(c"navgator.keyboard".as_ptr(), ptr::null_mut());
         IONotificationPortSetDispatchQueue(port, queue);
         let matching = IOServiceMatching(c"IOHIDEventService".as_ptr());
         let kind = c"IOServiceFirstMatch".as_ptr();
@@ -454,24 +502,38 @@ mod tests {
         assert_eq!(merged(&table, &Table::from([(7, 8)]), &Table::new()).len(), 2);
     }
 
+    #[test]
+    fn the_order_names_one_keyboard() {
+        let marks = BTreeMap::from([("VendorID", 7), ("ProductID", 9)]);
+        let board = Board { id: 1, built_in: true, marks, table: Table::new() };
+        let [which, what] = order(&board, &Table::from([(1, 2)]));
+        let which = serde_json::from_str::<Value>(&which).unwrap();
+        assert_eq!((&which["VendorID"], &which["Built-In"]), (&json!(7), &json!(true)));
+        let what = serde_json::from_str::<Value>(&what).unwrap();
+        assert_eq!(what, json!({ TABLE: [{ FROM: 1, TO: 2 }] }));
+        let other = Board { built_in: false, ..board };
+        assert!(!order(&other, &Table::new())[0].contains("Built-In"));
+    }
+
     /// It writes a swap of two keys that no keyboard of Apple has, and takes it
     /// back: `cargo test -p navgator-local real_table -- --ignored`
     #[test]
     #[ignore = "it changes the keyboards of this Mac for a moment"]
     fn the_real_table_takes_a_swap_and_gives_it_back() {
-        let all =
-            || boards().map(|(_, all)| all.iter().map(Board::table).collect::<Vec<_>>()).unwrap();
+        let all = || {
+            let boards = boards().unwrap().into_iter();
+            boards.map(|board| (board.id, board.table)).collect::<BTreeMap<_, _>>()
+        };
         let start = all();
+        println!("{} keyboards, swaps in use: {:?}", start.len(), start.values().map(Table::len));
         assert!(!start.is_empty(), "no keyboard");
         let swap = Table::from([(KEYS | 0x73, KEYS | 0x72)]);
         let ours = Tables { built_in: swap.clone(), external: swap };
         write(&ours, &Tables::default()).unwrap();
         let with = all();
         write(&Tables::default(), &ours).unwrap();
-        assert!(
-            with.iter().all(|table| table.get(&(KEYS | 0x73)) == Some(&(KEYS | 0x72))),
-            "{with:?}"
-        );
+        let has = |table: &Table| table.get(&(KEYS | 0x73)) == Some(&(KEYS | 0x72));
+        assert!(with.values().all(has), "{with:?}");
         assert_eq!(all(), start);
     }
 }
