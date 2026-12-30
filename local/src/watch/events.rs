@@ -140,7 +140,8 @@ impl Stream {
         // answer. So it needs a thread that nobody else waits for.
         debug_assert!(
             std::thread::current().name().is_some_and(|name| {
-                name.starts_with("navgator-") || cfg!(test) && name.starts_with("watch::events")
+                let test = ["watch::events", "finder::"].iter().any(|one| name.starts_with(one));
+                name.starts_with("navgator-") || cfg!(test) && test
             }),
             "watch on a thread of its own"
         );
