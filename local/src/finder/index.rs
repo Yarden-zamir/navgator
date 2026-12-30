@@ -1,0 +1,481 @@
+//! The names of all files, in one flat file that is searched where it lies.
+//!
+//! A home folder of a developer has millions of files and few names: each name
+//! is there once, with a mask of its letters, and a file is one number. So a
+//! search looks at a few hundred thousand masks, and reads only the names that
+//! can fit.
+
+use std::{
+    cmp::Reverse,
+    collections::HashMap,
+    fs,
+    io::{self, Write},
+    mem::size_of,
+    os::{fd::AsRawFd, unix::fs::OpenOptionsExt},
+    path::{Path, PathBuf},
+    slice, thread,
+};
+
+const MAGIC: u64 = u64::from_le_bytes(*b"navfile1");
+/// Numbers of 8 bytes at the start.
+const HEAD: usize = 8;
+/// Of the files that fit, these many get a path.
+const TRIED: usize = 4_000;
+/// Of all that fit, the best of these many can still be copies.
+const BEST: usize = TRIED * 8;
+/// Files with one name are mostly copies of each other in other checkouts.
+const SAME: usize = 24;
+/// A search has fewer words, and the others are not worth a second pass.
+const WORDS: usize = 8;
+/// A top folder has none above it.
+const NONE: u32 = u32::MAX;
+
+/// The letters that a small text has. Of what is not here, nobody can tell.
+pub fn mask(small: &str) -> u64 {
+    small.bytes().fold(0, |mask, byte| {
+        mask | match byte {
+            b'a'..=b'z' => 1 << (byte - b'a'),
+            b'0'..=b'9' => 1 << (26 + byte - b'0'),
+            b'.' => 1 << 36,
+            b'-' => 1 << 37,
+            b'_' => 1 << 38,
+            b' ' => 1 << 39,
+            0x80.. => 1 << 40,
+            _ => 0,
+        }
+    })
+}
+
+/// The list while it is made. Each folder comes after the one that it is in,
+/// and all that are in one folder stand together.
+#[derive(Debug, Default, PartialEq)]
+pub struct List {
+    pub event: u64,
+    /// Unix seconds.
+    pub made: u64,
+    /// Nanoseconds. A folder changes when a name in it comes or goes.
+    pub changed: Vec<i64>,
+    pub masks: Vec<u64>,
+    pub folders: Vec<u32>,
+    pub above: Vec<u32>,
+    /// Where the files of each folder begin.
+    pub first: Vec<u32>,
+    pub files: Vec<u32>,
+    /// Where each name ends.
+    pub ends: Vec<u32>,
+    pub text: Vec<u8>,
+}
+
+impl List {
+    pub fn name(&mut self, name: &str) -> u32 {
+        let id = self.ends.len() as u32;
+        self.text.extend_from_slice(name.as_bytes());
+        self.ends.push(self.text.len() as u32);
+        self.masks.push(mask(&name.to_lowercase()));
+        id
+    }
+
+    pub fn folder(&mut self, name: u32, above: Option<u32>, changed: i64) -> u32 {
+        let id = self.folders.len() as u32;
+        self.folders.push(name);
+        self.above.push(above.unwrap_or(NONE));
+        self.changed.push(changed);
+        self.first.push(self.files.len() as u32);
+        id
+    }
+
+    pub fn view(&self) -> View<'_> {
+        View {
+            event: self.event,
+            made: self.made,
+            changed: &self.changed,
+            masks: &self.masks,
+            folders: &self.folders,
+            above: &self.above,
+            first: &self.first,
+            files: &self.files,
+            ends: &self.ends,
+            text: &self.text,
+        }
+    }
+
+    /// Put it beside the old one and then in its place, so that nobody ever
+    /// sees a half.
+    pub fn save(&self, path: &Path) -> io::Result<()> {
+        let counts = [self.folders.len(), self.files.len(), self.ends.len(), self.text.len()];
+        let mut bytes = Vec::with_capacity(
+            64 + counts[0] * 20 + counts[1] * 4 + counts[2] * 12 + counts[3] + 64,
+        );
+        for number in [MAGIC, self.event, self.made] {
+            bytes.extend(number.to_le_bytes());
+        }
+        for count in counts {
+            bytes.extend((count as u64).to_le_bytes());
+        }
+        bytes.resize(HEAD * 8, 0);
+        self.changed.iter().for_each(|number| bytes.extend(number.to_le_bytes()));
+        self.masks.iter().for_each(|number| bytes.extend(number.to_le_bytes()));
+        for part in [&self.folders, &self.above, &self.first, &self.files, &self.ends] {
+            part.iter().for_each(|number| bytes.extend(number.to_le_bytes()));
+        }
+        bytes.extend(&self.text);
+        let new = path.with_extension("new");
+        // It says where the files of the user are, so it is for them alone.
+        let mut options = fs::OpenOptions::new();
+        options.write(true).create(true).truncate(true).mode(0o600);
+        options.open(&new)?.write_all(&bytes)?;
+        fs::rename(new, path)
+    }
+}
+
+/// The list to search in, wherever it lies.
+#[derive(Clone, Copy)]
+pub struct View<'a> {
+    pub event: u64,
+    pub made: u64,
+    pub changed: &'a [i64],
+    pub masks: &'a [u64],
+    pub folders: &'a [u32],
+    pub above: &'a [u32],
+    pub first: &'a [u32],
+    pub files: &'a [u32],
+    pub ends: &'a [u32],
+    pub text: &'a [u8],
+}
+
+/// What a search wants, in small letters.
+pub struct Ask<'a> {
+    pub words: &'a [String],
+    pub ends: &'a [String],
+    /// How well a name fits, more is better.
+    pub fit: &'a (dyn Fn(&str) -> u32 + Sync),
+}
+
+impl Ask<'_> {
+    /// Which of the words a name has.
+    fn held(&self, small: &str) -> u8 {
+        let words = self.words.iter().take(WORDS).enumerate();
+        words.fold(0, |held, (at, word)| held | u8::from(small.contains(word.as_str())) << at)
+    }
+
+    fn ends_well(&self, small: &str) -> bool {
+        let end = small.rsplit_once('.').map(|(_, end)| end);
+        self.ends.is_empty() || self.ends.iter().any(|one| Some(one.as_str()) == end)
+    }
+
+    fn all(&self) -> u8 {
+        (1_u16 << self.words.len().min(WORDS)).wrapping_sub(1) as u8
+    }
+
+    /// The words that a name has, and how well it fits. It can only stand in
+    /// the way of others when it does not fit.
+    pub fn look(&self, name: &str) -> (u8, u8) {
+        let small = name.to_lowercase();
+        let held = self.held(&small);
+        if held == 0 || !self.ends_well(&small) {
+            return (held, 0);
+        }
+        (held, ((self.fit)(name) / 10).clamp(1, 255) as u8)
+    }
+}
+
+impl<'a> View<'a> {
+    pub fn name(&self, id: u32) -> Option<&'a str> {
+        let id = id as usize;
+        let start = if id == 0 { 0 } else { *self.ends.get(id - 1)? as usize };
+        std::str::from_utf8(self.text.get(start..*self.ends.get(id)? as usize)?).ok()
+    }
+
+    pub fn files_of(&self, folder: usize) -> &'a [u32] {
+        let start = self.first.get(folder).map_or(0, |at| *at as usize);
+        let end = self.first.get(folder + 1).map_or(self.files.len(), |at| *at as usize);
+        self.files.get(start..end).unwrap_or_default()
+    }
+
+    /// The folders in a folder. They stand together, in the order of theirs.
+    pub fn folders_of(&self, folder: usize) -> std::ops::Range<usize> {
+        let below = self.above.get(1..).unwrap_or_default();
+        let place = |id: usize| 1 + below.partition_point(|above| (*above as usize) < id);
+        place(folder)..place(folder + 1)
+    }
+
+    pub fn path(&self, folder: usize) -> Option<PathBuf> {
+        let (mut names, mut at) = (Vec::new(), folder);
+        loop {
+            names.push(self.name(*self.folders.get(at)?)?);
+            let above = *self.above.get(at)?;
+            if above == NONE {
+                return Some(names.into_iter().rev().collect());
+            }
+            // One comes after what it is in, so a damaged list ends too.
+            at = Some(above as usize).filter(|above| *above < at)?;
+        }
+    }
+
+    pub fn find(&self, path: &Path) -> Option<usize> {
+        let top = self.name(*self.folders.first()?)?;
+        let mut at = 0;
+        for part in path.strip_prefix(top).ok()? {
+            let part = part.to_str()?;
+            at = self.folders_of(at).find(|id| self.name(self.folders[*id]) == Some(part))?;
+        }
+        Some(at)
+    }
+
+    /// Look at each name once, on some processors.
+    fn looks(&self, ask: &Ask) -> Vec<(u8, u8)> {
+        let masks = ask.words.iter().take(WORDS).map(|word| mask(word)).collect::<Vec<_>>();
+        let mut looks = vec![(0, 0); self.masks.len()];
+        let part = self.masks.len().div_ceil(threads()).max(4_096);
+        thread::scope(|scope| {
+            for (at, looks) in looks.chunks_mut(part).enumerate() {
+                let masks = &masks;
+                scope.spawn(move || {
+                    for (id, look) in (at * part..).zip(looks) {
+                        let own = self.masks[id];
+                        if masks.iter().any(|mask| own & mask == *mask) {
+                            *look = self.name(id as u32).map_or((0, 0), |name| ask.look(name));
+                        }
+                    }
+                });
+            }
+        });
+        looks
+    }
+
+    /// The files and folders that fit best. With several words, some can be in
+    /// the folders above: those come after all names that have every word.
+    pub fn search(&self, ask: &Ask) -> Vec<(PathBuf, u8)> {
+        if ask.words.is_empty() || self.first.len() != self.folders.len() {
+            return Vec::new();
+        }
+        let looks = self.looks(ask);
+        let all = ask.all();
+        let look = |name: u32| looks.get(name as usize).copied().unwrap_or_default();
+        // What the names of a folder and of all above it have.
+        let mut over = Vec::new();
+        if ask.words.len() > 1 {
+            over.reserve(self.folders.len());
+            for (name, above) in self.folders.iter().zip(self.above) {
+                let above = over.get(*above as usize).copied().unwrap_or_default();
+                over.push(above | look(*name).0);
+            }
+        }
+        let over = |folder: u32| over.get(folder as usize).copied().unwrap_or_default();
+        let part = self.folders.len().div_ceil(threads()).max(4_096);
+        let mut found = thread::scope(|scope| {
+            let parts = (0..self.folders.len()).step_by(part).map(|start| {
+                scope.spawn(move || {
+                    let mut found = Vec::<Hit>::new();
+                    for folder in start..(start + part).min(self.folders.len()) {
+                        let mut add = |name: u32, around: u8, file: Option<u32>| {
+                            let (held, fit) = look(name);
+                            if fit > 0 && held | around == all {
+                                let new = self.changed.get(folder).copied().unwrap_or_default();
+                                found.push((held == all, fit, new, name, folder as u32, file));
+                            }
+                        };
+                        add(self.folders[folder], over(self.above[folder]), None);
+                        let around = over(folder as u32);
+                        for name in self.files_of(folder) {
+                            add(*name, around, Some(*name));
+                        }
+                        // A common word is in millions of files.
+                        if found.len() > BEST * 4 {
+                            best(&mut found);
+                        }
+                    }
+                    found
+                })
+            });
+            let parts = parts.collect::<Vec<_>>().into_iter();
+            parts.flat_map(|part| part.join().unwrap_or_default()).collect::<Vec<_>>()
+        });
+        best(&mut found);
+        found.sort_unstable_by_key(order);
+        let mut same = HashMap::<u32, usize>::new();
+        found.retain(|(.., name, _, _)| {
+            let count = same.entry(*name).or_default();
+            *count += 1;
+            *count <= SAME
+        });
+        found.truncate(TRIED);
+        let paths = found.into_iter().filter_map(|(_, fit, _, _, folder, file)| {
+            let mut path = self.path(folder as usize)?;
+            if let Some(file) = file {
+                path.push(self.name(file)?);
+            }
+            Some((path, fit))
+        });
+        paths.collect()
+    }
+}
+
+/// Every word is in the name, how well it fits, the date of the folder, the
+/// name, the folder, and the file when it is one.
+type Hit = (bool, u8, i64, u32, u32, Option<u32>);
+
+fn order(hit: &Hit) -> Reverse<(bool, u8, i64)> {
+    Reverse((hit.0, hit.1, hit.2))
+}
+
+/// Let go of all but the best.
+fn best(found: &mut Vec<Hit>) {
+    if found.len() > BEST {
+        found.select_nth_unstable_by_key(BEST, order);
+        found.truncate(BEST);
+    }
+}
+
+fn threads() -> usize {
+    thread::available_parallelism().map_or(4, |count| count.get().min(6))
+}
+
+/// A saved list, read by the system only where someone looks.
+pub struct Saved {
+    at: *mut libc::c_void,
+    size: usize,
+}
+
+// SAFETY: nobody writes to the memory: a new list is a new file.
+unsafe impl Send for Saved {}
+// SAFETY: the same.
+unsafe impl Sync for Saved {}
+
+impl Saved {
+    /// `None` when there is none, or one of another version.
+    pub fn open(path: &Path) -> Option<Self> {
+        let file = fs::File::open(path).ok()?;
+        let size = usize::try_from(file.metadata().ok()?.len()).ok()?;
+        if size < HEAD * 8 {
+            return None;
+        }
+        // SAFETY: a new private view of an open file. It outlives the file.
+        let at = unsafe {
+            let (read, private) = (libc::PROT_READ, libc::MAP_PRIVATE);
+            libc::mmap(std::ptr::null_mut(), size, read, private, file.as_raw_fd(), 0)
+        };
+        let saved = (at != libc::MAP_FAILED).then_some(Self { at, size })?;
+        saved.parts().is_some().then_some(saved)
+    }
+
+    fn parts(&self) -> Option<View<'_>> {
+        // SAFETY: the view has this size and lives as long as `self`.
+        let bytes = unsafe { slice::from_raw_parts(self.at.cast::<u8>(), self.size) };
+        let mut at = 0;
+        let head = part::<u64>(bytes, &mut at, HEAD)?;
+        if head[0] != MAGIC {
+            return None;
+        }
+        let count = |at: usize| usize::try_from(head[at]).ok();
+        let (folders, files, names, text) = (count(3)?, count(4)?, count(5)?, count(6)?);
+        let view = View {
+            event: head[1],
+            made: head[2],
+            changed: part(bytes, &mut at, folders)?,
+            masks: part(bytes, &mut at, names)?,
+            folders: part(bytes, &mut at, folders)?,
+            above: part(bytes, &mut at, folders)?,
+            first: part(bytes, &mut at, folders)?,
+            files: part(bytes, &mut at, files)?,
+            ends: part(bytes, &mut at, names)?,
+            text: part(bytes, &mut at, text)?,
+        };
+        (at == bytes.len()).then_some(view)
+    }
+
+    pub fn view(&self) -> View<'_> {
+        self.parts().expect("it was whole when it was opened")
+    }
+}
+
+impl Drop for Saved {
+    fn drop(&mut self) {
+        // SAFETY: made by `mmap` with this size, and nobody borrows it now.
+        unsafe { libc::munmap(self.at, self.size) };
+    }
+}
+
+trait Number: Copy {}
+impl Number for u8 {}
+impl Number for u32 {}
+impl Number for u64 {}
+impl Number for i64 {}
+
+/// The next numbers in the file. Every Mac that runs this has their order.
+fn part<'a, T: Number>(bytes: &'a [u8], at: &mut usize, count: usize) -> Option<&'a [T]> {
+    let end = at.checked_add(count.checked_mul(size_of::<T>())?)?;
+    let part = bytes.get(*at..end)?;
+    *at = end;
+    // SAFETY: plain numbers have no wrong bits, and the length is right.
+    let (before, numbers, after) = unsafe { part.align_to::<T>() };
+    (before.is_empty() && after.is_empty()).then_some(numbers)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// `/h` has `docs` and `tide.txt`; `docs` has `Tide.pdf` and `moon.md`.
+    pub fn list() -> List {
+        let mut list = List { event: 7, made: 9, ..List::default() };
+        let names = ["/h", "docs", "tide.txt", "Tide.pdf", "moon.md"];
+        let names = names.map(|name| list.name(name));
+        let top = list.folder(names[0], None, 1);
+        list.files.push(names[2]);
+        list.folder(names[1], Some(top), 2);
+        list.files.extend([names[3], names[4]]);
+        list
+    }
+
+    fn found(view: View, words: &[&str], ends: &[&str]) -> Vec<String> {
+        let own = |all: &[&str]| all.iter().map(|one| (*one).to_string()).collect::<Vec<_>>();
+        let (words, ends) = (own(words), own(ends));
+        let ask = Ask { words: &words, ends: &ends, fit: &|_| 10 };
+        let found = view.search(&ask).into_iter();
+        found.map(|(path, _)| path.to_string_lossy().into_owned()).collect()
+    }
+
+    #[test]
+    fn a_word_finds_names_and_the_newest_folder_is_first() {
+        let list = list();
+        let view = list.view();
+        assert_eq!(found(view, &["tide"], &[]), ["/h/docs/Tide.pdf", "/h/tide.txt"]);
+        assert_eq!(found(view, &["tide"], &["txt"]), ["/h/tide.txt"]);
+        assert_eq!(found(view, &["docs"], &[]), ["/h/docs"]);
+        assert!(found(view, &["tides"], &[]).is_empty());
+        assert!(found(view, &[], &["txt"]).is_empty());
+    }
+
+    #[test]
+    fn a_word_can_be_in_a_folder_above() {
+        let list = list();
+        assert_eq!(found(list.view(), &["docs", "moon"], &[]), ["/h/docs/moon.md"]);
+        assert!(found(list.view(), &["docs", "txt"], &[]).is_empty());
+    }
+
+    #[test]
+    fn a_saved_list_is_the_same_and_a_damaged_one_is_none() {
+        let folder = tempfile::tempdir().unwrap();
+        let path = folder.path().join("list");
+        list().save(&path).unwrap();
+        let saved = Saved::open(&path).unwrap();
+        let view = saved.view();
+        assert_eq!((view.event, view.made), (7, 9));
+        assert_eq!(found(view, &["tide"], &[]).len(), 2);
+        assert_eq!(view.find(Path::new("/h/docs")), Some(1));
+        assert_eq!(view.find(Path::new("/h/nowhere")), None);
+
+        let bytes = fs::read(&path).unwrap();
+        let broken = |change: &dyn Fn(&mut Vec<u8>)| {
+            let mut bytes = bytes.clone();
+            change(&mut bytes);
+            fs::write(&path, bytes).unwrap();
+            Saved::open(&path).is_none()
+        };
+        assert!(broken(&|bytes| bytes.truncate(100)));
+        assert!(broken(&|bytes| bytes[0] = 0));
+        assert!(broken(&|bytes| bytes[24..32].fill(0xff)));
+        assert!(broken(&|bytes| bytes.clear()));
+    }
+}

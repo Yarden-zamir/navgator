@@ -53,7 +53,7 @@ What the app does in detail, by number:
 15. The arrow keys belong to the completions while there are any. A filter that is only begun does not filter yet.
 16. Fewer than 8 results in the lists for 3 or more letters, or for an `@owner`, ask the sources for more, 300 ms after the last key. The sources get the whole search with its filters and quotes. A hidden panel asks nothing; the same search goes on when it shows. The header shows that it runs. The results of the last question stay until the new ones are there. `is:dirty` asks for a look at old checkouts and never searches on GitHub.
 - A source that is `near`, such as Spotlight, is asked for each search of 3 or more letters, also when the lists hold enough.
-- `[shortcuts]` has more keys from everywhere, each with its search or action, such as `"ctrl+alt+v" = "in:clipboard"`. The same key again hides the panel. `navgator-app search TEXT` does it from a script.
+- `[shortcuts]` has more keys from everywhere, each with its search or action, such as `"ctrl+alt+v" = "in:clipboard"`. A modifier alone is a key too: `left-cmd` is pressed and let go, with nothing else. The same key again hides the panel. `navgator-app search TEXT` does it from a script.
 17. `>` finds commands, the actions of the selected item and the values of the settings.
 18. A search without a result says so and offers ways on.
 
@@ -106,7 +106,7 @@ What the app does in detail, by number:
 - An app opens without waiting: the panel goes at once, however long the app takes.
 - What a password manager marks as secret is never kept, and nothing copied in one. The history is in the folder of the user's notes, which only they can read. A clip that is forgotten is gone from every file. Its previews are `private` and never reach the disk.
 - A paste goes to the app that had the keyboard before, as soon as the panel is gone. Without the permission of macOS it stays a copy, and says so.
-- Where Spotlight is off, `finder` reads the list of names that Tinycast keeps, and looks itself at the Desktop, Documents and Downloads, where new files land. It then finds names only, not what is in a file. It never crawls the disk.
+- Where Spotlight is off, `finder` keeps a list of all file names of its own. It then finds names only, not what is in a file, and one of several words can be in a folder above. The list is made once. After that nothing is watched: when the panel opens, and each 15 minutes, it asks macOS which folders changed since the last time and reads only those. On a home folder with 3 million files in 830,000 folders, that takes 1 to 30 ms of a processor, a search 2 to 4 ms, and the list has 33 MB. Where macOS lost count, the dates of the folders say which ones to read, at most each 6 hours. `cargo test --release -p navgator-local speed -- --ignored --nocapture` measures it.
 - Spotlight gets 1.2 seconds for each question. Files that the user opened themselves come first. Copies of one file, such as in many worktrees, count as one.
 
 ## Settings
@@ -128,3 +128,11 @@ What the app does in detail, by number:
 39. A source that loads shows in the footer, and one that failed with its problem. The rest of the list stays usable.
 
 - The eyes in the header look at the selection, at the search while it changes, and at the pane with the keyboard. They read while a source loads. A click makes them follow the mouse for 8 seconds. They are no control: whatever they show stands somewhere else too, and with "Reduce motion" on only the user moves them.
+
+## Other apps
+
+- `access` is the only module that asks other apps about their windows and menus. Each question has a quarter of a second. It needs the Accessibility permission, and macOS shows where to give it when the user first does something that needs it.
+- A window command moves the window that had the keyboard before the panel. The same half again makes it a third, then two thirds. `windows:back` puts it where it was before the first move.
+- Menus are read when the user first searches in them, and forgotten when the panel opens again. No menu opens for that.
+- Swapped keys are a table that macOS keeps for each keyboard. Navgator only writes it, also after the Mac slept or a keyboard came, and leaves what other programs put there. So no key press waits for navgator, and the keys stay swapped when it ends.
+- A modifier alone, such as `left-cmd`, needs an ear for the keyboard. It only listens, starts with the first such key in the config, and keeps nothing.

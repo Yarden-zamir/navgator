@@ -56,7 +56,7 @@ impl Shell {
         let was_visible = std::mem::replace(&mut self.visible, true);
         self.host.show(true);
         cx.set_reduce_motion(platform::reduce_motion());
-        platform::bring_up(window, cx);
+        platform::bring_up(self.config.app.input.as_deref(), window, cx);
         self.list.update(cx, |list, cx| list.resume(cx));
         // The hotkey itself holds a modifier; that one shows no keys.
         self.hold.start(window.modifiers());
@@ -299,7 +299,7 @@ impl Shell {
     }
 
     /// Show the panel with this search. The same key again hides it.
-    fn jump(&mut self, text: &str, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn jump(&mut self, text: &str, window: &mut Window, cx: &mut Context<Self>) {
         // A form or a run goes on, and keeps the panel.
         if self.overlay.is_some() {
             return self.show(window, cx);

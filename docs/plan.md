@@ -38,9 +38,10 @@ A picture says which one it is, the sign in its corner what kind of thing, the r
 10. One system for all that can be done. Commands of the app, actions and the choices of a menu are still three. A shortcut can run the first two.
 11. Rules that tell: a message when something enters a view.
 12. Take what is selected in any app and go to that item. Each plugin says what it recognises.
-13. Windows: sizes and switching.
-14. The keyboard, in a process of its own: swapped keys first, then single modifiers and tap-or-hold.
-15. Text in pictures of the clipboard, off by default.
+13. ✅ Windows: sizes and switching, and the menus of the app in front.
+14. ✅ The keyboard: swapped keys, by the table of macOS and not by a process of our own, and one modifier alone. Tap-or-hold is not there yet.
+15. ✅ Files without Spotlight, from a list of our own.
+16. Text in pictures of the clipboard, off by default.
 
 ## What it does not become
 

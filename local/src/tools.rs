@@ -22,12 +22,12 @@ pub const COMMAND: &str = "command";
 pub const COMMAND_SIGN: &str = "\u{f120}";
 
 /// A source without options.
-fn plain() -> Option<Value> {
+pub(crate) fn plain() -> Option<Value> {
     Some(json!({ "type": "object", "properties": {} }))
 }
 
 /// One that waits for a search. The list is for things to go to.
-fn item(id: String, kind: &str, name: &str, sign: &str) -> Item {
+pub(crate) fn item(id: String, kind: &str, name: &str, sign: &str) -> Item {
     Item {
         icon: Icon::glyph(sign),
         aside: true,
@@ -47,13 +47,13 @@ fn asked(text: &str, plugin: &str) -> (String, bool) {
     (words.collect::<Vec<_>>().join(" "), only)
 }
 
-fn list(items: Vec<Item>, sink: &Sink<Batch>) {
+pub(crate) fn list(items: Vec<Item>, sink: &Sink<Batch>) {
     sink.put(Batch::Put(items));
     sink.put(Batch::Complete);
     sink.done(Ok(()));
 }
 
-fn found(items: Vec<Item>, sink: &Sink<Batch>) {
+pub(crate) fn found(items: Vec<Item>, sink: &Sink<Batch>) {
     sink.put(Batch::Put(items));
     sink.done(Ok(()));
 }
@@ -70,6 +70,6 @@ fn hands(rank: i32) -> [Action; 2] {
     ]
 }
 
-fn unknown() -> Problem {
+pub(crate) fn unknown() -> Problem {
     Problem::new("This cannot be done with it")
 }

@@ -80,10 +80,12 @@ At the first start, navgator asks what you want it for: projects, a launcher in 
 | Type | Finds |
 | --- | --- |
 | `slack` `is:running` | apps, and those that run |
-| `invoice ext:pdf` | files. Without Spotlight, by the names that Tinycast lists |
+| `invoice ext:pdf` | files, also with Spotlight off: navgator then keeps a small list of all names |
 | `what:link` `from:slack` | what you copied |
 | `kind:pull checks:fail` | your pull requests, each with its worktree |
 | `kind:agent` `is:active` | threads of coding agents, from [Atuin](https://atuin.sh) |
+| `kind:window` `left half` | open windows, and places for the front one |
+| `in:menus export` | everything in the menus of the app in front |
 | `12 ft to cm` `lock` `rocket` | sums, commands of macOS, emoji |
 
 Option+Right steps inside of anything: a worktree with its pull request, its agents and its commands. Option+Left goes back.
@@ -94,6 +96,15 @@ off = ["web"]                       # this plugin does nothing
 [shortcuts]                         # these work in every app
 "ctrl+alt+v" = "in:clipboard"
 "ctrl+alt+l" = { run = "system:run", on = "system:lock" }
+"ctrl+alt+left" = { run = "windows:run", on = "windows:left-half" }
+
+[app]
+hotkey = "left-cmd"                 # one modifier, pressed and let go alone
+input = "com.apple.keylayout.ABC"   # the keyboard layout while it is open
+
+[plugins.keyboard]                  # macOS does it, so it works everywhere
+all = ["caps-lock > escape"]
+built_in = ["left-ctrl > left-cmd", "left-cmd > left-ctrl"]
 
 [[views]]                           # view:needs-me
 name = "Needs me"

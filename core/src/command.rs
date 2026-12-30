@@ -97,6 +97,14 @@ impl Chord {
             "right" => "→",
             "pageup" => "⇞",
             "pagedown" => "⇟",
+            "left-cmd" => "left ⌘",
+            "right-cmd" => "right ⌘",
+            "left-alt" => "left ⌥",
+            "right-alt" => "right ⌥",
+            "left-ctrl" => "left ⌃",
+            "right-ctrl" => "right ⌃",
+            "left-shift" => "left ⇧",
+            "right-shift" => "right ⇧",
             key => return signs + &key.to_uppercase(),
         };
         signs.push_str(key);

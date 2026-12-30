@@ -152,6 +152,12 @@ impl Host {
     pub fn show(&self, shows: bool) {
         if self.rests.swap(!shows, Ordering::SeqCst) && shows {
             self.tell(&Change::Awake);
+            let config = self.config();
+            for (info, plugin) in self.every_plugin().iter() {
+                if !config.off.contains(&info.id) {
+                    plugin.shown();
+                }
+            }
         }
     }
 

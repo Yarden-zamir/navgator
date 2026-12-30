@@ -22,7 +22,7 @@ pub const fn is_offscreen() -> bool {
     false
 }
 
-pub fn bring_up(_: &mut Window, _: &mut App) {}
+pub fn bring_up(_: Option<&str>, _: &mut Window, _: &mut App) {}
 
 /// Nothing hides, but the page around the app may take the keyboard back.
 pub fn hide(_: &Window) {
@@ -98,7 +98,7 @@ pub fn perform(
             format!("{} in a terminal", would(&program, &args))
         }
         // The shell goes on with these.
-        Effect::Action(_) => String::new(),
+        Effect::Action(_) | Effect::Search(_) => String::new(),
         Effect::Terminal { folder, .. } => {
             format!("Demo: this would open a terminal in {}", folder.unwrap_or_default())
         }

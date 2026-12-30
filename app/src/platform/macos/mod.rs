@@ -2,7 +2,9 @@
 
 mod effects;
 mod hotkey;
+mod input;
 mod login;
+mod lone;
 mod panel;
 mod paste;
 pub mod pictures;

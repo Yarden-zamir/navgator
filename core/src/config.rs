@@ -106,6 +106,10 @@ pub enum Density {
 pub struct App {
     /// The key that shows and hides the app from everywhere. "off" for none.
     pub hotkey: String,
+    /// The keyboard layout while the panel is open, such as
+    /// "com.apple.keylayout.ABC". Without one, yours stays.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub input: Option<String>,
     /// Hide when another window takes the keyboard.
     pub hide_on_blur: bool,
     /// The program that opens a terminal. {script} is the script to run.
@@ -114,7 +118,7 @@ pub struct App {
 
 impl Default for App {
     fn default() -> Self {
-        Self { hotkey: "alt+space".to_string(), hide_on_blur: true, terminal: None }
+        Self { hotkey: "alt+space".to_string(), input: None, hide_on_blur: true, terminal: None }
     }
 }
 

@@ -37,6 +37,7 @@ fn perform(effect: Effect) -> Result<()> {
             let shell = || std::env::var_os("SHELL").unwrap_or_else(|| "/bin/sh".into());
             (program.map_or_else(shell, OsString::from), args, folder)
         }
+        Effect::Search(text) => return Err(format!("only the app can show {text}").into()),
         Effect::Action(action) => return Err(format!("{} cannot follow here", action.label).into()),
     };
     let mut command = Command::new(program);

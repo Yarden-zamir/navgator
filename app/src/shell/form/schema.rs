@@ -314,8 +314,12 @@ mod tests {
                 "github pulls: one of 2",
                 "github show: any of 4",
                 "github skip: list",
+                "keyboard all: list",
+                "keyboard built_in: list",
+                "keyboard external: list",
                 "notes folder: text",
                 "snippets folder: text",
+                "windows gap: number",
             ]
         );
     }

@@ -28,7 +28,7 @@ url = "2"
 [dependencies.objc2-app-kit]
 version = "0.3"
 default-features = false
-features = ["std", "objc2-uniform-type-identifiers", "NSBitmapImageRep", "NSGraphics", "NSGraphicsContext", "NSImage", "NSImageRep", "NSPasteboard", "NSPasteboardItem", "NSRunningApplication", "NSWorkspace"]
+features = ["std", "libc", "objc2-uniform-type-identifiers", "NSBitmapImageRep", "NSGraphics", "NSGraphicsContext", "NSImage", "NSImageRep", "NSPasteboard", "NSPasteboardItem", "NSRunningApplication", "NSScreen", "NSWorkspace"]
 
 [dev-dependencies]
 tempfile = "3"

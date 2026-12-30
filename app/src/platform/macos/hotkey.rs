@@ -1,19 +1,71 @@
 //! The key that shows the panel from every app.
 
+use super::lone;
 use crate::shell::Request;
 use global_hotkey::{hotkey::HotKey, GlobalHotKeyEvent, GlobalHotKeyManager, HotKeyState};
-use navgator_core::{command::Chord, config::Shortcut, problem::Problem};
+use navgator_core::{
+    command::{Chord, Mods},
+    config::Shortcut,
+    problem::Problem,
+};
 use std::{
     cell::RefCell,
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
     sync::{Mutex, PoisonError},
 };
 use tokio::sync::mpsc::UnboundedSender;
 
 struct Hotkeys {
     manager: GlobalHotKeyManager,
-    current: Option<(Chord, HotKey)>,
-    jumps: Vec<HotKey>,
+    current: Option<(Chord, Key)>,
+    jumps: Vec<Key>,
+}
+
+/// A key of the system, or a modifier that comes alone.
+#[derive(Clone, Copy)]
+enum Key {
+    System(HotKey),
+    Lone(u16),
+}
+
+impl Key {
+    fn of(chord: &Chord) -> Result<Self, String> {
+        let lone = lone::code(&chord.key).filter(|_| chord.mods == Mods::default());
+        lone.map_or_else(|| system_hotkey(chord).map(Self::System), |code| Ok(Self::Lone(code)))
+    }
+
+    fn id(self) -> u32 {
+        match self {
+            Self::System(key) => key.id(),
+            Self::Lone(code) => u32::from(code),
+        }
+    }
+}
+
+impl Hotkeys {
+    fn register(&self, key: Key) -> Result<(), String> {
+        match key {
+            Key::System(key) => self.manager.register(key).map_err(|error| error.to_string()),
+            Key::Lone(_) => Ok(()),
+        }
+    }
+
+    fn unregister(&self, key: Key) -> Result<(), String> {
+        match key {
+            Key::System(key) => self.manager.unregister(key).map_err(|error| error.to_string()),
+            Key::Lone(_) => Ok(()),
+        }
+    }
+
+    /// Tell the listener which modifiers count alone.
+    fn listen(&self) {
+        let current = self.current.iter().map(|(_, key)| key);
+        let codes = current.chain(&self.jumps).filter_map(|key| match key {
+            Key::Lone(code) => Some(*code),
+            Key::System(_) => None,
+        });
+        lone::want(codes.collect::<BTreeSet<_>>());
+    }
 }
 
 /// What the keys of the user do, by the number of the key. macOS tells of a
@@ -30,15 +82,21 @@ pub fn listen(requests: UnboundedSender<Request>) -> Result<(), Problem> {
     let manager = GlobalHotKeyManager::new()
         .map_err(|error| Problem::new("There is no key from everywhere").because(error))?;
     HOTKEYS.set(Some(Hotkeys { manager, current: None, jumps: Vec::new() }));
+    let pressed = move |id: u32| {
+        let shortcuts = SHORTCUTS.lock().unwrap_or_else(PoisonError::into_inner);
+        // A closed channel means that the app quits.
+        let _ = requests.send(match shortcuts.get(&id) {
+            Some(Shortcut::Search(text)) if text.trim().is_empty() => Request::Toggle,
+            Some(Shortcut::Search(text)) => Request::Search(text.clone()),
+            Some(Shortcut::Run(doing)) => Request::Do(doing.clone()),
+            None => Request::Toggle,
+        });
+    };
+    let alone = pressed.clone();
+    lone::on_tap(move |code| alone(u32::from(code)));
     GlobalHotKeyEvent::set_event_handler(Some(move |event: GlobalHotKeyEvent| {
         if event.state == HotKeyState::Pressed {
-            // A closed channel means that the app quits.
-            let shortcuts = SHORTCUTS.lock().unwrap_or_else(PoisonError::into_inner);
-            let _ = requests.send(match shortcuts.get(&event.id) {
-                Some(Shortcut::Search(text)) => Request::Search(text.clone()),
-                Some(Shortcut::Run(doing)) => Request::Do(doing.clone()),
-                None => Request::Toggle,
-            });
+            pressed(event.id);
         }
     }));
     Ok(())
@@ -61,17 +119,17 @@ pub fn set_hotkey(text: &str) -> Result<(), Problem> {
     };
     HOTKEYS.with_borrow_mut(|hotkeys| {
         // A test or a second window listens to no key.
-        let Some(Hotkeys { manager, current, .. }) = hotkeys else {
+        let Some(hotkeys) = hotkeys else {
             return Ok(());
         };
-        let now = current.as_ref().map(|(chord, _)| chord);
-        if now == chord.as_ref() {
+        let now = hotkeys.current.as_ref().map(|(chord, _)| chord.clone());
+        if now == chord {
             return Ok(());
         }
         let register = |chord: Chord| {
-            let hotkey = system_hotkey(&chord)?;
-            manager.register(hotkey).map_err(|error| error.to_string())?;
-            Ok((chord, hotkey))
+            let key = Key::of(&chord)?;
+            hotkeys.register(key)?;
+            Ok((chord, key))
         };
         let next = chord.clone().map(register).transpose().map_err(|error: String| {
             let kept = now.map(|old| format!(" {} still works.", old.signs()));
@@ -79,12 +137,12 @@ pub fn set_hotkey(text: &str) -> Result<(), Problem> {
             Problem::new(format!("macOS does not give us the key {refused}"))
                 .because(format!("{error}.{}", kept.unwrap_or_default()))
         })?;
-        if let Some((_, old)) = std::mem::replace(current, next) {
-            manager
-                .unregister(old)
-                .map_err(|error| Problem::new("The old key still works too").because(error))?;
-        }
-        Ok(())
+        let old = std::mem::replace(&mut hotkeys.current, next);
+        hotkeys.listen();
+        old.map_or(Ok(()), |(_, old)| {
+            let result = hotkeys.unregister(old);
+            result.map_err(|error| Problem::new("The old key still works too").because(error))
+        })
     })
 }
 
@@ -96,19 +154,14 @@ pub fn set_shortcuts(wanted: &BTreeMap<String, Shortcut>) -> Result<(), Problem>
             return Ok(());
         };
         let mut wrong = Vec::new();
-        for old in hotkeys.jumps.drain(..) {
-            if let Err(error) = hotkeys.manager.unregister(old) {
-                wrong.push(error.to_string());
-            }
+        for old in std::mem::take(&mut hotkeys.jumps) {
+            wrong.extend(hotkeys.unregister(old).err());
         }
         let mut known = BTreeMap::new();
         for (key, shortcut) in wanted {
             let hotkey = key.parse::<Chord>().map_err(|error| error.to_string());
-            let hotkey = hotkey.and_then(|chord| system_hotkey(&chord));
-            let ready = hotkey.and_then(|hotkey| {
-                let result = hotkeys.manager.register(hotkey);
-                result.map(|()| hotkey).map_err(|error| error.to_string())
-            });
+            let hotkey = hotkey.and_then(|chord| Key::of(&chord));
+            let ready = hotkey.and_then(|hotkey| hotkeys.register(hotkey).map(|()| hotkey));
             match ready {
                 Ok(hotkey) => {
                     known.insert(hotkey.id(), shortcut.clone());
@@ -118,6 +171,7 @@ pub fn set_shortcuts(wanted: &BTreeMap<String, Shortcut>) -> Result<(), Problem>
             }
         }
         *SHORTCUTS.lock().unwrap_or_else(PoisonError::into_inner) = known;
+        hotkeys.listen();
         match wrong.is_empty() {
             true => Ok(()),
             false => {

@@ -1,15 +1,19 @@
 //! Every file of the user, found while they type. Spotlight knows the names
-//! already, or Tinycast where Spotlight is off, so nothing here reads the disk
-//! to build a list of its own.
+//! already. Where it is off, navgator keeps a list of its own.
 
-mod names;
+mod crawl;
+mod index;
+mod keep;
+#[cfg(test)]
+mod speed;
 
 use crate::{files::paths, launcher::last_used, run};
 use navgator_core::{
     doc::{Block, Doc, Span, Tone},
     item::{kind, Icon, Item, ItemId, Tier},
     plugin::{
-        Action, Batch, Cancel, Effect, Hand, Info, Outcome, Plugin, Scan, Sink, Step, Tab, Values,
+        Action, Batch, Cancel, Effect, Hand, Info, News, Outcome, Plugin, Scan, Sink, Step, Tab,
+        Values,
     },
     problem::Problem,
     query::{Op, Query, Test},
@@ -33,6 +37,9 @@ use std::{
     time::{Duration, Instant},
 };
 
+use index::Ask;
+use keep::Keeper;
+
 pub const ID: &str = "finder";
 const SHELF: &str = "finder:recent";
 const LOOK: &str = "look";
@@ -47,10 +54,15 @@ const NAMESAKES: usize = 3;
 /// A word such as "report" is in many thousand names. The first ones are
 /// enough to pick from, and nobody waits longer.
 const MOST: usize = 4_000;
+/// Of those in our own list, so many are worth a look at the disk.
+const LOOKED: usize = 400;
 const PATIENCE: Duration = Duration::from_millis(1_200);
-/// Folders of tools. What is in them, nobody looks for by its name.
-const DULL: &[&str] =
-    &["Library", "node_modules", "target", "DerivedData", "__pycache__", "Pods", "vendor"];
+/// New files land here.
+const FRESH: &[&str] = &["Desktop", "Documents", "Downloads"];
+/// How often to see whether the user came back.
+const BEAT: Duration = Duration::from_millis(300);
+/// Without the user. The longer it waits, the more there is to read at once.
+const REST: Duration = Duration::from_secs(900);
 /// macOS draws a picture of these, and they are no text.
 const LOOKS: &[&str] = &[
     "pdf",
@@ -93,19 +105,10 @@ struct Settings {
 
 pub struct Finder {
     settings: Mutex<Settings>,
-    /// When it was asked, and whether Spotlight keeps a list.
-    spotlight: Mutex<Option<(Instant, bool)>>,
+    spotlight: Arc<Spotlight>,
     pictures: PathBuf,
-}
-
-impl Default for Finder {
-    fn default() -> Self {
-        Self {
-            settings: Mutex::default(),
-            spotlight: Mutex::default(),
-            pictures: std::env::temp_dir().join("navgator-looks"),
-        }
-    }
+    /// The names of all files, for a Mac without Spotlight.
+    list: Arc<Keeper>,
 }
 
 /// A text inside a Spotlight query.
@@ -120,7 +123,7 @@ fn quoted(text: &str) -> String {
     quoted
 }
 
-#[derive(Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 struct Wanted {
     words: Vec<String>,
     /// In quotes: also inside the file.
@@ -146,18 +149,6 @@ impl Wanted {
 
     fn is_empty(&self) -> bool {
         self.words.is_empty() && self.inside.is_empty()
-    }
-
-    /// How well a name fits, and 0 when a word or the end is missing.
-    fn fit(&self, name: &str) -> u32 {
-        let small = name.to_lowercase();
-        let holds = |text: &String| small.contains(text.as_str());
-        let end = small.rsplit_once('.').map(|(_, end)| end);
-        let ends = self.ends.is_empty() || self.ends.iter().any(|one| Some(one.as_str()) == end);
-        if !ends || !self.words.iter().chain(&self.inside).all(holds) {
-            return 0;
-        }
-        fit(name, &self.words) + fit(name, &self.inside)
     }
 
     fn small(mut self) -> Self {
@@ -198,7 +189,7 @@ fn is_dull(path: &Path) -> bool {
     own.is_none_or(hidden)
         || parts.any(|part| {
             let name = part.as_os_str().to_string_lossy();
-            hidden(part) || name.ends_with(".app") || DULL.contains(&&*name)
+            hidden(part) || crawl::is_dull(&name)
         })
 }
 
@@ -298,8 +289,26 @@ fn item(path: &Path, used: Option<i64>, about: &fs::Metadata) -> Item {
     item
 }
 
-/// Whether macOS keeps a list of the files. The user can turn that off.
-fn has_spotlight(cancel: &Cancel) -> bool {
+/// When it was asked, and whether macOS keeps a list of the files.
+#[derive(Default)]
+struct Spotlight(Mutex<Option<(Instant, bool)>>);
+
+impl Spotlight {
+    /// Asked again after a while, as the user can turn it on and off.
+    fn is_on(&self, cancel: &Cancel) -> bool {
+        let mut known = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some((_, has)) = known.filter(|(asked, _)| asked.elapsed().as_secs() < 300) {
+            return has;
+        }
+        let has = is_spotlight_on(cancel);
+        if !cancel.is_cancelled() {
+            *known = Some((Instant::now(), has));
+        }
+        has
+    }
+}
+
+fn is_spotlight_on(cancel: &Cancel) -> bool {
     let args = ["-s", "/System/Volumes/Data"].map(str::to_string);
     let said = run::output("/usr/bin/mdutil", &args, None, cancel);
     !said.is_ok_and(|said| said.contains("disabled"))
@@ -322,23 +331,33 @@ fn by_spotlight(
     Ok((found, mine))
 }
 
-fn search(text: &str, spotlight: bool, cancel: &Cancel) -> Result<Vec<Item>, Problem> {
+/// The files whose names fit. Nobody knows what was opened, but people keep
+/// their own files in a few places.
+fn by_list(wanted: Wanted, list: &Keeper) -> (Vec<PathBuf>, HashSet<PathBuf>) {
+    let words = [wanted.words, wanted.inside].concat();
+    let ask = Ask { words: &words, ends: &wanted.ends, fit: &|name| fit(name, &words) };
+    let mut found = list.search(&ask).unwrap_or_default();
+    found.retain(|(path, _)| !is_dull(path));
+    found.sort_by_key(|(_, fit)| std::cmp::Reverse(*fit));
+    let found = found.into_iter().map(|(path, _)| path).take(LOOKED).collect::<Vec<_>>();
+    let mine = found.iter().filter(|path| is_own(path)).cloned().collect();
+    (found, mine)
+}
+
+/// Whether the user put it there, and not a tool or a checkout.
+fn is_own(path: &Path) -> bool {
+    let place = path.strip_prefix(paths::home());
+    place.is_ok_and(|place| FRESH.iter().any(|name| place.starts_with(name)))
+}
+
+fn search(text: &str, list: Option<&Keeper>, cancel: &Cancel) -> Result<Vec<Item>, Problem> {
     let wanted = Wanted::of(text);
     if wanted.is_empty() {
         return Ok(Vec::new());
     }
-    let (found, mine) = if spotlight {
-        by_spotlight(&wanted, cancel)?
-    } else {
-        let small = Wanted::of(text).small();
-        let found = names::search(&|name| small.fit(name), &is_dull).ok_or_else(|| {
-            Problem::new("Files cannot be found by name")
-                .because("Spotlight is off on this Mac, and Tinycast has no list of the files")
-        })?;
-        // Nobody knows what was opened, but people keep their own files here.
-        let mine = found.iter().filter(|path| names::is_own(path)).cloned();
-        let mine = mine.collect();
-        (found, mine)
+    let (found, mine) = match list {
+        None => by_spotlight(&wanted, cancel)?,
+        Some(list) => by_list(wanted.clone().small(), list),
     };
     let words = [&wanted.words[..], &wanted.inside[..]].concat();
     let mut ranked = found
@@ -374,9 +393,9 @@ fn search(text: &str, spotlight: bool, cancel: &Cancel) -> Result<Vec<Item>, Pro
     });
     ranked.truncate(SHOWN);
     let paths = ranked.iter().map(|(_, path, _)| path.clone());
-    let times = match spotlight {
-        true => last_used(&paths.collect::<Vec<_>>(), cancel),
-        false => vec![None; ranked.len()],
+    let times = match list {
+        None => last_used(&paths.collect::<Vec<_>>(), cancel),
+        Some(_) => vec![None; ranked.len()],
     };
     let mut known = HashMap::new();
     let items = ranked.iter().zip(times).map(|((_, path, about), used)| {
@@ -420,12 +439,19 @@ fn recent(cancel: &Cancel) -> Result<Vec<Item>, Problem> {
 
 /// Without Spotlight nobody knows what was open, but new files have a place.
 fn latest() -> Vec<Item> {
-    let items = names::latest(&is_dull).into_iter().filter_map(|(path, _)| {
-        let mut item = item(&path, None, &fs::metadata(&path).ok()?);
+    let folders = FRESH.iter().map(|name| paths::home().join(name));
+    let entries = folders.filter_map(|folder| fs::read_dir(folder).ok()).flatten().flatten();
+    let files = entries.map(|entry| entry.path()).filter(|path| !is_dull(path));
+    let items = files.filter_map(|path| {
+        let about = fs::metadata(&path).ok().filter(fs::Metadata::is_file)?;
+        let mut item = item(&path, None, &about);
         item.parent = Some(ItemId::new(SHELF));
         Some(item)
     });
-    items.take(RECENT).collect()
+    let mut items = items.collect::<Vec<_>>();
+    items.sort_by_key(|item| std::cmp::Reverse(item.changed));
+    items.truncate(RECENT);
+    items
 }
 
 fn how(spotlight: bool) -> Doc {
@@ -451,6 +477,7 @@ fn how(spotlight: bool) -> Doc {
                     true => line("\"paid in full\"", "also what is in the file"),
                     false => line("\"paid in full\"", "these words together in the name"),
                 },
+                line("harbor invoice", "without Spotlight, one word can be a folder above"),
             ],
         },
     ])
@@ -462,18 +489,13 @@ fn has_look(item: &Item) -> bool {
 }
 
 impl Finder {
-    /// Asked again after a while, as the user can turn it on.
-    fn has_spotlight(&self, cancel: &Cancel) -> bool {
-        let mut known = self.spotlight.lock().unwrap_or_else(PoisonError::into_inner);
-        match *known {
-            Some((asked, has)) if asked.elapsed() < Duration::from_secs(300) => has,
-            _ => {
-                let has = has_spotlight(cancel);
-                if !cancel.is_cancelled() {
-                    *known = Some((Instant::now(), has));
-                }
-                has
-            }
+    /// `cache` gets the list of names and the pictures of documents.
+    pub fn new(cache: &Path) -> Self {
+        Self {
+            settings: Mutex::default(),
+            spotlight: Arc::default(),
+            pictures: std::env::temp_dir().join("navgator-looks"),
+            list: Arc::new(Keeper::new(cache.join("files.list"), &paths::home())),
         }
     }
 
@@ -539,12 +561,38 @@ impl Plugin for Finder {
         Ok(())
     }
 
-    fn scan(&self, scan: &Scan, sink: Sink<Batch>) {
-        let spotlight = self.has_spotlight(&sink.cancel);
-        let result = match &scan.search {
-            Some(text) => {
-                search(text, spotlight, &sink.cancel).map(|items| sink.put(Batch::Put(items)))
+    /// Without Spotlight, keep a list of the names.
+    fn follow(&self, news: News) {
+        let (list, spotlight) = (Arc::clone(&self.list), Arc::clone(&self.spotlight));
+        let work = move || {
+            let mut last: Option<Instant> = None;
+            let mut before = false;
+            while let Some(wanted) = news.wanted() {
+                let awake = wanted && news.awake();
+                let came = awake && !std::mem::replace(&mut before, awake);
+                before = awake;
+                let due = last.is_none_or(|last| came || last.elapsed() > REST);
+                if wanted && due && !spotlight.is_on(&Cancel::default()) {
+                    let first = !list.is_ready();
+                    list.refresh();
+                    if first {
+                        news.refresh();
+                    }
+                    last = Some(Instant::now());
+                }
+                thread::sleep(BEAT);
             }
+        };
+        // macOS can ask the user about a folder, and this waits for them.
+        let thread = thread::Builder::new().name("navgator-files".to_string());
+        thread.spawn(work).expect("the system starts a thread");
+    }
+
+    fn scan(&self, scan: &Scan, sink: Sink<Batch>) {
+        let spotlight = self.spotlight.is_on(&sink.cancel);
+        let result = match &scan.search {
+            Some(text) => search(text, (!spotlight).then_some(&*self.list), &sink.cancel)
+                .map(|items| sink.put(Batch::Put(items))),
             None => match spotlight {
                 true => recent(&sink.cancel),
                 false => Ok(latest()),
@@ -552,6 +600,7 @@ impl Plugin for Finder {
             .map(|items| {
                 let mut shelf = Item::new(ItemId::new(SHELF), kind::SHELF, "Recent files");
                 let about = match spotlight {
+                    false if !self.list.is_ready() => "Reads the names of your files, once",
                     true => "Opened in the last two weeks, in any app",
                     false => "New on the Desktop, in Documents and in Downloads",
                 };
@@ -587,7 +636,7 @@ impl Plugin for Finder {
 
     fn preview(&self, item: &Item, tab: &str, sink: Sink<Doc>) {
         if tab == HOW {
-            sink.put(how(self.has_spotlight(&sink.cancel)));
+            sink.put(how(self.spotlight.is_on(&sink.cancel)));
             return sink.done(Ok(()));
         }
         let doc = self.look(item, &sink.cancel);
@@ -654,15 +703,6 @@ mod tests {
     }
 
     #[test]
-    fn without_spotlight_every_word_must_be_in_the_name() {
-        let wanted = Wanted::of("Tide \"at noon\" ext:pdf").small();
-        assert!(wanted.fit("The tide AT NOON.PDF") > 0);
-        for name in ["tide at noon.png", "tide noon at.pdf", "at noon.pdf"] {
-            assert_eq!(wanted.fit(name), 0, "{name}");
-        }
-    }
-
-    #[test]
     fn a_name_cannot_leave_its_quotes() {
         assert_eq!(quoted("a\" || x == \"*"), "a\\\" || x == \\\"\\*");
     }
@@ -694,7 +734,7 @@ mod tests {
         let path = folder.path().join("tide.pdf");
         fs::write(&path, "x").expect("written");
         let item = item(&path, None, &fs::metadata(&path).expect("there"));
-        let finder = Finder::default();
+        let finder = Finder::new(folder.path());
         let first = |finder: &Finder| {
             let actions = finder.actions(&item);
             actions.into_iter().max_by_key(|one| one.rank).expect("one").id

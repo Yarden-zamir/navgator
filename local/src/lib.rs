@@ -3,6 +3,7 @@
 //! Each plugin has one module and knows nothing of the others. They meet only
 //! in the items that they bring.
 
+pub mod access;
 pub mod address;
 pub mod apps;
 pub mod atuin;
@@ -17,11 +18,14 @@ pub mod git;
 pub mod github;
 mod html;
 pub mod icons;
+pub mod keyboard;
 pub mod launcher;
+pub mod menus;
 pub mod run;
 pub mod tools;
 pub mod watch;
 pub mod web;
+pub mod windows;
 pub mod world;
 
 use navgator_core::{
@@ -46,7 +50,7 @@ pub fn plugins(world: &Arc<world::Mac>) -> Vec<Arc<dyn Plugin>> {
         Arc::new(apps::Apps::new(Arc::clone(world) as _)),
         Arc::new(launcher::Launcher::default()),
         Arc::new(clipboard::Clipboard::open(world)),
-        Arc::new(finder::Finder::default()),
+        Arc::new(finder::Finder::new(world.folder(Place::Cache))),
         Arc::new(atuin::Atuin),
         Arc::new(tools::texts::Texts::notes(world.folder(Place::Config))),
         Arc::new(tools::texts::Texts::snippets(world.folder(Place::Config))),
@@ -57,6 +61,9 @@ pub fn plugins(world: &Arc<world::Mac>) -> Vec<Arc<dyn Plugin>> {
         Arc::new(tools::generator::Generator::default()),
         Arc::new(tools::shortcuts::Shortcuts),
         Arc::new(tools::dock::Dock),
+        Arc::new(windows::Windows::default()),
+        Arc::new(menus::Search::default()),
+        Arc::new(keyboard::Keyboard::default()),
     ];
     plugins.extend(external::find(world));
     plugins

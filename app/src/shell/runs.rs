@@ -312,6 +312,10 @@ impl Shell {
                         .because("Run it for this one alone.");
                     self.ended(id, Err(problem), window, cx);
                 }
+                Some(Effect::Search(text)) if task.job.caller.is_none() => {
+                    self.ended(id, Ok(String::new()), window, cx);
+                    self.jump(&text, window, cx);
+                }
                 // A shell goes there itself.
                 Some(effect) if !stopped && task.job.caller.is_none() => {
                     task.state = State::Performs;

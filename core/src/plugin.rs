@@ -546,6 +546,8 @@ pub enum Effect {
         args: Vec<String>,
         folder: Option<String>,
     },
+    /// Show the list with this search.
+    Search(String),
     /// Go on with an action, often of another plugin, such as the clone of git.
     /// It has a plugin, an id and values; [`crate::host::Host::complete`] adds
     /// the fields, so the user sees the form with these values in it.
@@ -660,6 +662,9 @@ pub trait Plugin: Send + Sync + 'static {
 
     /// Watch what it brings, on a thread of its own. The app calls it once.
     fn follow(&self, _news: News) {}
+
+    /// The user opened the panel. Return at once: they wait for it.
+    fn shown(&self) {}
 
     /// Bring the items of one source.
     fn scan(&self, _scan: &Scan, sink: Sink<Batch>) {
