@@ -1,7 +1,7 @@
 //! What a preview shows. A plugin says what there is; the front end draws it.
 
 use crate::{
-    item::{Icon, ItemId, Site},
+    item::{Icon, Item, ItemId, Site},
     plugin::Action,
 };
 use serde::{Deserialize, Serialize};
@@ -50,6 +50,12 @@ pub enum Block {
         title: Option<String>,
         rows: Vec<Row>,
     },
+    /// Real items, with all that can be done with them. The list knows them
+    /// from then on.
+    Items {
+        title: Option<String>,
+        items: Vec<Item>,
+    },
     /// A folder tree; children come with it or stay out.
     Tree {
         nodes: Vec<Node>,
@@ -72,6 +78,11 @@ impl Block {
 
     pub fn facts(facts: impl IntoIterator<Item = Fact>) -> Self {
         Self::Facts { facts: facts.into_iter().collect() }
+    }
+
+    pub fn items(title: &str, items: impl IntoIterator<Item = Item>) -> Self {
+        let title = Some(title.to_string()).filter(|title| !title.is_empty());
+        Self::Items { title, items: items.into_iter().collect() }
     }
 
     /// Without a title when it is empty.

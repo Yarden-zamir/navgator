@@ -50,6 +50,23 @@ impl Servers {
         Ok(ports.iter().map(|port| format!("http://localhost:{port}/")).collect())
     }
 
+    /// The programs that listen in a folder of the home folder, by their port.
+    /// Those of macOS have no folder of the user.
+    pub fn running(&self, home: &Path) -> Result<Vec<(u16, PathBuf)>, Problem> {
+        let mine = self
+            .listeners()?
+            .into_iter()
+            .filter(|server| server.folder != home && server.folder.starts_with(home));
+        let mut mine = mine.map(|server| (server.port, server.folder)).collect::<Vec<_>>();
+        mine.sort();
+        mine.dedup_by_key(|(port, _)| *port);
+        Ok(mine)
+    }
+
+    pub fn is_page(&self, port: u16, cancel: &Cancel) -> bool {
+        shows_a_page(port, cancel)
+    }
+
     fn listeners(&self) -> Result<Vec<Listener>, Problem> {
         let mut seen = self.seen.held();
         if let Some((_, listeners)) = seen.as_ref().filter(|(at, _)| at.elapsed() < FRESH) {

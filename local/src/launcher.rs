@@ -3,9 +3,11 @@
 use crate::{files::paths, run};
 use navgator_core::{
     doc::{Block, Doc, Fact, Link, Row, Tone},
-    host::Host,
     item::{flag, kind, Icon, Item, ItemId},
-    plugin::{Action, Batch, Cancel, Effect, Info, Outcome, Plugin, Scan, Sink, Step, Tab, Values},
+    plugin::{
+        Action, Batch, Cancel, Effect, Info, Kind, News, Outcome, Plugin, Scan, Sink, Step, Tab,
+        Values,
+    },
     problem::Problem,
 };
 use objc2::rc::{autoreleasepool, Retained};
@@ -16,7 +18,6 @@ use std::{
     collections::{BTreeMap, BTreeSet},
     fs,
     path::{Path, PathBuf},
-    sync::Arc,
     thread,
     time::{Duration, Instant},
 };
@@ -325,10 +326,33 @@ impl Plugin for Launcher {
             id: ID.to_string(),
             name: "Applications".to_string(),
             about: "The apps of this Mac: open, hide, quit".to_string(),
-            icon: Some(Icon::App("com.apple.launchpad.launcher".to_string())),
+            icon: Some(Icon::App("/System/Applications/Apps.app".to_string())),
             source: Some(json!({ "type": "object", "properties": {} })),
+            kinds: vec![Kind::new(kind::APP, "App", "")],
             ..Info::default()
         }
+    }
+
+    /// Look again when an app starts or ends.
+    fn follow(&self, news: News) {
+        let work = move || {
+            let mut before = None;
+            while let Some(wanted) = news.wanted() {
+                thread::sleep(BEAT);
+                if !wanted || !news.awake() {
+                    continue;
+                }
+                // Helpers without a window come and go all the time.
+                let now = running().into_iter().filter(|path| listed(path));
+                let now = now.collect::<BTreeSet<_>>();
+                if before.as_ref().is_some_and(|before| *before != now) {
+                    news.refresh();
+                }
+                before = Some(now);
+            }
+        };
+        let thread = thread::Builder::new().name("navgator-apps".to_string());
+        thread.spawn(work).expect("the system starts a thread");
     }
 
     fn scan(&self, scan: &Scan, sink: Sink<Batch>) {
@@ -469,38 +493,8 @@ fn act(item: &Item, path: &Path, action: &str) -> Result<Outcome, Problem> {
     }
 }
 
-/// Look again when an app starts or ends.
-pub fn follow(host: &Arc<Host>) {
-    let host = Arc::downgrade(host);
-    let work = move || {
-        let mut before = None;
-        loop {
-            thread::sleep(BEAT);
-            let Some(host) = host.upgrade() else { return };
-            if !has_source(&host, ID) {
-                continue;
-            }
-            // Helpers without a window come and go all the time.
-            let now = running().into_iter().filter(|path| listed(path));
-            let now = now.collect::<BTreeSet<_>>();
-            if before.as_ref().is_some_and(|before| *before != now) {
-                host.refresh_plugin(ID);
-            }
-            before = Some(now);
-        }
-    };
-    let thread = thread::Builder::new().name("navgator-apps".to_string());
-    thread.spawn(work).expect("the system starts a thread");
-}
-
 fn listed(path: &Path) -> bool {
     FOLDERS.iter().filter_map(|text| paths::full(text)).any(|folder| path.starts_with(folder))
-}
-
-pub(crate) fn has_source(host: &Host, plugin: &str) -> bool {
-    let config = host.config();
-    let mut sources = config.sources.iter();
-    sources.any(|source| source.plugin == plugin && !source.off)
 }
 
 #[cfg(test)]

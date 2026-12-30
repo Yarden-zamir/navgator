@@ -18,10 +18,16 @@ fn desk() -> Desk {
 impl Desk {
     fn copy(&self, text: &str, at: i64) {
         let body = Body::Text(text.to_string());
-        change(&self.clipboard.store, &*self.world, &self.clipboard.folder, |store| {
-            store.put(body, None, self.world.now() - 1000 + at);
-            Ok(())
-        })
+        change(
+            &self.clipboard.store,
+            &*self.world,
+            &self.clipboard.folder,
+            Limits::default(),
+            |store| {
+                store.put(body, None, self.world.now() - 1000 + at);
+                Ok(())
+            },
+        )
         .expect("saved");
     }
 

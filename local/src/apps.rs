@@ -332,7 +332,9 @@ fn actions(item: &Item, apps: &[Found]) -> Vec<Action> {
     let mut add = |what: &str, label: String, app: &Found, rank: i32| {
         let icon = Some(Icon::App(app.path.to_string_lossy().into_owned()));
         let action = Action::new(&format!("{what}:{}", app.id), &label, "").rank(rank);
-        actions.push(Action { icon, ..action });
+        // It needs nothing but the folder.
+        let folder = what == "path" && item.kind != kind::FILE;
+        actions.push(Action { icon, folder, ..action });
     };
     let count = apps.len() as i32;
     for (at, app) in apps.iter().enumerate() {

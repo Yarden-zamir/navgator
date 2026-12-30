@@ -52,7 +52,7 @@ impl Shell {
                 return self.show_many(place, window, cx);
             }
         }
-        let item = self.list.read(cx).item().filter(|_| matches!(spot, Spot::Item | Spot::Tag(_)));
+        let item = self.about(cx).filter(|_| matches!(spot, Spot::Item | Spot::Tag(_)));
         let about = item.map(|item| item.id.clone()).into_iter().collect();
         let (title, choices) = self.context(spot, cx);
         if !choices.is_empty() {
@@ -64,6 +64,7 @@ impl Shell {
     pub(super) fn context_here(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let spot = match self.pane {
             PaneId::List => Some(self.list.read(cx).item().map_or(Spot::List, |_| Spot::Item)),
+            _ if self.about_row(cx).is_some() => Some(Spot::Item),
             pane => self.preview_of(pane).read(cx).spot(),
         };
         if let Some(spot) = spot {

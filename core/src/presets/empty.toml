@@ -1,0 +1,4 @@
+name = "Start empty"
+about = "Nothing is on. Choose each plugin yourself in the settings"
+sign = "\uf0c8"
+plugins = []

@@ -241,3 +241,121 @@ fn a_shelf_waits_at_the_top_and_steps_aside_for_a_search() {
     ask.text = "clipboard".to_string();
     assert_eq!(names(&ask)[0], "0 Clipboard", "the shelf has a name too");
 }
+
+/// A repo with worktrees, and what else there is about the work in them.
+fn works() -> Catalog {
+    let repo = |name: &str| Item {
+        same_as: vec![format!("git:{name}")],
+        path: Some(format!("/c/{name}")),
+        ..Item::new(ItemId::path(&format!("/c/{name}")), kind::REPO, name)
+    };
+    let tree = |name: &str| Item {
+        parent: Some(ItemId::path("/c/tide")),
+        same_as: vec![format!("branch:tide#{name}")],
+        path: Some(format!("/c/tide/{name}")),
+        ..Item::new(ItemId::path(&format!("/c/tide/{name}")), kind::WORKTREE, name)
+    };
+    let pull = |number: u32, name: &str, branch: &str| Item {
+        on: vec![format!("branch:tide#{branch}"), "git:tide".to_string()],
+        part: true,
+        ..Item::new(ItemId::new(format!("pull:{number}")), "pull", name)
+    };
+    let agent = Item {
+        on: vec!["path:/c/tide/moon/src/deep".to_string()],
+        part: true,
+        ..Item::new(ItemId::new("agent:1"), "agent", "Fix the tests")
+    };
+    let issue = Item {
+        on: vec!["git:tide".to_string()],
+        links: vec!["pull:1".to_string()],
+        aside: true,
+        ..Item::new(ItemId::new("issue:9"), "issue", "Moon is upside down")
+    };
+    let items = [
+        repo("tide"),
+        tree("moon"),
+        tree("clock"),
+        pull(1, "Show the moon phase", "moon"),
+        pull(2, "Read the clock", "clock"),
+        pull(3, "Read it twice", "clock"),
+        pull(4, "From elsewhere", "gone"),
+        agent,
+        issue,
+    ];
+    build(items.iter().map(|item| ("all", item)), &Marks::new(), &[], NOW)
+}
+
+/// Each row as `depth name [parts]`.
+fn lines(catalog: &Catalog, ask: &Ask) -> Vec<String> {
+    let name = |at: usize| catalog.entries[at].item.name.clone();
+    let rows = View::of(catalog, ask).rows.into_iter().filter_map(|row| match row {
+        Row::Item(row) => {
+            let parts = row.parts.iter().map(|&at| name(at)).collect::<Vec<_>>();
+            Some(format!("{} {} {parts:?}", row.depth, name(row.entry)))
+        }
+        _ => None,
+    });
+    rows.collect()
+}
+
+#[test]
+fn one_line_for_each_piece_of_work() {
+    let catalog = works();
+    let mut ask = Ask { sort: Sort::Name, now: NOW, ..Ask::default() };
+    ask.open.insert(ItemId::path("/c/tide"), true);
+    ask.open.insert(ItemId::path("/c/tide/clock"), true);
+    let all = [
+        "0 tide [\"From elsewhere\"]",
+        "1 clock []",
+        "2 Read it twice []",
+        "2 Read the clock []",
+        "1 moon [\"Fix the tests\", \"Show the moon phase\"]",
+    ];
+    assert_eq!(lines(&catalog, &ask), all, "two of a kind do not fit on one line");
+    let View { rows, .. } = View::of(&catalog, &ask);
+    let Row::Item(tide) = &rows[0] else { panic!("the repo comes first") };
+    assert_eq!(tide.children, (2, 2), "the issue waits inside, the pull request is on the line");
+
+    ask.split = true;
+    assert!(lines(&catalog, &ask).contains(&"0 tide []".to_string()));
+    assert!(lines(&catalog, &ask).contains(&"1 From elsewhere []".to_string()));
+
+    // What the search finds has a line of its own; the rest stays.
+    let ask = Ask { text: "phase".to_string(), now: NOW, ..Ask::default() };
+    let found =
+        ["0 tide [\"From elsewhere\"]", "1 moon [\"Fix the tests\"]", "2 Show the moon phase []"];
+    assert_eq!(lines(&catalog, &ask), found);
+    let ask = Ask { text: "upside".to_string(), now: NOW, ..Ask::default() };
+    assert_eq!(lines(&catalog, &ask).last().map(String::as_str), Some("1 Moon is upside down []"));
+}
+
+#[test]
+fn inside_of_an_item_is_all_that_belongs_to_it() {
+    let catalog = works();
+    let inside = |id: ItemId, text: &str| {
+        let text = text.to_string();
+        let ask = Ask { inside: Some(id), text, sort: Sort::Name, now: NOW, ..Ask::default() };
+        lines(&catalog, &ask)
+    };
+    let moon = inside(ItemId::path("/c/tide/moon"), "");
+    assert_eq!(moon, ["0 Fix the tests []", "0 Show the moon phase []"]);
+    let tide = inside(ItemId::path("/c/tide"), "");
+    assert!(tide.contains(&"0 Moon is upside down []".to_string()), "{tide:?}");
+    assert_eq!(inside(ItemId::path("/c/tide/moon"), "clock"), Vec::<String>::new());
+    let linked = inside(ItemId::new("pull:1"), "");
+    assert_eq!(linked, ["0 Moon is upside down []"], "a link goes both ways");
+}
+
+#[test]
+fn a_view_finds_what_one_of_its_searches_finds() {
+    let catalog = works();
+    let searches = ["kind:agent", "kind:pull phase"].map(Query::parse);
+    let views = HashMap::from([("needs-me".to_string(), searches.to_vec())]);
+    let mut ask = asking("view:needs-me");
+    ask.views = views;
+    assert_eq!(View::of(&catalog, &ask).found, 2);
+    ask.text = "view:needs-me tests".to_string();
+    assert_eq!(View::of(&catalog, &ask).found, 1);
+    ask.text = "view:nobody".to_string();
+    assert_eq!(View::of(&catalog, &ask).found, 0);
+}

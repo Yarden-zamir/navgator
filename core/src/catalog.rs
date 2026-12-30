@@ -18,9 +18,13 @@ pub struct Entry {
     pub hidden: bool,
     pub boost: i32,
     pub note: Option<String>,
+    /// The user gave it its name.
+    pub renamed: bool,
     pub parent: Option<usize>,
     /// In the order of the sources.
     pub children: Vec<usize>,
+    /// What it is about, and what is about it.
+    pub links: Vec<usize>,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -42,6 +46,8 @@ pub struct Catalog {
     pub roots: Vec<usize>,
     pub sources: Vec<Status>,
     index: HashMap<ItemId, usize>,
+    /// By the names of `Item::same_as`.
+    names: HashMap<String, usize>,
 }
 
 impl Catalog {
@@ -52,6 +58,23 @@ impl Catalog {
 
     pub fn get(&self, id: &ItemId) -> Option<&Entry> {
         Some(&self.entries[self.at(id)?])
+    }
+
+    /// What a name of [`Item::on`] means here.
+    pub fn named(&self, name: &str) -> Option<usize> {
+        let known = |name: &str| {
+            let by_id = self.index.get(&ItemId::new(name));
+            by_id.or_else(|| self.names.get(name)).copied()
+        };
+        known(name).or_else(|| {
+            let mut path = name.strip_prefix("path:")?;
+            loop {
+                path = path.rsplit_once('/')?.0;
+                if let Some(at) = known(&format!("path:{path}")) {
+                    return Some(at);
+                }
+            }
+        })
     }
 
     /// Everything above an entry, the nearest first.
@@ -181,11 +204,20 @@ impl Catalog {
         for at in self.index.values_mut() {
             *at = moved[*at];
         }
+        for (at, entry) in self.entries.iter().enumerate() {
+            for name in &entry.item.same_as {
+                self.names.entry(name.clone()).or_insert(at);
+            }
+        }
     }
 
     fn link(&mut self) {
         for at in 0..self.entries.len() {
-            let parent = self.entries[at].item.parent.as_ref().and_then(|id| self.at(id));
+            let item = &self.entries[at].item;
+            let parent = item.parent.as_ref().and_then(|id| self.at(id));
+            let parent = parent.or_else(|| {
+                item.on.iter().find_map(|name| self.named(name).filter(|on| *on != at))
+            });
             // A circle of parents ends here.
             let circle =
                 |parent: &usize| *parent == at || self.above(*parent).any(|above| above == at);
@@ -194,6 +226,20 @@ impl Catalog {
             match parent {
                 Some(parent) => self.entries[parent].children.push(at),
                 None => self.roots.push(at),
+            }
+        }
+        for at in 0..self.entries.len() {
+            let links = &self.entries[at].item.links;
+            let links = links.iter().filter_map(|name| {
+                self.at(&ItemId::new(name)).or_else(|| self.names.get(name).copied())
+            });
+            for to in links.filter(|to| *to != at).collect::<Vec<_>>() {
+                for (from, to) in [(at, to), (to, at)] {
+                    let links = &mut self.entries[from].links;
+                    if !links.contains(&to) {
+                        links.push(to);
+                    }
+                }
             }
         }
         let mut open = self.roots.clone();
@@ -231,6 +277,7 @@ impl Catalog {
             }
             if let Some(name) = &mark.name {
                 entry.item.name.clone_from(name);
+                entry.renamed = true;
             }
             if mark.note.is_some() {
                 entry.note.clone_from(&mark.note);
@@ -248,6 +295,9 @@ impl Catalog {
                 }
                 if let Some(hide) = rule.hide {
                     entry.hidden = hide;
+                }
+                if let Some(nest) = rule.nest {
+                    entry.item.aside = !nest;
                 }
                 if let Some(boost) = rule.boost {
                     entry.boost = boost;

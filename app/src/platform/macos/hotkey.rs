@@ -2,7 +2,7 @@
 
 use crate::shell::Request;
 use global_hotkey::{hotkey::HotKey, GlobalHotKeyEvent, GlobalHotKeyManager, HotKeyState};
-use navgator_core::{command::Chord, problem::Problem};
+use navgator_core::{command::Chord, config::Shortcut, problem::Problem};
 use std::{
     cell::RefCell,
     collections::BTreeMap,
@@ -16,9 +16,9 @@ struct Hotkeys {
     jumps: Vec<HotKey>,
 }
 
-/// The searches of the jump keys, by the number of the key. macOS tells of a
+/// What the keys of the user do, by the number of the key. macOS tells of a
 /// key on a thread of its own.
-static JUMPS: Mutex<BTreeMap<u32, String>> = Mutex::new(BTreeMap::new());
+static SHORTCUTS: Mutex<BTreeMap<u32, Shortcut>> = Mutex::new(BTreeMap::new());
 
 thread_local! {
     static HOTKEYS: RefCell<Option<Hotkeys>> = const { RefCell::new(None) };
@@ -33,9 +33,10 @@ pub fn listen(requests: UnboundedSender<Request>) -> Result<(), Problem> {
     GlobalHotKeyEvent::set_event_handler(Some(move |event: GlobalHotKeyEvent| {
         if event.state == HotKeyState::Pressed {
             // A closed channel means that the app quits.
-            let jumps = JUMPS.lock().unwrap_or_else(PoisonError::into_inner);
-            let _ = requests.send(match jumps.get(&event.id) {
-                Some(text) => Request::Search(text.clone()),
+            let shortcuts = SHORTCUTS.lock().unwrap_or_else(PoisonError::into_inner);
+            let _ = requests.send(match shortcuts.get(&event.id) {
+                Some(Shortcut::Search(text)) => Request::Search(text.clone()),
+                Some(Shortcut::Run(doing)) => Request::Do(doing.clone()),
                 None => Request::Toggle,
             });
         }
@@ -87,9 +88,9 @@ pub fn set_hotkey(text: &str) -> Result<(), Problem> {
     })
 }
 
-/// Use these keys, each with its search. One that macOS refuses does not keep
-/// the others from working.
-pub fn set_jumps(wanted: &BTreeMap<String, String>) -> Result<(), Problem> {
+/// Use these keys. One that macOS refuses does not keep the others from
+/// working.
+pub fn set_shortcuts(wanted: &BTreeMap<String, Shortcut>) -> Result<(), Problem> {
     HOTKEYS.with_borrow_mut(|hotkeys| {
         let Some(hotkeys) = hotkeys else {
             return Ok(());
@@ -100,8 +101,8 @@ pub fn set_jumps(wanted: &BTreeMap<String, String>) -> Result<(), Problem> {
                 wrong.push(error.to_string());
             }
         }
-        let mut texts = BTreeMap::new();
-        for (key, text) in wanted {
+        let mut known = BTreeMap::new();
+        for (key, shortcut) in wanted {
             let hotkey = key.parse::<Chord>().map_err(|error| error.to_string());
             let hotkey = hotkey.and_then(|chord| system_hotkey(&chord));
             let ready = hotkey.and_then(|hotkey| {
@@ -110,17 +111,17 @@ pub fn set_jumps(wanted: &BTreeMap<String, String>) -> Result<(), Problem> {
             });
             match ready {
                 Ok(hotkey) => {
-                    texts.insert(hotkey.id(), text.clone());
+                    known.insert(hotkey.id(), shortcut.clone());
                     hotkeys.jumps.push(hotkey);
                 }
                 Err(error) => wrong.push(format!("{key}: {error}")),
             }
         }
-        *JUMPS.lock().unwrap_or_else(PoisonError::into_inner) = texts;
+        *SHORTCUTS.lock().unwrap_or_else(PoisonError::into_inner) = known;
         match wrong.is_empty() {
             true => Ok(()),
             false => {
-                Err(Problem::new("Some keys of app.jumps do not work").because(wrong.join("\n")))
+                Err(Problem::new("Some of your shortcuts do not work").because(wrong.join("\n")))
             }
         }
     })

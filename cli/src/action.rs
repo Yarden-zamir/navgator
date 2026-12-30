@@ -27,7 +27,9 @@ fn perform(effect: Effect) -> Result<()> {
     let (program, args, folder) = match effect {
         Effect::Copy(text) => return copy(&text),
         // There is no app behind a terminal, so nothing is pasted.
-        Effect::Hand { what: Hand::Text(text) | Hand::Picture(text), .. } => return copy(&text),
+        Effect::Hand {
+            what: Hand::Text(text) | Hand::Secret(text) | Hand::Picture(text), ..
+        } => return copy(&text),
         Effect::Hand { what: Hand::Files(paths), .. } => return copy(&paths.join("\n")),
         Effect::OpenUrl(url) => ("open".into(), vec!["--".to_string(), url], None),
         Effect::Launch { program, args, folder } => (program.into(), args, folder),

@@ -54,6 +54,12 @@ impl Shell {
             Command::EditNote => self.edit(EditKind::Note, window, cx),
             Command::Rename => self.edit(EditKind::Name, window, cx),
             Command::Hide => self.hide(cx),
+            Command::StepInside => self.step_inside(window, cx),
+            Command::StepOut => {
+                self.list.update(cx, |list, cx| list.step_out(window, cx));
+                self.focus(PaneId::List, window, cx);
+            }
+            Command::Presets => self.show_presets(window, cx),
             Command::NextPane | Command::PreviousPane => {
                 let (panes, at) = self.path(cx);
                 let by = if command == Command::NextPane { 1 } else { panes.len() - 1 };
@@ -160,7 +166,9 @@ impl Shell {
             }
         } else if self.list.update(cx, |list, cx| list.choose_one(cx)) {
         } else if self.list.read(cx).search.read(cx).is_empty() {
-            self.dismiss(true, window, cx);
+            if !self.list.update(cx, |list, cx| list.step_out(window, cx)) {
+                self.dismiss(true, window, cx);
+            }
         } else {
             self.set_search("", window, cx);
         }
@@ -338,6 +346,11 @@ impl Shell {
     // --------------------------------------------------------------- marks
 
     fn edit(&mut self, kind: EditKind, window: &mut Window, cx: &mut Context<Self>) {
+        // The editor stands in the list, so the item must have a line there.
+        if let Some(item) = self.about_row(cx) {
+            self.focus(PaneId::List, window, cx);
+            self.go(item.id.clone(), window, cx);
+        }
         if kind != EditKind::Tags && !self.many.is_empty() {
             return self.say("This is for one item at a time", cx);
         }

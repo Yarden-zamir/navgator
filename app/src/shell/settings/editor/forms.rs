@@ -105,6 +105,8 @@ fn rule_plans(boost: &Value) -> Vec<Plan> {
         Plan::new("hide", "In the list", yes_or_no("Hide", "Show"))
             .hint("A search for the name still finds what is hidden"),
         Plan::new("boost", "Place", Shape::One(places)),
+        Plan::new("nest", "Below what they belong to", yes_or_no("In the list", "Only inside of it"))
+            .hint("Such as pull requests, issues and agents. A search always finds them"),
         Plan::new("tags", "Add tags", Shape::List),
         icon("Xcode.app"),
         Plan::new("trust_site", "Website in the preview", yes_or_no("Load at once", "Ask first")),

@@ -116,15 +116,17 @@ impl Host {
     ) -> Cancel {
         let name = tab.name(&item.id);
         if let Some(doc) = self.known_doc(&name) {
+            self.saw(&name, &tab.plugin, &doc);
             answer(Preview::Doc { doc, fresh: false });
         }
         let private =
             self.all_plugins().iter().any(|(info, _)| info.private && info.id == tab.plugin);
-        let host = Arc::clone(self);
+        let (host, from) = (Arc::clone(self), tab.plugin.clone());
         let last = Mutex::new(None);
         let answer = move |event| match event {
             Event::Item(doc) => {
                 let doc = Arc::new(doc);
+                host.saw(&name, &from, &doc);
                 *last.held() = Some(Arc::clone(&doc));
                 answer(Preview::Doc { doc, fresh: true });
             }

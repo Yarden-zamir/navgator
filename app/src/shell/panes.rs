@@ -37,6 +37,7 @@ impl Shell {
             ListEvent::Selected => self.selected(window, cx),
             ListEvent::Searched => self.search_beyond(cx),
             ListEvent::Open => self.open(window, cx),
+            ListEvent::Part(id) => self.show_part(id, window, cx),
             ListEvent::Actions => self.show_actions(window, cx),
             ListEvent::Focus => self.focus(PaneId::List, window, cx),
             ListEvent::Menu(spot, place) => self.show_context(spot, Some(*place), window, cx),
@@ -82,6 +83,7 @@ impl Shell {
                     self.start(Job::new(action.clone(), self.target.clone()), window, cx);
                 }
             }
+            PreviewEvent::Selected => self.selected(window, cx),
             PreviewEvent::Go(id) => self.go(id.clone(), window, cx),
             PreviewEvent::Url(url) => self.perform(Effect::OpenUrl(url.clone()), cx),
             PreviewEvent::Run(action, item) => {
@@ -124,7 +126,7 @@ impl Shell {
         self.below.update(cx, |below, _| below.renew_pinned());
         let list = self.list.read(cx);
         let item = list.item().cloned().map(Arc::new);
-        let (target, many) = match self.about_pinned(cx) {
+        let (target, many) = match self.about_row(cx).or_else(|| self.about_pinned(cx)) {
             Some(pinned) => (Some(pinned), Vec::new()),
             None => (
                 list.target().cloned().map(Arc::new),
@@ -190,10 +192,45 @@ impl Shell {
         self.pinned(cx).filter(|_| self.pane == PaneId::Below).cloned()
     }
 
+    /// The item on the selected row of a preview, while the keyboard is there.
+    /// It is as real as one in the list.
+    pub(super) fn about_row(&self, cx: &App) -> Option<Arc<Item>> {
+        let row = match self.pane {
+            PaneId::List => None,
+            pane => self.preview_of(pane).read(cx).row_item(),
+        }?;
+        // The catalog knows more about it, such as what the user said.
+        let catalog = self.host.catalog();
+        Some(catalog.get(&row.id).map_or(row, |entry| Arc::new(entry.item.clone())))
+    }
+
+    /// Go inside of what a part belongs to, and select the part.
+    fn show_part(&mut self, id: &ItemId, window: &mut Window, cx: &mut Context<Self>) {
+        let catalog = self.host.catalog();
+        let above = catalog.get(id).and_then(|entry| entry.parent);
+        let Some(above) = above.map(|at| catalog.entries[at].item.id.clone()) else { return };
+        self.list.update(cx, |list, cx| {
+            if list.step_inside(&above, window, cx) {
+                list.choose(id, cx);
+            }
+        });
+        self.focus(PaneId::List, window, cx);
+    }
+
+    /// Step into the item that the keyboard is on.
+    pub(super) fn step_inside(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(item) = self.about(cx) else { return };
+        if self.list.update(cx, |list, cx| list.step_inside(&item.id, window, cx)) {
+            self.focus(PaneId::List, window, cx);
+        } else {
+            self.say(format!("Nothing belongs to {}", item.name), cx);
+        }
+    }
+
     /// The item that a command is for.
     pub(super) fn about(&self, cx: &App) -> Option<Arc<Item>> {
         let selected = || self.list.read(cx).item().cloned().map(Arc::new);
-        self.about_pinned(cx).or_else(selected)
+        self.about_row(cx).or_else(|| self.about_pinned(cx)).or_else(selected)
     }
 
     // --------------------------------------------------------------- panes
@@ -237,12 +274,13 @@ impl Shell {
 
     pub fn focus(&mut self, pane: PaneId, window: &mut Window, cx: &mut Context<Self>) {
         self.wide &= pane != PaneId::List;
-        let before = self.about_pinned(cx);
+        let here = |this: &Self, cx: &App| this.about_row(cx).or_else(|| this.about_pinned(cx));
+        let before = here(self, cx);
         self.pane = match pane {
             PaneId::Preview if self.skips_upper(cx) => PaneId::Below,
             pane => pane,
         };
-        if self.about_pinned(cx) != before {
+        if here(self, cx) != before {
             self.selected(window, cx);
         }
         self.mark_panes(cx);
@@ -366,7 +404,11 @@ impl Shell {
         // An owner is enough: the sources know what else they have.
         let owner =
             |term: &Term| !term.not && matches!(&term.test, Test::Says { key, .. } if key == "@");
-        let asks = letters >= SHORTEST || query.terms.iter().any(owner);
+        // So is a source: `in:emoji` shows all of them.
+        let source =
+            |term: &Term| !term.not && matches!(&term.test, Test::Says { key, .. } if key == "in:");
+        let asks =
+            letters >= SHORTEST || query.terms.iter().any(|term| owner(term) || source(term));
         // Checkouts that nobody used for long get their look when the user asks
         // for changes. Nothing on GitHub has any, so the rest stays out of it.
         let changes = query.terms.into_iter().find(|term| term.test.asks("is:", flag::DIRTY));

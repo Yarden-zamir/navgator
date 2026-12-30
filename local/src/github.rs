@@ -6,6 +6,7 @@ mod api;
 mod lists;
 mod new_repo;
 mod pages;
+mod pulls;
 mod readme;
 mod repo;
 mod said;
@@ -85,6 +86,7 @@ impl Plugin for Github {
             icon: Icon::glyph("\u{f408}"),
             source: Some(Options::schema()),
             slow: true,
+            kinds: pulls::kinds(),
             settings: Some(json!(schemars::schema_for!(Settings))),
             ..Info::default()
         }

@@ -8,13 +8,14 @@ use super::{
 };
 use crate::{
     components::{
-        file_language, glyph, icon, item_icon, problem_card, row, spinner, still_row, tag, tip,
-        Button, Drop, Kind, Pane, TabDrag, TabMoves, TabState, TabStrip, TabView,
+        face, file_language, glyph, icon, item_icon, problem_card, row, spinner, still_row, tag,
+        tip, Button, Drop, Kind, Pane, TabDrag, TabMoves, TabState, TabStrip, TabView,
     },
     context::Spot,
     pictures::Subject,
     preview::live::State,
     theme::{Presses, Shapes},
+    time::age,
     ui::Ui,
 };
 use gpui::{
@@ -229,6 +230,7 @@ impl PreviewPane {
                 block.pt(rems(0.3)).pb(rems(0.25)).font_weight(palette.strong()).child(text.clone())
             }
             Piece::Row(entry) => wide(ui).child(self.link_row(at, entry, ui, cx)),
+            Piece::Item(item) => wide(ui).child(self.item_row(at, item, ui, cx)),
             Piece::Node(branch) => wide(ui).child(self.branch(at, branch, ui, cx)),
             Piece::Gap => div().h(rems(0.8)),
             Piece::Image(own) => block.child(image(own, ui)),
@@ -374,6 +376,44 @@ impl PreviewPane {
                 let sign = glyph(sign, ui).text_size(rems(ui.size.icon * 0.8)).text_color(quiet);
                 sign.when(!selected, |sign| sign.invisible().group_hover("link", Styled::visible))
             }))
+    }
+
+    /// The same line as in the list, in short.
+    fn item_row(&self, at: usize, item: &Item, ui: &Ui, cx: &Context<Self>) -> Stateful<Div> {
+        let palette = &ui.palette;
+        let bright = self.cursor == Some(at) && self.focused;
+        let quiet = palette.quiet(bright);
+        let ground = if bright { palette.select } else { palette.surface };
+        let small = || div().flex_none().small(ui).text_color(quiet);
+        let state = item.state.as_ref().filter(|state| !state.text.is_empty()).map(|state| {
+            let ink = if bright { palette.select_ink } else { palette.tone(state.tone) };
+            small().text_color(ink).child(state.text.clone())
+        });
+        let time = item.recent().map(|then| age(self.host.world().now(), then));
+        let row = row(("item", at), self.cursor == Some(at), self.focused, ui);
+        row.rounded(palette.corner())
+            .on_click(cx.listener(move |this, event: &gpui::ClickEvent, _, cx| {
+                cx.emit(PreviewEvent::Focus);
+                this.cursor = Some(at);
+                cx.emit(PreviewEvent::Selected);
+                if event.click_count() == 2 {
+                    cx.emit(PreviewEvent::Open);
+                }
+                cx.notify();
+            }))
+            .on_right(cx.listener(move |this, place: &Point<Pixels>, _, cx| {
+                cx.emit(PreviewEvent::Focus);
+                this.cursor = Some(at);
+                cx.emit(PreviewEvent::Selected);
+                cx.emit(PreviewEvent::Menu(Spot::Item, *place));
+            }))
+            .child(face(item, &self.host.kind(&item.kind), bright.then_some(quiet), ground, ui))
+            .children(item.prefix.clone().map(|prefix| small().child(prefix.trim().to_string())))
+            .child(div().min_w_0().flex_shrink(1.).truncate().child(item.name.clone()))
+            .child(div().flex_1())
+            .children(state)
+            .children(item.fact("author").map(|author| small().child(author.to_string())))
+            .children(time.map(|time| small().code().w(rems(2.2)).text_right().child(time)))
     }
 
     fn branch(&self, at: usize, branch: &Branch, ui: &Ui, cx: &Context<Self>) -> Stateful<Div> {

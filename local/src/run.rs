@@ -248,6 +248,12 @@ fn found(command: &Command, path: &OsStr) -> Option<Command> {
     Some(same)
 }
 
+/// Where a program of the user is.
+pub fn find(program: &str) -> Option<std::path::PathBuf> {
+    let full = found(&Command::new(program), &path())?;
+    Some(std::path::PathBuf::from(full.get_program()))
+}
+
 /// An app from the Dock has a short `PATH` without the tools of the user.
 fn path() -> OsString {
     let mut folders =

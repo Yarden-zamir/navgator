@@ -293,10 +293,16 @@ mod tests {
             [
                 "apps first: list",
                 "apps hide: list",
+                "clipboard days: number",
+                "clipboard most: number",
+                "clipboard pictures: number",
                 "finder enter: one of 2",
                 "folders depth: number",
                 "folders hide: list",
                 "folders path: text",
+                "generator length: number",
+                "generator signs: text",
+                "generator words: number",
                 "git layout: one of 2",
                 "git repos: text",
                 "git run: words",
@@ -305,8 +311,11 @@ mod tests {
                 "github every: text",
                 "github owners: list",
                 "github program: text",
+                "github pulls: one of 2",
                 "github show: any of 4",
                 "github skip: list",
+                "notes folder: text",
+                "snippets folder: text",
             ]
         );
     }

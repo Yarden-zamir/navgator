@@ -25,6 +25,7 @@ fn place(call: &Call) -> String {
     let query = call.body.as_ref().expect("a question")["query"].as_str().expect("a text");
     let names = [
         ("{viewer{login", "me"),
+        ("search(type", "pulls"),
         ("starredRepositories", "starred"),
         ("repositoriesContributedTo", "contributed"),
         ("root:viewer", "mine"),
@@ -39,6 +40,9 @@ fn page(call: &Call, pages: Pages) -> Reply {
     let place = place(call);
     if place == "me" {
         return reply(200, &viewer().to_string());
+    }
+    if place == "pulls" {
+        return reply(200, r#"{"data":{"search":{"nodes":[]}}}"#);
     }
     let Some((_, repos, next)) = pages.iter().find(|(name, ..)| *name == place) else {
         return reply(200, r#"{"errors":[{"message":"no"}]}"#);
@@ -58,6 +62,8 @@ impl Room {
     /// The lists that were asked for since the last time.
     fn asked(&self) -> Vec<String> {
         let mut places = self.calls().iter().map(place).collect::<Vec<_>>();
+        // Those of the user come with every look.
+        places.retain(|place| place != "pulls");
         places.retain(|place| place != "me");
         places.sort();
         places

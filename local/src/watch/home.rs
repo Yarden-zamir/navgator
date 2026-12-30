@@ -109,11 +109,11 @@ fn work(
     (mut watched, mut stream): (Vec<PathBuf>, Option<Stream>),
     mut seen: Seen,
 ) {
-    while let Ok(News::Changed(_) | News::Config) = news.recv() {
+    while let Ok(News::Changed(_) | News::Config | News::Awake) = news.recv() {
         // Wait until it is quiet, so nobody reads half a file.
         loop {
             match news.recv_timeout(SETTLE) {
-                Ok(News::Changed(_) | News::Config) => {}
+                Ok(News::Changed(_) | News::Config | News::Awake) => {}
                 Err(RecvTimeoutError::Timeout) => break,
                 Ok(News::End) | Err(RecvTimeoutError::Disconnected) => return,
             }

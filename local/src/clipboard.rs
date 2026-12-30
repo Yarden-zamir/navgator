@@ -9,20 +9,19 @@ mod what;
 
 use crate::{
     files::{paths, text},
-    launcher::has_source,
     world::Mac,
 };
 use navgator_core::{
     doc::{Block, Doc, Fact, Link, Row, Tone},
-    host::Host,
     item::{flag, kind, Icon, Item, ItemId, Site},
     plugin::{
-        git, Action, Batch, Effect, Hand, Info, Outcome, Plugin, Scan, Sink, Step, Tab, Values,
+        git, Action, Batch, Effect, Hand, Info, Kind, News, Outcome, Plugin, Scan, Sink, Step, Tab,
+        Values,
     },
     problem::Problem,
     world::{Place, World},
 };
-use serde_json::json;
+use serde_json::{json, Value};
 use std::{
     collections::{BTreeMap, HashMap},
     path::{Path, PathBuf},
@@ -30,7 +29,7 @@ use std::{
     thread,
     time::Duration,
 };
-use store::{Body, Clip, Store};
+use store::{Body, Clip, Limits, Store};
 use what::What;
 
 pub const ID: &str = "clipboard";
@@ -52,15 +51,15 @@ pub struct Clipboard {
     swatches: PathBuf,
     /// Read when someone asks for it first.
     store: Shared,
+    limits: Arc<Mutex<Limits>>,
+    /// Tells the list of a change, once the app runs.
+    news: OnceLock<News>,
     names: Mutex<HashMap<String, Option<String>>>,
 }
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
 }
-
-/// The store that this process has open, for the thread that follows macOS.
-static OPEN: OnceLock<Shared> = OnceLock::new();
 
 fn with<T>(
     store: &Shared,
@@ -79,13 +78,14 @@ fn change<T>(
     store: &Shared,
     world: &dyn World,
     folder: &Path,
+    limits: Limits,
     work: impl FnOnce(&mut Store) -> Result<T, Problem>,
 ) -> Result<T, Problem> {
     let result = with(store, world, |store| {
         store::prepare(folder)
             .map_err(|error| Problem::new("Cannot save what you copied").because(error))?;
         let result = work(store)?;
-        store.trim(world.now());
+        store.trim(world.now(), limits);
         store.write(world)?;
         store.sweep(folder);
         Ok(result)
@@ -148,14 +148,13 @@ fn full(folder: &Path, name: &str) -> String {
 
 impl Clipboard {
     pub fn open(world: &Arc<Mac>) -> Self {
-        let store = Shared::default();
-        // The first one is that of the app. A test may open more.
-        let _ = OPEN.set(Arc::clone(&store));
         Self {
             world: Arc::downgrade(world),
             folder: store::folder(world.folder(Place::User)),
             swatches: world.folder(Place::Cache).join("swatches"),
-            store,
+            store: Shared::default(),
+            limits: Arc::default(),
+            news: OnceLock::new(),
             names: Mutex::default(),
         }
     }
@@ -395,9 +394,60 @@ impl Plugin for Clipboard {
                 .to_string(),
             icon: Some(glyph("\u{f0ea}")),
             source: Some(json!({ "type": "object", "properties": {} })),
+            settings: Some(json!(schemars::schema_for!(Limits))),
+            kinds: vec![Kind::new(kind::CLIP, "Copied", "\u{f0ea}")],
             private: true,
             ..Info::default()
         }
+    }
+
+    fn configure(&self, settings: &Value) -> Result<(), Problem> {
+        let limits = serde_json::from_value::<Option<Limits>>(settings.clone())
+            .map_err(|error| Problem::new("[plugins.clipboard] is wrong").because(error))?;
+        *lock(&self.limits) = limits.unwrap_or_default();
+        Ok(())
+    }
+
+    /// Keep what the user copies.
+    fn follow(&self, news: News) {
+        // Only the app calls this, and once.
+        let _ = self.news.set(news.clone());
+        let (store, limits) = (Arc::clone(&self.store), Arc::clone(&self.limits));
+        let (folder, world) = (self.folder.clone(), Weak::clone(&self.world));
+        let work = move || {
+            let mut before = None;
+            while let Some(wanted) = news.wanted() {
+                thread::sleep(BEAT);
+                let Some(world) = world.upgrade() else { return };
+                if !wanted {
+                    before = None;
+                    continue;
+                }
+                let now = board::turn();
+                // What was there before the app is not asked for.
+                if before.replace(now).is_none_or(|before| before == now) {
+                    continue;
+                }
+                let paused = with(&store, &*world, |store| Ok(store.paused));
+                if paused.unwrap_or(true) {
+                    continue;
+                }
+                let Some((body, from)) = board::read(&folder) else {
+                    continue;
+                };
+                let limits = *lock(&limits);
+                let kept = change(&store, &*world, &folder, limits, |store| {
+                    store.put(body, from, world.now());
+                    Ok(())
+                });
+                match kept {
+                    Ok(()) => news.refresh(),
+                    Err(problem) => news.trouble(problem),
+                }
+            }
+        };
+        let thread = thread::Builder::new().name("navgator-clipboard".to_string());
+        thread.spawn(work).expect("the system starts a thread");
     }
 
     fn scan(&self, scan: &Scan, sink: Sink<Batch>) {
@@ -458,7 +508,7 @@ impl Plugin for Clipboard {
             if tinycast::file().is_file() {
                 actions.push(stays(Action {
                     confirm: Some(
-                        "Copy the last 500 entries of Tinycast's clipboard history into navgator? Tinycast keeps its own."
+                        "Copy the clipboard history of Tinycast into navgator? Tinycast keeps its own."
                             .to_string(),
                     ),
                     ..ranked(80, "tinycast", "Bring the history of Tinycast", "\u{f019}")
@@ -515,12 +565,15 @@ impl Clipboard {
     fn act(&self, item: &Item, action: &str) -> Result<Outcome, Problem> {
         let then = |effect| Ok(Outcome { then: Some(effect), ..Outcome::default() });
         let said = |text: String| {
-            news();
+            if let Some(news) = self.news.get() {
+                news.refresh();
+            }
             Ok(Outcome { say: text, ..Outcome::default() })
         };
         let world = self.world()?;
+        let limits = *lock(&self.limits);
         let change = |work: &mut dyn FnMut(&mut Store) -> Result<(), Problem>| {
-            change(&self.store, &*world, &self.folder, work)
+            change(&self.store, &*world, &self.folder, limits, work)
         };
         match action {
             "pause" | "resume" => {
@@ -541,7 +594,7 @@ impl Clipboard {
                 return said("Forgotten".to_string());
             }
             "tinycast" => {
-                let mut clips = tinycast::read(&self.folder)?;
+                let mut clips = tinycast::read(&self.folder, limits.most)?;
                 let mut count = 0;
                 change(&mut |store| {
                     count = store.take_in(std::mem::take(&mut clips));
@@ -619,61 +672,6 @@ impl Clipboard {
             }
         }
     }
-}
-
-static HOST: OnceLock<Weak<Host>> = OnceLock::new();
-
-/// The list shows what the store has now.
-fn news() {
-    if let Some(host) = HOST.get().and_then(Weak::upgrade) {
-        host.refresh_plugin(ID);
-    }
-}
-
-/// Keep what the user copies, while a source of the config asks for it.
-pub fn follow(host: &Arc<Host>, world: &Arc<Mac>) {
-    let Some(store) = OPEN.get().map(Arc::clone) else {
-        return;
-    };
-    // Only the app calls this, and once.
-    let _ = HOST.set(Arc::downgrade(host));
-    let folder = store::folder(world.folder(Place::User));
-    let (host, world) = (Arc::downgrade(host), Arc::downgrade(world));
-    let work = move || {
-        let mut before = None;
-        loop {
-            thread::sleep(BEAT);
-            let (Some(host), Some(world)) = (host.upgrade(), world.upgrade()) else {
-                return;
-            };
-            if !has_source(&host, ID) {
-                before = None;
-                continue;
-            }
-            let now = board::turn();
-            // What was there before the app is not asked for.
-            if before.replace(now).is_none_or(|before| before == now) {
-                continue;
-            }
-            let paused = with(&store, &*world, |store| Ok(store.paused));
-            if paused.unwrap_or(true) {
-                continue;
-            }
-            let Some((body, from)) = board::read(&folder) else {
-                continue;
-            };
-            let kept = change(&store, &*world, &folder, |store| {
-                store.put(body, from, world.now());
-                Ok(())
-            });
-            match kept {
-                Ok(()) => host.refresh_plugin(ID),
-                Err(problem) => host.tell(&navgator_core::host::Change::Trouble(problem)),
-            }
-        }
-    };
-    let thread = thread::Builder::new().name("navgator-clipboard".to_string());
-    thread.spawn(work).expect("the system starts a thread");
 }
 
 #[cfg(test)]

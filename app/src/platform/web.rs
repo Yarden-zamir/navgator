@@ -46,7 +46,9 @@ pub fn set_hotkey(_: &str) -> Result<(), Problem> {
     Ok(())
 }
 
-pub fn set_jumps(_: &std::collections::BTreeMap<String, String>) -> Result<(), Problem> {
+pub fn set_shortcuts(
+    _: &std::collections::BTreeMap<String, navgator_core::config::Shortcut>,
+) -> Result<(), Problem> {
     Ok(())
 }
 

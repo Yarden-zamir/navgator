@@ -9,9 +9,10 @@ use crate::{
 use gpui::{Context, Task, Window};
 use navgator_core::{
     command::Command,
+    config::Doing,
     host::layout::Level,
     item::{Item, ItemId},
-    plugin::Outcome,
+    plugin::{Action, Outcome},
     problem::Problem,
     remote::Reply,
 };
@@ -53,6 +54,7 @@ impl Shell {
     pub fn show(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.closing = false;
         let was_visible = std::mem::replace(&mut self.visible, true);
+        self.host.show(true);
         cx.set_reduce_motion(platform::reduce_motion());
         platform::bring_up(window, cx);
         self.list.update(cx, |list, cx| list.resume(cx));
@@ -71,6 +73,9 @@ impl Shell {
         if !was_visible {
             self.end_toast(cx);
         }
+        if self.host.asks_for_preset() {
+            self.show_presets(window, cx);
+        }
         cx.notify();
     }
 
@@ -81,6 +86,7 @@ impl Shell {
             return;
         }
         self.visible = false;
+        self.host.show(false);
         // The next time is another session, also when it looks the same.
         self.list.update(cx, |list, _| list.deeds += 1);
         self.stop_search(cx);
@@ -233,6 +239,7 @@ impl Shell {
             Request::Toggle if self.visible => self.dismiss(false, window, cx),
             Request::Show | Request::Toggle => self.show(window, cx),
             Request::Search(text) => self.jump(&text, window, cx),
+            Request::Do(doing) => self.do_shortcut(&doing, window, cx),
             Request::Settings => self.command(Command::Settings, window, cx),
             Request::Actions(path) => {
                 self.near(path, window, cx);
@@ -263,6 +270,32 @@ impl Shell {
             Request::Open { id, answer } => self.open_from_outside(&id, answer, window, cx),
             Request::Quit => self.quit(window, cx),
         }
+    }
+
+    /// A key from everywhere. What it starts needs no panel, unless it asks.
+    fn do_shortcut(&mut self, doing: &Doing, window: &mut Window, cx: &mut Context<Self>) {
+        let catalog = self.host.catalog();
+        let id = doing.on.as_deref().map(ItemId::new);
+        let item = id.as_ref().and_then(|id| catalog.get(id)).map(|entry| entry.item.clone());
+        let gone = |what: &str| Problem::new("The shortcut does nothing").because(what);
+        if id.is_some() && item.is_none() {
+            let what = format!("{} is not there now", doing.on.clone().unwrap_or_default());
+            return self.trouble(gone(&what), cx);
+        }
+        let mut all = item.as_ref().map(|item| self.host.actions(item)).unwrap_or_default();
+        all.extend(self.host.creators(item.as_ref()));
+        let command = doing.run.strip_prefix("app:");
+        let command = command.and_then(|id| Command::ALL.iter().find(|one| one.id() == id));
+        let named = |action: &Action| format!("{}:{}", action.plugin, action.id) == doing.run;
+        let action =
+            command.map(|one| Action::command(*one)).or_else(|| all.into_iter().find(named));
+        let Some(action) = action else {
+            return self.trouble(gone(&format!("Nothing offers {} for it", doing.run)), cx);
+        };
+        if action.confirm.is_some() || !action.fields.is_empty() || command.is_some() {
+            self.show(window, cx);
+        }
+        self.start(Job::new(action, item.map(Arc::new)), window, cx);
     }
 
     /// Show the panel with this search. The same key again hides it.

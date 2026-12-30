@@ -31,6 +31,12 @@ pub struct Ask {
     pub group: bool,
     /// What the user folded or unfolded by hand: `true` is open.
     pub open: HashMap<ItemId, bool>,
+    /// The searches behind each `view:`, by its word.
+    pub views: HashMap<String, Vec<Query>>,
+    /// The list is only about what belongs to this item.
+    pub inside: Option<ItemId>,
+    /// Every part has a line of its own.
+    pub split: bool,
     /// Parents that show every child, also those that the search leaves out.
     pub all: HashSet<ItemId>,
     pub now: i64,
@@ -62,6 +68,8 @@ pub struct ItemRow {
     pub hits: Vec<Range<usize>>,
     /// The child that makes this row recent, while it is folded.
     pub because: Option<usize>,
+    /// Its other sides, which stand on this line.
+    pub parts: Vec<usize>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -75,15 +83,32 @@ pub struct View {
 impl View {
     pub fn of(catalog: &Catalog, ask: &Ask) -> Self {
         let query = Query::parse(&ask.text);
+        let (views, query) = in_views(query, &ask.views);
         let words = query.terms.iter().filter_map(|term| match &term.test {
             Test::Text { text, exact } if !term.not => Some(Word { text, exact: *exact }),
             _ => None,
         });
         let words = words.collect::<Vec<_>>();
-        let mut fits = fitting(catalog, &query, &words, false, ask.now);
+        let inside = ask.inside.as_ref().and_then(|id| catalog.at(id));
+        let inside = inside.map(|at| Inside::of(catalog, at));
+        let searching = !query.is_empty() || !views.is_empty();
+        let fitting = |typos| {
+            let mut fits =
+                fitting(catalog, &query, &words, inside.as_ref(), searching, typos, ask.now);
+            for (fit, entry) in fits.iter_mut().zip(&catalog.entries) {
+                let is_in = |view: &(bool, &[Query])| {
+                    view.1.iter().any(|query| query.matches(&entry.item, ask.now)) != view.0
+                };
+                if !views.iter().all(is_in) {
+                    *fit = None;
+                }
+            }
+            fits
+        };
+        let mut fits = fitting(false);
         let typos = !words.is_empty() && fits.iter().all(Option::is_none);
         if typos {
-            fits = fitting(catalog, &query, &words, true, ask.now);
+            fits = fitting(true);
         }
         let found = fits.iter().flatten().count();
         let mut rows = Vec::new();
@@ -91,10 +116,10 @@ impl View {
             if typos {
                 rows.push(Row::Title("Did you mean".to_string()));
             }
-            let searching = !query.is_empty();
             let branches = vec![Branch::default(); fits.len()];
             let by_score = !words.is_empty();
-            List { catalog, ask, searching, by_score, fits, branches }.rows(&mut rows);
+            let first = inside.map(|inside| inside.first);
+            List { catalog, ask, searching, by_score, fits, branches }.rows(first, &mut rows);
         }
         Self { rows, found, total: catalog.entries.len() }
     }
@@ -134,16 +159,62 @@ impl View {
     }
 }
 
+/// Take the `view:` terms out of a query, each with whether it is turned around
+/// and its searches. A name that nobody knows finds nothing.
+fn in_views(query: Query, views: &HashMap<String, Vec<Query>>) -> (Vec<(bool, &[Query])>, Query) {
+    let mut asked = Vec::new();
+    let mut rest = Query::default();
+    for term in query.terms {
+        match &term.test {
+            Test::Says { key, values, .. } if key == "view:" => {
+                let known = values.first().and_then(|name| views.get(&name.to_lowercase()));
+                asked.push((term.not, known.map_or(&[][..], Vec::as_slice)));
+            }
+            _ => rest.terms.push(term),
+        }
+    }
+    (asked, rest)
+}
+
+/// The list from inside of one item.
+struct Inside {
+    /// What hangs on it or is linked to it.
+    first: Vec<usize>,
+    /// These and all that is below them.
+    all: HashSet<usize>,
+}
+
+impl Inside {
+    fn of(catalog: &Catalog, at: usize) -> Self {
+        let entry = &catalog.entries[at];
+        let mut first = entry.children.clone();
+        first.extend(entry.links.iter().filter(|link| !entry.children.contains(link)));
+        let (mut all, mut open) = (HashSet::new(), first.clone());
+        while let Some(at) = open.pop() {
+            if all.insert(at) {
+                open.extend(&catalog.entries[at].children);
+            }
+        }
+        Self { first, all }
+    }
+}
+
 /// How each entry fits the search.
 fn fitting(
     catalog: &Catalog,
     query: &Query,
     words: &[Word<'_>],
+    inside: Option<&Inside>,
+    searching: bool,
     typos: bool,
     now: i64,
 ) -> Vec<Option<Match>> {
-    let entries = catalog.entries.iter().map(|entry| {
-        let shows = !(query.is_empty() && entry.hidden);
+    let entries = catalog.entries.iter().enumerate().map(|(at, entry)| {
+        if inside.is_some_and(|inside| !inside.all.contains(&at)) {
+            return None;
+        }
+        let near = inside.is_some_and(|inside| inside.first.contains(&at));
+        let shows = searching || !entry.hidden && (near || !entry.item.aside);
         let fits = shows && query.filters(&entry.item, now);
         fits.then(|| rank::score(entry, words, typos, now))?
     });
@@ -158,7 +229,7 @@ fn fitting(
         }
         // A shelf is in the way of a search, unless the search is for it.
         let shelf = catalog.entries[at].item.kind == kind::SHELF;
-        if shelf && !query.is_empty() && (words.is_empty() || !owns[at]) {
+        if shelf && searching && (words.is_empty() || !owns[at]) {
             *fit = None;
         }
     }
@@ -188,7 +259,8 @@ struct List<'a> {
 }
 
 impl List<'_> {
-    fn rows(mut self, rows: &mut Vec<Row>) {
+    /// `inside` holds the first level when it is not that of the whole list.
+    fn rows(mut self, inside: Option<Vec<usize>>, rows: &mut Vec<Row>) {
         // Parents before their children.
         let mut order = self.catalog.roots.clone();
         let mut next = 0;
@@ -201,7 +273,7 @@ impl List<'_> {
         }
         let mut first = Vec::new();
         // A group can hold groups, such as company/team/repo.
-        let mut open = self.catalog.roots.clone();
+        let mut open = inside.unwrap_or_else(|| self.catalog.roots.clone());
         while let Some(at) = open.pop() {
             let entry = &self.catalog.entries[at];
             let through = match entry.item.kind.as_str() {
@@ -277,6 +349,30 @@ impl List<'_> {
         items
     }
 
+    /// The children that stand on the line of their parent: one of each kind.
+    /// What the search found has a line of its own.
+    fn parts(&self, at: usize, along: bool) -> Vec<usize> {
+        if self.ask.split {
+            return Vec::new();
+        }
+        let entries = &self.catalog.entries;
+        let children = entries[at].children.iter().copied();
+        let children = children.filter(|&child| {
+            let entry = &entries[child];
+            entry.item.part && !entry.item.aside && !entry.hidden
+        });
+        let children = children.collect::<Vec<_>>();
+        let kind = |child: usize| entries[child].item.kind.as_str();
+        let alone =
+            |child: usize| children.iter().filter(|one| kind(**one) == kind(child)).count() == 1;
+        let found = |child: usize| self.searching && !along && self.fits[child].is_some();
+        let mut parts = children.clone();
+        parts.retain(|&child| alone(child) && !found(child));
+        // The same kinds stand in the same order on every line.
+        parts.sort_by_key(|&child| kind(child));
+        parts
+    }
+
     /// An entry and what shows below it.
     fn node(&self, at: usize, depth: usize, rows: &mut Vec<Row>) {
         let entry = &self.catalog.entries[at];
@@ -289,6 +385,14 @@ impl List<'_> {
             // What does not fit is hidden, and does not come when this unfolds.
             rest.clear();
         }
+        let parts = self.parts(at, along);
+        let is_line = |child: &usize| !parts.contains(child);
+        let fit = fit.into_iter().filter(is_line).collect::<Vec<_>>();
+        rest.retain(is_line);
+        let lines = entry.children.iter().filter(|child| {
+            is_line(child) && (self.searching || !self.catalog.entries[**child].item.aside)
+        });
+        let lines = lines.count();
         let by_hand = self.ask.open.get(&entry.item.id).copied();
         let has_children = !(fit.is_empty() && rest.is_empty());
         let open = has_children.then(|| by_hand.unwrap_or(self.searching && !along));
@@ -299,9 +403,10 @@ impl List<'_> {
             entry: at,
             depth,
             open,
-            children: (fit.len(), entry.children.len()),
+            children: (fit.len(), lines),
             hits: self.fits[at].iter().flat_map(|fit| fit.hits.clone()).collect(),
             because: self.branches[at].because.filter(|_| folded),
+            parts,
         }));
         if open != Some(true) {
             return;

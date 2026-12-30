@@ -4,7 +4,7 @@
 use gpui::SharedString;
 use navgator_core::{
     doc::{Block, Doc, Fact, Node, Row, Span},
-    item::Icon,
+    item::{Icon, Item},
     problem::Problem,
 };
 use std::collections::BTreeMap;
@@ -34,6 +34,8 @@ pub enum Piece {
     },
     Heading(SharedString),
     Row(Row),
+    /// Something real, with all that can be done with it.
+    Item(Box<Item>),
     Node(Branch),
     Image(Icon),
     /// Air after rows, which stand close together.
@@ -60,6 +62,7 @@ impl Piece {
     pub fn is_link(&self) -> bool {
         match self {
             Self::Row(row) => row.to.is_some(),
+            Self::Item(_) => true,
             Self::Node(branch) => branch.open.is_some(),
             _ => false,
         }
@@ -91,6 +94,11 @@ pub fn pieces(doc: &Doc, folds: &Folds) -> Vec<Piece> {
             Block::Rows { title, rows } => {
                 pieces.extend(title.iter().map(|title| Piece::Heading(title.clone().into())));
                 pieces.extend(rows.iter().cloned().map(Piece::Row));
+                pieces.push(Piece::Gap);
+            }
+            Block::Items { title, items } => {
+                pieces.extend(title.iter().map(|title| Piece::Heading(title.clone().into())));
+                pieces.extend(items.iter().cloned().map(Box::new).map(Piece::Item));
                 pieces.push(Piece::Gap);
             }
             Block::Tree { nodes } => {

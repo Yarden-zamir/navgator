@@ -1,5 +1,6 @@
 //! One thing that the user can find and open.
 
+use crate::doc::Tone;
 use serde::{Deserialize, Serialize};
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -132,6 +133,15 @@ pub struct Site {
     pub trusted: bool,
 }
 
+/// How it goes with an item, such as the checks of a pull request.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct State {
+    pub tone: Tone,
+    /// A word or two, such as "checks fail".
+    #[serde(default)]
+    pub text: String,
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct Item {
     pub id: ItemId,
@@ -178,6 +188,24 @@ pub struct Item {
     /// one with the lowest tier keeps its id and the others fill its gaps.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub same_as: Vec<String>,
+    /// What it hangs on when `parent` is not there, the best first: an id or
+    /// one of the names of `same_as`. A `path:` also means the nearest item
+    /// above that place. So a plugin needs to know no other one.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub on: Vec<String>,
+    /// Other things that it is about, named the same way. Both show each other.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub links: Vec<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub state: Option<State>,
+    /// One side of what it hangs on, such as the pull request of a worktree. It
+    /// stands on that line, as long as it is the only one of its kind there.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub part: bool,
+    /// A record and not a place to go to, such as an old issue. It shows in a
+    /// search, in a preview and inside of what it hangs on.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub aside: bool,
     /// The sources that brought it. The host fills this and `above` in.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub sources: Vec<String>,
@@ -229,6 +257,10 @@ impl Item {
         fill(&mut self.url, &other.url);
         fill(&mut self.site, &other.site);
         fill(&mut self.created, &other.created);
+        fill(&mut self.state, &other.state);
+        // One source that wants it in the list is enough.
+        self.aside &= other.aside;
+        self.part |= other.part;
         self.changed = self.changed.max(other.changed);
         self.opened = self.opened.max(other.opened);
         self.flags.extend(other.flags.iter().cloned());
@@ -240,6 +272,8 @@ impl Item {
         }
         add_new(&mut self.tags, &other.tags);
         add_new(&mut self.same_as, &other.same_as);
+        add_new(&mut self.on, &other.on);
+        add_new(&mut self.links, &other.links);
         add_new(&mut self.sources, &other.sources);
     }
 }

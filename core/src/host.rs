@@ -19,7 +19,8 @@ pub use trial::Brings;
 use crate::{
     catalog::Catalog,
     config::Config,
-    plugin::{Cancel, Event, Info, Plugin, Sink},
+    plugin::{Cancel, Event, Info, Kind, News, Plugin, Sink},
+    presets::{self, Preset},
     problem::Problem,
     sync::{Held, Shared},
     user::Yours,
@@ -28,7 +29,10 @@ use crate::{
 use items::State;
 use previews::Docs;
 use serde::Serialize;
-use std::sync::{atomic::AtomicBool, Arc, Mutex, RwLock, Weak};
+use std::sync::{
+    atomic::{AtomicBool, Ordering},
+    Arc, Mutex, RwLock, Weak,
+};
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum Change {
@@ -42,6 +46,8 @@ pub enum Change {
     Actions,
     /// A file in the themes folder changed.
     Themes,
+    /// The user looks at the list now. What rested meanwhile is due.
+    Awake,
     /// Something in the background failed that no other place shows.
     Trouble(Problem),
 }
@@ -61,6 +67,10 @@ pub struct Host {
     building: AtomicBool,
     /// What went wrong before anyone listened.
     early: Mutex<Vec<Change>>,
+    /// The config was made just now, so nobody said yet what they want.
+    new: AtomicBool,
+    /// Nobody looks at the list, so nothing has to be new.
+    rests: AtomicBool,
 }
 
 impl Host {
@@ -97,6 +107,8 @@ impl Host {
                 listeners: RwLock::default(),
                 building: AtomicBool::default(),
                 early: Mutex::default(),
+                new: AtomicBool::default(),
+                rests: AtomicBool::default(),
             }
         });
         if let Some(marks) = host.or_tell(host.read_user(MARKS)) {
@@ -135,6 +147,32 @@ impl Host {
         result.map_err(|problem| self.tell(&Change::Trouble(problem))).ok()
     }
 
+    /// The panel shows or hides. While it is hidden, a change on the disk can
+    /// wait: agents and builds write all day.
+    pub fn show(&self, shows: bool) {
+        if self.rests.swap(!shows, Ordering::SeqCst) && shows {
+            self.tell(&Change::Awake);
+        }
+    }
+
+    pub fn is_awake(&self) -> bool {
+        !self.rests.load(Ordering::SeqCst)
+    }
+
+    /// Say that this is the first start.
+    pub fn welcome(&self) {
+        self.new.store(true, Ordering::SeqCst);
+    }
+
+    /// Whether to ask the user what navgator is for. Only once.
+    pub fn asks_for_preset(&self) -> bool {
+        self.new.swap(false, Ordering::SeqCst)
+    }
+
+    pub fn presets(&self) -> Result<Vec<Preset>, Problem> {
+        presets::all(&*self.world)
+    }
+
     pub fn world(&self) -> &Arc<dyn World> {
         &self.world
     }
@@ -147,12 +185,62 @@ impl Host {
         Arc::clone(&self.catalog.seen())
     }
 
-    fn all_plugins(&self) -> Arc<Plugins> {
+    fn every_plugin(&self) -> Arc<Plugins> {
         Arc::clone(&self.plugins.seen())
     }
 
+    /// Those that the user did not turn off.
+    fn all_plugins(&self) -> Arc<Plugins> {
+        let (all, config) = (self.every_plugin(), self.config());
+        if config.off.is_empty() {
+            return all;
+        }
+        let on = all.iter().filter(|(info, _)| !config.off.contains(&info.id));
+        Arc::new(on.cloned().collect())
+    }
+
+    /// What a kind of item is called, as the plugins say.
+    pub fn kind(&self, id: &str) -> Kind {
+        let plugins = self.all_plugins();
+        let mut kinds = plugins.iter().flat_map(|(info, _)| &info.kinds);
+        kinds.find(|kind| kind.id == id).cloned().unwrap_or_else(|| {
+            let mut letters = id.chars();
+            let first = letters.next().map(|first| first.to_uppercase().to_string());
+            Kind::new(id, &format!("{}{}", first.unwrap_or_default(), letters.as_str()), "")
+        })
+    }
+
+    /// Let the plugins watch what they bring, for as long as the app runs.
+    pub fn follow(self: &Arc<Self>) {
+        for (info, plugin) in self.every_plugin().iter() {
+            let [refresh, trouble, wanted, awake] = [(); 4].map(|()| Arc::downgrade(self));
+            let ids = [(); 2].map(|()| info.id.clone());
+            let [one, two] = ids;
+            plugin.follow(News::new(
+                move || {
+                    if let Some(host) = refresh.upgrade() {
+                        host.refresh_plugin(&one);
+                    }
+                },
+                move |problem| {
+                    if let Some(host) = trouble.upgrade() {
+                        host.tell(&Change::Trouble(problem));
+                    }
+                },
+                move || {
+                    let host = wanted.upgrade()?;
+                    let config = host.config();
+                    let mut sources = config.sources.iter();
+                    let has = sources.any(|source| !source.off && source.plugin == two);
+                    Some(has && !config.off.contains(&two))
+                },
+                move || awake.upgrade().is_some_and(|host| host.is_awake()),
+            ));
+        }
+    }
+
     pub fn plugins(&self) -> impl Iterator<Item = Info> {
-        let all = self.all_plugins();
+        let all = self.every_plugin();
         (0..all.len()).map(move |at| all[at].0.clone())
     }
 

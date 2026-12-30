@@ -5,6 +5,7 @@
 
 pub mod address;
 pub mod apps;
+pub mod atuin;
 pub mod clipboard;
 pub mod dev;
 pub mod external;
@@ -18,6 +19,7 @@ mod html;
 pub mod icons;
 pub mod launcher;
 pub mod run;
+pub mod tools;
 pub mod watch;
 pub mod web;
 pub mod world;
@@ -45,6 +47,16 @@ pub fn plugins(world: &Arc<world::Mac>) -> Vec<Arc<dyn Plugin>> {
         Arc::new(launcher::Launcher::default()),
         Arc::new(clipboard::Clipboard::open(world)),
         Arc::new(finder::Finder::default()),
+        Arc::new(atuin::Atuin),
+        Arc::new(tools::texts::Texts::notes(world.folder(Place::Config))),
+        Arc::new(tools::texts::Texts::snippets(world.folder(Place::Config))),
+        Arc::new(tools::commands::Commands::default()),
+        Arc::new(tools::system::System),
+        Arc::new(tools::emoji::Emoji),
+        Arc::new(tools::calculator::Calculator::default()),
+        Arc::new(tools::generator::Generator::default()),
+        Arc::new(tools::shortcuts::Shortcuts),
+        Arc::new(tools::dock::Dock),
     ];
     plugins.extend(external::find(world));
     plugins
@@ -61,14 +73,14 @@ pub fn start_with(world: Arc<world::Mac>) -> Arc<Host> {
     let first = first::config(&world);
     let plugins = plugins(&world);
     let config = world.folder(Place::Config).to_path_buf();
-    let mac = Arc::clone(&world);
     let host = Host::start(world, plugins);
-    if let Err(problem) = first {
-        host.tell(&Change::Trouble(problem));
+    match first {
+        Ok(true) => host.welcome(),
+        Ok(false) => {}
+        Err(problem) => host.tell(&Change::Trouble(problem)),
     }
     watch::follow(&host);
-    launcher::follow(&host);
-    clipboard::follow(&host, &mac);
+    host.follow();
     watch::follow_config(&host, &config);
     host
 }

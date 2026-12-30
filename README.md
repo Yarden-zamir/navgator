@@ -73,36 +73,42 @@ terminal = true
 "cmd+j" = "tests"
 ```
 
-## Apps, clipboard and files
+## What it is for
 
-Add these to open apps, find what you copied and find every file with the same search:
-
-```toml
-[app.jumps]
-"ctrl+alt+v" = "in:clipboard"
-"ctrl+alt+f" = "in:finder"
-
-[[sources]]
-plugin = "launcher"
-
-[[sources]]
-plugin = "clipboard"
-
-[[sources]]
-plugin = "finder"
-
-[plugins.finder]
-enter = "paste"
-```
+At the first start, navgator asks what you want it for: projects, a launcher in place of Spotlight, clipboard and notes, or all of it. Each choice turns plugins on and off. Change it any time with `>preset`; nothing of yours gets lost. A file `presets/mine.toml` beside the config adds one of your own.
 
 | Type | Finds |
 | --- | --- |
-| `slack` | the app, and what else has the name |
-| `is:running` | the apps that run, with their memory |
-| `what:link` | copied links; also `color`, `json`, `code`, `path`, `picture`, `files` |
-| `from:slack` | what was copied in Slack |
-| `invoice ext:pdf` | files by name and kind |
-| `"paid in full"` | also what is in the files |
+| `slack` `is:running` | apps, and those that run |
+| `invoice ext:pdf` | files. Without Spotlight, by the names that Tinycast lists |
+| `what:link` `from:slack` | what you copied |
+| `kind:pull checks:fail` | your pull requests, each with its worktree |
+| `kind:agent` `is:active` | threads of coding agents, from [Atuin](https://atuin.sh) |
+| `12 ft to cm` `lock` `rocket` | sums, commands of macOS, emoji |
+
+Option+Right steps inside of anything: a worktree with its pull request, its agents and its commands. Option+Left goes back.
+
+```toml
+off = ["web"]                       # this plugin does nothing
+
+[shortcuts]                         # these work in every app
+"ctrl+alt+v" = "in:clipboard"
+"ctrl+alt+l" = { run = "system:run", on = "system:lock" }
+
+[[views]]                           # view:needs-me
+name = "Needs me"
+show = ["kind:pull checks:fail", "kind:pull review:changes"]
+
+[plugins.clipboard]                 # 0 is no limit
+most = 0
+days = 0
+pictures = 0
+
+[[plugins.commands.list]]
+name = "Search the docs"
+open = "https://docs.example.com/?q={query}"
+key = "d"                           # d moon phase
+```
 
 ## Plugins
 

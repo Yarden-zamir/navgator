@@ -76,6 +76,11 @@ fn app_name(app: &str) -> &str {
 /// A repo shows its language, so that the eye finds it before it reads the
 /// name. `plain` is for a selected row, where every glyph has the color of the
 /// text.
+/// Whether [`item_icon`] shows a picture now, and not only a sign.
+pub fn has_picture(item: &Item, ui: &Ui) -> bool {
+    !matches!(item.icon, Some(Icon::Glyph(_))) && picture(Subject::Item(item), ui).is_some()
+}
+
 pub fn item_icon(item: &Item, plain: Option<Hsla>, ui: &Ui) -> Div {
     let of_kind = match item.kind.as_str() {
         kind::REPO => "\u{f401}",

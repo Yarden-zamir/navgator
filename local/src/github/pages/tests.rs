@@ -57,6 +57,16 @@ fn rows(doc: &Doc) -> Vec<(&str, Vec<String>)> {
             let rows = rows.iter().map(|row| join([Some(&*row.text), row.about.as_deref()]));
             Some((title.as_deref().unwrap_or_default(), rows.collect()))
         }
+        Block::Items { title, items } => {
+            let rows = items.iter().map(|item| {
+                let name = format!("{}{}", item.prefix.as_deref().unwrap_or_default(), item.name);
+                let state = item.state.as_ref().map(|state| state.text.as_str());
+                let tags = item.tags.join(", ");
+                let tags = Some(tags.as_str()).filter(|tags| !tags.is_empty());
+                join([Some(&*name), state, tags, item.fact("author")])
+            });
+            Some((title.as_deref().unwrap_or_default(), rows.collect()))
+        }
         _ => None,
     });
     blocks.collect()
@@ -196,9 +206,9 @@ fn the_pull_request_of_the_branch_comes_first() {
     room.says("graphql", json!({"data": {"repository": {"here": {"nodes": here}, "open": open}}}));
     let doc = room.last("worktree", PULLS);
     let expected = [
-        ("This branch", "#4 Moon · checks fail · approved · bo · 2h"),
-        ("Yours", "#6 Moon · draft · bo · 2h"),
-        ("Open", "#5 Moon · bo · 2h"),
+        ("This branch", "#4 Moon · checks fail · bo"),
+        ("Yours", "#6 Moon · draft · bo"),
+        ("Open", "#5 Moon · bo"),
         ("", "42 more on GitHub"),
     ];
     assert_eq!(rows(&doc), expected.map(|(title, row)| (title, vec![row.to_string()])));
@@ -219,7 +229,7 @@ fn issues_show_or_say_why_not() {
     let issue = json!({"number": 9, "title": "Wet", "updatedAt": "2026-12-26T13:46:40Z",
         "comments": {"totalCount": 1}, "labels": {"nodes": [{"name": "bug"}]}});
     has(json!({"hasIssuesEnabled": true, "issues": {"totalCount": 1, "nodes": [issue]}}));
-    let open = vec!["#9 Wet · bug · 1 comment · 2h".to_string()];
+    let open = vec!["#9 Wet · bug".to_string()];
     assert_eq!(rows(&room.last("repo", ISSUES)), [("Open", open)]);
     let gone = Room::new();
     gone.says("graphql", json!({"data": {"repository": null}}));

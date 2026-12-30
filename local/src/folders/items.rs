@@ -131,7 +131,10 @@ pub fn of_repo(repo: &Repo, place: &Place) -> Vec<Item> {
         look_inside(&mut item, &best.path);
     }
     match checkouts.first().filter(|own| !own.linked) {
-        Some(own) => on_checkout(&mut item, own),
+        Some(own) => {
+            on_checkout(&mut item, own);
+            item.same_as.extend(branch_name(repo, own));
+        }
         // Its worktrees say when something changed. Without one, the last
         // fetch does.
         None if checkouts.is_empty() => {
@@ -162,7 +165,14 @@ fn of_worktree(repo: &Repo, checkout: &Checkout) -> Item {
         Some(branch) => remote.branch_page(branch),
         None => remote.page(),
     });
+    item.same_as.extend(branch_name(repo, checkout));
     item
+}
+
+/// What a pull request calls the branch of a checkout.
+fn branch_name(repo: &Repo, checkout: &Checkout) -> Option<String> {
+    let there = repo.remote()?.same_as().replacen("git:", "branch:", 1);
+    Some(format!("{there}#{}", checkout.branch()?))
 }
 
 fn on_checkout(item: &mut Item, checkout: &Checkout) {

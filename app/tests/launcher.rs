@@ -22,14 +22,29 @@ const CONFIG: &str = r##"
 theme = "neo-brutalism"
 mode = "dark"
 size = 17
-[list]
-sort = "name"
 [[sources]]
 plugin = "launcher"
 [[sources]]
 plugin = "clipboard"
 [[sources]]
 plugin = "finder"
+[[sources]]
+plugin = "dev"
+[[sources]]
+plugin = "atuin"
+[[sources]]
+plugin = "system"
+[[sources]]
+plugin = "commands"
+[[sources]]
+plugin = "emoji"
+[[sources]]
+plugin = "calculator"
+[[sources]]
+plugin = "generator"
+[[sources]]
+plugin = "github"
+show = ["mine"]
 [[sources]]
 plugin = "folders"
 name = "code"
@@ -77,11 +92,14 @@ impl Ui {
         let shell = self.shell.clone();
         let rows = self.cx.read(|cx| {
             let list = shell.read(cx).list.read(cx);
-            let rows = list.view.rows.iter().take(9);
+            let rows = list.view.rows.iter().take(14);
             let rows = rows.map(|row| match row {
                 Row::Item(row) => {
                     let item = &list.catalog.entries[row.entry].item;
-                    format!("{}{}:{}", "  ".repeat(row.depth), item.kind, item.name)
+                    let parts = row.parts.iter().map(|&at| &list.catalog.entries[at].item);
+                    let parts = parts.map(|item| format!("[{} {}]", item.kind, item.name));
+                    let parts = parts.collect::<String>();
+                    format!("{}{}:{} {parts}", "  ".repeat(row.depth), item.kind, item.name)
                 }
                 other => format!("{other:?}"),
             });
@@ -153,36 +171,47 @@ fn main() {
             show.update(cx, |shell, cx| shell.request(Request::Show, window, cx));
         })
         .expect("the window is open");
-    ui.wait(second * 5);
+    ui.wait(second * 14);
     ui.shot("1-start");
-    for name in ["1b-clipboard", "1c-files"] {
-        ui.keys("down");
+    let steps: &[(&str, &str, &[&str])] = &[
+        ("2-project", "navgator", &[]),
+        ("3-inside", "", &["alt-right"]),
+        (
+            "4-pulls",
+            "navgator kind:repo",
+            &["cmd-2", "right", "right", "right", "right", "down", "down"],
+        ),
+        ("5-agents", "kind:agent", &[]),
+        ("6-inside", "launcher kind:worktree", &["down", "alt-right"]),
+        ("7-lock", "lock", &[]),
+        ("8-sum", "12 * 7 cm to inch", &[]),
+        ("9-rocket", "rocket", &[]),
+        ("10-password", "password", &[]),
+        ("11-pull", "kind:pull", &[]),
+        ("12-actions", "", &["cmd-k"]),
+    ];
+    for (name, text, keys) in steps {
+        if !text.is_empty() {
+            let time = ui.search(text);
+            println!("{text}: {time:.1} ms for the first list");
+            ui.wait(second * 3);
+        }
+        for key in *keys {
+            ui.keys(key);
+            ui.wait(second);
+        }
         ui.wait(second);
         ui.shot(name);
     }
-    for (name, text) in [
-        ("2-app", "slack"),
-        ("3-clipboard", "in:clipboard"),
-        ("4-everything", "tide"),
-        ("5-files", "in:finder invoice"),
-        ("6-running", "is:running"),
-        ("7-navgator", "readme"),
-    ] {
-        let time = ui.search(text);
-        println!("{text}: {time:.1} ms for the first list");
-        ui.wait(second * 3);
-        ui.shot(name);
-        if name == "3-clipboard" {
-            for (at, what) in ["link", "slack", "code", "color", "json", "path"].iter().enumerate()
-            {
-                ui.keys("down");
-                ui.wait(second);
-                ui.shot(&format!("3{}-after-{what}", ["a", "b", "c", "d", "e", "f"][at]));
-            }
-            ui.keys("cmd-k");
-            ui.wait(second);
-            ui.shot("3g-actions");
-            ui.keys("escape");
-        }
-    }
+    ui.keys("escape");
+    let show = ui.shell.clone();
+    ui.cx
+        .update_window(ui.window, |_, window, cx| {
+            show.update(cx, |shell, cx| {
+                shell.command(navgator_core::command::Command::Presets, window, cx)
+            });
+        })
+        .expect("the window is open");
+    ui.wait(second);
+    ui.shot("13-presets");
 }

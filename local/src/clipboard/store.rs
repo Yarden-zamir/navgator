@@ -4,6 +4,7 @@ use navgator_core::{
     problem::Problem,
     world::{Place, World},
 };
+use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use std::{
     fs::{self, OpenOptions},
@@ -15,9 +16,23 @@ use std::{
 const FILE: &str = "clipboard/clips.json";
 const FOLDER: &str = "clipboard";
 /// The oldest ones go first, but never one that the user keeps.
-const MOST: usize = 500;
-const MOST_PICTURES: usize = 100;
-const DAYS: i64 = 90;
+#[derive(Clone, Copy, Debug, PartialEq, Deserialize, JsonSchema)]
+#[serde(default, deny_unknown_fields)]
+pub struct Limits {
+    /// How many to keep. 0 keeps all of them
+    pub most: usize,
+    /// How many of them can be pictures. 0 is no limit
+    pub pictures: usize,
+    /// For how many days. 0 is for ever
+    pub days: u32,
+}
+
+impl Default for Limits {
+    fn default() -> Self {
+        Self { most: 500, pictures: 100, days: 90 }
+    }
+}
+
 /// Longer texts are files that someone copied by accident.
 pub const LONGEST: usize = 512 * 1024;
 pub const LARGEST: usize = 24 << 20;
@@ -112,16 +127,18 @@ impl Store {
     }
 
     /// Let go of what is too old or too much.
-    pub fn trim(&mut self, now: i64) {
+    pub fn trim(&mut self, now: i64, limits: Limits) {
+        let within = |count: usize, limit: usize| limit == 0 || count <= limit;
+        let long = i64::from(limits.days) * 86_400;
         let (mut all, mut pictures) = (0, 0);
         self.clips.retain(|clip| {
             all += 1;
             let picture = matches!(clip.body, Body::Picture { .. });
             pictures += usize::from(picture);
             clip.kept
-                || all <= MOST
-                    && now - clip.at < DAYS * 86_400
-                    && (!picture || pictures <= MOST_PICTURES)
+                || within(all, limits.most)
+                    && (long == 0 || now - clip.at < long)
+                    && (!picture || within(pictures, limits.pictures))
         });
     }
 
@@ -196,12 +213,16 @@ mod tests {
         store.put(text("old and kept"), None, 0);
         store.clips[0].kept = true;
         store.put(text("old"), None, 1);
-        let now = (DAYS + 1) * 86_400;
-        for at in 0..=MOST as i64 {
+        let limits = Limits { most: 20, pictures: 5, days: 90 };
+        let now = 91 * 86_400;
+        for at in 0..=20 {
             store.put(text(&at.to_string()), None, now + at);
         }
-        store.trim(now + MOST as i64);
-        assert_eq!(store.clips.len(), MOST + 1);
+        let none = Limits { most: 0, pictures: 0, days: 0 };
+        store.trim(now + 20, none);
+        assert_eq!(store.clips.len(), 23, "without limits, nothing goes");
+        store.trim(now + 20, limits);
+        assert_eq!(store.clips.len(), 21);
         assert_eq!(store.clips.last().map(|clip| &clip.body), Some(&text("old and kept")));
     }
 

@@ -1,0 +1,10 @@
+name = "Clipboard and notes"
+about = "What you copied, your notes and snippets, emoji and random texts"
+sign = "\uf0ea"
+asks = "Accessibility, once you paste something into another app"
+plugins = ["clipboard", "notes", "snippets", "emoji", "generator", "apps", "files"]
+
+[shortcuts]
+"ctrl+alt+v" = "in:clipboard"
+"ctrl+alt+n" = "in:notes"
+"ctrl+alt+e" = "in:emoji"

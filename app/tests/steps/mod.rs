@@ -9,6 +9,7 @@ mod look;
 mod many;
 pub mod settings;
 mod walk;
+mod work;
 
 use crate::Ui;
 
@@ -53,6 +54,13 @@ pub const STEPS: &[Step] = &[
     ("add a source is last and only without a search", walk::add_row),
     ("a click selects, two open, the right one lists", walk::clicks),
     ("only the row under the pointer has buttons", walk::hover_buttons),
+    ("a line has all sides of a piece of work", work::one_line),
+    ("inside of an item is all that belongs to it", work::inside),
+    ("an item in a preview is as real as one in the list", work::in_a_preview),
+    ("what has no folder gets one first", work::gets_a_folder),
+    ("a view shows what one of its searches finds", work::views),
+    ("a key from every app runs an action without the panel", work::shortcuts),
+    ("a preset turns plugins on and off, and back", work::presets),
     ("enter runs the first action and hides", actions::enter),
     ("the action menu filters and runs", actions::menu),
     (

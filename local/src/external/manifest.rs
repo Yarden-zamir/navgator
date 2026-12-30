@@ -2,7 +2,7 @@ use crate::files::paths::now;
 use navgator_core::{
     config,
     item::{Icon, Item},
-    plugin::{Action, Info, Outlook, Tab, Values, PROTOCOL},
+    plugin::{Action, Info, Kind, Outlook, Tab, Values, PROTOCOL},
     query::Query,
     starter::valid_id,
     user::fill,
@@ -26,6 +26,8 @@ pub(super) struct Manifest {
     pub timeout_ms: u64,
     #[serde(default)]
     slow: bool,
+    #[serde(default)]
+    kinds: Vec<Kind>,
     pub source: Option<Map<String, Value>>,
     settings: Option<Map<String, Value>>,
     #[serde(default)]
@@ -112,6 +114,7 @@ impl Manifest {
             source: self.source.clone().map(Value::Object),
             settings: self.settings.clone().map(Value::Object),
             slow: self.slow,
+            kinds: self.kinds.clone(),
             ..Info::default()
         }
     }

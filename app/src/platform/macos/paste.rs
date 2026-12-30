@@ -71,6 +71,14 @@ fn write(what: &Hand) -> Result<(), Problem> {
                 board
                     .setString_forType(&NSString::from_str(text), unsafe { NSPasteboardTypeString })
             }
+            Hand::Secret(text) => {
+                board.clearContents();
+                let mark = NSString::from_str("org.nspasteboard.ConcealedType");
+                board.setString_forType(&NSString::from_str(""), &mark);
+                // SAFETY: the type is a constant of AppKit.
+                board
+                    .setString_forType(&NSString::from_str(text), unsafe { NSPasteboardTypeString })
+            }
             Hand::Files(paths) => {
                 let gone = paths.iter().find(|path| !std::path::Path::new(path).exists());
                 if let Some(gone) = gone {

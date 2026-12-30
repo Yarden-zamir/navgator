@@ -275,6 +275,14 @@ impl Plugin for Folders {
             icon: Icon::glyph("\u{f07b}"),
             source: Some(Options::schema()),
             paths: true,
+            kinds: vec![
+                navgator_core::plugin::Kind::new(kind::REPO, "Repo", ""),
+                navgator_core::plugin::Kind::new(kind::WORKTREE, "Worktree", "\u{e725}"),
+                navgator_core::plugin::Kind::new(kind::BRANCH, "Branch", ""),
+                navgator_core::plugin::Kind::new(kind::GROUP, "Folder of projects", ""),
+                navgator_core::plugin::Kind::new(kind::FOLDER, "Folder", ""),
+                navgator_core::plugin::Kind::new(kind::FILE, "File", ""),
+            ],
             ..Info::default()
         }
     }

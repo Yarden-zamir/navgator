@@ -90,6 +90,16 @@ What the app does in detail, by number:
 
 - An action that a plugin finds after the selection takes its place at once. When the user had time to read the others, it goes to the end, so that no key and no row changes its meaning.
 
+## Things that belong together
+
+- An item says by name what it hangs on, the best first. The kernel finds it. A plugin never asks for another one. See the [plan](plan.md).
+- The parts of a line are one of each kind. What a search finds has a line of its own.
+- A worktree has the title of its pull request, unless the user gave it a name.
+- An item in a preview is the same item as in the list. While the keyboard is on its row, every command and action is for it.
+- An action that needs a folder is offered for what lives in one, and for what can get one. It says so before it does it.
+- A plugin that is off brings nothing, runs nothing and asks macOS for nothing.
+- A preset never takes a source, a setting or a key away.
+
 ## Launcher
 
 - `launcher` brings the apps of this Mac, `clipboard` what the user copied and `finder` every file. Each is a source like any other, and off until the config has it.

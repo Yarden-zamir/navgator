@@ -4,7 +4,7 @@ use super::{EditKind, Line, ListEvent, ListPane};
 use crate::{
     choice,
     components::{
-        glyph, icon, item_icon, keycap, row, spinner, tag, tip, Button, Kind, Pane, Sight,
+        calls, face, glyph, icon, keycap, row, spinner, tag, tip, Button, Kind, Pane, Sight,
     },
     context::Spot,
     theme::{hue_of, Presses, Shapes},
@@ -21,8 +21,22 @@ use navgator_core::{
     config::Sort,
     item::{kind, Item},
     list::{ItemRow, Row},
+    plugin::Kind as KindOf,
 };
 use std::ops::Range;
+
+/// `fix(tide): the moon` is about the moon. The start says how it was written.
+fn subject(title: &str) -> &str {
+    let Some((start, rest)) = title.split_once(": ") else { return title };
+    let word = start.trim_end_matches('!').split('(').next().unwrap_or_default();
+    let usual =
+        ["feat", "fix", "docs", "test", "chore", "refactor", "perf", "ci", "build", "style"];
+    if usual.contains(&word) && !rest.is_empty() {
+        rest
+    } else {
+        title
+    }
+}
 
 /// The sign of git for what is on a branch.
 const BRANCH: &str = "\u{e725}";
@@ -37,7 +51,15 @@ impl Render for ListPane {
             .search
             .update(cx, |search, cx| search.popover(cx))
             .map(|options| deferred(div().absolute().top(px(2.)).left(rems(3.4)).child(options)));
-        let body = div().size_full().child(self.body(&ui, cx)).children(popover);
+        let rows = div().relative().flex_1().min_h_0().child(self.body(&ui, cx));
+        let body = div()
+            .size_full()
+            .flex()
+            .flex_col()
+            .children(self.crumbs(&ui, cx))
+            .child(rows)
+            .children(self.told(&ui))
+            .children(popover);
         div()
             .id("list")
             .size_full()
@@ -119,6 +141,150 @@ impl ListPane {
         .into_any_element()
     }
 
+    /// Where the list is, when it is inside of something.
+    fn crumbs(&self, ui: &Ui, cx: &Context<Self>) -> Option<Div> {
+        self.ask.inside.as_ref()?;
+        let palette = ui.palette;
+        let ground = palette.surface;
+        let parts = self.inside().map(|entry| {
+            div()
+                .across(0.3)
+                .min_w_0()
+                .child(face(&entry.item, &self.kind(&entry.item), None, ground, ui))
+                .child(
+                    div()
+                        .min_w_0()
+                        .truncate()
+                        .bold()
+                        .child(self.title(entry, &entry.children).to_string()),
+                )
+        });
+        let mut all = Vec::new();
+        for part in parts {
+            if !all.is_empty() {
+                all.push(div().flex_none().quiet(ui).child("\u{203a}"));
+            }
+            all.push(part);
+        }
+        let out = Button::of(Command::StepOut, Kind::Tool);
+        Some(
+            div()
+                .flex_none()
+                .h(rems(ui.size.row + 0.25))
+                .px(rems(ui.size.side))
+                .across(0.5)
+                .border_b_1()
+                .border_color(palette.hairline)
+                .child(out.on_click(cx.listener(|_, _, window, cx| {
+                    Ui::run(&Command::StepOut.into(), window, cx);
+                })))
+                .children(all),
+        )
+    }
+
+    /// The selected line in words, so that nobody has to know the signs.
+    fn told(&self, ui: &Ui) -> Option<Div> {
+        let row = self.row_at(self.at).filter(|_| self.wanted.is_none())?;
+        let entry = &self.catalog.entries[row.entry];
+        let palette = ui.palette;
+        let word = |text: String| div().flex_none().text_color(palette.ink).child(text);
+        let mut words = vec![word(self.kind(&entry.item).name)];
+        if self.title(entry, &row.parts) != entry.item.name {
+            words.push(div().min_w_0().truncate().child(entry.item.name.clone()));
+        }
+        if let Some(state) = entry.item.state.as_ref().filter(|state| !state.text.is_empty()) {
+            let text = state.text.clone();
+            words.push(div().flex_none().text_color(palette.tone(state.tone)).child(text));
+        }
+        for part in &row.parts {
+            let item = self.item_of(*part);
+            let number = item.prefix.as_deref().map(str::trim).filter(|text| text.starts_with('#'));
+            let name = [Some(self.kind(item).name.as_str()), number]
+                .into_iter()
+                .flatten()
+                .collect::<Vec<_>>()
+                .join(" ");
+            words.push(div().flex_none().child("\u{b7}"));
+            words.push(word(name));
+            if let Some(state) = item.state.as_ref().filter(|state| !state.text.is_empty()) {
+                let text = state.text.clone();
+                words.push(div().flex_none().text_color(palette.tone(state.tone)).child(text));
+            }
+        }
+        Some(
+            div()
+                .flex_none()
+                .h(rems(ui.size.row))
+                .px(rems(ui.size.side + 0.3))
+                .across(0.4)
+                .overflow_hidden()
+                .border_t_1()
+                .border_color(palette.hairline)
+                .quiet(ui)
+                .small(ui)
+                .children(words),
+        )
+    }
+
+    pub(super) fn kind(&self, item: &Item) -> KindOf {
+        self.kinds.get(&item.kind).cloned().unwrap_or_default()
+    }
+
+    /// What a line is about: a worktree has the title of its pull request,
+    /// unless the user gave it a name.
+    pub(super) fn title<'a>(&'a self, entry: &'a Entry, parts: &[usize]) -> &'a str {
+        let own = entry.item.name.as_str();
+        if entry.renamed || entry.item.kind != kind::WORKTREE {
+            return own;
+        }
+        let titles = |item: &&Item| self.kinds.get(&item.kind).is_some_and(|kind| kind.titles);
+        let found = parts.iter().map(|&at| self.item_of(at)).find(titles);
+        found.map_or(own, |item| subject(&item.name))
+    }
+
+    /// The other sides of an item, on its line.
+    fn parts(
+        &self,
+        at: usize,
+        row: &ItemRow,
+        strong: bool,
+        ui: &Ui,
+        cx: &Context<Self>,
+    ) -> Vec<Stateful<Div>> {
+        let palette = ui.palette;
+        let ground = if strong { palette.select } else { palette.surface };
+        let quiet = strong.then(|| palette.quiet(true));
+        let wide = self.width > 34.;
+        let one = |(index, part): (usize, &usize)| {
+            let item = self.item_of(*part);
+            let says = calls(item).filter(|_| wide).map(|state| {
+                let ink = if strong { palette.select_ink } else { palette.tone(state.tone) };
+                div().small(ui).whitespace_nowrap().text_color(ink).child(state.text.clone())
+            });
+            let state = item.state.as_ref().map(|state| state.text.as_str()).unwrap_or_default();
+            let about = [self.kind(item).name.as_str(), &item.name, state].map(str::to_string);
+            let about = about.into_iter().filter(|text| !text.is_empty()).collect::<Vec<_>>();
+            let id = item.id.clone();
+            div()
+                .id(("part", at * 8 + index))
+                .flex_none()
+                .across(0.35)
+                .cursor_pointer()
+                .tooltip(tip(about.join("  \u{b7}  "), None))
+                .child(face(item, &self.kind(item), quiet, ground, ui))
+                .children(says)
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    cx.stop_propagation();
+                    this.select(at, cx);
+                    cx.emit(ListEvent::Part(id.clone()));
+                }))
+        };
+        // What gives the line its title comes first.
+        let mut parts = row.parts.iter().collect::<Vec<_>>();
+        parts.sort_by_key(|part| !self.kind(self.item_of(**part)).titles);
+        parts.into_iter().take(6).enumerate().map(one).collect()
+    }
+
     /// Never a blank list: say why, and offer the ways on.
     fn empty(&self, ui: &Ui, cx: &mut Context<Self>) -> AnyElement {
         let search = self.search.read(cx);
@@ -130,6 +296,8 @@ impl ListPane {
         };
         let page = if self.beyond {
             page.child(wait("look-beyond", "Not in your lists. Asking the sources"))
+        } else if text.is_empty() && self.ask.inside.is_some() {
+            page.child("Nothing belongs to it now").child(Button::of(Command::StepOut, Kind::Plain))
         } else if text.is_empty() && self.busy {
             page.child(wait("first-look", "Looking for your things"))
         } else if text.is_empty() {
@@ -279,10 +447,19 @@ impl ListPane {
         let selected = at == self.at;
         let strong = selected && self.focused;
         let quiet = palette.quiet(strong);
+        let ground = if strong { palette.select } else { palette.surface };
         let small = |text: Div| text.flex_none().whitespace_nowrap().small(ui).text_color(quiet);
         let shown = self.stands_for(row).map(|at| self.item_of(at));
         let shown = shown.map(|item| item.other_branch().unwrap_or(&item.name));
+        let titled = row.hits.is_empty() && self.title(entry, &row.parts) != item.name;
         let branch = shown.or_else(|| item.other_branch()).map(str::to_string);
+        let branch = branch.or_else(|| titled.then(|| item.name.clone()));
+        // In a search, things from everywhere stand side by side.
+        let searches = !self.ask.text.is_empty();
+        let told = matches!(item.kind.as_str(), kind::REPO | kind::WORKTREE | kind::GROUP);
+        let what = (searches && !told && self.width > 30.).then(|| self.kind(item).name);
+        let above = item.above.last().filter(|_| searches && row.depth == 0 && item.path.is_none());
+        let above = above.cloned();
         // Buttons for each row would take a third of the time of a letter.
         let hovered = self.hovered == Some(at);
         let renames = |edit: &&super::InlineEdit| edit.kind == EditKind::Name && edit.id == item.id;
@@ -307,7 +484,7 @@ impl ListPane {
             .when(self.is_chosen(at) && !selected, |row| row.bg(palette.select.opacity(0.7)))
             .child(self.indent(row.depth, ui))
             .child(self.chevron(at, row, ui, cx).text_color(quiet))
-            .child(item_icon(item, strong.then_some(quiet), ui))
+            .child(face(item, &self.kind(item), strong.then_some(quiet), ground, ui))
             .child(name)
             .children(branch.map(|name| {
                 small(div())
@@ -318,7 +495,16 @@ impl ListPane {
                     .child(div().code().child(BRANCH))
                     .child(div().min_w_0().truncate().child(name))
             }))
+            .children(
+                above.map(|above| small(div()).flex_shrink(1.).min_w_0().truncate().child(above)),
+            )
             .child(div().flex_1())
+            .children(calls(item).map(|state| {
+                let ink = if strong { palette.select_ink } else { palette.tone(state.tone) };
+                small(div()).text_color(ink).child(state.text.clone())
+            }))
+            .children(self.parts(at, row, strong, ui, cx))
+            .children(what.map(|what| small(div()).child(what)))
             .children(item.is("dirty").then(|| {
                 div()
                     .id(("dirty", at))
@@ -391,6 +577,11 @@ impl ListPane {
             font_weight: Some(FontWeight::BOLD),
             ..HighlightStyle::default()
         };
+        // The search found it by the name that it has by itself.
+        let shown = match row.hits.is_empty() {
+            true => self.title(entry, &row.parts),
+            false => item.name.as_str(),
+        };
         let start = prefix.len();
         let hits = row.hits.iter().map(|hit| hit.start + start..hit.end + start);
         let marks = (start > 0).then_some((0..start, quiet)).into_iter();
@@ -406,7 +597,7 @@ impl ListPane {
             .id(("name", at))
             .min_w_0()
             .truncate()
-            .child(StyledText::new(format!("{prefix}{}", item.name)).with_highlights(marks))
+            .child(StyledText::new(format!("{prefix}{shown}")).with_highlights(marks))
             .when(!about.is_empty(), |name| name.tooltip(tip(about, None)))
     }
 

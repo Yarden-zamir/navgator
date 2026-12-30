@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 
 const FOLDER: &str = "Library/Application Support/com.abueammar.tinycast";
 const ASK: &str = "SELECT kind, text, image_path, created_at, source_app, \
-                   pinned_at IS NOT NULL AS pinned FROM items ORDER BY created_at DESC LIMIT 500";
+                   pinned_at IS NOT NULL AS pinned FROM items ORDER BY created_at DESC";
 
 pub fn file() -> PathBuf {
     paths::home().join(FOLDER).join("clipboard.sqlite3")
@@ -25,11 +25,13 @@ struct Line {
 }
 
 /// `folder` gets the pictures.
-pub fn read(folder: &Path) -> Result<Vec<Clip>, Problem> {
+pub fn read(folder: &Path, most: usize) -> Result<Vec<Clip>, Problem> {
     let no = |error: String| Problem::new("Cannot read the history of Tinycast").because(error);
     let path = file();
     // It never writes there, also while Tinycast runs.
-    let args = ["-readonly", "-json", &path.to_string_lossy(), ASK].map(str::to_string);
+    let limit = if most == 0 { String::new() } else { format!(" LIMIT {most}") };
+    let ask = format!("{ASK}{limit}");
+    let args = ["-readonly", "-json", &path.to_string_lossy(), &ask].map(str::to_string);
     let said = run::output("/usr/bin/sqlite3", &args, None, &Cancel::default())?;
     if said.trim().is_empty() {
         return Ok(Vec::new());

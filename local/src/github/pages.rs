@@ -8,6 +8,7 @@ mod repo;
 use super::{
     api::{Api, Fault, Kept, Why, YOUNG},
     lists::{self, Options},
+    pulls,
     repo::{id, page, Repo, Spot, FIELDS},
     said::{ago, Said},
 };
@@ -31,6 +32,12 @@ pub fn tabs(item: &Item) -> Vec<Tab> {
     let mut tabs = vec![Tab::new(PAGE, "GitHub", "\u{f408}").rank(20)];
     match Spot::of(item) {
         None => tabs.clear(),
+        Some(Spot::Repo(_)) if matches!(item.kind.as_str(), pulls::PULL | pulls::ISSUE) => {
+            tabs = vec![Tab::new(PAGE, "About", "\u{f408}").rank(20)];
+            if item.fact("branch").is_some() {
+                tabs.push(on_open(CHECKS, "Checks", "\u{f42e}", 13));
+            }
+        }
         Some(Spot::Owner(_)) => {}
         Some(Spot::Repo(_)) => tabs.extend([
             on_open(PULLS, "Pull requests", "\u{f407}", 15),
@@ -62,7 +69,10 @@ pub fn preview(
         PULLS => desk.pulls(&full, branch),
         ISSUES => desk.issues(&full),
         CHECKS => desk.checks(&full, branch),
-        _ => desk.repo(&full, item, pictures),
+        _ => match item.fact("number").filter(|_| item.kind != kind::REPO) {
+            Some(number) => desk.numbered(&full, number),
+            None => desk.repo(&full, item, pictures),
+        },
     }
 }
 

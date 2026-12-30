@@ -3,12 +3,12 @@
 use super::{
     api::{Api, Fault, YOUNG},
     lists::{self, Options},
-    new_repo,
+    new_repo, pulls,
     repo::{id, page, Spot},
     said::Said,
 };
 use navgator_core::{
-    item::{flag, kind, Icon, Item},
+    item::{flag, kind, Icon, Item, ItemId},
     plugin::{
         git, Action, Cancel, Effect, Field, FieldKind, Outcome, Sink, Step, Suggestion, Values,
     },
@@ -19,9 +19,9 @@ use serde_json::Value;
 const OPEN: &str = "open";
 const STAR: &str = "star";
 const UNSTAR: &str = "unstar";
-const FROM_PULL: &str = "worktree-from-pull";
-const FROM_ISSUE: &str = "worktree-from-issue";
-const NUMBER: &str = "number";
+pub const FROM_PULL: &str = "worktree-from-pull";
+pub const FROM_ISSUE: &str = "worktree-from-issue";
+pub const NUMBER: &str = "number";
 /// Longer branch names help nobody.
 const LONGEST_BRANCH: usize = 48;
 
@@ -35,6 +35,10 @@ pub fn actions(item: &Item) -> Vec<Action> {
         Some(Spot::Repo(_)) => {}
     }
     let mut actions = vec![open];
+    if let Some(own) = pulls::actions(item) {
+        actions.push(own);
+        return actions;
+    }
     // The clone is an action of git, whoever has the repo.
     if !away {
         let number = |label: &str| {
@@ -109,7 +113,14 @@ pub fn run(
             let what = Numbered::of(action);
             let node = what.find(api, &full, value(values, NUMBER), &sink.cancel)?;
             let branch = what.branch(&node);
-            Ok(Outcome::default().then(hand_over(git::WORKTREE, git::BRANCH, branch)))
+            Ok(Outcome::default().then(match hand_over(git::WORKTREE, git::BRANCH, branch) {
+                // The worktree is for the repo, whatever this began with.
+                Effect::Action(action) => {
+                    let on = ItemId::new(format!("git:github.com/{}", full.to_lowercase()));
+                    Effect::Action(Box::new(Action { on: Some(on), ..*action }))
+                }
+                effect => effect,
+            }))
         }
         other => Err(Problem::new(format!("GitHub knows no action {other:?}")).into()),
     }

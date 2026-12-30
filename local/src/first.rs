@@ -21,15 +21,19 @@ struct Sources {
 }
 
 /// Write a config when there is none. Later starts change nothing.
-pub fn config(mac: &Mac) -> Result<(), Problem> {
+/// Says whether it did.
+pub fn config(mac: &Mac) -> Result<bool, Problem> {
     if mac.read(Place::Config, FILE)?.is_some() {
-        return Ok(());
+        return Ok(false);
     }
     let text = text(mac)?;
+    let mut new = false;
     mac.change(Place::Config, FILE, &mut |have| {
         // Another program can have been faster.
+        new = have.is_none();
         Ok(have.unwrap_or_else(|| text.clone()))
-    })
+    })?;
+    Ok(new)
 }
 
 pub fn text(mac: &Mac) -> Result<String, Problem> {
