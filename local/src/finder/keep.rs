@@ -23,6 +23,9 @@ use std::{
 const MANY: usize = 20_000;
 /// Between two new lists, in seconds.
 const OLD: u64 = 6 * 3600;
+/// Between two looks at the date of each folder. It takes minutes on a large
+/// disk, and finds next to nothing.
+const DATES: u64 = 24 * 3600;
 /// After a long time without a look there is much to tell.
 const PATIENCE: Duration = Duration::from_secs(120);
 
@@ -91,7 +94,7 @@ impl Keeper {
         let Ok(_busy) = self.busy.try_lock() else { return };
         crawl::be_quiet();
         if !self.is_ready() && !self.open() {
-            return self.renew(None);
+            return self.renew(None, false);
         }
         let (now, since) = {
             let state = self.state.held();
@@ -118,14 +121,13 @@ impl Keeper {
         let made = state.now.saved.as_ref().map_or(0, |saved| saved.view().made);
         let age = seconds().saturating_sub(made);
         let count = state.now.late.values().map(|late| late.names.len() + 1).sum::<usize>();
-        // What macOS lost waits as long as the rest: to ask for the date of each
-        // folder is work for half a minute, and it finds next to nothing.
-        let news = !state.lost.is_empty() || !state.now.late.is_empty();
-        let due = count > MANY || news && age > OLD;
+        let dated = state.now.saved.as_ref().map_or(0, |saved| saved.view().dated);
+        let dates = !state.lost.is_empty() && seconds().saturating_sub(dated) > DATES;
+        let due = dates || count > MANY || !state.now.late.is_empty() && age > OLD;
         let now = state.now.clone();
         drop(state);
         if due {
-            self.renew(Some(now));
+            self.renew(Some(now), dates);
         }
     }
 
@@ -180,8 +182,9 @@ impl Keeper {
         late
     }
 
-    /// Make a new list, from the old one where there is one.
-    fn renew(&self, now: Option<Now>) {
+    /// Make a new list, from the old one where there is one. With `dates`, also
+    /// look for what macOS lost.
+    fn renew(&self, now: Option<Now>, dates: bool) {
         let event = events::last();
         let saved = now.as_ref().and_then(|now| now.saved.as_ref());
         let view = saved.map(|saved| saved.view());
@@ -190,14 +193,20 @@ impl Keeper {
             let late = now.iter().flat_map(|now| now.late.keys());
             let state = self.state.held();
             // What macOS lost can be in a folder that is new itself.
-            let lost = state.lost.iter().map(|path| path.ancestors().find_map(|at| view.find(at)));
+            let lost = state
+                .lost
+                .iter()
+                .filter(|_| dates)
+                .map(|path| path.ancestors().find_map(|at| view.find(at)));
             Doubt { folders: late.filter_map(find).collect(), below: lost.flatten().collect() }
         });
         // It is not from the moment of the event: what changed since the last
         // look comes again with the next one.
         let event = if view.is_some() { self.state.held().event } else { event };
         let old = view.zip(doubt.as_ref());
+        let old_dates = view.map(|view| view.dated).filter(|_| !dates);
         let list = crawl::grow(&self.top, old, event, seconds(), &self.stop);
+        let list = list.map(|list| List { dated: old_dates.unwrap_or(list.made), ..list });
         let Some(list) = list.map(|list| tidy(list, view.map(|view| view.masks.len()))) else {
             return;
         };
@@ -211,7 +220,7 @@ impl Keeper {
         *state = State {
             event: saved.view().event,
             now: Now { saved: Some(Arc::new(saved)), late: Arc::default() },
-            lost: BTreeSet::new(),
+            lost: if dates { BTreeSet::new() } else { std::mem::take(&mut state.lost) },
         };
     }
 
@@ -221,7 +230,7 @@ impl Keeper {
         crawl::be_quiet();
         self.state.held().lost.insert(self.top.clone());
         let now = self.state.held().now.clone();
-        self.renew(Some(now));
+        self.renew(Some(now), true);
     }
 
     /// The files and folders with these words, and how well they fit.
@@ -263,6 +272,7 @@ fn tidy(list: List, before: Option<usize>) -> List {
     let mut new = List {
         event: list.event,
         made: list.made,
+        dated: list.dated,
         changed: list.changed.clone(),
         above: list.above.clone(),
         first: list.first.clone(),
@@ -360,7 +370,7 @@ mod tests {
         home.write("new/deep/ferry.md");
         home.until("ferry", true);
         let now = home.keeper.state.held().now.clone();
-        home.keeper.renew(Some(now));
+        home.keeper.renew(Some(now), false);
         assert!(home.keeper.state.held().now.late.is_empty());
         assert_eq!(found(&home.keeper, "ferry").len(), 1);
         assert_eq!(found(&home.keeper, "tide").len(), 1);
@@ -375,6 +385,29 @@ mod tests {
         home.keeper.state.held().event = events::last();
         home.keeper.look_again();
         assert_eq!(found(&home.keeper, "moon").len(), 1);
+    }
+
+    #[test]
+    fn many_new_files_do_not_bring_a_look_at_every_date() {
+        let home = Home::new();
+        home.write("docs/tide.md");
+        home.keeper.refresh();
+        let dated = |keeper: &Keeper| {
+            keeper.state.held().now.saved.as_ref().map(|saved| saved.view().dated)
+        };
+        let first = dated(&home.keeper);
+        // macOS lost this one, and told that it lost something.
+        home.write("docs/moon.md");
+        home.keeper.state.held().event = events::last();
+        home.keeper.state.held().lost.insert(home.keeper.top.clone());
+        let now = home.keeper.state.held().now.clone();
+        home.keeper.renew(Some(now), false);
+        assert!(found(&home.keeper, "moon").is_empty());
+        assert_eq!(home.keeper.state.held().lost.len(), 1, "it still has to look");
+        assert_eq!(dated(&home.keeper), first);
+        home.keeper.look_again();
+        assert_eq!(found(&home.keeper, "moon").len(), 1);
+        assert!(home.keeper.state.held().lost.is_empty());
     }
 
     #[test]
