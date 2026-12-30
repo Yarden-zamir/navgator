@@ -56,7 +56,7 @@ impl Plugin for Files {
             // The folders plugin shows what a group has.
             return Vec::new();
         }
-        if kind == kind::FILE {
+        if item.is_file() {
             return vec![Tab::new(TEXT, "Text", "\u{f0f6}").rank(50)];
         }
         if folder(item).is_none() {
@@ -91,7 +91,7 @@ impl Plugin for Files {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use navgator_core::item::ItemId;
+    use navgator_core::item::{flag, ItemId};
 
     fn item(word: &str, facts: &[(&str, &str)]) -> Item {
         let mut item = Item::new(ItemId::path("/code/tidepool"), word, "tidepool");
@@ -114,6 +114,9 @@ mod tests {
         assert_eq!(readme(&item(kind::REPO, &[("files", "README\nmain.rs")])), Some("README"));
         assert_eq!(tabs(&item(kind::WORKTREE, &[])), ["tree"]);
         assert_eq!(tabs(&item(kind::FILE, &[])), ["text"]);
+        let mut note = item("note", &[]);
+        note.flags.insert(flag::FILE.to_string());
+        assert_eq!(tabs(&note), ["text"]);
         assert!(tabs(&item(kind::GROUP, &[])).is_empty());
         assert!(tabs(&item(kind::REPO, &[("layout", "bare")])).is_empty());
         let bare = item(kind::REPO, &[("layout", "bare"), ("checkout", "/x/main")]);

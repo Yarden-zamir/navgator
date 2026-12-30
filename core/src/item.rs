@@ -89,6 +89,8 @@ pub mod flag {
     pub const RUNNING: &str = "running";
     /// The user wants it to stay, so it comes first on its shelf.
     pub const KEPT: &str = "kept";
+    /// Its path is one file, whatever its kind is.
+    pub const FILE: &str = "file";
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -215,6 +217,11 @@ pub struct Item {
 }
 
 impl Item {
+    /// Whether its path is one file and no folder.
+    pub fn is_file(&self) -> bool {
+        self.kind == kind::FILE || self.flags.contains(flag::FILE)
+    }
+
     pub fn new(id: ItemId, kind: &str, name: impl Into<String>) -> Self {
         Self { id, kind: kind.to_string(), name: name.into(), ..Self::default() }
     }

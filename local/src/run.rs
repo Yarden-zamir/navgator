@@ -36,6 +36,25 @@ pub fn output(
     output_for(program, args, folder, cancel, PATIENCE)
 }
 
+/// All of the output, for a program that no person reads. One with more than
+/// `most` bytes fails: a part of it would pass for all.
+pub fn whole(command: Command, most: usize, cancel: &Cancel) -> Result<Vec<u8>, Problem> {
+    let name = command.get_program().to_string_lossy().into_owned();
+    let problem = |why: String| Problem::new(format!("{name} did not work")).because(why);
+    let task = Task {
+        cancel: Some(cancel),
+        enough: &|out| out.len() > most,
+        ..Task::new(command, PATIENCE)
+    };
+    match task.run() {
+        Ok(out) if out.len() > most => Err(problem(format!("It said more than {most} bytes"))),
+        Ok(out) => Ok(out),
+        Err(End::Bad { said, status, .. }) if said.is_empty() => Err(problem(status.to_string())),
+        Err(End::Bad { said, .. }) => Err(problem(said.join("\n"))),
+        Err(end) => Err(problem(format!("{end:?}"))),
+    }
+}
+
 fn output_for(
     program: &str,
     args: &[String],
@@ -437,6 +456,19 @@ mod tests {
     fn sh(script: &str, folder: Option<&str>, patience: Duration) -> Result<String, Problem> {
         let args = ["-c".to_string(), script.to_string()];
         output_for("/bin/sh", &args, folder, &Cancel::default(), patience)
+    }
+
+    #[test]
+    fn the_whole_output_or_none() {
+        let print = |bytes: usize, most: usize| {
+            let mut command = Command::new("/usr/bin/head");
+            command.args(["-c", &bytes.to_string(), "/dev/zero"]);
+            whole(command, most, &Cancel::default()).map(|out| out.len())
+        };
+        let large = LARGEST * 3;
+        assert_eq!(print(large, large), Ok(large));
+        assert!(print(large + 1, large).is_err());
+        assert!(whole(Command::new("/usr/bin/false"), 9, &Cancel::default()).is_err());
     }
 
     /// Code of ours in the new process would copy the whole app at each start.

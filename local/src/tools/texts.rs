@@ -4,7 +4,7 @@
 use super::{hands, paste, plain, unknown};
 use crate::files::paths;
 use navgator_core::{
-    item::{kind, Icon, Item, ItemId, Tier},
+    item::{flag, kind, Icon, Item, ItemId, Tier},
     plugin::{
         Action, Batch, Effect, Field, FieldKind, Info, InputKind, Kind, Outcome, Plugin, Scan,
         Sink, Step, Values,
@@ -108,6 +108,7 @@ impl Texts {
             name.unwrap_or_else(|| stem.into_owned()),
         );
         item.path = Some(path.to_string_lossy().into_owned());
+        item.flags.insert(flag::FILE.to_string());
         item.changed = Some(about.mtime());
         let sign = if self.sort == Sort::Notes { "\u{f249}" } else { "\u{f15c}" };
         item.icon = Icon::glyph(sign);
@@ -249,6 +250,7 @@ mod tests {
         assert!(notes.make(&value("../x", "")).is_err());
         let items = notes.items().expect("readable");
         assert_eq!((items.len(), items[0].name.as_str()), (1, "Tides"));
+        assert!(items[0].is_file(), "its preview is the text");
         assert!(items[0].fact("holds").expect("a text").contains("noon"));
     }
 

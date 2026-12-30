@@ -2,11 +2,14 @@
 
 use super::panel;
 use navgator_core::{plugin::Hand, problem::Problem};
-use objc2::{rc::autoreleasepool, runtime::ProtocolObject};
+use objc2::{
+    rc::{autoreleasepool, Retained},
+    runtime::ProtocolObject,
+};
 use objc2_app_kit::{
     NSPasteboard, NSPasteboardTypePNG, NSPasteboardTypeString, NSPasteboardWriting,
 };
-use objc2_foundation::{NSArray, NSData, NSString, NSURL};
+use objc2_foundation::{NSArray, NSData, NSDictionary, NSNumber, NSString, NSURL};
 use std::{
     ffi::c_void,
     ptr, thread,
@@ -24,7 +27,8 @@ const HID: u32 = 0;
 
 #[link(name = "ApplicationServices", kind = "framework")]
 extern "C" {
-    fn AXIsProcessTrusted() -> bool;
+    static kAXTrustedCheckOptionPrompt: *const NSString;
+    fn AXIsProcessTrustedWithOptions(options: *const c_void) -> bool;
     fn CGEventCreateKeyboardEvent(source: *const c_void, key: u16, down: bool) -> *mut c_void;
     fn CGEventSetFlags(event: *mut c_void, flags: u64);
     fn CGEventPost(tap: u32, event: *mut c_void);
@@ -38,11 +42,11 @@ pub fn hand(what: &Hand, paste: bool) -> Result<String, Problem> {
     if !paste {
         return Ok("Copied".to_string());
     }
-    // SAFETY: it takes nothing and only asks.
-    if !unsafe { AXIsProcessTrusted() } {
+    if !may_paste() {
         return Err(Problem::new("Copied, but not pasted").because(
             "macOS lets an app paste into others only after you allow it: \
-             System Settings, Privacy & Security, Accessibility. Until then, press \u{2318}V yourself.",
+             System Settings, Privacy & Security, Accessibility. If it is on there already, remove \
+             it from the list and add it again. Until then, press \u{2318}V yourself.",
         ));
     }
     thread::spawn(|| {
@@ -58,6 +62,17 @@ pub fn hand(what: &Hand, paste: bool) -> Result<String, Problem> {
         press_paste();
     });
     Ok(String::new())
+}
+
+/// Without the permission, macOS asks the user and puts us on its list.
+fn may_paste() -> bool {
+    // SAFETY: the key is a constant of the system, and a dictionary of
+    // Foundation is one of Core Foundation.
+    unsafe {
+        let key = &*kAXTrustedCheckOptionPrompt;
+        let options = NSDictionary::from_slices(&[key], &[&*NSNumber::new_bool(true)]);
+        AXIsProcessTrustedWithOptions(Retained::as_ptr(&options).cast())
+    }
 }
 
 fn write(what: &Hand) -> Result<(), Problem> {

@@ -4,7 +4,13 @@ use super::store::{self, Body, Clip};
 use crate::{files::paths, run};
 use navgator_core::{plugin::Cancel, problem::Problem};
 use serde::Deserialize;
-use std::path::{Path, PathBuf};
+use std::{
+    path::{Path, PathBuf},
+    process::Command,
+};
+
+/// Years of texts.
+const LARGEST: usize = 256 << 20;
 
 const FOLDER: &str = "Library/Application Support/com.abueammar.tinycast";
 const ASK: &str = "SELECT kind, text, image_path, created_at, source_app, \
@@ -31,12 +37,14 @@ pub fn read(folder: &Path, most: usize) -> Result<Vec<Clip>, Problem> {
     // It never writes there, also while Tinycast runs.
     let limit = if most == 0 { String::new() } else { format!(" LIMIT {most}") };
     let ask = format!("{ASK}{limit}");
-    let args = ["-readonly", "-json", &path.to_string_lossy(), &ask].map(str::to_string);
-    let said = run::output("/usr/bin/sqlite3", &args, None, &Cancel::default())?;
-    if said.trim().is_empty() {
+    let mut command = Command::new("/usr/bin/sqlite3");
+    command.args(["-readonly", "-json"]).arg(&path).arg(&ask);
+    let said = run::whole(command, LARGEST, &Cancel::default())?;
+    if said.trim_ascii().is_empty() {
         return Ok(Vec::new());
     }
-    let lines = serde_json::from_str::<Vec<Line>>(&said).map_err(|error| no(error.to_string()))?;
+    let lines =
+        serde_json::from_slice::<Vec<Line>>(&said).map_err(|error| no(error.to_string()))?;
     let images = paths::home().join(FOLDER).join("images");
     let clips = lines.into_iter().filter_map(|line| clip(line, &images, folder));
     Ok(clips.collect())

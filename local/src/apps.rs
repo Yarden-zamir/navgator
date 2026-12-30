@@ -333,7 +333,7 @@ fn actions(item: &Item, apps: &[Found]) -> Vec<Action> {
         let icon = Some(Icon::App(app.path.to_string_lossy().into_owned()));
         let action = Action::new(&format!("{what}:{}", app.id), &label, "").rank(rank);
         // It needs nothing but the folder.
-        let folder = what == "path" && item.kind != kind::FILE;
+        let folder = what == "path" && !item.is_file();
         actions.push(Action { icon, folder, ..action });
     };
     let count = apps.len() as i32;
@@ -354,7 +354,7 @@ fn actions(item: &Item, apps: &[Found]) -> Vec<Action> {
         if item.path.is_none() {
             continue;
         }
-        let file = item.kind == kind::FILE;
+        let file = item.is_file();
         let rank = match (role, item.kind.as_str()) {
             // A folder of repos is something to look around in.
             _ if app.first => 900,
@@ -387,7 +387,7 @@ fn effect(item: &Item, action: &str, apps: &[Found]) -> Result<Effect, Problem> 
         return Err(Problem::new(format!("Cannot open {}", item.name))
             .because(format!("{path} is not there any more")));
     }
-    Ok(if app.id == "com.apple.finder" && item.kind == kind::FILE {
+    Ok(if app.id == "com.apple.finder" && item.is_file() {
         launch(&["-R", path])
     } else {
         app.open(path)

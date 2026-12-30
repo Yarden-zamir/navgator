@@ -70,7 +70,7 @@ fn item_of(port: u16, folder: &Path) -> Item {
 
 /// A group holds many projects and has no scripts or server of its own.
 fn folder_of(item: &Item) -> Option<&Path> {
-    let fits = item.kind != kind::GROUP && item.kind != kind::FILE;
+    let fits = item.kind != kind::GROUP && !item.is_file();
     item.path.as_deref().filter(|_| fits).map(Path::new)
 }
 
