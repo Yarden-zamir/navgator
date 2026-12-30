@@ -359,7 +359,7 @@ impl Saved {
             let (read, private) = (libc::PROT_READ, libc::MAP_PRIVATE);
             libc::mmap(std::ptr::null_mut(), size, read, private, file.as_raw_fd(), 0)
         };
-        let saved = (at != libc::MAP_FAILED).then_some(Self { at, size })?;
+        let saved = (at != libc::MAP_FAILED).then(|| Self { at, size })?;
         saved.parts().is_some().then_some(saved)
     }
 
