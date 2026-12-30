@@ -53,7 +53,7 @@ What the app does in detail, by number:
 15. The arrow keys belong to the completions while there are any. A filter that is only begun does not filter yet.
 16. Fewer than 8 results in the lists for 3 or more letters, or for an `@owner`, ask the sources for more, 300 ms after the last key. The sources get the whole search with its filters and quotes. A hidden panel asks nothing; the same search goes on when it shows. The header shows that it runs. The results of the last question stay until the new ones are there. `is:dirty` asks for a look at old checkouts and never searches on GitHub.
 - A source that is `near`, such as Spotlight, is asked for each search of 3 or more letters, also when the lists hold enough.
-- `app.jumps` has more keys from everywhere, each with its search, such as `"ctrl+alt+v" = "in:clipboard"`. The same key again hides the panel. `navgator-app search TEXT` does it from a script.
+- `[shortcuts]` has more keys from everywhere, each with its search or action, such as `"ctrl+alt+v" = "in:clipboard"`. The same key again hides the panel. `navgator-app search TEXT` does it from a script.
 17. `>` finds commands, the actions of the selected item and the values of the settings.
 18. A search without a result says so and offers ways on.
 
