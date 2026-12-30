@@ -2,7 +2,7 @@ use crate::{session::Session, Result, Said};
 use navgator_core::{
     host::Host,
     item::Item,
-    plugin::{Action, Effect, Event, Outcome, Step, Values},
+    plugin::{Action, Effect, Event, Hand, Outcome, Step, Values},
 };
 use std::{
     ffi::OsString,
@@ -26,12 +26,18 @@ fn copy(text: &str) -> Result<()> {
 fn perform(effect: Effect) -> Result<()> {
     let (program, args, folder) = match effect {
         Effect::Copy(text) => return copy(&text),
+        // There is no app behind a terminal, so nothing is pasted.
+        Effect::Hand {
+            what: Hand::Text(text) | Hand::Secret(text) | Hand::Picture(text), ..
+        } => return copy(&text),
+        Effect::Hand { what: Hand::Files(paths), .. } => return copy(&paths.join("\n")),
         Effect::OpenUrl(url) => ("open".into(), vec!["--".to_string(), url], None),
         Effect::Launch { program, args, folder } => (program.into(), args, folder),
         Effect::Terminal { program, args, folder } => {
             let shell = || std::env::var_os("SHELL").unwrap_or_else(|| "/bin/sh".into());
             (program.map_or_else(shell, OsString::from), args, folder)
         }
+        Effect::Search(text) => return Err(format!("only the app can show {text}").into()),
         Effect::Action(action) => return Err(format!("{} cannot follow here", action.label).into()),
     };
     let mut command = Command::new(program);

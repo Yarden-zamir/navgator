@@ -1,0 +1,8 @@
+name = "Project launcher"
+about = "Folders, repos, worktrees, pull requests, servers and the agents that work on them"
+sign = "\uf07c"
+plugins = ["folders", "git", "github", "files", "web", "dev", "apps", "atuin", "commands"]
+
+[[views]]
+name = "Needs me"
+show = ["kind:pull is:mine checks:fail", "kind:pull is:mine review:changes"]

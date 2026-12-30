@@ -97,6 +97,14 @@ impl Chord {
             "right" => "→",
             "pageup" => "⇞",
             "pagedown" => "⇟",
+            "left-cmd" => "left ⌘",
+            "right-cmd" => "right ⌘",
+            "left-alt" => "left ⌥",
+            "right-alt" => "right ⌥",
+            "left-ctrl" => "left ⌃",
+            "right-ctrl" => "right ⌃",
+            "left-shift" => "left ⇧",
+            "right-shift" => "right ⇧",
             key => return signs + &key.to_uppercase(),
         };
         signs.push_str(key);
@@ -164,6 +172,8 @@ commands! {
     NextSibling "next-sibling" "Next on this level" "\u{f103}" List ["alt+down"];
     FoldAll "fold-all" "Fold everything" "\u{f066}" List ["cmd+shift+left"];
     UnfoldAll "unfold-all" "Unfold everything" "\u{f065}" List ["cmd+shift+right"];
+    StepInside "step-inside" "Step inside" "\u{f090}" Always ["alt+right"];
+    StepOut "step-out" "Step out again" "\u{f08b}" Always ["alt+left"];
     PageUp "page-up" "Page up" "\u{f102}" List ["pageup"];
     PageDown "page-down" "Page down" "\u{f103}" List ["pagedown"];
     First "first" "First" "\u{f102}" List ["cmd+up"];
@@ -202,6 +212,7 @@ commands! {
     Smaller "smaller" "Smaller" "\u{f010}" Always ["cmd+-"];
     NormalSize "normal-size" "Normal size" "\u{f002}" Always ["cmd+0"];
     Density "density" "Row height" "\u{f0c9}" Always [];
+    Presets "presets" "Choose what navgator is for" "\u{f0ca}" Always [];
     FreshConfig "fresh-config" "Start with a new config" "\u{f15b}" Always [];
     Refresh "refresh" "Look again" "\u{f021}" Always ["cmd+r"];
     Back "back" "Back" "\u{f060}" Always ["escape"];

@@ -10,6 +10,8 @@ publish = false
 [dependencies]
 base64 = "0.23.1"
 jiff = { version = "1.1.1", default-features = false, features = ["std"] }
+emojis = "0.9"
+fend-core = "1.5"
 libc = "0.2"
 navgator-core = { path = "../core" }
 objc2 = "0.6"
@@ -26,7 +28,7 @@ url = "2"
 [dependencies.objc2-app-kit]
 version = "0.3"
 default-features = false
-features = ["std", "objc2-uniform-type-identifiers", "NSBitmapImageRep", "NSGraphics", "NSGraphicsContext", "NSImage", "NSImageRep", "NSWorkspace"]
+features = ["std", "libc", "objc2-uniform-type-identifiers", "NSBitmapImageRep", "NSGraphics", "NSGraphicsContext", "NSImage", "NSImageRep", "NSPasteboard", "NSPasteboardItem", "NSRunningApplication", "NSScreen", "NSWorkspace"]
 
 [dev-dependencies]
 tempfile = "3"

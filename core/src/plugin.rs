@@ -34,6 +34,76 @@ pub fn values<const N: usize>(pairs: [(&str, &str); N]) -> Values {
     pairs.map(|(key, value)| (key.to_string(), value.to_string())).into()
 }
 
+/// What a word in `Item::kind` means to a person.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Kind {
+    pub id: String,
+    /// Such as "Pull request".
+    pub name: String,
+    /// A glyph for the corner of the picture. Without one, the picture says
+    /// enough, as that of an app does.
+    #[serde(default)]
+    pub sign: String,
+    /// As a part of something, its name says best what that is about. So a
+    /// worktree has the title of its pull request.
+    #[serde(default)]
+    pub titles: bool,
+}
+
+impl Kind {
+    pub fn new(id: &str, name: &str, sign: &str) -> Self {
+        Self { id: id.to_string(), name: name.to_string(), sign: sign.to_string(), titles: false }
+    }
+
+    /// See [`Self::titles`].
+    pub fn titles(self) -> Self {
+        Self { titles: true, ..self }
+    }
+}
+
+/// How a plugin that watches something tells of it. It works from any thread.
+#[derive(Clone)]
+pub struct News {
+    refresh: Arc<dyn Fn() + Send + Sync>,
+    trouble: Arc<dyn Fn(Problem) + Send + Sync>,
+    wanted: Arc<dyn Fn() -> Option<bool> + Send + Sync>,
+    awake: Arc<dyn Fn() -> bool + Send + Sync>,
+}
+
+impl News {
+    pub fn new(
+        refresh: impl Fn() + Send + Sync + 'static,
+        trouble: impl Fn(Problem) + Send + Sync + 'static,
+        wanted: impl Fn() -> Option<bool> + Send + Sync + 'static,
+        awake: impl Fn() -> bool + Send + Sync + 'static,
+    ) -> Self {
+        let (refresh, trouble) = (Arc::new(refresh), Arc::new(trouble));
+        Self { refresh, trouble, wanted: Arc::new(wanted), awake: Arc::new(awake) }
+    }
+
+    /// Someone looks at the list. Without that, only what would be lost, such
+    /// as a copied text, is worth a look.
+    pub fn awake(&self) -> bool {
+        (self.awake)()
+    }
+
+    /// The items of this plugin are others now.
+    pub fn refresh(&self) {
+        (self.refresh)();
+    }
+
+    pub fn trouble(&self, problem: Problem) {
+        (self.trouble)(problem);
+    }
+
+    /// Whether the user has a source of this plugin and did not turn it off. Do
+    /// no work without it. `None` once the app is gone.
+    pub fn wanted(&self) -> Option<bool> {
+        (self.wanted)()
+    }
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct Info {
     /// Discovery failed. Keep the plugin visible even without a source.
@@ -53,10 +123,21 @@ pub struct Info {
     /// shows the last known list.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub slow: bool,
+    /// It answers a search from this Mac within a moment, so it is always asked
+    /// and not only when the lists hold little.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub near: bool,
+    /// Its previews show what the user may want to forget again, such as
+    /// something copied. They are never kept on the disk.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub private: bool,
     /// Its items are files, so it wants to hear when some of them change. All
     /// others look again from time to time.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub paths: bool,
+    /// What it calls the things that it brings.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub kinds: Vec<Kind>,
     /// Where its files are, for a plugin that the user can edit.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub folder: Option<String>,
@@ -183,6 +264,23 @@ pub struct Action {
     /// The panel stays open after it.
     #[serde(default)]
     pub stay: bool,
+    /// It needs only the folder of an item, as an editor does. So it is also
+    /// offered for things that live in a folder or can get one.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub folder: bool,
+    /// After it, the thing has a folder on this Mac, and the outcome selects
+    /// it. `hint` says how, such as "makes a worktree first".
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub gives: bool,
+    /// A few words after the label.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub hint: String,
+    /// Run it for this item instead. The host fills it in.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub on: Option<ItemId>,
+    /// Run this one first, for what it needs. The host fills it in.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub via: Option<Box<Action>>,
 }
 
 impl Action {
@@ -214,6 +312,16 @@ impl Action {
 
     pub fn stay(self) -> Self {
         Self { stay: true, ..self }
+    }
+
+    /// See [`Self::folder`].
+    pub fn folder(self) -> Self {
+        Self { folder: true, ..self }
+    }
+
+    /// See [`Self::gives`].
+    pub fn gives(self, hint: &str) -> Self {
+        Self { gives: true, hint: hint.to_string(), ..self }
     }
 
     pub fn confirm(self, question: impl Into<String>) -> Self {
@@ -416,6 +524,13 @@ impl Outcome {
 pub enum Effect {
     OpenUrl(String),
     Copy(String),
+    /// Put it on the clipboard, and with `paste` also into the app that had the
+    /// keyboard before.
+    Hand {
+        what: Hand,
+        #[serde(default)]
+        paste: bool,
+    },
     /// Run a program without a window of ours. It may run as long as it likes,
     /// also when the app is gone.
     Launch {
@@ -431,10 +546,25 @@ pub enum Effect {
         args: Vec<String>,
         folder: Option<String>,
     },
+    /// Show the list with this search.
+    Search(String),
     /// Go on with an action, often of another plugin, such as the clone of git.
     /// It has a plugin, an id and values; [`crate::host::Host::complete`] adds
     /// the fields, so the user sees the form with these values in it.
     Action(Box<Action>),
+}
+
+/// What can go to another app.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum Hand {
+    Text(String),
+    /// A text that no clipboard history may keep.
+    Secret(String),
+    /// These files themselves, by their paths.
+    Files(Vec<String>),
+    /// The picture in this PNG file, not the file.
+    Picture(String),
 }
 
 /// The creators of git that other plugins hand over to, and their fields.
@@ -529,6 +659,12 @@ pub trait Plugin: Send + Sync + 'static {
     fn configure(&self, _settings: &Value) -> Result<(), Problem> {
         Ok(())
     }
+
+    /// Watch what it brings, on a thread of its own. The app calls it once.
+    fn follow(&self, _news: News) {}
+
+    /// The user opened the panel. Return at once: they wait for it.
+    fn shown(&self) {}
 
     /// Bring the items of one source.
     fn scan(&self, _scan: &Scan, sink: Sink<Batch>) {

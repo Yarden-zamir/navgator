@@ -102,7 +102,8 @@ fn owners_are_groups_and_worktrees_belong_to_their_repo() {
     let repo = host.get(&clone);
     assert_eq!(repo.parent.as_ref(), Some(&group.id));
     assert_eq!(repo.prefix.as_deref(), Some("acorn/"));
-    assert_eq!(repo.same_as, ["git:github.com/acorn/tidepool"]);
+    let names = ["git:github.com/acorn/tidepool", "branch:github.com/acorn/tidepool#main"];
+    assert_eq!(repo.same_as, names);
     assert_eq!(repo.url.as_deref(), page);
     assert_eq!((&*repo.facts["layout"], &*repo.facts["branch"]), ("clone", "main"));
     assert!(repo.facts["files"].split('\n').any(|name| name == "Cargo.toml"));
@@ -120,7 +121,10 @@ fn owners_are_groups_and_worktrees_belong_to_their_repo() {
     for path in ["code/acorn/tidepool.fix", "elsewhere/far"] {
         let tree = host.get(&desk.path(path));
         assert_eq!(tree.parent, Some(items::id(&clone)));
-        assert!(tree.same_as.is_empty(), "only the repo is the repo");
+        assert!(
+            tree.same_as.iter().all(|name| !name.starts_with("git:")),
+            "only the repo is the repo"
+        );
         // Nobody pushed the branch, but the repo is there.
         assert_eq!(tree.url.as_deref(), page);
     }

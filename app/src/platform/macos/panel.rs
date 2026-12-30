@@ -1,5 +1,6 @@
 //! The frame of the panel: on which screen it is, and whether it shows.
 
+use super::input;
 use gpui::{App, Window};
 use objc2::{rc::Retained, MainThreadMarker};
 use objc2_app_kit::{NSApplication, NSEvent, NSScreen, NSView, NSWindow, NSWorkspace};
@@ -19,6 +20,12 @@ fn native_window(window: &Window) -> Option<Retained<NSWindow>> {
 }
 
 static OFFSCREEN: AtomicBool = AtomicBool::new(false);
+static UP: AtomicBool = AtomicBool::new(false);
+
+/// The panel is on the screen, from any thread.
+pub(super) fn is_up() -> bool {
+    UP.load(Ordering::SeqCst)
+}
 
 /// Tests call this first: from then on nothing here moves, shows or hides a
 /// window, starts a program or touches the clipboard, so a test can never
@@ -31,13 +38,17 @@ pub fn is_offscreen() -> bool {
     OFFSCREEN.load(Ordering::SeqCst)
 }
 
-/// Put the panel on the screen and give it the keyboard.
-pub fn bring_up(window: &mut Window, cx: &mut App) {
+/// Put the panel on the screen and give it the keyboard, with this layout.
+pub fn bring_up(input: Option<&str>, window: &mut Window, cx: &mut App) {
     if is_offscreen() {
         return;
     }
+    UP.store(true, Ordering::SeqCst);
     place(window, cx);
     window.activate_window();
+    if let Some(input) = input {
+        input::take(input);
+    }
 }
 
 /// Fill the screen that has the pointer.
@@ -98,6 +109,8 @@ pub fn hide(window: &Window) {
             app.hide(None);
         }
     }
+    input::give_back();
+    UP.store(false, Ordering::SeqCst);
 }
 
 #[cfg(test)]

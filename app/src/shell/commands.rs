@@ -47,13 +47,19 @@ impl Shell {
             Command::Open => self.open(window, cx),
             Command::Actions => self.show_actions(window, cx),
             Command::Create => self.show_create_sheet(None, window, cx),
-            Command::Copy => self.copy(cx),
+            Command::Copy => self.copy(window, cx),
             Command::CopyPath => self.copy_path(cx),
             Command::OpenPage => self.open_page(cx),
             Command::EditTags => self.edit(EditKind::Tags, window, cx),
             Command::EditNote => self.edit(EditKind::Note, window, cx),
             Command::Rename => self.edit(EditKind::Name, window, cx),
             Command::Hide => self.hide(cx),
+            Command::StepInside => self.step_inside(window, cx),
+            Command::StepOut => {
+                self.list.update(cx, |list, cx| list.step_out(window, cx));
+                self.focus(PaneId::List, window, cx);
+            }
+            Command::Presets => self.show_presets(window, cx),
             Command::NextPane | Command::PreviousPane => {
                 let (panes, at) = self.path(cx);
                 let by = if command == Command::NextPane { 1 } else { panes.len() - 1 };
@@ -160,7 +166,9 @@ impl Shell {
             }
         } else if self.list.update(cx, |list, cx| list.choose_one(cx)) {
         } else if self.list.read(cx).search.read(cx).is_empty() {
-            self.dismiss(true, window, cx);
+            if !self.list.update(cx, |list, cx| list.step_out(window, cx)) {
+                self.dismiss(true, window, cx);
+            }
         } else {
             self.set_search("", window, cx);
         }
@@ -224,7 +232,7 @@ impl Shell {
                 answer(Reply::Picked(path.clone()));
             }
             self.dismiss(true, window, cx);
-        } else if target.kind == kind::GROUP {
+        } else if kind::only_holds(&target.kind) {
             self.list.update(cx, |list, cx| list.toggle(at, cx));
         } else if let Some(action) = self.actions.first() {
             self.start(Job::new(action.clone(), Some(target)), window, cx);
@@ -287,9 +295,11 @@ impl Shell {
     }
 
     /// What the keyboard is on: a row of the preview, else the path.
-    fn copy(&mut self, cx: &mut Context<Self>) {
+    fn copy(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         match self.row_text(cx) {
             Some(text) => self.copy_text(text.clone(), &text, cx),
+            // It has no path, and people expect what they copied before.
+            None if self.many.is_empty() && self.is_clip() => self.start_named("copy", window, cx),
             None => self.copy_path(cx),
         }
     }
@@ -300,6 +310,10 @@ impl Shell {
             PaneId::List => None,
             pane => self.preview_of(pane).read(cx).row_text(),
         }
+    }
+
+    fn is_clip(&self) -> bool {
+        self.target.as_ref().is_some_and(|item| item.kind == kind::CLIP)
     }
 
     fn copy_path(&mut self, cx: &mut Context<Self>) {
@@ -332,6 +346,11 @@ impl Shell {
     // --------------------------------------------------------------- marks
 
     fn edit(&mut self, kind: EditKind, window: &mut Window, cx: &mut Context<Self>) {
+        // The editor stands in the list, so the item must have a line there.
+        if let Some(item) = self.about_row(cx) {
+            self.focus(PaneId::List, window, cx);
+            self.go(item.id.clone(), window, cx);
+        }
         if kind != EditKind::Tags && !self.many.is_empty() {
             return self.say("This is for one item at a time", cx);
         }

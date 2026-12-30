@@ -5,7 +5,7 @@ use crate::{
     config::{self, Config, UserPreview},
     doc::{Block, Doc, Span, Tone},
     host::Host,
-    item::{kind, Item, Site},
+    item::{Item, Site},
     plugin::{Action, Cancel, Field, FieldKind, Outcome, Outlook, Suggestion, Values},
     problem::Problem,
     user::{self, fill, fill_all},
@@ -49,7 +49,7 @@ impl UserPreview {
             return Ok(Doc::of([Block::Site(Site { url: first.clone(), trusted: true })]));
         }
         // A file has no inside; its program runs in the usual place.
-        let folder = item.path.as_deref().filter(|_| item.kind != kind::FILE);
+        let folder = item.path.as_deref().filter(|_| !item.is_file());
         world.output(first, args, folder, cancel).map(|text| Doc::of([show(&text)]))
     }
 }
@@ -190,6 +190,7 @@ pub(crate) fn add(host: &Arc<Host>, values: &Values) -> Result<Outcome, Problem>
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::item::kind;
     use crate::{
         config::FILE,
         host::Preview,

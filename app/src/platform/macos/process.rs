@@ -31,6 +31,7 @@ Without a command it starts the app, or shows the panel of the running app.
 Commands:
   show                  Show the panel
   toggle                Show or hide the panel
+  search TEXT           Show the panel with this search
   actions [PATH]        Show the actions for PATH or for the selected item
   create [ID] [PATH]    Create something near PATH
   settings              Show the settings
@@ -51,6 +52,9 @@ fn parse(args: &[String]) -> Result<remote::Request, String> {
     let request = match args.next() {
         None | Some("show" | "start") => remote::Request::Show,
         Some("toggle") => remote::Request::Toggle,
+        Some("search") => {
+            remote::Request::Search { text: args.next().ok_or("search needs a text")?.to_string() }
+        }
         Some("settings") => remote::Request::Settings,
         Some("quit") => remote::Request::Quit,
         Some("actions") => remote::Request::Actions { path: args.next().map(absolute) },

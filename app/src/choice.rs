@@ -62,6 +62,8 @@ pub enum ActionDo {
     Hide(Action, bool),
     /// Put it before the one above it.
     MoveUp(Action),
+    /// Give it a key that works in every app.
+    Shortcut(Action),
     /// Show those that are hidden too, or not any more.
     ShowHidden,
 }

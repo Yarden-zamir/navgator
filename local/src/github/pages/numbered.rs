@@ -4,16 +4,16 @@ use super::*;
 
 impl Desk<'_> {
     pub fn pulls(&self, full: &str, branch: Option<&str>) -> Result<(), Fault> {
-        const QUERY: &str = "query($owner:String!,$name:String!,$branch:String!,$one:Boolean!){\
-            repository(owner:$owner,name:$name){\
-            here:pullRequests(headRefName:$branch,first:20,orderBy:{field:CREATED_AT,direction:DESC})\
-            @include(if:$one){nodes{...P}}\
-            open:pullRequests(states:OPEN,first:40,orderBy:{field:UPDATED_AT,direction:DESC}){\
-            totalCount nodes{...P}}}}\
-            fragment P on PullRequest{number title url state isDraft isCrossRepository viewerDidAuthor \
-            updatedAt reviewDecision author{login} \
-            commits(last:1){nodes{commit{statusCheckRollup{state}}}}}";
-        let ask = about_repo(full, PULLS, "pull requests", QUERY, branch);
+        let query = format!(
+            "query($owner:String!,$name:String!,$branch:String!,$one:Boolean!){{\
+             repository(owner:$owner,name:$name){{\
+             here:pullRequests(headRefName:$branch,first:20,\
+             orderBy:{{field:CREATED_AT,direction:DESC}})@include(if:$one){{nodes{{...P}}}}\
+             open:pullRequests(states:OPEN,first:40,\
+             orderBy:{{field:UPDATED_AT,direction:DESC}}){{totalCount nodes{{...P}}}}}}}} {}",
+            pulls::FIELDS
+        );
+        let ask = about_repo(full, PULLS, "pull requests", &query, branch);
         let is_mine = |pull: &&Value| pull["viewerDidAuthor"] == true;
         let doc = |body: &Value| {
             // The fork of a stranger can have a branch of the same name. The newest
@@ -34,7 +34,10 @@ impl Desk<'_> {
                 [("This branch", Vec::from_iter(here)), ("Yours", yours), ("Open", others)]
             {
                 if !pulls.is_empty() {
-                    blocks.push(Block::rows(title, pulls.into_iter().map(|pull| self.pull(pull))));
+                    blocks.push(Block::items(
+                        title,
+                        pulls.into_iter().filter_map(|pull| pulls::pull(pull, full)),
+                    ));
                 }
             }
             self.list(blocks, full, PULLS, &body["open"])
@@ -42,32 +45,12 @@ impl Desk<'_> {
         self.show(&[ask], |answers| answers[0].as_ref().map(doc)).map(drop)
     }
 
-    fn pull(&self, pull: &Value) -> Row {
-        let (icon, state, tone) = match (pull["state"].as_str(), pull["isDraft"] == true) {
-            (Some("MERGED"), _) => ("\u{f419}", "merged", Tone::Purple),
-            (Some("CLOSED"), _) => ("\u{f407}", "closed", Tone::Bad),
-            (_, true) => ("\u{f4dd}", "draft", Tone::Quiet),
-            _ => ("\u{f407}", "", Tone::Good),
-        };
-        let commit = &pull["commits"]["nodes"][0]["commit"];
-        let (checks, tone) = match commit["statusCheckRollup"]["state"].as_str() {
-            Some("FAILURE" | "ERROR") => ("checks fail", Tone::Bad),
-            Some("PENDING" | "EXPECTED") => ("checks run", Tone::Wait),
-            _ => ("", tone),
-        };
-        let review = match pull["reviewDecision"].as_str() {
-            Some("APPROVED") => "approved",
-            Some("CHANGES_REQUESTED") => "changes requested",
-            _ => "",
-        };
-        self.row(pull, icon, tone, [state, checks, review])
-    }
-
     pub fn issues(&self, full: &str) -> Result<(), Fault> {
         const QUERY: &str = "query($owner:String!,$name:String!){\
             repository(owner:$owner,name:$name){hasIssuesEnabled \
             issues(states:OPEN,first:50,orderBy:{field:UPDATED_AT,direction:DESC}){totalCount \
-            nodes{number title url updatedAt author{login} comments{totalCount} \
+            nodes{number title url createdAt updatedAt author{login avatarUrl(size:64)} comments{totalCount} \
+            repository{nameWithOwner} \
             labels(first:4){nodes{name}} assignees(first:5){nodes{login}}}}}}";
         let ask = about_repo(full, ISSUES, "issues", QUERY, None);
         let me = lists::known_me(self.api).map(|me| me.login);
@@ -84,31 +67,45 @@ impl Desk<'_> {
             let groups = [("Yours", yours), ("Open", others)].into_iter();
             let groups = groups.filter(|(_, issues)| !issues.is_empty());
             let blocks = groups.map(|(title, issues)| {
-                Block::rows(title, issues.into_iter().map(|issue| self.issue(issue)))
+                Block::items(
+                    title,
+                    issues.into_iter().filter_map(|issue| pulls::issue(issue, full)),
+                )
             });
             self.list(blocks.collect(), full, ISSUES, &body["issues"])
         };
         self.show(&[ask], |answers| answers[0].as_ref().map(doc)).map(drop)
     }
 
-    fn issue(&self, issue: &Value) -> Row {
-        let labels = issue["labels"]["nodes"].list().iter();
-        let labels = labels.filter_map(|label| label["name"].as_str()).collect::<Vec<_>>();
-        let talk = match issue["comments"]["totalCount"].count() {
-            0 => String::new(),
-            1 => "1 comment".to_string(),
-            count => format!("{count} comments"),
+    /// One pull request or issue. For REST, both are issues.
+    pub fn numbered(&self, full: &str, number: &str) -> Result<(), Fault> {
+        let path = format!("repos/{}/issues/{number}", full.to_lowercase());
+        let asks = [
+            Ask::rest(format!("No page of #{number}"), path.clone()),
+            Ask::rest(format!("No comments of #{number}"), format!("{path}/comments?per_page=50")),
+        ];
+        let doc = |answers: &[Option<Value>]| {
+            let body = answers[0].as_ref()?;
+            let time = body["created_at"].time().map(|time| ago(time, self.api.now()));
+            let author = body["user"]["login"].text().map(|name| Fact::new("\u{f415}", name));
+            let time = time.map(|time| Fact::new("\u{f43a}", time));
+            let text = |node: &Value| Block::Markdown {
+                text: node["body"].text().unwrap_or("Without a text").to_string(),
+                base: Some(page(full)),
+                pictures: None,
+            };
+            let mut blocks = vec![Block::title(body["title"].text().unwrap_or_default())];
+            blocks.push(Block::facts(author.into_iter().chain(time)));
+            blocks.push(text(body));
+            for comment in answers[1].iter().flat_map(|all| all.list()) {
+                let name = comment["user"]["login"].text().unwrap_or("Someone");
+                let when = comment["created_at"].time().map(|time| ago(time, self.api.now()));
+                blocks.push(Block::rows(&join([Some(name), when.as_deref()]), []));
+                blocks.push(text(comment));
+            }
+            Some(Doc { blocks })
         };
-        self.row(issue, "\u{f41b}", Tone::Good, [&labels.join(", "), &talk, ""])
-    }
-
-    fn row(&self, node: &Value, icon: &str, tone: Tone, more: [&str; 3]) -> Row {
-        let time = node["updatedAt"].time().map(|time| ago(time, self.api.now()));
-        let author = node["author"]["login"].text();
-        let about = join(more.map(Some).into_iter().chain([author, time.as_deref()]));
-        let title = node["title"].as_str().unwrap_or_default();
-        let row = Row::new(icon, format!("#{} {title}", node["number"]));
-        row.about(about).tone(tone).to(node["url"].text().map(Link::url))
+        self.show(&asks, doc).map(drop)
     }
 
     /// The end of a page: `all` has the open ones and their number.

@@ -16,3 +16,8 @@ hide = true
 [[rules]]
 when = "in:github is:untouched !is:local"
 hide = true
+
+# What one key does comes before a file with the same name.
+[[rules]]
+when = "kind:app|command|result|random"
+boost = 1

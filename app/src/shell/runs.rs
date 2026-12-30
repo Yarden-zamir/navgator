@@ -37,6 +37,8 @@ pub struct Job {
     /// The shell that waits for the path of what this makes, by the number of
     /// its [`Caller::Make`](super::Caller).
     pub caller: Option<u64>,
+    /// Do this with what comes out of it.
+    pub then: Option<Box<Action>>,
 }
 
 impl Job {
@@ -174,7 +176,16 @@ impl Shell {
 
     /// Ask what the action needs to know, then run it.
     pub fn start(&mut self, mut job: Job, window: &mut Window, cx: &mut Context<Self>) {
+        // First what gives the thing a folder, then the action itself.
+        if let Some(via) = job.action.via.take() {
+            job.then = Some(Box::new(std::mem::replace(&mut job.action, *via)));
+        }
         let action = &mut job.action;
+        if job.then.is_some() && action.lacks(&action.with(&job.values)).next().is_none() {
+            // Everything that it asks for is known.
+            job.values = action.with(&job.values);
+            action.fields.clear();
+        }
         if action.plugin == user::ID {
             // It runs as the config has it now, so it asks what that asks.
             let config = self.host.config();
@@ -301,6 +312,10 @@ impl Shell {
                         .because("Run it for this one alone.");
                     self.ended(id, Err(problem), window, cx);
                 }
+                Some(Effect::Search(text)) if task.job.caller.is_none() => {
+                    self.ended(id, Ok(String::new()), window, cx);
+                    self.jump(&text, window, cx);
+                }
                 // A shell goes there itself.
                 Some(effect) if !stopped && task.job.caller.is_none() => {
                     task.state = State::Performs;
@@ -326,7 +341,13 @@ impl Shell {
         if self.shows(id) {
             self.close(window, cx);
         }
-        let Job { action, item, caller, .. } = run.tasks.remove(0).job;
+        let Job { action, mut item, caller, then, .. } = run.tasks.remove(0).job;
+        // It can be for something else, such as the repo of a pull request.
+        let catalog = self.host.catalog();
+        let on = next.on.as_ref().and_then(|on| catalog.named(on.as_str()));
+        if let Some(on) = on {
+            item = Some(Arc::new(catalog.entries[on].item.clone()));
+        }
         let Some(known) = self.host.complete(item.as_deref(), &next) else {
             let problem = Problem::new(format!("Cannot go on with {}", next.label))
                 .because("No plugin offers it for this item.");
@@ -336,7 +357,7 @@ impl Shell {
             return self.trouble_with(problem, item, cx);
         };
         let text = format!("{} can go on: {}", action.label, known.label);
-        let job = Job { caller, ..Job::new(known, item) };
+        let job = Job { caller, then, ..Job::new(known, item) };
         if awaited {
             self.start(job, window, cx);
         } else {
@@ -435,6 +456,19 @@ impl Shell {
             return self.made(outcome, window, cx);
         }
         let Outcome { mut say, select, .. } = outcome;
+        if let (Some(then), Some(id)) = (job.then, &select) {
+            // It is there now, whether a list has it already or not.
+            let known = self.host.catalog().get(id).map(|entry| entry.item.clone());
+            let new = known.or_else(|| {
+                let path = id.on_disk()?;
+                let name = path.rsplit('/').next().unwrap_or(path);
+                let new = Item::new(id.clone(), navgator_core::item::kind::WORKTREE, name);
+                Some(Item { path: Some(path.to_string()), ..new })
+            });
+            if let Some(new) = new {
+                return self.start(Job::new(*then, Some(Arc::new(new))), window, cx);
+            }
+        }
         if !awaited {
             // The user is somewhere else. Say it, and lead there on a click.
             if say.is_empty() {

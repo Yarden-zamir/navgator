@@ -65,7 +65,10 @@ fn a_pull_request_or_an_issue_becomes_a_worktree() {
     room.says("repos/acorn/tidepool/issues/12", json!({"number": 12, "title": title}));
     let from = |id: &str, text: &str| {
         let outcome = room.act(Some(&item(true)), id, &values([(NUMBER, text)]))?;
-        Ok::<_, Problem>(outcome.then)
+        // It is for the repo, whatever it began with.
+        let Some(Effect::Action(then)) = outcome.then else { panic!("git goes on") };
+        assert_eq!(then.on, Some(ItemId::new("git:github.com/acorn/tidepool")));
+        Ok::<_, Problem>(Some(Effect::Action(Box::new(Action { on: None, ..*then }))))
     };
     for text in ["4", "#4", "https://github.com/acorn/tidepool/pull/4", "#4 Moon 7"] {
         assert_eq!(from(FROM_PULL, text), Ok(git("worktree", "branch", "feat/moon")), "{text}");

@@ -10,7 +10,10 @@ use crate::{
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
-use std::{collections::BTreeMap, fmt::Display};
+use std::{
+    collections::{BTreeMap, HashMap},
+    fmt::Display,
+};
 
 pub const FILE: &str = "config.toml";
 
@@ -33,6 +36,16 @@ pub struct Config {
     /// Hide or reorder plugin actions, keyed by `plugin:id` or `id`.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub action_overrides: BTreeMap<String, ActionOverride>,
+    /// Plugins that do nothing: they bring no items, previews and actions, and
+    /// nothing of them runs in the background.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub off: Vec<String>,
+    /// Keys that work in every app, such as "ctrl+alt+v" = "in:clipboard".
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub shortcuts: BTreeMap<String, Shortcut>,
+    /// Searches with a name, which `view:name` finds.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub views: Vec<View>,
     /// Your own previews.
     pub previews: Vec<UserPreview>,
     /// Your own ways to create something.
@@ -93,6 +106,10 @@ pub enum Density {
 pub struct App {
     /// The key that shows and hides the app from everywhere. "off" for none.
     pub hotkey: String,
+    /// The keyboard layout while the panel is open, such as
+    /// "com.apple.keylayout.ABC". Without one, yours stays.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub input: Option<String>,
     /// Hide when another window takes the keyboard.
     pub hide_on_blur: bool,
     /// The program that opens a terminal. {script} is the script to run.
@@ -101,7 +118,7 @@ pub struct App {
 
 impl Default for App {
     fn default() -> Self {
-        Self { hotkey: "alt+space".to_string(), hide_on_blur: true, terminal: None }
+        Self { hotkey: "alt+space".to_string(), input: None, hide_on_blur: true, terminal: None }
     }
 }
 
@@ -111,6 +128,9 @@ pub struct List {
     pub sort: Sort,
     /// Show the groups, such as owner folders, as the first level.
     pub group: bool,
+    /// Give the pull request, the server and the agent of a worktree lines of
+    /// their own.
+    pub split: bool,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -285,6 +305,10 @@ pub struct Rule {
     /// Higher comes first, lower comes last.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub boost: Option<i32>,
+    /// Whether they show in the list below what they hang on, or only in a
+    /// search, in a preview and inside of it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub nest: Option<bool>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub tags: Vec<String>,
     /// A glyph, an emoji, a file, an address or an app.
@@ -293,6 +317,41 @@ pub struct Rule {
     /// Load the website preview without asking.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub trust_site: Option<bool>,
+}
+
+/// What a key that works in every app does.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(untagged)]
+pub enum Shortcut {
+    /// Show the panel with this search, or hide it when it shows that already.
+    Search(String),
+    Run(Doing),
+}
+
+/// An action, without the panel.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct Doing {
+    /// The plugin and the action, such as "git:fetch".
+    pub run: String,
+    /// The id of the item that it is for.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub on: Option<String>,
+}
+
+/// Some searches under one name. What one of them finds is in it.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(default, deny_unknown_fields)]
+pub struct View {
+    pub name: String,
+    pub show: Vec<String>,
+}
+
+impl View {
+    /// Its name as one word: `needs-me`.
+    pub fn word(&self) -> String {
+        self.name.to_lowercase().split_whitespace().collect::<Vec<_>>().join("-")
+    }
 }
 
 /// Hide or raise the rank of a plugin action.
@@ -389,6 +448,12 @@ impl Source {
 }
 
 impl Config {
+    /// The searches behind each `view:`, by its word.
+    pub fn searches(&self) -> HashMap<String, Vec<Query>> {
+        let parse = |view: &View| view.show.iter().map(|text| Query::parse(text)).collect();
+        self.views.iter().map(|view| (view.word(), parse(view))).collect()
+    }
+
     fn empty() -> Self {
         Self {
             schema: None,
@@ -402,6 +467,9 @@ impl Config {
             action_overrides: BTreeMap::new(),
             previews: Vec::new(),
             create: Vec::new(),
+            off: Vec::new(),
+            shortcuts: BTreeMap::new(),
+            views: Vec::new(),
             keys: BTreeMap::new(),
             plugins: BTreeMap::new(),
         }

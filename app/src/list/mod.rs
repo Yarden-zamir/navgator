@@ -22,7 +22,7 @@ use navgator_core::{
     host::Host,
     item::{kind, Item, ItemId},
     list::{Ask, ItemRow, Row, View},
-    plugin::Action,
+    plugin::{Action, Kind},
     theme::Theme,
 };
 use std::{
@@ -55,6 +55,8 @@ pub enum ListEvent {
     Menu(Spot, Point<Pixels>),
     /// The user clicked in here.
     Focus,
+    /// The user clicked on a part of a line.
+    Part(ItemId),
 }
 
 pub struct ListPane {
@@ -62,6 +64,11 @@ pub struct ListPane {
     pub search: Entity<Search>,
     pub eyes: Entity<Eyes>,
     pub ask: Ask,
+    /// The items that the user stepped into, the last one last, each with what
+    /// was typed before.
+    inside: Vec<(ItemId, String)>,
+    /// What each kind of item here is called.
+    pub kinds: HashMap<String, Kind>,
     /// What the user folded while there was no search.
     resting: HashMap<ItemId, bool>,
     pub catalog: Arc<Catalog>,
@@ -120,6 +127,8 @@ impl ListPane {
             search,
             eyes: cx.new(Eyes::new),
             ask: Ask::default(),
+            inside: Vec::new(),
+            kinds: HashMap::new(),
             resting: HashMap::new(),
             catalog: Arc::default(),
             view: View::default(),
@@ -216,6 +225,18 @@ impl ListPane {
         self.ask.now = self.host.world().now();
         let catalog = Arc::clone(&self.catalog);
         self.search.update(cx, |search, _| search.set_catalog(&catalog));
+        for entry in &self.catalog.entries {
+            let kind = &entry.item.kind;
+            if !self.kinds.contains_key(kind) {
+                self.kinds.insert(kind.clone(), self.host.kind(kind));
+            }
+        }
+        // What it was inside of can be gone.
+        let known = |(id, _): &(ItemId, String)| self.catalog.at(id).is_some();
+        if !self.inside.iter().all(known) {
+            self.inside.clear();
+            self.ask.inside = None;
+        }
         self.busy = self.catalog.sources.iter().any(|source| source.loading);
         self.beyond = self.host.searching();
         if self.choice().is_some() {
@@ -242,7 +263,8 @@ impl ListPane {
         }
         self.view = View::of(&self.catalog, &self.ask);
         self.lines = (0..self.view.rows.len()).map(Line::Row).collect();
-        if self.ask.text.is_empty() && !self.catalog.entries.is_empty() {
+        let whole = self.ask.text.is_empty() && self.ask.inside.is_none();
+        if whole && !self.catalog.entries.is_empty() {
             self.lines.push(Line::Add);
         }
         let known = self.selected.as_ref().and_then(|id| self.place(id));
@@ -388,7 +410,7 @@ impl ListPane {
         let entry = &self.catalog.entries[row.entry];
         // A search unfolds by itself. That must not change what Enter opens.
         let by_hand = self.ask.open.get(&entry.item.id) == Some(&true);
-        if row.open.is_none() || by_hand || entry.item.kind == kind::GROUP {
+        if row.open.is_none() || by_hand || kind::only_holds(&entry.item.kind) {
             return None;
         }
         let is_worktree = |at: &usize| self.item_of(*at).kind == kind::WORKTREE;
@@ -439,7 +461,7 @@ impl ListPane {
     /// The item of a row that can be one of several. A group is not: what is
     /// done with it would be for all that it holds.
     fn single_at(&self, at: usize) -> Option<ItemId> {
-        let item = self.item_at(at).filter(|item| item.kind != kind::GROUP);
+        let item = self.item_at(at).filter(|item| !kind::only_holds(&item.kind));
         item.map(|item| item.id.clone())
     }
 
@@ -531,8 +553,68 @@ impl ListPane {
         }
     }
 
+    /// The items above the list, from the outside in.
+    pub fn inside(&self) -> impl Iterator<Item = &Entry> {
+        self.inside.iter().filter_map(|(id, _)| self.catalog.get(id))
+    }
+
+    /// Show only what belongs to this item. `false` when that is nothing.
+    pub fn step_inside(
+        &mut self,
+        id: &ItemId,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let Some(entry) = self.catalog.get(id) else { return false };
+        if entry.children.is_empty() && entry.links.is_empty()
+            || self.ask.inside.as_ref() == Some(id)
+        {
+            return false;
+        }
+        let id = entry.item.id.clone();
+        let typed = self.search.read(cx).text();
+        self.inside.push((id.clone(), typed));
+        self.set_search("", window, cx);
+        self.enter(Some(id), None, cx);
+        true
+    }
+
+    /// Back to the list that the user came from. `false` when this is the whole
+    /// one.
+    pub fn step_out(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let Some((id, typed)) = self.inside.pop() else { return false };
+        self.set_search(&typed, window, cx);
+        self.enter(self.inside.last().map(|(id, _)| id.clone()), Some(id), cx);
+        true
+    }
+
+    /// Select the line of this item, if it has one.
+    pub fn choose(&mut self, id: &ItemId, cx: &mut Context<Self>) {
+        if let Some(at) = self.place(id) {
+            self.select(at, cx);
+        }
+    }
+
+    fn enter(&mut self, inside: Option<ItemId>, select: Option<ItemId>, cx: &mut Context<Self>) {
+        self.deeds += 1;
+        self.touched = true;
+        self.ask.inside = inside;
+        self.chosen.clear();
+        self.anchor = None;
+        self.at = 0;
+        self.selected = select;
+        self.rebuild(cx);
+        self.show_row(ScrollStrategy::Center);
+    }
+
+    pub fn leave_inside(&mut self) {
+        self.inside.clear();
+        self.ask.inside = None;
+    }
+
     /// Select an item now, or as soon as a scan brings it.
     pub fn want(&mut self, id: ItemId, cx: &mut Context<Self>) {
+        self.leave_inside();
         self.wanted = Some(id);
         self.rebuild(cx);
         self.show_row(ScrollStrategy::Center);
@@ -561,6 +643,7 @@ impl ListPane {
     /// Start over: everything folded, at the first row. Enter then opens the
     /// same thing each time, whatever was unfolded before.
     pub fn to_top(&mut self, cx: &mut Context<Self>) {
+        self.leave_inside();
         self.ask.open.clear();
         self.resting.clear();
         self.touched = false;

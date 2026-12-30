@@ -5,6 +5,7 @@ use super::{cache_name, marks::Kept, Change, Host};
 use crate::{
     catalog::{self, Marks, Status},
     config::Source,
+    doc::{Block, Doc},
     item::{Item, ItemId},
     plugin::{Batch, Cancel, Event, Info, Scan, Sink},
     problem::Problem,
@@ -32,8 +33,14 @@ pub struct State {
     /// Items of a live search that the user opened or marked.
     pub(super) kept: Kept,
     live: Live,
+    /// Items that a preview showed, by the name of the preview, with the plugin
+    /// that brought them. The last ones come last.
+    seen: Vec<(String, String, Vec<Item>)>,
     version: u64,
 }
+
+/// So many previews keep their items in the catalog.
+const SEEN: usize = 40;
 
 /// The items of one `[[sources]]` entry.
 #[derive(Default)]
@@ -94,8 +101,14 @@ impl State {
 
     /// An item that only the live search found, with its source.
     pub(super) fn found_live(&self, id: &ItemId) -> Option<(String, Item)> {
-        let (source, _, item) = self.live.items.get(id)?;
-        Some((source.clone(), item.clone()))
+        if let Some((source, _, item)) = self.live.items.get(id) {
+            return Some((source.clone(), item.clone()));
+        }
+        let mut seen = self.seen.iter().rev();
+        seen.find_map(|(_, plugin, items)| {
+            let item = items.iter().find(|item| item.id == *id)?;
+            Some((plugin.clone(), item.clone()))
+        })
     }
 }
 
@@ -163,6 +176,11 @@ impl Host {
             // The list says that it loads.
             self.later();
         }
+    }
+
+    /// Something changed for the sources of this plugin alone.
+    pub fn refresh_plugin(self: &Arc<Self>, id: &str) {
+        self.look(&[], false, |found, _| found.source.plugin == id);
     }
 
     /// Look at everything, also where a plugin thinks that it knows enough.
@@ -300,17 +318,30 @@ impl Host {
     /// Search beyond the lists, for example on GitHub. What it finds joins the
     /// catalog until the next search. An empty text ends the search.
     pub fn search(self: &Arc<Self>, text: &str) {
+        self.search_in(text, true);
+    }
+
+    /// Without `far`, only the plugins that answer in a moment look.
+    pub fn search_in(self: &Arc<Self>, text: &str, far: bool) {
+        let plugins = self.all_plugins();
+        let asks = |source: &Source| {
+            let mut infos = plugins.iter().map(|(info, _)| info);
+            infos.any(|info| info.id == source.plugin && (far || info.near))
+        };
         let mut state = self.state.held();
         let sources = state.found.iter().map(|found| found.source.clone());
         let mut sources = sources.collect::<Vec<_>>();
-        sources.retain(|source| !text.is_empty() && self.plugin(&source.plugin).is_some());
+        sources.retain(|source| !text.is_empty() && asks(source));
         let live = &mut state.live;
         live.cancel.cancel();
         live.cancel = Cancel::default();
         live.turn += 1;
         live.open = sources.len();
         let (turn, cancel) = (live.turn, live.cancel.clone());
-        let had = text.is_empty() && !std::mem::take(&mut live.items).is_empty();
+        // Nobody replaces what a source brought that is not asked now.
+        let had = live.items.len();
+        live.items.retain(|_, (from, ..)| sources.iter().any(|source| source.name() == from));
+        let had = live.items.len() < had;
         drop(state);
         if had {
             self.later();
@@ -355,6 +386,29 @@ impl Host {
         }
     }
 
+    /// A preview has these items. They join the catalog, but not the list.
+    pub(super) fn saw(self: &Arc<Self>, name: &str, plugin: &str, doc: &Doc) {
+        let items = doc.blocks.iter().filter_map(|block| match block {
+            Block::Items { items, .. } => Some(items),
+            _ => None,
+        });
+        let items = items.flatten().map(|item| Item { aside: true, ..item.clone() });
+        let items = items.collect::<Vec<_>>();
+        let mut state = self.state.held();
+        let old = state.seen.iter().position(|(have, ..)| have == name);
+        let old = old.map(|at| state.seen.remove(at).2).unwrap_or_default();
+        let same = old == items;
+        if !items.is_empty() {
+            state.seen.push((name.to_string(), plugin.to_string(), items));
+        }
+        let many = state.seen.len().saturating_sub(SEEN);
+        state.seen.drain(..many);
+        drop(state);
+        if !same {
+            self.later();
+        }
+    }
+
     /// The items that are only there because of the live search.
     pub fn live(&self) -> HashSet<ItemId> {
         let state = self.state.held();
@@ -387,7 +441,11 @@ impl Host {
         let live = state.live.items.values().map(|(source, _, item)| (source.as_str(), item));
         let kept = state.kept.iter().filter(|(id, _)| state.stays(id));
         let kept = kept.map(|(_, (source, item))| (source.as_str(), item));
-        let all = listed.chain(live).chain(kept);
+        let seen = state
+            .seen
+            .iter()
+            .flat_map(|(_, plugin, items)| items.iter().map(move |item| (plugin.as_str(), item)));
+        let all = listed.chain(live).chain(kept).chain(seen);
         let mut catalog = catalog::build(all, &state.marks, &config.rules, self.world.now());
         catalog.version = state.version;
         let sources = state.found.iter().map(|found| Status {

@@ -5,7 +5,7 @@ use crate::{
     doc::{Block, Doc},
     item::{kind, Item, ItemId, Tier},
     memory::{Memory, NOW},
-    plugin::{Action, Batch, Field, FieldKind, Look, Outcome, Scan, Step, Tab, Values},
+    plugin::{Action, Batch, Field, FieldKind, Kind, Look, Outcome, Scan, Step, Tab, Values},
     world::Job,
 };
 use serde_json::json;
@@ -333,6 +333,57 @@ fn a_world_may_run_each_job_at_once() {
 }
 
 #[test]
+fn only_a_near_source_is_always_asked() {
+    let mut near = fake("near", &["shell"]);
+    near.info.near = true;
+    let config = format!("{ONE}[[sources]]\nplugin = \"near\"\n");
+    let scene = Scene::new(&config, [fake("fake", &["reef"]), near]);
+    let asked = |far: bool| {
+        scene.fakes.iter().for_each(|fake| {
+            fake.looks();
+        });
+        scene.host.search_in("whale", far);
+        scene.work();
+        [0, 1].map(|at| scene.fakes[at].looks())
+    };
+    assert_eq!(asked(false), [0, 1]);
+    assert_eq!(asked(true), [1, 1]);
+    assert_eq!(scene.names(), ["reef", "shell", "whale"]);
+}
+
+#[test]
+fn a_far_find_leaves_when_only_near_sources_are_asked() {
+    let mut near = fake("near", &["shell"]);
+    near.info.near = true;
+    near.waits = true;
+    let config = format!("{ONE}[[sources]]\nplugin = \"near\"\n");
+    let scene = Scene::new(&config, [fake("fake", &["reef"]), near]);
+    scene.host.search_in("whale", true);
+    assert_eq!(scene.names(), ["reef", "whale"]);
+    scene.host.search_in("whales", false);
+    assert_eq!(scene.names(), ["reef"]);
+}
+
+#[test]
+fn a_private_preview_never_reaches_the_disk() {
+    let mut private = fake("private", &["shell"]);
+    private.info.private = true;
+    let scene = Scene::new(ONE, [fake("fake", &["reef"]), private]);
+    let item = item("reef");
+    let tabs = scene.host.all_tabs(&item);
+    for tab in &tabs {
+        scene.host.preview(&item, tab, |_| {});
+    }
+    scene.work();
+    let known = |host: &Host| {
+        let known = tabs.iter().filter(|tab| host.known_preview(&item, tab).is_some());
+        known.map(|tab| tab.plugin.clone()).collect::<Vec<_>>()
+    };
+    assert_eq!(known(&scene.host), ["fake", "private"]);
+    assert_eq!(known(&scene.again()), ["fake"]);
+}
+
+#[test]
 fn an_opened_branch_does_not_outlive_its_use() {
     let scene = Scene::new(ONE, [fake("fake", &["reef", "tide"])]);
     let branch = Item { parent: Some(id("reef")), ..Item::new(id("whale"), kind::BRANCH, "whale") };
@@ -654,4 +705,106 @@ fn a_glance_does_not_wait_again_for_a_source_with_nothing() {
     assert_eq!(glance(), 2, "the start and the glance: nobody knows it yet");
     fake.sinks.held().remove(0).end(Ok(Batch::Complete));
     assert_eq!(glance(), 0, "it has nothing, and that is known");
+}
+
+/// Brings a repo, and knows an editor and a way to a worktree.
+struct Desk;
+
+impl Desk {
+    fn pull(on: &str) -> Item {
+        let on = vec![on.to_string(), "git:tide".to_string()];
+        Item { on, ..Item::new(ItemId::new("pull:1"), "pull", "Show the moon") }
+    }
+}
+
+impl Plugin for Desk {
+    fn info(&self) -> Info {
+        Info {
+            id: "desk".to_string(),
+            kinds: vec![Kind::new("pull", "Pull request", "P")],
+            ..Info::default()
+        }
+    }
+    fn scan(&self, _: &Scan, sink: Sink<Batch>) {
+        let tree = Item {
+            path: Some("/c/moon".to_string()),
+            same_as: vec!["branch:moon".to_string()],
+            ..Item::new(ItemId::path("/c/moon"), kind::WORKTREE, "moon")
+        };
+        sink.put(Batch::Put(vec![tree]));
+        sink.end(Ok(Batch::Complete));
+    }
+    fn tabs(&self, _: &Item) -> Vec<Tab> {
+        vec![Tab::new("pulls", "Pull requests", "")]
+    }
+    fn preview(&self, _: &Item, _: &str, sink: Sink<Doc>) {
+        sink.end(Ok(Doc::of([Block::items("Open", [Self::pull("branch:moon")])])));
+    }
+    fn actions(&self, item: &Item) -> Vec<Action> {
+        let edit = item
+            .path
+            .as_ref()
+            .map(|_| Action::new("edit", "Open in the editor", "").rank(50).folder());
+        let make = || Action::new("make", "New worktree", "").gives("makes a worktree first");
+        edit.into_iter().chain((item.kind == "pull").then(make)).collect()
+    }
+    fn run(&self, item: Option<&Item>, _: &str, _: &Values, sink: Sink<Step>) {
+        sink.finish(Ok(Outcome::say(item.map(|item| item.name.clone()).unwrap_or_default())));
+    }
+}
+
+fn desk() -> (Arc<Memory>, Arc<Host>) {
+    let world =
+        Memory::new(|job| job()).with(Place::Config, FILE, "[[sources]]\nplugin = \"desk\"\n");
+    let world = Arc::new(world);
+    (Arc::clone(&world), Host::start(world, vec![Arc::new(Desk)]))
+}
+
+#[test]
+fn what_opens_a_folder_opens_what_can_get_one() {
+    let (_, host) = desk();
+    let first = |item: &Item| host.actions(item).remove(0);
+    let here = first(&Desk::pull("branch:moon"));
+    assert_eq!((here.label.as_str(), here.hint.as_str()), ("Open in the editor", "in moon"));
+    let (heard, hear) = ear();
+    host.run(Some(&Desk::pull("branch:moon")), &here, &Values::new(), hear);
+    let said = |event: &Event<Step>| matches!(event, Event::Item(Step::Finished(end)) if end.say == "moon");
+    assert!(heard.held().iter().any(said), "it runs for the worktree");
+
+    let away = first(&Desk::pull("branch:gone"));
+    assert_eq!(
+        (away.label.as_str(), away.hint.as_str()),
+        ("Open in the editor", "makes a worktree first")
+    );
+    assert_eq!(away.via.expect("one comes before it").id, "make");
+    let nowhere = Item { on: Vec::new(), ..Desk::pull("") };
+    assert_eq!(host.actions(&nowhere).len(), 1, "it hangs on nothing");
+}
+
+#[test]
+fn items_of_a_preview_are_real_ones() {
+    let (_, host) = desk();
+    let tree = host.catalog().entries[0].item.clone();
+    let tab = host.all_tabs(&tree).remove(0);
+    host.preview(&tree, &tab, |_| {});
+    let catalog = host.catalog();
+    let pull = catalog.get(&ItemId::new("pull:1")).expect("the catalog knows it");
+    assert!(pull.item.aside, "the list does not");
+    assert_eq!(pull.item.above, ["moon"]);
+    host.mark(&pull.item.id, |mark| mark.tags = Some(vec!["soon".to_string()])).expect("it saves");
+    assert_eq!(host.catalog().get(&ItemId::new("pull:1")).expect("still").item.tags, ["soon"]);
+    assert_eq!(host.kind("pull").name, "Pull request");
+    assert_eq!(host.kind("tide").name, "Tide");
+}
+
+#[test]
+fn a_plugin_that_is_off_does_nothing() {
+    let (_, host) = desk();
+    let tree = host.catalog().entries[0].item.clone();
+    host.set_config("off", &json!(["desk"])).expect("valid");
+    assert!(host.catalog().entries.is_empty());
+    assert!(host.actions(&tree).is_empty() && host.all_tabs(&tree).is_empty());
+    assert!(host.plugins().any(|info| info.id == "desk"), "the settings still show it");
+    host.set_config("off", &json!([])).expect("valid");
+    assert_eq!(names(&host), ["moon"]);
 }

@@ -90,7 +90,7 @@ impl Want {
             return own.into_iter().collect();
         }
         let mut wants = Vec::new();
-        if item.kind != kind::GROUP && item.kind != kind::FILE {
+        if item.kind != kind::GROUP && !item.is_file() {
             wants.extend(item.path.as_ref().map(|path| Self::Project(path.into())));
             // Asking a site tells it who we are, so only ask trusted ones.
             let site = item.site.as_ref().filter(|site| site.trusted);

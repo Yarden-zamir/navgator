@@ -5,6 +5,7 @@
 
 use super::{
     api::{Api, Fault, Kept, Why},
+    pulls,
     repo::{self, Me, Owner, Repo, Show, FIELDS},
     said::Said,
 };
@@ -54,6 +55,8 @@ pub struct Options {
     pub active: String,
     /// How often to ask GitHub, such as 15m or 1h
     pub every: String,
+    /// List your open pull requests, each with the branch that it is from
+    pub pulls: bool,
 }
 
 impl Default for Options {
@@ -64,6 +67,7 @@ impl Default for Options {
             skip: Vec::new(),
             active: "90d".to_string(),
             every: "15m".to_string(),
+            pulls: true,
         }
     }
 }
@@ -381,9 +385,19 @@ pub fn list(api: &Api, options: &Options, sink: &Sink<Batch>) -> Result<(), Faul
     if !due.is_empty() {
         let known = fresh.iter().flat_map(|part| &lists[part].body);
         sink.put(Batch::Put(items(&look.me, &lists, known)));
+        if options.pulls {
+            sink.put(Batch::Put(pulls::known(api)));
+        }
     }
     let lists = Mutex::new(lists);
-    let faults = look.fetch(&due, &lists, sink);
+    let mut faults = look.fetch(&due, &lists, sink);
+    // Without the lists, this would only fail in the same way.
+    if options.pulls && faults.is_empty() && !sink.cancel.is_cancelled() {
+        match pulls::mine(api, &sink.cancel) {
+            Ok(all) => sink.put(Batch::Put(all)),
+            Err(fault) => faults.extend(fault.end().err()),
+        }
+    }
     if sink.cancel.is_cancelled() {
         return Ok(());
     }

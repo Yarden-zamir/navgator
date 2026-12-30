@@ -13,6 +13,7 @@ mod menu;
 mod overlay;
 mod panel;
 mod panes;
+mod presets;
 mod runs;
 pub mod settings;
 mod state;
@@ -21,6 +22,7 @@ pub use form::Form;
 pub use menu::Menu;
 pub use overlay::{Failure, Overlay};
 pub use panel::{Lead, Toast};
+pub use presets::Presets;
 pub use runs::{Job, Run};
 pub use settings::{Page, Section};
 pub use state::Saved;
@@ -38,7 +40,7 @@ use gpui::{
 };
 use hold::Hold;
 use navgator_core::{
-    config::Config,
+    config::{Config, Doing},
     host::{Change, Host},
     item::{Item, ItemId},
     plugin::{Action, Event, Step, Suggestion},
@@ -70,6 +72,10 @@ pub type Answer = Box<dyn FnOnce(Reply) + Send>;
 pub enum Request {
     Show,
     Toggle,
+    /// Show the panel with this search, or hide it when it shows that already.
+    Search(String),
+    /// Run an action, without the panel when it asks nothing.
+    Do(Doing),
     /// The actions of this path, or of the selected item.
     Actions(Option<String>),
     /// The ways to create something, or one of them by its id.
@@ -108,6 +114,7 @@ impl Request {
             Remote::Open { id } => return Self::Open { id, answer },
             Remote::Show => Self::Show,
             Remote::Toggle => Self::Toggle,
+            Remote::Search { text } => Self::Search(text),
             Remote::Settings => Self::Settings,
             Remote::Actions { path } => Self::Actions(path),
             Remote::Create { recipe, path } => Self::Create { recipe, near: path },
@@ -177,6 +184,8 @@ pub struct Shell {
     hold: Hold,
     runs: BTreeMap<u64, Run>,
     caller: Option<Caller>,
+    /// The next key is a shortcut for this.
+    records: Option<Doing>,
     /// What shells asked to open, until the plugins know what fits.
     opening: BTreeMap<u64, (Arc<Item>, Answer)>,
     /// The app ends as soon as its runs have.
@@ -276,6 +285,7 @@ impl Shell {
             hold: Hold::default(),
             runs: BTreeMap::new(),
             caller: None,
+            records: None,
             opening: BTreeMap::new(),
             quitting: false,
             counter: 0,
@@ -286,6 +296,8 @@ impl Shell {
             _subscriptions: subscriptions,
             host,
         };
+        // It starts behind the other windows.
+        this.host.show(false);
         this.check(trouble.map_or(Ok(()), Err), cx);
         this.use_config(cx);
         this.list.update(cx, |list, cx| list.refresh(cx));
@@ -415,11 +427,15 @@ impl Shell {
         self.config = self.host.config();
         self.read_themes(cx);
         let list = self.config.list;
+        let views = self.config.searches();
         self.list.update(cx, |view, _| {
             view.ask.sort = list.sort;
             view.ask.group = list.group;
+            view.ask.split = list.split;
+            view.ask.views = views;
         });
         self.check(platform::set_hotkey(&self.config.app.hotkey), cx);
+        self.check(platform::set_shortcuts(&self.config.shortcuts), cx);
         self.apply_look(cx);
     }
 

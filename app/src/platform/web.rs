@@ -7,7 +7,11 @@ pub use frames::make_room;
 use crate::shell::Request;
 use gpui::{App, ClipboardItem, Window, WindowHandle, WindowOptions};
 use gpui_component::Root;
-use navgator_core::{host::Host, plugin::Effect, problem::Problem};
+use navgator_core::{
+    host::Host,
+    plugin::{Effect, Hand},
+    problem::Problem,
+};
 use std::sync::Arc;
 
 /// After it hides, the app starts over at once.
@@ -18,7 +22,7 @@ pub const fn is_offscreen() -> bool {
     false
 }
 
-pub fn bring_up(_: &mut Window, _: &mut App) {}
+pub fn bring_up(_: Option<&str>, _: &mut Window, _: &mut App) {}
 
 /// Nothing hides, but the page around the app may take the keyboard back.
 pub fn hide(_: &Window) {
@@ -39,6 +43,12 @@ pub fn control_is_command() -> bool {
 pub fn quit(_: &mut App) {}
 
 pub fn set_hotkey(_: &str) -> Result<(), Problem> {
+    Ok(())
+}
+
+pub fn set_shortcuts(
+    _: &std::collections::BTreeMap<String, navgator_core::config::Shortcut>,
+) -> Result<(), Problem> {
     Ok(())
 }
 
@@ -74,12 +84,21 @@ pub fn perform(
             cx.write_to_clipboard(ClipboardItem::new_string(text));
             said
         }
+        Effect::Hand { what, paste } => {
+            if let Hand::Text(text) = what {
+                cx.write_to_clipboard(ClipboardItem::new_string(text));
+            }
+            match paste {
+                true => "Demo: this would paste it into the app behind the panel".to_string(),
+                false => "Copied".to_string(),
+            }
+        }
         Effect::Launch { program, args, .. } => would(&program, &args),
         Effect::Terminal { program: Some(program), args, .. } => {
             format!("{} in a terminal", would(&program, &args))
         }
         // The shell goes on with these.
-        Effect::Action(_) => String::new(),
+        Effect::Action(_) | Effect::Search(_) => String::new(),
         Effect::Terminal { folder, .. } => {
             format!("Demo: this would open a terminal in {}", folder.unwrap_or_default())
         }

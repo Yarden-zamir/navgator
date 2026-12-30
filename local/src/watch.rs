@@ -3,7 +3,7 @@
 //! Agents and builds write all the time. Only what can change an item counts:
 //! the files of git, and folders that come and go.
 
-mod events;
+pub(crate) mod events;
 mod home;
 mod status;
 
@@ -34,6 +34,9 @@ const SETTLE: Duration = Duration::from_millis(200);
 /// Between two looks, however busy the disk is.
 const GAP: Duration = Duration::from_secs(2);
 
+/// The same while nobody looks at the list.
+const REST: Duration = Duration::from_secs(120);
+
 /// To watch a folder takes no time, unless macOS asks the user first.
 const ASKED: Duration = Duration::from_secs(1);
 /// Between two looks for a folder that is not there. A question for one name
@@ -44,6 +47,8 @@ enum News {
     Changed(Vec<Event>),
     /// Another config or another list can have other folders.
     Config,
+    /// The user looks at the list now.
+    Awake,
     End,
 }
 
@@ -66,10 +71,10 @@ impl Drop for Bell {
 pub fn follow(host: &Arc<Host>) {
     let (send, news) = mpsc::channel();
     let bell = Bell(send.clone());
-    host.on_change(move |change| {
-        if matches!(change, Change::Config | Change::Catalog) {
-            bell.ring(News::Config);
-        }
+    host.on_change(move |change| match change {
+        Change::Config | Change::Catalog => bell.ring(News::Config),
+        Change::Awake => bell.ring(News::Awake),
+        _ => {}
     });
     status::follow(host);
     let mut roots = Roots::of(host);
@@ -116,9 +121,11 @@ pub fn follow(host: &Arc<Host>) {
                     }
                     if !waiting.is_empty() && due.is_none() {
                         let soon = Instant::now() + SETTLE;
-                        due = Some(last.map_or(soon, |last| soon.max(last + GAP)));
+                        let gap = if host.is_awake() { GAP } else { REST };
+                        due = Some(last.map_or(soon, |last| soon.max(last + gap)));
                     }
                 }
+                Ok(News::Awake) => due = due.map(|due| due.min(Instant::now())),
                 Ok(News::Config) => again = Roots::of(&host) != roots,
                 Err(RecvTimeoutError::Timeout) => {}
                 Ok(News::End) | Err(RecvTimeoutError::Disconnected) => {

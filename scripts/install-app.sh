@@ -9,8 +9,9 @@
 #
 # The app is built and signed on this Mac, so macOS shows no download warning.
 # macOS ties folder permissions to the signature. The default ad-hoc signature
-# changes with every build, so macOS asks again after an update. Set
-# NAVGATOR_SIGN_IDENTITY to a certificate name to keep the answers.
+# changes with every build, so macOS asks again after an update. To keep the
+# answers, run `scripts/sign-app.sh --make` once: it makes a free certificate
+# for this Mac. NAVGATOR_SIGN_IDENTITY names another one.
 # Set NAVGATOR_APP_DIR to install to another folder.
 set -euo pipefail
 
@@ -76,7 +77,7 @@ cat >"$bundle/Contents/Info.plist" <<PLIST
 </dict>
 </plist>
 PLIST
-/usr/bin/codesign --force --sign "${NAVGATOR_SIGN_IDENTITY:--}" "$bundle"
+scripts/sign-app.sh "$bundle"
 
 if [ -n "$bundle_to" ]; then
     rm -rf "$bundle_to/Navgator.app"

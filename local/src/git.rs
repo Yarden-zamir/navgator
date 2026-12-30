@@ -145,7 +145,8 @@ impl Git {
         let hint = "owner/name on GitHub, or any address";
         let address = Field::new("url", "Repo", FieldKind::Text).hint(hint).value(url);
         let address = address.takes([InputKind::Repo, InputKind::Url]);
-        self.new_repo(Action::new("clone", label, CLONE), address)
+        let clone = Action::new("clone", label, CLONE).gives("clones it first");
+        self.new_repo(clone, address)
     }
 
     fn act(

@@ -62,6 +62,27 @@ impl Page {
         if info.settings.is_some() {
             row = row.button("Change", edit(Edit::Plugin(info.id.clone())));
         }
+        let off = config.off.contains(&info.id);
+        let id = info.id.clone();
+        let turn = Rc::new(move |page: &mut Self, _: &mut Window, cx: &mut Context<Self>| {
+            let what = format!("{id}: {}", if off { "on" } else { "off" });
+            let result = page.edits.adjust(&what, "off", |config| {
+                let mut all = config.off.clone();
+                all.retain(|have| *have != id);
+                if !off {
+                    all.push(id.clone());
+                }
+                Ok(serde_json::json!(all))
+            });
+            page.did(result, cx);
+        });
+        if off {
+            row = row.value("off".to_string());
+        }
+        row = match off {
+            true => row.button("Turn on", turn),
+            false => row.more("Turn off", turn),
+        };
         if lacks_source && info.problem.is_none() {
             let id = info.id;
             let add =

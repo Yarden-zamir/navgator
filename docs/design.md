@@ -45,11 +45,15 @@ What the app does in detail, by number:
 
 - Shift with Up, Down or a click selects a range, Cmd with a click one more or one less. Enter, the actions, tags, Copy path and Hide are then for all of them. Only actions that each of them has and that ask for no values are offered. One question comes before something that cannot be undone or opens more than 6, four run at a time, and one message tells the end. A search, an arrow or Esc selects one again.
 
+- A shelf holds things of one sort, such as the apps, the clipboard and the recent files. Shelves stay folded at the top, in the order of their sources, and their newest thing comes first, whatever the order of the list. A search looks through a shelf as if it was not there. Enter only unfolds it.
+
 ## Search
 
 14. A finished filter becomes a chip. Backspace in the empty field removes the last one.
 15. The arrow keys belong to the completions while there are any. A filter that is only begun does not filter yet.
 16. Fewer than 8 results in the lists for 3 or more letters, or for an `@owner`, ask the sources for more, 300 ms after the last key. The sources get the whole search with its filters and quotes. A hidden panel asks nothing; the same search goes on when it shows. The header shows that it runs. The results of the last question stay until the new ones are there. `is:dirty` asks for a look at old checkouts and never searches on GitHub.
+- A source that is `near`, such as Spotlight, is asked for each search of 3 or more letters, also when the lists hold enough.
+- `[shortcuts]` has more keys from everywhere, each with its search or action, such as `"ctrl+alt+v" = "in:clipboard"`. A modifier alone is a key too: `left-cmd` is pressed and let go, with nothing else. The same key again hides the panel. `navgator-app search TEXT` does it from a script.
 17. `>` finds commands, the actions of the selected item and the values of the settings.
 18. A search without a result says so and offers ways on.
 
@@ -86,6 +90,25 @@ What the app does in detail, by number:
 
 - An action that a plugin finds after the selection takes its place at once. When the user had time to read the others, it goes to the end, so that no key and no row changes its meaning.
 
+## Things that belong together
+
+- An item says by name what it hangs on, the best first. The kernel finds it. A plugin never asks for another one. See the [plan](plan.md).
+- The parts of a line are one of each kind. What a search finds has a line of its own.
+- A worktree has the title of its pull request, unless the user gave it a name.
+- An item in a preview is the same item as in the list. While the keyboard is on its row, every command and action is for it.
+- An action that needs a folder is offered for what lives in one, and for what can get one. It says so before it does it.
+- A plugin that is off brings nothing, runs nothing and asks macOS for nothing.
+- A preset never takes a source, a setting or a key away.
+
+## Launcher
+
+- `launcher` brings the apps of this Mac, `clipboard` what the user copied and `finder` every file. Each is a source like any other, and off until the config has it.
+- An app opens without waiting: the panel goes at once, however long the app takes.
+- What a password manager marks as secret is never kept, and nothing copied in one. The history is in the folder of the user's notes, which only they can read. A clip that is forgotten is gone from every file. Its previews are `private` and never reach the disk.
+- A paste goes to the app that had the keyboard before, as soon as the panel is gone. Without the permission of macOS it stays a copy, and says so.
+- Where Spotlight is off, `finder` keeps a list of all file names of its own. It then finds names only, not what is in a file, and one of several words can be in a folder above. The list is made once. After that nothing is watched: when the panel opens, and each 15 minutes, it asks macOS which folders changed since the last time and reads only those. On a home folder with 3 million files in 830,000 folders, that takes 1 to 30 ms of a processor, a search 2 to 4 ms, and the list has 33 MB. Where macOS lost count, the dates of the folders say which ones to read, at most each 6 hours. `cargo test --release -p navgator-local speed -- --ignored --nocapture` measures it.
+- Spotlight gets 1.2 seconds for each question. Files that the user opened themselves come first. Copies of one file, such as in many worktrees, count as one.
+
 ## Settings
 
 28. The settings lie beside the list and never over it, so each change shows on the real thing at once.
@@ -105,3 +128,11 @@ What the app does in detail, by number:
 39. A source that loads shows in the footer, and one that failed with its problem. The rest of the list stays usable.
 
 - The eyes in the header look at the selection, at the search while it changes, and at the pane with the keyboard. They read while a source loads. A click makes them follow the mouse for 8 seconds. They are no control: whatever they show stands somewhere else too, and with "Reduce motion" on only the user moves them.
+
+## Other apps
+
+- `access` is the only module that asks other apps about their windows and menus. Each question has a quarter of a second. It needs the Accessibility permission, and macOS shows where to give it when the user first does something that needs it.
+- A window command moves the window that had the keyboard before the panel. The same half again makes it a third, then two thirds. `windows:back` puts it where it was before the first move.
+- Menus are read when the user first searches in them, and forgotten when the panel opens again. No menu opens for that.
+- Swapped keys are a table that macOS keeps for each keyboard. Navgator only writes it, also after the Mac slept or a keyboard came, and leaves what other programs put there. So no key press waits for navgator, and the keys stay swapped when it ends.
+- A modifier alone, such as `left-cmd`, needs an ear for the keyboard. It only listens, starts with the first such key in the config, and keeps nothing.

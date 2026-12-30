@@ -220,18 +220,20 @@ fn rows(host: &Host, text: String) -> Vec<Value> {
         text,
         sort: host.config().list.sort,
         group: true,
+        split: true,
+        views: host.config().searches(),
         now: host.world().now(),
         open: catalog.entries.iter().map(|e| (e.item.id.clone(), true)).collect(),
         ..Ask::default()
     };
-    let query = navgator_core::query::Query::parse(&ask.text);
+    let searching = !ask.text.trim().is_empty();
     let rows = View::of(&catalog, &ask).rows.into_iter();
     let entries = rows.filter_map(|row| match row {
         Row::Item(row) => Some(&catalog.entries[row.entry]),
         _ => None,
     });
     entries
-        .filter(|e| query.filters(&e.item, ask.now) && (!e.hidden || !query.is_empty()))
+        .filter(|e| ask.filters(&e.item) && (!e.hidden || searching))
         .map(|e| json!(&e.item))
         .collect()
 }

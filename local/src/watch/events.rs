@@ -7,8 +7,10 @@
 use std::{
     ffi::{c_char, c_void, CStr, OsStr},
     os::unix::ffi::OsStrExt,
-    path::PathBuf,
+    path::{Path, PathBuf},
     ptr,
+    sync::mpsc,
+    time::{Duration, Instant},
 };
 
 /// Something in this folder changed.
@@ -21,7 +23,8 @@ pub struct Event {
     pub id: u64,
 }
 
-type Call = Box<dyn Fn(Vec<Event>) + Send + Sync>;
+/// The events, and whether those of the past end with them.
+type Call = Box<dyn Fn(Vec<Event>, bool) + Send + Sync>;
 type Ref = *mut c_void;
 
 #[repr(C)]
@@ -120,6 +123,16 @@ impl Stream {
         since: Option<u64>,
         call: impl Fn(Vec<Event>) + Send + Sync + 'static,
     ) -> Option<Self> {
+        Self::with_end(folders, latency, since, move |events, _| call(events))
+    }
+
+    /// The same, for one who wants to know where the past ends.
+    fn with_end(
+        folders: &[PathBuf],
+        latency: f64,
+        since: Option<u64>,
+        call: impl Fn(Vec<Event>, bool) + Send + Sync + 'static,
+    ) -> Option<Self> {
         if folders.is_empty() {
             return None;
         }
@@ -127,7 +140,8 @@ impl Stream {
         // answer. So it needs a thread that nobody else waits for.
         debug_assert!(
             std::thread::current().name().is_some_and(|name| {
-                name.starts_with("navgator-") || cfg!(test) && name.starts_with("watch::events")
+                let test = ["watch::events", "finder::"].iter().any(|one| name.starts_with(one));
+                name.starts_with("navgator-") || cfg!(test) && test
             }),
             "watch on a thread of its own"
         );
@@ -185,6 +199,30 @@ impl Stream {
     }
 }
 
+/// What changed after an event, without watching: the system wrote it down.
+/// `None` when it does not come to an end within `patience`.
+pub fn past(folder: &Path, since: u64, patience: Duration) -> Option<Vec<Event>> {
+    if since > last() {
+        return None;
+    }
+    let (send, news) = mpsc::channel();
+    let folders = [folder.to_path_buf()];
+    let _stream = Stream::with_end(&folders, 0.0, Some(since), move |events, end| {
+        // After the end, nobody listens.
+        let _ = send.send((events, end));
+    })?;
+    let until = Instant::now() + patience;
+    let mut all = Vec::new();
+    loop {
+        let (events, end) =
+            news.recv_timeout(until.checked_duration_since(Instant::now())?).ok()?;
+        all.extend(events);
+        if end {
+            return Some(all);
+        }
+    }
+}
+
 impl Drop for Stream {
     fn drop(&mut self) {
         extern "C" fn nothing(_: *mut c_void) {}
@@ -212,7 +250,7 @@ extern "C" fn heard(
     // SAFETY: `info` is the `call` of a stream that still exists. Without
     // `UseCFTypes`, `paths` is an array of `count` C strings, and `flags` and
     // `ids` have as many numbers.
-    let (call, events) = unsafe {
+    let (call, events, end) = unsafe {
         let paths = paths.cast::<*const c_char>();
         let events = (0..count).filter(|at| *flags.add(*at) & HISTORY_DONE == 0);
         let events = events.map(|at| {
@@ -223,15 +261,34 @@ extern "C" fn heard(
                 id: *ids.add(at),
             }
         });
-        (&*info.cast::<Call>(), events.collect())
+        let end = (0..count).any(|at| *flags.add(at) & HISTORY_DONE != 0);
+        (&*info.cast::<Call>(), events.collect(), end)
     };
-    call(events);
+    call(events, end);
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::{fs, sync::mpsc, time::Duration};
+    use std::fs;
+
+    #[test]
+    fn the_past_has_an_end() {
+        let folder = tempfile::tempdir().expect("a folder");
+        let root = folder.path().canonicalize().expect("a path");
+        fs::create_dir_all(root.join("a/b")).expect("a folder");
+        let before = last();
+        fs::write(root.join("a/b/x"), "").expect("written");
+        let long = Duration::from_secs(60);
+        // The system writes it down a moment later.
+        let mut tries = 0..100;
+        while !past(&root, before, long).expect("an end").iter().any(|at| at.path.ends_with("a/b"))
+        {
+            tries.next().expect("it never came");
+            std::thread::sleep(Duration::from_millis(100));
+        }
+        assert!(past(&root, u64::MAX - 1, long).is_none(), "from the future");
+    }
 
     #[test]
     fn a_stream_can_start_in_the_past() {

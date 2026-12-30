@@ -35,6 +35,10 @@ impl Shell {
     ) -> bool {
         self.unhold(cx);
         let chords = keys::chords(keystroke);
+        if matches!(self.overlay, Some(Overlay::Record(_))) {
+            self.recorded(&chords, window, cx);
+            return true;
+        }
         if self.overlay.is_some() {
             return self.overlay_key(keystroke, &chords, window, cx);
         }

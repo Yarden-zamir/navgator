@@ -1,5 +1,6 @@
 //! One thing that the user can find and open.
 
+use crate::doc::Tone;
 use serde::{Deserialize, Serialize};
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -49,12 +50,24 @@ impl fmt::Display for ItemId {
 pub mod kind {
     /// Only holds other items, such as an owner folder.
     pub const GROUP: &str = "group";
+    /// Holds things of one sort, such as the apps of this Mac. It stays folded
+    /// at the top of the list, and a search looks through it as if it was not
+    /// there.
+    pub const SHELF: &str = "shelf";
     pub const REPO: &str = "repo";
     pub const WORKTREE: &str = "worktree";
     /// A branch without a checkout.
     pub const BRANCH: &str = "branch";
     pub const FOLDER: &str = "folder";
     pub const FILE: &str = "file";
+    pub const APP: &str = "app";
+    /// Something that the user copied.
+    pub const CLIP: &str = "clip";
+
+    /// Enter unfolds it, and what is done with it would be for all it holds.
+    pub fn only_holds(kind: &str) -> bool {
+        matches!(kind, GROUP | SHELF)
+    }
 }
 
 /// Words for `Item::flags`, which `is:` finds.
@@ -72,6 +85,12 @@ pub mod flag {
     /// A fork without a push since it was made.
     pub const UNTOUCHED: &str = "untouched";
     pub const TEMPLATE: &str = "template";
+    /// An app that runs now.
+    pub const RUNNING: &str = "running";
+    /// The user wants it to stay, so it comes first on its shelf.
+    pub const KEPT: &str = "kept";
+    /// Its path is one file, whatever its kind is.
+    pub const FILE: &str = "file";
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -114,6 +133,15 @@ pub struct Site {
     /// address of the user, so only trust the user's own sites.
     #[serde(default)]
     pub trusted: bool,
+}
+
+/// How it goes with an item, such as the checks of a pull request.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct State {
+    pub tone: Tone,
+    /// A word or two, such as "checks fail".
+    #[serde(default)]
+    pub text: String,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -162,6 +190,24 @@ pub struct Item {
     /// one with the lowest tier keeps its id and the others fill its gaps.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub same_as: Vec<String>,
+    /// What it hangs on when `parent` is not there, the best first: an id or
+    /// one of the names of `same_as`. A `path:` also means the nearest item
+    /// above that place. So a plugin needs to know no other one.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub on: Vec<String>,
+    /// Other things that it is about, named the same way. Both show each other.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub links: Vec<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub state: Option<State>,
+    /// One side of what it hangs on, such as the pull request of a worktree. It
+    /// stands on that line, as long as it is the only one of its kind there.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub part: bool,
+    /// A record and not a place to go to, such as an old issue. It shows in a
+    /// search, in a preview and inside of what it hangs on.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub aside: bool,
     /// The sources that brought it. The host fills this and `above` in.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub sources: Vec<String>,
@@ -171,6 +217,11 @@ pub struct Item {
 }
 
 impl Item {
+    /// Whether its path is one file and no folder.
+    pub fn is_file(&self) -> bool {
+        self.kind == kind::FILE || self.flags.contains(flag::FILE)
+    }
+
     pub fn new(id: ItemId, kind: &str, name: impl Into<String>) -> Self {
         Self { id, kind: kind.to_string(), name: name.into(), ..Self::default() }
     }
@@ -213,6 +264,10 @@ impl Item {
         fill(&mut self.url, &other.url);
         fill(&mut self.site, &other.site);
         fill(&mut self.created, &other.created);
+        fill(&mut self.state, &other.state);
+        // One source that wants it in the list is enough.
+        self.aside &= other.aside;
+        self.part |= other.part;
         self.changed = self.changed.max(other.changed);
         self.opened = self.opened.max(other.opened);
         self.flags.extend(other.flags.iter().cloned());
@@ -224,6 +279,8 @@ impl Item {
         }
         add_new(&mut self.tags, &other.tags);
         add_new(&mut self.same_as, &other.same_as);
+        add_new(&mut self.on, &other.on);
+        add_new(&mut self.links, &other.links);
         add_new(&mut self.sources, &other.sources);
     }
 }

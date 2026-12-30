@@ -2,7 +2,7 @@
 
 use super::{Change, Host};
 use crate::{
-    config::{Config, FILE},
+    config::{Config, Source, FILE},
     plugin::{Info, Plugin},
     problem::Problem,
     sync::{Held, Shared},
@@ -79,11 +79,12 @@ impl Host {
     pub(super) fn use_config(&self, config: Config) -> Vec<u64> {
         let config = Arc::new(config);
         let before = self.config();
-        self.configure(&config, &self.all_plugins());
+        self.configure(&config, &self.every_plugin());
         let mut state = self.state.held();
         let mut old = std::mem::take(&mut state.found);
         let mut due = Vec::new();
-        for source in config.sources.iter().filter(|source| !source.off) {
+        let is_on = |source: &&Source| !source.off && !config.off.contains(&source.plugin);
+        for source in config.sources.iter().filter(is_on) {
             let known = old.iter().position(|found| found.source == *source);
             let known = known.map(|at| old.swap_remove(at));
             let settings = |config: &Config| config.plugins.get(&source.plugin).cloned();

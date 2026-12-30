@@ -82,13 +82,22 @@ impl Shell {
         };
         let tools = if action.plugin == user::ID {
             let edit = ActionDo::Edit(Some(action.id.clone()));
-            vec![("\u{f044}", "Edit action", Some(Command::EditEntry.into()), edit)]
+            let key = ActionDo::Shortcut(action.clone());
+            vec![
+                ("\u{f11c}", "A key for it in every app", None, key),
+                ("\u{f044}", "Edit action", Some(Command::EditEntry.into()), edit),
+            ]
         } else if hidden {
             vec![("\u{f06e}", "Show again", None, ActionDo::Hide(action.clone(), false))]
         } else {
             let up = ActionDo::MoveUp(action.clone());
             let hide = ActionDo::Hide(action.clone(), true);
-            vec![("\u{f062}", "Move up", None, up), ("\u{f070}", "Hide action", None, hide)]
+            let key = ActionDo::Shortcut(action.clone());
+            vec![
+                ("\u{f11c}", "A key for it in every app", None, key),
+                ("\u{f062}", "Move up", None, up),
+                ("\u{f070}", "Hide action", None, hide),
+            ]
         };
         let tool = |(sign, name, key, what): (&'static str, _, _, ActionDo)| {
             div()
@@ -278,6 +287,22 @@ impl Shell {
 
     /// Every theme in its own colors and shapes. The page behind shows the
     /// selected one.
+    /// Waits for the key.
+    pub(super) fn record_card(&self, name: &str, ui: &Ui) -> AnyElement {
+        let page = div()
+            .p(rems(1.2))
+            .down(0.5)
+            .items_center()
+            .child(div().text_size(rems(1.2)).child("Press the new key"))
+            .child(div().quiet(ui).child("With Command, Control or Option, or a function key"));
+        Dialog::new(name.to_string(), 30.)
+            .note("It works in every app")
+            .child(page)
+            .footer(div().flex_1())
+            .footer(leave("Never mind"))
+            .into_any_element()
+    }
+
     pub(super) fn themes_card(
         &self,
         selected: usize,

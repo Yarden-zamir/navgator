@@ -17,6 +17,10 @@ pub enum Request {
     /// These move the panel and are answered with `Opened` at once.
     Show,
     Toggle,
+    /// Show the panel with this search.
+    Search {
+        text: String,
+    },
     Settings,
     Actions {
         path: Option<String>,

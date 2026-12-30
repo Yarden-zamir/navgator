@@ -258,7 +258,7 @@ impl Shell {
         let list = self.list.read(cx);
         let same = match about {
             [] => true,
-            [one] => list.item().is_some_and(|item| item.id == *one) && self.many.is_empty(),
+            [one] => self.about(cx).is_some_and(|item| item.id == *one) && self.many.is_empty(),
             many => list.chosen_ids() == many,
         };
         if !counts || same {
@@ -335,14 +335,11 @@ impl Shell {
                 let mut choice = Choice::of(does, Ui::get(cx));
                 let row = &mut choice.row;
                 row.icon = row.icon.take().or_else(|| sign("\u{f0e7}"));
-                row.about = if hidden {
-                    "hidden"
-                } else if own {
-                    "yours"
-                } else {
-                    ""
-                }
-                .into();
+                row.about = match (hidden, own) {
+                    (true, _) => "hidden".into(),
+                    (_, true) => "yours".into(),
+                    _ => action.hint.clone().into(),
+                };
                 row.faint = hidden;
                 if hidden {
                     choice.pick = Pick::Action(ActionDo::Hide(action, false));
@@ -379,6 +376,11 @@ impl Shell {
     /// Change what the menu of actions shows, or one of the actions.
     pub fn do_action(&mut self, what: ActionDo, window: &mut Window, cx: &mut Context<Self>) {
         match what {
+            ActionDo::Shortcut(action) => {
+                let menu = self.menu().and_then(|menu| menu.acting.as_ref());
+                let item = menu.map(|acting| Arc::clone(&acting.item));
+                self.record_shortcut(&action, item.as_deref(), window, cx);
+            }
             ActionDo::Edit(id) => self.edit_action(id.as_deref(), window, cx),
             ActionDo::ShowHidden => {
                 if let Some(acting) = self.menu().and_then(|menu| menu.acting.as_mut()) {

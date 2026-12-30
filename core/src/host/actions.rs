@@ -17,7 +17,9 @@ impl Host {
     /// All actions for an item, with whether the user hid each plugin action.
     pub fn all_actions(&self, item: &Item) -> Vec<(Action, bool)> {
         let config = self.config();
-        let actions = self.gather(|plugin| plugin.actions(item)).into_iter().map(|mut action| {
+        let mut all = self.gather(|plugin| plugin.actions(item));
+        all.extend(self.borrowed(item, &all));
+        let actions = all.into_iter().map(|mut action| {
             let own = config.action_override(&action.plugin, &action.id);
             action.rank = own.and_then(|own| own.rank).unwrap_or(action.rank);
             (action, own.is_some_and(|own| own.hide))
@@ -25,6 +27,41 @@ impl Host {
         let mut actions = actions.collect::<Vec<_>>();
         actions.sort_by_key(|(action, hidden)| (*hidden, -action.rank));
         actions
+    }
+
+    /// A pull request has no folder, but its worktree has one, and git can make
+    /// it when it is missing. So whatever opens a folder also opens the pull
+    /// request, and no plugin needs to know of another one.
+    fn borrowed(&self, item: &Item, own: &[Action]) -> Vec<Action> {
+        if item.path.is_some() || item.on.is_empty() {
+            return Vec::new();
+        }
+        let openers = |item: &Item| {
+            let mut all = self.gather(|plugin| plugin.actions(item));
+            all.retain(|action| action.folder && action.fields.is_empty());
+            all
+        };
+        let catalog = self.catalog();
+        let home = catalog.named(&item.on[0]).map(|at| &catalog.entries[at].item);
+        if let Some(home) = home.filter(|home| home.path.is_some()) {
+            let on = |action| Action {
+                on: Some(home.id.clone()),
+                hint: format!("in {}", home.name),
+                ..action
+            };
+            return openers(home).into_iter().map(on).collect();
+        }
+        let Some(giver) = own.iter().find(|action| action.gives) else {
+            return Vec::new();
+        };
+        // Only whether it has a folder counts here, and not which one.
+        let there = Item { path: Some("/".to_string()), ..item.clone() };
+        let via = |action| Action {
+            hint: giver.hint.clone(),
+            via: Some(Box::new(giver.clone())),
+            ..action
+        };
+        openers(&there).into_iter().map(via).collect()
     }
 
     pub fn creators(&self, near: Option<&Item>) -> Vec<Action> {
@@ -100,7 +137,9 @@ impl Host {
         all.extend(values.clone());
         // An action of the host itself has no plugin.
         let plugin = if action.plugin.is_empty() { user::ID } else { &action.plugin };
-        let (item, id) = (item.cloned(), action.id.clone());
+        let catalog = self.catalog();
+        let on = action.on.as_ref().and_then(|on| catalog.get(on)).map(|entry| &entry.item);
+        let (item, id) = (on.or(item).cloned(), action.id.clone());
         let (host, own) = (Arc::clone(self), action.plugin.clone());
         let answer = move |event| {
             if let Event::Item(Step::Finished(Outcome { changed, .. })) = &event {

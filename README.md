@@ -73,6 +73,54 @@ terminal = true
 "cmd+j" = "tests"
 ```
 
+## What it is for
+
+At the first start, navgator asks what you want it for: projects, a launcher in place of Spotlight, clipboard and notes, or all of it. Each choice turns plugins on and off. Change it any time with `>preset`; nothing of yours gets lost. A file `presets/mine.toml` beside the config adds one of your own.
+
+| Type | Finds |
+| --- | --- |
+| `slack` `is:running` | apps, and those that run |
+| `invoice ext:pdf` | files, also with Spotlight off: navgator then keeps a small list of all names |
+| `what:link` `from:slack` | what you copied |
+| `kind:pull checks:fail` | your pull requests, each with its worktree |
+| `kind:agent` `is:active` | threads of coding agents, from [Atuin](https://atuin.sh) |
+| `kind:window` `left half` | open windows, and places for the front one |
+| `in:menus export` | everything in the menus of the app in front |
+| `12 ft to cm` `lock` `rocket` | sums, commands of macOS, emoji |
+
+Option+Right steps inside of anything: a worktree with its pull request, its agents and its commands. Option+Left goes back.
+
+```toml
+off = ["web"]                       # this plugin does nothing
+
+[shortcuts]                         # these work in every app
+"ctrl+alt+v" = "in:clipboard"
+"ctrl+alt+l" = { run = "system:run", on = "system:lock" }
+"ctrl+alt+left" = { run = "windows:run", on = "windows:left-half" }
+
+[app]
+hotkey = "left-cmd"                 # one modifier, pressed and let go alone
+input = "com.apple.keylayout.ABC"   # the keyboard layout while it is open
+
+[plugins.keyboard]                  # macOS does it, so it works everywhere
+all = ["caps-lock > escape"]
+built_in = ["left-ctrl > left-cmd", "left-cmd > left-ctrl"]
+
+[[views]]                           # view:needs-me
+name = "Needs me"
+show = ["kind:pull checks:fail", "kind:pull review:changes"]
+
+[plugins.clipboard]                 # 0 is no limit
+most = 0
+days = 0
+pictures = 0
+
+[[plugins.commands.list]]
+name = "Search the docs"
+open = "https://docs.example.com/?q={query}"
+key = "d"                           # d moon phase
+```
+
 ## Plugins
 
 A plugin is a folder with a manifest and a program in any language. The program reads one line of JSON and writes some back. This one adds an action that copies a `cd` command:

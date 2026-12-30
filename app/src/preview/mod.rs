@@ -71,6 +71,8 @@ pub enum PreviewEvent {
     Rows,
     /// The right button was pressed on this.
     Menu(Spot, Point<Pixels>),
+    /// Another row is selected here, maybe one with an item.
+    Selected,
     /// Do what Enter does in the list.
     Open,
     /// Select this item in the list.
@@ -533,6 +535,9 @@ impl PreviewPane {
                 }
                 _ => Spot::Text(row.text.clone(), "text"),
             }),
+            Piece::Item(item) => {
+                Some(Spot::Text(item.url.clone().unwrap_or_else(|| item.name.clone()), "address"))
+            }
             Piece::Node(branch) => {
                 let path = branch.key.trim_start_matches('/').to_string();
                 Some(Spot::Text(path, "path"))
@@ -802,12 +807,22 @@ impl PreviewPane {
             Some(next) => {
                 self.cursor = Some(next);
                 self.list.scroll_to_reveal_item(next);
+                cx.emit(PreviewEvent::Selected);
                 cx.notify();
             }
             None => {
                 self.cursor = self.cursor.filter(|_| next.is_some() || by < 0);
+                cx.emit(PreviewEvent::Selected);
                 self.scroll_by(2. * by as f32, window, cx);
             }
+        }
+    }
+
+    /// The item on the selected row.
+    pub fn row_item(&self) -> Option<Arc<Item>> {
+        match self.pieces.get(self.cursor?)? {
+            Piece::Item(item) => Some(Arc::new((**item).clone())),
+            _ => None,
         }
     }
 
@@ -844,6 +859,10 @@ impl PreviewPane {
             Some(Piece::Node(Branch { open: Some(open), key, .. })) => {
                 self.folds.insert(key.clone(), !open);
                 self.layout();
+            }
+            Some(Piece::Item(_)) => {
+                cx.emit(PreviewEvent::Selected);
+                cx.emit(PreviewEvent::Open);
             }
             Some(Piece::Row(Row { to: Some(to), .. })) => match (self.whole(to), &self.item) {
                 (Link::Item(id), _) => cx.emit(PreviewEvent::Go(id)),

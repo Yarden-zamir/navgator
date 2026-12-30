@@ -2,12 +2,12 @@
 
 use navgator_core::{
     config::FILE,
-    doc::{Block, Doc},
+    doc::{Block, Doc, Tone},
     host::Host,
-    item::{Item, ItemId},
+    item::{Item, ItemId, State},
     plugin::{
-        values, Action, Batch, Effect, Field, FieldKind, Info, InputKind, Look, Outcome, Outlook,
-        Plugin, Scan, Sink, Step, Suggestion, Tab, Values,
+        values, Action, Batch, Effect, Field, FieldKind, Info, InputKind, Kind, Look, Outcome,
+        Outlook, Plugin, Scan, Sink, Step, Suggestion, Tab, Values,
     },
     problem::Problem,
     world::Place,
@@ -59,6 +59,66 @@ pub struct Hands {
 pub type Handle = Arc<Hands>;
 
 struct Plugged(Handle);
+
+/// The work around the repos: pull requests, an agent and an issue. It brings
+/// them with a source of its own, which only some checks have.
+struct Work;
+
+pub fn pull(number: u32, name: &str, branch: &str) -> Item {
+    Item {
+        on: vec![format!("path:/code/acorn/lantern/{branch}"), "path:/code/acorn/lantern".into()],
+        prefix: Some(format!("#{number} ")),
+        part: true,
+        state: Some(State { tone: Tone::Bad, text: "checks fail".to_string() }),
+        ..Item::new(ItemId::new(format!("pull:{number}")), "pull", name)
+    }
+}
+
+impl Plugin for Work {
+    fn info(&self) -> Info {
+        Info {
+            id: "work".to_string(),
+            name: "Work".to_string(),
+            source: Some(json!({ "type": "object" })),
+            kinds: vec![Kind::new("pull", "Pull request", "\u{f407}").titles()],
+            ..Info::default()
+        }
+    }
+
+    fn scan(&self, _: &Scan, sink: Sink<Batch>) {
+        let on = |id: &str, kind: &str, name: &str| Item {
+            on: vec!["path:/code/acorn/lantern/dark-paper".to_string()],
+            ..Item::new(ItemId::new(id), kind, name)
+        };
+        let agent = Item { part: true, ..on("agent:1", "agent", "Fold the paper") };
+        let old = Item { aside: true, ..on("agent:0", "agent", "Plan the paper") };
+        sink.put(Batch::Put(vec![pull(4, "feat: paper that glows", "dark-paper"), agent, old]));
+        sink.end(Ok(Batch::Complete));
+    }
+
+    fn tabs(&self, item: &Item) -> Vec<Tab> {
+        let tab = Tab::new("pulls", "Pulls", "").rank(1000);
+        (item.name == "lantern").then_some(tab).into_iter().collect()
+    }
+
+    fn preview(&self, _: &Item, _: &str, sink: Sink<Doc>) {
+        // `named` finds the nearest place above a path, so this one is by itself.
+        let mut away = pull(5, "A second wick", "wick");
+        away.on[0] = "branch:wick".to_string();
+        let all = [pull(4, "feat: paper that glows", "dark-paper"), away];
+        sink.end(Ok(Doc::of([Block::items("Open", all)])));
+    }
+
+    fn actions(&self, item: &Item) -> Vec<Action> {
+        let make =
+            || Action::new("make", "New worktree for it", "").gives("makes a worktree first");
+        (item.kind == "pull").then(make).into_iter().collect()
+    }
+
+    fn run(&self, _: Option<&Item>, _: &str, _: &Values, sink: Sink<Step>) {
+        sink.finish(Ok(Outcome::default().select(ItemId::path("/code/acorn/lantern/wick"))));
+    }
+}
 
 /// Brings as many repos as `NAVGATOR_MANY` says, to measure.
 struct Many(usize);
@@ -161,7 +221,7 @@ impl Plugin for Plugged {
             return Vec::new();
         }
         let mut actions = vec![
-            Action::new("code", "Open in the editor", "\u{f044}").rank(90),
+            Action::new("code", "Open in the editor", "\u{f044}").rank(90).folder(),
             Action::new("terminal", "Open a terminal", "\u{f120}").rank(80),
             Action::new("test", "Run the tests", "\u{f0c3}").rank(70),
             Action::new("fail", "Open a broken tool", "\u{f0ad}").rank(60),
@@ -292,6 +352,6 @@ pub fn host(config: &str) -> (Arc<Host>, Handle) {
         .clock(move || navgator_demo::NOW + clock.clock.load(Ordering::SeqCst))
         .with(Place::Config, FILE, config);
     let plugins: Vec<Arc<dyn Plugin>> =
-        vec![Arc::new(Demo::default()), Arc::new(Plugged(Arc::clone(&hands)))];
+        vec![Arc::new(Demo::default()), Arc::new(Plugged(Arc::clone(&hands))), Arc::new(Work)];
     (Host::start(Arc::new(world), plugins), hands)
 }

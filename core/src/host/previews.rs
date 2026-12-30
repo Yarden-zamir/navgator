@@ -116,20 +116,24 @@ impl Host {
     ) -> Cancel {
         let name = tab.name(&item.id);
         if let Some(doc) = self.known_doc(&name) {
+            self.saw(&name, &tab.plugin, &doc);
             answer(Preview::Doc { doc, fresh: false });
         }
-        let host = Arc::clone(self);
+        let private =
+            self.all_plugins().iter().any(|(info, _)| info.private && info.id == tab.plugin);
+        let (host, from) = (Arc::clone(self), tab.plugin.clone());
         let last = Mutex::new(None);
         let answer = move |event| match event {
             Event::Item(doc) => {
                 let doc = Arc::new(doc);
+                host.saw(&name, &from, &doc);
                 *last.held() = Some(Arc::clone(&doc));
                 answer(Preview::Doc { doc, fresh: true });
             }
             Event::Done(result) => {
                 // Keep only what came to a good end.
                 if result.is_ok() {
-                    host.keep_doc(&name, last.held().take());
+                    host.keep_doc(&name, last.held().take(), private);
                 }
                 answer(Preview::Done(result));
             }
@@ -153,7 +157,7 @@ impl Host {
 
     /// `None` when there is nothing to see any more, such as a website that is
     /// gone.
-    fn keep_doc(&self, name: &str, doc: Option<Arc<Doc>>) {
+    fn keep_doc(&self, name: &str, doc: Option<Arc<Doc>>, private: bool) {
         if self.known_doc(name) == doc {
             return;
         }
@@ -162,7 +166,9 @@ impl Host {
             None => drop(self.docs.held().all.remove(name)),
         }
         // The world has no way to delete, so nothing is a document too.
-        self.cache(name, &doc);
+        if !private {
+            self.cache(name, &doc);
+        }
     }
 }
 

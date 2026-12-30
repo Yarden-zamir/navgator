@@ -1,6 +1,6 @@
 //! What can lie above the panes, and how it opens and closes.
 
-use super::{runs::Job, Form, Menu, Page, Shell};
+use super::{runs::Job, Form, Menu, Page, Presets, Shell};
 use gpui::{point, px, App, Context, Entity, Window};
 use gpui_component::input::InputState;
 use navgator_core::{
@@ -34,6 +34,10 @@ pub enum Overlay {
     Progress(u64),
     Problem(Failure),
     Keys,
+    /// What navgator is for.
+    Presets(Presets),
+    /// Waits for a key that works in every app, for the action with this name.
+    Record(String),
     /// Beside the list and not above it, so that each change shows.
     Settings(Entity<Page>),
 }
@@ -133,6 +137,14 @@ impl Shell {
             Some(Overlay::Themes(at)) if pick => {
                 let at = *at;
                 self.use_theme(at, window, cx);
+            }
+            Some(Overlay::Presets(presets)) if by != 0 => {
+                let count = presets.all.len() as isize;
+                presets.at = (presets.at as isize + by).rem_euclid(count.max(1)) as usize;
+            }
+            Some(Overlay::Presets(presets)) if pick => {
+                let at = presets.at;
+                self.use_preset(at, window, cx);
             }
             Some(Overlay::Confirm(_)) if pick => self.confirm(window, cx),
             Some(Overlay::Problem(failure)) if pick => {

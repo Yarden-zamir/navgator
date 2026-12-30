@@ -261,6 +261,15 @@ impl Edits {
         self.save(what, |text| with_value(text, path, value))
     }
 
+    /// Change the whole text at once.
+    pub fn rewrite(
+        &self,
+        what: &str,
+        change: impl FnOnce(&str) -> Result<String, Problem>,
+    ) -> Result<(), Problem> {
+        self.save(what, change)
+    }
+
     /// Set one value that follows from the one of this moment.
     pub fn adjust(
         &self,

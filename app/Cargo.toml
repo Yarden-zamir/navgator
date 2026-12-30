@@ -45,7 +45,7 @@ global-hotkey = "0.11"
 # runtime_shaders: compile the Metal shaders at run time, so a build needs no full Xcode.
 gpui_platform = { version = "=0.3.0", features = ["runtime_shaders", "font-kit"] }
 objc2 = "0.6"
-objc2-app-kit = { version = "0.3", features = ["NSAppearance", "NSApplication", "NSEvent", "NSResponder", "NSScreen", "NSView", "NSWindow", "NSWorkspace"] }
+objc2-app-kit = { version = "0.3", features = ["NSAppearance", "NSApplication", "NSEvent", "NSPasteboard", "NSResponder", "NSScreen", "NSView", "NSWindow", "NSWorkspace"] }
 objc2-foundation = "0.3"
 objc2-web-kit = "0.3"
 raw-window-handle = "0.6"
@@ -74,3 +74,9 @@ harness = false
 name = "previews"
 harness = false
 path = "tests/previews/main.rs"
+
+# Pictures of the launcher with the real apps and files of this Mac. It only
+# runs when NAVGATOR_SHOTS names a folder, because each Mac has others.
+[[test]]
+name = "launcher"
+harness = false
