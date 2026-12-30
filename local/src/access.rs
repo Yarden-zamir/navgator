@@ -169,7 +169,8 @@ impl Value {
         let done = unsafe {
             AXUIElementCopyAttributeValue(self.0, Retained::as_ptr(&name(what)).cast(), &mut value)
         };
-        (done == DONE && !value.is_null()).then_some(Self(value))
+        // Not `then_some`: that makes one in any case, and lets go of nothing.
+        (done == DONE && !value.is_null()).then(|| Self(value))
     }
 
     /// Several at once, which is one message and not many.
@@ -199,7 +200,8 @@ impl Value {
                 return Vec::new();
             }
             let at = 0..CFArrayGetCount(self.0);
-            at.map(|at| Self(CFRetain(CFArrayGetValueAtIndex(self.0, at)))).collect()
+            let one = at.map(|at| CFArrayGetValueAtIndex(self.0, at));
+            one.filter(|one| !one.is_null()).map(|one| Self(CFRetain(one))).collect()
         }
     }
 
@@ -272,5 +274,23 @@ impl Value {
         let done =
             self.is_element() && unsafe { _AXUIElementGetWindow(self.0, &mut number) } == DONE;
         (done && number != 0).then_some(number)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Nobody has this number, so each question gets no answer.
+    #[test]
+    fn an_app_that_does_not_answer_is_no_crash() {
+        let app = Value::app(i32::MAX).expect("a number that could be one");
+        assert!(app.get("AXWindows").is_none());
+        assert!(app.get("AXTitle").is_none());
+        assert!(app.all(&["AXTitle", "AXRole"]).is_empty());
+        assert!(app.list().is_empty() && app.text().is_none() && app.window().is_none());
+        assert!(!app.press("AXRaise") && !app.set_yes("AXFrontmost", true));
+        assert!(app.frame().is_none());
+        assert!(Value::app(0).is_none() && Value::app(-1).is_none());
     }
 }

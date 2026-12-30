@@ -53,6 +53,8 @@ pub struct List {
     pub event: u64,
     /// Unix seconds.
     pub made: u64,
+    /// When the dates of all folders were compared the last time.
+    pub dated: u64,
     /// Nanoseconds. A folder changes when a name in it comes or goes.
     pub changed: Vec<i64>,
     pub masks: Vec<u64>,
@@ -88,6 +90,7 @@ impl List {
         View {
             event: self.event,
             made: self.made,
+            dated: self.dated,
             changed: &self.changed,
             masks: &self.masks,
             folders: &self.folders,
@@ -112,7 +115,7 @@ impl List {
         for count in counts {
             bytes.extend((count as u64).to_le_bytes());
         }
-        bytes.resize(HEAD * 8, 0);
+        bytes.extend(self.dated.to_le_bytes());
         self.changed.iter().for_each(|number| bytes.extend(number.to_le_bytes()));
         self.masks.iter().for_each(|number| bytes.extend(number.to_le_bytes()));
         for part in [&self.folders, &self.above, &self.first, &self.files, &self.ends] {
@@ -133,6 +136,7 @@ impl List {
 pub struct View<'a> {
     pub event: u64,
     pub made: u64,
+    pub dated: u64,
     pub changed: &'a [i64],
     pub masks: &'a [u64],
     pub folders: &'a [u32],
@@ -355,7 +359,7 @@ impl Saved {
             let (read, private) = (libc::PROT_READ, libc::MAP_PRIVATE);
             libc::mmap(std::ptr::null_mut(), size, read, private, file.as_raw_fd(), 0)
         };
-        let saved = (at != libc::MAP_FAILED).then_some(Self { at, size })?;
+        let saved = (at != libc::MAP_FAILED).then(|| Self { at, size })?;
         saved.parts().is_some().then_some(saved)
     }
 
@@ -372,6 +376,8 @@ impl Saved {
         let view = View {
             event: head[1],
             made: head[2],
+            // Older lists do not say it. They were all made with a look.
+            dated: if head[7] == 0 { head[2] } else { head[7] },
             changed: part(bytes, &mut at, folders)?,
             masks: part(bytes, &mut at, names)?,
             folders: part(bytes, &mut at, folders)?,
@@ -418,7 +424,7 @@ mod tests {
 
     /// `/h` has `docs` and `tide.txt`; `docs` has `Tide.pdf` and `moon.md`.
     pub fn list() -> List {
-        let mut list = List { event: 7, made: 9, ..List::default() };
+        let mut list = List { event: 7, made: 9, dated: 5, ..List::default() };
         let names = ["/h", "docs", "tide.txt", "Tide.pdf", "moon.md"];
         let names = names.map(|name| list.name(name));
         let top = list.folder(names[0], None, 1);
@@ -461,7 +467,7 @@ mod tests {
         list().save(&path).unwrap();
         let saved = Saved::open(&path).unwrap();
         let view = saved.view();
-        assert_eq!((view.event, view.made), (7, 9));
+        assert_eq!((view.event, view.made, view.dated), (7, 9, 5));
         assert_eq!(found(view, &["tide"], &[]).len(), 2);
         assert_eq!(view.find(Path::new("/h/docs")), Some(1));
         assert_eq!(view.find(Path::new("/h/nowhere")), None);
