@@ -214,7 +214,12 @@ fn fitting(
             return None;
         }
         let near = inside.is_some_and(|inside| inside.first.contains(&at));
-        let shows = searching || !entry.hidden && (near || !entry.item.aside);
+        // A part has its place on a line. Without one, such as a pull request
+        // of a repo that is not here, it would only stand in the way.
+        let holder = entry.parent.map(|at| catalog.entries[at].item.kind.as_str());
+        let lost = entry.item.part && holder.is_none_or(kind::only_holds);
+        let aside = entry.item.aside || lost;
+        let shows = searching || !entry.hidden && (near || !aside);
         let fits = shows && query.filters(&entry.item, now);
         fits.then(|| rank::score(entry, words, typos, now))?
     });

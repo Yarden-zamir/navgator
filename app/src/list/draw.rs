@@ -188,7 +188,9 @@ impl ListPane {
         let entry = &self.catalog.entries[row.entry];
         let palette = ui.palette;
         let word = |text: String| div().flex_none().text_color(palette.ink).child(text);
-        let mut words = vec![word(self.kind(&entry.item).name)];
+        let holds = kind::only_holds(&entry.item.kind);
+        let about = entry.item.about.clone().filter(|_| holds);
+        let mut words = vec![word(about.unwrap_or_else(|| self.kind(&entry.item).name))];
         if self.title(entry, &row.parts) != entry.item.name {
             words.push(div().min_w_0().truncate().child(entry.item.name.clone()));
         }
@@ -458,8 +460,11 @@ impl ListPane {
         let searches = !self.ask.text.is_empty();
         let told = matches!(item.kind.as_str(), kind::REPO | kind::WORKTREE | kind::GROUP);
         let what = (searches && !told && self.width > 30.).then(|| self.kind(item).name);
-        let above = item.above.last().filter(|_| searches && row.depth == 0 && item.path.is_none());
-        let above = above.cloned();
+        // What it belongs to, where neither its line nor its name says so.
+        let holder = entry.parent.map(|at| self.item_of(at));
+        let holder = holder.filter(|_| searches && row.depth == 0 && item.prefix.is_none());
+        let above = holder.filter(|holder| !kind::only_holds(&holder.kind));
+        let above = above.map(|holder| holder.name.clone());
         // Buttons for each row would take a third of the time of a letter.
         let hovered = self.hovered == Some(at);
         let renames = |edit: &&super::InlineEdit| edit.kind == EditKind::Name && edit.id == item.id;

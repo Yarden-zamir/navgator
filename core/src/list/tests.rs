@@ -281,6 +281,7 @@ fn works() -> Catalog {
         pull(4, "From elsewhere", "gone"),
         agent,
         issue,
+        Item { on: vec!["git:far".to_string()], ..pull(5, "Of a repo that is not here", "x") },
     ];
     build(items.iter().map(|item| ("all", item)), &Marks::new(), &[], NOW)
 }
@@ -315,6 +316,9 @@ fn one_line_for_each_piece_of_work() {
     let View { rows, .. } = View::of(&catalog, &ask);
     let Row::Item(tide) = &rows[0] else { panic!("the repo comes first") };
     assert_eq!(tide.children, (2, 2), "the issue waits inside, the pull request is on the line");
+
+    let found = Ask { text: "not here".to_string(), now: NOW, ..Ask::default() };
+    assert_eq!(lines(&catalog, &found), ["0 Of a repo that is not here []"], "a search has it");
 
     ask.split = true;
     assert!(lines(&catalog, &ask).contains(&"0 tide []".to_string()));
