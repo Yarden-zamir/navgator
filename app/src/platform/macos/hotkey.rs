@@ -202,7 +202,10 @@ pub fn press(keys: &str) -> Result<(), Problem> {
     if panel::is_offscreen() {
         return Ok(());
     }
-    access::need()?;
+    if !access::is_allowed(false) {
+        std::thread::spawn(|| access::is_allowed(true));
+        return access::told();
+    }
     // The user still holds the first keys for a moment, and this thread draws.
     std::thread::spawn(move || {
         if let Err(problem) = strike::press(&chord) {

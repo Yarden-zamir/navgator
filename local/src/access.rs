@@ -78,12 +78,18 @@ pub fn is_allowed(ask: bool) -> bool {
 
 /// Ask for the permission, and say how to give it.
 pub fn need() -> Result<(), Problem> {
-    is_allowed(true).then_some(()).ok_or_else(|| {
-        Problem::new("macOS does not let navgator control other apps yet").because(
-            "Turn Navgator on in System Settings, Privacy & Security, Accessibility. \
+    if is_allowed(true) {
+        return Ok(());
+    }
+    told()
+}
+
+/// Say how to give it, without a question of macOS.
+pub fn told() -> Result<(), Problem> {
+    Err(Problem::new("macOS does not let navgator control other apps yet").because(
+        "Turn Navgator on in System Settings, Privacy & Security, Accessibility. \
              If it is on already, remove it from the list and add it again.",
-        )
-    })
+    ))
 }
 
 /// What is at a place on the screen, such as `AXButton`.
