@@ -388,6 +388,74 @@ fn a_far_find_leaves_when_only_near_sources_are_asked() {
     assert_eq!(scene.names(), ["reef"]);
 }
 
+// spec: docs/specs/user-data.md#9
+#[test]
+fn nothing_of_a_private_plugin_is_kept_on_the_disk() {
+    let mut shell = fake("shell", &["whale"]);
+    shell.info.private = true;
+    let config = format!("{ONE}[[sources]]\nplugin = \"shell\"\n");
+    let scene = Scene::new(&config, [fake("fake", &["reef"]), shell]);
+    let cache = |scene: &Scene| {
+        let mut all = String::new();
+        for folder in ["items", "tabs", "previews"] {
+            for file in scene.world.list(Place::Cache, folder).expect("it lists") {
+                let name = format!("{folder}/{file}");
+                let text = scene.world.read(Place::Cache, &name).expect("it reads");
+                all += &format!("{name} {}\n", text.expect("there"));
+            }
+        }
+        all
+    };
+    // Also what another plugin shows of it.
+    for name in ["reef", "whale"] {
+        let item = scene.host.catalog().get(&id(name)).expect("listed").item.clone();
+        for tab in scene.host.all_tabs(&item) {
+            scene.host.preview(&item, &tab, |_| {});
+        }
+    }
+    scene.work();
+    let kept = cache(&scene);
+    assert!(kept.contains("items/") && kept.contains("tabs/"), "{kept}");
+    assert!(kept.contains("reef") && !kept.contains("whale"), "{kept}");
+
+    // What an older version wrote goes, and only that.
+    let old = json!({ "source": { "plugin": "shell" }, "items": [item("whale")] }).to_string();
+    scene.world.write(Place::Cache, "items/old.json", &old).expect("written");
+    scene.world.write(Place::Cache, "previews/old.json", "whale").expect("written");
+    let next = Scene { host: scene.again(), ..scene };
+    next.work();
+    let kept = cache(&next);
+    assert!(kept.contains("reef") && !kept.contains("whale"), "{kept}");
+    assert_eq!(next.names(), ["reef", "whale"], "the plugin brings its own again");
+}
+
+// spec: docs/specs/user-data.md#10
+#[test]
+fn what_is_private_and_gone_leaves_only_what_the_user_said() {
+    let mut shell = fake("fake", &["reef", "tide", "whale"]);
+    shell.info.private = true;
+    let scene = Scene::new(ONE, [shell]);
+    for name in ["reef", "tide", "whale"] {
+        scene.host.opened(&id(name)).expect("it saves");
+    }
+    scene.host.mark(&id("tide"), |mark| mark.note = Some("mine".to_string())).expect("it saves");
+    scene.fakes[0].bring(&["whale"]);
+    scene.host.renew();
+    scene.work();
+    let marks = scene.world.read(Place::User, MARKS).expect("it reads").expect("there");
+    assert!(marks.contains("whale") && marks.contains("mine"), "{marks}");
+    assert!(!marks.contains("reef"), "{marks}");
+    // One of a search is used and not copied into a file, until the user says
+    // something about it.
+    scene.host.search("shark");
+    scene.work();
+    let kept = || scene.world.read(Place::User, KEPT).expect("it reads").unwrap_or_default();
+    scene.host.opened(&id("shark")).expect("it saves");
+    assert!(!kept().contains("shark"));
+    scene.host.mark(&id("shark"), |mark| mark.note = Some("big".to_string())).expect("it saves");
+    assert!(kept().contains("shark"));
+}
+
 // spec: docs/specs/clipboard.md#7
 // spec: docs/specs/previews.md#9
 #[test]

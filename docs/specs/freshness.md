@@ -10,7 +10,7 @@ The user sees what navgator knew last at once, and trusts that it is or soon wil
 
 ## Requirements
 
-1. The list is there from the last time when the app starts. No source is asked before it shows.
+1. The list is there from the last time when the app starts. No source is asked before it shows. What is [private](user-data.md) is the exception: its plugin brings it a moment later.
 2. A look that fails, is stopped or sees only a part never empties a list. What it could not see stays, and the footer says what is wrong.
 3. A look that was stopped changes nothing any more, whatever it still brings.
 4. Showing the panel starts no scan.

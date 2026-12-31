@@ -1,5 +1,6 @@
 //! The things that the user copied, on the disk of this Mac and nowhere else.
 
+use super::{swatch, what::What};
 use navgator_core::{
     problem::Problem,
     world::{Place, World},
@@ -7,6 +8,7 @@ use navgator_core::{
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use std::{
+    collections::HashSet,
     fs::{self, OpenOptions},
     io::Write,
     os::unix::fs::{DirBuilderExt, OpenOptionsExt},
@@ -15,6 +17,8 @@ use std::{
 
 const FILE: &str = "clipboard/clips.json";
 const FOLDER: &str = "clipboard";
+/// The pictures of copied colors.
+pub const SWATCHES: &str = "swatches";
 /// The oldest ones go first, but never one that the user keeps.
 #[derive(Clone, Copy, Debug, PartialEq, Deserialize, JsonSchema)]
 #[serde(default, deny_unknown_fields)]
@@ -128,12 +132,12 @@ impl Store {
         self.clips.len() - before
     }
 
-    /// Let go of what is too old or too much.
-    pub fn trim(&mut self, now: i64, limits: Limits) {
+    /// Whether each clip is within the limits.
+    fn stay(&self, now: i64, limits: Limits) -> Vec<bool> {
         let within = |count: usize, limit: usize| limit == 0 || count <= limit;
         let long = i64::from(limits.days) * 86_400;
         let (mut all, mut pictures) = (0, 0);
-        self.clips.retain(|clip| {
+        let stays = self.clips.iter().map(|clip| {
             all += 1;
             let picture = matches!(clip.body, Body::Picture { .. });
             pictures += usize::from(picture);
@@ -142,6 +146,18 @@ impl Store {
                     && (long == 0 || now - clip.at < long)
                     && (!picture || within(pictures, limits.pictures))
         });
+        stays.collect()
+    }
+
+    /// Something is too old or too much by now.
+    pub fn is_due(&self, now: i64, limits: Limits) -> bool {
+        self.stay(now, limits).contains(&false)
+    }
+
+    /// Let go of what is too old or too much.
+    pub fn trim(&mut self, now: i64, limits: Limits) {
+        let mut stay = self.stay(now, limits).into_iter();
+        self.clips.retain(|_| stay.next().unwrap_or(true));
     }
 
     /// The files of pictures that no clip has any more, and their texts.
@@ -156,6 +172,25 @@ impl Store {
             let own = [".png", ".txt", ".missed"].iter().find_map(|end| name.strip_suffix(end));
             if own.is_some_and(|own| !used(&format!("{own}.png"))) {
                 // It tries again after the next copy.
+                let _ = fs::remove_file(entry.path());
+            }
+        }
+        let swatches = fs::read_dir(folder.join(SWATCHES)).into_iter().flatten().flatten();
+        let swatches = swatches.collect::<Vec<_>>();
+        if swatches.is_empty() {
+            return;
+        }
+        let colors = self.clips.iter().filter_map(|clip| match &clip.body {
+            // No color is longer, and there are many texts.
+            Body::Text(text) if text.len() < 64 => match What::of(text) {
+                What::Color(color) => Some(swatch::name(color)),
+                _ => None,
+            },
+            _ => None,
+        });
+        let colors = colors.collect::<HashSet<_>>();
+        for entry in swatches {
+            if !colors.contains(&*entry.file_name().to_string_lossy()) {
                 let _ = fs::remove_file(entry.path());
             }
         }

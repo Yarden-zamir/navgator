@@ -19,3 +19,4 @@ Navgator has a character of its own, and the data is what one sees.
 7. With "Reduce motion" on, nothing fades or spins, and only the user moves the eyes. (untested: it is a setting of macOS)
 8. The eyes in the header look at the work and are no control: whatever they show stands somewhere else too.
 9. A tag has the same color everywhere and always.
+10. A picture of the web, of an app or of a project is kept small in the cache. A file of the user that shows as a picture, such as a copied one or a screenshot, is read again each time, and no copy of it is kept.

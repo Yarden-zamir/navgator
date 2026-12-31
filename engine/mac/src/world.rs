@@ -203,6 +203,21 @@ impl World for Mac {
         done.map_err(cannot("write", &path))
     }
 
+    fn remove(&self, place: Place, name: &str) -> Result<(), Problem> {
+        let path = self.folder(place).join(name);
+        let done = match fs::symlink_metadata(&path) {
+            Ok(about) if about.is_dir() => fs::remove_dir_all(&path),
+            Ok(_) => fs::remove_file(&path),
+            Err(error) => Err(error),
+        };
+        match done {
+            Err(error) if error.kind() != ErrorKind::NotFound => {
+                Err(cannot("remove", &path)(error))
+            }
+            _ => Ok(()),
+        }
+    }
+
     fn change(
         &self,
         place: Place,
@@ -443,6 +458,19 @@ mod tests {
         home.mac.write(Place::Config, "config.toml", "new").expect_err("it would cut the link");
         fs::rename(home.path("away"), home.path("dotfiles")).expect("moved");
         assert_eq!(home.read(Place::Config, "config.toml").as_deref(), Some("mine"));
+    }
+
+    #[test]
+    fn one_file_or_folder_goes_and_a_missing_one_is_no_mistake() {
+        let home = Home::new();
+        for name in ["items/a.json", "items/b.json", "tabs/c.json"] {
+            home.write(Place::Cache, name, "1");
+        }
+        for name in ["items/a.json", "tabs", "tabs", "never"] {
+            home.mac.remove(Place::Cache, name).expect("gone");
+        }
+        assert_eq!(home.mac.list(Place::Cache, "items").expect("readable"), ["b.json"]);
+        assert!(!home.path("cache/tabs").exists());
     }
 
     // spec: docs/specs/user-data.md#1

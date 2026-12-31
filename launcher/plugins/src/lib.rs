@@ -81,3 +81,21 @@ pub fn start(world: Arc<world::Mac>) -> Arc<Host> {
     watch::follow(&host);
     host
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // spec: docs/specs/user-data.md#9
+    #[test]
+    fn what_can_hold_a_secret_is_private() {
+        let world = Arc::new(mac());
+        let all = plugins(&world).into_iter().map(|plugin| plugin.info());
+        let private = all.filter(|info| info.private).map(|info| info.id).collect::<Vec<_>>();
+        // Copied things, commands and talks with agents, own texts, passwords,
+        // and the titles and menus of other apps. All others bring names of
+        // files, projects, apps and commands.
+        let wanted = ["clipboard", "atuin", "notes", "snippets", "generator", "windows", "menus"];
+        assert_eq!(private, wanted);
+    }
+}
