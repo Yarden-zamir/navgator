@@ -1,6 +1,6 @@
 //! Lists and commands as one line of text, and back.
 
-pub use navgator_core::words::count;
+pub use navgator_core::words::{count, slug, split_words};
 
 /// `a, "b, c"` for a list of names.
 pub fn join_list(all: &[String]) -> String {
@@ -59,29 +59,6 @@ pub fn join_words(all: &[String]) -> String {
     quoted.collect::<Vec<_>>().join(" ")
 }
 
-/// A program and its arguments, with the quotes of a shell but without its
-/// magic: a backslash and a dollar are what they are.
-pub fn split_words(text: &str) -> Vec<String> {
-    let mut words = Vec::new();
-    // `Some` once a word began, so that "" counts as an empty one.
-    let mut word: Option<String> = None;
-    let mut quote = None;
-    for ch in text.chars() {
-        match quote {
-            Some(open) if ch == open => quote = None,
-            Some(_) => word.get_or_insert_default().push(ch),
-            None if ch == '"' || ch == '\'' => {
-                quote = Some(ch);
-                word.get_or_insert_default();
-            }
-            None if ch.is_whitespace() => words.extend(word.take()),
-            None => word.get_or_insert_default().push(ch),
-        }
-    }
-    words.extend(word);
-    words
-}
-
 /// `2.4 MB`.
 pub fn bytes(size: u64) -> String {
     match size {
@@ -90,13 +67,6 @@ pub fn bytes(size: u64) -> String {
         1_000_000..1_000_000_000 => format!("{:.1} MB", size as f64 / 1e6),
         _ => format!("{:.1} GB", size as f64 / 1e9),
     }
-}
-
-/// `Run the tests` as an id: `run-the-tests`.
-pub fn slug(text: &str) -> String {
-    let lower = text.to_lowercase();
-    let words = lower.split(|ch: char| !ch.is_alphanumeric()).filter(|word| !word.is_empty());
-    words.collect::<Vec<_>>().join("-")
 }
 
 #[cfg(test)]

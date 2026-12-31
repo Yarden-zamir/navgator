@@ -50,7 +50,7 @@ impl ExchangeRateFnV2 for Rates {
     ) -> Result<f64, Box<dyn Error + Send + Sync + 'static>> {
         let mut known = self.0.held();
         if known.as_ref().is_none_or(|(at, _)| at.elapsed() > FRESH) {
-            let args = ["-sf", "-m", "5", RATES].map(str::to_string);
+            let args = ["-sf", "-m", "5", RATES];
             let said = run::output("/usr/bin/curl", &args, None, &self.1);
             *known = Some((Instant::now(), read(&said.map_err(|error| error.to_string())?)));
         }

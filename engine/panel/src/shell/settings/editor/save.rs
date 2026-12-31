@@ -8,7 +8,7 @@ use crate::shell::{
 use gpui::{App, Context};
 use navgator_core::{
     command::{Bound, Chord},
-    config::{change::Now, Config},
+    config::change::Now,
     host::Host,
     name::ActionName,
     problem::Problem,
@@ -66,7 +66,7 @@ impl Editor {
         let word = if self.edit.is_new() { "Add" } else { "Change" };
         let (id, place) = self.host.change(&format!("{word} {name}"), |now| {
             let id = match self.edit.text("id").unwrap_or_default() {
-                "" if address.is_some() => free_id(&now.config, name),
+                "" if address.is_some() => now.config.free_id(name),
                 id => id.to_string(),
             };
             // Patch what is in the file, and not what we made of it.
@@ -172,17 +172,4 @@ pub(in crate::shell::settings) fn remove(
         }
         Ok(())
     })
-}
-
-/// An id that nothing else has which a key can be bound to.
-fn free_id(config: &Config, name: &str) -> String {
-    let taken = |id: &str| {
-        !matches!(Bound::from(id), Bound::Action(_))
-            || config.actions.iter().any(|one| one.id == id)
-            || config.previews.iter().any(|one| one.id == id)
-    };
-    let slug = Some(slug(name)).filter(|slug| !slug.is_empty()).unwrap_or("mine".to_string());
-    let more = (2..).map(|number| format!("{slug}-{number}"));
-    let mut all = std::iter::once(slug.clone()).chain(more);
-    all.find(|id| !taken(id)).expect("there is always another number")
 }

@@ -310,7 +310,7 @@ impl Spotlight {
 }
 
 fn is_spotlight_on(cancel: &Cancel) -> bool {
-    let args = ["-s", "/System/Volumes/Data"].map(str::to_string);
+    let args = ["-s", "/System/Volumes/Data"];
     let said = run::output("/usr/bin/mdutil", &args, None, cancel);
     !said.is_ok_and(|said| said.contains("disabled"))
 }
@@ -517,7 +517,7 @@ impl Finder {
                 .map_err(|error| Problem::new("Cannot save the picture").because(error))?;
             let args =
                 ["-t", "-s", "1400", "-o", &folder.to_string_lossy(), &path.to_string_lossy()];
-            run::output("/usr/bin/qlmanage", &args.map(str::to_string), None, cancel)?;
+            run::output("/usr/bin/qlmanage", &args, None, cancel)?;
         }
         if !picture.exists() {
             let text = "macOS has no picture of this file".to_string();
@@ -613,22 +613,10 @@ impl Plugin for Finder {
 
     fn tabs(&self, item: &Item) -> Vec<Tab> {
         if item.id.as_str() == SHELF {
-            return vec![Tab {
-                id: HOW.to_string(),
-                title: "How to find".to_string(),
-                icon: Icon::glyph("\u{f002}"),
-                rank: 60,
-                ..Tab::default()
-            }];
+            return vec![Tab::new(HOW, "How to find", "\u{f002}").rank(60)];
         }
-        let tab = has_look(item).then(|| Tab {
-            id: LOOK.to_string(),
-            title: "Look".to_string(),
-            icon: Icon::glyph("\u{f06e}"),
-            // Before the text, which such a file does not have.
-            rank: 60,
-            ..Tab::default()
-        });
+        // Before the text, which such a file does not have.
+        let tab = has_look(item).then(|| Tab::new(LOOK, "Look", "\u{f06e}").rank(60));
         tab.into_iter().collect()
     }
 
@@ -675,11 +663,7 @@ impl Plugin for Finder {
             return sink.finish(text);
         }
         let effect = match action {
-            "open" => Effect::Launch {
-                program: "/usr/bin/open".to_string(),
-                args: vec![path],
-                folder: None,
-            },
+            "open" => Effect::launch("/usr/bin/open", [path]),
             action => Effect::Hand { what: Hand::Files(vec![path]), paste: action == "paste" },
         };
         sink.finish(Ok(Outcome::default().then(effect)));
