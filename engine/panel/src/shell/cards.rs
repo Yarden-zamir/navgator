@@ -351,7 +351,7 @@ impl Shell {
         let on = all.iter().position(|choice| choice.row.on).unwrap_or(0);
         let labels = all.iter().map(|choice| choice.row.label.clone()).collect::<Vec<_>>();
         let this = cx.weak_entity();
-        segments(100, &labels, Some(on), ui, move |by, window, cx| {
+        segments(100, &labels, Some(on), None, ui, move |by, window, cx| {
             let pick = all[(on as isize + by) as usize].pick.clone();
             let _ = this.update(cx, |this, cx| this.pick(pick, window, cx));
         })
@@ -442,6 +442,7 @@ pub(super) fn segments(
     id: usize,
     labels: &[SharedString],
     now: Option<usize>,
+    wide: Option<f32>,
     ui: &Ui,
     turn: impl Fn(isize, &mut Window, &mut App) + 'static,
 ) -> AnyElement {
@@ -449,7 +450,7 @@ pub(super) fn segments(
     let turn = Rc::new(turn);
     let part = |(index, label): (usize, &SharedString)| {
         let turn = Rc::clone(&turn);
-        let by = index as isize - now.unwrap_or(0) as isize;
+        let (by, on) = (index as isize - now.unwrap_or(0) as isize, Some(index) == now);
         div()
             .id((SharedString::from(format!("segment-{id}")), index))
             .h(rems(1.7))
@@ -463,13 +464,14 @@ pub(super) fn segments(
             .when(index == 0, |part| part.rounded_l(palette.corner()))
             .when(index + 1 == labels.len(), |part| part.rounded_r(palette.corner()))
             .cursor(CursorStyle::PointingHand)
-            .map(|part| match Some(index) == now {
+            .when_some(wide, |part, wide| part.w(rems(wide)).justify_center())
+            .map(|part| match on {
                 true => part.bg(palette.select).text_color(palette.select_ink).bold(),
                 false => part.hover(move |style| style.bg(palette.raised)),
             })
             .child(label.clone())
             .on_click(click(move |window, cx| {
-                if by != 0 {
+                if !on {
                     turn(by, window, cx);
                 }
             }))

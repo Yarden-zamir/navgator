@@ -745,6 +745,12 @@ pub trait Plugin: Send + Sync + 'static {
         Ok(())
     }
 
+    /// What its popup would be with these settings, which are not saved yet: the
+    /// user changes them and wants to see it. Never what they really did.
+    fn sample(&self, _settings: &Value) -> Vec<popup::Popup> {
+        Vec::new()
+    }
+
     /// Watch what it brings, on a thread of its own. The app calls it once.
     fn follow(&self, _news: News) {}
 

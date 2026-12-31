@@ -302,3 +302,44 @@ fn speed_of_a_key() {
     let shown = shown.count();
     println!("{:?} for a key, {shown} of {count} show", start.elapsed() / count);
 }
+
+// spec: docs/specs/keys-on-screen.md#13
+#[test]
+fn the_settings_of_the_popup_are_those_of_the_keys() {
+    let schema = schema();
+    let known = schema["properties"].as_object().expect("properties");
+    assert!(known.keys().all(|key| ORDER.contains(&key.as_str())), "each one has its place");
+    assert_eq!(known.len(), ORDER.len());
+    // Without one, the form would have a "not set" that means nothing.
+    let open = known.iter().filter(|(_, one)| one.get("default").is_none_or(Value::is_null));
+    assert_eq!(open.map(|(key, _)| key.as_str()).collect::<Vec<_>>(), ["offset", "theme"]);
+    let wanted = wanted(json!({
+        "size": 150, "place": "top-right", "offset": 40, "theme": "neo-brutalist",
+        "screen": "all", "stack": true, "most": 6, "repeats": "once", "fade": true
+    }));
+    let popup = Show::<Reef>::default().hear(press(F1, 0), &wanted).expect("it shows");
+    assert_eq!(popup.style, wanted.style);
+    assert_eq!((popup.style.size, popup.style.offset), (150, Some(40)));
+}
+
+// spec: docs/specs/keys-on-screen.md#14
+#[test]
+fn modifiers_can_be_words() {
+    let wanted = wanted(json!({ "on": true, "modifiers": "words" }));
+    let mut show = Show::<Reef>::default();
+    let popup = show.hear(press(F1, CTRL | ALT | SHIFT | CMD), &wanted).expect("it shows");
+    assert_eq!(popup.signs, ["Ctrl", "Option", "Shift", "Cmd"]);
+}
+
+// spec: docs/specs/keys-on-screen.md#13
+#[test]
+fn a_sample_has_as_many_keys_as_there_is_room_for() {
+    let keys = Keys::default();
+    for most in [1, 4, 12] {
+        let sample = keys.sample(&json!({ "most": most, "size": 200 }));
+        assert_eq!(sample.len(), most + 1, "the last one comes twice");
+        assert_eq!(sample[most].style.size, 200);
+    }
+    assert!(keys.sample(&json!({ "size": 5 })).is_empty(), "a mistake shows nothing");
+    assert!(!keys.wanted.held().on, "nothing of it counts");
+}

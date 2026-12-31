@@ -1009,9 +1009,13 @@ impl Plugin for Buoy {
     fn follow(&self, news: News) {
         *self.0.held() = Some(news);
     }
+    fn sample(&self, settings: &serde_json::Value) -> Vec<crate::popup::Popup> {
+        let text = settings["text"].as_str().map(str::to_string);
+        text.map(|text| crate::popup::Popup { text, ..Default::default() }).into_iter().collect()
+    }
 }
 
-// spec: docs/specs/popup.md#1
+// spec: docs/specs/popup.md#1,14
 #[test]
 fn a_plugin_that_is_off_shows_no_popup() {
     use crate::popup::{Ask, Popup};
@@ -1038,4 +1042,10 @@ fn a_plugin_that_is_off_shows_no_popup() {
     host.write_config(&format!("off = [\"buoy\"]\n{config}")).expect("valid");
     assert!(said(&show).is_empty() && said(&Ask::Ready).is_empty());
     assert_eq!(said(&Ask::Done).len(), 1, "it can always take back what it has");
+    // The user can also try what is off.
+    host.sample("buoy", &json!({ "text": "reef" }));
+    host.sample("buoy", &json!({}));
+    let tried = std::mem::take(&mut *heard.held());
+    let [(_, Ask::Sample(all))] = &tried[..] else { panic!("one sample") };
+    assert_eq!(all[0].text, "reef");
 }

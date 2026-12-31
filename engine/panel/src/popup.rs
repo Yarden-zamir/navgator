@@ -13,19 +13,62 @@ use gpui::{
     Hsla, IntoElement, Task, Window,
 };
 use navgator_core::{
-    popup::{Board, Popup, Skin},
+    popup::{Board, Named, Popup, Side, Skin, Style},
     theme::{self, Color},
 };
 use std::{rc::Rc, time::Duration};
 
 /// How long it takes to go.
 const FADE: Duration = Duration::from_millis(140);
-/// The height of the text, in points. The rest follows from it.
+/// The height of the text at a size of 100, in points. The rest follows from it.
 const TEXT: f32 = 19.;
+const PILL: f32 = TEXT * 2.05;
+const GAP: f32 = TEXT * 0.5;
 /// Room for the shadow, on each side.
 const ROOM: f32 = 30.;
-/// The window is that high.
-pub const HEIGHT: f32 = 100.;
+
+/// The part of a screen that is free of the menu bar, the notch and the Dock.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Area {
+    pub wide: f32,
+    pub high: f32,
+    /// What the Dock takes of the lower edge. 0 for one that hides.
+    pub dock: f32,
+}
+
+/// Where the window of the popup is in an [`Area`], as wide as that. It has
+/// room for shadows, which can go over the edge.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Band {
+    pub top: f32,
+    pub high: f32,
+    /// So far is the content from the side that it is at.
+    side: f32,
+    /// So many below each other have room.
+    fit: usize,
+}
+
+impl Band {
+    /// It stays in the area, whatever the user wants.
+    pub fn new(style: &Style, area: Area) -> Self {
+        let scale = style.scale();
+        let (pill, gap, room) = (PILL * scale, GAP * scale, ROOM * scale);
+        let fit = (((area.high + gap) / (pill + gap)) as usize).max(1);
+        let lines = if style.stack { (style.most as usize).clamp(1, fit) } else { 1 };
+        let content = pill * lines as f32 + gap * (lines - 1) as f32;
+        let (side, edge) = style.offsets(area.dock);
+        let free = (area.high - content).max(0.);
+        let top = match style.place.sides().1 {
+            Side::Start => edge.min(free),
+            Side::Middle => free / 2.,
+            Side::End => (free - edge).max(0.),
+        };
+        // One with all four modifiers still has room.
+        let side = side.min((area.wide - pill * 7.).max(0.));
+        let fit = if style.stack { fit } else { usize::MAX };
+        Self { top: top - room, high: content + room * 2., side, fit }
+    }
+}
 
 /// A [`Skin`] in the colors of gpui.
 #[derive(Clone, Debug, PartialEq)]
@@ -47,14 +90,8 @@ struct Look {
 
 impl Look {
     /// The one with this name, else that of the panel.
-    fn get(name: &str, panel: &Palette) -> Self {
-        if let Some(skin) = Skin::named(name) {
-            return Self::own(&skin);
-        }
-        match theme::find(name) {
-            Some(theme) => Self::of(&Palette::new(&theme, panel.dark)),
-            None => Self::of(panel),
-        }
+    fn get(name: Option<Named>, panel: &Palette) -> Self {
+        name.map_or_else(|| Self::of(panel), |name| Self::own(Skin::of(name)))
     }
 
     fn own(skin: &Skin) -> Self {
@@ -110,6 +147,7 @@ type Gone = Rc<dyn Fn(&mut Window)>;
 
 pub struct PopupView {
     board: Board,
+    band: Band,
     leaves: bool,
     /// Dropping it stops the clock.
     clock: Option<Task<()>>,
@@ -118,20 +156,40 @@ pub struct PopupView {
 
 impl PopupView {
     pub fn new(gone: impl Fn(&mut Window) + 'static) -> Self {
-        Self { board: Board::default(), leaves: false, clock: None, gone: Rc::new(gone) }
+        Self {
+            board: Board::default(),
+            band: Band::default(),
+            leaves: false,
+            clock: None,
+            gone: Rc::new(gone),
+        }
     }
 
     pub fn board(&self) -> &Board {
         &self.board
     }
 
-    pub fn add(&mut self, popup: Popup, window: &mut Window, cx: &mut Context<Self>) {
-        let stay = popup.stay;
-        self.board.add(popup);
+    /// `anew` puts them in place of what is there.
+    pub fn add(
+        &mut self,
+        popups: Vec<Popup>,
+        anew: bool,
+        band: Band,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if anew {
+            self.board.clear();
+        }
+        self.band = band;
+        for popup in popups {
+            self.board.add(popup, band.fit);
+        }
+        let Some(style) = self.board.last().map(|last| last.style.clone()) else { return };
         self.leaves = false;
         self.clock = Some(cx.spawn_in(window, async move |this, cx| {
-            cx.background_executor().timer(stay).await;
-            if !platform::reduce_motion() {
+            cx.background_executor().timer(style.stay()).await;
+            if style.fade && !platform::reduce_motion() {
                 // Without the view there is nothing to take away.
                 let _ = this.update(cx, |this, cx| {
                     this.leaves = true;
@@ -151,72 +209,159 @@ impl PopupView {
 }
 
 /// One thing: its signs, its text, and how often it came.
-fn one(popup: &Popup, count: usize, look: &Look) -> Div {
-    let cap = |text: String| {
+fn one(popup: &Popup, count: usize, look: &Look, scale: f32) -> Div {
+    let text = TEXT * scale;
+    let cap = |sign: String| {
         div()
             .flex_none()
             .middle()
-            .h(px(TEXT * 1.45))
-            .min_w(px(TEXT * 1.45))
-            .px(px(TEXT * 0.35))
-            .border(px(look.edge.min(1.)))
+            .h(px(text * 1.45))
+            .min_w(px(text * 1.45))
+            .px(px(text * 0.35))
+            .border(px(look.edge.min(1.) * scale))
             .border_color(look.cap_line)
-            .rounded(px(look.cap_radius))
+            .rounded(px(look.cap_radius * scale))
             .bg(look.cap)
             .text_color(look.cap_ink)
             .font_family(MONO)
             .font_weight(FontWeight::BOLD)
-            .text_size(px(TEXT * 0.9))
-            .child(text)
+            .text_size(px(text * 0.9))
+            .child(sign)
     };
-    let text = match look.upper {
+    let words = match look.upper {
         true => popup.text.to_uppercase(),
         false => popup.text.clone(),
     };
-    let text = div()
+    let words = div()
         .min_w_0()
-        .max_w(px(420.))
         .truncate()
         // As much air as the caps have, so that a single key is not too narrow.
-        .px(px(TEXT * 0.3))
-        .text_size(px(if popup.note { TEXT * 0.72 } else { TEXT }))
-        .when(popup.note, |text| text.opacity(0.8))
-        .child(text);
+        .px(px(text * 0.3))
+        .text_size(px(if popup.note { text * 0.72 } else { text }))
+        .when(popup.note, |words| words.opacity(0.8))
+        .child(words);
+    let shadow = look.shadow.iter().map(|shadow| BoxShadow {
+        offset: shadow.offset.map(|by| by * scale),
+        blur_radius: shadow.blur_radius * scale,
+        ..shadow.clone()
+    });
     div()
         .flex()
         .flex_none()
+        .max_w_full()
         .items_center()
-        .gap(px(TEXT * 0.28))
-        .h(px(TEXT * 2.05))
-        .px(px(TEXT * 0.32))
-        .border(px(look.edge))
+        .gap(px(text * 0.28))
+        .h(px(PILL * scale))
+        .px(px(text * 0.32))
+        .border(px(look.edge * scale))
         .border_color(look.line)
-        .rounded(px(look.radius))
+        .rounded(px(look.radius * scale))
         .bg(look.fill)
-        .shadow(look.shadow.clone())
+        .shadow(shadow.collect())
         .text_color(look.ink)
         .font_family(look.font)
         .font_weight(FontWeight(look.weight))
         .whitespace_nowrap()
         .children(popup.signs.iter().cloned().map(cap))
-        .when(!popup.text.is_empty(), |all| all.child(text))
+        .when(!popup.text.is_empty(), |all| all.child(words))
         .when(count > 1 && !popup.note, |all| all.child(cap(format!("×{count}"))))
+}
+
+/// All that are there, the newest next to the edge or at the right.
+fn all(board: &Board, style: &Style, band: Band, look: &Look) -> Div {
+    let scale = style.scale();
+    let shown = board.shown().iter().rev().map(|(popup, count)| one(popup, *count, look, scale));
+    let (across, down) = style.place.sides();
+    let page = div().size_full().overflow_hidden().flex().py(px(ROOM * scale));
+    let page = match across {
+        Side::Start => page.pl(px(band.side)),
+        Side::Middle => page,
+        Side::End => page.pr(px(band.side)),
+    };
+    if style.stack {
+        // The first one here is the newest.
+        let page = match down {
+            Side::Start => page.flex_col(),
+            Side::Middle => page.flex_col_reverse().justify_center(),
+            Side::End => page.flex_col_reverse(),
+        };
+        let page = match across {
+            Side::Start => page.items_start(),
+            Side::Middle => page.items_center(),
+            Side::End => page.items_end(),
+        };
+        return page.gap(px(GAP * scale)).children(shown);
+    }
+    // They go from the right to the left. What has no room goes to a next line,
+    // and that is too far down to be seen.
+    let page = page.flex_row_reverse().flex_wrap().items_start().content_start();
+    let page = match across {
+        Side::Start => page.justify_start(),
+        Side::Middle => page.justify_center(),
+        Side::End => page.justify_end(),
+    };
+    page.gap_x(px(GAP * scale)).gap_y(px(ROOM * 2. * scale)).children(shown)
 }
 
 impl Render for PopupView {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let look = self.board.last().map(|last| Look::get(&last.look, &Ui::get(cx).palette));
-        let row = look.map(|look| {
-            let all = self.board.shown().iter().map(|(popup, count)| one(popup, *count, &look));
-            div().flex().gap(px(TEXT * 0.5)).children(all).into_any_element()
+        let row = self.board.last().map(|last| {
+            let look = Look::get(last.style.theme, &Ui::get(cx).palette);
+            all(&self.board, &last.style, self.band, &look)
         });
         let row = row.map(|row| match self.leaves {
-            true => div()
-                .child(row)
+            true => row
                 .with_animation("leaves", Animation::new(FADE), |row, done| row.opacity(1. - done))
                 .into_any_element(),
-            false => row,
+            false => row.into_any_element(),
         });
-        div().size_full().flex().items_end().justify_center().pb(px(ROOM)).children(row)
+        div().size_full().children(row)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use navgator_core::popup::Place;
+
+    const AREA: Area = Area { wide: 1000., high: 700., dock: 90. };
+
+    /// Where the content begins and ends, from the top.
+    fn at(style: &Style, area: Area) -> (f32, f32) {
+        let (band, room) = (Band::new(style, area), ROOM * style.scale());
+        ((band.top + room).round(), (band.top + band.high - room).round())
+    }
+
+    // spec: docs/specs/popup.md#4
+    #[test]
+    fn it_is_at_its_place_and_stays_on_the_screen() {
+        let style = |place, offset| Style { place, offset, ..Style::default() };
+        assert_eq!(at(&style(Place::Bottom, None), AREA), (577., 616.), "84 above the Dock");
+        let hidden = Area { dock: 0., ..AREA };
+        assert_eq!(at(&style(Place::Bottom, None), hidden).1, 540., "160 for one that hides");
+        assert_eq!(at(&style(Place::TopLeft, None), AREA), (24., 63.));
+        assert_eq!(at(&style(Place::Center, Some(500)), AREA), (331., 369.));
+        assert_eq!(at(&style(Place::BottomRight, Some(0)), AREA).1, 700.);
+        for place in [Place::Top, Place::Bottom, Place::Left] {
+            for size in [50, 400] {
+                for stack in [false, true] {
+                    let style = Style { size, stack, most: 12, ..style(place, Some(2000)) };
+                    let (top, bottom) = at(&style, AREA);
+                    assert!(top >= 0. && bottom <= 700., "{style:?}: {top} to {bottom}");
+                }
+            }
+        }
+        let far = Band::new(&style(Place::TopRight, Some(2000)), AREA);
+        assert!(far.side < 1000. - PILL * 6., "one still has room beside it");
+    }
+
+    // spec: docs/specs/popup.md#13
+    #[test]
+    fn a_stack_has_as_many_as_fit() {
+        let style = Style { stack: true, most: 12, size: 400, ..Style::default() };
+        assert_eq!(Band::new(&style, AREA).fit, 3);
+        let low = Area { high: 20., ..AREA };
+        assert_eq!(Band::new(&style, low).fit, 1);
+        assert_eq!(Band::new(&Style::default(), low).fit, usize::MAX);
     }
 }
