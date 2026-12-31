@@ -96,6 +96,11 @@ impl Now {
         Ok(Self { values, config })
     }
 
+    /// Replace a whole part.
+    pub fn put(&mut self, name: &str, value: Value) {
+        self.values.insert(name.to_string(), value);
+    }
+
     /// A part such as `plugins`.
     pub fn part(&mut self, name: &str) -> Result<&mut Map<String, Value>, Problem> {
         let part = self.values.entry(name).or_insert_with(|| json!({}));

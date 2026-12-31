@@ -37,8 +37,7 @@ impl Shell {
         let Some(preset) = presets.all.get(at).cloned() else { return };
         let infos = self.host.plugins().collect::<Vec<_>>();
         let what = format!("Preset: {}", preset.name);
-        let product = self.host.world().product();
-        let result = self.host.rewrite(&what, |text| preset.apply(text, &infos, product));
+        let result = self.host.change(&what, |now| preset.apply(now, &infos));
         if self.check(result, cx) {
             self.close(window, cx);
             self.say(format!("{} · change it any time with >preset", preset.name), cx);

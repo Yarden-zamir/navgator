@@ -64,7 +64,7 @@ impl Host {
     }
 
     /// Change the whole text of the config at once. `what` is for the undo.
-    pub fn rewrite(
+    fn rewrite(
         self: &Arc<Self>,
         what: &str,
         change: impl FnOnce(&str) -> Result<String, Problem>,
