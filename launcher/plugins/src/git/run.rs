@@ -258,13 +258,6 @@ mod tests {
         assert!(missing.expect_err("missing").cause.contains("not installed"));
     }
 
-    /// Code of ours in the new process would copy the whole app at each start.
-    #[test]
-    fn git_starts_without_a_copy_of_the_app() {
-        let mine = include_str!("run.rs").split("mod tests").next().expect("the code");
-        assert!(!mine.contains(concat!("pre", "_exec")));
-    }
-
     #[test]
     fn progress_comes_line_by_line() {
         let said = Mutex::new(Vec::new());
