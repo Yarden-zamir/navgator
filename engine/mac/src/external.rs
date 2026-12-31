@@ -2,6 +2,7 @@
 mod discovery;
 mod manifest;
 mod process;
+use crate::paths;
 pub use discovery::discover;
 pub use discovery::find;
 use manifest::{fitting, Manifest};
@@ -14,10 +15,12 @@ use navgator_core::{
 };
 use serde_json::Value;
 use std::{
-    fs,
     path::{Path, PathBuf},
     sync::RwLock,
 };
+
+/// Of a manifest.
+const LARGEST: u64 = 1 << 20;
 
 pub struct External {
     dir: PathBuf,
@@ -43,7 +46,7 @@ impl External {
         let path = dir.join("plugin.toml");
         let bad =
             |cause: String| Problem::new(format!("Cannot load {}", path.display())).because(cause);
-        let text = fs::read_to_string(&path).map_err(|e| bad(e.to_string()))?;
+        let text = paths::text(&path, LARGEST).map_err(|e| bad(e.to_string()))?;
         let manifest = Manifest::parse(&text).map_err(bad)?;
         Ok(Self {
             dir: dir.canonicalize().map_err(|e| bad(e.to_string()))?,

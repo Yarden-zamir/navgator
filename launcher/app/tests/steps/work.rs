@@ -194,6 +194,20 @@ pub fn shortcuts(ui: &mut Ui) {
     assert_eq!(opened(ui), Vec::<String>::new());
     assert!(ui.toast().contains("does nothing"), "{}", ui.toast());
 
+    // Nobody looked at the scripts of this project yet.
+    *ui.plugin.scripts.lock().unwrap() = vec!["just first"];
+    ui.ran();
+    let gravel = navgator_demo::id("acorn/gravel").to_string();
+    ui.hide(true);
+    ui.request(doing("hands:just first", &gravel));
+    ui.settle();
+    let ran = ui.ran();
+    ui.plugin.scripts.lock().unwrap().clear();
+    ui.request(doing("hands:no such", &gravel));
+    ui.settle();
+    assert_eq!(ran, ["just first gravel"], "once");
+    assert!(ui.toast().contains("does nothing") && ui.ran().is_empty());
+
     // The menu of actions records one.
     ui.fresh();
     ui.with(|shell, window, cx| {

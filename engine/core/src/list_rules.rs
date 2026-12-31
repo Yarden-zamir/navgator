@@ -189,7 +189,7 @@ mod tests {
     #[test]
     fn the_strongest_reason_says_why_an_item_is_hidden() {
         let mut clone = Item::new(ItemId::path("/c/tide"), "repo", "tide");
-        clone.same_as = vec!["git:x/tide".to_string()];
+        clone.same_as = vec!["git:x/tide".into()];
         let mut page = clone.clone();
         (page.id, page.tier) = (ItemId::new("github:x/tide"), Tier::Mine);
         let rule = |when: &str, hide| Rule { when: when.to_string(), hide, ..Rule::default() };

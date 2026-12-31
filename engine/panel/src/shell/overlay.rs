@@ -1,10 +1,11 @@
 //! What can lie above the panes, and how it opens and closes.
 
-use super::{runs::Job, Form, Menu, Page, Presets, Shell};
+use super::{Form, Menu, Page, Presets, Question, Shell};
 use gpui::{point, px, App, Context, Entity, Window};
 use gpui_component::input::InputState;
 use navgator_core::{
     command::{Chord, Command},
+    flow::Job,
     item::Item,
     problem::Problem,
 };
@@ -29,7 +30,7 @@ pub enum Overlay {
     Themes(String),
     Form(Box<Form>),
     /// Ask before something that cannot be undone.
-    Confirm(Vec<Job>),
+    Confirm(Question),
     /// The run with this number.
     Progress(u64),
     Problem(Failure),
@@ -57,6 +58,7 @@ impl Overlay {
         match self {
             Self::Form(_) | Self::Progress(_) | Self::Settings(_) => true,
             Self::Menu(menu) => menu.editor().is_some(),
+            Self::Confirm(question) => question.has_form(),
             _ => false,
         }
     }
@@ -105,6 +107,9 @@ impl Shell {
         if stays {
             self.apply_focus(window, cx);
             return cx.notify();
+        }
+        if self.form_again(window, cx) {
+            return;
         }
         // The work goes on; its result comes as a message.
         self.close(window, cx);
@@ -164,16 +169,6 @@ impl Shell {
             _ => {}
         }
         cx.notify();
-    }
-
-    /// The user said yes.
-    pub(super) fn confirm(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(Overlay::Confirm(jobs)) =
-            self.overlay.take_if(|it| matches!(it, Overlay::Confirm(_)))
-        {
-            self.close(window, cx);
-            self.run_jobs(jobs, window, cx);
-        }
     }
 
     pub(super) fn show_themes(&mut self, window: &mut Window, cx: &mut Context<Self>) {

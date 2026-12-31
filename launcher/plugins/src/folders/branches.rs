@@ -94,7 +94,7 @@ pub fn search(
 
 /// What two clones of one repo have in common.
 fn same(repo: &Item) -> &str {
-    let name = repo.same_as.first().map(String::as_str);
+    let name = repo.same_as.first().map(|name| &**name);
     name.unwrap_or(repo.id.as_str())
 }
 

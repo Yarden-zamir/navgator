@@ -3,10 +3,7 @@
 use super::address;
 use crate::{git::read::Repo, paths};
 use serde_json::Value;
-use std::{
-    io::Read,
-    path::{Path, PathBuf},
-};
+use std::path::{Path, PathBuf};
 
 /// No manifest is larger.
 const LARGEST: u64 = 1 << 20;
@@ -42,10 +39,7 @@ pub fn on_default_branch(checkout: &Path) -> bool {
 }
 
 fn read(file: &Path) -> Option<String> {
-    let mut text = String::new();
-    let file = paths::open(file).ok()?;
-    file.take(LARGEST).read_to_string(&mut text).ok()?;
-    Some(text)
+    paths::text(file, LARGEST).ok()
 }
 
 fn package_json(text: &str) -> Option<String> {

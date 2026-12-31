@@ -144,7 +144,8 @@ fn the_host_follows_the_disk() {
     let main = bare.join("main");
     desk.write(main.join("deep/er/new.txt"), "");
     wait("an edit deep inside", || mac.is_dirty(&main));
-    assert!(!mac.is_dirty(&tree), "only that one");
+    // A look while git still made it can have said so, and not for long.
+    wait("only that one", || !mac.is_dirty(&tree));
     let clone = desk.clone_of("ferry/kettle");
     wait("a new owner with a new repo", || mac.has(&clone));
     desk.remove(&tree);

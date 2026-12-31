@@ -22,7 +22,8 @@ pub use menu::Menu;
 pub use overlay::{Failure, Overlay};
 pub use panel::{Lead, Toast};
 pub use presets::Presets;
-pub use runs::{Job, Run};
+pub use runs::{Question, Run};
+
 pub use settings::{Page, Section};
 pub use state::Saved;
 
@@ -144,6 +145,13 @@ enum Caller {
     Make(u64, Answer),
 }
 
+/// What to do with an item once the plugins looked at it.
+enum Opens {
+    /// What Enter does, for a shell that waits.
+    First(Answer),
+    Named(Doing),
+}
+
 pub struct Shell {
     host: Arc<Host>,
     config: Arc<Config>,
@@ -184,8 +192,8 @@ pub struct Shell {
     caller: Option<Caller>,
     /// The next key is a shortcut for this.
     records: Option<Doing>,
-    /// What shells asked to open, until the plugins know what fits.
-    opening: BTreeMap<u64, (Arc<Item>, Answer)>,
+    /// What waits until the plugins know what they can do with an item.
+    opening: BTreeMap<u64, (Arc<Item>, Opens)>,
     /// The app ends as soon as its runs have.
     quitting: bool,
     counter: u64,
@@ -390,7 +398,9 @@ impl Shell {
     /// before, and a yes would be for something else.
     fn end_old_questions(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let old = match &self.overlay {
-            Some(Overlay::Confirm(jobs)) => jobs.iter().any(|job| job.action.plugin == user::ID),
+            Some(Overlay::Confirm(question)) => {
+                question.flows.iter().any(|flow| flow.job().action.plugin == user::ID)
+            }
             Some(Overlay::Menu(menu)) => menu.has_old_actions(),
             _ => false,
         };

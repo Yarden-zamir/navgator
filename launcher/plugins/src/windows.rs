@@ -162,7 +162,7 @@ fn open_windows() -> Vec<Item> {
             let mut one = item(format!("{PREFIX}{pid}:{number}"), WINDOW, shown, "\u{f2d0}");
             if let Some(bundle) = &bundle {
                 one.icon = Some(Icon::App(bundle.clone()));
-                one.on = vec![format!("app:{bundle}")];
+                one.on = vec![format!("app:{bundle}").into()];
             }
             one.tier = Tier::Here;
             one.about = Some(name.clone());

@@ -10,7 +10,7 @@ Everything can be done from the keyboard, and nobody has to learn the keys befor
 
 ## Requirements
 
-1. Every control is bound to a command or an action and shows its key from one table. A change in `[keys]` changes the control, the menus, the footer and the hints at once.
+1. Every control is bound to a command or an action and shows its key from one table. A change in `[keys]` changes the control, the menus, the footer and the hints at once. An action has its id there, or `plugin:id`, which it needs where its id is that of a command.
 2. No two commands have one key in one place.
 3. Holding Cmd, Control or Option shows the keys that use it, at once, in place and in the footer. Release hides them. The modifier of the hotkey counts after its release.
 4. A hint shows only a key that works where it stands.

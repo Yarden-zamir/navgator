@@ -5,7 +5,7 @@ pub fn age(now: i64, then: i64) -> String {
     const MINUTE: i64 = 60;
     const HOUR: i64 = 60 * MINUTE;
     const DAY: i64 = 24 * HOUR;
-    let seconds = (now - then).max(0);
+    let seconds = now.saturating_sub(then).max(0);
     let (unit, name) = match seconds {
         _ if seconds < MINUTE => return "now".to_string(),
         _ if seconds < HOUR => (MINUTE, "m"),
@@ -38,5 +38,6 @@ mod tests {
         ] {
             assert_eq!(age(1_000_000_000, 1_000_000_000 - seconds), text);
         }
+        assert!(age(100 * day, i64::MIN).ends_with('y'), "a plugin can send any number");
     }
 }

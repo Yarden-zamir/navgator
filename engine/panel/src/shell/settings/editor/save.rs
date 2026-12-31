@@ -7,11 +7,12 @@ use crate::shell::{
 };
 use gpui::{App, Context};
 use navgator_core::{
-    command::{Bound, Chord, Command},
+    command::{Bound, Chord},
     config::{change::Now, Config},
     host::Host,
+    name::ActionName,
     problem::Problem,
-    rebind, starter,
+    rebind, starter, user,
     world::Place,
 };
 use serde_json::{json, Map, Value};
@@ -139,11 +140,11 @@ impl Editor {
             let keys = here.as_array().into_iter().flatten().filter(|key| !there.contains(key));
             keys.filter_map(|key| key.as_str()?.parse::<Chord>().ok()).collect::<Vec<_>>()
         };
-        let bound = Bound::Action(id.to_string());
+        let bound = Bound::Action(ActionName::short(user::ID, id));
         for chord in only_in(&self.had, &field.value) {
             // Somebody else may have the key by now.
             let keymap = now.config.keymap().unwrap_or_default();
-            if keymap.chords(&bound).contains(&&chord) {
+            if keymap.chords_that(|has| has.fits(user::ID, id)).contains(&&chord) {
                 now.keys(|keys| rebind::unbind(keys, &chord, &bound));
             }
         }
@@ -167,7 +168,7 @@ pub(in crate::shell::settings) fn remove(
         now.list(list)?.remove(place);
         let id = was["id"].as_str().filter(|id| !id.is_empty() && list == "actions");
         if let Some(id) = id {
-            now.keys(|keys| keys.retain(|_, have| have != id));
+            now.keys(|keys| keys.retain(|_, have| !Bound::from(have.as_str()).fits(user::ID, id)));
         }
         Ok(())
     })
@@ -176,8 +177,7 @@ pub(in crate::shell::settings) fn remove(
 /// An id that nothing else has which a key can be bound to.
 fn free_id(config: &Config, name: &str) -> String {
     let taken = |id: &str| {
-        id == "off"
-            || Command::ALL.iter().any(|command| command.id() == id)
+        !matches!(Bound::from(id), Bound::Action(_))
             || config.actions.iter().any(|one| one.id == id)
             || config.previews.iter().any(|one| one.id == id)
     };

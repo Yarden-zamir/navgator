@@ -12,7 +12,8 @@ pub use crate::base::Base;
 use crate::{
     command::Command,
     doc::Doc,
-    item::{Icon, Item, ItemId},
+    item::{Icon, Item, ItemId, Name},
+    name::ActionName,
     popup,
     problem::Problem,
     secret::Secret,
@@ -324,7 +325,7 @@ pub struct Action {
     pub hint: String,
     /// Run it for this item instead. The host fills it in.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub on: Option<ItemId>,
+    pub on: Option<Name>,
     /// Run this one first, for what it needs. The host fills it in.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub via: Option<Box<Action>>,
@@ -351,6 +352,16 @@ impl Action {
 
     pub fn of(self, plugin: &str) -> Self {
         Self { plugin: plugin.to_string(), ..self }
+    }
+
+    /// The name that no other action has.
+    pub fn name(&self) -> ActionName {
+        ActionName::whole(&self.plugin, &self.id)
+    }
+
+    /// The same action, maybe with other values or for another item.
+    pub fn is(&self, other: &Self) -> bool {
+        (&self.plugin, &self.id) == (&other.plugin, &other.id)
     }
 
     pub fn rank(self, rank: i32) -> Self {

@@ -166,7 +166,7 @@ pub fn clone(full: &str) -> Item {
     Item {
         prefix: Some(format!("{owner}/")),
         parent: Some(self::owner(owner).id),
-        same_as: vec![format!("git:github.com/{full}")],
+        same_as: vec![format!("git:github.com/{full}").into()],
         facts: values([("layout", "clone"), ("branch", "main")]),
         ..on_disk(&format!("/code/{full}"), kind::REPO)
     }

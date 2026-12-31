@@ -92,7 +92,7 @@ impl Texts {
     fn item(&self, path: &Path) -> Option<Item> {
         let about =
             fs::metadata(path).ok().filter(|about| about.is_file() && about.len() < LARGEST)?;
-        let text = fs::read_to_string(path).ok()?;
+        let text = paths::text(path, LARGEST).ok()?;
         let (head, body) = split(&text);
         let stem = path.file_stem()?.to_string_lossy();
         let own = head.lines().find_map(|line| line.strip_prefix("name:"));
@@ -222,7 +222,7 @@ impl Plugin for Texts {
         }
         let path = item.and_then(|item| item.path.as_deref());
         let text = path.ok_or_else(unknown).and_then(|path| {
-            fs::read_to_string(path)
+            paths::text(path.as_ref(), LARGEST)
                 .map_err(|error| Problem::new("The file is gone").because(error))
         });
         sink.finish(text.map(|text| match action {

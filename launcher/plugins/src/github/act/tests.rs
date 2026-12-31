@@ -11,7 +11,7 @@ const STARS: &str = "user/starred/acorn/tidepool";
 
 fn item(local: bool) -> Item {
     Item {
-        same_as: vec!["git:github.com/acorn/tidepool".to_string()],
+        same_as: vec!["git:github.com/acorn/tidepool".into()],
         path: local.then(|| "/code/tidepool".to_string()),
         ..Item::new(ItemId::new("x"), kind::REPO, "tidepool")
     }
@@ -68,7 +68,7 @@ fn a_pull_request_or_an_issue_becomes_a_worktree() {
         let outcome = room.act(Some(&item(true)), id, &values([(NUMBER, text)]))?;
         // It is for the repo, whatever it began with.
         let Some(Effect::Action(then)) = outcome.then else { panic!("git goes on") };
-        assert_eq!(then.on, Some(ItemId::new("git:github.com/acorn/tidepool")));
+        assert_eq!(then.on, Some("git:github.com/acorn/tidepool".into()));
         Ok::<_, Problem>(Some(Effect::Action(Box::new(Action { on: None, ..*then }))))
     };
     for text in ["4", "#4", "https://github.com/acorn/tidepool/pull/4", "#4 Moon 7"] {
@@ -156,7 +156,7 @@ fn the_form_knows_the_accounts_and_what_is_wrong() {
     });
     room.list(json!({"show": ["mine"]}));
     let mut near = item(false);
-    near.same_as = vec!["git:github.com/ferry/gate".to_string()];
+    near.same_as = vec!["git:github.com/ferry/gate".into()];
     assert_eq!(first(Some(&near)), ("owner".to_string(), "Ferry".to_string()));
 
     for (name, template, wrong) in [

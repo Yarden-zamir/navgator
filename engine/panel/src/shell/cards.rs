@@ -2,7 +2,7 @@
 
 use super::{
     form::recorder,
-    runs::{told, Job},
+    runs::{told, Question},
     Failure, Menu, Shell,
 };
 use crate::{
@@ -22,7 +22,6 @@ use navgator_core::{
     command::{Bound, Chord, Command, Where},
     user,
 };
-use std::collections::BTreeMap;
 
 /// What some keys do, and the keys.
 type KeyLine = (String, Vec<Chord>);
@@ -204,11 +203,12 @@ impl Shell {
     }
 
     /// What cannot be undone, for one item or for several.
-    pub(super) fn confirm_card(&self, jobs: &[Job], cx: &mut Context<Self>) -> AnyElement {
-        let label = jobs[0].action.label.clone();
-        let (width, note, yes) = match jobs {
-            [job] => (30., job.name(), label.clone()),
-            _ => (34., format!("{} items", jobs.len()), format!("{label}: all {}", jobs.len())),
+    pub(super) fn confirm_card(&self, question: &Question, cx: &mut Context<Self>) -> AnyElement {
+        let flows = &question.flows[..];
+        let label = flows[0].job().action.label.clone();
+        let (width, note, yes) = match flows {
+            [flow] => (30., flow.job().name(), label.clone()),
+            _ => (34., format!("{} items", flows.len()), format!("{label}: all {}", flows.len())),
         };
         Dialog::new(label, width)
             .note(note)
@@ -219,7 +219,7 @@ impl Shell {
                     .overflow_y_scroll()
                     .track_scroll(&self.overlay_scroll)
                     .down(0.25)
-                    .children(told(jobs)),
+                    .children(told(flows)),
             )
             .footer(div().flex_1())
             .footer(leave("Cancel"))
@@ -250,12 +250,15 @@ impl Shell {
             let said = &first.messages[first.messages.len().saturating_sub(LINES)..];
             let lines = div().rest().code().small(ui);
             let lines = lines.when(said.is_empty(), |lines| lines.child("Working"));
-            (first.job.name(), lines.children(said.iter().map(|line| div().child(line.clone()))))
+            (
+                first.flow.job().name(),
+                lines.children(said.iter().map(|line| div().child(line.clone()))),
+            )
         };
         let stop = Button::new("stop", "Stop", Kind::Plain)
             .on_click(cx.listener(|this, _, window, cx| this.stop_shown(window, cx)));
         let body = div().p(rems(0.9)).flex().gap(rems(0.6)).child(spinner("progress", cx));
-        let card = Dialog::new(first.job.action.label.clone(), 34.)
+        let card = Dialog::new(first.flow.job().action.label.clone(), 34.)
             .note(note)
             .child(body.child(says))
             .footer(div().flex_1())
@@ -343,19 +346,9 @@ impl Shell {
         })
     }
 
-    /// What the actions with a key are called, by their ids.
-    fn action_names(&self) -> BTreeMap<String, String> {
-        let brought = self.host.brings().into_values().flat_map(|brings| brings.actions);
-        // Those of the config are known also when they are for other items.
-        let own = self.config.actions.iter().filter(|one| !one.label.is_empty());
-        let own = own.map(|one| (one.id.clone(), one.label.clone()));
-        let here = self.actions.iter().map(|one| (one.id.clone(), one.label.clone()));
-        brought.chain(own).chain(here).collect()
-    }
-
     /// Every key with what it does, by the place where it works.
     pub fn listed_keys(&self, cx: &App) -> Vec<(&'static str, Vec<KeyLine>)> {
-        let names = self.action_names();
+        let brings = self.host.brings();
         let keymap = &Ui::get(cx).keymap;
         let places =
             [Where::Always, Where::List, Where::Preview, Where::Menu, Where::Form, Where::Settings];
@@ -366,16 +359,19 @@ impl Shell {
                 let name = match bound {
                     // The first and the last one say it for all.
                     Bound::Command(Command::Tab1 | Command::Tab9) => {
-                        "Go to a preview by its number"
+                        "Go to a preview by its number".to_string()
                     }
                     Bound::Command(command) if Command::TABS.contains(command) => continue,
-                    Bound::Command(command) => command.title(),
-                    Bound::Action(id) => names.get(id).unwrap_or(id),
+                    Bound::Command(command) => command.title().to_string(),
                     Bound::Off => continue,
+                    Bound::Action(action) => match action.find(&self.actions) {
+                        Some(here) => here.label.clone(),
+                        None => recorder::name_of(&self.host, &brings, bound),
+                    },
                 };
                 match lines.iter_mut().find(|(have, _)| *have == name) {
                     Some((_, chords)) => chords.push(chord.clone()),
-                    None => lines.push((name.to_string(), vec![chord.clone()])),
+                    None => lines.push((name, vec![chord.clone()])),
                 }
             }
             if place == Where::Preview {

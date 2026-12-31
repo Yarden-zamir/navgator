@@ -61,7 +61,7 @@ fn item_of(port: u16, folder: &Path) -> Item {
     item.url = Some(url.clone());
     // It runs on this Mac, in a folder of the user.
     item.site = Some(Site { url, trusted: true });
-    item.on = vec![format!("path:{}", folder.display())];
+    item.on = vec![format!("path:{}", folder.display()).into()];
     item.about = Some(format!("Runs in {}", paths::show(folder)));
     item.facts.insert("port".to_string(), port.to_string());
     item.state = Some(State { tone: Tone::Good, text: "running".to_string() });
@@ -94,19 +94,24 @@ impl Plugin for Dev {
         let steady = self.steady.held().clone();
         let running = steady.map_or_else(|| self.servers.running(&home), Ok);
         let cancel = sink.cancel.clone();
+        // Nobody follows them for a command, and there someone waits.
+        let quick = self.steady.held().is_none();
+        let patience = if quick { servers::SHORT } else { servers::PATIENCE };
         sink.list(running.map(|running| {
             let mut known = self.pages.held().clone();
             known.retain(|server, _| running.contains(server));
-            let mut items = Vec::new();
-            for server in running {
-                let (port, folder) = &server;
-                let page = known.get(&server).copied();
-                let page = page.unwrap_or_else(|| self.servers.is_page(*port, &cancel));
-                if page {
-                    items.push(item_of(*port, folder));
-                }
-                known.insert(server, page);
-            }
+            let new = running.iter().filter(|server| !known.contains_key(*server));
+            let new = new.cloned().collect::<Vec<_>>();
+            let ports = new.iter().map(|(port, _)| *port).collect::<Vec<_>>();
+            // After a short wait, one that said nothing is asked again.
+            let answers = new.into_iter().zip(servers::pages(&ports, patience, &cancel));
+            known.extend(
+                answers.filter_map(|(server, page)| {
+                    Some((server, page.or((!quick).then_some(false))?))
+                }),
+            );
+            let pages = running.iter().filter(|server| known.get(*server) == Some(&true));
+            let items = pages.map(|(port, folder)| item_of(*port, folder)).collect();
             if !cancel.is_cancelled() {
                 *self.pages.held() = known;
             }

@@ -52,7 +52,7 @@ impl Shell {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let run = format!("{}:{}", action.plugin, action.id);
+        let run = action.name().to_string();
         self.records = Some(Doing { run, on: item.map(|item| item.id.to_string()) });
         let name = item.map(|item| format!("{} \u{b7} {}", action.label, item.name));
         let name = name.unwrap_or_else(|| action.label.clone());

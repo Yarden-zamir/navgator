@@ -19,7 +19,7 @@ impl Plugin for Unavailable {
 
 fn broken(path: &Path, problem: Problem) -> Arc<dyn Plugin> {
     // Preserve a valid id so a configured source gets the same diagnostic.
-    let table = fs::read_to_string(path.join("plugin.toml"))
+    let table = paths::text(&path.join("plugin.toml"), LARGEST)
         .ok()
         .and_then(|s| toml::from_str::<toml::Table>(&s).ok());
     let key = |k: &str| table.as_ref()?.get(k)?.as_str().map(str::to_owned);

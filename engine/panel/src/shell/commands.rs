@@ -1,6 +1,6 @@
 //! What each command does.
 
-use super::{menu::is_about_items, settings, Job, Menu, Overlay, PaneId, Section, Shell};
+use super::{menu::is_about_items, settings, Menu, Overlay, PaneId, Section, Shell};
 use crate::{
     choice::Pick,
     list::{EditKind, Line},
@@ -9,7 +9,8 @@ use crate::{
 };
 use gpui::{Context, Window};
 use navgator_core::{
-    command::Command, config::FILE, item::kind, plugin::Effect, problem::Problem, remote::Reply,
+    command::Command, config::FILE, flow::Job, item::kind, plugin::Effect, problem::Problem,
+    remote::Reply,
 };
 
 impl Shell {
@@ -296,7 +297,7 @@ impl Shell {
             Some(text) => self.copy_text(text.clone(), &text, cx),
             // It has no path, and people expect what they copied before.
             None if self.many.is_empty() && self.is_the_thing() => {
-                self.start_named("copy", window, cx)
+                self.start_named(&"copy".into(), window, cx)
             }
             None => self.copy_path(cx),
         }

@@ -54,10 +54,11 @@ impl Does {
         }
     }
 
-    fn bound(&self) -> Bound {
+    /// A key with this does it.
+    fn has(&self, bound: &Bound) -> bool {
         match self {
-            Self::Command(command) => Bound::Command(*command),
-            Self::Action(action, _) => Bound::Action(action.id.clone()),
+            Self::Command(command) => *bound == Bound::Command(*command),
+            Self::Action(action, _) => bound.fits(&action.plugin, &action.id),
         }
     }
 }
@@ -148,14 +149,14 @@ impl Ui {
     /// The key to show for a control. While modifiers are held, the key that
     /// uses them goes first.
     pub fn key(&self, does: &Does) -> Option<Chord> {
-        self.first(self.keymap.chords(&does.bound()))
+        self.first(self.keymap.chords_that(|bound| does.has(bound)))
     }
 
     /// The key that does it where these places count, the inner one first.
     pub fn key_within(&self, does: &Does, places: &[Where]) -> Option<Chord> {
-        let bound = does.bound();
-        let mut chords = self.keymap.chords(&bound);
-        chords.retain(|chord| self.keymap.reaches(places, chord, &bound));
+        let has = |bound: &Bound| does.has(bound);
+        let mut chords = self.keymap.chords_that(has);
+        chords.retain(|chord| self.keymap.at(places, chord).is_some_and(has));
         self.first(chords)
     }
 

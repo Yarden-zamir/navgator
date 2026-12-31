@@ -44,8 +44,8 @@ const SAVE_EVENT: Duration = Duration::from_secs(300);
 
 /// The shortest and the longest wait before the next look at one checkout.
 const SOON: Duration = Duration::from_secs(5);
-/// One more edit rarely makes a dirty checkout clean.
-const DIRTY: Duration = Duration::from_secs(60);
+/// Before the list hears the same again, and after a look that failed.
+const AGAIN: Duration = Duration::from_secs(60);
 const LATE: Duration = Duration::from_secs(300);
 const FAILED: Duration = Duration::from_secs(3_600);
 
@@ -223,7 +223,7 @@ impl Desk {
         // Once is enough: a source that does not listen has a reason.
         let new = plan.wrong.iter().filter(|(path, dirty)| {
             let have = self.told.get(path);
-            !have.is_some_and(|(have, at)| have == dirty && at.elapsed() < DIRTY)
+            !have.is_some_and(|(have, at)| have == dirty && at.elapsed() < AGAIN)
         });
         let new = new.cloned().collect::<Vec<_>>();
         if new.is_empty() {
@@ -241,10 +241,12 @@ impl Desk {
         let last = self.paces.get(&task.path).filter(|pace| pace.changed == task.changed);
         let double = last.map(|pace| pace.gap * 2);
         let gap = match answer {
-            None => double.unwrap_or(DIRTY).clamp(DIRTY, FAILED),
-            Some((true, _)) => double.unwrap_or(DIRTY).clamp(DIRTY, LATE),
+            None => double.unwrap_or(AGAIN).clamp(AGAIN, FAILED),
             Some((false, true)) => SOON,
-            Some((false, false)) => double.unwrap_or(SOON).clamp(SOON, LATE),
+            // Also when it is dirty: the first look can come while git still
+            // writes the files of a new worktree. After that, one more edit
+            // rarely makes it clean.
+            Some(_) => double.unwrap_or(SOON).clamp(SOON, LATE),
         };
         let pace = Pace { ended: Instant::now(), gap, changed: task.changed };
         self.paces.insert(task.path, pace);
@@ -346,5 +348,20 @@ mod tests {
         assert_eq!((&*now, &*old), ("clone moved old edited", ""));
         busy.insert("/clone".to_string());
         assert_eq!(look(&paces, &busy).0, "moved old edited", "one looks at it");
+    }
+
+    // spec: docs/specs/freshness.md#6
+    #[test]
+    fn a_first_answer_is_checked_soon() {
+        let mut desk = Desk::new(Instant::now());
+        let mut look = |answer| {
+            desk.put_back(Task { path: "/tree".to_string(), changed: Some(NOW) }, answer);
+            desk.paces["/tree"].gap
+        };
+        assert_eq!(look(Some((true, true))), SOON, "git can be in the middle of it");
+        let gaps = [(); 8].map(|()| look(Some((true, false))));
+        assert!(gaps.is_sorted() && gaps[0] > SOON && gaps[7] == LATE, "{gaps:?}");
+        assert_eq!(look(Some((false, true))), SOON);
+        assert!(look(None) >= AGAIN, "what fails is no hurry");
     }
 }
