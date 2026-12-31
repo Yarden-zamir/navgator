@@ -307,7 +307,8 @@ impl Filled for Editor {
             // is for all items.
             let when = when.filter(|field| !field.is_missing(cx));
             let (catalog, now) = (self.host.catalog(), self.host.world().now());
-            self.matches = when.map(|field| list::rule_matches(&catalog, &field.text(cx), now, 4));
+            self.matches =
+                when.map(|field| list::rule_matches(&catalog, &field.text(cx).into(), now, 4));
             self.try_soon(cx);
             if let Edit::Plugin(id) = &self.edit {
                 let config = self.host.config();
@@ -364,7 +365,7 @@ impl Filled for Editor {
         // What the answer said counts, not what is true by now.
         match self.looked.get(&id) {
             None => cx.emit(EditorEvent::Sources),
-            Some(entry) if entry.hidden => {
+            Some(entry) if entry.hidden.is_some() => {
                 // The word of the user is stronger than every rule.
                 match self.edits.hide(&format!("Always show {name}"), &id, Some(false)) {
                     Ok(()) => self.say(format!("{name} shows from now on"), cx),

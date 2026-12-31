@@ -24,7 +24,7 @@ use navgator_core::{
         Values, SOURCE,
     },
     problem::Problem,
-    query::Query,
+    query::{Key, Query},
     sync::Held,
 };
 use navgator_product::{flag, kind};
@@ -100,7 +100,7 @@ impl Folders {
 fn asks_for_changes(text: &str) -> bool {
     let query = Query::parse(text);
     let mut terms = query.terms.iter();
-    terms.any(|term| term.test.asks("is:", flag::DIRTY))
+    terms.any(|term| term.test.asks(&Key::Is, flag::DIRTY))
 }
 
 impl Known {

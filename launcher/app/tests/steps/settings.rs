@@ -564,7 +564,7 @@ pub fn rules(_: &mut Ui) {
     page.keys("enter");
     assert!(!page.lists("gull"));
     let rule = page.config().rules[1].clone();
-    assert_eq!((&*rule.when, rule.hide), ("@harbor-labs", Some(true)));
+    assert_eq!((&**rule.when.text(), rule.hide), ("@harbor-labs", Some(true)));
 
     // It becomes one that marks, and a rule without an effect is none.
     page.keys("enter tab right enter");
@@ -923,7 +923,7 @@ pub fn same_entry(_: &mut Ui) {
     page.saved_elsewhere(&CONFIG.replacen("[[rules]]", first, 1), false);
     page.keys("cmd-backspace");
     let left = page.config().rules.iter().map(|rule| rule.when.clone()).collect::<Vec<_>>();
-    assert_eq!(left, ["@acorn"]);
+    assert_eq!(left, ["@acorn".into()]);
 }
 
 /// Without the entry, or with two of them, nothing is written.

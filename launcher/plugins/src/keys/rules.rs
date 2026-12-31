@@ -3,7 +3,7 @@
 
 use navgator_core::{
     item::Item,
-    query::{Query, Test},
+    query::{Key, Query, Test},
 };
 
 /// What ships. All that writes a sign by itself is hidden, and all else shows.
@@ -51,15 +51,15 @@ impl Rules {
     }
 
     /// Whether some rule asks for this, so that nobody looks it up for nothing.
-    pub fn ask(&self, wanted: &str) -> bool {
+    pub fn ask(&self, wanted: &Key) -> bool {
         let mut terms = self.0.iter().flat_map(|(_, query)| &query.terms);
         terms.any(|term| matches!(&term.test, Test::Says { key, .. } if key == wanted))
     }
 
     pub fn ask_for_the_board(&self) -> bool {
         let mut terms = self.0.iter().flat_map(|(_, query)| &query.terms);
-        let has = |test: &Test| test.asks("is:", "built-in") || test.asks("is:", "external");
-        self.ask("keyboard:") || terms.any(|term| has(&term.test))
+        let has = |test: &Test| test.asks(&Key::Is, "built-in") || test.asks(&Key::Is, "external");
+        self.ask(&Key::Fact("keyboard".to_string())) || terms.any(|term| has(&term.test))
     }
 }
 

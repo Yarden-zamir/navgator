@@ -375,6 +375,41 @@ fn only_a_near_source_is_always_asked() {
     assert_eq!(scene.names(), ["reef", "shell", "whale"]);
 }
 
+// spec: docs/specs/search.md#10
+#[test]
+fn a_search_goes_beyond_the_lists_when_it_says_enough() {
+    let mut near = fake("near", &["shell"]);
+    (near.info.near, near.info.on_request) = (true, vec!["is:dirty".to_string()]);
+    let config = format!("{ONE}[[sources]]\nplugin = \"near\"\n");
+    let scene = Scene::new(&config, [fake("fake", &["reef"]), near]);
+    for (text, here, far, close) in [
+        ("whale", 7, Some("whale"), Some("whale")),
+        ("whale", 8, None, Some("whale")),
+        ("wh", 0, None, None),
+        ("a b", 0, Some("a b"), Some("a b")),
+        ("wh !ale", 0, None, None),
+        ("@a", 0, Some("@a"), Some("@a")),
+        ("in:near", 8, None, Some("in:near")),
+        ("!in:near", 0, None, None),
+        ("#a", 0, None, None),
+        // A question of its own, whatever else there is.
+        ("whale is:dirty", 8, Some("is:dirty"), Some("is:dirty")),
+    ] {
+        scene.fakes.iter().for_each(|fake| fake.looks.held().clear());
+        scene.host.look_beyond(text, here);
+        scene.work();
+        let asked = scene.fakes.iter().map(|fake| {
+            let looks = fake.looks.held();
+            looks.first().and_then(|scan| scan.search.clone())
+        });
+        assert_eq!(
+            asked.collect::<Vec<_>>(),
+            [far, close].map(|one| one.map(str::to_string)),
+            "{text}"
+        );
+    }
+}
+
 #[test]
 fn a_far_find_leaves_when_only_near_sources_are_asked() {
     let mut near = fake("near", &["shell"]);
@@ -969,7 +1004,7 @@ fn a_rule_with_a_time_counts_from_now() {
             scene.host.refresh_plugin("fake");
             scene.work();
             let list = scene.host.catalog();
-            (list.version, list.entries[0].hidden)
+            (list.version, list.entries[0].hidden.is_some())
         };
         let (before, hidden) = list();
         assert!(!hidden);

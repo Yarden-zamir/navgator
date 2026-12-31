@@ -13,7 +13,7 @@ use navgator_core::{
     item::{Icon, Item, ItemId, Tier},
     plugin::{Action, Batch, Effect, Hand, Outcome, Sink},
     problem::Problem,
-    query::{Query, Test},
+    query::{Key, Query, Test},
 };
 use serde_json::{json, Value};
 
@@ -39,7 +39,7 @@ pub(crate) fn item(id: String, kind: &str, name: &str, sign: &str) -> Item {
 /// The words of a search, and whether it is for this plugin alone.
 fn asked(text: &str, plugin: &str) -> (String, bool) {
     let query = Query::parse(text);
-    let only = query.terms.iter().any(|term| !term.not && term.test.asks("in:", plugin));
+    let only = query.terms.iter().any(|term| !term.not && term.test.asks(&Key::In, plugin));
     let words = query.terms.iter().filter_map(|term| match &term.test {
         Test::Text { text, .. } if !term.not => Some(text.as_str()),
         _ => None,

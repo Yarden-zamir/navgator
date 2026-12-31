@@ -8,7 +8,7 @@ use super::{
 };
 use navgator_core::{
     plugin::{Batch, Sink},
-    query::{Op, Query, Test},
+    query::{Key, Op, Query, Test},
 };
 use serde_json::json;
 use std::thread;
@@ -34,8 +34,8 @@ fn words(query: &Query) -> Option<(String, Vec<String>)> {
                     false => text.clone(),
                 });
             }
-            Test::Says { key, values, .. } if key == "@" => owners.extend(values.clone()),
-            Test::Says { key, op: Op::Is, values } if key == "lang:" => {
+            Test::Says { key: Key::Above, values, .. } => owners.extend(values.iter().cloned()),
+            Test::Says { key: Key::Fact(fact), op: Op::Is, values } if fact == "lang" => {
                 words.extend(values.iter().map(|lang| format!("language:\"{lang}\"")));
             }
             // The list itself applies the rest.

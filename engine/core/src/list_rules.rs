@@ -1,24 +1,13 @@
-//! Rule inspection helpers for settings: live match counts and why an item is
-//! hidden.
+//! What the settings say about rules: what each one finds, and which others would
+//! make the list shorter.
 
 use crate::{
-    catalog::{Catalog, Entry, Mark, Marks},
+    catalog::{Catalog, Entry},
     config::Rule,
-    item::{flag, ItemId},
-    query::Query,
+    item::flag,
+    query::Filter,
 };
 use std::{cmp::Reverse, collections::BTreeMap};
-
-/// Why an item is currently hidden from the default list.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum HiddenReason {
-    /// The user hid this item directly.
-    UserMark,
-    /// A config rule hid this item.
-    Rule { when: String },
-    /// Something above it is hidden: its name.
-    Below(String),
-}
 
 /// What a search finds, for a rule that the user writes.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -41,10 +30,9 @@ fn matches<'a>(entries: impl Iterator<Item = &'a Entry>, most: usize) -> Matches
 }
 
 /// The items that `when` finds, with the names of the first `most`.
-pub fn rule_matches(catalog: &Catalog, when: &str, now: i64, most: usize) -> Matches {
-    let query = Query::parse(when);
+pub fn rule_matches(catalog: &Catalog, when: &Filter, now: i64, most: usize) -> Matches {
     let entries = catalog.entries.iter();
-    let found = entries.filter(|entry| query.matches(&entry.item, now));
+    let found = entries.filter(|entry| when.matches(&entry.item, now));
     matches(found, most)
 }
 
@@ -68,14 +56,14 @@ pub fn suggest_rules(
     /// An owner with fewer items is in nobody's way.
     const MANY: usize = 5;
     const OWNERS: usize = 3;
-    let ideas = ideas.iter().map(|(label, when)| (label.to_string(), when.to_string()));
+    let ideas = ideas.iter().map(|(label, when)| (label.to_string(), Filter::from(when)));
     let mut ideas = ideas.collect::<Vec<_>>();
 
     // Whole owners that the user only watches from far away.
     let mut owners = BTreeMap::<&str, usize>::new();
     for Entry { item, hidden, .. } in &catalog.entries {
         let far = item.is(flag::REMOTE) && !item.is(flag::MINE) && item.opened.is_none();
-        if let Some(prefix) = item.prefix.as_deref().filter(|_| far && !hidden) {
+        if let Some(prefix) = item.prefix.as_deref().filter(|_| far && hidden.is_none()) {
             *owners.entry(prefix.trim_end_matches('/')).or_default() += 1;
         }
     }
@@ -84,17 +72,16 @@ pub fn suggest_rules(
     owners.sort_by_key(|(_, count)| Reverse(*count));
     ideas.extend(owners.into_iter().take(OWNERS).map(|(owner, _)| {
         let label = format!("Hide what is only on the web from {owner}");
-        (label, format!("@{owner} is:remote"))
+        (label, format!("@{owner} is:remote").into())
     }));
 
-    let known = |when: &str| rules.iter().any(|rule| rule.when.trim() == when);
+    let known = |when: &Filter| rules.iter().any(|rule| rule.when.text().trim() == &**when.text());
     ideas
         .into_iter()
         .filter(|(_, when)| !known(when))
         .map(|(label, when)| {
-            let query = Query::parse(&when);
-            let shown = catalog.entries.iter().filter(|entry| !entry.hidden);
-            let hides = shown.filter(|entry| query.matches(&entry.item, now));
+            let shown = catalog.entries.iter().filter(|entry| entry.hidden.is_none());
+            let hides = shown.filter(|entry| when.matches(&entry.item, now));
             Suggested {
                 label,
                 hides: matches(hides, 4),
@@ -105,37 +92,12 @@ pub fn suggest_rules(
         .collect()
 }
 
-/// Explain why `id` is hidden, or `None` if it is visible.
-///
-/// Mirrors [`crate::catalog::build`]: user marks override rules, and later
-/// matching rules override earlier ones.
-pub fn why_hidden(
-    catalog: &Catalog,
-    id: &ItemId,
-    marks: &Marks,
-    rules: &[Rule],
-    now: i64,
-) -> Option<HiddenReason> {
-    if let Some(hidden) = Mark::of(&catalog.names(id), marks).hidden {
-        return hidden.then_some(HiddenReason::UserMark);
-    }
-    let entry = catalog.get(id)?;
-    let fits = |rule: &&Rule| Query::parse(&rule.when).matches(&entry.item, now);
-    let last = rules.iter().rev().filter(|rule| rule.hide.is_some()).find(fits);
-    if let Some(Rule { hide: Some(true), when, .. }) = last {
-        return Some(HiddenReason::Rule { when: when.clone() });
-    }
-    let parent = &catalog.entries[entry.parent?];
-    let below = entry.hidden && parent.hidden;
-    below.then(|| HiddenReason::Below(parent.item.name.clone()))
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::{
-        catalog::build,
-        item::{Item, Tier},
+        catalog::{build, Marks},
+        item::{Item, ItemId},
     };
 
     const DAY: i64 = 86_400;
@@ -166,7 +128,7 @@ mod tests {
             ("Hide old ones", "is:remote kind:repo !is:mine !is:starred changed:>90d"),
         ];
         let ideas = suggest_rules(&catalog(&[]), &[], &known, 0);
-        let told = ideas.iter().map(|idea| (idea.rule.when.as_str(), idea.hides.count));
+        let told = ideas.iter().map(|idea| (&**idea.rule.when.text(), idea.hides.count));
         // Nothing for what finds nothing.
         assert!(told.eq([
             ("is:archived", 1),
@@ -179,35 +141,9 @@ mod tests {
         let rules = [ideas[0].rule.clone()];
         for (catalog, rules) in [(catalog(&[]), &rules[..]), (catalog(&rules), &[])] {
             let ideas = suggest_rules(&catalog, rules, &known, 0);
-            assert!(!ideas.iter().any(|idea| idea.rule.when == "is:archived"));
+            assert!(!ideas.iter().any(|idea| idea.rule.when == "is:archived".into()));
         }
-        let owner = rule_matches(&catalog(&rules), "@harbor", 0, 2);
+        let owner = rule_matches(&catalog(&rules), &"@harbor".into(), 0, 2);
         assert_eq!((owner.count, owner.names.len()), (6, 2));
-    }
-
-    // spec: docs/specs/list.md#8
-    #[test]
-    fn the_strongest_reason_says_why_an_item_is_hidden() {
-        let mut clone = Item::new(ItemId::path("/c/tide"), "repo", "tide");
-        clone.same_as = vec!["git:x/tide".to_string()];
-        let mut page = clone.clone();
-        (page.id, page.tier) = (ItemId::new("github:x/tide"), Tier::Mine);
-        let rule = |when: &str, hide| Rule { when: when.to_string(), hide, ..Rule::default() };
-        let hide = rule("tide", Some(true));
-        let by_rule = Some(HiddenReason::Rule { when: "tide".to_string() });
-        for (rules, mark, why) in [
-            (vec![], None, None),
-            (vec![hide.clone(), rule("in:code", None)], None, by_rule),
-            (vec![hide.clone(), rule("in:code", Some(false))], None, None),
-            (vec![hide], Some(false), None),
-            // Under the other name of the thing.
-            (vec![], Some(true), Some(HiddenReason::UserMark)),
-        ] {
-            let mark = Mark { hidden: mark, ..Mark::default() };
-            let marks = Marks::from([(page.id.clone(), mark)]);
-            let catalog = build([("code", &clone), ("github", &page)], &marks, &rules, 0);
-            assert_eq!(why_hidden(&catalog, &clone.id, &marks, &rules, 0), why, "{rules:?}");
-            assert_eq!(catalog.entries[0].hidden, why.is_some(), "the list says the same");
-        }
     }
 }

@@ -420,7 +420,8 @@ impl ListPane {
         }
         let is_copy = |at: &usize| self.is_copy(*at);
         row.because.filter(is_copy).or_else(|| {
-            let shows = |at: &usize| entry.hidden || !self.catalog.entries[*at].hidden;
+            let shows =
+                |at: &usize| entry.hidden.is_some() || self.catalog.entries[*at].hidden.is_none();
             let copies = entry.children.iter().copied().filter(is_copy).filter(shows);
             let last = copies.max_by_key(|at| self.item_of(*at).recent());
             last.filter(|_| entry.item.is(flag::HOLLOW))

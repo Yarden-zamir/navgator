@@ -18,7 +18,7 @@ use navgator_core::{
         Values,
     },
     problem::Problem,
-    query::{Op, Query, Test},
+    query::{Key, Op, Query, Test},
 };
 use navgator_product::kind;
 use serde::Deserialize;
@@ -143,8 +143,8 @@ impl Wanted {
             match term.test {
                 Test::Text { text, exact: true } => wanted.inside.push(text),
                 Test::Text { text, .. } => wanted.words.push(text),
-                Test::Says { key, op: Op::Is, values } if key == "ext:" => {
-                    wanted.ends.extend(values);
+                Test::Says { key, op: Op::Is, values } if key == Key::Fact("ext".to_string()) => {
+                    wanted.ends.extend(values.iter().cloned());
                 }
                 _ => {}
             }

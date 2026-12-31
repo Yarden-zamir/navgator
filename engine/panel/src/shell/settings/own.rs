@@ -52,7 +52,7 @@ impl Page {
                 Row::entry("actions", at, &entry, action.label.clone())
                     .sign("\u{f0e7}")
                     .icon(action.icon.as_deref().map(config::icon))
-                    .about(told(&action.run, action.open.as_ref(), &action.when))
+                    .about(told(&action.run, action.open.as_ref(), action.when.text()))
                     .words("action program")
                     .control(Control::Keys(keys.collect())),
             );
@@ -91,7 +91,7 @@ impl Page {
                 Row::entry("previews", at, &entry, preview.title.clone())
                     .sign("\u{f06e}")
                     .icon(preview.icon.as_deref().map(config::icon))
-                    .about(told(&preview.run, preview.site.as_ref(), &preview.when))
+                    .about(told(&preview.run, preview.site.as_ref(), preview.when.text()))
                     .words("preview tab website"),
             );
         }

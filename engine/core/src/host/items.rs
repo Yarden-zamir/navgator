@@ -394,7 +394,7 @@ impl Host {
     }
 
     /// Without `far`, only the plugins that answer in a moment look.
-    pub fn search_in(self: &Arc<Self>, text: &str, far: bool) {
+    pub(super) fn search_in(self: &Arc<Self>, text: &str, far: bool) {
         let plugins = self.all_plugins();
         let asks = |source: &Source| {
             let mut infos = plugins.iter().map(|(info, _)| info);

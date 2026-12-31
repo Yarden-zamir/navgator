@@ -42,13 +42,13 @@ fn say(preview: &mut PreviewSettings, level: &Level, rows: Option<Arrangement>) 
     let Level::Like(when) = level else {
         return preview.set(rows.unwrap_or_default());
     };
-    let at = preview.layouts.iter().position(|one| one.when == *when);
+    let at = preview.layouts.iter().position(|one| **one.when.text() == **when);
     let Some(rows) = rows else {
-        preview.layouts.extract_if(.., |one| one.when == *when).next();
+        preview.layouts.extract_if(.., |one| **one.when.text() == **when).next();
         return;
     };
     let at = at.unwrap_or_else(|| {
-        preview.layouts.push(Layout { when: when.clone(), ..Layout::default() });
+        preview.layouts.push(Layout { when: when.into(), ..Layout::default() });
         preview.layouts.len() - 1
     });
     preview.layouts[at].set(rows);
@@ -60,8 +60,10 @@ impl Host {
         let (own, name) = alike(item, &self.kind(&item.kind));
         // One that the user wrote for such items is as good as ours.
         let config = self.config();
-        let like = match config.preview.layout(item) {
-            Some(layout) if layout.when != own => (layout.when.clone(), layout.when.clone()),
+        let like = match config.preview.layout(item, self.world.now()) {
+            Some(layout) if **layout.when.text() != *own => {
+                (layout.when.to_string(), layout.when.to_string())
+            }
             _ => (own, name),
         };
         [
@@ -77,8 +79,8 @@ impl Host {
             return (Level::Item, own);
         }
         let preview = &self.config().preview;
-        match preview.layout(item) {
-            Some(layout) => (Level::Like(layout.when.clone()), layout.rows()),
+        match preview.layout(item, self.world.now()) {
+            Some(layout) => (Level::Like(layout.when.to_string()), layout.rows()),
             None => (Level::All, preview.rows()),
         }
     }
@@ -118,8 +120,8 @@ impl Host {
         }
         if *level == Level::All {
             // Several can fit, and each of them would hide the change.
-            while let Some(layout) = self.config().preview.layout(item) {
-                self.set_layout(item, &Level::Like(layout.when.clone()), None)?;
+            while let Some(layout) = self.config().preview.layout(item, self.world.now()) {
+                self.set_layout(item, &Level::Like(layout.when.to_string()), None)?;
             }
         }
         match rows {

@@ -1,6 +1,6 @@
 use super::*;
 use crate::{
-    catalog::{build, Mark, Marks},
+    catalog::{build, Hidden, Mark, Marks},
     config::Rule,
     item::{Item, Tier},
     memory::NOW,
@@ -103,7 +103,7 @@ fn a_typo_finds_what_it_is_close_to() {
 
 #[test]
 fn rules_and_groups_change_the_order() {
-    let boost = Rule { when: "docs".to_string(), boost: Some(5), ..Rule::default() };
+    let boost = Rule { when: "docs".into(), boost: Some(5), ..Rule::default() };
     let items = acorn();
     let catalog = build(items.iter().map(|item| ("code", item)), &Marks::new(), &[boost], 10_000);
     assert_eq!(draw(&catalog, &asking(""))[0], "tidepool-docs");
@@ -154,8 +154,9 @@ fn what_is_below_something_hidden_goes_with_it() {
     let hidden = catalog(&items, &marks);
     assert_eq!(draw(&hidden, &asking("")), ["lantern", "tidepool-docs", "barnacle"]);
     assert_eq!(draw(&hidden, &asking("moon"))[1], "  moon-phase", "a search finds it");
-    let why = why_hidden(&hidden, &ItemId::new("main"), &marks, &[], 0);
-    assert_eq!(why, Some(HiddenReason::Below("tidepool".to_string())));
+    let above = hidden.at(&ItemId::new("tidepool")).expect("it is there");
+    let why = &hidden.get(&ItemId::new("main")).expect("it is there").hidden;
+    assert_eq!(*why, Some(Hidden::Below(above)));
     marks.extend([hide("main", false)]);
     let mut ask = asking("");
     ask.open.insert(ItemId::new("tidepool"), true);

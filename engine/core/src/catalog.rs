@@ -6,13 +6,12 @@ use crate::{
     config::{self, Arrangement, Rule},
     item::{add_new, Item, ItemId, Tier},
     problem::Problem,
-    query::Query,
     rank::Index,
 };
 use serde::{Deserialize, Serialize};
 use std::{
     collections::{BTreeMap, HashMap},
-    sync::OnceLock,
+    sync::{Arc, OnceLock},
 };
 
 /// An item with its place in the list.
@@ -20,8 +19,8 @@ use std::{
 pub struct Entry {
     /// It knows its sources and what is above it.
     pub item: Item,
-    /// A rule or the user hides it. A search can still ask for it.
-    pub hidden: bool,
+    /// Why it is not in the list. A search can still ask for it.
+    pub hidden: Option<Hidden>,
     pub boost: i32,
     pub note: Option<String>,
     /// The user gave it its name.
@@ -31,6 +30,16 @@ pub struct Entry {
     pub children: Vec<usize>,
     /// What it is about, and what is about it.
     pub links: Vec<usize>,
+}
+
+/// What hides an item.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Hidden {
+    ByUser,
+    /// The rule with this `when`.
+    Rule(Arc<str>),
+    /// Its parent, in [`Catalog::entries`], is hidden.
+    Below(usize),
 }
 
 #[derive(Clone, Debug, Default)]
@@ -310,14 +319,13 @@ impl Catalog {
     }
 
     fn rule(&mut self, rules: &[Rule], now: i64) {
-        let rules = rules.iter().map(|rule| (Query::parse(&rule.when), rule)).collect::<Vec<_>>();
         for entry in &mut self.entries {
-            for (when, rule) in &rules {
-                if !when.matches(&entry.item, now) {
+            for rule in rules {
+                if !rule.when.matches(&entry.item, now) {
                     continue;
                 }
                 if let Some(hide) = rule.hide {
-                    entry.hidden = hide;
+                    entry.hidden = hide.then(|| Hidden::Rule(Arc::clone(rule.when.text())));
                 }
                 if let Some(nest) = rule.nest {
                     entry.item.aside = !nest;
@@ -340,12 +348,16 @@ impl Catalog {
     fn hide(&mut self, said: &BTreeMap<usize, Mark>) {
         // What is below something hidden goes with it, unless the user wants
         // to see it.
-        let mut open = self.roots.iter().map(|&at| (at, false)).collect::<Vec<_>>();
+        let mut open = self.roots.iter().map(|&at| (at, None)).collect::<Vec<_>>();
         while let Some((at, above)) = open.pop() {
             let entry = &mut self.entries[at];
             let chosen = said.get(&at).and_then(|mark| mark.hidden);
-            entry.hidden = chosen.unwrap_or(entry.hidden || above);
-            open.extend(entry.children.iter().map(|&child| (child, entry.hidden)));
+            entry.hidden = match chosen {
+                Some(hides) => hides.then_some(Hidden::ByUser),
+                None => entry.hidden.take().or(above),
+            };
+            let below = entry.hidden.is_some().then_some(Hidden::Below(at));
+            open.extend(entry.children.iter().map(|&child| (child, below.clone())));
         }
     }
 }
@@ -445,7 +457,7 @@ mod tests {
         let near = item("disk:tide", "", Tier::Here, "git:tide");
         let far = item("web:tide", "", Tier::Mine, "git:tide");
         let rule = |when: &str, hide, boost| Rule {
-            when: when.to_string(),
+            when: when.into(),
             hide,
             boost,
             tags: vec!["seen".to_string()],
@@ -454,7 +466,7 @@ mod tests {
         let rules = [rule("tide", Some(true), None), rule("in:disk", None, Some(3))];
         let items = [near.clone(), far.clone()];
         let ruled = &list(&items, &Marks::new(), &rules).entries[0];
-        assert_eq!((ruled.hidden, ruled.boost), (true, 3));
+        assert_eq!((&ruled.hidden, ruled.boost), (&Some(Hidden::Rule("tide".into())), 3));
         assert_eq!(ruled.item.tags, ["seen"], "a tag comes once");
         // The first name of a thing counts most, the other one fills the gaps.
         let marks = Marks::from([
@@ -472,9 +484,35 @@ mod tests {
         ]);
         let catalog = list(&items, &marks, &rules);
         let entry = &catalog.entries[0];
-        assert_eq!((entry.hidden, entry.item.recent()), (false, Some(9)));
+        assert_eq!((&entry.hidden, entry.item.recent()), (&None, Some(9)));
         assert_eq!((entry.item.name.as_str(), entry.note.as_deref()), ("Tides", Some("far")));
         let said = Mark::of(&catalog.names(&entry.item.id), &marks);
         assert_eq!((said.hidden, said.note), (Some(false), entry.note.clone()), "the edit agrees");
+    }
+
+    // spec: docs/specs/list.md#8
+    #[test]
+    fn the_strongest_reason_hides_an_item() {
+        let clone = item("disk:tide", "", Tier::Here, "git:tide");
+        let page = item("web:tide", "", Tier::Mine, "git:tide");
+        let rule = |when: &str, hide| Rule { when: when.into(), hide, ..Rule::default() };
+        let tags = |when: &str| Rule { tags: vec!["work".to_string()], ..rule(when, None) };
+        let hide = rule("tide", Some(true));
+        let by_rule = Some(Hidden::Rule("tide".into()));
+        for (rules, mark, why) in [
+            (vec![], None, None),
+            (vec![hide.clone(), rule("in:disk", None)], None, by_rule),
+            (vec![hide.clone(), rule("in:disk", Some(false))], None, None),
+            (vec![hide], Some(false), None),
+            // Under the other name of the thing.
+            (vec![], Some(true), Some(Hidden::ByUser)),
+            // A tag that comes later hides nothing.
+            (vec![rule("#work", Some(true)), tags("tide")], None, None),
+        ] {
+            let mark = Mark { hidden: mark, ..Mark::default() };
+            let marks = Marks::from([(page.id.clone(), mark)]);
+            let catalog = list(&[clone.clone(), page.clone()], &marks, &rules);
+            assert_eq!(catalog.entries[0].hidden, why, "{rules:?}");
+        }
     }
 }

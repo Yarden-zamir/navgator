@@ -54,7 +54,7 @@ mod tests {
     fn it_has_a_start_without_a_config() {
         let config = Config::parse("", &PRODUCT).expect("valid");
         assert!(!config.sources.is_empty() && !config.rules.is_empty());
-        let searches = config.rules.iter().map(|rule| rule.when.as_str());
+        let searches = config.rules.iter().map(|rule| &**rule.when.text());
         for text in searches.chain(PRODUCT.ideas.iter().map(|(_, when)| *when)) {
             assert_eq!(Query::parse(text).to_string(), text, "no lost term");
         }

@@ -60,7 +60,7 @@ fn there_is_enough_to_look_at() {
     assert!(repos.count() >= 25);
     assert!(catalog.sources.iter().all(|source| source.problem.is_none()));
     let old = catalog.entries.iter().find(|entry| entry.item.name == "old-site");
-    assert!(old.is_some_and(|entry| entry.hidden), "the rule of the config hides it");
+    assert!(old.is_some_and(|entry| entry.hidden.is_some()), "the rule of the config hides it");
 }
 
 // spec: docs/specs/plugins.md#1
@@ -170,7 +170,7 @@ fn the_configs_say_what_they_mean() {
         let config = Config::parse(text, &navgator_product::PRODUCT).expect("a valid config");
         config.keymap().expect("valid keys");
         for rule in &config.rules {
-            assert_ne!(Query::parse(&rule.when), Query::default(), "{}", rule.when);
+            assert_ne!(*rule.when.query(), Query::default(), "{}", rule.when);
         }
     }
 }

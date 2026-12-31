@@ -13,7 +13,7 @@ use navgator_core::{
     item::{Icon, Item},
     plugin::{Action, Batch, Effect, Info, Kind, Outcome, Plugin, Scan, Sink, Step, Values},
     problem::Problem,
-    query::{Query, Test},
+    query::{Key, Query, Test},
     sync::Held,
 };
 use std::{
@@ -201,7 +201,7 @@ impl Plugin for Search {
             return list(vec![search], &sink);
         };
         let query = Query::parse(text);
-        let only = query.terms.iter().any(|term| !term.not && term.test.asks("in:", ID));
+        let only = query.terms.iter().any(|term| !term.not && term.test.asks(&Key::In, ID));
         if !only {
             return sink.done(Ok(()));
         }

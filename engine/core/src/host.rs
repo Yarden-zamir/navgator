@@ -4,6 +4,7 @@
 //! from memory; the fresh one follows as a [`Change`] or through a callback.
 
 mod actions;
+mod beyond;
 mod config;
 mod items;
 pub mod layout;
@@ -240,13 +241,6 @@ impl Host {
         let plugins = self.all_plugins();
         let read = plugins.iter().find_map(|(_, plugin)| plugin.reads(text));
         read.unwrap_or_else(|| Reading::plain(text))
-    }
-
-    /// The parts of a search that some plugin looks up only when asked.
-    pub fn is_on_request(&self, part: &str) -> bool {
-        let plugins = self.all_plugins();
-        let mut parts = plugins.iter().flat_map(|(info, _)| &info.on_request);
-        parts.any(|one| one == part)
     }
 
     /// Let the plugins watch what they bring, for as long as the app runs.

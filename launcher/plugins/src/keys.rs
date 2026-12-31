@@ -20,6 +20,7 @@ use navgator_core::{
     plugin::{Action, Batch, Effect, Info, Kind, News, Outcome, Plugin, Scan, Sink, Step, Values},
     popup::{Ask, Popup, Style},
     problem::Problem,
+    query::Key,
     sync::Held,
 };
 use press::{Hands, Press};
@@ -238,7 +239,7 @@ impl<W: World> Show<W> {
         let layout = self.mac.layout();
         let mut press = self.hands.hear(heard, layout.as_deref())?;
         let asks = &wanted.rules;
-        if asks.ask("app:") {
+        if asks.ask(&Key::Fact("app".to_string())) {
             press.app(self.mac.front());
         }
         if asks.ask_for_the_board() {

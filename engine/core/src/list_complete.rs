@@ -55,13 +55,13 @@ pub fn complete(catalog: &Catalog, text: &str, cursor: usize) -> Vec<Completion>
     // The quotes go around the whole value again.
     let value = value.replace('"', "");
     // Of a list such as `rust|go`, only the last one.
-    let last = value.rfind('|').filter(|_| key.ends_with(':')).map_or(0, |at| at + 1);
+    let last = value.rfind('|').filter(|_| key.has_choices()).map_or(0, |at| at + 1);
     let (kept, needle) = value.split_at(last);
 
     let mut counts = BTreeMap::<&str, usize>::new();
     for entry in &catalog.entries {
         let mut seen = HashSet::new();
-        for value in says(&entry.item, key) {
+        for value in says(&entry.item, &key) {
             let fits =
                 !value.is_empty() && value.len() <= LONGEST && !value.contains(char::is_control);
             if fits && seen.insert(value.to_lowercase()) {

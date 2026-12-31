@@ -372,7 +372,8 @@ impl Shell {
             return self.say("Nothing is selected", cx);
         }
         let catalog = self.host.catalog();
-        let hide = !ids.iter().all(|id| catalog.get(id).is_some_and(|entry| entry.hidden));
+        let hide =
+            !ids.iter().all(|id| catalog.get(id).is_some_and(|entry| entry.hidden.is_some()));
         for id in &ids {
             if !self.check(self.host.mark(id, |mark| mark.hidden = Some(hide)), cx) {
                 return;

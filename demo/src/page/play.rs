@@ -11,7 +11,7 @@ use navgator_core::{
         Values,
     },
     problem::Problem,
-    query::Query,
+    query::Filter,
     user::fill,
 };
 use serde::Deserialize;
@@ -39,7 +39,7 @@ pub struct Sheet {
 #[derive(Deserialize)]
 struct Entry<T> {
     #[serde(default)]
-    when: String,
+    when: Filter,
     #[serde(default)]
     wait: u32,
     #[serde(flatten)]
@@ -51,7 +51,7 @@ impl<T> Entry<T> {
         let start = item.id.as_str().split(':').next().unwrap_or_default();
         // A new item can have no source yet.
         let item = Item { sources: vec![start.to_string()], ..item.clone() };
-        Query::parse(&self.when).matches(&item, NOW)
+        self.when.matches(&item, NOW)
     }
 }
 

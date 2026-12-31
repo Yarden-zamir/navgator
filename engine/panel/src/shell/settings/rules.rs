@@ -59,12 +59,12 @@ impl Page {
         parts.title("Your rules", "a later one wins over an earlier one");
         for (at, (rule, entry)) in config.rules.iter().zip(entries(&config, "rules")).enumerate() {
             // A new rule has its count in a moment.
-            let found = counts.found.get(&rule.when);
+            let found = counts.found.get(rule.when.text());
             let mut about = effect(rule);
             if let Some(found) = found.filter(|found| found.count > 0) {
                 about = format!("{about} · {}", names(found));
             }
-            let label = if rule.when.is_empty() { "everything" } else { &rule.when };
+            let label = if rule.when.is_empty() { "everything" } else { rule.when.text() };
             let row = Row::entry("rules", at, &entry, label.to_string())
                 .sign(glyph(rule))
                 .about(about)
@@ -84,8 +84,8 @@ impl Page {
                 .button("Add…", edit(new)),
         );
         // One that the user took is no idea any more, whatever was counted.
-        let taken = |when: &str| config.rules.iter().any(|rule| rule.when.trim() == when);
-        let ideas = counts.ideas.iter().filter(|idea| !taken(&idea.rule.when)).map(|idea| {
+        let taken = |when: &str| config.rules.iter().any(|rule| rule.when.text().trim() == when);
+        let ideas = counts.ideas.iter().filter(|idea| !taken(idea.rule.when.text())).map(|idea| {
             let (what, rule) = (idea.label.clone(), json!(idea.rule));
             Row::new(format!("idea:{}", idea.rule.when), idea.label.clone())
                 .sign("\u{f0eb}")
@@ -100,7 +100,7 @@ impl Page {
                 )
         });
         parts.group("Suggestions", "one click", ideas);
-        let hidden = catalog.entries.iter().filter(|entry| entry.hidden).count();
+        let hidden = catalog.entries.iter().filter(|entry| entry.hidden.is_some()).count();
         parts.title("Something is missing", "");
         parts.row(
             Row::new("lookup", "Why does an item not show?")

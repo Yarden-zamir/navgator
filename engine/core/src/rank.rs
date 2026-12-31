@@ -236,7 +236,7 @@ fn base(entry: &Entry, now: i64) -> i32 {
         Tier::Ours => 10,
         Tier::Others => 0,
     };
-    used + boost + near - if entry.hidden { 120 } else { 0 }
+    used + boost + near - if entry.hidden.is_some() { 120 } else { 0 }
 }
 
 /// Find a word in a text, whatever the case.
@@ -477,7 +477,7 @@ fn edits<L: Letter>(left: &[L], right: &[L], most: usize) -> Option<usize> {
 mod tests {
     use super::*;
     use crate::{
-        catalog::build,
+        catalog::{build, Hidden},
         item::{Item, ItemId},
     };
 
@@ -666,7 +666,7 @@ mod tests {
             opened(89),
             opened(60),
             score(&|entry| entry.item.tier = Tier::Mine),
-            score(&|entry| entry.hidden = true),
+            score(&|entry| entry.hidden = Some(Hidden::ByUser)),
             boost(-9),
             boost(i32::MIN),
         ];
