@@ -463,6 +463,7 @@ fn a_busy_mac_is_waited_for() {
     assert_eq!(said.matches("Its owner needs it (8 of 10").count(), 1, "{said}");
     assert_eq!(desk.ok("cat slept"), "30\n30\n30");
     assert_eq!(desk.ok("cat awake"), "-i -t 2700");
+    assert!(!said.contains("Terminated"), "{said}");
 
     // Builds that give way are no work of the owner.
     let desk = mac("true");

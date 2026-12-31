@@ -138,6 +138,8 @@ family() {
     kill -KILL $(family $$ | grep -vx "$self") 2>/dev/null
 } 9>&- &
 watch=$!
+# Else Bash prints the whole block when the build ends before it.
+disown "$watch"
 
 # It starts anew after 30 days, so old versions go.
 if [ -n "$(find "$cache" -maxdepth 0 -Btime +30)" ]; then
