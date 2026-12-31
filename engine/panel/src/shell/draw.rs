@@ -1,6 +1,6 @@
 //! Draw the page, the footer and what lies above them.
 
-use super::{panel::FADE, Failure, Job, Lead, Overlay, PaneId, Shell};
+use super::{Failure, Job, Lead, Overlay, PaneId, Shell};
 use crate::{
     choice::sign,
     components::{scrim, spinner, toast, Button, Kind, TabDrag},
@@ -10,8 +10,8 @@ use crate::{
     ui::{Does, Ui},
 };
 use gpui::{
-    div, prelude::*, px, relative, rems, Animation, AnimationExt, AnyElement, App, Context,
-    CursorStyle, DragMoveEvent, Entity, Pixels, StyleRefinement, Window,
+    div, prelude::*, px, relative, rems, AnyElement, App, Context, CursorStyle, DragMoveEvent,
+    Entity, Pixels, StyleRefinement, Window,
 };
 use navgator_core::{
     command::{Bound, Command, Where},
@@ -63,7 +63,7 @@ impl Render for Shell {
             self.save_sizes(cx);
         }
         platform::make_room(covered, self.toast.is_some() || ui.held.is_some());
-        let page = div()
+        div()
             .size_full()
             .relative()
             .flex()
@@ -80,13 +80,7 @@ impl Render for Shell {
             .child(self.panes(rem, palette, cx))
             .child(self.footer(&ui, cx))
             .children(self.above(&ui, window, cx))
-            .children(self.toast_layer(&ui, cx));
-        if self.closing {
-            page.with_animation("leave", Animation::new(FADE), |page, t| page.opacity(1. - t))
-                .into_any_element()
-        } else {
-            page.into_any_element()
-        }
+            .children(self.toast_layer(&ui, cx))
     }
 }
 
