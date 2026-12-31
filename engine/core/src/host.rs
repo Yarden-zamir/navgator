@@ -25,7 +25,7 @@ use crate::{
     problem::Problem,
     sync::{Held, Shared},
     user::Yours,
-    world::{Place, World},
+    world::{hash, Place, World},
 };
 use items::State;
 use marks::{Kept, Said};
@@ -333,14 +333,10 @@ impl Host {
 
 /// A short name for a file in the cache, different for different texts.
 fn cache_name(folder: &str, text: &str) -> String {
-    let mut hash = 0xcbf2_9ce4_8422_2325_u64;
-    for byte in text.bytes() {
-        hash = (hash ^ u64::from(byte)).wrapping_mul(0x0100_0000_01b3);
-    }
     let safe = text.chars().map(|ch| if ch.is_ascii_alphanumeric() { ch } else { '-' });
     let safe = safe.collect::<String>();
     let end = &safe[safe.len().saturating_sub(40)..];
-    format!("{folder}/{end}-{hash:016x}.json")
+    format!("{folder}/{end}-{:016x}.json", hash(text))
 }
 
 #[cfg(test)]

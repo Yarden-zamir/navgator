@@ -25,8 +25,7 @@ impl Said for Value {
     }
 
     fn time(&self) -> Option<i64> {
-        let time = self.as_str()?.parse::<jiff::Timestamp>().ok()?;
-        Some(time.as_second())
+        crate::spotlight::time(self.as_str()?)
     }
 }
 

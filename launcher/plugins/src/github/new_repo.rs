@@ -1,7 +1,7 @@
 //! A new repo on GitHub.
 
 use super::{
-    act::{hand_over, value},
+    act::hand_over,
     api::{Api, Fault},
     lists,
     repo::{id, page, Me, Spot},
@@ -9,7 +9,9 @@ use super::{
 };
 use navgator_core::{
     item::Item,
-    plugin::{Action, Field, FieldKind, Out, Outcome, Outlook, Reading, Step, Suggestion, Values},
+    plugin::{
+        typed, Action, Field, FieldKind, Out, Outcome, Outlook, Reading, Step, Suggestion, Values,
+    },
     problem::Problem,
 };
 use navgator_product::git;
@@ -75,7 +77,7 @@ fn owner<'a>(me: Option<&'a Me>, values: &'a Values) -> Option<&'a str> {
 }
 
 pub fn outlook(me: Option<&Me>, is_listed: impl Fn(&str) -> bool, values: &Values) -> Outlook {
-    let (name, template) = (value(values, "name"), value(values, TEMPLATE));
+    let (name, template) = (typed(values, "name"), typed(values, TEMPLATE));
     let owner = owner(me, values);
     let exists = || owner.is_some_and(|owner| is_listed(&format!("{owner}/{name}")));
     let name_is = wrong_name(name).or_else(|| exists().then_some("This repo exists already"));
@@ -89,7 +91,7 @@ pub fn outlook(me: Option<&Me>, is_listed: impl Fn(&str) -> bool, values: &Value
 }
 
 pub fn make(api: &Api, values: &Values, out: &Out<Step>) -> Result<Outcome, Fault> {
-    let value = |id: &str| value(values, id);
+    let value = |id: &str| typed(values, id);
     let name = value("name");
     let title = format!("No new repo {name}");
     if let Some(reason) = wrong_name(name) {

@@ -28,7 +28,7 @@ pub mod windows;
 
 use navgator_core::{host::Host, plugin::Plugin, world::Place};
 pub(crate) use navgator_mac::{
-    access, address, bundles, hear, html, layout, paths, run, strike, world,
+    access, address, bundles, hear, html, layout, paths, run, strike, watch, world,
 };
 use navgator_product::PRODUCT;
 use std::sync::Arc;

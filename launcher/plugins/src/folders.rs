@@ -21,7 +21,7 @@ use navgator_core::{
     doc::Doc,
     item::{Icon, Item, ItemId},
     plugin::{
-        Action, Base, Batch, Cancel, Effect, Info, Out, Outcome, Plugin, Scan, Sink, Step,
+        typed, Action, Base, Batch, Cancel, Effect, Info, Out, Outcome, Plugin, Scan, Sink, Step,
         Suggestion, Tab, Values, SOURCE,
     },
     problem::Problem,
@@ -376,7 +376,7 @@ impl Plugin for Folders {
         sink: Sink<Vec<Suggestion>>,
     ) {
         if action == SOURCE && field == "path" {
-            let text = values.get(field).map_or("", |text| text.trim());
+            let text = typed(values, field);
             sink.put(if text.is_empty() {
                 places::with_repos(&paths::home(), &sink.cancel)
             } else {

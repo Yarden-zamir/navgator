@@ -1,6 +1,6 @@
 //! Sums, units and currencies, as soon as they are typed.
 
-use super::{asked, hands, item, paste, plain, unknown};
+use super::{asked, hands, item, paste, unknown};
 use crate::run;
 use fend_core::{Context, ExchangeRateFnV2, ExchangeRateFnV2Options, Interrupt};
 use navgator_core::{
@@ -97,7 +97,7 @@ impl Plugin for Calculator {
             name: "Calculator".to_string(),
             about: "Type a sum, such as 12% of 80, 5 ft to cm or 20 USD to EUR (fend; rates of the ECB, asked for when a sum has a currency and kept for 6 h)".to_string(),
             icon: Icon::glyph("\u{f1ec}"),
-            source: plain(),
+            source: Info::no_options(),
             kinds: vec![Kind::new(RESULT, "Result", "")],
             near: true,
             ..Info::default()
@@ -105,7 +105,7 @@ impl Plugin for Calculator {
     }
 
     fn search(&self, _: &Scan, text: &str, sink: Sink<Batch>) {
-        let (words, _) = asked(text, ID);
+        let words = asked(text, ID).0.join(" ");
         let result = self.solve(&words, &sink.cancel).map(|result| {
             let result = result.trim_start_matches("approx. ");
             let mut item = item("calculator:result".to_string(), RESULT, result, "\u{f1ec}");

@@ -5,6 +5,7 @@ use crate::{
     paths,
     run::{End, Task},
     spotlight::time,
+    tools::asked,
 };
 use navgator_core::{
     doc::{Block, Doc, Tone},
@@ -14,7 +15,6 @@ use navgator_core::{
         Tab, Values,
     },
     problem::Problem,
-    query::{Query, Test},
 };
 use navgator_product::kind;
 use schemars::JsonSchema;
@@ -218,12 +218,7 @@ fn commands(args: &[&str], cancel: &Cancel) -> Result<Vec<Item>, Problem> {
 }
 
 fn search(text: &str, cancel: &Cancel) -> Result<Vec<Item>, Problem> {
-    let query = Query::parse(text);
-    let words = query.terms.iter().filter_map(|term| match &term.test {
-        Test::Text { text, .. } if !term.not => Some(text.as_str()),
-        _ => None,
-    });
-    let words = words.collect::<Vec<_>>().join(" ");
+    let words = asked(text, ID).0.join(" ");
     if words.chars().count() < 3 {
         return Ok(Vec::new());
     }

@@ -163,7 +163,7 @@ impl Ask<'_> {
         self.ends.is_empty() || self.ends.iter().any(|one| Some(one.as_str()) == end)
     }
 
-    fn all(&self) -> u8 {
+    pub fn all(&self) -> u8 {
         (1_u16 << self.words.len().min(WORDS)).wrapping_sub(1) as u8
     }
 

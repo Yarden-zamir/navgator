@@ -16,8 +16,8 @@ use crate::{
     popup,
     problem::Problem,
 };
-use serde::{Deserialize, Serialize};
-use serde_json::Value;
+use serde::{de::DeserializeOwned, Deserialize, Serialize};
+use serde_json::{json, Value};
 use std::{
     collections::BTreeMap,
     ops::Deref,
@@ -37,6 +37,11 @@ pub type Values = BTreeMap<String, String>;
 
 pub fn values<const N: usize>(pairs: [(&str, &str); N]) -> Values {
     pairs.map(|(key, value)| (key.to_string(), value.to_string())).into()
+}
+
+/// What the user typed into a field, without the space around it.
+pub fn typed<'a>(values: &'a Values, field: &str) -> &'a str {
+    values.get(field).map_or("", |value| value.trim())
 }
 
 /// What a word in `Item::kind` means to a person.
@@ -165,6 +170,21 @@ pub struct Info {
     /// Where its files are, for a plugin that the user can edit.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub folder: Option<String>,
+}
+
+impl Info {
+    /// The `source` of a plugin whose entries have no keys of their own.
+    pub fn no_options() -> Option<Value> {
+        Some(json!({ "type": "object", "properties": {} }))
+    }
+}
+
+/// `[plugins.<id>]` as a plugin wants it. Without one, it is the usual.
+pub fn settings<T: Default + DeserializeOwned>(id: &str, value: &Value) -> Result<T, Problem> {
+    let settings = Option::<T>::deserialize(value);
+    let settings = settings
+        .map_err(|error| Problem::new(format!("[plugins.{id}] is wrong")).because(error))?;
+    Ok(settings.unwrap_or_default())
 }
 
 /// The `action` of [`Plugin::suggest`] for a field of a `[[sources]]` entry.

@@ -222,8 +222,3 @@ impl Plugin for Player {
         self.play.outlook(item, action, values)
     }
 }
-
-/// What the user typed into a field.
-pub fn typed<'a>(values: &'a Values, key: &str) -> &'a str {
-    values.get(key).map_or("", |value| value.trim())
-}

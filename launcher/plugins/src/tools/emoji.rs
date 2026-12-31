@@ -1,6 +1,6 @@
 //! Emoji by their names.
 
-use super::{asked, hands, item, paste, plain, unknown};
+use super::{asked, hands, item, paste, unknown};
 use navgator_core::{
     item::{Icon, Item, Tier},
     plugin::{Action, Batch, Info, Kind, Plugin, Scan, Sink, Step, Values},
@@ -16,7 +16,7 @@ pub struct Emoji;
 /// Every word starts a word of the name or of a short code.
 fn search(text: &str) -> Vec<Item> {
     let (words, only) = asked(text, ID);
-    let words = words.to_lowercase();
+    let words = words.join(" ").to_lowercase();
     let words = words.split_whitespace().collect::<Vec<_>>();
     if words.is_empty() && !only {
         return Vec::new();
@@ -57,7 +57,7 @@ impl Plugin for Emoji {
             name: "Emoji".to_string(),
             about: "Paste an emoji by its name (the Unicode list, built in)".to_string(),
             icon: Icon::glyph("\u{f118}"),
-            source: plain(),
+            source: Info::no_options(),
             kinds: vec![Kind::new(ID, "Emoji", "")],
             near: true,
             ..Info::default()

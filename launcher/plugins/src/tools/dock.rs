@@ -4,7 +4,7 @@
 
 // spec: docs/specs/other-apps.md
 
-use super::{item, plain, unknown};
+use super::{item, unknown};
 use crate::{
     access::{self, Value as Element},
     awake::Awake,
@@ -13,7 +13,9 @@ use crate::{
 };
 use navgator_core::{
     item::{Icon, Item},
-    plugin::{Action, Base, Batch, Effect, Info, Kind, Outcome, Plugin, Scan, Sink, Step, Values},
+    plugin::{
+        self, Action, Base, Batch, Effect, Info, Kind, Outcome, Plugin, Scan, Sink, Step, Values,
+    },
     problem::Problem,
     sync::Held,
 };
@@ -90,9 +92,7 @@ impl Default for Settings {
 impl Settings {
     fn read(value: &Value) -> Result<Self, Problem> {
         let bad = |why: String| Problem::new("[plugins.dock] is wrong").because(why);
-        let settings = serde_json::from_value::<Option<Self>>(value.clone())
-            .map_err(|error| bad(error.to_string()))?
-            .unwrap_or_default();
+        let settings = plugin::settings::<Self>(ID, value)?;
         if let Some(time) = settings.duration.filter(|time| !TIMES.contains(time)) {
             let (least, most) = (TIMES.start(), TIMES.end());
             return Err(bad(format!("duration is {time}, and can be from {least} to {most}")));
@@ -228,7 +228,7 @@ impl Plugin for Dock {
             name: "Dock".to_string(),
             about: "Goes to the apps of the Dock by their place (dockctl switch)".to_string(),
             icon: Some(Icon::App("com.apple.dock".to_string())),
-            source: plain(),
+            source: Info::no_options(),
             settings: Some(json!(schemars::schema_for!(Settings))),
             kinds: vec![Kind::new(PLACE, "Place in the Dock", "")],
             ..Info::default()

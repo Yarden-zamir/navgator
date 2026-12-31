@@ -9,7 +9,6 @@ publish = false
 
 [dependencies]
 base64 = "0.23.1"
-jiff = { version = "1.1.1", default-features = false, features = ["std"] }
 emojis = "0.9"
 fend-core = "1.5"
 libc = "0.2"

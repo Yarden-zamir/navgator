@@ -15,7 +15,6 @@ use navgator_product::{flag, kind};
 use objc2::rc::{autoreleasepool, Retained};
 use objc2_app_kit::{NSRunningApplication, NSWorkspace};
 use objc2_foundation::{NSBundle, NSString};
-use serde_json::json;
 use std::{
     collections::{BTreeMap, BTreeSet},
     fs,
@@ -250,8 +249,7 @@ impl Launcher {
     fn show(&self, item: &Item, cancel: &Cancel) -> Option<Doc> {
         const SHOWN: usize = 8;
         let bundle = bundle_of(item)?;
-        let fact =
-            |sign: &str, text: String| Fact { icon: Some(Icon::Glyph(sign.to_string())), text };
+        let fact = |sign: &str, text: String| Fact { icon: Icon::glyph(sign), text };
         let mut facts = Vec::new();
         let known = |key: &str| item.facts.get(key).cloned();
         facts.extend(known("version").map(|text| fact("\u{f02b}", text)));
@@ -267,7 +265,7 @@ impl Launcher {
             let share = all.iter().map(|(_, _, share)| share).sum::<f32>();
             let heavy = memory > 2 * 1024 * 1024;
             let mut rows = vec![Row {
-                icon: Some(Icon::Glyph("\u{f0e4}".to_string())),
+                icon: Icon::glyph("\u{f0e4}"),
                 text: format!("{} in use", megabytes(memory)),
                 about: Some(format!("{share:.0} % of a processor")),
                 tone: if heavy { Tone::Wait } else { Tone::Good },
@@ -299,7 +297,7 @@ impl Plugin for Launcher {
             name: "Applications".to_string(),
             about: "The apps of this Mac: open, hide, quit (*.app in /Applications, ~/Applications and /System/Applications; NSWorkspace knows which run)".to_string(),
             icon: Some(Icon::App("/System/Applications/Apps.app".to_string())),
-            source: Some(json!({ "type": "object", "properties": {} })),
+            source: Info::no_options(),
             kinds: vec![Kind::new(kind::APP, "App", "")],
             ..Info::default()
         }
@@ -339,7 +337,7 @@ impl Plugin for Launcher {
         let tab = (shelf || bundle_of(item).is_some()).then(|| Tab {
             id: ABOUT.to_string(),
             title: if shelf { "Running" } else { "App" }.to_string(),
-            icon: Some(Icon::Glyph("\u{f0e4}".to_string())),
+            icon: Icon::glyph("\u{f0e4}"),
             rank: 60,
             ..Tab::default()
         });
@@ -360,33 +358,25 @@ impl Plugin for Launcher {
             return Vec::new();
         }
         let runs = item.is(flag::RUNNING);
-        let ranked = |rank: i32, id: &str, label: &str, icon: &str| Action {
-            rank,
-            ..Action::new(id, label, icon)
-        };
         let open = if runs { "Go to" } else { "Open" };
         let mut actions = vec![Action {
             icon: item.icon.clone(),
-            ..ranked(1000, "open", &format!("{open} {}", item.name), "")
+            ..Action::new("open", &format!("{open} {}", item.name), "").rank(1000)
         }];
         if runs {
-            actions.push(ranked(900, "hide", "Hide its windows", "\u{f070}"));
+            actions.push(Action::new("hide", "Hide its windows", "\u{f070}").rank(900));
             // Such an app starts again at once, and nothing else shows files.
             if item.name != "Finder" {
-                actions.push(Action { stay: true, ..ranked(890, "quit", "Quit", "\u{f011}") });
+                actions.push(Action::new("quit", "Quit", "\u{f011}").rank(890).stay());
             }
-            actions.push(Action {
-                stay: true,
-                ..ranked(880, "restart", "Quit and open again", "\u{f021}")
-            });
-            actions.push(Action {
-                stay: true,
-                confirm: Some(format!("End {} at once? What it did not save is lost.", item.name)),
-                ..ranked(500, "kill", "Force quit", "\u{f00d}")
-            });
+            actions
+                .push(Action::new("restart", "Quit and open again", "\u{f021}").rank(880).stay());
+            let lost = format!("End {} at once? What it did not save is lost.", item.name);
+            let kill = Action::new("kill", "Force quit", "\u{f00d}").rank(500);
+            actions.push(kill.stay().confirm(lost));
         }
-        actions.push(ranked(600, "reveal", "Show in Finder", "\u{f07b}"));
-        actions.push(ranked(400, "copy", "Copy path", "\u{f0c5}"));
+        actions.push(Action::new("reveal", "Show in Finder", "\u{f07b}").rank(600));
+        actions.push(Action::new("copy", "Copy path", "\u{f0c5}").rank(400));
         actions
     }
 

@@ -22,7 +22,7 @@ use navgator_core::{
     doc::Doc,
     item::{Icon, Item},
     plugin::{
-        Action, Batch, Info, Out, Outlook, Plugin, Scan, Sink, Step, Suggestion, Tab, Values,
+        self, Action, Batch, Info, Out, Outlook, Plugin, Scan, Sink, Step, Suggestion, Tab, Values,
     },
     problem::Problem,
     sync::Shared,
@@ -99,9 +99,7 @@ impl Plugin for Github {
     }
 
     fn configure(&self, settings: &Value) -> Result<(), Problem> {
-        let settings = serde_json::from_value::<Option<Settings>>(settings.clone())
-            .map_err(|error| Problem::new("[plugins.github] is wrong").because(error))?;
-        let program = settings.unwrap_or_default().program;
+        let program = plugin::settings::<Settings>(ID, settings)?.program;
         self.api.use_wire(Arc::new(Gh::new(program.as_deref())));
         Ok(())
     }

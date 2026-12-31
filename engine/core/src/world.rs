@@ -13,6 +13,13 @@ pub enum Place {
     Cache,
 }
 
+/// The same in each version, for the names of files in [`Place::Cache`].
+pub fn hash(text: &str) -> u64 {
+    text.bytes().fold(0xcbf2_9ce4_8422_2325, |hash, byte| {
+        (hash ^ u64::from(byte)).wrapping_mul(0x0100_0000_01b3)
+    })
+}
+
 /// What a world does not say itself, it passes on to its `inner` one. So a
 /// world that only changes how jobs run cannot lose a lock on the way.
 pub trait World: Send + Sync + 'static {
@@ -119,5 +126,15 @@ pub trait World: Send + Sync + 'static {
     /// Text that people read, such as `~/x` for a path in the home folder.
     fn show_path(&self, path: &str) -> String {
         self.inner().map_or_else(|| path.to_string(), |inner| inner.show_path(path))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    /// Another number would lose what the cache has.
+    #[test]
+    fn a_name_in_the_cache_stays() {
+        let [empty, one] = ["", "a"].map(super::hash);
+        assert_eq!((empty, one), (0xcbf2_9ce4_8422_2325, 0xaf63_dc4c_8601_ec8c));
     }
 }

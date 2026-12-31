@@ -12,10 +12,10 @@
 
 // spec: docs/specs/shortcuts.md
 
-use crate::{run, tools::plain};
+use crate::run;
 use navgator_core::{
     item::Icon,
-    plugin::{Base, Cancel, Info, Plugin},
+    plugin::{self, Base, Cancel, Info, Plugin},
     problem::Problem,
     sync::Held,
 };
@@ -387,17 +387,16 @@ impl Plugin for Keyboard {
             name: "Keyboard".to_string(),
             about: "Keys that act as other keys, on the keyboards that you choose (hidutil UserKeyMapping: macOS swaps them, also for passwords)".to_string(),
             icon: Icon::glyph("\u{f11c}"),
-            source: plain(),
+            source: Info::no_options(),
             settings: Some(json!(schemars::schema_for!(Settings))),
             ..Info::default()
         }
     }
 
     fn configure(&self, settings: &Value) -> Result<(), Problem> {
-        let settings = serde_json::from_value::<Option<Settings>>(settings.clone())
-            .map_err(|error| Problem::new("[plugins.keyboard] is wrong").because(error))?;
+        let settings = plugin::settings::<Settings>(ID, settings)?;
         // With a mistake, the keys stay as they are.
-        *self.wanted.held() = tables(&settings.unwrap_or_default())?;
+        *self.wanted.held() = tables(&settings)?;
         self.ring();
         Ok(())
     }
@@ -428,8 +427,7 @@ impl Plugin for Keyboard {
                 while bell.try_recv().is_ok() {}
             }
         };
-        let thread = thread::Builder::new().name("navgator-keyboard".to_string());
-        thread.spawn(work).expect("the system starts a thread");
+        crate::watch::start("navgator-keyboard", work);
     }
 
     fn shown(&self) {

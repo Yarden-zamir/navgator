@@ -1,6 +1,6 @@
 //! What macOS itself can do: lock, sleep, sound and the like.
 
-use super::{item, plain, unknown, COMMAND, COMMAND_SIGN};
+use super::{item, unknown, COMMAND, COMMAND_SIGN};
 use crate::run;
 use navgator_core::{
     item::{Icon, Item, Tier},
@@ -177,7 +177,7 @@ impl Plugin for System {
             about: "Lock, sleep (pmset), sound and dark mode (osascript), and the pages of the System Settings (x-apple.systempreferences)"
                 .to_string(),
             icon: Icon::glyph("\u{f013}"),
-            source: plain(),
+            source: Info::no_options(),
             kinds: vec![Kind::new(COMMAND, "Command", COMMAND_SIGN)],
             ..Info::default()
         }

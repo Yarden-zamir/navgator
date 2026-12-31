@@ -166,7 +166,7 @@ fn task<'a>(
     cancel: Option<&'a Cancel>,
     say: &'a dyn Fn(&str),
 ) -> Task<'a> {
-    Task { command, limit, cancel, say, enough: &|_| false, behind: false, input: Vec::new() }
+    Task { cancel, say, ..Task::new(command, limit) }
 }
 
 fn run(mut task: Task) -> Result<Vec<u8>, Failed> {

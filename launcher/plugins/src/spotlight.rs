@@ -4,7 +4,8 @@ use crate::run;
 use navgator_core::plugin::Cancel;
 use std::path::PathBuf;
 
-/// `2026-12-28 14:51:47 +0000` as Unix seconds. Spotlight always says it in UTC.
+/// `2026-12-28 14:51:47 +0000` or `2026-12-28T14:51:47Z` as Unix seconds.
+/// Spotlight and GitHub always say it in UTC.
 pub(crate) fn time(text: &str) -> Option<i64> {
     let mut parts = text
         .split(|sign: char| !sign.is_ascii_digit())

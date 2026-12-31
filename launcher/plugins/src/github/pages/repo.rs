@@ -2,10 +2,7 @@
 
 use super::*;
 use crate::{
-    github::{
-        api::hash,
-        readme::{encode, Readme},
-    },
+    github::readme::{encode, Readme},
     paths,
     web::address,
 };
@@ -138,7 +135,7 @@ impl Pictures<'_> {
     fn file(&self, path: &str) -> PathBuf {
         let end = path.rsplit('/').next().unwrap_or(path);
         let end = end.replace(|ch: char| !ch.is_ascii_alphanumeric() && ch != '.', "-");
-        self.folder.join(format!("{:016x}-{end}", hash(path)))
+        self.folder.join(format!("{:016x}-{end}", navgator_core::world::hash(path)))
     }
 
     /// Get the pictures that are missing or old. A picture that does not come

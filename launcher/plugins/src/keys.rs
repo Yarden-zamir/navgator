@@ -12,7 +12,7 @@ mod rules;
 
 use crate::{
     access, hear, layout,
-    tools::{item, plain, unknown, COMMAND, COMMAND_SIGN},
+    tools::{item, unknown, COMMAND, COMMAND_SIGN},
 };
 use navgator_core::{
     doc::Tone,
@@ -33,7 +33,6 @@ use std::{
         mpsc::{self, Receiver, RecvTimeoutError, Sender},
         Arc, Mutex, OnceLock,
     },
-    thread,
     time::Duration,
 };
 
@@ -353,7 +352,7 @@ impl Plugin for Keys {
             name: "Keys on screen".to_string(),
             about: "Shows the keys that you press, over all apps (listen-only event tap at the HID level)".to_string(),
             icon: Icon::glyph("\u{f11c}"),
-            source: plain(),
+            source: Info::no_options(),
             settings: Some(schema()),
             kinds: vec![Kind::new(COMMAND, "Command", COMMAND_SIGN)],
             ..Info::default()
@@ -381,9 +380,8 @@ impl Plugin for Keys {
             return;
         }
         let wanted = Arc::clone(&self.wanted);
-        let thread = thread::Builder::new().name("navgator-keys".to_string());
         let work = move || work(&wanted, &base, &bell, &send);
-        thread.spawn(work).expect("the system starts a thread");
+        crate::watch::start("navgator-keys", work);
     }
 
     fn scan(&self, _: &Scan, sink: Sink<Batch>) {

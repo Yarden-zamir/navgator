@@ -44,11 +44,11 @@ impl Desk {
         let put = Arc::clone(&items);
         let sink = Sink::new(Cancel::default(), move |event| {
             if let Event::Item(Batch::Put(items)) = event {
-                lock(&put).extend(items);
+                put.held().extend(items);
             }
         });
         self.clipboard.scan(&Scan::default(), sink);
-        let items = lock(&items).clone();
+        let items = items.held().clone();
         items
     }
 

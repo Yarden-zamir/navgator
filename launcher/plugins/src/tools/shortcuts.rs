@@ -1,6 +1,6 @@
 //! What the user made in Apple's Shortcuts app.
 
-use super::{item, plain, unknown, COMMAND, COMMAND_SIGN};
+use super::{item, unknown, COMMAND, COMMAND_SIGN};
 use crate::run;
 use navgator_core::{
     item::{Icon, Item},
@@ -24,7 +24,7 @@ impl Plugin for Shortcuts {
             name: "Apple Shortcuts".to_string(),
             about: "Runs what you made in the Shortcuts app (/usr/bin/shortcuts run)".to_string(),
             icon: Some(Icon::App("com.apple.shortcuts".to_string())),
-            source: plain(),
+            source: Info::no_options(),
             kinds: vec![Kind::new(COMMAND, "Command", COMMAND_SIGN)],
             slow: true,
             ..Info::default()

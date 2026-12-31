@@ -3624,7 +3624,6 @@ dependencies = [
  "base64",
  "emojis",
  "fend-core",
- "jiff 1.1.1",
  "libc",
  "navgator-core",
  "navgator-mac",

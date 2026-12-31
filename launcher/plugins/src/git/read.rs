@@ -488,11 +488,7 @@ pub fn name(path: &Path) -> String {
 
 /// What is in a folder. One that is not there has nothing.
 pub(super) fn entries(folder: &Path) -> io::Result<Vec<PathBuf>> {
-    match fs::read_dir(folder) {
-        Ok(entries) => entries.map(|entry| Ok(entry?.path())).collect(),
-        Err(error) if error.kind() == ErrorKind::NotFound => Ok(Vec::new()),
-        Err(error) => Err(error),
-    }
+    Ok(crate::paths::entries(folder)?.iter().map(fs::DirEntry::path).collect())
 }
 
 /// The branches that a rebase or a bisect goes back to or moves at its end.

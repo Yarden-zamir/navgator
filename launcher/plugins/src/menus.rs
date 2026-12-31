@@ -7,7 +7,7 @@
 
 use crate::{
     access::{self, Value},
-    tools::{asked, item, plain, unknown, COMMAND, COMMAND_SIGN},
+    tools::{asked, item, unknown, COMMAND, COMMAND_SIGN},
 };
 use navgator_core::{
     item::{Icon, Item},
@@ -177,7 +177,7 @@ impl Plugin for Search {
             name: "Menus".to_string(),
             about: "Everything in the menus of the app in front, by its name (AXMenuBar, needs Accessibility)".to_string(),
             icon: Icon::glyph("\u{f0c9}"),
-            source: plain(),
+            source: Info::no_options(),
             kinds: vec![
                 Kind::new(ENTRY, "Menu", "\u{f0c9}"),
                 Kind::new(COMMAND, "Command", COMMAND_SIGN),
@@ -207,7 +207,7 @@ impl Plugin for Search {
         if !access::is_allowed(false) {
             return sink.done(access::need());
         }
-        let words = words.split_whitespace().map(str::to_lowercase).collect::<Vec<_>>();
+        let words = words.iter().map(|word| word.to_lowercase()).collect::<Vec<_>>();
         let found = self.menus().map(|menus| items(&menus, &words)).unwrap_or_default();
         sink.end(Ok(Batch::Put(found)));
     }
@@ -267,6 +267,9 @@ mod tests {
         };
         assert_eq!(find(&["export"]), ["As PDF", "Export the tide"]);
         assert_eq!(find(&["file", "pdf"]), ["As PDF"]);
+        let (words, only) = asked("in:menus \"as pdf\" export", ID);
+        assert_eq!((&words[..], only), (&["as pdf".to_string(), "export".to_string()][..], true));
+        assert_eq!(find(&["pdf as"]).len(), 0, "words in quotes stay together");
         assert_eq!(find(&[]).len(), 3);
         let print = &items(&menus(), &["print".to_string()])[0];
         assert_eq!(print.about.as_deref(), Some("File \u{b7} \u{2318}P"));

@@ -6,7 +6,7 @@
 use crate::{
     access,
     strike::{self, Button, Media},
-    tools::{item, plain, unknown, COMMAND, COMMAND_SIGN},
+    tools::{item, unknown, COMMAND, COMMAND_SIGN},
 };
 use navgator_core::{
     item::{Icon, Item, Tier},
@@ -85,7 +85,7 @@ impl Plugin for Pointer {
                 "Context menu, back and forward, Mission Control and music, for any key or gesture (CGEventPost; all but Mission Control needs Accessibility)"
                     .to_string(),
             icon: Icon::glyph("\u{f245}"),
-            source: plain(),
+            source: Info::no_options(),
             kinds: vec![Kind::new(COMMAND, "Command", COMMAND_SIGN)],
             ..Info::default()
         }

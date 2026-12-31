@@ -6,11 +6,11 @@ mod place;
 
 use crate::{
     access::{self, Pair, Value},
-    tools::{item, plain, unknown, COMMAND, COMMAND_SIGN},
+    tools::{item, unknown, COMMAND, COMMAND_SIGN},
 };
 use navgator_core::{
     item::{Icon, Item, Tier},
-    plugin::{Action, Base, Batch, Info, Kind, Outcome, Plugin, Scan, Sink, Step, Values},
+    plugin::{self, Action, Base, Batch, Info, Kind, Outcome, Plugin, Scan, Sink, Step, Values},
     problem::Problem,
     sync::Held,
 };
@@ -246,7 +246,7 @@ impl Plugin for Windows {
             name: "Windows".to_string(),
             about: "Put the front window somewhere, or go to any other one (AXPosition and AXSize, needs Accessibility)".to_string(),
             icon: Icon::glyph("\u{f2d2}"),
-            source: plain(),
+            source: Info::no_options(),
             settings: Some(json!(schemars::schema_for!(Settings))),
             kinds: vec![
                 Kind::new(WINDOW, "Window", "\u{f2d0}"),
@@ -258,9 +258,7 @@ impl Plugin for Windows {
     }
 
     fn configure(&self, settings: &Json) -> Result<(), Problem> {
-        let settings = serde_json::from_value::<Option<Settings>>(settings.clone())
-            .map_err(|error| Problem::new("[plugins.windows] is wrong").because(error))?;
-        *self.settings.held() = settings.unwrap_or_default();
+        *self.settings.held() = plugin::settings::<Settings>(ID, settings)?;
         Ok(())
     }
 

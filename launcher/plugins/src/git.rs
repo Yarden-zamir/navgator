@@ -22,7 +22,7 @@ use navgator_core::{
     doc::Doc,
     item::{Icon, Item},
     plugin::{
-        Action, Field, FieldKind, Info, Out, Outcome, Outlook, Plugin, Reading, Sink, Step,
+        typed, Action, Field, FieldKind, Info, Out, Outcome, Outlook, Plugin, Reading, Sink, Step,
         Suggestion, Tab, Values,
     },
     problem::Problem,
@@ -91,11 +91,6 @@ fn is_git(item: &Item) -> bool {
         kind::BRANCH => item.facts.contains_key("repo"),
         _ => false,
     }
-}
-
-/// What the user wrote into a field.
-fn text<'a>(values: &'a Values, key: &str) -> &'a str {
-    values.get(key).map_or("", |value| value.trim())
 }
 
 fn folder_field(id: &str, label: &str) -> Field {
@@ -179,7 +174,7 @@ impl Git {
                     Problem::new("No branch to switch")
                         .because("This repo has no checkout yet. Make a worktree instead.")
                 })?;
-                work.switch(&checkout, text(values, "branch"))
+                work.switch(&checkout, typed(values, "branch"))
             }
             "fetch" => {
                 fetch::all(&repo, cancel, say)?;
@@ -315,7 +310,7 @@ impl Plugin for Git {
         values: &Values,
         sink: Sink<Vec<Suggestion>>,
     ) {
-        let text = text(values, name);
+        let text = typed(values, name);
         sink.end_with(|out| match name {
             "folder" | "inside" => {
                 out.put(paths::suggest(text));
@@ -336,7 +331,7 @@ impl Plugin for Git {
                 // The action itself says why there is no repo.
                 Err(_) => return Outlook::default(),
                 Ok(At { repo, .. }) if action == "switch" => {
-                    let want = want::Want::read(&repo, text(values, "branch"));
+                    let want = want::Want::read(&repo, typed(values, "branch"));
                     want.map(|_| PathBuf::new()).map_err(|wrong| ("branch", wrong))
                 }
                 Ok(At { repo, .. }) => worktree::Plan::new(&repo, &settings, values)

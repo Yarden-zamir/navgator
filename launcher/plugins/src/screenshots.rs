@@ -9,12 +9,13 @@ use crate::{
     awake::Awake,
     paths,
     picture_text::{self, Texts, Wanted},
-    tools::{hands, plain, unknown},
+    tools::{hands, unknown},
 };
 use navgator_core::{
     item::{Icon, Item, ItemId, Tier},
     plugin::{
-        Action, Base, Batch, Effect, Hand, Info, Kind, Outcome, Plugin, Scan, Sink, Step, Values,
+        self, Action, Base, Batch, Effect, Hand, Info, Kind, Outcome, Plugin, Scan, Sink, Step,
+        Values,
     },
     problem::Problem,
     sync::Held,
@@ -220,7 +221,7 @@ impl Plugin for Screenshots {
             name: "Screenshots".to_string(),
             about: "Your last screenshots and screen recordings, to see and paste (files that macOS marks with kMDItemIsScreenCapture)".to_string(),
             icon: Icon::glyph("\u{f030}"),
-            source: plain(),
+            source: Info::no_options(),
             settings: Some(settings),
             kinds: vec![
                 Kind::new(SHOT, "Screenshot", "\u{f030}").itself(),
@@ -231,9 +232,7 @@ impl Plugin for Screenshots {
     }
 
     fn configure(&self, settings: &Value) -> Result<(), Problem> {
-        let settings = serde_json::from_value::<Option<Settings>>(settings.clone())
-            .map_err(|error| Problem::new("[plugins.screenshots] is wrong").because(error))?
-            .unwrap_or_default();
+        let settings = plugin::settings::<Settings>(ID, settings)?;
         if !settings.text {
             self.texts.forget();
         }

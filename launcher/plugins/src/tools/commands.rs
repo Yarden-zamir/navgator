@@ -1,11 +1,11 @@
 //! Commands and links of the user, each with a name. One with `{query}` takes
 //! what was typed.
 
-use super::{item, plain, unknown, COMMAND, COMMAND_SIGN};
+use super::{item, unknown, COMMAND, COMMAND_SIGN};
 use navgator_core::{
     config,
     item::{Icon, Item, Tier},
-    plugin::{Action, Batch, Effect, Info, Kind, Outcome, Plugin, Scan, Sink, Step, Values},
+    plugin::{self, Action, Batch, Effect, Info, Kind, Outcome, Plugin, Scan, Sink, Step, Values},
     problem::Problem,
     sync::Held,
 };
@@ -147,7 +147,7 @@ impl Plugin for Commands {
             name: "Commands and links".to_string(),
             about: "Your own commands (/bin/zsh -lc) and links by name, also with what you typed. They stand in [plugins.commands] of the config".to_string(),
             icon: Icon::glyph(COMMAND_SIGN),
-            source: plain(),
+            source: Info::no_options(),
             // No form can hold a list of these. The docs show how to write one.
             kinds: vec![Kind::new(COMMAND, "Command", COMMAND_SIGN)],
             near: true,
@@ -156,9 +156,7 @@ impl Plugin for Commands {
     }
 
     fn configure(&self, settings: &Value) -> Result<(), Problem> {
-        let settings = serde_json::from_value::<Option<Settings>>(settings.clone())
-            .map_err(|error| Problem::new("[plugins.commands] is wrong").because(error))?;
-        *self.settings.held() = settings.unwrap_or_default();
+        *self.settings.held() = plugin::settings::<Settings>(ID, settings)?;
         Ok(())
     }
 
