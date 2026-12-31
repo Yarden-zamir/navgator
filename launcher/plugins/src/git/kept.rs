@@ -7,7 +7,6 @@ use super::{
 };
 use std::{
     collections::BTreeSet,
-    fs,
     io::ErrorKind,
     path::{Path, PathBuf},
 };
@@ -74,7 +73,7 @@ fn beyond(gitdir: &Path, ids: &BTreeSet<String>) -> Result<BTreeSet<String>, Fai
 /// The ids in the file of a log. Each line starts with the commit before and the
 /// one after. A repo with reftable has no such file.
 fn logged(log: &Path) -> Result<BTreeSet<String>, Failed> {
-    let text = match fs::read(log) {
+    let text = match crate::paths::read(log, super::read::LARGE) {
         Ok(text) => text,
         Err(error) if error.kind() == ErrorKind::NotFound => return Ok(BTreeSet::new()),
         Err(error) => return Err(format!("Cannot read {}: {error}", log.display()).into()),
