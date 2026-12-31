@@ -272,7 +272,7 @@ impl Plugin for Folders {
         Info {
             id: ID.to_string(),
             name: "Folders".to_string(),
-            about: "Repos, worktrees and folders on this Mac".to_string(),
+            about: "Repos, worktrees and folders on this Mac (reads .git itself, hears of changes from FSEvents)".to_string(),
             icon: Icon::glyph("\u{f07b}"),
             source: Some(Options::schema()),
             paths: true,

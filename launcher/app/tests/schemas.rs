@@ -4,6 +4,21 @@ use navgator_panel::shell::schema_in_words;
 use serde_json::Map;
 use std::sync::Arc;
 
+// spec: docs/specs/settings.md#15
+#[test]
+fn every_built_in_plugin_says_how_it_works() {
+    let world = Arc::new(navgator_plugins::mac());
+    for info in navgator_plugins::plugins(&world).iter().map(|plugin| plugin.info()) {
+        let (plain, how) = info.about.split_once(" (").expect(&info.id);
+        assert!(!plain.is_empty() && how.contains(')'), "{}: {}", info.id, info.about);
+        let how = how.split(')').next().unwrap_or_default().to_lowercase();
+        assert_ne!(how, info.name.to_lowercase(), "it only repeats the name");
+        let texts = [info.source, info.settings].into_iter().flatten().map(|all| all.to_string());
+        let texts = texts.chain([info.about]).collect::<String>();
+        assert_eq!(texts.matches('(').count(), texts.matches(')').count(), "{texts}");
+    }
+}
+
 // spec: docs/specs/forms.md#6
 #[test]
 fn every_built_in_schema_has_its_fields() {

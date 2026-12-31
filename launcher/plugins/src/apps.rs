@@ -374,12 +374,12 @@ impl Plugin for Apps {
         Info {
             id: "apps".to_string(),
             name: "Apps".to_string(),
-            about: "Opens items in the editors, terminals and browsers of this Mac".to_string(),
+            about: "Opens items in the editors, terminals and browsers of this Mac (found with NSWorkspace, started with /usr/bin/open)".to_string(),
             icon: Some(Icon::App("com.apple.finder".to_string())),
             settings: Some(json!({
                 "type": "object",
                 "properties": {
-                    "first": names("Apps that come first, by name, such as \"Zed\". Any app that opens a folder works."),
+                    "first": names("Apps that come first, by name, such as \"Zed\". Any app that opens a folder works (open -a)."),
                     "hide": names("Apps to leave out, by name."),
                 },
             })),

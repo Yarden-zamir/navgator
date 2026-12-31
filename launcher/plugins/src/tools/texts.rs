@@ -154,18 +154,30 @@ impl Plugin for Texts {
     fn info(&self) -> Info {
         let notes = self.sort == Sort::Notes;
         let (name, about, sign) = match notes {
-            true => {
-                ("Notes", "Your notes, one Markdown file each. Your editor opens them", "\u{f249}")
-            }
-            false => ("Snippets", "Texts that you paste often, one file each", "\u{f15c}"),
+            true => (
+                "Notes",
+                "Your notes, one file each (*.md or *.txt). Your editor opens them",
+                "\u{f249}",
+            ),
+            false => (
+                "Snippets",
+                "Texts that you paste often, one file each (*.md or *.txt)",
+                "\u{f15c}",
+            ),
         };
+        let mut settings = json!(schemars::schema_for!(Settings));
+        settings["properties"]["folder"]["description"] = format!(
+            "The folder with the files (*.md and *.txt below 1 MiB). Without one, it is {}",
+            paths::show(&self.usual)
+        )
+        .into();
         Info {
             id: self.id().to_string(),
             name: name.to_string(),
             about: about.to_string(),
             icon: Icon::glyph(sign),
             source: plain(),
-            settings: Some(json!(schemars::schema_for!(Settings))),
+            settings: Some(settings),
             kinds: vec![Kind::new(self.kind(), if notes { "Note" } else { "Snippet" }, "")],
             private: true,
             ..Info::default()

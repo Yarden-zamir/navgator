@@ -22,7 +22,7 @@ impl Plugin for Shortcuts {
         Info {
             id: ID.to_string(),
             name: "Apple Shortcuts".to_string(),
-            about: "Runs what you made in the Shortcuts app".to_string(),
+            about: "Runs what you made in the Shortcuts app (/usr/bin/shortcuts run)".to_string(),
             icon: Some(Icon::App("com.apple.shortcuts".to_string())),
             source: plain(),
             kinds: vec![Kind::new(COMMAND, "Command", COMMAND_SIGN)],

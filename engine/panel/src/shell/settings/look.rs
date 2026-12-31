@@ -54,7 +54,7 @@ impl Page {
         if let Some(folder) = folder.filter(|_| some) {
             themes = themes.more("Open the themes folder", show_folder(folder));
         }
-        parts.title("Theme", "");
+        parts.title("Theme", "one TOML file each, yours in the folder themes beside the config");
         parts.row(Row { always: true, ..themes });
         for (id, problem) in &self.themes.broken {
             let name = file(id);
@@ -67,7 +67,9 @@ impl Page {
         }
 
         parts.title("Colors and sizes", "");
-        let mode = Row::new("look.mode", "Light or dark").words("mode system");
+        let mode = Row::new("look.mode", "Light or dark")
+            .about("Like the system follows the appearance of the window (NSAppearance)")
+            .words("mode system");
         parts.row(with_choices(mode, choice::modes(look.mode)));
         let density = Row::new("look.density", "Row height")
             .about("Compact shows the most rows")
@@ -76,7 +78,7 @@ impl Page {
         let size = look.size;
         let zoomed = match (self.zoom - 1.).abs() > 0.01 {
             true => format!("The zoom makes it {:.0} % of this now", self.zoom * 100.),
-            false => "Everything grows with it".to_string(),
+            false => "Everything grows with it, as all sizes are in rem".to_string(),
         };
         let step = |by: f32| {
             let size = (size + by).round().clamp(SMALLEST, BIGGEST);
@@ -84,7 +86,7 @@ impl Page {
         };
         let text = SharedString::from(size.to_string());
         parts.row(
-            Row::new("look.size", "Text size")
+            Row::new("look.size", format!("Text size (points, {SMALLEST} to {BIGGEST})"))
                 .about(zoomed)
                 .words("font zoom bigger smaller")
                 .control(Control::Step { text, less: step(-1.), more: step(1.) }),
@@ -94,11 +96,13 @@ impl Page {
     pub(super) fn list(&self, parts: &mut Parts) {
         let list = self.host.config().list;
         parts.title("Order", "");
-        let sort = Row::new("list.sort", "Sort by").words("order recent name");
+        let sort = Row::new("list.sort", "Sort by")
+            .about("Recent is the later one of opened here and changed")
+            .words("order recent name");
         parts.row(with_choices(sort, choice::sorts(list.sort)));
         parts.row(
             Row::new("list.group", "Group by folder")
-                .about("Owner folders are the first level")
+                .about("Owner folders, such as acorn/, are the first level (list.group)")
                 .words("owner tree")
                 .toggle(list.group),
         );

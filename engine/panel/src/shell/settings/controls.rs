@@ -28,7 +28,7 @@ pub fn quiet(ui: &Ui) -> Div {
 }
 
 /// A click that does this with the row at `at`.
-fn does(
+pub(super) fn does(
     at: usize,
     act: &Act,
     cx: &Context<Page>,
@@ -81,7 +81,17 @@ impl Page {
                 .child(button("more", "+", at, more, cx))
                 .into_any_element(),
             Control::Button(label) => {
-                button("button", label.clone(), at, row.enter.as_ref()?, cx).into_any_element()
+                let act = row.enter.as_ref()?;
+                let button = match at == self.at && self.picked.is_none() && self.editor.is_none() {
+                    // The key that does it now.
+                    true => Button::of(Command::MenuPick, Kind::Plain)
+                        .within(recorder::IN_SETTINGS)
+                        .icon(None)
+                        .label(label.clone())
+                        .on_click(does(at, act, cx)),
+                    false => button("button", label.clone(), at, act, cx),
+                };
+                button.into_any_element()
             }
             Control::Keys(_) if at == self.at && self.waits() => {
                 recorder::waiting(ui).into_any_element()

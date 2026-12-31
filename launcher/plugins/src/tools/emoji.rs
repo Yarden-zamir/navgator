@@ -55,7 +55,7 @@ impl Plugin for Emoji {
         Info {
             id: ID.to_string(),
             name: "Emoji".to_string(),
-            about: "Paste an emoji by its name".to_string(),
+            about: "Paste an emoji by its name (the Unicode list, built in)".to_string(),
             icon: Icon::glyph("\u{f118}"),
             source: plain(),
             kinds: vec![Kind::new(ID, "Emoji", "")],

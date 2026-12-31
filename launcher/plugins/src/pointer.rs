@@ -82,7 +82,7 @@ impl Plugin for Pointer {
             id: ID.to_string(),
             name: "Pointer and system keys".to_string(),
             about:
-                "Context menu, back and forward, Mission Control and music, for any key or gesture"
+                "Context menu, back and forward, Mission Control and music, for any key or gesture (CGEventPost; all but Mission Control needs Accessibility)"
                     .to_string(),
             icon: Icon::glyph("\u{f245}"),
             source: plain(),

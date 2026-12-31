@@ -101,6 +101,7 @@ impl Editor {
         let failed = self.trial.as_ref().is_some_and(|one| one.problem.is_some());
         let verb = match &self.edit {
             Edit::Lookup => None,
+            Edit::Plugin(_) if self.fields.all.is_empty() => None,
             Edit::NewPlugin => Some("Make it"),
             Edit::New(..) if failed => Some("Add it anyway"),
             Edit::New(..) => Some("Add"),

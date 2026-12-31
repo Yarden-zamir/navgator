@@ -60,7 +60,7 @@ impl Page {
         parts.row(
             Row::new("add:action", "Add an action")
                 .sign("\u{f067}")
-                .about("A program or an address, with the values of the selected item")
+                .about("A program (started without a shell) or an address, with the values of the selected item")
                 .words("new action program command")
                 .button("Add…", edit(Edit::New("actions", json!({})))),
         );
@@ -86,7 +86,7 @@ impl Page {
         parts.row(
             Row::new("add:preview", "Add a preview")
                 .sign("\u{f067}")
-                .about("A website for each item, or what a program prints")
+                .about("A website for each item (WKWebView), or what a program prints (Markdown, ANSI colors)")
                 .words("new preview tab website")
                 .button("Add…", edit(Edit::New("previews", json!({})))),
         );

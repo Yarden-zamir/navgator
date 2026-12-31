@@ -218,7 +218,7 @@ impl Plugin for Screenshots {
         Info {
             id: ID.to_string(),
             name: "Screenshots".to_string(),
-            about: "Your last screenshots and screen recordings, to see and paste".to_string(),
+            about: "Your last screenshots and screen recordings, to see and paste (files that macOS marks with kMDItemIsScreenCapture)".to_string(),
             icon: Icon::glyph("\u{f030}"),
             source: plain(),
             settings: Some(settings),

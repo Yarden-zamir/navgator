@@ -14,11 +14,11 @@ struct Entry {
     #[schemars(title = "Folder")]
     path: String,
     /// How many levels to list. 0 is the folder itself. Without it, navgator
-    /// looks for repos, at most 4 levels deep.
+    /// looks for repos (.git), at most 4 levels deep.
     #[serde(default)]
     #[schemars(title = "Levels")]
     depth: Option<usize>,
-    /// Names or paths to leave out, such as "archive", "*.old" or "~/code/tmp".
+    /// Names or paths to leave out, such as "archive", "*.old" or "~/code/tmp" (* stands for anything).
     #[serde(default)]
     #[schemars(title = "Leave out")]
     hide: Vec<String>,

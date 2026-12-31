@@ -145,7 +145,7 @@ impl Plugin for Commands {
         Info {
             id: ID.to_string(),
             name: "Commands and links".to_string(),
-            about: "Your own commands and links by name, also with what you typed. They stand in [plugins.commands] of the config".to_string(),
+            about: "Your own commands (/bin/zsh -lc) and links by name, also with what you typed. They stand in [plugins.commands] of the config".to_string(),
             icon: Icon::glyph(COMMAND_SIGN),
             source: plain(),
             // No form can hold a list of these. The docs show how to write one.

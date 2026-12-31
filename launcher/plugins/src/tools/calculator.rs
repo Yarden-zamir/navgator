@@ -95,7 +95,7 @@ impl Plugin for Calculator {
         Info {
             id: ID.to_string(),
             name: "Calculator".to_string(),
-            about: "Type a sum, such as 12% of 80, 5 ft to cm or 20 USD to EUR".to_string(),
+            about: "Type a sum, such as 12% of 80, 5 ft to cm or 20 USD to EUR (fend; rates of the ECB, asked for when a sum has a currency and kept for 6 h)".to_string(),
             icon: Icon::glyph("\u{f1ec}"),
             source: plain(),
             kinds: vec![Kind::new(RESULT, "Result", "")],

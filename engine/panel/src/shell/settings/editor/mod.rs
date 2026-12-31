@@ -123,7 +123,7 @@ pub struct Editor {
     /// What an action can be tried on.
     item: Option<Arc<Item>>,
     /// Quiet lines above the fields.
-    pub(super) about: Vec<(&'static str, String)>,
+    pub about: Vec<(&'static str, String)>,
     /// What the plugins bring, for the names of their actions.
     pub(super) brings: AllBrings,
     pub problem: Option<Problem>,
@@ -207,6 +207,10 @@ impl Editor {
                 if !self.fields.suggestions.leave() {
                     cx.emit(EditorEvent::Closed);
                 }
+            }
+            // Nothing to fill in, so there is nothing to save.
+            (_, Some(Command::Confirm)) if self.fields.all.is_empty() => {
+                cx.emit(EditorEvent::Closed);
             }
             // There is nothing to save, so Enter is for the first answer.
             (_, Some(Command::Confirm))

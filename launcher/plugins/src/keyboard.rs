@@ -115,11 +115,14 @@ fn number(name: &str) -> Option<u64> {
 #[derive(Clone, Debug, Default, PartialEq, Deserialize, JsonSchema)]
 #[serde(default, deny_unknown_fields)]
 struct Settings {
-    /// On every keyboard: the key that you press and the one that it is, such as caps-lock > escape
+    /// On every keyboard: the key that you press and the one that it is, such as caps-lock > escape. Written again after a restart, sleep or a new keyboard
+    #[schemars(title = "Swapped keys (hidutil UserKeyMapping)")]
     all: Vec<String>,
-    /// The same, only on the keyboard of the Mac itself
+    /// The same, only on the keyboard of the Mac itself. It wins over the one for all
+    #[schemars(title = "Swapped keys, built-in keyboard")]
     built_in: Vec<String>,
-    /// The same, only on other keyboards
+    /// The same, only on other keyboards, by USB or Bluetooth. It wins over the one for all
+    #[schemars(title = "Swapped keys, other keyboards")]
     external: Vec<String>,
 }
 
@@ -382,7 +385,7 @@ impl Plugin for Keyboard {
         Info {
             id: ID.to_string(),
             name: "Keyboard".to_string(),
-            about: "Keys that act as other keys, on the keyboards that you choose".to_string(),
+            about: "Keys that act as other keys, on the keyboards that you choose (hidutil UserKeyMapping: macOS swaps them, also for passwords)".to_string(),
             icon: Icon::glyph("\u{f11c}"),
             source: plain(),
             settings: Some(json!(schemars::schema_for!(Settings))),

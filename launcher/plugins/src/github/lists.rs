@@ -53,9 +53,9 @@ pub struct Options {
     pub owners: Vec<String>,
     /// Users or organizations to leave out
     pub skip: Vec<String>,
-    /// List a repo of an organization only after a push in this time, such as 90d or 1y, or all
+    /// List a repo of an organization only after a push in this time (pushedAt), such as 90d or 1y, or all
     pub active: String,
-    /// How often to ask GitHub, such as 15m or 1h
+    /// How often to ask GitHub, such as 15m or 1h (GraphQL, counts against the rate limit of your account)
     pub every: String,
     /// List your open pull requests, each with the branch that it is from
     pub pulls: bool,

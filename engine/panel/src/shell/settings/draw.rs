@@ -1,7 +1,7 @@
 //! Draw the page: the sections, the rows, and the keys that work now.
 
 use super::{
-    controls::{button, quiet},
+    controls::{button, does, quiet},
     keymap::Recording,
     parts::{Act, Control, Part, Row},
     Edit, Page, Section,
@@ -13,7 +13,8 @@ use crate::{
     ui::Ui,
 };
 use gpui::{
-    div, prelude::*, px, rems, AnyElement, App, Context, CursorStyle, Div, Stateful, Window,
+    div, prelude::*, px, rems, AnyElement, App, Context, CursorStyle, Div, SharedString, Stateful,
+    Window,
 };
 use gpui_component::{h_flex, v_flex};
 use navgator_core::{
@@ -237,12 +238,14 @@ impl Page {
         let on = at == self.at;
         let themes = matches!(row.control, Control::Themes);
         let folds = matches!(row.control, Control::Fold { .. });
-        let more = row.more.iter().enumerate().filter(|_| on || row.always);
+        // While the keyboard is among them, all of them show.
+        let picked = self.picked.as_ref().filter(|_| on);
+        let more = row.more.iter().enumerate().filter(|_| picked.is_none() && (on || row.always));
         let more = more.map(|(index, (label, act))| {
             button(&format!("more-{index}"), label.clone(), at, act, cx)
         });
         let mut more = more.collect::<Vec<_>>();
-        more.extend(row.reset.as_ref().filter(|_| on).map(|act| {
+        more.extend(row.reset.as_ref().filter(|_| on && picked.is_none()).map(|act| {
             let reset = act.clone();
             let page = cx.weak_entity();
             Button::of(Command::Reset, Kind::Plain)
@@ -252,6 +255,26 @@ impl Page {
                     let _ = page.update(cx, |page, cx| page.press(at, &reset, window, cx));
                 })
         }));
+        if on && picked.is_none() && self.editor.is_none() && !row.more.is_empty() {
+            more.push(
+                Button::of(Command::Actions, Kind::Hint)
+                    .within(self.places())
+                    .label("Choose")
+                    .on_click(cx.listener(|this, _, _, cx| this.show_offers(cx))),
+            );
+        }
+        if let Some(picked) = picked {
+            more.extend(self.offers().iter().enumerate().map(|(index, (label, act))| {
+                match label == picked {
+                    true => Button::of(Command::MenuPick, Kind::Primary)
+                        .within(self.places())
+                        .icon(None)
+                        .label(label.clone())
+                        .on_click(does(at, act, cx)),
+                    false => button(&format!("offer-{index}"), label.clone(), at, act, cx),
+                }
+            }));
+        }
         let failed = self.problem.as_ref().filter(|(key, _)| *key == row.key);
         let problems = row.problem.iter().chain(failed.map(|(_, problem)| problem));
         let problems = problems.map(|problem| {
@@ -329,6 +352,7 @@ impl Page {
     ) {
         cx.stop_propagation();
         self.at = at;
+        self.picked = None;
         self.stop_recording(cx);
         act(self, window, cx);
         self.focus(window, cx);
@@ -347,16 +371,25 @@ impl Page {
     }
 
     /// The keys that do something with the selected row.
-    pub fn hinted(&self, cx: &App) -> Vec<(Command, &'static str)> {
+    pub fn hinted(&self, cx: &App) -> Vec<(Command, SharedString)> {
         match &self.recording {
             Some(Recording::Taken { .. }) => return Vec::new(),
-            Some(_) => return vec![(Command::Back, "Stop")],
+            Some(_) => return vec![(Command::Back, "Stop".into())],
             None => {}
         }
         if let Some(editor) = &self.editor {
-            return hinted_in(editor.read(cx));
+            let all = hinted_in(editor.read(cx)).into_iter();
+            return all.map(|(command, label)| (command, label.into())).collect();
         }
-        let mut hints = Vec::new();
+        if self.picked.is_some() {
+            return vec![
+                (Command::MenuPick, "Do it".into()),
+                (Command::Less, "".into()),
+                (Command::More, "Another one".into()),
+                (Command::Back, "Back".into()),
+            ];
+        }
+        let mut hints = Vec::<(Command, SharedString)>::new();
         if let Some(row) = self.row() {
             hints.extend(
                 match &row.control {
@@ -364,32 +397,33 @@ impl Page {
                     Control::Fold { open: true, .. } => Some("Fold"),
                     Control::Fold { .. } => Some("Unfold"),
                     Control::Keys(_) if row.entry.is_none() => Some("New key"),
-                    Control::Button(_) => Some("Do it"),
+                    Control::Button(label) => Some(label.trim_end_matches('…')),
                     _ if row.enter.is_some() => Some("Edit"),
                     _ => None,
                 }
-                .map(|label| (Command::MenuPick, label)),
+                .map(|label| (Command::MenuPick, label.to_string().into())),
             );
             if matches!(
                 row.control,
                 Control::Choice { .. } | Control::Step { .. } | Control::Themes
             ) {
-                hints.extend([(Command::Less, ""), (Command::More, "Change")]);
+                hints.extend([(Command::Less, "".into()), (Command::More, "Change".into())]);
             }
             if let Control::Fold { open, .. } = row.control {
                 hints.push(match open {
-                    true => (Command::FoldAll, "Fold all"),
-                    false => (Command::UnfoldAll, "Unfold all"),
+                    true => (Command::FoldAll, "Fold all".into()),
+                    false => (Command::UnfoldAll, "Unfold all".into()),
                 });
             }
             // In a search the key belongs to the text.
             let removes = row.remove.is_some() && !self.searches();
-            hints.extend(removes.then_some((Command::Remove, "Remove")));
-            hints.extend(row.reset.is_some().then_some((Command::Reset, "Built-in keys")));
-            hints.extend(row.entry.is_some().then_some((Command::MoveUp, "Move")));
+            hints.extend(removes.then_some((Command::Remove, "Remove".into())));
+            hints.extend(row.reset.is_some().then_some((Command::Reset, "Built-in keys".into())));
+            hints.extend(row.entry.is_some().then_some((Command::MoveUp, "Move".into())));
+            hints.extend((!self.offers().is_empty()).then_some((Command::Actions, "More".into())));
         }
-        hints.extend(self.pressed.is_some().then_some((Command::Back, "All keys")));
-        hints.push((Command::NextPane, "Next section"));
+        hints.extend(self.pressed.is_some().then_some((Command::Back, "All keys".into())));
+        hints.push((Command::NextPane, "Next section".into()));
         hints
     }
 
@@ -437,6 +471,9 @@ impl Page {
 /// The keys that do something in the open form.
 fn hinted_in(editor: &super::Editor) -> Vec<(Command, &'static str)> {
     let fields = &editor.fields;
+    if fields.all.is_empty() {
+        return vec![(Command::Back, "Done")];
+    }
     let done = match fields.enters() {
         _ if editor.edit == Edit::Lookup => "Do this",
         Some(other) => other,

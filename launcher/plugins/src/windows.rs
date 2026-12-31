@@ -244,7 +244,7 @@ impl Plugin for Windows {
         Info {
             id: ID.to_string(),
             name: "Windows".to_string(),
-            about: "Put the front window somewhere, or go to any other one".to_string(),
+            about: "Put the front window somewhere, or go to any other one (AXPosition and AXSize, needs Accessibility)".to_string(),
             icon: Icon::glyph("\u{f2d2}"),
             source: plain(),
             settings: Some(json!(schemars::schema_for!(Settings))),
