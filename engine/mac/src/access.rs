@@ -10,7 +10,7 @@ use navgator_core::problem::Problem;
 use objc2::rc::Retained;
 use objc2_app_kit::NSRunningApplication;
 use objc2_app_kit::NSWorkspace;
-use objc2_foundation::{NSDictionary, NSNumber, NSString};
+use objc2_foundation::{NSDictionary, NSNumber, NSString, NSURL};
 use std::{ffi::c_void, ptr};
 
 type Ref = *const c_void;
@@ -60,6 +60,7 @@ extern "C" {
     fn CFRelease(value: *mut c_void);
     fn CFGetTypeID(value: Ref) -> usize;
     fn CFStringGetTypeID() -> usize;
+    fn CFURLGetTypeID() -> usize;
     fn CFArrayGetTypeID() -> usize;
     fn CFBooleanGetTypeID() -> usize;
     fn CFNumberGetTypeID() -> usize;
@@ -242,6 +243,13 @@ impl Value {
     pub fn text(&self) -> Option<String> {
         // SAFETY: a text of Core Foundation is one of Foundation.
         unsafe { self.is(CFStringGetTypeID()).then(|| (*self.0.cast::<NSString>()).to_string()) }
+    }
+
+    /// Where a file is, from its address.
+    pub fn path(&self) -> Option<String> {
+        // SAFETY: an address of Core Foundation is one of Foundation.
+        let path = unsafe { self.is(CFURLGetTypeID()).then(|| (*self.0.cast::<NSURL>()).path()) };
+        path?.map(|path| path.to_string())
     }
 
     pub fn yes(&self) -> Option<bool> {

@@ -72,6 +72,7 @@ The [engine](engine.md) is a list with previews that anything can be built with.
 | [launcher](launcher.md) | what makes it navgator |
 | [checkouts](checkouts.md) | clones and worktrees, and what must never be lost with them |
 | [clipboard](clipboard.md) | what the user copied |
+| [screenshots](screenshots.md) | the last pictures and films of the screen |
 | [files](files.md) | every file by its name, with and without Spotlight |
 | [other-apps](other-apps.md) | windows, menus, the pointer and pasting |
 | [command-line](command-line.md) | `navgator` for the shell, scripts and agents |

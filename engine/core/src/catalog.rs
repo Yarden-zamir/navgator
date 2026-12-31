@@ -151,8 +151,8 @@ impl Mark {
     }
 }
 
-/// Merge what the sources brought. `found` is in the order of the config: the
-/// first source that brings an item owns it.
+/// Merge what the sources brought. `found` is in the order of the config: of the
+/// nearest ones, the first source that brings an item owns it.
 pub fn build<'a>(
     found: impl IntoIterator<Item = (&'a str, &'a Item)>,
     marks: &Marks,
@@ -177,7 +177,14 @@ impl Catalog {
         let sources = vec![source.to_string()];
         let item = Item { sources, above: Vec::new(), ..item.clone() };
         match self.at(&item.id) {
-            Some(at) => self.entries[at].item.absorb(&item),
+            Some(at) => {
+                let own = &mut self.entries[at].item;
+                let mut other = item;
+                if other.tier < own.tier {
+                    std::mem::swap(own, &mut other);
+                }
+                own.absorb(&other);
+            }
             None => {
                 self.index.insert(item.id.clone(), self.entries.len());
                 self.entries.push(Entry { item, ..Entry::default() });
@@ -406,6 +413,22 @@ mod tests {
         let items = [other, both, clone];
         let catalog = list(&items, &Marks::new(), &[]);
         assert_eq!(catalog.at(&items[1].id), catalog.at(&items[2].id));
+    }
+
+    // spec: docs/specs/items.md#2
+    #[test]
+    fn the_nearest_owns_what_two_sources_bring_under_one_id() {
+        let mut far = item("disk:tide", "disk:files", Tier::Ours, "");
+        far.about = Some("A file".to_string());
+        let mut near = item("disk:tide", "disk:shots", Tier::Mine, "");
+        near.kind = "shot".to_string();
+        for order in [[("a", &far), ("b", &near)], [("b", &near), ("a", &far)]] {
+            let catalog = build(order, &Marks::new(), &[], 0);
+            let [entry] = &catalog.entries[..] else { panic!("one item") };
+            assert_eq!((&entry.item.kind, &entry.item.parent), (&near.kind, &near.parent));
+            assert_eq!(entry.item.about, far.about, "the other fills its gaps");
+            assert_eq!(entry.item.sources, ["b", "a"]);
+        }
     }
 
     // spec: docs/specs/items.md#3

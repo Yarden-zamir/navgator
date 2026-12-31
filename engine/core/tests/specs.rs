@@ -299,6 +299,7 @@ const PLUGINS: &[&str] = &[
     "launcher",
     "menus",
     "pointer",
+    "screenshots",
     "tools",
     "web",
     "windows",

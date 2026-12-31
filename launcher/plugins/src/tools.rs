@@ -63,7 +63,7 @@ fn paste(text: impl Into<String>, paste: bool) -> Outcome {
 }
 
 /// Paste it, or only copy it.
-fn hands(rank: i32) -> [Action; 2] {
+pub(crate) fn hands(rank: i32) -> [Action; 2] {
     [
         Action::new("paste", "Paste", "\u{f0ea}").rank(rank),
         Action::new("copy", "Copy", "\u{f0c5}").rank(rank - 1),
