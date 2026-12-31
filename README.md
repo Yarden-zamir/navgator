@@ -85,6 +85,7 @@ At the first start, navgator asks what you want it for: projects, a launcher in 
 | `kind:pull checks:fail` | your pull requests, each with its worktree |
 | `kind:agent` `is:active` | threads of coding agents, from [Atuin](https://atuin.sh) |
 | `kind:window` `left half` | open windows, and places for the front one |
+| `in:screenshots` | the last screenshots and recordings, the newest first |
 | `in:pointer` | context menu, back, forward, Mission Control, music |
 | `in:menus export` | everything in the menus of the app in front |
 | `12 ft to cm` `lock` `rocket` | sums, commands of macOS, emoji |
@@ -96,6 +97,7 @@ off = ["web"]                       # this plugin does nothing
 
 [shortcuts]                         # these work in every app
 "ctrl+alt+v" = "in:clipboard"
+"ctrl+alt+s" = "in:screenshots"
 "ctrl+alt+l" = { run = "system:run", on = "system:lock" }
 "ctrl+alt+left" = { run = "windows:run", on = "windows:left-half" }
 force-click = { run = "pointer:run", on = "pointer:menu" }  # in place of Look Up
@@ -117,6 +119,10 @@ show = ["kind:pull checks:fail", "kind:pull review:changes"]
 most = 0
 days = 0
 pictures = 0
+
+[plugins.dock]                      # the popup of dockctl, for the keys of the Dock
+theme = "neo-brutalist"             # or glass-pill, slot-strip, or css = "~/dock.css"
+duration = 550                      # milliseconds. popup = false for none
 
 [[plugins.commands.list]]
 name = "Search the docs"

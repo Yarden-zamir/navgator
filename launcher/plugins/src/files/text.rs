@@ -8,6 +8,12 @@ use navgator_core::{
 };
 use std::{io::Read, path::Path};
 
+/// Whether it shows as a picture.
+pub fn is_picture(path: &Path) -> bool {
+    let end = path.extension().unwrap_or_default().to_string_lossy().to_lowercase();
+    matches!(end.as_str(), "png" | "jpg" | "jpeg" | "gif" | "webp" | "svg" | "ico" | "bmp")
+}
+
 /// More than anyone reads in a preview.
 const BYTES: u64 = 256 * 1024;
 const LINES: usize = 2_000;
@@ -16,7 +22,7 @@ pub fn of(path: &Path) -> Result<Doc, Problem> {
     let shown = paths::show(path);
     let no = |error: std::io::Error| Problem::new(format!("Cannot read {shown}")).because(error);
     let end = path.extension().unwrap_or_default().to_string_lossy().to_lowercase();
-    if matches!(end.as_str(), "png" | "jpg" | "jpeg" | "gif" | "webp" | "svg" | "ico" | "bmp") {
+    if is_picture(path) {
         std::fs::metadata(path).map_err(no)?;
         let icon = Icon::File(path.to_string_lossy().into_owned());
         return Ok(Doc::of([Block::Image { icon }]));

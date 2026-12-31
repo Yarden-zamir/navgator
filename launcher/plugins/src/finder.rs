@@ -488,7 +488,7 @@ fn how(spotlight: bool) -> Doc {
 
 fn has_look(item: &Item) -> bool {
     let end = item.facts.get("ext");
-    item.kind == kind::FILE && end.is_some_and(|end| LOOKS.contains(&end.as_str()))
+    item.is_file() && end.is_some_and(|end| LOOKS.contains(&end.as_str()))
 }
 
 impl Finder {

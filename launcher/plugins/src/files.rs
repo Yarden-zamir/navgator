@@ -57,7 +57,10 @@ impl Plugin for Files {
             return Vec::new();
         }
         if item.is_file() {
-            return vec![Tab::new(TEXT, "Text", "\u{f0f6}").rank(50)];
+            let picture = item.path.as_deref().is_some_and(|path| text::is_picture(path.as_ref()));
+            let (title, sign) =
+                if picture { ("Picture", "\u{f03e}") } else { ("Text", "\u{f0f6}") };
+            return vec![Tab::new(TEXT, title, sign).rank(50)];
         }
         if folder(item).is_none() {
             return Vec::new();
@@ -117,6 +120,8 @@ mod tests {
         let mut note = item("note", &[]);
         note.flags.insert(flag::FILE.to_string());
         assert_eq!(tabs(&note), ["text"]);
+        note.path = Some("/code/tide.PNG".to_string());
+        assert_eq!(Files::default().tabs(&note)[0].title, "Picture");
         assert!(tabs(&item(kind::GROUP, &[])).is_empty());
         assert!(tabs(&item(kind::REPO, &[("layout", "bare")])).is_empty());
         let bare = item(kind::REPO, &[("layout", "bare"), ("checkout", "/x/main")]);
