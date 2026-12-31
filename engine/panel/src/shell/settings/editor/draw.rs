@@ -8,6 +8,7 @@ use crate::{
             draw_fields,
             filled::{hear, Did, Filled},
             plan::Shape,
+            recorder::IN_FORMS,
             words::count,
         },
         settings::{controls::quiet, rules::names},
@@ -109,7 +110,10 @@ impl Editor {
         };
         let there = matches!(self.edit, Edit::Entry(..));
         let (remove, close, save) = (editor.clone(), editor.clone(), editor.clone());
-        let remove = Button::new("form-remove", "Remove", Kind::Plain)
+        let remove = Button::of(Command::RemoveEntry, Kind::Plain)
+            .within(IN_FORMS)
+            .icon(None)
+            .label("Remove")
             .on_click(move |_, _, cx| remove.update(cx, |editor, cx| editor.remove(cx)));
         let close = Button::of(Command::Back, Kind::Plain)
             .icon(None)

@@ -11,21 +11,47 @@ use crate::{
     platform,
     shell::form::words::{bytes, join_words},
 };
-use gpui::{Context, Window};
+use gpui::{Context, SharedString, Window};
 use navgator_core::{
     command::{Chord, Command},
     config::FILE,
     world::Place,
 };
+use serde_json::{json, Value};
 use std::{rc::Rc, sync::Arc};
 
 const NEVER: [&str; 3] = ["off", "none", ""];
+
+/// `None` where nobody can choose, as in a browser.
+fn layout_row(all: &[(String, String)], now: Option<&str>) -> Option<Row> {
+    let mut choices = vec![(SharedString::from("Yours stays"), Value::Null)];
+    choices.extend(all.iter().map(|(id, name)| (name.clone().into(), json!(id))));
+    let on = match now {
+        None if all.is_empty() => return None,
+        None => 0,
+        Some(now) => all.iter().position(|(id, _)| id == now).map_or_else(
+            || {
+                // It keeps its place, and says why it does nothing.
+                choices.push((format!("{now} (not turned on)").into(), json!(now)));
+                choices.len() - 1
+            },
+            |at| at + 1,
+        ),
+    };
+    Some(
+        Row::new("app.input", "Keyboard layout while the panel is open")
+            .about("Yours comes back when it hides (TISSelectInputSource). System Settings, Keyboard, Input Sources has more")
+            .words("language input source keylayout")
+            .choice(choices, on),
+    )
+}
 
 impl Page {
     pub(super) fn app(&mut self, parts: &mut Parts) {
         if self.cache.is_none() {
             self.measure();
         }
+        let layouts = self.layouts.get_or_insert_with(platform::layouts).clone();
         let app = &self.host.config().app;
         let hotkey = app.hotkey.parse::<Chord>().ok();
         let hotkey = hotkey.filter(|_| !NEVER.contains(&app.hotkey.as_str()));
@@ -65,6 +91,9 @@ impl Page {
                     .words("launch autostart")
                     .switch(on, turn),
             );
+        }
+        if let Some(row) = layout_row(&layouts, app.input.as_deref()) {
+            parts.row(row);
         }
         let terminal = app.terminal.as_deref();
         parts.row(

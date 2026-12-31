@@ -51,6 +51,11 @@ pub fn control_is_command() -> bool {
 
 pub fn quit(_: &mut App) {}
 
+/// A page cannot see them.
+pub fn layouts() -> Vec<(String, String)> {
+    Vec::new()
+}
+
 pub fn set_hotkey(_: &str) -> Result<(), Problem> {
     Ok(())
 }

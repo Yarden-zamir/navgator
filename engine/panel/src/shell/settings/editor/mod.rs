@@ -208,6 +208,9 @@ impl Editor {
                     cx.emit(EditorEvent::Closed);
                 }
             }
+            (_, Some(Command::RemoveEntry)) if matches!(self.edit, Edit::Entry(..)) => {
+                self.remove(cx);
+            }
             // Nothing to fill in, so there is nothing to save.
             (_, Some(Command::Confirm)) if self.fields.all.is_empty() => {
                 cx.emit(EditorEvent::Closed);

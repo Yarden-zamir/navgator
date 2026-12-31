@@ -64,6 +64,18 @@ impl Page {
                 .words("new action program command")
                 .button("Add…", edit(Edit::New("actions", json!({})))),
         );
+        let recipes = count(config.create.len(), "recipe");
+        parts.row(
+            Row::in_the_file("create", "Your own ways to create something", recipes)
+                .about("[[create]] of the config has them: a form and the program that it runs"),
+        );
+        let others = count(config.action_overrides.len(), "action");
+        parts.row(
+            Row::in_the_file("action_overrides", "Hidden or moved actions of plugins", others)
+                .about(
+                    "The menu of all actions of an item changes them. [action_overrides] has them",
+                ),
+        );
         parts.title("Keys for actions", "");
         let about = "Yours and those of the plugins can each have one";
         parts.row(Row::link("actions.keys", Section::Keys, about));

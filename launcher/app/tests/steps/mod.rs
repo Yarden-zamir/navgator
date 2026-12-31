@@ -234,6 +234,11 @@ pub const STEPS: &[Step] = &[
     ("a long section folds", settings::folds),
     // spec: docs/specs/keys.md#12
     ("a key is found, changed and reset by keyboard", settings::keys_by_keyboard),
+    // spec: docs/specs/settings.md#8
+    ("every key of the config has a row", settings::every_key),
+    ("the layout and the lines of a worktree are settings", settings::layout_and_lines),
+    // spec: docs/specs/settings.md#18
+    ("a form removes its entry by keyboard", settings::remove_in_the_form),
     // spec: docs/specs/settings.md#16,17
     ("every button of a row has a way by keyboard", settings::by_keyboard),
     // spec: docs/specs/keys.md#12
