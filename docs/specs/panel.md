@@ -22,3 +22,6 @@ One panel over all other windows. It comes with a key, takes the keyboard, and l
 10. Nothing that reads the folders of the user, asks macOS or starts a program runs on the main thread. (untested: `actions.md#14` and `plugins.md#12` prove parts of it)
 11. When the app ends by a mistake of its own, it writes down where, and nothing that the user had in it. (untested: it would have to crash)
 12. A message waits for the panel to show.
+13. It comes and goes at once. It hides before anything is cleared up, and waits for no timer.
+14. A hotkey that is pressed again in a hurry counts: twice is as before, three times is once.
+15. macOS adds no animation of its own when it comes or goes, and the first frame shows nothing of a search that is over. (untested: it needs the real window)

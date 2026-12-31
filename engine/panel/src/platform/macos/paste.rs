@@ -16,7 +16,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-/// The panel fades and hides within this time.
+/// The panel hides within this time.
 const PATIENCE: Duration = Duration::from_secs(2);
 /// The other app needs a moment to notice that it has the keyboard again.
 const SETTLE: Duration = Duration::from_millis(60);
