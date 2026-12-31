@@ -4,13 +4,220 @@
 // spec: docs/specs/popup.md
 
 use crate::{problem::Problem, theme::Color};
-use serde::Deserialize;
-use std::{collections::BTreeMap, fmt, sync::OnceLock, time::Duration};
+use schemars::JsonSchema;
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
+use std::{fmt, ops::RangeInclusive, sync::OnceLock, time::Duration};
 
-/// So many stay side by side.
-pub const MOST: usize = 4;
+/// So far from the lower edge, there is room for the small popup that a Dock
+/// tool has above the Dock.
+const ABOVE_THE_DOCK: f32 = 84.;
+/// And for a Dock that comes and goes.
+const FOR_A_HIDDEN_DOCK: f32 = 160.;
+const FROM_AN_EDGE: f32 = 24.;
 
-/// One thing to show. The same one again counts up.
+const TIME: RangeInclusive<u32> = 50..=60_000;
+const SIZE: RangeInclusive<u32> = 50..=400;
+const OFFSET: RangeInclusive<u32> = 0..=2_000;
+const MOST: RangeInclusive<u32> = 1..=12;
+
+/// A look of its own, beside those of the themes. dockctl has the same names.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "kebab-case")]
+pub enum Named {
+    /// A dark pill with a blue glow.
+    GlassPill,
+    /// Yellow and black, with a hard shadow.
+    NeoBrutalist,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "kebab-case")]
+pub enum Place {
+    TopLeft,
+    Top,
+    TopRight,
+    Left,
+    Center,
+    Right,
+    BottomLeft,
+    #[default]
+    Bottom,
+    BottomRight,
+}
+
+/// A side, or the middle between two.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Side {
+    Start,
+    Middle,
+    End,
+}
+
+impl Place {
+    /// From left to right, and from top to bottom.
+    pub fn sides(self) -> (Side, Side) {
+        use Side::{End, Middle, Start};
+        match self {
+            Self::TopLeft => (Start, Start),
+            Self::Top => (Middle, Start),
+            Self::TopRight => (End, Start),
+            Self::Left => (Start, Middle),
+            Self::Center => (Middle, Middle),
+            Self::Right => (End, Middle),
+            Self::BottomLeft => (Start, End),
+            Self::Bottom => (Middle, End),
+            Self::BottomRight => (End, End),
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "kebab-case")]
+pub enum Screen {
+    /// The one with the active window.
+    #[default]
+    Keyboard,
+    /// The one with the mouse pointer.
+    Pointer,
+    /// The one with the menu bar in the display settings.
+    Main,
+    All,
+}
+
+/// What becomes of the same one again.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "kebab-case")]
+pub enum Repeats {
+    /// One with a number, such as ×3.
+    #[default]
+    Count,
+    /// One, without a number.
+    Once,
+    /// Each one by itself.
+    Each,
+}
+
+/// How and where a popup shows. A plugin has these keys in its own settings, so
+/// that they are called the same everywhere.
+#[derive(Clone, Debug, PartialEq, Deserialize, JsonSchema)]
+#[serde(default)]
+pub struct Style {
+    /// One of nine places on the screen, clear of the menu bar, the notch and the Dock (NSScreen.visibleFrame).
+    #[schemars(title = "Place")]
+    pub place: Place,
+    /// Of everything in it, in percent, from 50 to 400. 100 is a text of 19 pt.
+    #[schemars(title = "Size (%)")]
+    pub size: u32,
+    /// From the edges that it is at, from 0 to 2000 pt. What would leave the screen stops at its edge. Without it: 84 pt above the Dock, so that the popup of dockctl has room, else 24 pt.
+    #[schemars(title = "Distance from the edge (pt)")]
+    pub offset: Option<u32>,
+    /// How long all of them stay after the last one, from 50 to 60000 ms.
+    #[schemars(title = "Time (ms)")]
+    pub duration: u32,
+    /// The names and colors are those of dockctl. Not set: the theme of the panel (look.theme).
+    #[schemars(title = "Look")]
+    pub theme: Option<Named>,
+    /// The last ones that stay, from 1 to 12. What does not fit on the screen goes first.
+    #[schemars(title = "How many at once")]
+    pub most: u32,
+    /// Below each other in place of side by side. The newest is next to the edge.
+    #[schemars(title = "As a stack")]
+    pub stack: bool,
+    /// The same one again, also while a key is held (autorepeat).
+    #[schemars(title = "Repeats")]
+    pub repeats: Repeats,
+    /// Where it shows (NSScreen).
+    #[schemars(title = "Screen")]
+    pub screen: Screen,
+    /// Fades out in 140 ms. Not with Reduce motion.
+    #[schemars(title = "Fade out")]
+    pub fade: bool,
+    /// Asks macOS to leave it out of screenshots and a shared screen. Programs that record with ScreenCaptureKit can still show it.
+    #[schemars(title = "Hide from screen sharing (NSWindow.sharingType)")]
+    pub unshared: bool,
+}
+
+impl Default for Style {
+    fn default() -> Self {
+        Self {
+            place: Place::default(),
+            size: 100,
+            offset: None,
+            duration: 1500,
+            theme: None,
+            most: 4,
+            stack: false,
+            repeats: Repeats::default(),
+            screen: Screen::default(),
+            fade: false,
+            unshared: false,
+        }
+    }
+}
+
+impl Style {
+    /// What is out of its limits, in words.
+    pub fn check(&self) -> Result<(), String> {
+        let offset = self.offset.unwrap_or(*OFFSET.start());
+        let all = [
+            ("duration", self.duration, TIME),
+            ("size", self.size, SIZE),
+            ("offset", offset, OFFSET),
+            ("most", self.most, MOST),
+        ];
+        for (name, value, limits) in all {
+            if !limits.contains(&value) {
+                let (least, most) = (limits.start(), limits.end());
+                return Err(format!("{name} is {value}, and can be from {least} to {most}"));
+            }
+        }
+        Ok(())
+    }
+
+    /// Say in the schema of a plugin with these keys how far one step of a number
+    /// goes. The form shows the fields in this order.
+    pub fn in_schema(mut schema: Value, order: &[&str]) -> Value {
+        let steps = [
+            ("duration", 250, TIME),
+            ("size", 25, SIZE),
+            ("offset", 10, OFFSET),
+            ("most", 1, MOST),
+        ];
+        for (name, step, limits) in steps {
+            let field = &mut schema["properties"][name];
+            field["step"] = json!(step);
+            field["minimum"] = json!(limits.start());
+            field["maximum"] = json!(limits.end());
+        }
+        schema["properties"]["place"]["columns"] = json!(3);
+        schema["order"] = json!(order);
+        schema
+    }
+
+    pub fn stay(&self) -> Duration {
+        Duration::from_millis(u64::from(self.duration))
+    }
+
+    pub fn scale(&self) -> f32 {
+        self.size as f32 / 100.
+    }
+
+    /// How far it is from the sides and from the top or bottom, in points.
+    /// `dock` is what the Dock takes of the lower edge now.
+    pub fn offsets(&self, dock: f32) -> (f32, f32) {
+        if let Some(offset) = self.offset {
+            return (offset as f32, offset as f32);
+        }
+        let high = match self.place.sides().1 {
+            Side::End => ABOVE_THE_DOCK.max(FOR_A_HIDDEN_DOCK - dock),
+            _ => FROM_AN_EDGE,
+        };
+        (FROM_AN_EDGE, high)
+    }
+}
+
+/// One thing to show.
 #[derive(Clone, Default, PartialEq)]
 pub struct Popup {
     /// Short signs before the text, each in a frame of its own.
@@ -18,13 +225,8 @@ pub struct Popup {
     pub text: String,
     /// A quiet word about the popup itself. It stands alone.
     pub note: bool,
-    /// How long it stays after the last one.
-    pub stay: Duration,
-    /// `glass-pill`, `neo-brutalist` or the id of a theme. Empty, and with a
-    /// name that nobody knows, it has the look of the panel.
-    pub look: String,
-    /// Not in screenshots, recordings and a shared screen.
-    pub unshared: bool,
+    /// That of the last one is for all that are there.
+    pub style: Style,
 }
 
 /// It can hold what the user presses, so no log and no crash gets to see it.
@@ -42,6 +244,8 @@ pub enum Ask {
     Show(Popup),
     /// Nothing comes any more: take away all that is there for it.
     Done,
+    /// These in place of all that is there, for a user who changes the settings.
+    Sample(Vec<Popup>),
 }
 
 /// What is on the screen. Nothing else remembers it.
@@ -52,16 +256,22 @@ pub struct Board {
 }
 
 impl Board {
-    pub fn add(&mut self, popup: Popup) {
+    /// No more than `fit` have room.
+    pub fn add(&mut self, popup: Popup, fit: usize) {
         if popup.note || self.shown.iter().any(|(have, _)| have.note) {
             self.shown.clear();
         }
+        let repeats = popup.style.repeats;
         let same = |have: &Popup| (&have.signs, &have.text) == (&popup.signs, &popup.text);
+        let most = (popup.style.most as usize).min(fit).max(1);
         match self.shown.last_mut() {
-            Some((last, count)) if same(last) => (*last, *count) = (popup, *count + 1),
+            Some((last, count)) if repeats != Repeats::Each && same(last) => {
+                let more = usize::from(repeats == Repeats::Count);
+                (*last, *count) = (popup, *count + more);
+            }
             _ => self.shown.push((popup, 1)),
         }
-        let over = self.shown.len().saturating_sub(MOST);
+        let over = self.shown.len().saturating_sub(most);
         self.shown.drain(..over);
     }
 
@@ -100,20 +310,29 @@ pub struct Skin {
     pub weight: u16,
 }
 
-fn own() -> &'static BTreeMap<String, Skin> {
-    static OWN: OnceLock<BTreeMap<String, Skin>> = OnceLock::new();
+#[derive(Deserialize)]
+#[serde(rename_all = "kebab-case")]
+struct Skins {
+    glass_pill: Skin,
+    neo_brutalist: Skin,
+}
+
+fn own() -> &'static Skins {
+    static OWN: OnceLock<Skins> = OnceLock::new();
     OWN.get_or_init(|| read().expect("the built-in looks are valid"))
 }
 
-fn read() -> Result<BTreeMap<String, Skin>, Problem> {
+fn read() -> Result<Skins, Problem> {
     toml::from_str(include_str!("themes/popup.toml"))
         .map_err(|error| Problem::new("The looks of the popup have a mistake").because(error))
 }
 
 impl Skin {
-    /// A look of its own by its name.
-    pub fn named(name: &str) -> Option<Self> {
-        own().get(name).cloned()
+    pub fn of(name: Named) -> &'static Self {
+        match name {
+            Named::GlassPill => &own().glass_pill,
+            Named::NeoBrutalist => &own().neo_brutalist,
+        }
     }
 }
 
@@ -125,54 +344,82 @@ mod tests {
         Popup { text: text.to_string(), ..Popup::default() }
     }
 
-    fn on(board: &Board) -> String {
+    /// What is left of these words.
+    fn on(style: &Style, fit: usize, words: &str) -> String {
+        let mut board = Board::default();
+        for text in words.split(' ') {
+            board.add(Popup { style: style.clone(), ..popup(text) }, fit);
+        }
         let shown = board.shown().iter();
         shown.map(|(one, count)| format!("{}{count}", one.text)).collect::<Vec<_>>().join(" ")
     }
 
-    // spec: docs/specs/popup.md#2
+    // spec: docs/specs/popup.md#2,11,13
     #[test]
-    fn the_same_counts_up_and_a_few_stay() {
-        let mut board = Board::default();
-        for text in ["tide", "tide", "ferry", "tide"] {
-            board.add(popup(text));
-        }
-        assert_eq!(on(&board), "tide2 ferry1 tide1");
-        for text in ["acorn", "lantern", "lantern"] {
-            board.add(popup(text));
-        }
-        assert_eq!(on(&board), "ferry1 tide1 acorn1 lantern2");
-        board.clear();
-        assert!(board.last().is_none());
+    fn the_last_ones_stay_and_repeats_are_as_the_user_wants() {
+        let words = "ferry tide tide acorn reef lantern lantern";
+        let with = |most, repeats| Style { most, repeats, ..Style::default() };
+        let same = Style::default();
+        assert_eq!(on(&same, 9, words), "tide2 acorn1 reef1 lantern2");
+        assert_eq!(on(&with(2, Repeats::Once), 9, words), "reef1 lantern1");
+        assert_eq!(on(&with(3, Repeats::Each), 9, words), "reef1 lantern1 lantern1");
+        assert_eq!(on(&with(12, Repeats::Count), 2, words), "reef1 lantern2", "no more fit");
+        assert_eq!(on(&with(12, Repeats::Count), 0, words), "lantern2", "one always shows");
     }
 
     // spec: docs/specs/popup.md#3
     #[test]
     fn a_note_stands_alone() {
         let mut board = Board::default();
-        board.add(popup("tide"));
-        board.add(Popup { note: true, ..popup("moored") });
-        assert_eq!(on(&board), "moored1");
-        board.add(popup("ferry"));
-        assert_eq!(on(&board), "ferry1");
+        board.add(popup("tide"), 9);
+        board.add(Popup { note: true, ..popup("moored") }, 9);
+        assert_eq!((board.shown().len(), board.last().map(|one| one.note)), (1, Some(true)));
+        board.add(popup("ferry"), 9);
+        assert_eq!((board.shown().len(), board.last().map(|one| one.note)), (1, Some(false)));
+        board.clear();
+        assert!(board.last().is_none());
     }
 
     // spec: docs/specs/popup.md#7
     #[test]
     fn what_it_says_is_in_no_log() {
         let secret = Popup { signs: vec!["reef".to_string()], ..popup("lantern") };
-        let said = format!("{:?} {secret:#?}", Ask::Show(secret.clone()));
-        assert_eq!(said, "Show(Popup) Popup");
+        let said = format!("{:?} {secret:#?}", Ask::Sample(vec![secret.clone()]));
+        assert_eq!(said, "Sample([Popup]) Popup");
     }
 
     // spec: docs/specs/popup.md#5
     #[test]
     fn each_look_is_easy_to_read() {
-        for skin in own().values() {
+        for skin in [Named::GlassPill, Named::NeoBrutalist].map(Skin::of) {
             assert!(skin.ink.contrast(skin.fill) >= 4.5, "{skin:?}");
             assert!(skin.cap_ink.contrast(skin.cap) >= 4.5, "{skin:?}");
         }
-        assert!(Skin::named("neo-brutalist").is_some() && Skin::named("glass-pill").is_some());
-        assert!(Skin::named("quiet").is_none(), "that is a theme");
+    }
+
+    // spec: docs/specs/popup.md#12
+    #[test]
+    fn a_number_out_of_its_limits_is_named() {
+        assert_eq!(Style::default().check(), Ok(()));
+        for (name, style) in [
+            ("size", json!({ "size": 401 })),
+            ("size", json!({ "size": 49 })),
+            ("most", json!({ "most": 0 })),
+            ("offset", json!({ "offset": 2001 })),
+            ("duration", json!({ "duration": 5 })),
+        ] {
+            let style = serde_json::from_value::<Style>(style).expect("numbers");
+            assert!(style.check().expect_err("too much").starts_with(name));
+        }
+    }
+
+    // spec: docs/specs/popup.md#4
+    #[test]
+    fn without_a_distance_there_is_room_above_the_dock() {
+        let at = |place, offset| Style { place, offset, ..Style::default() };
+        assert_eq!(at(Place::Bottom, None).offsets(90.), (24., 84.));
+        assert_eq!(at(Place::Bottom, None).offsets(0.), (24., 160.), "the Dock is hidden");
+        assert_eq!(at(Place::TopLeft, None).offsets(0.), (24., 24.));
+        assert_eq!(at(Place::BottomRight, Some(7)).offsets(0.), (7., 7.));
     }
 }

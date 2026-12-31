@@ -298,6 +298,13 @@ impl Filled for Editor {
             let (catalog, now) = (self.host.catalog(), self.host.world().now());
             self.matches = when.map(|field| list::rule_matches(&catalog, &field.text(cx), now, 4));
             self.try_soon(cx);
+            if let Edit::Plugin(id) = &self.edit {
+                let config = self.host.config();
+                let set = config.plugins.get(id).and_then(Value::as_object);
+                let mut set = set.cloned().unwrap_or_default();
+                self.fields.patch(&mut set, cx);
+                self.host.sample(id, &Value::Object(set));
+            }
         }
         self.suggest(cx);
         cx.notify();

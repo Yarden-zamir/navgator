@@ -118,6 +118,10 @@ show = ["kind:pull checks:fail", "kind:pull review:changes"]
 [plugins.keys]                      # show the keys that you press, over all apps
 on = true                           # or "Keys on screen" in the list
 theme = "neo-brutalist"             # or glass-pill; without it, like the panel
+place = "bottom"                    # or top-left, top, right, center and so on
+size = 100                          # in percent, 50 to 400
+offset = 84                         # from the edge, in points
+most = 4                            # so many at once; stack = true puts them below each other
 duration = 1500                     # in milliseconds
 rules = ["show", "hide is:letter is:alone", "hide is:digit|punctuation is:plain", "off hide is:letter is:plain"]
 

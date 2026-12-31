@@ -17,6 +17,12 @@ pub enum Shape {
     /// Names with commas between them.
     List,
     Number,
+    /// A number that the arrow keys change.
+    Step {
+        least: i64,
+        most: i64,
+        by: i64,
+    },
     /// One of a few, side by side. A switch is one with two.
     One(Vec<Pair>),
     /// Any of a few.
@@ -39,6 +45,8 @@ pub struct Plan {
     /// Its plugin has values for it while the user types.
     pub suggests: bool,
     pub shape: Shape,
+    /// So many of a choice stand in one line. 0 is all of them.
+    pub columns: usize,
     /// What holds without a value.
     pub default: Value,
     /// Stands in the empty text field.
@@ -62,6 +70,7 @@ impl Plan {
             required: false,
             suggests: false,
             shape,
+            columns: 0,
             default: Value::Null,
             empty: SharedString::default(),
             only: None,

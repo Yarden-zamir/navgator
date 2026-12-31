@@ -45,7 +45,7 @@ global-hotkey = "0.11"
 # runtime_shaders: compile the Metal shaders at run time, so a build needs no full Xcode.
 gpui_platform = { version = "=0.3.0", features = ["runtime_shaders", "font-kit"] }
 objc2 = "0.6"
-objc2-app-kit = { version = "0.3", features = ["NSAppearance", "NSApplication", "NSEvent", "NSPasteboard", "NSResponder", "NSScreen", "NSView", "NSWindow", "NSWorkspace"] }
+objc2-app-kit = { version = "0.3", features = ["NSAppearance", "NSApplication", "NSBitmapImageRep", "NSEvent", "NSGraphics", "NSImageRep", "NSPasteboard", "NSResponder", "NSScreen", "NSView", "NSWindow", "NSWorkspace"] }
 objc2-foundation = "0.3"
 objc2-web-kit = "0.3"
 raw-window-handle = "0.6"
@@ -60,6 +60,11 @@ tempfile = "3"
 # because macOS wants the UI on the main thread.
 [[test]]
 name = "alone"
+harness = false
+
+# The window of the popup, which never gets on the screen. Same reason.
+[[test]]
+name = "popup"
 harness = false
 
 # The live website, in a window that never shows. Same reason.

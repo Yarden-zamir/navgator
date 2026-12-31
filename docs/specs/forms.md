@@ -17,3 +17,4 @@ Values for an action, a source, a rule or something new. There is one kind of fo
 5. The create sheet understands what was pasted or typed, such as an address, a branch or a name, and offers what can be made of it.
 6. A plugin describes the values that it needs as a schema, and the form is drawn from it. No built-in schema ends as a field without a form.
 7. A plugin gets each value as one word. Nothing that the user types is read as a command.
+8. A schema can say the order of its fields, how a long choice stands in lines, and how far one step of a number goes. The arrow keys then change the number, within its limits.

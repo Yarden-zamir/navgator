@@ -67,7 +67,7 @@ impl Page {
                     let act = &all[on.saturating_add_signed(by)].1;
                     let _ = page.update(cx, |page, cx| page.press(at, act, window, cx));
                 };
-                let all = segments(300 + at, &labels, Some(on), ui, turn);
+                let all = segments(300 + at, &labels, Some(on), None, ui, turn);
                 div().flex_none().child(all).into_any_element()
             }
             Control::Switch { on, turn } => {
