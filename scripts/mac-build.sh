@@ -150,6 +150,10 @@ local_only='
 (allow network-outbound (remote tcp "localhost:*") (remote udp "localhost:*"))
 (deny network-outbound (remote tcp "localhost:4783"))'
 
+# Without this, each crate that links starts `xcrun` to ask where the SDK is: 119 times in a clean build. In the fence it
+# also cannot keep the answer. Ruby, Python and `cc` of macOS still use the cache above.
+sdk="$(xcrun --sdk macosx --show-sdk-path)"
+
 # Runs a command in the fence. `env -i` drops all variables of the service of kitshn. It gives way to all other work.
 fenced() {
     nice -n 10 sandbox-exec -p "$fence" \
@@ -159,7 +163,7 @@ fenced() {
         PATH="$tools/launcher/bin:$developer:/usr/bin:/bin:/usr/sbin:/sbin" RUSTUP_HOME="$tools" \
         CARGO_HOME="$cache/cargo" CARGO_TARGET_DIR="$cache/target" CARGO_BUILD_JOBS="$((processors / 2))" \
         CARGO_NET_OFFLINE="$([ "$fence" = "$profile" ] && echo false || echo true)" \
-        CARGO_TERM_COLOR=never GIT_CONFIG_NOSYSTEM=1 \
+        CARGO_TERM_COLOR=never GIT_CONFIG_NOSYSTEM=1 SDKROOT="$sdk" \
         "$@" 9>&-
 }
 
