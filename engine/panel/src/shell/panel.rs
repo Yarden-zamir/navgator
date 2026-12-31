@@ -20,7 +20,6 @@ use navgator_core::{
 };
 use std::{iter::successors, sync::Arc, time::Duration};
 
-pub(super) const FADE: Duration = Duration::from_millis(90);
 /// A shell waits this long at most for what the plugins look up.
 const LEARNS: Duration = Duration::from_secs(3);
 
@@ -54,7 +53,6 @@ impl Shell {
     // ---------------------------------------------------------- show, hide
 
     pub fn show(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.closing = false;
         let was_visible = std::mem::replace(&mut self.visible, true);
         self.host.show(true);
         cx.set_reduce_motion(platform::reduce_motion());
@@ -81,13 +79,14 @@ impl Shell {
         cx.notify();
     }
 
-    /// Fade out, then hide the panel. `reset` starts the next time with an
-    /// empty search.
+    /// Hide the panel at once, and clear up behind it. `reset` starts the next
+    /// time with an empty search.
     pub fn dismiss(&mut self, reset: bool, window: &mut Window, cx: &mut Context<Self>) {
         if !self.visible {
             return;
         }
         self.visible = false;
+        platform::hide(window);
         self.host.show(false);
         // The next time is another session, also when it looks the same.
         self.list.update(cx, |list, _| list.deeds += 1);
@@ -96,19 +95,16 @@ impl Shell {
         // Without a choice, the shell that waits gets no path.
         self.caller = None;
         self.unhold(cx);
-        self.closing = !cx.reduce_motion();
-        let wait = if self.closing { FADE } else { Duration::ZERO };
         for preview in self.previews() {
             preview.update(cx, |preview, cx| preview.visible(false, cx));
         }
         cx.notify();
-        let hide = move |this: &mut Self, window: &mut Window, cx: &mut Context<Self>| {
-            // The hotkey during the fade shows the panel again.
+        // Before the next request, but not in the middle of what asked for this:
+        // a key can come from the field that gets emptied.
+        cx.defer_in(window, move |this, window, cx| {
             if this.visible {
                 return;
             }
-            platform::hide(window);
-            this.closing = false;
             if reset {
                 this.toast = None;
                 this.unpin(window, cx);
@@ -120,8 +116,7 @@ impl Shell {
             if platform::ALWAYS_THERE {
                 this.show(window, cx);
             }
-        };
-        self.later(wait, window, cx, hide).detach();
+        });
     }
 
     /// Another window took the keyboard. The panel stays while it holds work

@@ -158,7 +158,6 @@ pub struct Shell {
     pub overlay: Option<Overlay>,
     pub toast: Option<Toast>,
     pub visible: bool,
-    pub closing: bool,
     /// The preview takes the whole width.
     pub wide: bool,
     /// The user drags a line between two panes.
@@ -245,7 +244,7 @@ impl Shell {
                 cx.notify();
             }),
             cx.observe_window_activation(window, |this, window, cx| {
-                if !window.is_window_active() && this.visible {
+                if !window.is_window_active() && this.visible && !platform::is_coming() {
                     this.blurred(window, cx);
                 }
             }),
@@ -269,7 +268,6 @@ impl Shell {
             overlay: None,
             toast: None,
             visible: false,
-            closing: false,
             wide: false,
             sizing: false,
             target: None,
