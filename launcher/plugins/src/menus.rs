@@ -7,13 +7,12 @@
 
 use crate::{
     access::{self, Value},
-    tools::{found, item, list, plain, unknown, COMMAND, COMMAND_SIGN},
+    tools::{asked, item, plain, unknown, COMMAND, COMMAND_SIGN},
 };
 use navgator_core::{
     item::{Icon, Item},
     plugin::{Action, Batch, Effect, Info, Kind, Outcome, Plugin, Scan, Sink, Step, Values},
     problem::Problem,
-    query::{Query, Test},
     sync::Held,
 };
 use std::{
@@ -193,27 +192,24 @@ impl Plugin for Search {
         *self.known.held() = None;
     }
 
-    fn scan(&self, scan: &Scan, sink: Sink<Batch>) {
-        let Some(text) = &scan.search else {
-            let mut search =
-                item(SEARCH.to_string(), COMMAND, "Search the menus of the app", "\u{f0c9}");
-            search.facts.insert("holds".to_string(), "menu bar items command".to_string());
-            return list(vec![search], &sink);
-        };
-        let query = Query::parse(text);
-        let only = query.terms.iter().any(|term| !term.not && term.test.asks("in:", ID));
+    fn scan(&self, _: &Scan, sink: Sink<Batch>) {
+        let mut search =
+            item(SEARCH.to_string(), COMMAND, "Search the menus of the app", "\u{f0c9}");
+        search.facts.insert("holds".to_string(), "menu bar items command".to_string());
+        sink.list(Ok(vec![search]));
+    }
+
+    fn search(&self, _: &Scan, text: &str, sink: Sink<Batch>) {
+        let (words, only) = asked(text, ID);
         if !only {
             return sink.done(Ok(()));
         }
         if !access::is_allowed(false) {
             return sink.done(access::need());
         }
-        let words = query.terms.iter().filter_map(|term| match &term.test {
-            Test::Text { text, .. } if !term.not => Some(text.to_lowercase()),
-            _ => None,
-        });
-        let words = words.collect::<Vec<_>>();
-        found(self.menus().map(|menus| items(&menus, &words)).unwrap_or_default(), &sink);
+        let words = words.split_whitespace().map(str::to_lowercase).collect::<Vec<_>>();
+        let found = self.menus().map(|menus| items(&menus, &words)).unwrap_or_default();
+        sink.end(Ok(Batch::Put(found)));
     }
 
     fn actions(&self, item: &Item) -> Vec<Action> {

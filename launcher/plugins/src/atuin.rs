@@ -309,15 +309,14 @@ impl Plugin for Atuin {
         }
     }
 
-    fn scan(&self, scan: &Scan, sink: Sink<Batch>) {
-        let items = match &scan.search {
-            Some(text) => search(text, &sink.cancel).map(|items| sink.put(Batch::Put(items))),
-            None => threads(&[], &sink.cancel).map(|items| {
-                sink.put(Batch::Put(items));
-                sink.put(Batch::Complete);
-            }),
-        };
-        sink.done(items);
+    fn scan(&self, _: &Scan, sink: Sink<Batch>) {
+        let items = threads(&[], &sink.cancel);
+        sink.list(items);
+    }
+
+    fn search(&self, _: &Scan, text: &str, sink: Sink<Batch>) {
+        let found = search(text, &sink.cancel);
+        sink.end(found.map(Batch::Put));
     }
 
     fn tabs(&self, item: &Item) -> Vec<Tab> {
@@ -335,7 +334,8 @@ impl Plugin for Atuin {
 
     fn preview(&self, item: &Item, tab: &str, sink: Sink<Doc>) {
         if let Some(id) = thread_id(item) {
-            return sink.end(talk(id, &sink.cancel));
+            let talk = talk(id, &sink.cancel);
+            return sink.end(talk);
         }
         let folder = place(item).unwrap_or_default();
         let limit = SHOWN.to_string();

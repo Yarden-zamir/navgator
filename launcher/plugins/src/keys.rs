@@ -12,7 +12,7 @@ mod rules;
 
 use crate::{
     access, hear, layout,
-    tools::{item, list, plain, unknown, COMMAND, COMMAND_SIGN},
+    tools::{item, plain, unknown, COMMAND, COMMAND_SIGN},
 };
 use navgator_core::{
     doc::Tone,
@@ -386,11 +386,8 @@ impl Plugin for Keys {
         thread.spawn(work).expect("the system starts a thread");
     }
 
-    fn scan(&self, scan: &Scan, sink: Sink<Batch>) {
-        if scan.search.is_some() {
-            return sink.done(Ok(()));
-        }
-        list(vec![self.screen()], &sink);
+    fn scan(&self, _: &Scan, sink: Sink<Batch>) {
+        sink.list(Ok(vec![self.screen()]));
     }
 
     fn actions(&self, item: &Item) -> Vec<Action> {

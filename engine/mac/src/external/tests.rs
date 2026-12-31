@@ -306,3 +306,23 @@ fn fleet_adds_a_host_that_only_a_comment_names() {
     let text = fs::read_to_string(&inventory).unwrap();
     assert_eq!(text, "# lantern\nprod ferry#note\nprod lantern\n");
 }
+
+// spec: docs/specs/plugins.md#1
+#[test]
+fn a_program_gets_a_list_and_a_search_as_one_question() {
+    let acorn = Acorn::new("printf '%s\\n' \"$request\" > asked");
+    let asked = || {
+        let text = fs::read_to_string(acorn.path("asked")).unwrap();
+        serde_json::from_str::<Value>(&text).unwrap()
+    };
+    let scan = Scan { source: "acorn".to_string(), options: json!({}), ..Scan::default() };
+    let question = |search: Value| {
+        json!({ "protocol": 1, "settings": null, "ask": "scan", "scan": {
+            "source": "acorn", "options": {}, "changed": [], "search": search, "fresh": false,
+        }})
+    };
+    hear(&Cancel::default(), |sink| acorn.load().scan(&scan, sink)).last().unwrap_err();
+    assert_eq!(asked(), question(Value::Null));
+    hear(&Cancel::default(), |sink| acorn.load().search(&scan, "tide", sink)).last().unwrap_err();
+    assert_eq!(asked(), question(json!("tide")));
+}

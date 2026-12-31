@@ -89,31 +89,28 @@ impl Plugin for Dev {
     }
 
     /// Bring the servers that run now, each with the project that it is from.
-    fn scan(&self, scan: &Scan, sink: Sink<Batch>) {
-        if scan.search.is_some() {
-            return sink.done(Ok(()));
-        }
+    fn scan(&self, _: &Scan, sink: Sink<Batch>) {
         let home = paths::real(&paths::home());
         let steady = self.steady.held().clone();
         let running = steady.map_or_else(|| self.servers.running(&home), Ok);
-        sink.done(running.map(|running| {
+        let cancel = sink.cancel.clone();
+        sink.list(running.map(|running| {
             let mut known = self.pages.held().clone();
             known.retain(|server, _| running.contains(server));
             let mut items = Vec::new();
             for server in running {
                 let (port, folder) = &server;
                 let page = known.get(&server).copied();
-                let page = page.unwrap_or_else(|| self.servers.is_page(*port, &sink.cancel));
+                let page = page.unwrap_or_else(|| self.servers.is_page(*port, &cancel));
                 if page {
                     items.push(item_of(*port, folder));
                 }
                 known.insert(server, page);
             }
-            if !sink.cancel.is_cancelled() {
+            if !cancel.is_cancelled() {
                 *self.pages.held() = known;
             }
-            sink.put(Batch::Put(items));
-            sink.put(Batch::Complete);
+            items
         }));
     }
 
@@ -150,9 +147,12 @@ impl Plugin for Dev {
     }
 
     fn preview(&self, item: &Item, _: &str, sink: Sink<Doc>) {
-        let sites = folder_of(item).map(|folder| self.servers.sites(folder, &sink.cancel));
-        let sites = sites.unwrap_or_else(|| Ok(Vec::new()));
-        sink.done(sites.map(|sites| doc(&sites).into_iter().for_each(|doc| sink.put(doc))));
+        sink.end_with(|out| {
+            let sites = folder_of(item).map(|folder| self.servers.sites(folder, &out.cancel));
+            let doc = doc(&sites.transpose()?.unwrap_or_default());
+            doc.into_iter().for_each(|doc| out.put(doc));
+            Ok(())
+        });
     }
 
     fn actions(&self, item: &Item) -> Vec<Action> {

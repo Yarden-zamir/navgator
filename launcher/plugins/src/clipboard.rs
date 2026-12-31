@@ -490,10 +490,7 @@ impl Plugin for Clipboard {
         self.texts.ring();
     }
 
-    fn scan(&self, scan: &Scan, sink: Sink<Batch>) {
-        if scan.search.is_some() {
-            return sink.done(Ok(()));
-        }
+    fn scan(&self, _: &Scan, sink: Sink<Batch>) {
         let result = self.world().and_then(|world| {
             // Older versions had the colors in the cache.
             let _ = std::fs::remove_dir_all(world.folder(Place::Cache).join(store::SWATCHES));
@@ -504,7 +501,7 @@ impl Plugin for Clipboard {
             }
             with(&self.store, &*world, |store| Ok((store.clips.clone(), store.paused)))
         });
-        sink.done(result.map(|(clips, paused)| {
+        sink.list(result.map(|(clips, paused)| {
             if lock(&self.limits).text {
                 self.texts.want(self.pictures(&clips));
             }
@@ -518,8 +515,7 @@ impl Plugin for Clipboard {
                 shelf.flags.insert("paused".to_string());
             }
             let clips = clips.iter().map(|clip| self.item(clip));
-            sink.put(Batch::Put(std::iter::once(shelf).chain(clips).collect()));
-            sink.put(Batch::Complete);
+            std::iter::once(shelf).chain(clips).collect()
         }));
     }
 
@@ -537,10 +533,10 @@ impl Plugin for Clipboard {
 
     fn preview(&self, item: &Item, _: &str, sink: Sink<Doc>) {
         if item.id.as_str() == SHELF {
-            return sink.done(self.overview().map(|doc| sink.put(doc)));
+            return sink.end(self.overview());
         }
         let clip = self.clip(item);
-        sink.done(clip.map(|clip| sink.put(self.doc(item, &clip))));
+        sink.end(clip.map(|clip| self.doc(item, &clip)));
     }
 
     fn actions(&self, item: &Item) -> Vec<Action> {
@@ -619,7 +615,7 @@ impl Plugin for Clipboard {
                     _ => self.act(item, action),
                 }
             });
-        sink.done(result.map(|outcome| sink.put(Step::Finished(outcome))));
+        sink.finish(result);
     }
 }
 

@@ -1,6 +1,6 @@
 //! Random texts: passwords, ids, keys and words.
 
-use super::{item, list, plain, unknown};
+use super::{item, plain, unknown};
 use navgator_core::{
     doc::{Block, Doc},
     item::{Icon, Item, Tier},
@@ -132,10 +132,7 @@ impl Plugin for Generator {
         Ok(())
     }
 
-    fn scan(&self, scan: &Scan, sink: Sink<Batch>) {
-        if scan.search.is_some() {
-            return sink.done(Ok(()));
-        }
+    fn scan(&self, _: &Scan, sink: Sink<Batch>) {
         let all = ALL.iter().map(|(id, name, words, about)| {
             let mut item = item(format!("generator:{id}"), RANDOM, name, "\u{f074}");
             item.about = Some(about.to_string());
@@ -143,7 +140,7 @@ impl Plugin for Generator {
             item.facts.insert("holds".to_string(), words.to_string());
             item
         });
-        list(all.collect(), &sink);
+        sink.list(Ok(all.collect()));
     }
 
     fn tabs(&self, item: &Item) -> Vec<Tab> {

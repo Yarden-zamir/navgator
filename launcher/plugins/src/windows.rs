@@ -6,7 +6,7 @@ mod place;
 
 use crate::{
     access::{self, Pair, Value},
-    tools::{item, list, plain, unknown, COMMAND, COMMAND_SIGN},
+    tools::{item, plain, unknown, COMMAND, COMMAND_SIGN},
 };
 use navgator_core::{
     item::{Icon, Item, Tier},
@@ -276,17 +276,14 @@ impl Plugin for Windows {
         }
     }
 
-    fn scan(&self, scan: &Scan, sink: Sink<Batch>) {
-        if scan.search.is_some() {
-            return sink.done(Ok(()));
-        }
+    fn scan(&self, _: &Scan, sink: Sink<Batch>) {
         let commands = ALL.iter().map(|(id, name, words, sign, _)| {
             let mut item = item(format!("windows:{id}"), COMMAND, name, sign);
             item.facts.insert("holds".to_string(), (*words).to_string());
             item
         });
         let windows = if access::is_allowed(false) { open_windows() } else { Vec::new() };
-        list(commands.chain(windows).collect(), &sink);
+        sink.list(Ok(commands.chain(windows).collect()));
     }
 
     fn actions(&self, item: &Item) -> Vec<Action> {

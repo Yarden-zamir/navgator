@@ -1,6 +1,6 @@
 //! What macOS itself can do: lock, sleep, sound and the like.
 
-use super::{item, list, plain, unknown, COMMAND, COMMAND_SIGN};
+use super::{item, plain, unknown, COMMAND, COMMAND_SIGN};
 use crate::run;
 use navgator_core::{
     item::{Icon, Item, Tier},
@@ -183,10 +183,7 @@ impl Plugin for System {
         }
     }
 
-    fn scan(&self, scan: &Scan, sink: Sink<Batch>) {
-        if scan.search.is_some() {
-            return sink.done(Ok(()));
-        }
+    fn scan(&self, _: &Scan, sink: Sink<Batch>) {
         let commands = ALL.iter().map(|command| {
             let id = format!("system:{}", command.id);
             let mut item = item(id, COMMAND, command.name, command.sign);
@@ -201,7 +198,7 @@ impl Plugin for System {
             item.facts.insert("holds".to_string(), format!("settings {words}"));
             item
         });
-        list(commands.chain(pages).collect(), &sink);
+        sink.list(Ok(commands.chain(pages).collect()));
     }
 
     fn actions(&self, item: &Item) -> Vec<Action> {

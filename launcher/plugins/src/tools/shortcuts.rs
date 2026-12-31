@@ -1,6 +1,6 @@
 //! What the user made in Apple's Shortcuts app.
 
-use super::{item, list, plain, unknown, COMMAND, COMMAND_SIGN};
+use super::{item, plain, unknown, COMMAND, COMMAND_SIGN};
 use crate::run;
 use navgator_core::{
     item::{Icon, Item},
@@ -31,23 +31,18 @@ impl Plugin for Shortcuts {
         }
     }
 
-    fn scan(&self, scan: &Scan, sink: Sink<Batch>) {
-        if scan.search.is_some() {
-            return sink.done(Ok(()));
-        }
-        match run::output(PROGRAM, &["list".to_string()], None, &sink.cancel) {
-            Err(problem) => sink.done(Err(problem)),
-            Ok(said) => {
-                let names = said.lines().map(str::trim).filter(|name| !name.is_empty());
-                let items = names.map(|name| {
-                    let mut item = item(format!("shortcut:{name}"), COMMAND, name, "");
-                    item.icon = Some(Icon::App("com.apple.shortcuts".to_string()));
-                    item.about = Some("Apple Shortcut".to_string());
-                    item
-                });
-                list(items.collect(), &sink);
-            }
-        }
+    fn scan(&self, _: &Scan, sink: Sink<Batch>) {
+        let said = run::output(PROGRAM, &["list".to_string()], None, &sink.cancel);
+        sink.list(said.map(|said| {
+            let names = said.lines().map(str::trim).filter(|name| !name.is_empty());
+            let items = names.map(|name| {
+                let mut item = item(format!("shortcut:{name}"), COMMAND, name, "");
+                item.icon = Some(Icon::App("com.apple.shortcuts".to_string()));
+                item.about = Some("Apple Shortcut".to_string());
+                item
+            });
+            items.collect()
+        }));
     }
 
     fn actions(&self, item: &Item) -> Vec<Action> {

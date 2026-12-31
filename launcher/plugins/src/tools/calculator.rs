@@ -1,6 +1,6 @@
 //! Sums, units and currencies, as soon as they are typed.
 
-use super::{asked, found, hands, item, paste, plain, unknown};
+use super::{asked, hands, item, paste, plain, unknown};
 use crate::run;
 use fend_core::{Context, ExchangeRateFnV2, ExchangeRateFnV2Options, Interrupt};
 use navgator_core::{
@@ -104,10 +104,9 @@ impl Plugin for Calculator {
         }
     }
 
-    fn scan(&self, scan: &Scan, sink: Sink<Batch>) {
-        let text = scan.search.as_deref().map(|text| (asked(text, ID).0, text));
-        let result = text.and_then(|(words, text)| {
-            let result = self.solve(&words, &sink.cancel)?;
+    fn search(&self, _: &Scan, text: &str, sink: Sink<Batch>) {
+        let (words, _) = asked(text, ID);
+        let result = self.solve(&words, &sink.cancel).map(|result| {
             let result = result.trim_start_matches("approx. ");
             let mut item = item("calculator:result".to_string(), RESULT, result, "\u{f1ec}");
             item.about = Some(words);
@@ -115,9 +114,9 @@ impl Plugin for Calculator {
             item.tier = Tier::Here;
             // Nothing else says more about a sum.
             item.changed = Some(crate::paths::now());
-            Some(item)
+            item
         });
-        found(result.into_iter().collect(), &sink);
+        sink.end(Ok(Batch::Put(result.into_iter().collect())));
     }
 
     fn actions(&self, item: &Item) -> Vec<Action> {

@@ -66,9 +66,6 @@ impl Plugin for Fake {
         if self.waits {
             return self.sinks.held().push(sink);
         }
-        if let Some(text) = &scan.search {
-            return sink.end(Ok(Batch::Put(vec![item(text)])));
-        }
         let names = self.names.held().clone();
         if names.is_empty() {
             sink.put(Batch::Put(vec![item("half")]));
@@ -76,6 +73,13 @@ impl Plugin for Fake {
         }
         sink.put(Batch::Put(names.into_iter().map(item).collect()));
         sink.end(Ok(Batch::Complete));
+    }
+    fn search(&self, scan: &Scan, text: &str, sink: Sink<Batch>) {
+        self.looks.held().push(scan.clone());
+        if self.waits {
+            return self.sinks.held().push(sink);
+        }
+        sink.end(Ok(Batch::Put(vec![item(text)])));
     }
     fn tabs(&self, _: &Item) -> Vec<Tab> {
         vec![Tab::new("about", "About", "")]
@@ -353,6 +357,41 @@ fn a_world_may_run_each_job_at_once() {
     host.clear_cache().expect("it clears");
     host.write_config("sources = []\n").expect("valid");
     assert!(names(&host).is_empty());
+}
+
+/// It brings one thing, and breaks at anything else.
+struct Wreck;
+
+impl Plugin for Wreck {
+    fn info(&self) -> Info {
+        Info { id: "wreck".to_string(), ..Info::default() }
+    }
+    fn scan(&self, scan: &Scan, sink: Sink<Batch>) {
+        sink.put(Batch::Put(vec![item("reef")]));
+        assert!(!scan.fresh, "it breaks");
+        sink.end(Ok(Batch::Complete));
+    }
+    fn search(&self, _: &Scan, _: &str, _: Sink<Batch>) {
+        panic!("it breaks");
+    }
+}
+
+// spec: docs/specs/plugins.md#7
+#[test]
+fn a_plugin_that_panics_says_so() {
+    let run = |job: Job| drop(std::panic::catch_unwind(std::panic::AssertUnwindSafe(job)));
+    let config = "[[sources]]\nplugin = \"wreck\"\n";
+    let world = Memory::new(run).with(Place::Config, FILE, config);
+    let host = Host::start(Arc::new(world), vec![Arc::new(Wreck)]);
+    let source = || host.catalog().sources[0].clone();
+    assert!(source().problem.is_none());
+    host.renew();
+    assert!(!source().loading && source().problem.is_some_and(|why| why.cause.is_some()));
+    assert_eq!(names(&host), ["reef"], "what it brought stays");
+    let news = news(&host);
+    host.search("whale");
+    assert!(!host.searching());
+    assert!(news.held().iter().any(|news| matches!(news, Change::Trouble(_))));
 }
 
 // spec: docs/specs/search.md#10

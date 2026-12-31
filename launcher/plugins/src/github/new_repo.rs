@@ -9,7 +9,7 @@ use super::{
 };
 use navgator_core::{
     item::Item,
-    plugin::{Action, Field, FieldKind, Outcome, Outlook, Reading, Sink, Step, Suggestion, Values},
+    plugin::{Action, Field, FieldKind, Out, Outcome, Outlook, Reading, Step, Suggestion, Values},
     problem::Problem,
 };
 use navgator_product::git;
@@ -88,14 +88,14 @@ pub fn outlook(me: Option<&Me>, is_listed: impl Fn(&str) -> bool, values: &Value
     }
 }
 
-pub fn make(api: &Api, values: &Values, sink: &Sink<Step>) -> Result<Outcome, Fault> {
+pub fn make(api: &Api, values: &Values, out: &Out<Step>) -> Result<Outcome, Fault> {
     let value = |id: &str| value(values, id);
     let name = value("name");
     let title = format!("No new repo {name}");
     if let Some(reason) = wrong_name(name) {
         return Err(Problem::new(title).because(reason).into());
     }
-    let me = lists::me(api, DAY, &sink.cancel)?;
+    let me = lists::me(api, DAY, &out.cancel)?;
     let owner = owner(Some(&me), values).unwrap_or_default();
     let mut body = json!({
         "name": name,
@@ -117,8 +117,8 @@ pub fn make(api: &Api, values: &Values, sink: &Sink<Step>) -> Result<Outcome, Fa
         }
         _ => return Err(Problem::new(title).because("Write the template as owner/name").into()),
     };
-    sink.put(Step::Say(format!("Making {owner}/{name} on GitHub")));
-    let made = api.about(&title, &sink.cancel).change("POST", &path, Some(body))?;
+    out.put(Step::Say(format!("Making {owner}/{name} on GitHub")));
+    let made = api.about(&title, &out.cancel).change("POST", &path, Some(body))?;
     // What GitHub made counts, not what we asked for.
     let owner = made["owner"]["login"].text().unwrap_or(owner);
     let full = format!("{owner}/{}", made["name"].text().unwrap_or(name));

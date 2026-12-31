@@ -16,12 +16,15 @@ fn main() {
     let folders = Folders::default();
     let report = |name: &str, runs: usize, changed: Vec<String>, search: Option<String>| {
         let options = serde_json::json!({ "path": path });
-        let scan = Scan { options, changed, search, ..Scan::default() };
+        let scan = Scan { options, changed, ..Scan::default() };
         let mut kinds = BTreeMap::<String, usize>::new();
         let mut times = Vec::new();
         for _ in 0..runs {
             let start = Instant::now();
-            let heard = hear(&Cancel::default(), |sink| folders.scan(&scan, sink));
+            let heard = hear(&Cancel::default(), |sink| match &search {
+                Some(text) => folders.search(&scan, text, sink),
+                None => folders.scan(&scan, sink),
+            });
             times.push(start.elapsed());
             if let Err(problem) = heard.end() {
                 println!("problem: {}", problem.title);

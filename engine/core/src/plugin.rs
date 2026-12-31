@@ -4,7 +4,7 @@
 //! A plugin has up to four powers: bring items, preview an item, act on an
 //! item and create items. Calls that can take time get a [`Sink`]. On the Mac
 //! they run on a worker thread and may block; in the browser they must return
-//! at once and can send later. A call ends with [`Sink::done`].
+//! at once and can send later. A call ends with its sink.
 
 // spec: docs/specs/plugins.md
 
@@ -19,6 +19,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::{
     collections::BTreeMap,
+    ops::Deref,
     sync::{
         atomic::{AtomicBool, Ordering},
         Arc,
@@ -224,7 +225,7 @@ pub struct Info {
 /// The settings ask for the fields whose schema says `"suggest": true`.
 pub const SOURCE: &str = "source";
 
-/// One `[[sources]]` entry of the config, or a live search in it.
+/// A look at one `[[sources]]` entry of the config.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct Scan {
     /// Names the entry. Batches replace only what this scan brought before.
@@ -234,8 +235,6 @@ pub struct Scan {
     /// Only these paths changed. Empty: look at everything.
     #[serde(default)]
     pub changed: Vec<String>,
-    /// Search for this text instead of listing.
-    pub search: Option<String>,
     /// The user asked to look again: what the plugin remembers is too old.
     #[serde(default)]
     pub fresh: bool,
@@ -684,51 +683,97 @@ pub enum Event<T> {
     Done(Result<(), Problem>),
 }
 
-/// Where a plugin sends its answer, from any thread, now or later.
-pub struct Sink<T> {
+/// Where a plugin puts its answers, from any thread, now or later.
+pub struct Out<T> {
     send: Arc<dyn Fn(Event<T>) + Send + Sync>,
     /// Counts also after a cancel.
     counts: fn(&T) -> bool,
     pub cancel: Cancel,
 }
 
-impl<T> Clone for Sink<T> {
+impl<T> Clone for Out<T> {
     fn clone(&self) -> Self {
         Self { send: Arc::clone(&self.send), counts: self.counts, cancel: self.cancel.clone() }
     }
 }
 
-impl<T> Sink<T> {
-    pub fn new(cancel: Cancel, send: impl Fn(Event<T>) + Send + Sync + 'static) -> Self {
-        Self { send: Arc::new(send), counts: |_| false, cancel }
-    }
-
-    /// These get through although nobody waits any more: what was done is done,
-    /// and the user must hear of it.
-    pub fn counting(mut self, counts: fn(&T) -> bool) -> Self {
-        self.counts = counts;
-        self
-    }
-
+impl<T> Out<T> {
     pub fn put(&self, item: T) {
         if !self.cancel.is_cancelled() || (self.counts)(&item) {
             (self.send)(Event::Item(item));
         }
     }
+}
 
-    /// Call it exactly once, also after a cancel.
-    pub fn done(&self, result: Result<(), Problem>) {
-        (self.send)(Event::Done(result));
+/// An [`Out`] with the end of the call. There is one, and each way to end takes
+/// it. A plugin that loses it, as in a panic, ends the call with a problem.
+pub struct Sink<T> {
+    out: Out<T>,
+    ended: bool,
+}
+
+impl<T> Deref for Sink<T> {
+    type Target = Out<T>;
+
+    fn deref(&self) -> &Out<T> {
+        &self.out
+    }
+}
+
+impl<T> Drop for Sink<T> {
+    fn drop(&mut self) {
+        if !self.ended {
+            let lost = Problem::new("The plugin stopped before it was done");
+            (self.out.send)(Event::Done(Err(lost
+                .because("It broke, or it forgot to say that it is done")
+                .try_again())));
+        }
+    }
+}
+
+impl<T> Sink<T> {
+    pub fn new(cancel: Cancel, send: impl Fn(Event<T>) + Send + Sync + 'static) -> Self {
+        let out = Out { send: Arc::new(send), counts: |_| false, cancel };
+        Self { out, ended: false }
+    }
+
+    /// These get through although nobody waits any more: what was done is done,
+    /// and the user must hear of it.
+    pub fn counting(mut self, counts: fn(&T) -> bool) -> Self {
+        self.out.counts = counts;
+        self
+    }
+
+    pub fn done(mut self, result: Result<(), Problem>) {
+        self.ended = true;
+        (self.out.send)(Event::Done(result));
     }
 
     /// The only answer, and the end.
-    pub fn end(&self, result: Result<T, Problem>) {
-        self.done(result.map(|item| self.put(item)));
+    pub fn end(self, result: Result<T, Problem>) {
+        self.end_with(|out| result.map(|item| out.put(item)));
+    }
+
+    /// The end is how `work` ends, which puts its answers meanwhile.
+    pub fn end_with(self, work: impl FnOnce(&Out<T>) -> Result<(), Problem>) {
+        let result = work(&self);
+        self.done(result);
+    }
+}
+
+impl Sink<Batch> {
+    /// The whole list, and the end.
+    pub fn list(self, items: Result<Vec<Item>, Problem>) {
+        self.end_with(|out| {
+            out.put(Batch::Put(items?));
+            out.put(Batch::Complete);
+            Ok(())
+        });
     }
 }
 
 impl Sink<Step> {
-    pub fn finish(&self, result: Result<Outcome, Problem>) {
+    pub fn finish(self, result: Result<Outcome, Problem>) {
         self.end(result.map(Step::Finished));
     }
 }
@@ -759,6 +804,12 @@ pub trait Plugin: Send + Sync + 'static {
 
     /// Bring the items of one source.
     fn scan(&self, _scan: &Scan, sink: Sink<Batch>) {
+        sink.done(Ok(()));
+    }
+
+    /// Look for `text` beyond the list, in one source. What it puts joins the
+    /// list until the next search.
+    fn search(&self, _scan: &Scan, _text: &str, sink: Sink<Batch>) {
         sink.done(Ok(()));
     }
 
@@ -835,7 +886,7 @@ pub struct Request {
 #[serde(tag = "ask", rename_all = "kebab-case")]
 pub enum Ask {
     Scan {
-        scan: Scan,
+        scan: Question,
     },
     Preview {
         item: Item,
@@ -854,6 +905,15 @@ pub enum Ask {
         #[serde(default)]
         values: Values,
     },
+}
+
+/// A scan as a program gets it: one question for the list and for a search.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Question {
+    #[serde(flatten)]
+    pub scan: Scan,
+    /// Search for this text instead of listing.
+    pub search: Option<String>,
 }
 
 /// One line that an external plugin writes back. The last one is `done` or

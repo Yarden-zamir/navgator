@@ -4,7 +4,7 @@
 use crate::paths;
 use navgator_core::{
     doc::{Block, Doc, Node},
-    plugin::{Cancel, Sink},
+    plugin::{Cancel, Out},
     problem::Problem,
 };
 use std::{
@@ -20,23 +20,23 @@ const NODES: usize = 800;
 const WIDE: usize = 100;
 const TIME: Duration = Duration::from_millis(400);
 
-pub fn show(folder: &Path, sink: &Sink<Doc>) -> Result<(), Problem> {
+pub fn show(folder: &Path, out: &Out<Doc>) -> Result<(), Problem> {
     let no = |error: io::Error| {
         Problem::new(format!("Cannot list {}", paths::show(folder))).because(error).try_again()
     };
     // The first level is there at once, whatever is below.
-    let (first, _) = tree(folder, 1, &sink.cancel).map_err(no)?;
+    let (first, _) = tree(folder, 1, &out.cancel).map_err(no)?;
     if first.is_empty() {
-        sink.put(Doc::of([Block::note("This folder is empty")]));
+        out.put(Doc::of([Block::note("This folder is empty")]));
         return Ok(());
     }
-    sink.put(Doc::of([Block::Tree { nodes: first }]));
-    let (nodes, cut) = tree(folder, DEEP, &sink.cancel).map_err(no)?;
+    out.put(Doc::of([Block::Tree { nodes: first }]));
+    let (nodes, cut) = tree(folder, DEEP, &out.cancel).map_err(no)?;
     let mut blocks = vec![Block::Tree { nodes }];
     if cut {
         blocks.push(Block::note("This is a big folder, so the deeper levels are not all here"));
     }
-    sink.put(Doc::of(blocks));
+    out.put(Doc::of(blocks));
     Ok(())
 }
 

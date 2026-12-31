@@ -1,6 +1,6 @@
 //! Emoji by their names.
 
-use super::{asked, found, hands, item, paste, plain, unknown};
+use super::{asked, hands, item, paste, plain, unknown};
 use navgator_core::{
     item::{Icon, Item, Tier},
     plugin::{Action, Batch, Info, Kind, Plugin, Scan, Sink, Step, Values},
@@ -64,8 +64,8 @@ impl Plugin for Emoji {
         }
     }
 
-    fn scan(&self, scan: &Scan, sink: Sink<Batch>) {
-        found(scan.search.as_deref().map(search).unwrap_or_default(), &sink);
+    fn search(&self, _: &Scan, text: &str, sink: Sink<Batch>) {
+        sink.end(Ok(Batch::Put(search(text))));
     }
 
     fn actions(&self, item: &Item) -> Vec<Action> {

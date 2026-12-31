@@ -422,10 +422,12 @@ impl Host {
             self.later();
         }
         for source in sources {
-            let scan = Scan { search: Some(text.to_string()), ..source.scan() };
+            let (scan, text) = (source.scan(), text.to_string());
             let (host, name) = (Arc::clone(self), scan.source.clone());
             let sink = Sink::new(cancel.clone(), move |event| host.found_live(turn, &name, event));
-            self.send(&source.plugin, "", true, sink, move |plugin, sink| plugin.scan(&scan, sink));
+            self.send(&source.plugin, "", true, sink, move |plugin, sink| {
+                plugin.search(&scan, &text, sink);
+            });
         }
     }
 

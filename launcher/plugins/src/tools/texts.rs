@@ -192,19 +192,15 @@ impl Plugin for Texts {
         Ok(())
     }
 
-    fn scan(&self, scan: &Scan, sink: Sink<Batch>) {
-        if scan.search.is_some() {
-            return sink.done(Ok(()));
-        }
-        sink.done(self.items().map(|mut items| {
+    fn scan(&self, _: &Scan, sink: Sink<Batch>) {
+        sink.list(self.items().map(|mut items| {
             if self.sort == Sort::Notes {
                 let mut shelf = Item::new(ItemId::new("notes:all"), kind::SHELF, "Notes");
                 shelf.icon = Icon::glyph("\u{f249}");
                 shelf.about = Some(format!("In {}", paths::show(&self.folder())));
                 items.insert(0, shelf);
             }
-            sink.put(Batch::Put(items));
-            sink.put(Batch::Complete);
+            items
         }));
     }
 

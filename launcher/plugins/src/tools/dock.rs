@@ -4,7 +4,7 @@
 
 // spec: docs/specs/other-apps.md
 
-use super::{item, list, plain, unknown};
+use super::{item, plain, unknown};
 use crate::{
     access::{self, Value as Element},
     awake::Awake,
@@ -254,29 +254,8 @@ impl Plugin for Dock {
         self.awake.shown();
     }
 
-    fn scan(&self, scan: &Scan, sink: Sink<Batch>) {
-        if scan.search.is_some() {
-            return sink.done(Ok(()));
-        }
-        let mut command = Command::new(PROGRAM);
-        command.args(["list", "--json"]);
-        let said = match Task::new(command, Duration::from_secs(10)).run() {
-            Ok(said) => said,
-            // Without the program there is nothing to bring, and nothing wrong.
-            Err(End::Missing) => return list(Vec::new(), &sink),
-            Err(_) => return sink.done(Err(Problem::new("dockctl does not list the Dock"))),
-        };
-        let slots = serde_json::from_slice::<Vec<Slot>>(&said);
-        let slots = match slots {
-            Ok(slots) => slots,
-            Err(error) => {
-                return sink.done(Err(Problem::new("Cannot read what dockctl says").because(error)))
-            }
-        };
-        let seen = places();
-        let items = items(&slots, seen.as_deref());
-        *self.last.held() = seen;
-        list(items, &sink);
+    fn scan(&self, _: &Scan, sink: Sink<Batch>) {
+        sink.list(self.places());
     }
 
     fn actions(&self, item: &Item) -> Vec<Action> {
@@ -301,6 +280,25 @@ impl Plugin for Dock {
             })
         });
         sink.finish(effect.map(|effect| Outcome::default().then(effect)));
+    }
+}
+
+impl Dock {
+    fn places(&self) -> Result<Vec<Item>, Problem> {
+        let mut command = Command::new(PROGRAM);
+        command.args(["list", "--json"]);
+        let said = match Task::new(command, Duration::from_secs(10)).run() {
+            Ok(said) => said,
+            // Without the program there is nothing to bring, and nothing wrong.
+            Err(End::Missing) => return Ok(Vec::new()),
+            Err(_) => return Err(Problem::new("dockctl does not list the Dock")),
+        };
+        let slots = serde_json::from_slice::<Vec<Slot>>(&said)
+            .map_err(|error| Problem::new("Cannot read what dockctl says").because(error))?;
+        let seen = places();
+        let items = items(&slots, seen.as_deref());
+        *self.last.held() = seen;
+        Ok(items)
     }
 }
 

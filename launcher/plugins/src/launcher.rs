@@ -321,10 +321,7 @@ impl Plugin for Launcher {
         thread.spawn(work).expect("the system starts a thread");
     }
 
-    fn scan(&self, scan: &Scan, sink: Sink<Batch>) {
-        if scan.search.is_some() {
-            return sink.done(Ok(()));
-        }
+    fn scan(&self, _: &Scan, sink: Sink<Batch>) {
         let all = bundles();
         let (running, dock) = (running(), dock(&sink.cancel));
         let used = last_used(&all, &sink.cancel);
@@ -335,9 +332,7 @@ impl Plugin for Launcher {
             let runs = running.contains(path);
             item_of(path, runs, used, dock.get(path).copied())
         });
-        sink.put(Batch::Put(std::iter::once(shelf).chain(apps).collect()));
-        sink.put(Batch::Complete);
-        sink.done(Ok(()));
+        sink.list(Ok(std::iter::once(shelf).chain(apps).collect()));
     }
 
     fn tabs(&self, item: &Item) -> Vec<Tab> {
@@ -400,7 +395,7 @@ impl Plugin for Launcher {
         let Some((item, path)) = item.and_then(|item| Some((item, bundle_of(item)?))) else {
             return sink.done(Err(Problem::new("This is no app")));
         };
-        sink.done(act(item, path, action).map(|outcome| sink.put(Step::Finished(outcome))));
+        sink.finish(act(item, path, action));
     }
 }
 

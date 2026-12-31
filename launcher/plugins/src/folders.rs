@@ -20,8 +20,8 @@ use navgator_core::{
     doc::Doc,
     item::{Icon, Item, ItemId},
     plugin::{
-        Action, Batch, Cancel, Effect, Info, Outcome, Plugin, Scan, Sink, Step, Suggestion, Tab,
-        Values, SOURCE,
+        Action, Batch, Cancel, Effect, Info, Out, Outcome, Plugin, Scan, Sink, Step, Suggestion,
+        Tab, Values, SOURCE,
     },
     problem::Problem,
     query::Query,
@@ -68,31 +68,22 @@ impl Folders {
         Arc::clone(self.known.held().entry(key).or_default())
     }
 
-    fn look(&self, scan: &Scan, sink: &Sink<Batch>) -> Result<(), Problem> {
+    fn look(&self, scan: &Scan, out: &Out<Batch>) -> Result<(), Problem> {
         let options = Options::read(&scan.options)?;
         if scan.trial {
-            return Known::default().look_at_all(&options, sink);
+            return Known::default().look_at_all(&options, out);
         }
         let shelf = self.shelf(scan);
         let mut known = shelf.held();
-        if let Some(text) = &scan.search {
-            if asks_for_changes(text) {
-                dirty::flags().want_all();
-            }
-            let Known { items, repos, .. } = &*known;
-            let found = branches::search(items, repos, text, &scan.source, &sink.cancel);
-            sink.put(Batch::Put(found));
-            return Ok(());
-        }
         if scan.changed.is_empty() || !known.looked {
-            return known.look_at_all(&options, sink);
+            return known.look_at_all(&options, out);
         }
         let changed = scan.changed.iter().map(|path| paths::real(Path::new(path)));
         let repos = known.touched(&options, changed);
-        if repos.is_some_and(|repos| repos.iter().all(|id| known.look_at_repo(id, sink))) {
+        if repos.is_some_and(|repos| repos.iter().all(|id| known.look_at_repo(id, out))) {
             return Ok(());
         }
-        known.look_at_all(&options, sink)
+        known.look_at_all(&options, out)
     }
 }
 
@@ -104,10 +95,10 @@ fn asks_for_changes(text: &str) -> bool {
 }
 
 impl Known {
-    fn look_at_all(&mut self, options: &Options, sink: &Sink<Batch>) -> Result<(), Problem> {
-        let walk = Walk::of(options, &sink.cancel).map_err(|error| cannot_read(options, &error))?;
-        let found = items::all(&walk, &sink.cancel);
-        if sink.cancel.is_cancelled() {
+    fn look_at_all(&mut self, options: &Options, out: &Out<Batch>) -> Result<(), Problem> {
+        let walk = Walk::of(options, &out.cancel).map_err(|error| cannot_read(options, &error))?;
+        let found = items::all(&walk, &out.cancel);
+        if out.cancel.is_cancelled() {
             return Ok(());
         }
         let fresh = found.iter().map(|item| (item.id.clone(), item.clone()));
@@ -119,15 +110,15 @@ impl Known {
             unsure.extend(self.items.keys().cloned());
         }
         for part in found.chunks(BATCH) {
-            sink.put(Batch::Put(part.to_vec()));
+            out.put(Batch::Put(part.to_vec()));
         }
         // The host ignores `Complete` for a small look, so say it here too.
         let gone = self.items.keys().filter(|id| !fresh.contains_key(*id));
         let gone = gone.filter(|id| !self.is_below(id, &unsure)).cloned();
-        tell(sink, Batch::Gone, gone.collect());
+        tell(out, Batch::Gone, gone.collect());
         if !walk.too_many {
-            sink.put(Batch::Unsure(unsure));
-            sink.put(Batch::Complete);
+            out.put(Batch::Unsure(unsure));
+            out.put(Batch::Complete);
         }
         self.items = fresh;
         let repo = |node: &walk::Node| match &node.kind {
@@ -191,7 +182,7 @@ impl Known {
     }
 
     /// `false` when the repo is no repo any more.
-    fn look_at_repo(&mut self, id: &ItemId, sink: &Sink<Batch>) -> bool {
+    fn look_at_repo(&mut self, id: &ItemId, out: &Out<Batch>) -> bool {
         let Some(old) = self.items.get(id) else {
             return false;
         };
@@ -216,15 +207,15 @@ impl Known {
         if let Some(have) = self.repos.iter_mut().find(|have| have.root == repo.root) {
             *have = repo;
         }
-        tell(sink, Batch::Gone, gone);
-        tell(sink, Batch::Put, news);
+        tell(out, Batch::Gone, gone);
+        tell(out, Batch::Put, news);
         true
     }
 }
 
-fn tell<T>(sink: &Sink<Batch>, what: fn(Vec<T>) -> Batch, news: Vec<T>) {
+fn tell<T>(out: &Out<Batch>, what: fn(Vec<T>) -> Batch, news: Vec<T>) {
     if !news.is_empty() {
-        sink.put(what(news));
+        out.put(what(news));
     }
 }
 
@@ -284,7 +275,17 @@ impl Plugin for Folders {
     }
 
     fn scan(&self, scan: &Scan, sink: Sink<Batch>) {
-        sink.done(self.look(scan, &sink));
+        sink.end_with(|out| self.look(scan, out));
+    }
+
+    fn search(&self, scan: &Scan, text: &str, sink: Sink<Batch>) {
+        if asks_for_changes(text) {
+            dirty::flags().want_all();
+        }
+        let shelf = self.shelf(scan);
+        let Known { items, repos, .. } = &*shelf.held();
+        let found = branches::search(items, repos, text, &scan.source, &sink.cancel);
+        sink.end(Ok(Batch::Put(found)));
     }
 
     fn tabs(&self, item: &Item) -> Vec<Tab> {

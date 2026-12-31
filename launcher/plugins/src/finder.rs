@@ -597,29 +597,26 @@ impl Plugin for Finder {
         thread.spawn(work).expect("the system starts a thread");
     }
 
-    fn scan(&self, scan: &Scan, sink: Sink<Batch>) {
+    fn scan(&self, _: &Scan, sink: Sink<Batch>) {
         let spotlight = self.spotlight.is_on(&sink.cancel);
-        let result = match &scan.search {
-            Some(text) => search(text, (!spotlight).then_some(&*self.list), &sink.cancel)
-                .map(|items| sink.put(Batch::Put(items))),
-            None => match spotlight {
-                true => recent(&sink.cancel),
-                false => Ok(latest()),
-            }
-            .map(|items| {
-                let mut shelf = Item::new(ItemId::new(SHELF), kind::SHELF, "Recent files");
-                let about = match spotlight {
-                    false if !self.list.is_ready() => "Reads the names of your files, once",
-                    true => "Opened in the last two weeks, in any app",
-                    false => "New on the Desktop, in Documents and in Downloads",
-                };
-                shelf.about = Some(about.to_string());
-                shelf.icon = Some(Icon::Glyph("\u{f017}".to_string()));
-                sink.put(Batch::Put(std::iter::once(shelf).chain(items).collect()));
-                sink.put(Batch::Complete);
-            }),
-        };
-        sink.done(result);
+        let items = if spotlight { recent(&sink.cancel) } else { Ok(latest()) };
+        sink.list(items.map(|items| {
+            let mut shelf = Item::new(ItemId::new(SHELF), kind::SHELF, "Recent files");
+            let about = match spotlight {
+                false if !self.list.is_ready() => "Reads the names of your files, once",
+                true => "Opened in the last two weeks, in any app",
+                false => "New on the Desktop, in Documents and in Downloads",
+            };
+            shelf.about = Some(about.to_string());
+            shelf.icon = Icon::glyph("\u{f017}");
+            std::iter::once(shelf).chain(items).collect()
+        }));
+    }
+
+    fn search(&self, _: &Scan, text: &str, sink: Sink<Batch>) {
+        let list = (!self.spotlight.is_on(&sink.cancel)).then_some(&*self.list);
+        let found = search(text, list, &sink.cancel);
+        sink.end(found.map(Batch::Put));
     }
 
     fn tabs(&self, item: &Item) -> Vec<Tab> {
@@ -645,11 +642,11 @@ impl Plugin for Finder {
 
     fn preview(&self, item: &Item, tab: &str, sink: Sink<Doc>) {
         if tab == HOW {
-            sink.put(how(self.spotlight.is_on(&sink.cancel)));
-            return sink.done(Ok(()));
+            let how = how(self.spotlight.is_on(&sink.cancel));
+            return sink.end(Ok(how));
         }
         let doc = self.look(item, &sink.cancel);
-        sink.done(doc.map(|doc| sink.put(doc)));
+        sink.end(doc);
     }
 
     fn actions(&self, item: &Item) -> Vec<Action> {
@@ -686,7 +683,8 @@ impl Plugin for Finder {
             return sink.done(Err(Problem::new("The file is gone").because(path)));
         }
         if action == picture_text::COPY {
-            return sink.finish(picture_text::copy(path.as_ref(), &sink.cancel));
+            let text = picture_text::copy(path.as_ref(), &sink.cancel);
+            return sink.finish(text);
         }
         let effect = match action {
             "open" => Effect::Launch {
@@ -696,8 +694,7 @@ impl Plugin for Finder {
             },
             action => Effect::Hand { what: Hand::Files(vec![path]), paste: action == "paste" },
         };
-        sink.put(Step::Finished(Outcome { then: Some(effect), ..Outcome::default() }));
-        sink.done(Ok(()));
+        sink.finish(Ok(Outcome::default().then(effect)));
     }
 }
 

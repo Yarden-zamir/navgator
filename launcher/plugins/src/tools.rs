@@ -11,7 +11,7 @@ pub mod texts;
 
 use navgator_core::{
     item::{Icon, Item, ItemId, Tier},
-    plugin::{Action, Batch, Effect, Hand, Outcome, Sink},
+    plugin::{Action, Effect, Hand, Outcome},
     problem::Problem,
     query::{Query, Test},
 };
@@ -37,7 +37,7 @@ pub(crate) fn item(id: String, kind: &str, name: &str, sign: &str) -> Item {
 }
 
 /// The words of a search, and whether it is for this plugin alone.
-fn asked(text: &str, plugin: &str) -> (String, bool) {
+pub(crate) fn asked(text: &str, plugin: &str) -> (String, bool) {
     let query = Query::parse(text);
     let only = query.terms.iter().any(|term| !term.not && term.test.asks("in:", plugin));
     let words = query.terms.iter().filter_map(|term| match &term.test {
@@ -45,17 +45,6 @@ fn asked(text: &str, plugin: &str) -> (String, bool) {
         _ => None,
     });
     (words.collect::<Vec<_>>().join(" "), only)
-}
-
-pub(crate) fn list(items: Vec<Item>, sink: &Sink<Batch>) {
-    sink.put(Batch::Put(items));
-    sink.put(Batch::Complete);
-    sink.done(Ok(()));
-}
-
-pub(crate) fn found(items: Vec<Item>, sink: &Sink<Batch>) {
-    sink.put(Batch::Put(items));
-    sink.done(Ok(()));
 }
 
 fn paste(text: impl Into<String>, paste: bool) -> Outcome {

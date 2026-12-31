@@ -253,23 +253,19 @@ impl Plugin for Screenshots {
         self.texts.ring();
     }
 
-    fn scan(&self, scan: &Scan, sink: Sink<Batch>) {
-        if scan.search.is_some() {
-            return sink.done(Ok(()));
-        }
+    fn scan(&self, _: &Scan, sink: Sink<Batch>) {
         let folder = place();
         let found = look(&folder);
         *self.last.held() = found.as_ref().ok().cloned();
         let found = found.map_err(|error| {
             Problem::new(format!("Cannot look into {}", paths::show(&folder))).because(error)
         });
-        sink.done(found.map(|items| {
+        sink.list(found.map(|items| {
             let mut shelf = Item::new(ItemId::new(SHELF), kind::SHELF, "Screenshots");
             shelf.icon = Icon::glyph("\u{f030}");
             shelf.about = Some(format!("In {}", paths::show(&folder)));
             let items = self.with_text(items);
-            sink.put(Batch::Put(std::iter::once(shelf).chain(items).collect()));
-            sink.put(Batch::Complete);
+            std::iter::once(shelf).chain(items).collect()
         }));
     }
 
