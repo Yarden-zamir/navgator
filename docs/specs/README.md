@@ -73,6 +73,7 @@ The [engine](engine.md) is a list with previews that anything can be built with.
 | [checkouts](checkouts.md) | clones and worktrees, and what must never be lost with them |
 | [clipboard](clipboard.md) | what the user copied |
 | [screenshots](screenshots.md) | the last pictures and films of the screen |
+| [text in pictures](picture-text.md) | how the words in a picture find it, and who can read them |
 | [files](files.md) | every file by its name, with and without Spotlight |
 | [other-apps](other-apps.md) | windows, menus, the pointer and pasting |
 | [command-line](command-line.md) | `navgator` for the shell, scripts and agents |

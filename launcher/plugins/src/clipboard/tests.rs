@@ -144,3 +144,34 @@ fn a_pause_says_so_and_ends() {
     desk.act(&before, "resume");
     assert_eq!(shelf(&desk), before);
 }
+
+// spec: docs/specs/clipboard.md#10,11
+#[test]
+fn a_copied_picture_is_found_by_its_text_only_if_the_user_wants() {
+    let desk = desk();
+    let own = &desk.clipboard.folder;
+    let name = store::save_picture(own, b"a picture").expect("saved");
+    let text = own.join(&name).with_extension("txt");
+    let put = |name: &str| {
+        let body = Body::Picture { name: name.to_string(), width: 9, height: 9 };
+        change(&desk.clipboard.store, &*desk.world, own, Limits::default(), |store| {
+            store.put(body, None, desk.world.now());
+            Ok(())
+        })
+        .expect("saved");
+    };
+    put(&name);
+    let write = || std::fs::write(&text, "a lantern").expect("written");
+    write();
+    desk.clipboard.configure(&Value::Null).expect("valid");
+    assert!(!text.exists(), "off is the start, and nothing is kept");
+    assert!(desk.items()[1].inside.is_none());
+    let actions = desk.clipboard.actions(&desk.items()[1]);
+    assert!(actions.iter().any(|one| one.id == picture_text::COPY), "it reads when asked");
+    write();
+    desk.clipboard.configure(&json!({ "text": true })).expect("valid");
+    let clip = desk.items().remove(1);
+    assert_eq!(clip.inside.as_ref().expect("its words").text(), "a lantern");
+    desk.act(&clip, "forget");
+    assert!(!text.exists() && !own.join(&name).exists(), "both are gone");
+}

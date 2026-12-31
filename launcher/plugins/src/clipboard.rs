@@ -9,7 +9,12 @@ mod swatch;
 mod tinycast;
 mod what;
 
-use crate::{files::text, paths, world::Mac};
+use crate::{
+    files::text,
+    paths,
+    picture_text::{self, Texts, Wanted},
+    world::Mac,
+};
 use navgator_core::{
     doc::{Block, Doc, Fact, Link, Row, Tone},
     item::{Icon, Item, ItemId, Site},
@@ -55,6 +60,7 @@ pub struct Clipboard {
     /// Tells the list of a change, once the app runs.
     news: OnceLock<News>,
     names: Mutex<HashMap<String, Option<String>>>,
+    texts: Arc<Texts>,
 }
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -142,15 +148,22 @@ fn hand(clip: &Clip, folder: &Path) -> Hand {
     }
 }
 
+/// A picture has the name of what is in it, and so has its text.
+fn key(name: &str) -> Option<&str> {
+    name.strip_suffix(".png")
+}
+
 fn full(folder: &Path, name: &str) -> String {
     folder.join(name).to_string_lossy().into_owned()
 }
 
 impl Clipboard {
     pub fn open(world: &Arc<Mac>) -> Self {
+        let folder = store::folder(world.folder(Place::User));
         Self {
+            texts: Texts::new(folder.clone()),
             world: Arc::downgrade(world),
-            folder: store::folder(world.folder(Place::User)),
+            folder,
             swatches: world.folder(Place::Cache).join("swatches"),
             store: Shared::default(),
             limits: Arc::default(),
@@ -225,6 +238,9 @@ impl Clipboard {
             }
             Body::Picture { name, width, height } => {
                 item.icon = Some(Icon::File(full(&self.folder, name)));
+                item.inside = key(name)
+                    .filter(|_| lock(&self.limits).text)
+                    .and_then(|key| self.texts.get(key));
                 ("picture", format!("{width} × {height}"))
             }
         };
@@ -284,6 +300,16 @@ impl Clipboard {
             }
         }
         Doc::of(blocks)
+    }
+
+    fn pictures(&self, clips: &[Clip]) -> Vec<Wanted> {
+        let pictures = clips.iter().filter_map(|clip| match &clip.body {
+            Body::Picture { name, .. } => {
+                Some(Wanted { key: key(name)?.to_string(), path: self.folder.join(name) })
+            }
+            _ => None,
+        });
+        pictures.collect()
     }
 
     /// What the history holds, by its sorts, and the last ones.
@@ -387,6 +413,8 @@ fn fence(language: &str, text: &str) -> Block {
 
 impl Plugin for Clipboard {
     fn info(&self) -> Info {
+        let mut settings = json!(schemars::schema_for!(Limits));
+        picture_text::explain(&mut settings, self.texts.folder(), "each copied picture");
         Info {
             id: ID.to_string(),
             name: "Clipboard".to_string(),
@@ -394,7 +422,7 @@ impl Plugin for Clipboard {
                 .to_string(),
             icon: Some(glyph("\u{f0ea}")),
             source: Some(json!({ "type": "object", "properties": {} })),
-            settings: Some(json!(schemars::schema_for!(Limits))),
+            settings: Some(settings),
             kinds: vec![Kind::new(kind::CLIP, "Copied", "\u{f0ea}").itself()],
             private: true,
             ..Info::default()
@@ -404,7 +432,11 @@ impl Plugin for Clipboard {
     fn configure(&self, settings: &Value) -> Result<(), Problem> {
         let limits = serde_json::from_value::<Option<Limits>>(settings.clone())
             .map_err(|error| Problem::new("[plugins.clipboard] is wrong").because(error))?;
-        *lock(&self.limits) = limits.unwrap_or_default();
+        let limits = limits.unwrap_or_default();
+        *lock(&self.limits) = limits;
+        if !limits.text {
+            self.texts.forget();
+        }
         Ok(())
     }
 
@@ -412,6 +444,7 @@ impl Plugin for Clipboard {
     fn follow(&self, news: News) {
         // Only the app calls this, and once.
         let _ = self.news.set(news.clone());
+        self.texts.follow("navgator-copied-text", news.clone());
         let (store, limits) = (Arc::clone(&self.store), Arc::clone(&self.limits));
         let (folder, world) = (self.folder.clone(), Weak::clone(&self.world));
         let work = move || {
@@ -450,6 +483,10 @@ impl Plugin for Clipboard {
         thread.spawn(work).expect("the system starts a thread");
     }
 
+    fn shown(&self) {
+        self.texts.ring();
+    }
+
     fn scan(&self, scan: &Scan, sink: Sink<Batch>) {
         if scan.search.is_some() {
             return sink.done(Ok(()));
@@ -458,6 +495,9 @@ impl Plugin for Clipboard {
             with(&self.store, &*world, |store| Ok((store.clips.clone(), store.paused)))
         });
         sink.done(result.map(|(clips, paused)| {
+            if lock(&self.limits).text {
+                self.texts.want(self.pictures(&clips));
+            }
             let mut shelf = Item::new(ItemId::new(SHELF), kind::SHELF, "Clipboard");
             shelf.icon = Some(glyph("\u{f0ea}"));
             shelf.about = Some(match paused {
@@ -541,6 +581,9 @@ impl Plugin for Clipboard {
                 actions.push(ranked(950 - at as i32, &format!("as:{id}"), label, "\u{f0d0}"));
             }
         }
+        if item.fact("what") == Some("picture") {
+            actions.push(picture_text::copy_action(940));
+        }
         if matches!(item.facts.get("what").map(String::as_str), Some("files" | "path")) {
             actions.push(ranked(930, "open", "Open it", "\u{f08e}"));
             actions.push(ranked(920, "reveal", "Show in Finder", "\u{f07b}"));
@@ -554,9 +597,18 @@ impl Plugin for Clipboard {
     }
 
     fn run(&self, item: Option<&Item>, action: &str, _: &Values, sink: Sink<Step>) {
-        let result = item
-            .ok_or_else(|| Problem::new("There is nothing to paste"))
-            .and_then(|item| self.act(item, action));
+        let result =
+            item.ok_or_else(|| Problem::new("There is nothing to paste")).and_then(|item| {
+                match action {
+                    picture_text::COPY => match self.clip(item)?.body {
+                        Body::Picture { name, .. } => {
+                            picture_text::copy(&self.folder.join(name), &sink.cancel)
+                        }
+                        _ => Err(Problem::new("This is no picture")),
+                    },
+                    _ => self.act(item, action),
+                }
+            });
         sink.done(result.map(|outcome| sink.put(Step::Finished(outcome))));
     }
 }

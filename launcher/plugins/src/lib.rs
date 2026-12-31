@@ -17,6 +17,7 @@ pub mod github;
 pub mod keyboard;
 pub mod launcher;
 pub mod menus;
+pub mod picture_text;
 pub mod pointer;
 pub mod screenshots;
 mod spotlight;
@@ -45,7 +46,7 @@ pub fn plugins(world: &Arc<world::Mac>) -> Vec<Arc<dyn Plugin>> {
         Arc::new(apps::Apps::new(Arc::clone(world) as _)),
         Arc::new(launcher::Launcher::default()),
         Arc::new(clipboard::Clipboard::open(world)),
-        Arc::new(screenshots::Screenshots::default()),
+        Arc::new(screenshots::Screenshots::new(world.folder(Place::User))),
         Arc::new(finder::Finder::new(world.folder(Place::Cache))),
         Arc::new(atuin::Atuin),
         Arc::new(tools::texts::Texts::notes(world.folder(Place::Config))),

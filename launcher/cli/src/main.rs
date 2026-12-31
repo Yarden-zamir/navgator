@@ -92,6 +92,9 @@ fn text(args: &[String]) -> String {
 }
 
 fn main() -> ExitCode {
+    if let Some(done) = navgator_plugins::picture_text::helper() {
+        return done;
+    }
     let args = std::env::args().skip(1).collect::<Vec<_>>();
     let fresh = args.iter().take_while(|arg| *arg == "--fresh").count();
     let said = command(&args[fresh..], fresh > 0);

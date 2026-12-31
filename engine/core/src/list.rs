@@ -77,6 +77,8 @@ pub struct ItemRow {
     pub children: (usize, usize),
     /// The bytes of the name that the search found.
     pub hits: Vec<Range<usize>>,
+    /// The search found it only by what is inside of it.
+    pub inside: bool,
     /// The child that makes this row recent, while it is folded.
     pub because: Option<usize>,
     /// Its other sides, which stand on this line.
@@ -423,6 +425,7 @@ impl List<'_> {
             open,
             children: (fit.len(), lines),
             hits: self.fits[at].iter().flat_map(|fit| fit.hits.clone()).collect(),
+            inside: self.fits[at].as_ref().is_some_and(|fit| fit.inside),
             because: self.branches[at].because.filter(|_| folded),
             parts,
         }));

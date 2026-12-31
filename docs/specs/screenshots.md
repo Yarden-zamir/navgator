@@ -17,3 +17,5 @@ The pictures and films that the user took of their screen, to see and to paste o
 5. Enter pastes the file into the app behind the panel. A PNG can also be pasted as a picture without a file.
 6. `in:screenshots` is all of them. A picture that was only copied is in the clipboard history, and `in:screenshots|clipboard what:picture` shows both in one order.
 7. The same file in another source, such as the files, is one item, and it is the screenshot.
+8. Words in a screenshot find it, unless the user turns that off. Nobody reads a recording. The texts are in the folder `screenshots` beside the notes, and [each picture is read once](picture-text.md).
+9. To turn it off deletes what was kept.

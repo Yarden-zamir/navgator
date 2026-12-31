@@ -24,3 +24,4 @@ One language for the search box, the rules, the views, the `when` of an action o
 12. `>` finds commands, the actions of the selected item and the values of the settings.
 13. A search without a result says so and offers ways on.
 14. A long text takes no longer to search than its length.
+15. What is inside of an item counts less than any name, and its line says that the hit is in there. A word needs 3 bytes to be looked for inside, so the first letters stay fast.

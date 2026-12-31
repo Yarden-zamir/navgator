@@ -67,17 +67,17 @@ impl Theme {
 #[derive(Clone, Debug, PartialEq, Deserialize, JsonSchema)]
 #[serde(default, deny_unknown_fields)]
 struct Settings {
-    /// Show which app a key went to, above its place in the Dock.
-    #[schemars(title = "Popup")]
+    /// Show which app a key went to, above its place in the Dock. dockctl draws it with its helper dockctl-hud. Off passes --no-hud.
+    #[schemars(title = "Popup (dockctl HUD)")]
     popup: bool,
-    /// How the popup looks.
-    #[schemars(title = "Look of the popup")]
+    /// How the popup looks. Without one, dockctl takes its default, glass-pill.
+    #[schemars(title = "Look of the popup (--theme)")]
     theme: Option<Theme>,
-    /// A CSS file with a look of your own, such as ~/dock.css. It is used in place of the look above.
-    #[schemars(title = "Your own look")]
+    /// A CSS file with a look of your own, such as ~/dock.css. It is used in place of the look above, with --theme custom.
+    #[schemars(title = "Your own look (--custom-css)")]
     css: Option<String>,
-    /// How long the popup stays, in milliseconds, from 50 to 60000. Without it, about half a second.
-    #[schemars(title = "Time of the popup")]
+    /// How long the popup stays, in milliseconds, from 50 to 60000. Without it, dockctl takes 550.
+    #[schemars(title = "Time of the popup (--duration)")]
     duration: Option<u32>,
 }
 

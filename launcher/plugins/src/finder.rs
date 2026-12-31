@@ -9,7 +9,7 @@ mod keep;
 #[cfg(test)]
 mod speed;
 
-use crate::{paths, run, spotlight::last_used};
+use crate::{paths, picture_text, run, spotlight::last_used};
 use navgator_core::{
     doc::{Block, Doc, Span, Tone},
     item::{Icon, Item, ItemId, Tier},
@@ -661,11 +661,15 @@ impl Plugin for Finder {
             Enter::Open if has_look(item) => (1_100, 1_090),
             Enter::Open => (890, 880),
         };
-        vec![
+        let mut actions = vec![
             ranked(open, "open", "Open", "\u{f08e}"),
             ranked(paste, "paste", "Paste the file", "\u{f0ea}"),
             ranked(870, "copy", "Copy the file", "\u{f0c5}"),
-        ]
+        ];
+        if item.path.as_deref().is_some_and(|path| picture_text::is_picture(path.as_ref())) {
+            actions.push(picture_text::copy_action(860));
+        }
+        actions
     }
 
     fn run(&self, item: Option<&Item>, action: &str, _: &Values, sink: Sink<Step>) {
@@ -674,6 +678,9 @@ impl Plugin for Finder {
         };
         if !Path::new(&path).exists() {
             return sink.done(Err(Problem::new("The file is gone").because(path)));
+        }
+        if action == picture_text::COPY {
+            return sink.finish(picture_text::copy(path.as_ref(), &sink.cancel));
         }
         let effect = match action {
             "open" => Effect::Launch {

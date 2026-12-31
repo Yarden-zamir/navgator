@@ -19,3 +19,5 @@ What the user copied, found like everything else.
 7. Its previews are private.
 8. The history can be paused, and says so while it is.
 9. The history of Tinycast comes over as a whole, once, and what is there already stays one item.
+10. Words in a copied picture find it only if the user turns that on. The text is beside the picture, and is forgotten with it.
+11. To turn it off deletes what was kept.
