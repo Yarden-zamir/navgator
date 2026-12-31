@@ -6,10 +6,7 @@ use super::{
     Page,
 };
 use crate::shell::{config::entries, form::words::count};
-use navgator_core::{
-    config::Rule,
-    list::{self, Matches},
-};
+use navgator_core::{config::Rule, list::Matches};
 use serde_json::json;
 
 /// What a rule does, in words.
@@ -54,24 +51,26 @@ pub(super) fn names(found: &Matches) -> String {
 }
 
 impl Page {
-    pub(super) fn rules(&self, parts: &mut Parts) {
+    pub(super) fn rules(&mut self, parts: &mut Parts) {
         let config = self.host.config();
         let catalog = self.host.catalog();
-        let now = self.host.world().now();
+        self.count_rules(&catalog, &config);
+        let counts = &self.known.borrow().counts;
         parts.title("Your rules", "a later one wins over an earlier one");
         for (at, (rule, entry)) in config.rules.iter().zip(entries(&config, "rules")).enumerate() {
-            let found = list::rule_matches(&catalog, &rule.when, now, 3);
+            // A new rule has its count in a moment.
+            let found = counts.found.get(&rule.when);
             let mut about = effect(rule);
-            if found.count > 0 {
-                about = format!("{about} · {}", names(&found));
+            if let Some(found) = found.filter(|found| found.count > 0) {
+                about = format!("{about} · {}", names(found));
             }
             let label = if rule.when.is_empty() { "everything" } else { &rule.when };
             let row = Row::entry("rules", at, &entry, label.to_string())
                 .sign(glyph(rule))
                 .about(about)
-                .value(count(found.count, "item"))
+                .value(found.map_or_else(String::new, |found| count(found.count, "item")))
                 .words("rule filter hide");
-            parts.row(Row { code: true, ..row });
+            parts.row(Row { code: true, loading: found.is_none(), ..row });
         }
         if config.rules.is_empty() {
             parts.note("Without rules, everything shows.");
@@ -84,11 +83,11 @@ impl Page {
                 .words("new rule filter hide")
                 .button("Add…", edit(new)),
         );
-        let ideas = self.host.world().product().ideas;
-        let ideas = list::suggest_rules(&catalog, &config.rules, ideas, now);
-        let ideas = ideas.into_iter().map(|idea| {
+        // One that the user took is no idea any more, whatever was counted.
+        let taken = |when: &str| config.rules.iter().any(|rule| rule.when.trim() == when);
+        let ideas = counts.ideas.iter().filter(|idea| !taken(&idea.rule.when)).map(|idea| {
             let (what, rule) = (idea.label.clone(), json!(idea.rule));
-            Row::new(format!("idea:{}", idea.rule.when), idea.label)
+            Row::new(format!("idea:{}", idea.rule.when), idea.label.clone())
                 .sign("\u{f0eb}")
                 .about(names(&idea.hides))
                 .value(count(idea.hides.count, "item"))

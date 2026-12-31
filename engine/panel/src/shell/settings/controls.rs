@@ -59,7 +59,7 @@ impl Page {
     ) -> Option<AnyElement> {
         let palette = ui.palette;
         Some(match &row.control {
-            Control::None | Control::Themes => return None,
+            Control::None | Control::Themes | Control::Fold { .. } => return None,
             Control::Choice { all, on } => {
                 let labels = all.iter().map(|(label, _)| label.clone()).collect::<Vec<_>>();
                 let (all, on, page) = (all.clone(), *on, cx.weak_entity());

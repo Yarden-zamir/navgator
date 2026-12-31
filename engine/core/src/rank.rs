@@ -605,10 +605,20 @@ mod tests {
     // spec: docs/specs/search.md#14
     #[test]
     fn a_long_text_takes_no_longer_than_its_length() {
-        let (word, text) = ("a".repeat(100), format!("x{}", "ab".repeat(10_000)));
-        let start = std::time::Instant::now();
-        assert!(worth(&word, &text, Fit::Loose).is_some());
-        assert!(start.elapsed().as_secs() < 5, "{:?}", start.elapsed());
+        let word = "a".repeat(100);
+        // The best of a few tries, as a busy Mac stops some of them halfway.
+        let time = |pairs: usize| {
+            let text = format!("x{}", "ab".repeat(pairs));
+            let tries = (0..7).map(|_| {
+                let start = std::time::Instant::now();
+                assert!(worth(&word, &text, Fit::Loose).is_some());
+                start.elapsed()
+            });
+            tries.min().expect("a few tries")
+        };
+        // Four times the text. With its square it would be sixteen times.
+        let (short, long) = (time(1_000), time(4_000));
+        assert!(long < short * 10, "{short:?}, then {long:?}");
     }
 
     #[test]

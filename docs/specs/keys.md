@@ -21,3 +21,4 @@ Everything can be done from the keyboard, and nobody has to learn the keys befor
 9. The right button shows what can be done with what is under it. The menu holds nothing that has no other way.
 10. The pane with the keyboard is easy to tell: an accent frame, another header and a selection at full strength. (untested: the gallery shows it to a person)
 11. The numbers of the tabs count while Option is down, through both rows.
+12. The keys page starts with what is the user's own, and the rest is folded. A command that lost a built-in key says who has it. To find a key by its name or by pressing it, to change it and to go back to the built-in ones needs no mouse.

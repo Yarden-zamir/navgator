@@ -232,6 +232,7 @@ commands! {
     Less "less" "The value before" "\u{f060}" Settings ["left"];
     More "more" "The next value" "\u{f061}" Settings ["right"];
     Remove "remove" "Remove this" "\u{f1f8}" Settings ["cmd+backspace"];
+    Reset "reset" "Back to the default" "\u{f0e2}" Settings ["cmd+shift+backspace"];
     MoveUp "move-up" "Move up" "\u{f062}" Settings ["alt+up"];
     MoveDown "move-down" "Move down" "\u{f063}" Settings ["alt+down"];
     EditEntry "edit-entry" "Edit this entry" "\u{f044}" Menu ["cmd+e"];

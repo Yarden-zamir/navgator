@@ -36,6 +36,7 @@ impl Page {
             return editor.update(cx, |editor, cx| editor.on_key(chords, window, cx));
         }
         let command = command_at(recorder::IN_SETTINGS, chords, cx);
+        let command = command.or_else(|| self.command_of_the_list(chords, cx));
         let took = match &self.recording {
             None => self.command(command, window, cx),
             Some(Recording::Taken { .. }) => {
@@ -52,6 +53,18 @@ impl Page {
         self.focus(window, cx);
         cx.notify();
         took
+    }
+
+    /// A long section is a list too, so the keys of the list walk and fold it.
+    fn command_of_the_list(&self, chords: &[Chord], cx: &App) -> Option<Command> {
+        let command = command_at(&[Where::List], chords, cx)?;
+        let fits = match command {
+            Command::PageUp | Command::PageDown | Command::First | Command::Last => true,
+            // In a search nothing folds, and the key selects its text.
+            Command::FoldAll | Command::UnfoldAll => !self.searches(),
+            _ => false,
+        };
+        fits.then_some(command)
     }
 
     fn command(
@@ -71,22 +84,31 @@ impl Page {
             Command::Back if !self.back(window, cx) => return Took::No,
             Command::MenuUp => self.walk(-1, cx),
             Command::MenuDown => self.walk(1, cx),
+            Command::PageUp => self.walk_page(-1, cx),
+            Command::PageDown => self.walk_page(1, cx),
+            Command::First => self.walk_to(self.next(0, 1), cx),
+            Command::Last => self.walk_to(self.next(self.parts.len(), -1), cx),
+            Command::FoldAll => self.fold_all(false, cx),
+            Command::UnfoldAll => self.fold_all(true, cx),
             Command::MenuPick => self.run(row.main(), window, cx),
             Command::Undo => self.step(false, cx),
             Command::Redo => self.step(true, cx),
             // In a search the key belongs to the text.
             Command::Remove if self.searches() => return Took::Text,
             Command::Remove => self.run(row.remove, window, cx),
+            Command::Reset => self.run(row.reset, window, cx),
             Command::MoveUp => self.shift(-1, cx),
             Command::MoveDown => self.shift(1, cx),
             Command::NextPane => self.next_section(1, window, cx),
             Command::PreviousPane => self.next_section(-1, window, cx),
             Command::Less | Command::More => {
-                let turn = row.turn(if command == Command::Less { -1 } else { 1 });
-                if turn.is_none() {
-                    return Took::Text;
+                let by = if command == Command::Less { -1 } else { 1 };
+                match (row.turn(by), row.within) {
+                    (Some(turn), _) => turn(self, window, cx),
+                    // As in the list: fold, or go to what holds it.
+                    (None, Some(heading)) if by < 0 => self.select(&heading, cx),
+                    _ => return Took::Text,
                 }
-                self.run(turn, window, cx);
             }
             // Commands of the panes sleep here; the rest is text.
             _ => {}
@@ -105,7 +127,10 @@ impl Page {
         if self.searches() {
             self.clear_search(window, cx);
             self.problem = None;
-        } else if self.pressed.take().is_none() && !std::mem::take(&mut self.sure) {
+        } else if self.pressed.is_some() {
+            self.forget_pressed(cx);
+            return true;
+        } else if !std::mem::take(&mut self.sure) {
             return false;
         }
         self.refresh(cx);
@@ -113,14 +138,36 @@ impl Page {
     }
 
     fn walk(&mut self, by: isize, cx: &mut Context<Self>) {
-        self.sure = false;
-        if let Some(next) = self.next(self.at + usize::from(by > 0), by) {
-            self.at = next;
-            // The title above the first row belongs to it.
-            let first = self.next(next, -1).is_none();
-            self.scroll.scroll_to_item(if first { 0 } else { next });
+        self.walk_to(self.next(self.at + usize::from(by > 0), by), cx);
+    }
+
+    /// The furthest row within one view of this one.
+    fn walk_page(&mut self, by: isize, cx: &mut Context<Self>) {
+        let top = |at: usize| self.scroll.bounds_for_item(at).map(|bounds| bounds.top());
+        let page = self.scroll.bounds().size.height * 0.9;
+        let mut to = None;
+        while let Some(next) = self.next(to.unwrap_or(self.at) + usize::from(by > 0), by) {
+            let far = top(next).zip(top(self.at)).is_none_or(|(a, b)| (a - b).abs() > page);
+            if far && to.is_some() {
+                break;
+            }
+            to = Some(next);
         }
-        self.refresh(cx);
+        self.walk_to(to, cx);
+    }
+
+    fn walk_to(&mut self, to: Option<usize>, cx: &mut Context<Self>) {
+        if let Some(to) = to {
+            self.at = to;
+            // The title above the first row belongs to it.
+            let first = self.next(to, -1).is_none();
+            self.scroll.scroll_to_item(if first { 0 } else { to });
+        }
+        // Only a question that waited for its second key says something else now.
+        if std::mem::take(&mut self.sure) {
+            self.refresh(cx);
+        }
+        cx.notify();
     }
 
     fn next_section(&mut self, by: isize, window: &mut Window, cx: &mut Context<Self>) {

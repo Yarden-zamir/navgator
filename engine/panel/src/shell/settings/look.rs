@@ -55,7 +55,7 @@ impl Page {
             themes = themes.more("Open the themes folder", show_folder(folder));
         }
         parts.title("Theme", "");
-        parts.row(themes);
+        parts.row(Row { always: true, ..themes });
         for (id, problem) in &self.themes.broken {
             let name = file(id);
             let open = act(move |page, cx| page.open_file(&name, cx));

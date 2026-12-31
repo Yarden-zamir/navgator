@@ -7,6 +7,7 @@ mod draw;
 mod editor;
 mod keymap;
 mod keys;
+mod known;
 mod later;
 mod look;
 mod own;
@@ -19,6 +20,7 @@ mod trial;
 pub(super) use controls::switch;
 pub use editor::{Edit, Editor, EditorEvent};
 pub use keys::Took;
+pub use known::{Known, Shared};
 pub use parts::{Control, Part, Row};
 
 pub use super::config::ensure as ensure_config;
@@ -32,16 +34,16 @@ use later::Later;
 use navgator_core::{
     command::Chord,
     config::Config,
-    host::{Brings, Host},
+    host::Host,
     item::{Item, ItemId},
     plugin::Effect,
     problem::Problem,
     theme::Theme,
     world::Place,
 };
-use parts::{entry_key, Entry, Parts};
+use parts::{act, entry_key, Entry, Parts};
 use serde_json::Value;
-use std::{collections::BTreeMap, sync::Arc};
+use std::sync::Arc;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Section {
@@ -109,6 +111,9 @@ pub struct Themes {
     pub broken: Vec<(String, Problem)>,
 }
 
+/// More rows than anybody reads through, and than one frame draws.
+const MOST_FOUND: usize = 80;
+
 pub struct Page {
     host: Arc<Host>,
     edits: Edits,
@@ -118,7 +123,11 @@ pub struct Page {
     pub section: Section,
     pub search: Entity<InputState>,
     text: String,
+    /// Show each row that the search finds, however many.
+    finds_all: bool,
     pub parts: Vec<Part>,
+    /// The rows that a fold holds back, each with its heading.
+    hidden: Vec<(SharedString, SharedString)>,
     /// The config that the parts show.
     shown: Arc<Config>,
     /// The part with the selected row.
@@ -133,7 +142,8 @@ pub struct Page {
     pressed: Option<Chord>,
     /// What went wrong, and at which row.
     pub problem: Option<(SharedString, Problem)>,
-    brings: BTreeMap<String, Brings>,
+    known: Shared,
+    asked: known::Asked,
     /// `None` until the plugins were asked.
     offers: Option<Vec<sources::Offer>>,
     /// How much the cache holds, once somebody asked.
@@ -153,6 +163,7 @@ impl Page {
     pub fn new(
         host: Arc<Host>,
         edits: Edits,
+        known: Shared,
         themes: Themes,
         zoom: f32,
         window: &mut Window,
@@ -181,7 +192,9 @@ impl Page {
             section: Section::Look,
             search,
             text: String::new(),
+            finds_all: false,
             parts: Vec::new(),
+            hidden: Vec::new(),
             shown: Arc::default(),
             at: 0,
             editor: None,
@@ -190,7 +203,8 @@ impl Page {
             recording: None,
             pressed: None,
             problem: None,
-            brings: BTreeMap::new(),
+            known,
+            asked: known::Asked::default(),
             offers: None,
             cache: None,
             sure: false,
@@ -207,7 +221,7 @@ impl Page {
     pub fn news(&mut self, themes: Themes, plugins: bool, cx: &mut Context<Self>) {
         self.themes = themes;
         if plugins {
-            self.brings.clear();
+            self.asked.plugins_changed();
         }
         self.refresh(cx);
     }
@@ -245,6 +259,7 @@ impl Page {
         self.pressed = None;
         self.problem = None;
         self.sure = false;
+        self.finds_all = false;
         self.at = 0;
         self.refresh(cx);
         self.scroll.scroll_to_item(0);
@@ -254,8 +269,10 @@ impl Page {
         !self.text.is_empty()
     }
 
-    fn build(&mut self, section: Section) -> Vec<Part> {
-        let mut parts = Parts::default();
+    fn build(&mut self, section: Section) -> Parts {
+        // Who looks for something wants to see it, not where it is folded away.
+        let flat = self.searches() || self.pressed.is_some();
+        let mut parts = Parts::new(self.known.borrow().folds.clone(), flat);
         match section {
             Section::Look => self.look(&mut parts),
             Section::List => self.list(&mut parts),
@@ -267,26 +284,43 @@ impl Page {
             Section::Keys => self.keys(&mut parts),
             Section::App => self.app(&mut parts),
         }
-        parts.0
+        parts
     }
 
-    /// The rows of every section that have all words of the search.
-    fn found(&mut self) -> Vec<Part> {
+    /// The rows of every section that have all words of the search, those of the
+    /// open section first.
+    fn found(&mut self) -> Parts {
         let text = self.text.clone();
         let words = text.split_whitespace().collect::<Vec<_>>();
         let mut found = Parts::default();
-        for section in Section::ALL {
-            let mut rows = self.build(section);
+        let here = self.section;
+        let others = Section::ALL.into_iter().filter(|section| *section != here);
+        for section in std::iter::once(here).chain(others) {
+            let mut rows = self.build(section).all;
             rows.retain(|part| part.row().is_some_and(|row| row.fits(&words, section.title())));
             if !rows.is_empty() {
                 found.title(section.title(), "");
-                found.0.append(&mut rows);
+                found.all.append(&mut rows);
             }
         }
-        if found.0.is_empty() {
+        let more = found.all.len().saturating_sub(MOST_FOUND);
+        if more > 0 && !self.finds_all {
+            found.all.truncate(MOST_FOUND);
+            // A title without rows says nothing.
+            while found.all.last().is_some_and(|part| part.row().is_none()) {
+                found.all.pop();
+            }
+            let all = act(|page, cx| {
+                page.finds_all = true;
+                // The first of them takes this place.
+                page.refresh(cx);
+            });
+            found.row(Row::new("found.more", format!("{more} more")).button("Show all", all));
+        }
+        if found.all.is_empty() {
             found.note("No setting has these words. The config file may know more.");
         }
-        found.0
+        found
     }
 
     /// Read everything again. The selection stays on its row, and so does the
@@ -294,7 +328,8 @@ impl Page {
     pub fn refresh(&mut self, cx: &mut Context<Self>) {
         let selected = self.row().cloned();
         self.shown = self.host.config();
-        self.parts = if self.searches() { self.found() } else { self.build(self.section) };
+        let parts = if self.searches() { self.found() } else { self.build(self.section) };
+        (self.parts, self.hidden) = (parts.all, parts.hidden);
         let known = selected.and_then(|row| self.again(&row));
         let near = || self.next(self.at, 1).or_else(|| self.next(self.at, -1));
         self.at = known.or_else(near).unwrap_or(0);
@@ -347,13 +382,41 @@ impl Page {
         self.row().map(|row| row.key.clone()).unwrap_or_default()
     }
 
-    /// Select the row with this key, if there is one.
+    /// Select the row with this key, if there is one. Its fold opens for it.
     fn select(&mut self, key: &str, cx: &mut Context<Self>) {
+        let heading = self.hidden.iter().find(|(row, _)| row == key);
+        if let Some((_, heading)) = heading.cloned() {
+            self.known.borrow_mut().folds.insert(heading, true);
+            self.refresh(cx);
+        }
         if let Some(at) = self.find(key) {
             self.at = at;
             self.scroll.scroll_to_item(at);
             cx.notify();
         }
+    }
+
+    // --------------------------------------------------------------- folds
+
+    /// Fold or unfold what is below this heading.
+    fn fold(&mut self, heading: &SharedString, open: bool, cx: &mut Context<Self>) {
+        self.known.borrow_mut().folds.insert(heading.clone(), open);
+        self.refresh(cx);
+        self.scroll.scroll_to_item(self.at);
+    }
+
+    /// The same for the whole section. The selection goes to what still shows it.
+    fn fold_all(&mut self, open: bool, cx: &mut Context<Self>) {
+        let heading = self.row().and_then(|row| row.within.clone());
+        let rows = self.parts.iter().filter_map(Part::row);
+        let headings = rows.filter(|row| matches!(row.control, Control::Fold { .. }));
+        let headings = headings.map(|row| (row.key.clone(), open)).collect::<Vec<_>>();
+        self.known.borrow_mut().folds.extend(headings);
+        if let Some(heading) = heading.filter(|_| !open) {
+            self.select(&heading, cx);
+        }
+        self.refresh(cx);
+        self.scroll.scroll_to_item(self.at);
     }
 
     // ------------------------------------------------------------- changes
@@ -457,7 +520,8 @@ impl Page {
         let (host, edits) = (Arc::clone(&self.host), self.edits.clone());
         let (item, scroll) = (self.item.clone(), self.scroll.clone());
         let editor = cx.new(|cx| Editor::new(host, edits, edit, item, scroll, window, cx));
-        editor.update(cx, |editor, _| editor.about = about);
+        let brings = self.brings();
+        editor.update(cx, |editor, _| (editor.about, editor.brings) = (about, brings));
         cx.subscribe_in(&editor, window, Self::on_editor).detach();
         self.editor = Some(editor);
         self.scroll.scroll_to_item(self.at);
