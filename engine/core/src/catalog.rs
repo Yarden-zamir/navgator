@@ -113,6 +113,43 @@ impl Catalog {
     }
 }
 
+/// How many levels the tree has. Whoever walks over it can trust that.
+const LEVELS: usize = 32;
+
+/// A tree of these parents. A circle ends at its last entry, and what would be
+/// too deep hangs one level higher. However long a chain is, no entry is looked
+/// at more than a few times.
+fn tree(mut parents: Vec<Option<usize>>) -> Vec<Option<usize>> {
+    // The walk that came by first.
+    let mut seen = vec![None; parents.len()];
+    for start in 0..parents.len() {
+        let mut next = Some(start);
+        while let Some(at) = next {
+            match seen[at] {
+                None => (seen[at], next) = (Some(start), parents[at]),
+                Some(walk) if walk == start => {
+                    let around = std::iter::successors(parents[at], |one| parents[*one]);
+                    let last = around.take_while(|one| *one != at).fold(at, usize::max);
+                    (parents[last], next) = (None, None);
+                }
+                Some(_) => next = None,
+            }
+        }
+    }
+    let mut levels = vec![None; parents.len()];
+    for start in 0..parents.len() {
+        let way = std::iter::successors(Some(start), |at| parents[*at]);
+        let way = way.take_while(|at| levels[*at].is_none()).collect::<Vec<_>>();
+        for at in way.into_iter().rev() {
+            if let Some(up) = parents[at].filter(|up| levels[*up] == Some(LEVELS - 1)) {
+                parents[at] = parents[up];
+            }
+            levels[at] = Some(parents[at].and_then(|up| levels[up]).map_or(0, |level| level + 1));
+        }
+    }
+    parents
+}
+
 /// What the user said about an item. It outlives every scan.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
@@ -245,17 +282,18 @@ impl Catalog {
         }
     }
 
-    fn link(&mut self) {
-        for at in 0..self.entries.len() {
-            let item = &self.entries[at].item;
+    /// What each entry wants to hang on.
+    fn wanted(&self) -> Vec<Option<usize>> {
+        let wanted = self.entries.iter().enumerate().map(|(at, Entry { item, .. })| {
             let parent = item.parent.as_ref().and_then(|id| self.at(id));
-            let parent = parent.or_else(|| {
-                item.on.iter().find_map(|name| self.named(name).filter(|on| *on != at))
-            });
-            // A circle of parents ends here.
-            let circle =
-                |parent: &usize| *parent == at || self.above(*parent).any(|above| above == at);
-            let parent = parent.filter(|parent| !circle(parent));
+            parent
+                .or_else(|| item.on.iter().find_map(|name| self.named(name).filter(|on| *on != at)))
+        });
+        wanted.collect()
+    }
+
+    fn link(&mut self) {
+        for (at, parent) in tree(self.wanted()).into_iter().enumerate() {
             self.entries[at].parent = parent;
             match parent {
                 Some(parent) => self.entries[parent].children.push(at),
@@ -448,6 +486,41 @@ mod tests {
         let item = |id, parent| item(id, parent, Tier::Here, "");
         let items = [item("a:1", "a:2"), item("a:2", "a:1"), item("a:3", "a:3")];
         assert_eq!(list(&items, &Marks::new(), &[]).roots.len(), 2);
+    }
+
+    // spec: docs/specs/items.md#3
+    #[test]
+    fn a_circle_is_cut_once_and_all_the_others_hang_on() {
+        let item = |id, parent| item(id, parent, Tier::Here, "");
+        let items =
+            [item("a:0", "a:1"), item("a:1", "a:2"), item("a:2", "a:3"), item("a:3", "a:1")];
+        let catalog = list(&items, &Marks::new(), &[]);
+        assert_eq!(catalog.roots, [3]);
+        let parents = catalog.entries.iter().map(|entry| entry.parent).collect::<Vec<_>>();
+        assert_eq!(parents, [Some(1), Some(2), Some(3), None]);
+    }
+
+    // spec: docs/specs/items.md#3
+    // spec: docs/specs/plugins.md#7
+    /// Each one below the next, or below the one before.
+    #[test]
+    fn a_long_chain_hangs_on_its_last_level() {
+        const COUNT: usize = 3_000;
+        for down in [true, false] {
+            let items = (0..COUNT).map(|at| {
+                let parent = if down { at.wrapping_sub(1) } else { at + 1 };
+                item(&format!("a:{at}"), &format!("a:{parent}"), Tier::Here, "")
+            });
+            let catalog = list(&items.collect::<Vec<_>>(), &Marks::new(), &[]);
+            assert_eq!(catalog.roots.len(), 1);
+            let deep = |at: usize| catalog.above(at).count();
+            let names = catalog.entries.iter().map(|entry| entry.item.above.len());
+            assert!((0..COUNT).map(deep).eq(names));
+            assert_eq!((0..COUNT).map(deep).max(), Some(31));
+            assert_eq!((0..COUNT).filter(|at| deep(*at) == 31).count(), COUNT - 31);
+            let children = catalog.entries.iter().map(|entry| entry.children.len());
+            assert_eq!(children.sum::<usize>(), COUNT - 1, "none is lost");
+        }
     }
 
     // spec: docs/specs/items.md#11
