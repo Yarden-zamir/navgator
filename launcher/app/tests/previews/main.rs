@@ -5,8 +5,10 @@
 //! each theme, light and dark, at each density.
 
 mod plugin;
+#[path = "../../../../engine/panel/tests/window/mod.rs"]
+mod window;
 
-use gpui::{px, size, AnyWindowHandle, Entity, Focusable, MouseButton, VisualTestAppContext};
+use gpui::{px, size, Focusable, MouseButton};
 use navgator_core::{
     command::Command,
     config::{PreviewSettings, FILE},
@@ -22,27 +24,40 @@ use navgator_panel::{
     context::Spot,
     platform::{self, pictures},
     preview::{rows::To, PreviewEvent, PreviewPane},
-    shell::{Overlay, PaneId, Shell},
+    shell::{Overlay, PaneId},
 };
 use objc2_foundation::{NSDate, NSRunLoop};
 use plugin::{Handle, Looks};
 use std::{
     io::{Read, Write},
     net::TcpListener,
+    ops::{Deref, DerefMut},
     path::Path,
     sync::Arc,
     time::{Duration, Instant},
 };
+use window::Window;
 
 const SOURCES: &str = "[[sources]]\nplugin = \"demo\"\n";
 const SHOT: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" width="640" height="240" viewBox="0 0 640 240"><rect width="640" height="240" fill="#0b4f6c"/><path d="M0 150 Q80 90 160 150 T320 150 T480 150 T640 150 V240 H0Z" fill="#20bf9f"/><circle cx="520" cy="60" r="28" fill="#fbe5a2"/></svg>"##;
 
 struct Ui {
-    cx: VisualTestAppContext,
-    window: AnyWindowHandle,
-    shell: Entity<Shell>,
-    host: Arc<Host>,
+    panel: Window,
     handle: Handle,
+}
+
+impl Deref for Ui {
+    type Target = Window;
+
+    fn deref(&self) -> &Window {
+        &self.panel
+    }
+}
+
+impl DerefMut for Ui {
+    fn deref_mut(&mut self) -> &mut Window {
+        &mut self.panel
+    }
 }
 
 impl Ui {
@@ -60,62 +75,15 @@ impl Ui {
             Arc::clone(&world) as _,
             vec![Arc::new(Demo::default()), Arc::new(Looks(handle.clone()))],
         );
-        let mut cx = VisualTestAppContext::new(gpui_platform::current_platform(false));
-        let settings = host.config();
-        cx.update(|cx| {
-            navgator_panel::init(&settings, cx);
-            pictures::install(world, folder, cx);
-        });
-        let on = Arc::clone(&host);
-        let window = cx
-            .open_offscreen_window(size(px(1280.), px(800.)), |window, cx| {
-                navgator_panel::open(on, window, cx)
-            })
-            .expect("the offscreen window opens");
-        let shell = window.read_with(&cx, |root, _| navgator_panel::shell(root));
-        let shell = shell.expect("the window is open");
-        let mut ui = Self { cx, window: window.into(), shell, host, handle };
-        ui.show();
+        let page = size(px(1280.), px(800.));
+        let panel = Window::open(host, page, |cx| pictures::install(world, folder, cx));
+        let mut ui = Self { panel, handle };
         ui.text("tidepool");
         ui
     }
 
-    fn with<R>(
-        &mut self,
-        work: impl FnOnce(&mut Shell, &mut gpui::Window, &mut gpui::Context<Shell>) -> R,
-    ) -> R {
-        let shell = self.shell.clone();
-        self.cx
-            .update_window(self.window, |_, window, cx| {
-                shell.update(cx, |shell, cx| work(shell, window, cx))
-            })
-            .expect("the window is open")
-    }
-
     fn pane<R>(&mut self, look: impl FnOnce(&PreviewPane, &gpui::App) -> R) -> R {
         self.with(|shell, _, cx| look(shell.preview.read(cx), cx))
-    }
-
-    fn settle(&mut self) {
-        for _ in 0..6 {
-            self.cx.advance_clock(Duration::from_millis(100));
-            self.cx.run_until_parked();
-        }
-    }
-
-    fn keys(&mut self, keys: &str) {
-        self.cx.simulate_keystrokes(self.window, keys);
-        self.settle();
-    }
-
-    fn text(&mut self, text: &str) {
-        self.cx.simulate_input(self.window, text);
-        self.settle();
-    }
-
-    fn run(&mut self, command: Command) {
-        self.with(|shell, window, cx| shell.command(command, window, cx));
-        self.settle();
     }
 
     /// The tabs as the user sees them: `*` is selected, `!` has news.
@@ -179,11 +147,6 @@ impl Ui {
             shell.overlay = None;
             shell.dismiss(over, window, cx);
         });
-        self.settle();
-    }
-
-    fn show(&mut self) {
-        self.with(|shell, window, cx| shell.show(window, cx));
         self.settle();
     }
 
@@ -289,9 +252,7 @@ impl Ui {
     }
 
     fn picture(&mut self, folder: &Path, name: &str) {
-        self.cx.run_until_parked();
-        let image = self.cx.capture_screenshot(self.window).expect("it draws");
-        image.save(folder.join(format!("{name}.png"))).expect("writable");
+        self.image().save(folder.join(format!("{name}.png"))).expect("writable");
     }
 }
 
@@ -472,7 +433,7 @@ fn the_settings_ask_before_they_clear_websites(ui: &mut Ui) {
 }
 
 fn the_plus_tab_turns_previews_on_and_off(ui: &mut Ui) {
-    ui.run(Command::AddPreview);
+    ui.command(Command::AddPreview);
     ui.keys("down down down down enter");
     ui.lacks("README");
     assert_eq!(ui.saved().off, ["looks/readme"]);
@@ -606,7 +567,9 @@ fn numbers_go_to_tabs(ui: &mut Ui) {
     let place = |ui: &mut Ui| ui.pane(|pane, _| pane.tab_place(3));
     let before = place(ui);
     let (modifiers, capslock) = (gpui::Modifiers::alt(), gpui::Capslock::default());
-    ui.cx.simulate_event(ui.window, gpui::ModifiersChangedEvent { modifiers, capslock });
+    ui.panel
+        .cx
+        .simulate_event(ui.panel.window, gpui::ModifiersChangedEvent { modifiers, capslock });
     ui.settle();
     ui.shot("numbers");
     assert_eq!(place(ui), before, "the tabs stay where they are");
@@ -660,7 +623,7 @@ fn a_refresh_leaves_the_user_in_a_site(ui: &mut Ui) {
     let other = format!("[look]\ndensity = \"roomy\"\n{SOURCES}");
     ui.host.write_config(&other).expect("valid");
     there(ui);
-    ui.run(Command::ReloadPreview);
+    ui.command(Command::ReloadPreview);
     there(ui);
     // Once it is really gone, so is the tab.
     *ui.handle.site.lock().unwrap() = None;
@@ -740,13 +703,13 @@ fn the_mouse_takes_a_tab_both_ways(ui: &mut Ui) {
     let drag = |ui: &mut Ui, from: usize, to: usize| {
         let place = |ui: &mut Ui, at| ui.pane(|pane, _| pane.tab_place(at)).expect("a tab");
         let (from, to) = (place(ui, from), place(ui, to));
-        ui.cx.simulate_mouse_move(ui.window, from, None, none);
-        ui.cx.simulate_mouse_down(ui.window, from, MouseButton::Left, none);
+        ui.panel.cx.simulate_mouse_move(ui.panel.window, from, None, none);
+        ui.panel.cx.simulate_mouse_down(ui.panel.window, from, MouseButton::Left, none);
         for _ in 0..2 {
-            ui.cx.simulate_mouse_move(ui.window, to, MouseButton::Left, none);
+            ui.panel.cx.simulate_mouse_move(ui.panel.window, to, MouseButton::Left, none);
             ui.cx.run_until_parked();
         }
-        ui.cx.simulate_mouse_up(ui.window, to, MouseButton::Left, none);
+        ui.panel.cx.simulate_mouse_up(ui.panel.window, to, MouseButton::Left, none);
         ui.settle();
     };
     drag(ui, 0, 2);

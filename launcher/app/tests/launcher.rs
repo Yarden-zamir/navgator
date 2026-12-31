@@ -3,18 +3,19 @@
 //!
 //! `NAVGATOR_SHOTS=<folder> cargo test -p navgator-app --test launcher`
 
-use gpui::{px, size, AnyWindowHandle, Entity, VisualTestAppContext};
-use navgator_core::list::Row;
-use navgator_panel::{
-    platform,
-    shell::{Request, Shell},
-};
+#[path = "../../../engine/panel/tests/window/mod.rs"]
+mod window;
+
+use gpui::{px, size};
+use navgator_core::{command::Command, list::Row};
+use navgator_panel::{platform, shell::Request};
 use std::{
     fs,
     path::{Path, PathBuf},
     sync::Arc,
     time::{Duration, Instant},
 };
+use window::Window;
 
 const CONFIG: &str = r##"
 [look]
@@ -52,62 +53,42 @@ path = "~/Github/Yarden-zamir"
 enter = "paste"
 "##;
 
-struct Ui {
-    cx: VisualTestAppContext,
-    window: AnyWindowHandle,
-    shell: Entity<Shell>,
-    shots: PathBuf,
+/// What the real programs of this Mac take, which know no simulated clock.
+fn wait(ui: &mut Window, time: Duration) {
+    let end = Instant::now() + time;
+    while Instant::now() < end {
+        ui.cx.advance_clock(Duration::from_millis(20));
+        ui.cx.run_until_parked();
+        std::thread::sleep(Duration::from_millis(20));
+    }
 }
 
-impl Ui {
-    fn wait(&mut self, time: Duration) {
-        let end = Instant::now() + time;
-        while Instant::now() < end {
-            self.cx.advance_clock(Duration::from_millis(20));
-            self.cx.run_until_parked();
-            std::thread::sleep(Duration::from_millis(20));
-        }
-    }
+fn search(ui: &mut Window, text: &str) -> f32 {
+    let request = Request::Search(text.to_string());
+    let begin = Instant::now();
+    ui.with(|shell, window, cx| shell.request(request, window, cx));
+    ui.cx.run_until_parked();
+    begin.elapsed().as_secs_f32() * 1000.
+}
 
-    fn search(&mut self, text: &str) -> f32 {
-        let request = Request::Search(text.to_string());
-        let begin = Instant::now();
-        let shell = self.shell.clone();
-        self.cx
-            .update_window(self.window, |_, window, cx| {
-                shell.update(cx, |shell, cx| shell.request(request, window, cx));
-            })
-            .expect("the window is open");
-        self.cx.run_until_parked();
-        begin.elapsed().as_secs_f32() * 1000.
-    }
-
-    fn keys(&mut self, keys: &str) {
-        self.cx.simulate_keystrokes(self.window, keys);
-        self.cx.run_until_parked();
-    }
-
-    fn shot(&mut self, name: &str) {
-        let shell = self.shell.clone();
-        let rows = self.cx.read(|cx| {
-            let list = shell.read(cx).list.read(cx);
-            let rows = list.view.rows.iter().take(14);
-            let rows = rows.map(|row| match row {
-                Row::Item(row) => {
-                    let item = &list.catalog.entries[row.entry].item;
-                    let parts = row.parts.iter().map(|&at| &list.catalog.entries[at].item);
-                    let parts = parts.map(|item| format!("[{} {}]", item.kind, item.name));
-                    let parts = parts.collect::<String>();
-                    format!("{}{}:{} {parts}", "  ".repeat(row.depth), item.kind, item.name)
-                }
-                other => format!("{other:?}"),
-            });
-            rows.collect::<Vec<_>>()
+fn shot(ui: &mut Window, folder: &Path, name: &str) {
+    let rows = ui.with(|shell, _, cx| {
+        let list = shell.list.read(cx);
+        let rows = list.view.rows.iter().take(14);
+        let rows = rows.map(|row| match row {
+            Row::Item(row) => {
+                let item = &list.catalog.entries[row.entry].item;
+                let parts = row.parts.iter().map(|&at| &list.catalog.entries[at].item);
+                let parts = parts.map(|item| format!("[{} {}]", item.kind, item.name));
+                let parts = parts.collect::<String>();
+                format!("{}{}:{} {parts}", "  ".repeat(row.depth), item.kind, item.name)
+            }
+            other => format!("{other:?}"),
         });
-        println!("{name}\n  {}", rows.join("\n  "));
-        let image = self.cx.capture_screenshot(self.window).expect("a picture");
-        image.save(self.shots.join(format!("{name}.png"))).expect("saved");
-    }
+        rows.collect::<Vec<_>>()
+    });
+    println!("{name}\n  {}", rows.join("\n  "));
+    ui.image().save(folder.join(format!("{name}.png"))).expect("saved");
 }
 
 fn clips(user: &Path) {
@@ -143,35 +124,13 @@ fn main() {
     fs::write(home.path().join("config/config.toml"), CONFIG).expect("written");
     clips(&home.path().join("user"));
 
-    let mut cx = VisualTestAppContext::new(gpui_platform::current_platform(false));
     let host = navgator_plugins::start(Arc::new(navgator_plugins::mac()));
-    let settings = host.config();
-    cx.update(|cx| {
-        navgator_panel::init(&settings, cx);
-        platform::pictures::install(Arc::clone(host.world()), &home.path().join("cache"), cx);
-    });
-    let on = Arc::clone(&host);
-    let window = cx
-        .open_offscreen_window(size(px(1720.), px(1000.)), |window, cx| {
-            navgator_panel::open(on, window, cx)
-        })
-        .expect("the offscreen window opens");
-    let shell = cx
-        .update_window(window.into(), |root, _, cx| {
-            let root = root.downcast::<gpui_component::Root>().expect("our root");
-            navgator_panel::shell(root.read(cx))
-        })
-        .expect("the window is open");
-    let mut ui = Ui { cx, window: window.into(), shell, shots };
+    let (world, cache) = (Arc::clone(host.world()), home.path().join("cache"));
+    let page = size(px(1720.), px(1000.));
+    let mut ui = Window::open(host, page, |cx| platform::pictures::install(world, &cache, cx));
     let second = Duration::from_secs(1);
-    let show = ui.shell.clone();
-    ui.cx
-        .update_window(ui.window, |_, window, cx| {
-            show.update(cx, |shell, cx| shell.request(Request::Show, window, cx));
-        })
-        .expect("the window is open");
-    ui.wait(second * 14);
-    ui.shot("1-start");
+    wait(&mut ui, second * 14);
+    shot(&mut ui, &shots, "1-start");
     let steps: &[(&str, &str, &[&str])] = &[
         ("2-project", "navgator", &[]),
         ("3-inside", "", &["alt-right"]),
@@ -191,26 +150,19 @@ fn main() {
     ];
     for (name, text, keys) in steps {
         if !text.is_empty() {
-            let time = ui.search(text);
+            let time = search(&mut ui, text);
             println!("{text}: {time:.1} ms for the first list");
-            ui.wait(second * 3);
+            wait(&mut ui, second * 3);
         }
         for key in *keys {
             ui.keys(key);
-            ui.wait(second);
+            wait(&mut ui, second);
         }
-        ui.wait(second);
-        ui.shot(name);
+        wait(&mut ui, second);
+        shot(&mut ui, &shots, name);
     }
     ui.keys("escape");
-    let show = ui.shell.clone();
-    ui.cx
-        .update_window(ui.window, |_, window, cx| {
-            show.update(cx, |shell, cx| {
-                shell.command(navgator_core::command::Command::Presets, window, cx)
-            });
-        })
-        .expect("the window is open");
-    ui.wait(second);
-    ui.shot("13-presets");
+    ui.command(Command::Presets);
+    wait(&mut ui, second);
+    shot(&mut ui, &shots, "13-presets");
 }

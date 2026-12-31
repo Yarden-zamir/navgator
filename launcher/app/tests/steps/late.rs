@@ -194,7 +194,7 @@ pub fn hidden_search(ui: &mut Ui) {
         ui.wait(Duration::from_secs(1));
     };
     asked(ui);
-    ui.cx.simulate_input(ui.window, "whale");
+    ui.panel.cx.simulate_input(ui.panel.window, "whale");
     hide(ui, false);
     assert!(asked(ui).is_empty(), "nobody waits for it");
     ui.show();

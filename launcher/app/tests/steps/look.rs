@@ -86,7 +86,12 @@ pub fn eyes(ui: &mut Ui) {
         })
     };
     let to = |ui: &mut Ui, x: f32, y: f32| {
-        ui.cx.simulate_mouse_move(ui.window, point(px(x), px(y)), None, Modifiers::default());
+        ui.panel.cx.simulate_mouse_move(
+            ui.panel.window,
+            point(px(x), px(y)),
+            None,
+            Modifiers::default(),
+        );
         ui.settle();
     };
     to(ui, 900., 700.);
@@ -119,7 +124,7 @@ pub fn eyes(ui: &mut Ui) {
 
     for _ in 0..5 {
         let at = point(px(x), px(y));
-        ui.cx.simulate_click(ui.window, at, Modifiers::default());
+        ui.panel.cx.simulate_click(ui.panel.window, at, Modifiers::default());
     }
     assert_eq!(look(ui).0, Mood::Dizzy);
     ui.wait(Duration::from_secs(12));

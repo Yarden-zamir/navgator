@@ -1,7 +1,7 @@
 //! The popup over all apps, here in an offscreen window with a made-up page
 //! behind it.
 
-use crate::{demo, Ui, PAGE};
+use crate::{demo, speed::report, Ui, PAGE};
 use gpui::{
     div, prelude::*, px, rgb, size, AnyWindowHandle, Context, Entity, Pixels, Size, Window,
 };
@@ -10,7 +10,6 @@ use navgator_core::{
     config::FILE,
     host::{Change, Host},
     item::ItemId,
-    plugin::Plugin,
     popup::{Ask, Named, Place as At, Popup, Style},
     world::Place,
 };
@@ -136,13 +135,18 @@ pub fn comes_and_goes(ui: &mut Ui) {
     let _ = ui.cx.update_window(window, |_, window, _| window.remove_window());
 }
 
-/// The real plugin, which nobody told to listen.
+/// The app with the real plugin, which nobody told to listen.
+fn with_keys(config: &str) -> Ui {
+    let world = navgator_demo::Memory::new(|job| job()).with(Place::Config, FILE, config);
+    let host =
+        Host::start(Arc::new(world), vec![Arc::new(navgator_plugins::keys::Keys::default())]);
+    Ui::on(host, demo::Handle::default(), PAGE)
+}
+
 pub fn turns_on(ui: &mut Ui) {
     let config = "[[sources]]\nplugin = \"keys\"\n";
-    let world = navgator_demo::Memory::new(|job| job()).with(Place::Config, FILE, config);
-    let plugin = Arc::new(navgator_plugins::keys::Keys::default()) as Arc<dyn Plugin>;
-    let host = Host::start(Arc::new(world), vec![plugin]);
-    let mut own = Ui::on(Arc::clone(&host), demo::Handle::default(), PAGE);
+    let mut own = with_keys(config);
+    let host = Arc::clone(&own.host);
     let is_on = || host.config().plugins.get("keys").is_some_and(|keys| keys["on"] == true);
     let state = || {
         let catalog = host.catalog();
@@ -176,21 +180,18 @@ pub fn speed() {
         let before = drawn.get();
         let start = Instant::now();
         add(&mut ui, window, &view, one);
-        times.push(start.elapsed().as_secs_f32() * 1e3);
+        times.push(start.elapsed());
         assert!(drawn.get() > before, "it is on the screen by now");
     }
-    times.sort_by(f32::total_cmp);
-    println!("a popup: median {:.2} ms, p95 {:.2} ms", times[150], times[285]);
+    report("a popup", times);
 }
 
 /// The settings of the keys show what each change does, before it is saved.
 pub fn tries(ui: &mut Ui) {
     let config =
         "[look]\ntheme = \"neo-brutalism\"\nmode = \"dark\"\n[[sources]]\nplugin = \"keys\"\n";
-    let world = navgator_demo::Memory::new(|job| job()).with(Place::Config, FILE, config);
-    let plugin = Arc::new(navgator_plugins::keys::Keys::default()) as Arc<dyn Plugin>;
-    let host = Host::start(Arc::new(world), vec![plugin]);
-    let mut own = Ui::on(Arc::clone(&host), demo::Handle::default(), PAGE);
+    let mut own = with_keys(config);
+    let host = Arc::clone(&own.host);
     let (send, heard) = std::sync::mpsc::channel();
     let send = std::sync::Mutex::new(send);
     host.on_change(move |change| {
