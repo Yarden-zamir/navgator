@@ -39,30 +39,19 @@ case "${KITSHN_EVENT_JSON:-}" in
 *'"author":"dependabot[bot]"'*) not_here "Pull requests of Dependabot run at GitHub." ;;
 esac
 [ "$(uname -m)" = arm64 ] || not_here "It has no Apple chip."
-battery="$(pmset -g batt)"
-case "$battery" in
-*"'Battery Power'"*)
+# This can also change while it waits.
+on_power() {
+    local battery left
+    battery="$(pmset -g batt)"
+    case "$battery" in *"'Battery Power'"*) ;; *) return 0 ;; esac
     if grep -q '"AppleClamshellState" = Yes' <<<"$(ioreg -r -k AppleClamshellState -d 4)"; then
         not_here "Its lid is closed, and it runs on its battery."
     fi
     left="$(sed -n 's/.*[^0-9]\([0-9][0-9]*\)%.*/\1/p' <<<"$battery" | head -1)"
     [ "${left:-0}" -ge 30 ] || not_here "Its battery is at ${left:-0}%."
-    ;;
-esac
+}
+on_power
 xcrun --find metal >/dev/null 2>&1 || xcode-select -p >/dev/null 2>&1 || not_here "The tools of Xcode are missing."
-
-# Its owner goes first. The last build leaves a high load for up to a minute.
-processors="$(sysctl -n hw.logicalcpu)"
-for wait in 10 10 10 10 10 10 0; do
-    load="$(LC_ALL=C sysctl -n vm.loadavg | awk '{ print int($2) }')"
-    [ "$load" -ge "$((processors * 2))" ] || break
-    sleep "$wait"
-done
-[ "$load" -lt "$((processors * 2))" ] || not_here "It is too busy (load $load, $processors processors)."
-
-# One build at a time on this Mac. The kernel drops the lock with this process.
-exec 9>"$shared/lock"
-lockf -s -t 900 9 || not_here "It builds another commit."
 
 # The commit of a release changes only the version of one that passed.
 if [ "$mode" = checks ]; then
@@ -76,18 +65,101 @@ if [ "$mode" = checks ]; then
     esac
 fi
 
+# Another build ends, so it waits for that. Busy processors can stay busy all day, so it gives them only a few minutes,
+# and then builds with fewer jobs and more time. One build goes at a time on this Mac, also of the Homebrew tap. The
+# kernel drops a lock with its process. While a check of main or a release waits, it holds `first`, and pull requests let
+# it go ahead.
+# kitshn has a line of its own before this one (`perMachine` and `startTimeout` in kitshn.recipe.ts).
+longest_wait="${NAVGATOR_LONGEST_WAIT:-7200}"
+longest_build=2700 # 5400 on a busy Mac
+busy_wait=300
+processors="$(sysctl -n hw.logicalcpu)"
+jobs="$((processors / 2))"
+# How many processors other programs keep busy. A load counts background work too. This build has nice 10 and gives way
+# by itself, and so does all that has the same or more.
+used_by_owner() { LC_ALL=C ps -Ao ni=,pcpu= | LC_ALL=C awk '$1 < 10 { sum += $2 } END { print int(sum / 100) }'; }
+if [ "$mode" = checks ] && [ -n "${KITSHN_PR:-}" ]; then pull_request=1; else pull_request=; fi
+exec 8>"$shared/first" 9>"$shared/lock"
+waited=0
+busy=0
+said=
+while :; do
+    on_power
+    [ -n "$pull_request" ] || lockf -s -t 0 8 || true
+    used="$(used_by_owner)"
+    much="$((used * 4 >= processors * 3))"
+    if [ "$much" = 1 ] && [ "$busy" -lt "$busy_wait" ]; then
+        busy=$((busy + 30))
+        why="Its processors are busy"
+        more=" ($used of $processors)"
+    elif [ -n "$pull_request" ] && ! (lockf -s -t 0 7) 7>"$shared/first"; then
+        why="A check of main or a release goes first"
+        more=
+    elif ! lockf -s -t 0 9; then
+        why="It builds another commit"
+        more=
+    else
+        break
+    fi
+    [ "$waited" -lt "$longest_wait" ] || not_here "$why$more, and it waited $((longest_wait / 60)) minutes."
+    [ "$why" = "$said" ] || echo "It waits. $why$more."
+    said="$why"
+    sleep 30
+    waited=$((waited + 30))
+done
+exec 8>&-
+if [ "$much" = 1 ]; then
+    jobs="$(((processors + 3) / 4))"
+    longest_build=5400
+fi
+echo "It starts after $((waited / 60)) minutes in line, with $jobs jobs ($used of $processors processors are busy)."
+
+work=
+secret=
+outside=
+watch=
 remove() {
     chmod -R u+w "$1" 2>/dev/null || true
     rm -rf "$1"
 }
+# shellcheck disable=SC2329
+finish() {
+    # shellcheck disable=SC2046
+    [ -z "$watch" ] || kill "$watch" $(pgrep -P "$watch") 2>/dev/null || true
+    [ -z "$work" ] || remove "$work"
+    [ -z "$secret" ] || rm -f "$secret"
+    [ -z "$outside" ] || rm -f "$outside"
+}
+trap finish EXIT
+family() {
+    local one
+    for one in $(pgrep -P "$1"); do echo "$one"; family "$one"; done
+}
+# This Mac stays awake for the build, and the same program is its clock. A build that hangs ends, and counts as failed.
+{
+    caffeinate -i -t "$longest_build"
+    why="The build took more than $((longest_build / 60)) minutes."
+    echo "$why"
+    echo "$why" >"${KITSHN_WHY:-/dev/null}"
+    # shellcheck disable=SC2016
+    self="$(exec sh -c 'echo $PPID')"
+    # All at once, or cargo starts the next test. The script itself then ends with an error.
+    # shellcheck disable=SC2046
+    kill -KILL $(family $$ | grep -vx "$self") 2>/dev/null
+} 9>&- &
+watch=$!
+# Else Bash prints the whole block when the build ends before it.
+disown "$watch"
+
 # It starts anew after 30 days, so old versions go.
 if [ -n "$(find "$cache" -maxdepth 0 -Btime +30)" ]; then
     remove "$cache"
     mkdir -p "$cache"
 fi
-for old in /private/tmp/navgator-build.*; do [ ! -d "$old" ] || remove "$old"; done
 work="$(mktemp -d /private/tmp/navgator-build.XXXXXX)"
-trap 'remove "$work"' EXIT
+# A build that kitshn stops cannot clean up.
+rm -f "$shared"/fence.*
+for old in /private/tmp/navgator-build.*; do [ ! -d "$old" ] || [ "$old" = "$work" ] || remove "$old"; done
 mkdir -p "$work/home" "$work/tmp" "$cache/cargo" "$cache/target"
 
 # The same version as at GitHub. No build can write to it.
@@ -161,7 +233,7 @@ fenced() {
         -D CHECKOUT="$checkout" -D WORK="$work" -D GIT="$git" -D OBJECTS="$objects" \
         env -i HOME="$work/home" TMPDIR="$work/tmp" LANG=en_US.UTF-8 \
         PATH="$tools/launcher/bin:$developer:/usr/bin:/bin:/usr/sbin:/sbin" RUSTUP_HOME="$tools" \
-        CARGO_HOME="$cache/cargo" CARGO_TARGET_DIR="$cache/target" CARGO_BUILD_JOBS="$((processors / 2))" \
+        CARGO_HOME="$cache/cargo" CARGO_TARGET_DIR="$cache/target" CARGO_BUILD_JOBS="$jobs" \
         CARGO_NET_OFFLINE="$([ "$fence" = "$profile" ] && echo false || echo true)" \
         CARGO_TERM_COLOR=never GIT_CONFIG_NOSYSTEM=1 SDKROOT="$sdk" \
         "$@" 9>&-
@@ -170,6 +242,14 @@ fenced() {
 fence="$profile"
 fenced cargo fetch --locked --target aarch64-apple-darwin
 fence="$profile$local_only"
+
+# Whether a pull request changes nothing but texts. The tests read some of them: engine/core/tests/specs.rs.
+only_text() {
+    local base changed
+    [ -n "$pull_request" ] && base="$(git merge-base HEAD refs/heads/main 2>/dev/null)" &&
+        changed="$(git diff --name-only --no-renames "$base" HEAD)" && [ -n "$changed" ] || return 1
+    ! grep -qvE '^(docs/.*|skills/.*|[^/]*)\.md$' <<<"$changed"
+}
 
 # A hole in the fence must stop the build, and not wait until somebody uses it. Each of these has to fail.
 must_fail() {
@@ -180,7 +260,6 @@ must_fail() {
 }
 secret="$(mktemp "$shared/fence.XXXXXX")"
 outside="$(mktemp "$user_tmp/navgator-fence.XXXXXX")"
-trap 'remove "$work"; rm -f "$secret" "$outside"' EXIT
 fenced true
 must_fail cat "$secret"
 must_fail ls "$home/.ssh"
@@ -196,7 +275,10 @@ must_fail curl -q -s --max-time 5 http://localhost:4783
 agent="${SSH_AUTH_SOCK:-$(launchctl getenv SSH_AUTH_SOCK)}"
 if [ -S "$agent" ]; then must_fail nc -U -w 1 "$agent"; else echo "There is no SSH agent to try."; fi
 
-if [ "$mode" = checks ]; then
+if [ "$mode" = checks ] && only_text; then
+    echo "Only texts changed, so only the tests that read them run."
+    fenced cargo test --locked -p navgator-core --test specs
+elif [ "$mode" = checks ]; then
     fenced cargo fmt --all -- --check
     fenced cargo clippy --locked --workspace --all-targets -- -D warnings
     fenced cargo test --locked --workspace --no-fail-fast
