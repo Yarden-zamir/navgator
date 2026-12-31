@@ -5,7 +5,7 @@ use navgator_core::{
 };
 use serde_json::json;
 use std::{
-    thread,
+    fs, thread,
     time::{Duration, Instant},
 };
 use tempfile::{tempdir, TempDir};

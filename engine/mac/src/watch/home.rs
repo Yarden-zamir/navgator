@@ -56,10 +56,13 @@ struct Seen {
     plugins: BTreeMap<PathBuf, Option<u64>>,
 }
 
+/// More than any config, list of notes or manifest has.
+const LARGEST: u64 = 256 << 20;
+
 /// `None` for a file that is not there or that nobody can read.
 fn print(path: &Path) -> Option<u64> {
     let mut hasher = DefaultHasher::new();
-    fs::read(path).ok()?.hash(&mut hasher);
+    paths::read(path, LARGEST).ok()?.hash(&mut hasher);
     Some(hasher.finish())
 }
 
