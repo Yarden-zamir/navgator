@@ -16,7 +16,7 @@ resolver = "2"
 
 # The release script changes this version.
 [workspace.package]
-version = "2.6.0"
+version = "2.7.0"
 
 # The page with the demo. Every byte is a download.
 [profile.web]
