@@ -101,11 +101,24 @@ fn one(fields: &Fields, at: usize, hear: &Hear, ui: &Ui, cx: &App) -> AnyElement
         (Shape::One(all), _) => {
             let labels = all.iter().map(|(_, label)| label.clone()).collect::<Vec<_>>();
             let now = all.iter().position(|(value, _)| *value == own.value);
-            let hear = hear.clone();
-            segments(600 + at, &labels, now.or(Some(0)), ui, move |by, window, cx| {
-                hear.tell(Did::Turn(at, by), window, cx);
-            })
+            let now = now.unwrap_or(0);
+            let line = own.plan.columns;
+            let (line, wide) = match line {
+                0 => (labels.len().max(1), None),
+                some => (some, Some(7.)),
+            };
+            let lines = labels.chunks(line).enumerate().map(|(row, labels)| {
+                let (hear, first) = (hear.clone(), row * line);
+                let here = now.checked_sub(first).filter(|at| *at < labels.len());
+                let id = 600 + at + 1000 * (row + 1);
+                segments(id, labels, here, wide, ui, move |by, window, cx| {
+                    let to = (first + here.unwrap_or(0)) as isize + by;
+                    hear.tell(Did::Turn(at, to - now as isize), window, cx);
+                })
+            });
+            div().down(0.2).children(lines).into_any_element()
         }
+        (Shape::Step { .. }, _) => steps(own, at, hear).into_any_element(),
         (Shape::Many(all), _) => many(own, all, at, active, hear, ui).into_any_element(),
         (Shape::Keys, _) => keys(fields, at, hear, ui).into_any_element(),
         (Shape::Press, _) => return press(own, at, active, hear, ui).into_any_element(),
@@ -177,6 +190,23 @@ fn switch_line(own: &Field, at: usize, active: bool, hear: &Hear, ui: &Ui) -> St
         .child(label)
         .child(aside(&own.plan.hint, ui))
         .on_click(hear.on(Did::Turn(at, if on { 1 } else { -1 })))
+}
+
+/// A number with a step to each side.
+fn steps(own: &Field, at: usize, hear: &Hear) -> Div {
+    let button = |name: &str, sign: &'static str, by: isize| {
+        let id = SharedString::from(format!("{name}-{at}"));
+        Button::new(id, sign, Kind::Plain).on_click(hear.on(Did::Turn(at, by)))
+    };
+    let now = match &own.value {
+        serde_json::Value::Null => "Auto".to_string(),
+        value => value.to_string(),
+    };
+    div()
+        .across(0.3)
+        .child(button("less", "−", -1))
+        .child(div().min_w(rems(3.2)).middle().child(now))
+        .child(button("more", "+", 1))
 }
 
 /// Any of a few: each one is in or out.

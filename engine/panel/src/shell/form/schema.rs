@@ -112,7 +112,7 @@ impl Part {
         }
         Some(match self.text("type").as_deref() {
             None | Some("string") => Shape::Text,
-            Some("integer" | "number") => Shape::Number,
+            Some("integer" | "number") => self.steps().unwrap_or(Shape::Number),
             Some("boolean") if self.optional => Shape::One(vec![
                 (Value::Null, "Not set".into()),
                 (json!(true), "Yes".into()),
@@ -131,6 +131,17 @@ impl Part {
             }
             _ => return None,
         })
+    }
+
+    /// A number that says how far one step goes, and where it ends.
+    fn steps(&self) -> Option<Shape> {
+        let number = |key: &str| {
+            let value = self.keys.get(key)?;
+            value.as_i64().or_else(|| value.as_f64().map(|value| value as i64))
+        };
+        let by = number("step").filter(|by| *by > 0)?;
+        let (least, most) = (number("minimum")?, number("maximum")?);
+        (least <= most).then_some(Shape::Step { least, most, by })
     }
 
     /// What it is, and what each of its values means.
@@ -166,7 +177,8 @@ fn name(value: &Value) -> SharedString {
     }
 }
 
-/// Fields for the properties of an object. The required ones come first.
+/// Fields for the properties of an object. The required ones come first, then
+/// those that `order` names.
 pub fn plans(schema: &Value) -> Vec<Plan> {
     let properties = schema["properties"].as_object().into_iter().flatten();
     let mut plans = properties
@@ -182,11 +194,14 @@ pub fn plans(schema: &Value) -> Vec<Plan> {
                 required,
                 suggests: part.is("suggest"),
                 default: part.unset(),
+                columns: part.keys.get("columns").and_then(Value::as_u64).unwrap_or(0) as usize,
                 ..Plan::new(key, "", shape)
             })
         })
         .collect::<Vec<_>>();
-    plans.sort_by_key(|plan| !plan.required);
+    let order = each(&schema["order"]).filter_map(Value::as_str).collect::<Vec<_>>();
+    let place = |key: &str| order.iter().position(|one| *one == key).unwrap_or(order.len());
+    plans.sort_by_key(|plan| (!plan.required, place(&plan.key)));
     plans
 }
 
@@ -196,6 +211,7 @@ pub fn in_words(schema: &Value) -> Vec<String> {
     let shape = |shape: &Shape| match shape {
         Shape::One(all) => format!("one of {}", all.len()),
         Shape::Many(all) => format!("any of {}", all.len()),
+        Shape::Step { least, most, by } => format!("{least} to {most} by {by}"),
         shape => format!("{shape:?}").to_lowercase(),
     };
     plans(schema).iter().map(|plan| format!("{}: {}", plan.key, shape(&plan.shape))).collect()
@@ -204,6 +220,32 @@ pub fn in_words(schema: &Value) -> Vec<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // spec: docs/specs/forms.md#8
+    #[test]
+    fn a_schema_says_the_order_and_the_steps() {
+        let wide = json!({
+            "type": ["integer", "null"], "step": 10, "minimum": 0.0, "maximum": 50
+        });
+        let schema = json!({
+            "required": ["dock"],
+            "order": ["wide", "at"],
+            "properties": {
+                "at": { "enum": ["a", "b", "c", "d"], "default": "a", "columns": 2 },
+                "beam": { "type": "integer", "step": 1 },
+                "dock": { "type": "string" },
+                "wide": wide
+            }
+        });
+        let plans = plans(&schema);
+        assert_eq!(
+            plans.iter().map(|plan| &*plan.key).collect::<Vec<_>>(),
+            ["dock", "wide", "at", "beam"]
+        );
+        assert_eq!(plans[1].shape, Shape::Step { least: 0, most: 50, by: 10 });
+        assert_eq!(plans[2].columns, 2);
+        assert_eq!(plans[3].shape, Shape::Number, "it has no end");
+    }
 
     // spec: docs/specs/forms.md#6
     #[test]

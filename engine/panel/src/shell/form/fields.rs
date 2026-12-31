@@ -137,6 +137,19 @@ impl Field {
                 self.value = all[step(place, by, all.len())].0.clone();
             }
             Shape::Many(all) => self.at = step(self.at, by, all.len()),
+            Shape::Step { least, most, by: far } => {
+                let now = self.value.as_i64().or_else(|| self.value.as_f64().map(|now| now as i64));
+                // Below the least one there is no value, where that means something.
+                let none = self.plan.default.is_null();
+                self.value = match now {
+                    None if by < 0 => Value::Null,
+                    None => json!(least),
+                    Some(now) if by < 0 && now <= *least && none => Value::Null,
+                    Some(now) => {
+                        json!(now.saturating_add(far * by as i64).clamp(*least, *most))
+                    }
+                };
+            }
             _ => {}
         }
     }
@@ -204,8 +217,10 @@ impl Fields {
             text if text.is_empty() => plan.empty.clone(),
             text => format!("{text}, if you leave it empty").into(),
         };
-        let types =
-            !matches!(plan.shape, Shape::One(_) | Shape::Many(_) | Shape::Keys | Shape::Press);
+        let types = !matches!(
+            plan.shape,
+            Shape::One(_) | Shape::Many(_) | Shape::Step { .. } | Shape::Keys | Shape::Press
+        );
         let input = match input {
             Some(input) => {
                 input.update(cx, |input, cx| input.set_placeholder(empty, window, cx));
@@ -439,6 +454,24 @@ impl Fields {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // spec: docs/specs/forms.md#8
+    #[test]
+    fn the_arrows_change_a_number_within_its_limits() {
+        let plan = Plan::new("wide", "Wide", Shape::Step { least: 0, most: 25, by: 10 });
+        let mut field = Field { plan, input: None, value: json!(12), at: 0, before: Value::Null };
+        let mut turned = |by: isize| {
+            field.turn(by);
+            field.value.clone()
+        };
+        let all = [1, 1, -1, -1, -1, -1, -1, 1].map(&mut turned);
+        let want = [json!(22), json!(25), json!(15), json!(5), json!(0), Value::Null, Value::Null];
+        assert_eq!(all[..7], want);
+        assert_eq!(all[7], json!(0));
+        field.plan.default = json!(15);
+        field.turn(-1);
+        assert_eq!(field.value, json!(0), "it always has a value");
+    }
 
     #[test]
     fn many_keep_their_order() {

@@ -22,3 +22,5 @@ The keys that you press, in the [popup](popup.md): to show others what a key doe
 10. A command in the list turns it on and off, also from a shortcut. It says when it is on. This is a setting, so it survives a restart and can be undone.
 11. It is off until the user turns it on. While it is off, nothing listens and there is no window.
 12. What was pressed goes to the popup and nowhere else. The types that hold it cannot be printed. (untested: the compiler checks it)
+13. The settings of the popup are among those of the keys, and what people change most comes first. The sample has as many made-up keys as the popup can have, and never one that the user pressed.
+14. Modifiers show as signs, or as words when the user wants that.

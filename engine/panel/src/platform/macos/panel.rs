@@ -114,14 +114,14 @@ fn place(window: &mut Window, cx: &mut App) {
     }
 }
 
-fn contains(frame: NSRect, point: NSPoint) -> bool {
+pub(super) fn contains(frame: NSRect, point: NSPoint) -> bool {
     (frame.origin.x..frame.origin.x + frame.size.width).contains(&point.x)
         && (frame.origin.y..frame.origin.y + frame.size.height).contains(&point.y)
 }
 
 /// The screen below the menu bar and the camera notch. macOS moves a taller
 /// panel down, so its footer would leave the screen.
-fn usable(screen: NSRect, visible: NSRect, notch: f64) -> NSRect {
+pub(super) fn usable(screen: NSRect, visible: NSRect, notch: f64) -> NSRect {
     let top =
         (visible.origin.y + visible.size.height).min(screen.origin.y + screen.size.height - notch);
     NSRect::new(screen.origin, NSSize::new(screen.size.width, top - screen.origin.y))

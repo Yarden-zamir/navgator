@@ -2,12 +2,19 @@
 //! behind it.
 
 use crate::{demo, Ui, PAGE};
-use gpui::{div, prelude::*, px, rgb, size, AnyWindowHandle, Context, Entity, Window};
+use gpui::{
+    div, prelude::*, px, rgb, size, AnyWindowHandle, Context, Entity, Pixels, Size, Window,
+};
 use navgator_core::{
-    command::Command, config::FILE, host::Host, item::ItemId, plugin::Plugin, popup::Popup,
+    command::Command,
+    config::FILE,
+    host::{Change, Host},
+    item::ItemId,
+    plugin::Plugin,
+    popup::{Ask, Named, Place as At, Popup, Style},
     world::Place,
 };
-use navgator_panel::popup::PopupView;
+use navgator_panel::popup::{Area, Band, PopupView};
 use std::{
     cell::Cell,
     rc::Rc,
@@ -15,8 +22,8 @@ use std::{
     time::{Duration, Instant},
 };
 
-/// Something bright and something dark below the popup.
-struct Page(Entity<PopupView>, Rc<Cell<usize>>);
+/// The popup on these colors, side by side.
+struct Page(Entity<PopupView>, Rc<Cell<usize>>, [u32; 2]);
 
 impl Render for Page {
     fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
@@ -26,7 +33,7 @@ impl Render for Page {
             .size_full()
             .relative()
             .flex()
-            .children([half(0xF4F4F5), half(0x27272A)])
+            .children(self.2.map(half))
             .child(div().absolute().inset_0().child(self.0.clone()))
     }
 }
@@ -34,7 +41,12 @@ impl Render for Page {
 /// Its window, what is in it, how often it went and how often it was drawn.
 type Opened = (AnyWindowHandle, Entity<PopupView>, Rc<Cell<usize>>, Rc<Cell<usize>>);
 
+/// Something bright and something dark below the popup.
 fn open(ui: &mut Ui) -> Opened {
+    open_on(ui, size(px(900.), px(100.)), [0xF4F4F5, 0x27272A])
+}
+
+fn open_on(ui: &mut Ui, page: Size<Pixels>, colors: [u32; 2]) -> Opened {
     let gone = Rc::new(Cell::new(0));
     let drawn = Rc::new(Cell::new(0));
     let draws = Rc::clone(&drawn);
@@ -42,31 +54,33 @@ fn open(ui: &mut Ui) -> Opened {
     let mut view = None;
     let window = ui
         .cx
-        .open_offscreen_window(size(px(900.), px(100.)), |_, cx| {
+        .open_offscreen_window(page, |_, cx| {
             let popup = cx.new(|_| PopupView::new(move |_| count.set(count.get() + 1)));
             view = Some(popup.clone());
-            cx.new(|_| Page(popup, draws))
+            cx.new(|_| Page(popup, draws, colors))
         })
         .expect("the offscreen window opens");
     (window.into(), view.expect("it is open"), gone, drawn)
 }
 
-fn popup(signs: &str, text: &str, look: &str) -> Popup {
+fn popup(signs: &str, text: &str, theme: Option<Named>) -> Popup {
     Popup {
         signs: signs.chars().map(String::from).collect(),
         text: text.to_string(),
-        look: look.to_string(),
-        stay: Duration::from_millis(1500),
+        style: Style { theme, ..Style::default() },
         ..Popup::default()
     }
 }
 
+/// A screen of 13 inches or so, with a Dock.
+const AREA: Area = Area { wide: 1280., high: 730., dock: 70. };
+
 fn add(ui: &mut Ui, window: AnyWindowHandle, view: &Entity<PopupView>, one: Popup) {
-    ui.cx
-        .update_window(window, |_, window, cx| {
-            view.update(cx, |view, cx| view.add(one, window, cx))
-        })
-        .expect("the window is open");
+    let band = Band::new(&one.style, Area { wide: 900., ..AREA });
+    let update = |_, window: &mut Window, cx: &mut gpui::App| {
+        view.update(cx, |view, cx| view.add(vec![one], false, band, window, cx));
+    };
+    ui.cx.update_window(window, update).expect("the window is open");
 }
 
 fn picture(ui: &mut Ui, window: AnyWindowHandle, name: &str) {
@@ -86,29 +100,30 @@ pub fn comes_and_goes(ui: &mut Ui) {
         })
     };
     for text in ["TAB", "TAB", "F1"] {
-        add(ui, window, &view, popup("⌘", text, ""));
+        add(ui, window, &view, popup("⌘", text, None));
         ui.wait(Duration::from_millis(1000));
     }
     assert_eq!((on(ui).as_str(), gone.get()), ("TAB2 F11", 0), "each one starts the time anew");
     ui.wait(Duration::from_millis(600));
-    ui.wait(Duration::from_millis(200));
     assert_eq!((on(ui).as_str(), gone.get()), ("", 1), "nothing is left, and nobody keeps it");
     // The same ones on every look, beside what is short and what is long.
-    for (look, mode, name) in [
-        ("neo-brutalist", "light", "neo-brutalist"),
-        ("glass-pill", "light", "glass-pill"),
-        ("neo-brutalism", "light", "neo-brutalism-light"),
-        ("neo-brutalism", "dark", "neo-brutalism-dark"),
-        ("catppuccin", "light", "catppuccin-light"),
-        ("catppuccin", "dark", "catppuccin-dark"),
+    for (look, theme, mode) in [
+        (Some(Named::NeoBrutalist), "quiet", "light"),
+        (Some(Named::GlassPill), "quiet", "light"),
+        (None, "neo-brutalism", "light"),
+        (None, "neo-brutalism", "dark"),
+        (None, "catppuccin", "light"),
+        (None, "catppuccin", "dark"),
     ] {
+        let name = look.map_or(format!("{theme}-{mode}"), |look| format!("{look:?}"));
+        ui.host.set_config("look.theme", &theme.into()).expect("valid");
         ui.host.set_config("look.mode", &mode.into()).expect("valid");
         ui.settle();
         let row = [("", "F1"), ("⌃⇧", "V"), ("⌘", "Tab"), ("⌘", "Tab"), ("⌃⌥⇧⌘", "Backspace")];
         for (signs, text) in row {
             add(ui, window, &view, popup(signs, text, look));
         }
-        picture(ui, window, name);
+        picture(ui, window, &name);
         let note =
             Popup { note: true, ..popup("", "Keys are hidden while you type a password", look) };
         add(ui, window, &view, note);
@@ -157,7 +172,7 @@ pub fn speed() {
     let (window, view, _, drawn) = open(&mut ui);
     let mut times = Vec::new();
     for at in 0..300 {
-        let one = popup("⌃⌥⇧⌘", &format!("F{}", at % 12 + 1), "neo-brutalist");
+        let one = popup("⌃⌥⇧⌘", &format!("F{}", at % 12 + 1), Some(Named::NeoBrutalist));
         let before = drawn.get();
         let start = Instant::now();
         add(&mut ui, window, &view, one);
@@ -166,4 +181,129 @@ pub fn speed() {
     }
     times.sort_by(f32::total_cmp);
     println!("a popup: median {:.2} ms, p95 {:.2} ms", times[150], times[285]);
+}
+
+/// The settings of the keys show what each change does, before it is saved.
+pub fn tries(ui: &mut Ui) {
+    let config =
+        "[look]\ntheme = \"neo-brutalism\"\nmode = \"dark\"\n[[sources]]\nplugin = \"keys\"\n";
+    let world = navgator_demo::Memory::new(|job| job()).with(Place::Config, FILE, config);
+    let plugin = Arc::new(navgator_plugins::keys::Keys::default()) as Arc<dyn Plugin>;
+    let host = Host::start(Arc::new(world), vec![plugin]);
+    let mut own = Ui::on(Arc::clone(&host), demo::Handle::default(), PAGE);
+    let (send, heard) = std::sync::mpsc::channel();
+    let send = std::sync::Mutex::new(send);
+    host.on_change(move |change| {
+        if let Change::Popup(_, Ask::Sample(all)) = change {
+            let style = all.last().expect("some").style.clone();
+            send.lock().unwrap().send(style).expect("the check waits");
+        }
+    });
+    let tried = || heard.try_iter().last().expect("a sample");
+    own.command(Command::Settings);
+    own.text("hid level");
+    // Past the two rows of the source, to the plugin.
+    own.keys("down down enter");
+    own.shot("keys-form");
+    assert_eq!(tried(), Style::default(), "it shows as soon as the form is open");
+    own.keys("down right");
+    assert_eq!(tried().place, At::BottomRight);
+    own.keys("down right right");
+    assert_eq!(tried().size, 150);
+    own.keys("down right right");
+    assert_eq!(tried().offset, Some(10));
+    own.shot("keys-form-changed");
+    assert!(!host.config().plugins.contains_key("keys"), "nothing is saved yet");
+    own.keys("enter");
+    let saved = serde_json::json!({ "place": "bottom-right", "size": 150, "offset": 10 });
+    assert_eq!(host.config().plugins["keys"], saved);
+    ui.fresh();
+}
+
+/// The popup alone, on this color.
+fn alone(ui: &mut Ui, style: &Style, band: Band, color: u32) -> image::RgbaImage {
+    let page = size(px(AREA.wide), px(band.high));
+    let (window, view, ..) = open_on(ui, page, [color; 2]);
+    let row = [("⌃⇧", "V"), ("⌘", "Tab"), ("⌃⌥⇧⌘", "F1"), ("⇧", "Space"), ("⇧", "Space")];
+    let one = |(signs, text)| Popup { style: style.clone(), ..popup(signs, text, None) };
+    let all = row.map(one).to_vec();
+    let update = |_, window: &mut Window, cx: &mut gpui::App| {
+        view.update(cx, |view, cx| view.add(all, true, band, window, cx));
+    };
+    ui.cx.update_window(window, update).expect("the window is open");
+    let image = ui.cx.capture_screenshot(window).expect("it draws");
+    let _ = ui.cx.update_window(window, |_, window, _| window.remove_window());
+    image
+}
+
+/// Panel and popup together, as the user has them: what is clear in the window
+/// of the popup leaves the panel as it is, to the last pixel.
+pub fn over_the_panel(ui: &mut Ui) {
+    let look =
+        "[look]\ntheme = \"neo-brutalism\"\nmode = \"dark\"\ndensity = \"roomy\"\nsize = 20\n";
+    let mut own = Ui::open(&format!("{look}{}", demo::CONFIG), PAGE);
+    own.keys("right down");
+    let below = own.image();
+    let scale = below.width() as f32 / AREA.wide;
+    let style = |place| Style { place, theme: Some(Named::NeoBrutalist), ..Style::default() };
+    use navgator_core::popup::Place::*;
+    let mut all = [TopLeft, Top, TopRight, Left, Center, Right, BottomLeft, Bottom, BottomRight]
+        .map(|place| (format!("place-{place:?}"), style(place)))
+        .to_vec();
+    all.extend(
+        [50, 100, 200, 400].map(|size| (format!("size-{size}"), Style { size, ..style(Bottom) })),
+    );
+    let stack = Style { stack: true, size: 150, offset: Some(30), ..style(TopRight) };
+    all.push(("stack".to_string(), stack));
+    let shots = std::env::var_os("NAVGATOR_SHOTS").map(std::path::PathBuf::from);
+    if shots.is_none() {
+        // Enough to see that nothing else is drawn, and that a side is a side.
+        let some = ["place-TopLeft", "place-Bottom", "place-Right"];
+        all.retain(|(name, _)| some.contains(&name.as_str()));
+    }
+    for (name, style) in all {
+        let band = Band::new(&style, AREA);
+        let [black, white] = [0x000000, 0xFFFFFF].map(|color| alone(ui, &style, band, color));
+        let mut both = below.clone();
+        let top = (band.top * scale).round() as i64;
+        let (mut inked, mut left) = (0, (black.width(), 0));
+        for (x, y, dark) in black.enumerate_pixels() {
+            let light = white.get_pixel(x, y);
+            // On black there is only the popup, and on white what shines through.
+            let clear = light[0].saturating_sub(dark[0]);
+            if clear < 255 {
+                inked += 1;
+                left = (left.0.min(x), left.1.max(x));
+            }
+            let at = i64::from(y) + top;
+            if at < 0 || at >= i64::from(both.height()) {
+                continue;
+            }
+            let pixel = both.get_pixel_mut(x, at as u32);
+            for channel in 0..3 {
+                let through = u32::from(pixel[channel]) * u32::from(clear) / 255;
+                pixel[channel] = (u32::from(dark[channel]) + through).min(255) as u8;
+            }
+        }
+        assert!(inked > 0, "{name} shows");
+        let from_right = black.width() - 1 - left.1;
+        let edge = (24. * scale) as u32;
+        // The shadow goes 3 further to the right.
+        let shadow = (3. * scale * style.scale()).ceil() as u32 + 1;
+        match name.as_str() {
+            "place-TopLeft" => assert!(left.0.abs_diff(edge) <= 1, "{left:?}"),
+            "place-Bottom" => assert!(left.0.abs_diff(from_right) <= shadow, "{left:?}"),
+            "place-Right" => assert!(from_right.abs_diff(edge) <= shadow, "{left:?}"),
+            _ => {}
+        }
+        let wide = left.1 - left.0;
+        assert!(
+            style.size > 200 || wide < black.width() * 9 / 10,
+            "{name}: no line from side to side"
+        );
+        if let Some(folder) = &shots {
+            both.save(folder.join(format!("over-{name}.png"))).expect("written");
+        }
+    }
+    ui.fresh();
 }
