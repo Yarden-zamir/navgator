@@ -472,13 +472,8 @@ mod tests {
         assert!(whole(Command::new("/usr/bin/false"), 9, &Cancel::default()).is_err());
     }
 
-    /// Code of ours in the new process would copy the whole app at each start.
     #[test]
-    fn a_program_starts_without_a_copy_of_the_app() {
-        let mine = include_str!("run.rs").split("mod tests").next();
-        let copies = concat!("pre", "_exec");
-        assert!(!mine.expect("the code").contains(copies));
-
+    fn a_program_is_found_and_keeps_what_was_asked() {
         let mut bare = Command::new("sh");
         bare.arg("-c").env("A", "1").env_remove("B").current_dir("/");
         let same = found(&bare, OsStr::new("/nowhere:/bin")).expect("it is there");

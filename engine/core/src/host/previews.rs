@@ -128,7 +128,7 @@ impl Host {
             answer(Preview::Doc { doc, fresh: false });
         }
         // A plugin can also show what another one keeps for itself.
-        let private = self.is_private_plugin(&tab.plugin) || self.is_private(item);
+        let private = self.is_private_plugin(&tab.plugin) || self.is_private(&item.id);
         let (host, from) = (Arc::clone(self), tab.plugin.clone());
         let last = Mutex::new(None);
         let answer = move |event| match event {

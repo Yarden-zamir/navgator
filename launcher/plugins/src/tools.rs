@@ -11,20 +11,14 @@ pub mod texts;
 
 use navgator_core::{
     item::{Icon, Item, ItemId, Tier},
-    plugin::{Action, Batch, Effect, Hand, Outcome, Sink},
+    plugin::{Action, Effect, Hand, Outcome},
     problem::Problem,
     query::{Query, Test},
 };
-use serde_json::{json, Value};
 
 /// Something that Enter runs.
 pub const COMMAND: &str = "command";
 pub const COMMAND_SIGN: &str = "\u{f120}";
-
-/// A source without options.
-pub(crate) fn plain() -> Option<Value> {
-    Some(json!({ "type": "object", "properties": {} }))
-}
 
 /// One that waits for a search. The list is for things to go to.
 pub(crate) fn item(id: String, kind: &str, name: &str, sign: &str) -> Item {
@@ -36,26 +30,16 @@ pub(crate) fn item(id: String, kind: &str, name: &str, sign: &str) -> Item {
     }
 }
 
-/// The words of a search, and whether it is for this plugin alone.
-fn asked(text: &str, plugin: &str) -> (String, bool) {
+/// What a search looks for, and whether it is for this plugin alone. Words in
+/// quotes stay together.
+pub(crate) fn asked(text: &str, plugin: &str) -> (Vec<String>, bool) {
     let query = Query::parse(text);
     let only = query.terms.iter().any(|term| !term.not && term.test.asks("in:", plugin));
-    let words = query.terms.iter().filter_map(|term| match &term.test {
-        Test::Text { text, .. } if !term.not => Some(text.as_str()),
+    let words = query.terms.into_iter().filter_map(|term| match term.test {
+        Test::Text { text, .. } if !term.not => Some(text),
         _ => None,
     });
-    (words.collect::<Vec<_>>().join(" "), only)
-}
-
-pub(crate) fn list(items: Vec<Item>, sink: &Sink<Batch>) {
-    sink.put(Batch::Put(items));
-    sink.put(Batch::Complete);
-    sink.done(Ok(()));
-}
-
-pub(crate) fn found(items: Vec<Item>, sink: &Sink<Batch>) {
-    sink.put(Batch::Put(items));
-    sink.done(Ok(()));
+    (words.collect(), only)
 }
 
 fn paste(text: impl Into<String>, paste: bool) -> Outcome {

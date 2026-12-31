@@ -5,6 +5,7 @@
 //! everything about the folders that did not change.
 
 use super::index::{List, View};
+use navgator_core::sync::Held;
 use std::{
     collections::{HashMap, HashSet},
     ffi::{CStr, CString},
@@ -275,7 +276,7 @@ fn look(
             }
             mine.push((*at, one(&level[*at])));
         }
-        done.lock().unwrap_or_else(PoisonError::into_inner).append(&mut mine);
+        done.held().append(&mut mine);
     };
     match work.len() {
         ..64 => run(),

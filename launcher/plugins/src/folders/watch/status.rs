@@ -13,13 +13,21 @@
 //!   time that the answer stays the same.
 //! - A look that fails or takes too long changes nothing.
 
-use crate::git::dirty::{self, Flags};
-use navgator_core::{catalog::Catalog, host::Host, item::Item, plugin::Cancel, sync::Held};
-use navgator_product::{flag, kind};
+use super::super::is_checkout;
+use crate::{
+    git::dirty::{self, Flags},
+    paths,
+};
+use navgator_core::{
+    catalog::Catalog,
+    plugin::{Base, Cancel},
+    sync::Held,
+};
+use navgator_product::flag;
 use std::{
     collections::{HashMap, HashSet},
     path::Path,
-    sync::{Arc, Mutex, Weak},
+    sync::{Arc, Mutex},
     thread,
     time::{Duration, Instant},
 };
@@ -75,11 +83,6 @@ struct Plan {
     wrong: Vec<(String, bool)>,
 }
 
-fn is_checkout(item: &Item) -> bool {
-    let clone = || item.facts.get("layout").is_some_and(|layout| layout == "clone");
-    item.is(flag::LOCAL) && (item.kind == kind::WORKTREE || item.kind == kind::REPO && clone())
-}
-
 impl Plan {
     fn of(
         catalog: &Catalog,
@@ -127,26 +130,13 @@ impl Plan {
     }
 }
 
-/// Wakes the thread, also when the host goes and drops its listeners.
-struct Bell(&'static Flags);
-
-impl Drop for Bell {
-    fn drop(&mut self) {
-        self.0.ring();
-    }
-}
-
-pub(super) fn follow(host: &Arc<Host>) {
-    let flags = dirty::flags();
-    let bell = Bell(flags);
-    // Each change of the list can bring a checkout with other files.
-    host.on_change(move |_| bell.0.ring());
+pub(super) fn follow(base: &Base, flags: &Arc<Flags>) {
     let start = Instant::now() + if cfg!(test) { Duration::ZERO } else { START };
     let desk = Arc::new(Mutex::new(Desk::new(start)));
     // Each works for itself, so a repo that takes long holds up nobody.
     for number in 0..AT_ONCE {
-        let (host, desk) = (Arc::downgrade(host), Arc::clone(&desk));
-        super::start(&format!("status-{number}"), move || work(&host, flags, &desk));
+        let (base, flags, desk) = (base.clone(), Arc::clone(flags), Arc::clone(&desk));
+        super::start(&format!("status-{number}"), move || work(&base, &flags, &desk));
     }
 }
 
@@ -182,10 +172,9 @@ impl Desk {
         }
     }
 
-    fn next(&mut self, host: &Arc<Host>, flags: &Flags) -> Next {
-        let now = host.world().now();
-        let plan = Plan::of(&host.catalog(), flags, &self.paces, &self.busy, now);
-        self.tell(host, &plan);
+    fn next(&mut self, base: &Base, flags: &Flags) -> Next {
+        let plan = Plan::of(&base.catalog(), flags, &self.paces, &self.busy, paths::now());
+        self.tell(base, &plan);
         let clock = Instant::now();
         // The start can be a time to come.
         let since = |time: Instant| clock.saturating_duration_since(time);
@@ -226,7 +215,7 @@ impl Desk {
     }
 
     /// Let the sources look again at what the list shows wrong.
-    fn tell(&mut self, host: &Arc<Host>, plan: &Plan) {
+    fn tell(&mut self, base: &Base, plan: &Plan) {
         let clock = Instant::now();
         if clock < self.next_tell {
             return;
@@ -242,7 +231,7 @@ impl Desk {
         }
         self.next_tell = clock + TELL;
         let paths = new.iter().map(|(path, _)| path.clone());
-        host.refresh(&paths.collect::<Vec<_>>());
+        base.changed(&paths.collect::<Vec<_>>());
         self.told.extend(new.into_iter().map(|(path, dirty)| (path, (dirty, clock))));
     }
 
@@ -262,15 +251,15 @@ impl Desk {
     }
 }
 
-fn work(host: &Weak<Host>, flags: &Flags, desk: &Mutex<Desk>) {
+fn work(base: &Base, flags: &Flags, desk: &Mutex<Desk>) {
     // The start time says when the first look may be.
     thread::sleep(desk.held().next_tell.saturating_duration_since(Instant::now()));
     let mut rings = 0;
     loop {
-        let next = match host.upgrade() {
-            Some(host) => desk.held().next(&host, flags),
-            None => return flags.save(true),
-        };
+        if base.wanted().is_none() {
+            return flags.save(true);
+        }
+        let next = desk.held().next(base, flags);
         match next {
             Next::Look(task) => {
                 let answer = look(&task, flags);
@@ -283,7 +272,7 @@ fn work(host: &Weak<Host>, flags: &Flags, desk: &Mutex<Desk>) {
 
 fn look(task: &Task, flags: &Flags) -> Option<(bool, bool)> {
     let before = flags.is_dirty(&task.path);
-    let began = crate::paths::now();
+    let began = paths::now();
     flags.begin(&task.path);
     let Ok(dirty) = dirty::look(Path::new(&task.path), &Cancel::default()) else {
         flags.still_old(&task.path);
@@ -298,8 +287,9 @@ mod tests {
     use super::*;
     use navgator_core::{
         catalog::{self, Marks},
-        item::ItemId,
+        item::{Item, ItemId},
     };
+    use navgator_product::kind;
 
     const NOW: i64 = 100 * 86_400;
 

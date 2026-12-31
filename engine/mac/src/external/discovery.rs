@@ -36,12 +36,15 @@ fn broken(path: &Path, problem: Problem) -> Arc<dyn Plugin> {
     }))
 }
 
-pub fn find(world: &Mac) -> Vec<Arc<dyn Plugin>> {
-    discover(&world.folder(Place::Config).join(FOLDER))
+/// Those in the folder of the user, beside the ones that are there already.
+pub fn find(world: &Mac, there: &[Arc<dyn Plugin>]) -> Vec<Arc<dyn Plugin>> {
+    let taken = there.iter().map(|plugin| plugin.info().id);
+    discover(&world.folder(Place::Config).join(FOLDER), taken)
 }
 
-/// The plugins in a folder. One with a mistake says so.
-pub fn discover(root: &Path) -> Vec<Arc<dyn Plugin>> {
+/// The plugins in a folder. One with a mistake says so, and so does one whose
+/// id is `taken`.
+pub fn discover(root: &Path, taken: impl IntoIterator<Item = String>) -> Vec<Arc<dyn Plugin>> {
     let error = |error| broken(root, cannot("list", root)(error));
     let entries = match fs::read_dir(root) {
         Ok(entries) => entries,
@@ -66,7 +69,7 @@ pub fn discover(root: &Path) -> Vec<Arc<dyn Plugin>> {
         }
     }
     dirs.sort();
-    let mut ids = HashSet::new();
+    let mut ids = taken.into_iter().collect::<HashSet<_>>();
     for dir in dirs {
         let plugin: Arc<dyn Plugin> = match External::load(&dir) {
             Ok(plugin) => Arc::new(plugin),

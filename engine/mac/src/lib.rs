@@ -3,6 +3,7 @@
 
 pub mod access;
 pub mod address;
+pub mod board;
 pub mod bundles;
 pub mod external;
 pub mod hear;
@@ -10,6 +11,7 @@ pub mod html;
 pub mod icons;
 pub mod layout;
 pub mod paths;
+pub mod remote;
 pub mod run;
 pub mod strike;
 pub mod watch;
@@ -44,7 +46,7 @@ pub fn first_config(mac: &world::Mac) -> Result<bool, Problem> {
 /// their files from then on.
 pub fn start(world: Arc<world::Mac>, mut plugins: Vec<Arc<dyn Plugin>>) -> Arc<Host> {
     let first = first_config(&world);
-    plugins.extend(external::find(&world));
+    plugins.extend(external::find(&world, &plugins));
     let config = world.folder(Place::Config).to_path_buf();
     let mac = Arc::clone(&world);
     world.spawn(false, Box::new(move || mac.close_folders()));

@@ -36,10 +36,12 @@ impl Host {
             source: "code".to_string(),
             options: self.options.clone(),
             changed: changed.collect(),
-            search: search.map(str::to_string),
             ..Scan::default()
         };
-        let heard = hear(&Cancel::default(), |sink| self.folders.scan(&scan, sink));
+        let heard = hear(&Cancel::default(), |sink| match search {
+            Some(text) => self.folders.search(&scan, text, sink),
+            None => self.folders.scan(&scan, sink),
+        });
         let problem = heard.end().clone().err();
         let mut answer = Answer { put: Vec::new(), gone: 0, problem };
         for batch in heard.items {

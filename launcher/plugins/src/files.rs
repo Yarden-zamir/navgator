@@ -87,7 +87,7 @@ impl Plugin for Files {
             (README, None) => {
                 sink.done(Err(Problem::new(format!("{} has no README", item.name)).try_again()))
             }
-            _ => sink.done(tree::show(place, &sink)),
+            _ => sink.end_with(|out| tree::show(place, out)),
         }
     }
 }

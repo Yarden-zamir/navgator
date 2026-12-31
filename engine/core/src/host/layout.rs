@@ -46,12 +46,12 @@ fn alike(item: &Item, kind: &Kind) -> (String, String) {
 
 /// What the config and the item itself say about the rows.
 #[derive(Clone, PartialEq)]
-struct Said {
+struct Levels {
     own: Option<Arrangement>,
     all: PreviewSettings,
 }
 
-impl Said {
+impl Levels {
     /// Write these rows down for a level, or say nothing there.
     fn set(&mut self, level: &Level, rows: Option<Arrangement>) {
         let when = match level {
@@ -157,7 +157,7 @@ impl Host {
         level: &Level,
         rows: Option<&Arrangement>,
     ) -> Result<(), Problem> {
-        self.arrange(what, item, |said| said.set(level, rows.cloned()))
+        self.arrange(what, item, |levels| levels.set(level, rows.cloned()))
     }
 
     /// Let a level decide for this item, with these rows. What is closer to the
@@ -169,7 +169,7 @@ impl Host {
         level: &Level,
         rows: Option<&Arrangement>,
     ) -> Result<(), Problem> {
-        self.arrange(what, item, |said| said.give(item, level, rows.cloned()))
+        self.arrange(what, item, |levels| levels.give(item, level, rows.cloned()))
     }
 
     /// Say for another level what was said for `from`, which goes back to the
@@ -181,12 +181,12 @@ impl Host {
         (from, before): (&Level, &Arrangement),
         (to, rows): (&Level, &Arrangement),
     ) -> Result<(), Problem> {
-        self.arrange(what, item, |said| {
+        self.arrange(what, item, |levels| {
             // A wider level clears the closer ones by itself.
             if to < from {
-                said.set(from, Some(before.clone()));
+                levels.set(from, Some(before.clone()));
             }
-            said.give(item, to, Some(rows.clone()));
+            levels.give(item, to, Some(rows.clone()));
         })
     }
 
@@ -195,10 +195,10 @@ impl Host {
         self: &Arc<Self>,
         what: &str,
         item: &Item,
-        edit: impl Fn(&mut Said),
+        edit: impl Fn(&mut Levels),
     ) -> Result<(), Problem> {
         let own = self.marked(&item.id).previews;
-        let before = Said { own, all: self.config().preview.clone() };
+        let before = Levels { own, all: self.config().preview.clone() };
         let mut after = before.clone();
         edit(&mut after);
         let mut changes = Vec::new();
@@ -207,9 +207,9 @@ impl Host {
             let texts = rewrite(&*self.world, |text| {
                 // From the file: the user or another program can have changed it.
                 let all = Config::parse(text, product)?.preview;
-                let mut said = Said { own: None, all: all.clone() };
-                edit(&mut said);
-                write_down(text, &all, &said.all, product)
+                let mut levels = Levels { own: None, all: all.clone() };
+                edit(&mut levels);
+                write_down(text, &all, &levels.all, product)
             })?;
             changes.extend(texts.map(Change::Config));
         }

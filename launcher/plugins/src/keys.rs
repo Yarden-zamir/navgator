@@ -12,13 +12,15 @@ mod rules;
 
 use crate::{
     access, hear, layout,
-    tools::{item, list, plain, unknown, COMMAND, COMMAND_SIGN},
+    tools::{item, unknown, COMMAND, COMMAND_SIGN},
 };
 use navgator_core::{
     doc::Tone,
     item::{Icon, Item, State},
-    plugin::{Action, Batch, Effect, Info, Kind, News, Outcome, Plugin, Scan, Sink, Step, Values},
-    popup::{Ask, Popup, Style},
+    plugin::{
+        self, Action, Base, Batch, Effect, Info, Kind, Outcome, Plugin, Scan, Sink, Step, Values,
+    },
+    popup::{Ask, Popup},
     problem::Problem,
     sync::Held,
 };
@@ -33,7 +35,6 @@ use std::{
         mpsc::{self, Receiver, RecvTimeoutError, Sender},
         Arc, Mutex, OnceLock,
     },
-    thread,
     time::Duration,
 };
 
@@ -44,24 +45,6 @@ const TOGGLE: &str = "toggle";
 const LATER: Duration = Duration::from_secs(2);
 const SETTLE: Duration = Duration::from_millis(300);
 const HIDDEN: &str = "Keys are hidden while you type a password";
-
-/// What people change most comes first in the form.
-const ORDER: &[&str] = &[
-    "on",
-    "place",
-    "size",
-    "offset",
-    "theme",
-    "duration",
-    "most",
-    "stack",
-    "repeats",
-    "modifiers",
-    "rules",
-    "screen",
-    "fade",
-    "unshared",
-];
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "kebab-case")]
@@ -74,7 +57,7 @@ enum Modifiers {
 }
 
 #[derive(Clone, Debug, PartialEq, Deserialize, JsonSchema)]
-#[serde(default)]
+#[serde(default, deny_unknown_fields)]
 struct Settings {
     /// Hears keys at the HID level (kCGHIDEventTap), so also those that macOS takes, such as Cmd+Tab. Keeps nothing. Pauses while an app has secure input. Needs Accessibility. "Keys on screen" in the list changes it too.
     #[schemars(title = "Show keys on the screen (listen-only event tap)")]
@@ -85,8 +68,6 @@ struct Settings {
     /// How Control, Option, Shift and Command show.
     #[schemars(title = "Modifiers")]
     modifiers: Modifiers,
-    #[serde(flatten)]
-    style: Style,
 }
 
 impl Default for Settings {
@@ -95,13 +76,14 @@ impl Default for Settings {
             on: false,
             rules: rules::FIRST.iter().map(ToString::to_string).collect(),
             modifiers: Modifiers::default(),
-            style: Style::default(),
         }
     }
 }
 
 fn schema() -> Value {
-    Style::in_schema(json!(schemars::schema_for!(Settings)), ORDER)
+    let mut schema = json!(schemars::schema_for!(Settings));
+    schema["order"] = json!(["on", "modifiers", "rules"]);
+    schema
 }
 
 /// What the settings come to.
@@ -110,26 +92,16 @@ struct Wanted {
     on: bool,
     rules: Rules,
     modifiers: Modifiers,
-    style: Style,
 }
 
 impl Wanted {
     fn read(value: &Value) -> Result<Self, Problem> {
+        let settings = plugin::settings::<Settings>(ID, value)?;
         let bad = |why: String| Problem::new("[plugins.keys] is wrong").because(why);
-        // The keys of the popup are not ours, so serde does not see what is left.
-        let mut given = value.as_object().into_iter().flat_map(|all| all.keys());
-        if let Some(unknown) = given.find(|key| !ORDER.contains(&key.as_str())) {
-            return Err(bad(format!("There is no setting {unknown:?}")));
-        }
-        let settings = serde_json::from_value::<Option<Settings>>(value.clone())
-            .map_err(|error| bad(error.to_string()))?
-            .unwrap_or_default();
-        settings.style.check().map_err(bad)?;
         Ok(Self {
             on: settings.on,
             rules: Rules::read(&settings.rules).map_err(bad)?,
             modifiers: settings.modifiers,
-            style: settings.style,
         })
     }
 
@@ -142,31 +114,24 @@ impl Wanted {
             _ => sign,
         };
         let signs = press.signs.into_iter().map(word).collect();
-        Popup { signs, text: press.text, ..self.say("") }
+        Popup { signs, text: press.text, note: false }
     }
 
-    /// A word about the popup itself.
-    fn note(&self, text: &str) -> Popup {
-        Popup { note: true, ..self.say(text) }
-    }
-
-    fn say(&self, text: &str) -> Popup {
-        Popup { text: text.to_string(), style: self.style.clone(), ..Popup::default() }
-    }
-
-    /// Some made-up keys, as many as have a place, and one of them twice.
+    /// Some made-up keys, more than ever have a place, and the last one twice.
     fn sample(&self) -> Vec<Popup> {
         let keys = [("", "F1"), ("⌃⇧", "V"), ("⌥", "←"), ("⌃⌥⇧⌘", "F1"), ("⌘", "Tab")];
-        let most = (self.style.most as usize).saturating_sub(1);
-        let mut all = keys.into_iter().cycle().skip((keys.len() - most % keys.len()) % keys.len());
-        let mut all = all.by_ref().take(most).collect::<Vec<_>>();
-        all.extend([("⇧", "Space"); 2]);
+        let all = [keys; 3].concat().into_iter().chain([("⇧", "Space"); 2]);
         let popup = |(signs, text): (&str, &str)| {
             let signs = signs.chars().map(String::from).collect();
             self.popup(Press { signs, text: text.to_string(), item: Item::default() })
         };
-        all.into_iter().map(popup).collect()
+        all.map(popup).collect()
     }
+}
+
+/// A word about the popup itself.
+fn note(text: &str) -> Popup {
+    Popup { note: true, text: text.to_string(), ..Popup::default() }
 }
 
 /// What wakes the thread.
@@ -232,7 +197,7 @@ impl<W: World> Show<W> {
     fn hear(&mut self, heard: hear::Heard, wanted: &Wanted) -> Option<Popup> {
         if self.mac.is_secret() {
             self.hands = Hands::default();
-            return self.look(wanted);
+            return self.look();
         }
         self.told = false;
         let layout = self.mac.layout();
@@ -249,16 +214,16 @@ impl<W: World> Show<W> {
 
     /// Say it once when a password field keeps the keys away. A click or a key
     /// leads to one, so it is asked a moment after these.
-    fn look(&mut self, wanted: &Wanted) -> Option<Popup> {
+    fn look(&mut self) -> Option<Popup> {
         let is_secret = self.mac.is_secret();
         let news = is_secret && !self.told;
         self.told = is_secret;
-        news.then(|| wanted.note(HIDDEN))
+        news.then(|| note(HIDDEN))
     }
 }
 
 /// Listens while it is wanted. It returns when the app is gone.
-fn work(wanted: &Mutex<Wanted>, news: &News, bell: &Receiver<Bell>, send: &Sender<Bell>) {
+fn work(wanted: &Mutex<Wanted>, base: &Base, bell: &Receiver<Bell>, send: &Sender<Bell>) {
     let mut ear = None;
     let mut show = Show::<Mac>::default();
     let mut now = Wanted::default();
@@ -274,7 +239,7 @@ fn work(wanted: &Mutex<Wanted>, news: &News, bell: &Receiver<Bell>, send: &Sende
         if let Ok(Bell::Heard(heard)) = rung {
             if ear.is_some() {
                 if let Some(popup) = show.hear(heard, &now) {
-                    news.popup(Ask::Show(popup));
+                    base.popup(Ask::Show(popup));
                 }
                 wait = Some(SETTLE);
             }
@@ -285,19 +250,19 @@ fn work(wanted: &Mutex<Wanted>, news: &News, bell: &Receiver<Bell>, send: &Sende
         }
         // The config counts a moment after it rang, and the news know by then.
         wait = matches!(rung, Ok(Bell::Settings)).then_some(SETTLE);
-        let Some(has) = news.wanted() else { return };
+        let Some(has) = base.wanted() else { return };
         now = wanted.held().clone();
         if !(has && now.on) {
             if ear.take().is_some() {
                 show = Show::default();
-                news.popup(Ask::Done);
+                base.popup(Ask::Done);
             }
             (was_off, asked) = (true, false);
             continue;
         }
         if ear.is_some() {
-            if let Some(popup) = show.look(&now) {
-                news.popup(Ask::Show(popup));
+            if let Some(popup) = show.look() {
+                base.popup(Ask::Show(popup));
             }
             continue;
         }
@@ -312,13 +277,13 @@ fn work(wanted: &Mutex<Wanted>, news: &News, bell: &Receiver<Bell>, send: &Sende
         });
         ear = ready.flatten();
         if ear.is_some() {
-            news.popup(Ask::Ready);
+            base.popup(Ask::Ready);
             if was_off {
-                news.popup(Ask::Show(now.note("Your keys show here")));
+                base.popup(Ask::Show(note("Your keys show here")));
             }
         } else {
             if !asked {
-                news.trouble(not_allowed());
+                base.trouble(not_allowed());
             }
             asked = true;
             wait = Some(LATER);
@@ -353,8 +318,9 @@ impl Plugin for Keys {
             name: "Keys on screen".to_string(),
             about: "Shows the keys that you press, over all apps (listen-only event tap at the HID level)".to_string(),
             icon: Icon::glyph("\u{f11c}"),
-            source: plain(),
+            source: Info::no_options(),
             settings: Some(schema()),
+            popup: true,
             kinds: vec![Kind::new(COMMAND, "Command", COMMAND_SIGN)],
             ..Info::default()
         }
@@ -375,22 +341,18 @@ impl Plugin for Keys {
         Wanted::read(settings).map(|wanted| wanted.sample()).unwrap_or_default()
     }
 
-    fn follow(&self, news: News) {
+    fn follow(&self, base: Base) {
         let (send, bell) = mpsc::channel();
         if self.bell.set(send.clone()).is_err() {
             return;
         }
         let wanted = Arc::clone(&self.wanted);
-        let thread = thread::Builder::new().name("navgator-keys".to_string());
-        let work = move || work(&wanted, &news, &bell, &send);
-        thread.spawn(work).expect("the system starts a thread");
+        let work = move || work(&wanted, &base, &bell, &send);
+        crate::watch::start("navgator-keys", work);
     }
 
-    fn scan(&self, scan: &Scan, sink: Sink<Batch>) {
-        if scan.search.is_some() {
-            return sink.done(Ok(()));
-        }
-        list(vec![self.screen()], &sink);
+    fn scan(&self, _: &Scan, sink: Sink<Batch>) {
+        sink.list(Ok(vec![self.screen()]));
     }
 
     fn actions(&self, item: &Item) -> Vec<Action> {

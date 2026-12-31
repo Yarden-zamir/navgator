@@ -229,8 +229,7 @@ const FINE: &[(&str, &str)] = &[
     ("engine/mac/src/icons/project.rs", "github"),
     ("engine/mac/src/icons/project.rs", "checkouts"),
     ("engine/mac/src/icons/fetch.rs", "github"),
-    // The clipboard of macOS, for a paste.
-    ("engine/panel/src/platform/macos/paste.rs", "clipboard"),
+    ("engine/mac/src/board.rs", "clipboard"),
     // A path is short from the top of its project on.
     ("engine/mac/src/paths.rs", "git"),
 ];
@@ -309,7 +308,7 @@ const PLUGINS: &[&str] = &[
 /// the others are plain helpers that live there.
 const SHARED: &[&str] = &["git", "files::text", "tools::", "web::address"];
 
-// spec: docs/specs/plugins.md#4
+// spec: docs/specs/plugins.md#1,4
 #[test]
 fn a_plugin_knows_no_other_one() {
     let mut wrong = Vec::new();
@@ -320,6 +319,10 @@ fn a_plugin_knows_no_other_one() {
             continue;
         }
         let text = code(&text).split_whitespace().collect::<String>();
+        // It has a `Base`, as one from a folder will.
+        if ["host::Host", "host::{"].iter().any(|host| text.contains(host)) {
+            wrong.push(format!("{place} uses the host"));
+        }
         for used in uses(&text) {
             let other = used.split("::").next().unwrap_or_default();
             let shared = SHARED.iter().any(|shared| used.starts_with(shared));

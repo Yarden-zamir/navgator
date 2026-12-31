@@ -13,7 +13,7 @@ use super::{
 };
 use navgator_core::{
     item::{Item, ItemId},
-    plugin::{Batch, Cancel, Scan, Sink},
+    plugin::{Batch, Cancel, Out, Scan},
     problem::Problem,
     query,
     sync::Held,
@@ -259,20 +259,20 @@ impl<'a> Look<'a> {
     }
 
     /// Several lists at a time. Each page goes out when it is here.
-    fn fetch(&self, due: &[&Part], board: &Mutex<Lists>, sink: &Sink<Batch>) -> Vec<Problem> {
+    fn fetch(&self, due: &[&Part], board: &Mutex<Lists>, out: &Out<Batch>) -> Vec<Problem> {
         let next = Mutex::new(due.iter());
         let faults = Mutex::new(Vec::new());
         let work = || loop {
             let part = next.held().next();
             let Some(&part) = part else { return };
-            let result = self.pages(part, &sink.cancel, |page| {
+            let result = self.pages(part, &out.cancel, |page| {
                 let mut lists = board.held();
                 // What the old list knows more stays until the new one is complete.
                 let have = &mut lists.entry(part.clone()).or_default().body;
                 let new = ids(page);
                 have.retain(|repo| !new.contains(&repo.id()));
                 have.extend_from_slice(page);
-                sink.put(Batch::Put(items(&self.me, &lists, page)));
+                out.put(Batch::Put(items(&self.me, &lists, page)));
             });
             match result {
                 Ok(kept) => drop(board.held().insert(part.clone(), kept)),
@@ -378,29 +378,29 @@ impl<'a> Look<'a> {
 }
 
 /// Bring everything that the source shows.
-pub fn list(api: &Api, options: &Options, sink: &Sink<Batch>) -> Result<(), Fault> {
-    let look = Look::new(api, options, me(api, options.every(), &sink.cancel)?);
+pub fn list(api: &Api, options: &Options, out: &Out<Batch>) -> Result<(), Fault> {
+    let look = Look::new(api, options, me(api, options.every(), &out.cancel)?);
     let lists = look.known();
     let is_fresh =
         |part: &&Part| lists.get(part).is_some_and(|kept| api.is_young(kept.at, options.every()));
     let (fresh, due) = look.parts.iter().partition::<Vec<_>, _>(is_fresh);
     if !due.is_empty() {
         let known = fresh.iter().flat_map(|part| &lists[part].body);
-        sink.put(Batch::Put(items(&look.me, &lists, known)));
+        out.put(Batch::Put(items(&look.me, &lists, known)));
         if options.pulls {
-            sink.put(Batch::Put(pulls::known(api)));
+            out.put(Batch::Put(pulls::known(api)));
         }
     }
     let lists = Mutex::new(lists);
-    let mut faults = look.fetch(&due, &lists, sink);
+    let mut faults = look.fetch(&due, &lists, out);
     // Without the lists, this would only fail in the same way.
-    if options.pulls && faults.is_empty() && !sink.cancel.is_cancelled() {
-        match pulls::mine(api, &sink.cancel) {
-            Ok(all) => sink.put(Batch::Put(all)),
+    if options.pulls && faults.is_empty() && !out.cancel.is_cancelled() {
+        match pulls::mine(api, &out.cancel) {
+            Ok(all) => out.put(Batch::Put(all)),
             Err(fault) => faults.extend(fault.end().err()),
         }
     }
-    if sink.cancel.is_cancelled() {
+    if out.cancel.is_cancelled() {
         return Ok(());
     }
     // All of them. The latest answer about a repo wins.
@@ -408,11 +408,11 @@ pub fn list(api: &Api, options: &Options, sink: &Sink<Batch>) -> Result<(), Faul
     let mut by_age = lists.values().collect::<Vec<_>>();
     by_age.sort_by_key(|kept| kept.at);
     let all = by_age.into_iter().flat_map(|kept| &kept.body);
-    sink.put(Batch::Put(items(&look.me, &lists, all)));
+    out.put(Batch::Put(items(&look.me, &lists, all)));
     match together(faults) {
         Some(problem) => Err(problem.into()),
         None => {
-            sink.put(Batch::Complete);
+            out.put(Batch::Complete);
             Ok(())
         }
     }
@@ -437,17 +437,17 @@ pub fn look_again(
     api: &Api,
     options: &Options,
     changed: &[String],
-    sink: &Sink<Batch>,
+    out: &Out<Batch>,
 ) -> Result<(), Fault> {
     const QUERY: &str = "query($owner:String!,$name:String!){\
         repository(owner:$owner,name:$name){...R}}";
     let names = changed.iter().filter_map(|id| id.strip_prefix("github:"));
     for (owner, name) in names.filter_map(|full| full.split_once('/')) {
-        let look = Look::new(api, options, me(api, options.every(), &sink.cancel)?);
+        let look = Look::new(api, options, me(api, options.every(), &out.cancel)?);
         let title = format!("No news about {owner}/{name}");
         let variables = json!({ "owner": owner, "name": name });
         let query = format!("{QUERY} {FIELDS}");
-        let answer = api.about(&title, &sink.cancel).graph(&query, variables, "/repository");
+        let answer = api.about(&title, &out.cancel).graph(&query, variables, "/repository");
         let repo = match answer {
             Err(fault) if fault.why == Why::Missing => None,
             answer => Repo::read(&answer?),
@@ -474,7 +474,7 @@ pub fn look_again(
                 api.keep(&look.name(part), kept);
             }
         }
-        sink.put(match &repo {
+        out.put(match &repo {
             Some(repo) if listed => Batch::Put(items(&look.me, &lists, [repo])),
             _ => Batch::Gone(vec![id]),
         });

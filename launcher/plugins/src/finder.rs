@@ -14,11 +14,12 @@ use navgator_core::{
     doc::{Block, Doc, Span, Tone},
     item::{Icon, Item, ItemId, Tier},
     plugin::{
-        Action, Batch, Cancel, Effect, Hand, Info, News, Outcome, Plugin, Scan, Sink, Step, Tab,
-        Values,
+        self, Action, Base, Batch, Cancel, Effect, Hand, Info, Outcome, Plugin, Scan, Sink, Step,
+        Tab, Values,
     },
     problem::Problem,
     query::{Op, Query, Test},
+    sync::Held,
 };
 use navgator_product::kind;
 use serde::Deserialize;
@@ -34,7 +35,7 @@ use std::{
     process::{Command, Stdio},
     sync::{
         atomic::{AtomicBool, Ordering},
-        Arc, Mutex, PoisonError,
+        Arc, Mutex,
     },
     thread,
     time::{Duration, Instant},
@@ -225,7 +226,7 @@ fn spotlight(query: &str, cancel: &Cancel) -> Result<Vec<PathBuf>, Problem> {
                 }
                 thread::sleep(Duration::from_millis(10));
             }
-            let mut child = child.lock().unwrap_or_else(PoisonError::into_inner);
+            let mut child = child.held();
             // It may have ended by itself.
             let _ = child.kill();
             let _ = child.wait();
@@ -301,7 +302,7 @@ struct Spotlight(Mutex<Option<(Instant, bool)>>);
 impl Spotlight {
     /// Asked again after a while, as the user can turn it on and off.
     fn is_on(&self, cancel: &Cancel) -> bool {
-        let mut known = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut known = self.0.held();
         if let Some((_, has)) = known.filter(|(asked, _)| asked.elapsed().as_secs() < 300) {
             return has;
         }
@@ -542,7 +543,7 @@ impl Plugin for Finder {
                 paths::show(&self.index)
             ),
             icon: Some(Icon::App("com.apple.finder".to_string())),
-            source: Some(json!({ "type": "object", "properties": {} })),
+            source: Info::no_options(),
             settings: Some(json!({
                 "type": "object",
                 "properties": {
@@ -560,24 +561,21 @@ impl Plugin for Finder {
     }
 
     fn configure(&self, settings: &Value) -> Result<(), Problem> {
-        let settings = match settings.is_null() {
-            true => Settings::default(),
-            false => serde_json::from_value(settings.clone()).map_err(|error| {
-                Problem::new("The settings of the files have a mistake").because(error)
-            })?,
-        };
-        *self.settings.lock().unwrap_or_else(PoisonError::into_inner) = settings;
+        let settings = plugin::settings(ID, settings);
+        let title = || "The settings of the files have a mistake".to_string();
+        let settings = settings.map_err(|problem| Problem { title: title(), ..problem })?;
+        *self.settings.held() = settings;
         Ok(())
     }
 
     /// Without Spotlight, keep a list of the names.
-    fn follow(&self, news: News) {
+    fn follow(&self, base: Base) {
         let (list, spotlight) = (Arc::clone(&self.list), Arc::clone(&self.spotlight));
         let work = move || {
             let mut last: Option<Instant> = None;
             let mut before = false;
-            while let Some(wanted) = news.wanted() {
-                let awake = wanted && news.awake();
+            while let Some(wanted) = base.wanted() {
+                let awake = wanted && base.awake();
                 let came = awake && !std::mem::replace(&mut before, awake);
                 before = awake;
                 let due = last.is_none_or(|last| came || last.elapsed() > REST);
@@ -585,7 +583,7 @@ impl Plugin for Finder {
                     let first = !list.is_ready();
                     list.refresh();
                     if first {
-                        news.refresh();
+                        base.refresh();
                     }
                     last = Some(Instant::now());
                 }
@@ -593,33 +591,29 @@ impl Plugin for Finder {
             }
         };
         // macOS can ask the user about a folder, and this waits for them.
-        let thread = thread::Builder::new().name("navgator-files".to_string());
-        thread.spawn(work).expect("the system starts a thread");
+        crate::watch::start("navgator-files", work);
     }
 
-    fn scan(&self, scan: &Scan, sink: Sink<Batch>) {
+    fn scan(&self, _: &Scan, sink: Sink<Batch>) {
         let spotlight = self.spotlight.is_on(&sink.cancel);
-        let result = match &scan.search {
-            Some(text) => search(text, (!spotlight).then_some(&*self.list), &sink.cancel)
-                .map(|items| sink.put(Batch::Put(items))),
-            None => match spotlight {
-                true => recent(&sink.cancel),
-                false => Ok(latest()),
-            }
-            .map(|items| {
-                let mut shelf = Item::new(ItemId::new(SHELF), kind::SHELF, "Recent files");
-                let about = match spotlight {
-                    false if !self.list.is_ready() => "Reads the names of your files, once",
-                    true => "Opened in the last two weeks, in any app",
-                    false => "New on the Desktop, in Documents and in Downloads",
-                };
-                shelf.about = Some(about.to_string());
-                shelf.icon = Some(Icon::Glyph("\u{f017}".to_string()));
-                sink.put(Batch::Put(std::iter::once(shelf).chain(items).collect()));
-                sink.put(Batch::Complete);
-            }),
-        };
-        sink.done(result);
+        let items = if spotlight { recent(&sink.cancel) } else { Ok(latest()) };
+        sink.list(items.map(|items| {
+            let mut shelf = Item::new(ItemId::new(SHELF), kind::SHELF, "Recent files");
+            let about = match spotlight {
+                false if !self.list.is_ready() => "Reads the names of your files, once",
+                true => "Opened in the last two weeks, in any app",
+                false => "New on the Desktop, in Documents and in Downloads",
+            };
+            shelf.about = Some(about.to_string());
+            shelf.icon = Icon::glyph("\u{f017}");
+            std::iter::once(shelf).chain(items).collect()
+        }));
+    }
+
+    fn search(&self, _: &Scan, text: &str, sink: Sink<Batch>) {
+        let list = (!self.spotlight.is_on(&sink.cancel)).then_some(&*self.list);
+        let found = search(text, list, &sink.cancel);
+        sink.end(found.map(Batch::Put));
     }
 
     fn tabs(&self, item: &Item) -> Vec<Tab> {
@@ -627,7 +621,7 @@ impl Plugin for Finder {
             return vec![Tab {
                 id: HOW.to_string(),
                 title: "How to find".to_string(),
-                icon: Some(Icon::Glyph("\u{f002}".to_string())),
+                icon: Icon::glyph("\u{f002}"),
                 rank: 60,
                 ..Tab::default()
             }];
@@ -635,7 +629,7 @@ impl Plugin for Finder {
         let tab = has_look(item).then(|| Tab {
             id: LOOK.to_string(),
             title: "Look".to_string(),
-            icon: Some(Icon::Glyph("\u{f06e}".to_string())),
+            icon: Icon::glyph("\u{f06e}"),
             // Before the text, which such a file does not have.
             rank: 60,
             ..Tab::default()
@@ -645,22 +639,18 @@ impl Plugin for Finder {
 
     fn preview(&self, item: &Item, tab: &str, sink: Sink<Doc>) {
         if tab == HOW {
-            sink.put(how(self.spotlight.is_on(&sink.cancel)));
-            return sink.done(Ok(()));
+            let how = how(self.spotlight.is_on(&sink.cancel));
+            return sink.end(Ok(how));
         }
         let doc = self.look(item, &sink.cancel);
-        sink.done(doc.map(|doc| sink.put(doc)));
+        sink.end(doc);
     }
 
     fn actions(&self, item: &Item) -> Vec<Action> {
         if item.kind != kind::FILE || item.path.is_none() {
             return Vec::new();
         }
-        let enter = self.settings.lock().unwrap_or_else(PoisonError::into_inner).enter;
-        let ranked = |rank: i32, id: &str, label: &str, sign: &str| Action {
-            rank,
-            ..Action::new(id, label, sign)
-        };
+        let enter = self.settings.held().enter;
         // An editor stays first for a text, unless the user wants to paste.
         let (open, paste) = match enter {
             Enter::Paste => (1_090, 1_100),
@@ -668,9 +658,9 @@ impl Plugin for Finder {
             Enter::Open => (890, 880),
         };
         let mut actions = vec![
-            ranked(open, "open", "Open", "\u{f08e}"),
-            ranked(paste, "paste", "Paste the file", "\u{f0ea}"),
-            ranked(870, "copy", "Copy the file", "\u{f0c5}"),
+            Action::new("open", "Open", "\u{f08e}").rank(open),
+            Action::new("paste", "Paste the file", "\u{f0ea}").rank(paste),
+            Action::new("copy", "Copy the file", "\u{f0c5}").rank(870),
         ];
         if item.path.as_deref().is_some_and(|path| picture_text::is_picture(path.as_ref())) {
             actions.push(picture_text::copy_action(860));
@@ -686,7 +676,8 @@ impl Plugin for Finder {
             return sink.done(Err(Problem::new("The file is gone").because(path)));
         }
         if action == picture_text::COPY {
-            return sink.finish(picture_text::copy(path.as_ref(), &sink.cancel));
+            let text = picture_text::copy(path.as_ref(), &sink.cancel);
+            return sink.finish(text);
         }
         let effect = match action {
             "open" => Effect::Launch {
@@ -696,8 +687,7 @@ impl Plugin for Finder {
             },
             action => Effect::Hand { what: Hand::Files(vec![path]), paste: action == "paste" },
         };
-        sink.put(Step::Finished(Outcome { then: Some(effect), ..Outcome::default() }));
-        sink.done(Ok(()));
+        sink.finish(Ok(Outcome::default().then(effect)));
     }
 }
 

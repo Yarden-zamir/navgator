@@ -47,9 +47,8 @@ pub fn take<T>(list: &Mutex<Vec<T>>) -> Vec<T> {
     std::mem::take(&mut list.lock().unwrap())
 }
 
-pub fn end(sink: &Sink<Step>, outcome: Outcome) {
-    sink.put(Step::Finished(outcome));
-    sink.done(Ok(()));
+pub fn end(sink: Sink<Step>, outcome: Outcome) {
+    sink.finish(Ok(outcome));
 }
 
 pub struct Ui {
@@ -150,7 +149,7 @@ impl Ui {
         self.plugin.waiting.lock().unwrap().pop().expect("it runs")
     }
 
-    pub fn end(&mut self, sink: &Sink<Step>, outcome: Outcome) {
+    pub fn end(&mut self, sink: Sink<Step>, outcome: Outcome) {
         end(sink, outcome);
         self.settle();
     }
@@ -328,7 +327,7 @@ impl Ui {
             self.config("");
         }
         // What a check left running shows in the footer.
-        take(&self.plugin.waiting).iter().for_each(|sink| end(sink, Outcome::default()));
+        take(&self.plugin.waiting).into_iter().for_each(|sink| end(sink, Outcome::default()));
         self.hold(Modifiers::default());
         self.with(|shell, window, cx| {
             shell.overlay = None;

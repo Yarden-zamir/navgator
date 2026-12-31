@@ -51,7 +51,7 @@ impl Session {
         }
         let mac = Arc::new(mac);
         let mut plugins = navgator_plugins::plugins(&mac);
-        plugins.extend(navgator_mac::external::find(&mac));
+        plugins.extend(navgator_mac::external::find(&mac, &plugins));
         let (queue, jobs) = mpsc::channel();
         let host = Host::glance(Arc::new(Jobs { mac, queue }), plugins);
         if fresh {

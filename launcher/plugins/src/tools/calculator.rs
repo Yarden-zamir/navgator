@@ -1,6 +1,6 @@
 //! Sums, units and currencies, as soon as they are typed.
 
-use super::{asked, found, hands, item, paste, plain, unknown};
+use super::{asked, hands, item, paste, unknown};
 use crate::run;
 use fend_core::{Context, ExchangeRateFnV2, ExchangeRateFnV2Options, Interrupt};
 use navgator_core::{
@@ -97,17 +97,16 @@ impl Plugin for Calculator {
             name: "Calculator".to_string(),
             about: "Type a sum, such as 12% of 80, 5 ft to cm or 20 USD to EUR (fend; rates of the ECB, asked for when a sum has a currency and kept for 6 h)".to_string(),
             icon: Icon::glyph("\u{f1ec}"),
-            source: plain(),
+            source: Info::no_options(),
             kinds: vec![Kind::new(RESULT, "Result", "")],
             near: true,
             ..Info::default()
         }
     }
 
-    fn scan(&self, scan: &Scan, sink: Sink<Batch>) {
-        let text = scan.search.as_deref().map(|text| (asked(text, ID).0, text));
-        let result = text.and_then(|(words, text)| {
-            let result = self.solve(&words, &sink.cancel)?;
+    fn search(&self, _: &Scan, text: &str, sink: Sink<Batch>) {
+        let words = asked(text, ID).0.join(" ");
+        let result = self.solve(&words, &sink.cancel).map(|result| {
             let result = result.trim_start_matches("approx. ");
             let mut item = item("calculator:result".to_string(), RESULT, result, "\u{f1ec}");
             item.about = Some(words);
@@ -115,9 +114,9 @@ impl Plugin for Calculator {
             item.tier = Tier::Here;
             // Nothing else says more about a sum.
             item.changed = Some(crate::paths::now());
-            Some(item)
+            item
         });
-        found(result.into_iter().collect(), &sink);
+        sink.end(Ok(Batch::Put(result.into_iter().collect())));
     }
 
     fn actions(&self, item: &Item) -> Vec<Action> {
