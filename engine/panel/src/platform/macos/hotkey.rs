@@ -264,6 +264,7 @@ fn system_hotkey(chord: &Chord) -> Result<HotKey, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use navgator_core::config::check::deaf;
 
     fn hotkey(text: &str) -> Result<HotKey, String> {
         system_hotkey(&text.parse().expect("a key"))
@@ -276,6 +277,19 @@ mod tests {
         assert!(hotkey("f13").is_ok());
         assert!(hotkey("alt+f").is_ok());
         assert!(hotkey("cmd+menu").is_err());
+    }
+
+    /// `config check` has no Mac to ask, so it has names of its own.
+    #[test]
+    fn the_check_of_the_config_knows_the_same_keys() {
+        let names = "space ` - = [ ] \\ ; ' , . / enter tab escape up down left right f1 f13 f24 \
+                     a z 0 9 banana menu home pageup f99 left-cmd right-shift force-click mouse-4";
+        for key in names.split_whitespace() {
+            for text in [key.to_string(), format!("cmd+{key}"), format!("shift+{key}")] {
+                let chord = text.parse::<Chord>().expect("a key");
+                assert_eq!(Key::of(&chord).is_ok(), deaf(&text).is_none(), "{text}");
+            }
+        }
     }
 
     // spec: docs/specs/shortcuts.md#5

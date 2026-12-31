@@ -68,7 +68,7 @@ pub enum PreviewEvent {
     /// The arrows left the row of tabs, to the right or to the left.
     Beyond(isize),
     /// The user moved a preview or turned it off. With what to say about it.
-    Moved(Moved, String),
+    Moved(Moved),
     /// Other previews are in the rows now.
     Rows,
     /// The right button was pressed on this.

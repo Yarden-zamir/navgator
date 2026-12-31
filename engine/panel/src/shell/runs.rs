@@ -325,7 +325,7 @@ impl Shell {
                 self.on_performed(Some(id), nothing, window, cx);
             }
             Next::Set { path, value } => {
-                let set = self.edits.set(&label, &path, &value);
+                let set = self.host.set(&label, &path, &value);
                 self.on_performed(Some(id), set.map(|()| String::new()), window, cx);
             }
             // A shell goes there itself.

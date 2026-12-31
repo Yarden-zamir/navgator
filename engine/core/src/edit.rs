@@ -6,7 +6,7 @@
 use crate::problem::Problem;
 use serde_json::{json, Map, Value};
 use std::fmt::Display;
-use toml_edit::{Array, ArrayOfTables, DocumentMut, InlineTable, Item, Table, TableLike};
+use toml_edit::{Array, ArrayOfTables, Decor, DocumentMut, InlineTable, Item, Table, TableLike};
 
 fn not_toml(error: impl Display) -> Problem {
     Problem::new("The config file is not valid TOML").because(error)
@@ -56,13 +56,24 @@ pub fn set_path(text: &str, path: &str, value: &Value) -> Result<String, Problem
     apply_values(text, &values)
 }
 
+fn find<'a>(document: &'a DocumentMut, path: &[&str]) -> Option<&'a Item> {
+    path.iter().try_fold(document.as_item(), |table, key| table.get(*key))
+}
+
+/// It has a `[header]` of its own and is no value behind a `=`.
+pub fn is_section(text: &str, path: &str) -> Result<bool, Problem> {
+    let document = text.parse::<DocumentMut>().map_err(not_toml)?;
+    let found = find(&document, &path.split('.').collect::<Vec<_>>());
+    Ok(found.is_some_and(|item| item.is_table() || item.is_array_of_tables()))
+}
+
 /// The user wrote a comment at this value or table, which goes when it goes.
 pub fn has_comment(text: &str, path: &[&str]) -> Result<bool, Problem> {
     let document = text.parse::<DocumentMut>().map_err(not_toml)?;
     let Some((leaf, parents)) = path.split_last() else {
         return Ok(false);
     };
-    let parent = parents.iter().try_fold(document.as_item(), |table, key| table.get(*key));
+    let parent = find(&document, parents);
     let found = parent.and_then(Item::as_table_like).and_then(|table| table.get_key_value(leaf));
     let around = found.into_iter().flat_map(|(key, item)| {
         let value = item.as_value().map(toml_edit::Value::decor);
@@ -160,6 +171,9 @@ fn change_item(item: &mut Item, old: &Value, new: &Value, inline: bool) -> Resul
             return change_tables(tables, old, new);
         }
     }
+    if let (Some(array), Value::Array(old), Value::Array(new)) = (item.as_array_mut(), old, new) {
+        return change_array(array, old, new);
+    }
     let mut new = new_item(new, inline)?;
     // Keep a comment after the old value, for example `key = 1 # note`.
     if let (Some(old), Some(new)) = (item.as_value(), new.as_value_mut()) {
@@ -169,13 +183,13 @@ fn change_item(item: &mut Item, old: &Value, new: &Value, inline: bool) -> Resul
     Ok(())
 }
 
-/// Reuse an old table for each new element, so its comments move with it:
-/// an equal old element first, then one with the same `id`, then the one at
-/// the same position.
-fn change_tables(tables: &mut ArrayOfTables, old: &[Value], new: &[Value]) -> Result<(), Problem> {
+/// Which old element each new one comes from, so that its comments go with it:
+/// an equal one first, then one with the same `id`, then the one at the same
+/// position.
+fn pick(old: &[Value], new: &[Value]) -> Vec<Option<usize>> {
     let mut picks = vec![None; new.len()];
-    // Sure matches first: a new table must not take the place, and with it the
-    // comments, of a table that comes later.
+    // Sure matches first: a new element must not take the place, and with it the
+    // comments, of one that comes later.
     let same_id = |from: usize, to: usize| {
         let id = new[to].get("id").filter(|id| !id.is_null());
         id.is_some() && old[from].get("id") == id
@@ -188,6 +202,77 @@ fn change_tables(tables: &mut ArrayOfTables, old: &[Value], new: &[Value]) -> Re
             picks[to] = picks[to].or_else(|| free.find(|from| fits(*from, to)));
         }
     }
+    picks
+}
+
+/// The space and the comments before and after a value.
+fn around(decor: &Decor) -> [String; 2] {
+    [decor.prefix(), decor.suffix()]
+        .map(|text| text.and_then(|text| text.as_str()).unwrap_or_default().to_string())
+}
+
+/// What comes after a comment starts on a line of its own.
+fn below(behind: &str, next: &str) -> String {
+    let open = behind.rsplit('\n').next().is_some_and(|line| line.contains('#'));
+    let line = if open && !next.starts_with('\n') { "\n" } else { "" };
+    format!("{behind}{line}{next}")
+}
+
+/// Each element keeps the lines above it and the comment behind it, on whichever
+/// side of the comma that stands.
+fn change_array(array: &mut Array, old: &[Value], new: &[Value]) -> Result<(), Problem> {
+    let mut parts = array.iter().map(|one| around(one.decor())).collect::<Vec<_>>();
+    let mut end = array.trailing().as_str().unwrap_or_default().to_string();
+    // Without a comma at the end, the last one has all that follows.
+    if let Some([_, after]) = parts.last_mut() {
+        let line = after.find('\n').unwrap_or(after.len());
+        end.insert_str(0, &after.split_off(line));
+    }
+    // What follows a comma on its line belongs to the element before it.
+    for at in 0..parts.len() {
+        let next = parts.get_mut(at + 1).map_or(&mut end, |[above, _]| above);
+        let line = next.find('\n').unwrap_or(next.len());
+        if next[..line].contains('#') {
+            let behind = next.drain(..line).collect::<String>();
+            parts[at][1].push_str(&behind);
+        }
+    }
+    // A new one stands as the last one does.
+    let like = parts.last().map_or("", |[above, _]| above);
+    let like = like.rfind('\n').map_or(" ", |at| &like[at..]).to_string();
+    let mut changed = Array::new();
+    let mut behind = String::new();
+    for (to, (new, from)) in new.iter().zip(pick(old, new)).enumerate() {
+        let known = from.and_then(|from| Some((array.get(from)?, &old[from], &parts[from])));
+        let (mut value, [above, after]) = match known {
+            Some((value, old, around)) => {
+                let mut item = Item::Value(value.clone());
+                change_item(&mut item, old, new, true)?;
+                (
+                    item.into_value().map_err(|_| not_toml("a list holds only values"))?,
+                    around.clone(),
+                )
+            }
+            None => (new_value(new)?, [like.clone(), String::new()]),
+        };
+        let above = match (to, above.contains('\n')) {
+            (0, false) if behind.is_empty() => above.trim_start().to_string(),
+            (_, false) if to > 0 && above.is_empty() => " ".to_string(),
+            _ => above,
+        };
+        *value.decor_mut() = Decor::new(below(&behind, &above), "");
+        behind = after;
+        changed.push_formatted(value);
+    }
+    changed.set_trailing(below(&behind, &end));
+    changed.set_trailing_comma(array.trailing_comma() && !new.is_empty());
+    *array = changed;
+    Ok(())
+}
+
+/// Reuse an old table for each new element, so its comments move with it.
+fn change_tables(tables: &mut ArrayOfTables, old: &[Value], new: &[Value]) -> Result<(), Problem> {
+    let picks = pick(old, new);
     let mut changed = ArrayOfTables::new();
     for (new, pick) in new.iter().zip(&picks) {
         let new = new.as_object();
@@ -341,6 +426,36 @@ name = "b"
         assert!(places(&doubled).is_sorted(), "{doubled}");
         let less = edit(|values| drop(actions(values).remove(0)));
         assert!(!less.contains("# First") && less.contains("# Second"), "{less}");
+    }
+
+    // spec: docs/specs/settings.md#3
+    #[test]
+    fn comments_in_a_list_stay_with_their_value() {
+        let list = "off = [\n  # loud\n  \"horn\", # at night\n  \"buoy\" # far\n]\n";
+        let horn = "  # loud\n  \"horn\"";
+        for (now, text) in [
+            (
+                json!(["horn", "buoy", "tide"]),
+                format!("[\n{horn}, # at night\n  \"buoy\", # far\n  \"tide\"\n]"),
+            ),
+            (json!(["buoy", "horn"]), format!("[\n  \"buoy\", # far\n{horn} # at night\n]")),
+            (json!(["horn"]), format!("[\n{horn} # at night\n]")),
+            (json!(["buoy"]), "[\n  \"buoy\" # far\n]".to_string()),
+        ] {
+            assert_eq!(set(list, "off", now), format!("off = {text}\n"));
+        }
+        for (text, now, then) in [
+            ("[\"a\", \"b\"]", json!(["b", "c"]), "[\"b\", \"c\"]"),
+            ("[]", json!(["a", "b"]), "[\"a\", \"b\"]"),
+            ("[\n  1,\n  2, # two\n]", json!([1, 2, 3]), "[\n  1,\n  2, # two\n  3,\n]"),
+            ("[\n  1, # one\n]", json!([]), "[\n]"),
+        ] {
+            assert_eq!(set(&format!("x = {text}"), "x", now), format!("x = {then}\n"));
+        }
+        let rows = "rules = [\n  { when = \"a\", hide = true }, # why\n]\n";
+        let more = json!([{ "when": "a", "hide": false }, { "when": "b" }]);
+        let then = "[\n  { when = \"a\", hide = false }, # why\n  { when = \"b\" },\n]";
+        assert_eq!(set(rows, "rules", more), format!("rules = {then}\n"));
     }
 
     #[test]

@@ -8,6 +8,7 @@ mod config;
 mod items;
 pub mod layout;
 mod marks;
+mod past;
 mod previews;
 mod trial;
 
@@ -24,11 +25,13 @@ use crate::{
     presets::{self, Preset},
     problem::Problem,
     sync::{Held, Shared},
+    theme::Themes,
     user::Yours,
     world::{hash, Place, World},
 };
 use items::State;
 use marks::{Kept, Said};
+use past::Past;
 use previews::Docs;
 use serde::Serialize;
 use std::{
@@ -72,6 +75,9 @@ pub struct Host {
     kept: Said<Kept>,
     catalog: RwLock<Arc<Catalog>>,
     docs: Mutex<Docs>,
+    past: Mutex<Past>,
+    /// None until somebody asks, and again after news of a file.
+    themes: Mutex<Option<Arc<Themes>>>,
     listeners: RwLock<Vec<Listener>>,
     shower: RwLock<Option<Shower>>,
     /// How the popup of each plugin looks.
@@ -122,6 +128,8 @@ impl Host {
                 kept: Said::new(KEPT),
                 catalog: RwLock::default(),
                 docs: Mutex::default(),
+                past: Mutex::default(),
+                themes: Mutex::default(),
                 listeners: RwLock::default(),
                 shower: RwLock::default(),
                 styles: RwLock::default(),
@@ -173,6 +181,9 @@ impl Host {
 
     /// Pass on what the place where the host runs noticed.
     pub fn tell(&self, change: &Change) {
+        if *change == Change::Themes {
+            *self.themes.held() = None;
+        }
         let listeners = self.listeners.seen();
         if listeners.is_empty() && matches!(change, Change::Trouble(_)) {
             self.early.held().push(change.clone());
@@ -220,6 +231,11 @@ impl Host {
 
     pub fn presets(&self) -> Result<Vec<Preset>, Problem> {
         presets::all(&*self.world)
+    }
+
+    pub fn themes(&self) -> Arc<Themes> {
+        let mut themes = self.themes.held();
+        Arc::clone(themes.get_or_insert_with(|| Arc::new(Themes::read(&*self.world))))
     }
 
     pub fn world(&self) -> &Arc<dyn World> {

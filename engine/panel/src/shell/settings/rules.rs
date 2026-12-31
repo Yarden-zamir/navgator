@@ -5,8 +5,11 @@ use super::{
     parts::{act, edit, Parts, Row},
     Page,
 };
-use crate::shell::{config::entries, form::words::count};
-use navgator_core::{config::Rule, list::Matches};
+use crate::shell::form::words::count;
+use navgator_core::{
+    config::{change::entries, Rule},
+    list::Matches,
+};
 use serde_json::json;
 
 /// What a rule does, in words.

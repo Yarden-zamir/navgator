@@ -2,7 +2,7 @@
 
 use crate::{
     ansi,
-    config::{self, Config, UserPreview},
+    config::{self, UserPreview},
     doc::{Block, Doc, Span, Tone},
     host::Host,
     item::{Item, Site},
@@ -177,12 +177,11 @@ pub(crate) fn add(host: &Arc<Host>, values: &Values) -> Result<Outcome, Problem>
     let name = preview.title.to_lowercase();
     let parts = name.split(|ch: char| !ch.is_alphanumeric()).filter(|part| !part.is_empty());
     let name = parts.collect::<Vec<_>>().join("-");
-    host.edit_config(&mut |text| {
-        // From the file: another program can have added one.
-        let mut previews = Config::parse(text, host.world().product())?.previews;
-        preview.id = crate::free_name(&name, |id| previews.iter().any(|preview| preview.id == id));
-        previews.push(preview.clone());
-        crate::edit::set_path(text, "previews", &json!(previews))
+    host.change(&format!("Add {}", preview.title), |now| {
+        let taken = |id: &str| now.config.previews.iter().any(|preview| preview.id == id);
+        preview.id = crate::free_name(&name, taken);
+        now.list("previews")?.push(json!(preview));
+        Ok(())
     })?;
     Ok(Outcome::say(format!("Added {}", preview.title)))
 }

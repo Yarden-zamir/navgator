@@ -245,8 +245,12 @@ impl World for Mac {
         // beside it.
         let path = self.folder(place).join(format!("{name}.lock"));
         let _lock = lock(&path).map_err(cannot("lock", &path))?;
-        let text = change(self.read(place, name)?)?;
-        self.write(place, name, &text)
+        let old = self.read(place, name)?;
+        let text = change(old.clone())?;
+        match old.is_some_and(|old| old == text) {
+            true => Ok(()),
+            false => self.write(place, name, &text),
+        }
     }
 
     fn copy(&self, place: Place, from: &str, to: &str) -> Result<bool, Problem> {

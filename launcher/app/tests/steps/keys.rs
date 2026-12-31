@@ -115,7 +115,7 @@ pub fn blur(ui: &mut Ui) {
     ui.start("slow");
     assert!(stays(ui), "a run");
     ui.fresh();
-    ui.host.set_config("app.hide_on_blur", &false.into()).expect("valid");
+    ui.host.set("app.hide_on_blur", "app.hide_on_blur", &false.into()).expect("valid");
     ui.settle();
     assert!(stays(ui));
 }

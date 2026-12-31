@@ -6,18 +6,18 @@ use super::{
 };
 use crate::{
     platform,
-    shell::{
-        config::{lost, Now},
-        form::{
-            recorder::{self, name_of, place, Heard, Taken},
-            words::count,
-        },
+    shell::form::{
+        recorder::{self, name_of, place, Heard, Taken},
+        words::count,
     },
 };
 use gpui::Context;
 use navgator_core::{
     command::{Bound, Chord, Command, Keymap, Mods, Where},
-    config::{Config, Shortcut},
+    config::{
+        change::{lost, Now},
+        Config, Shortcut,
+    },
     item::ItemId,
     name::ActionName,
     problem::Problem,
@@ -256,7 +256,7 @@ impl Page {
                     now.keys(|keys| rebind::reset(keys, &bound));
                     Ok(())
                 };
-                let result = page.edits.change(&what, reset);
+                let result = page.host.change(&what, reset);
                 page.did(result, cx);
             });
             row.reset = Some(reset);
@@ -275,7 +275,7 @@ impl Page {
             let words = format!("key shortcut global {} {key}", chord.signs());
             let (what, was) = (format!("No {} in every app", chord.signs()), key.clone());
             let remove = act(move |page, cx| {
-                let result = page.edits.adjust(&what, "shortcuts", |config| {
+                let result = page.host.adjust(&what, "shortcuts", |config| {
                     let mut all = config.shortcuts.clone();
                     all.remove(&was).ok_or_else(lost)?;
                     Ok(json!(all))
@@ -427,7 +427,7 @@ impl Page {
     /// Give what a shortcut does to another key.
     fn move_shortcut(&mut self, was: &str, does: &Shortcut, chord: &Chord, cx: &mut Context<Self>) {
         let what = format!("{} in every app", chord.signs());
-        let result = self.edits.adjust(&what, "shortcuts", |config| {
+        let result = self.host.adjust(&what, "shortcuts", |config| {
             let mut all = config.shortcuts.clone();
             if all.remove(was).as_ref() != Some(does) || all.contains_key(&chord.to_string()) {
                 return Err(lost());
@@ -451,13 +451,13 @@ impl Page {
         let brings = self.brings();
         let what = format!("{} for {}", chord.signs(), name_of(&self.host, &brings, wanted));
         let name = |bound: &Bound| name_of(&self.host, &brings, bound);
-        let result = self.edits.change(&what, |now| now.bind(chord, wanted, seen, name));
+        let result = self.host.change(&what, |now| now.bind(chord, wanted, seen, name));
         self.did(result, cx);
     }
 
     fn unbind(&mut self, chord: &Chord, from: &Bound, cx: &mut Context<Self>) {
         let (key, name) = (chord.signs(), name_of(&self.host, &self.brings(), from));
-        let result = self.edits.change(&format!("No {key} for {name}"), |now| {
+        let result = self.host.change(&format!("No {key} for {name}"), |now| {
             let keymap = now.config.keymap().unwrap_or_default();
             if !keymap.chords(from).contains(&chord) {
                 return Err(Problem::new(format!("{key} does not belong to “{name}” any more"))

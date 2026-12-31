@@ -27,6 +27,20 @@ pub fn themes(ui: &mut Ui) {
     ui.keys("cmd-t right enter");
     assert_eq!(ui.host.config().look.theme, "neo-brutalism");
     assert_ne!(surface(ui), before);
+    // The dialog begins with the chosen one, however its id is written.
+    ui.host
+        .write_config(&format!("[look]\ntheme = \"Console\"\n{}", crate::demo::CONFIG))
+        .expect("valid");
+    ui.settle();
+    let console = surface(ui);
+    ui.keys("cmd-t");
+    assert_eq!(surface(ui), console);
+    assert_eq!(ui.above(), "themes");
+    ui.keys("escape");
+    ui.text(">theme console");
+    let is_on = ui.with(|shell, _, cx| shell.list.read(cx).choice().map(|choice| choice.row.on));
+    assert_eq!(is_on, Some(true));
+    ui.keys("escape escape");
     // A theme that does not exist says so and still shows something.
     let text = format!("[look]\ntheme = \"nope\"\n{}", crate::demo::CONFIG);
     ui.host.write_config(&text).expect("valid");

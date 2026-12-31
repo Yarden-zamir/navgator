@@ -2,7 +2,7 @@
 //! of it.
 
 use super::{fields::Fields, plan::Shape};
-use crate::shell::cards::click;
+use crate::components::click;
 use gpui::{App, ClickEvent, Context, EntityId, Window};
 use std::rc::Rc;
 

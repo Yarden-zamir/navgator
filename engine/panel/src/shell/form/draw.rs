@@ -9,14 +9,10 @@ use super::{
 };
 use crate::{
     components::{
-        field as frame, glyph, icon, keycap, problem_card, row, spinner, tip, Button, Dialog,
-        Field as Frame, Kind,
+        field as frame, glyph, held_key, icon, problem_card, row, segments, spinner, stepper,
+        switch, tip, Button, Dialog, Field as Frame, Kind,
     },
-    shell::{
-        cards::{leave, segments},
-        settings::switch,
-        Shell,
-    },
+    shell::{cards::leave, Shell},
     theme::Shapes,
     ui::Ui,
 };
@@ -194,19 +190,12 @@ fn switch_line(own: &Field, at: usize, active: bool, hear: &Hear, ui: &Ui) -> St
 
 /// A number with a step to each side.
 fn steps(own: &Field, at: usize, hear: &Hear) -> Div {
-    let button = |name: &str, sign: &'static str, by: isize| {
-        let id = SharedString::from(format!("{name}-{at}"));
-        Button::new(id, sign, Kind::Plain).on_click(hear.on(Did::Turn(at, by)))
-    };
     let now = match &own.value {
         serde_json::Value::Null => "Auto".to_string(),
         value => value.to_string(),
     };
-    div()
-        .across(0.3)
-        .child(button("less", "−", -1))
-        .child(div().min_w(rems(3.2)).middle().child(now))
-        .child(button("more", "+", 1))
+    let step = |by| hear.on(Did::Turn(at, by));
+    stepper(at, now, 3.2, step(-1), step(1))
 }
 
 /// Any of a few: each one is in or out.
@@ -238,20 +227,12 @@ fn many(own: &Field, all: &[Pair], at: usize, active: bool, hear: &Hear, ui: &Ui
 
 /// The keys of an action, and the recorder.
 fn keys(fields: &Fields, at: usize, hear: &Hear, ui: &Ui) -> Div {
-    let palette = ui.palette;
     let active = at == fields.active;
     let have = fields.all[at].value.as_array().into_iter().flatten();
     let chords = have.filter_map(|key| key.as_str()?.parse::<Chord>().ok());
     let cap = |(index, chord): (usize, Chord)| {
-        let drop = div()
-            .id(("drop-key", index))
-            .px(rems(0.2))
-            .text_color(palette.muted)
-            .cursor(CursorStyle::PointingHand)
-            .hover(move |style| style.text_color(palette.error_ink))
-            .child("×")
-            .on_click(hear.on(Did::Drop(at, index)));
-        div().flex().items_center().child(keycap(&chord, false, ui)).child(drop)
+        let drop = (("drop-key", index).into(), hear.on(Did::Drop(at, index)));
+        held_key(&chord, Some(drop), ui)
     };
     let record = if active && fields.asks == Some(Ask::Press) {
         recorder::waiting(ui).into_any_element()

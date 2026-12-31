@@ -153,7 +153,7 @@ fn go(session: &Session, mut job: Job, mut yes: bool) -> Said {
             }
             Next::Action(next) => Some(next),
             Next::Set { path, value } => {
-                host.set_config(&path, &value)?;
+                host.set(&flow.job().action.label, &path, &value)?;
                 flow.performed(Ok(String::new()));
                 None
             }
