@@ -1,6 +1,6 @@
 //! Start the app, or hand the command to the one that runs.
 
-use super::{hotkey, socket};
+use super::{hotkey, login, socket};
 use crate::shell::Request;
 use gpui::{
     px, size, App, Bounds, WindowBackgroundAppearance, WindowBounds, WindowKind, WindowOptions,
@@ -42,6 +42,7 @@ Commands:
   settings              Show the settings
   quit                  Quit the running app
   start                 Start the app without showing the panel
+  login on|off          Start the app by itself when you log in
   --version, --help
 ";
 
@@ -111,6 +112,10 @@ pub fn run(mac: Mac, start: fn(Arc<Mac>) -> Arc<Host>) -> ExitCode {
             println!("{name} {}", product.version);
             return ExitCode::SUCCESS;
         }
+        // Of this app and not of the one that runs, so nobody has to run.
+        Some("login") if matches!(&args[1..], [on] if on == "on" || on == "off") => {
+            return ended(product, login::set_start_at_login(product, args[1] == "on"));
+        }
         _ => {}
     }
     let request = match parse(&args) {
@@ -120,11 +125,18 @@ pub fn run(mac: Mac, start: fn(Arc<Mac>) -> Arc<Host>) -> ExitCode {
             return ExitCode::from(2);
         }
     };
-    match begin(mac, start, &args, request) {
+    let end = begin(mac, start, &args, request);
+    if let Err(problem) = &end {
+        alert(product, problem);
+    }
+    ended(product, end)
+}
+
+fn ended(product: &Product, end: Result<(), Problem>) -> ExitCode {
+    match end {
         Ok(()) => ExitCode::SUCCESS,
         Err(problem) => {
-            eprintln!("{name}: {problem}");
-            alert(product, &problem);
+            eprintln!("{}: {problem}", program(product));
             ExitCode::FAILURE
         }
     }

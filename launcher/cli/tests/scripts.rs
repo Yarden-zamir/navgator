@@ -362,8 +362,9 @@ fn the_app_starts_at_login_from_any_folder() {
         &desk.path("bin/cargo"),
         "#!/bin/sh\n[ \"$1\" != metadata ] || echo \"{\\\"target_directory\\\":\\\"$HOME/target\\\"}\"\n",
     );
-    desk.ok("mkdir -p target/release && cp /usr/bin/true target/release/navgator-app");
-    let agent = "Library/LaunchAgents/com.yarden-zamir.navgator.plist";
+    // The app itself knows how to start at login (`login.rs`).
+    let new = "#!/bin/sh\necho \"$0 $*\" >>\"$HOME/asked\"\n";
+    program(&desk.path("target/release/navgator-app"), new);
     let install = |folder: &str| {
         desk.ok(&format!(
             "NAVGATOR_APP_DIR=\"$HOME/{folder}\" \"$ROOT/scripts/install-app.sh\" --login --no-start"
@@ -371,15 +372,8 @@ fn the_app_starts_at_login_from_any_folder() {
     };
     for folder in ["R&D <new>", "Apps"] {
         install(folder);
-        desk.ok(&format!("plutil -lint {agent}"));
-        let read = |key: &str| desk.ok(&format!("plutil -extract {key} raw {agent}"));
-        let app = desk.path(folder).join("Navgator.app");
-        assert_eq!(read("ProgramArguments"), "5");
-        assert_eq!(read("ProgramArguments.0"), "/usr/bin/open");
-        assert_eq!(read("ProgramArguments.2"), app.to_str().unwrap());
-        assert_eq!(read("ProgramArguments.4"), "start");
-        assert_eq!(read("RunAtLoad"), "true");
-        assert!(app.join("Contents/MacOS/navgator-app").exists());
+        let app = desk.path(folder).join("Navgator.app/Contents/MacOS/navgator-app");
+        assert_eq!(desk.ok("tail -1 asked"), format!("{} login on", app.display()));
     }
 
     // It waits for the app that it replaces, and for no other copy.
@@ -394,7 +388,7 @@ fn the_app_starts_at_login_from_any_folder() {
     let old = desk.path("Apps/Navgator.app/Contents/MacOS/navgator-app");
     program(&old, "#!/bin/sh\nexit 1\n");
     install("Apps");
-    assert!(!fs::read(&old).unwrap().starts_with(b"#!"), "the new one is there");
+    assert_eq!(fs::read_to_string(&old).unwrap(), new, "the new one is there");
     runs("Apps");
     let why = desk.fails("NAVGATOR_APP_DIR=\"$HOME/Apps\" \"$ROOT/scripts/install-app.sh\"");
     assert!(why.contains("still runs"), "{why}");
