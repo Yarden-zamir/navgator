@@ -3,43 +3,58 @@
 //! It needs the Accessibility permission. Ask for it before.
 
 use navgator_core::{command::Chord, problem::Problem};
-use objc2::rc::Retained;
 use objc2_app_kit::{NSEvent, NSEventModifierFlags, NSEventType};
+use objc2_core_foundation::CFRetained;
+use objc2_core_graphics::{
+    CGEvent, CGEventField, CGEventFlags, CGEventTapLocation, CGEventType, CGMouseButton,
+};
 use objc2_foundation::NSPoint;
-use std::{ffi::c_void, ptr, thread, time::Duration};
+use std::{thread, time::Duration};
 
-type Ref = *mut c_void;
-
-/// Marks what comes from here, so that we do not take it for the user.
-pub const OURS: i64 = 0x6e61_7667;
-/// The field for such a mark, and that of the count of clicks.
-pub const MARK: u32 = 42;
-const CLICKS: u32 = 1;
-const HID: u32 = 0;
 /// Between down and up. Some apps miss a shorter one.
 const HELD: Duration = Duration::from_millis(12);
 
-#[repr(C)]
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
-pub struct Point {
-    pub x: f64,
-    pub y: f64,
-}
+/// An event that we make for the user. Each one has our mark, so that nobody
+/// here takes it for theirs.
+pub struct Stroke(CFRetained<CGEvent>);
 
-#[link(name = "ApplicationServices", kind = "framework")]
-extern "C" {
-    fn CGEventCreate(source: Ref) -> Ref;
-    fn CGEventGetLocation(event: Ref) -> Point;
-    fn CGEventCreateKeyboardEvent(source: Ref, key: u16, down: bool) -> Ref;
-    fn CGEventCreateMouseEvent(source: Ref, kind: u32, at: Point, button: u32) -> Ref;
-    fn CGEventSetFlags(event: Ref, flags: u64);
-    fn CGEventSetIntegerValueField(event: Ref, field: u32, value: i64);
-    fn CGEventPost(tap: u32, event: Ref);
-}
+impl Stroke {
+    const OURS: i64 = 0x6e61_7667;
 
-#[link(name = "CoreFoundation", kind = "framework")]
-extern "C" {
-    fn CFRelease(what: Ref);
+    fn of(event: impl Into<CFRetained<CGEvent>>) -> Self {
+        let event = event.into();
+        CGEvent::set_integer_value_field(
+            Some(&event),
+            CGEventField::EventSourceUserData,
+            Self::OURS,
+        );
+        Self(event)
+    }
+
+    /// Whether it is one of these.
+    pub(crate) fn is(event: &CGEvent) -> bool {
+        CGEvent::integer_value_field(Some(event), CGEventField::EventSourceUserData) == Self::OURS
+    }
+
+    fn key(code: u16, down: bool, flags: CGEventFlags) -> Option<Self> {
+        let event = CGEvent::new_keyboard_event(None, code, down)?;
+        // Without it, a modifier that the user still holds would count.
+        CGEvent::set_flags(Some(&event), flags);
+        Some(Self::of(event))
+    }
+
+    pub fn mouse(kind: CGEventType, at: NSPoint, button: u32) -> Option<Self> {
+        CGEvent::new_mouse_event(None, kind, at, CGMouseButton(button)).map(Self::of)
+    }
+
+    pub(crate) fn event(&self) -> &CGEvent {
+        &self.0
+    }
+
+    /// Send it as if it came from a keyboard or a mouse.
+    fn post(&self) {
+        CGEvent::post(CGEventTapLocation::HIDEventTap, Some(&self.0));
+    }
 }
 
 /// The place of each key on a keyboard of the US, as macOS counts them.
@@ -131,23 +146,15 @@ fn code(key: &str) -> Option<u16> {
     KEYS.iter().find(|known| known.0 == key).map(|known| known.1)
 }
 
-fn flags(chord: &Chord) -> u64 {
+fn flags(chord: &Chord) -> CGEventFlags {
     let mods = chord.mods;
-    let bits = [(mods.shift, 17), (mods.ctrl, 18), (mods.alt, 19), (mods.cmd, 20)];
-    bits.iter().filter(|(held, _)| *held).fold(0, |flags, (_, bit)| flags | 1 << bit)
-}
-
-/// Send it and let go of it.
-fn post(event: Ref) {
-    if event.is_null() {
-        return;
-    }
-    // SAFETY: a live event that belongs to us, and nobody has it after this.
-    unsafe {
-        CGEventSetIntegerValueField(event, MARK, OURS);
-        CGEventPost(HID, event);
-        CFRelease(event);
-    }
+    let all = [
+        (mods.shift, CGEventFlags::MaskShift),
+        (mods.ctrl, CGEventFlags::MaskControl),
+        (mods.alt, CGEventFlags::MaskAlternate),
+        (mods.cmd, CGEventFlags::MaskCommand),
+    ];
+    CGEventFlags(all.iter().filter(|(held, _)| *held).fold(0, |bits, (_, flag)| bits | flag.0))
 }
 
 /// Press a key with its modifiers in the app that has the keyboard.
@@ -157,32 +164,17 @@ pub fn press(chord: &Chord) -> Result<(), Problem> {
             .because(format!("{:?} is no key that can be pressed", chord.key))
     })?;
     for down in [true, false] {
-        // SAFETY: no source is allowed, and `post` lets go of the event.
-        unsafe {
-            let event = CGEventCreateKeyboardEvent(ptr::null_mut(), code, down);
-            if !event.is_null() {
-                // Without it, a modifier that the user still holds would count.
-                CGEventSetFlags(event, flags(chord));
-            }
-            post(event);
+        if let Some(stroke) = Stroke::key(code, down, flags(chord)) {
+            stroke.post();
         }
         thread::sleep(HELD);
     }
     Ok(())
 }
 
-/// Where the pointer is.
-pub fn pointer() -> Point {
-    // SAFETY: a new event knows the place, and it is released once.
-    unsafe {
-        let event = CGEventCreate(ptr::null_mut());
-        if event.is_null() {
-            return Point::default();
-        }
-        let at = CGEventGetLocation(event);
-        CFRelease(event);
-        at
-    }
+/// Where the pointer is. A new event knows it.
+pub fn pointer() -> NSPoint {
+    CGEvent::new(None).map_or(NSPoint::ZERO, |event| CGEvent::location(Some(&event)))
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -196,8 +188,8 @@ pub enum Button {
 
 /// Click where the pointer is.
 pub fn click(button: Button) {
-    const RIGHT: [u32; 2] = [3, 4];
-    const OTHER: [u32; 2] = [25, 26];
+    const RIGHT: [CGEventType; 2] = [CGEventType::RightMouseDown, CGEventType::RightMouseUp];
+    const OTHER: [CGEventType; 2] = [CGEventType::OtherMouseDown, CGEventType::OtherMouseUp];
     let (kinds, number) = match button {
         Button::Right => (RIGHT, 1),
         Button::Middle => (OTHER, 2),
@@ -206,14 +198,11 @@ pub fn click(button: Button) {
     };
     let at = pointer();
     for kind in kinds {
-        // SAFETY: no source is allowed, and `post` lets go of the event.
-        unsafe {
-            let event = CGEventCreateMouseEvent(ptr::null_mut(), kind, at, number);
-            if !event.is_null() {
-                CGEventSetFlags(event, 0);
-                CGEventSetIntegerValueField(event, CLICKS, 1);
-            }
-            post(event);
+        if let Some(stroke) = Stroke::mouse(kind, at, number) {
+            let event = Some(stroke.event());
+            CGEvent::set_flags(event, CGEventFlags(0));
+            CGEvent::set_integer_value_field(event, CGEventField::MouseEventClickState, 1);
+            stroke.post();
         }
         thread::sleep(HELD);
     }
@@ -227,25 +216,30 @@ pub enum Media {
     Previous = 18,
 }
 
-pub fn media(key: Media) {
-    /// Such a key is an event of the system with this number.
-    const SPECIAL: i16 = 8;
-    for state in [0xa, 0xb] {
-        let data = ((key as isize) << 16) | (state << 8);
+impl Stroke {
+    fn media(key: Media, down: bool) -> Option<Self> {
+        /// Such a key is an event of the system with this number.
+        const SPECIAL: i16 = 8;
+        let state = if down { 0xa } else { 0xb };
         let event = NSEvent::otherEventWithType_location_modifierFlags_timestamp_windowNumber_context_subtype_data1_data2(
             NSEventType::SystemDefined,
-            NSPoint::new(0., 0.),
-            NSEventModifierFlags(state as usize * 0x100),
+            NSPoint::ZERO,
+            NSEventModifierFlags(state << 8),
             0.,
             0,
             None,
             SPECIAL,
-            data,
+            ((key as isize) << 16) | ((state as isize) << 8),
             -1,
         );
-        let Some(event) = event.as_ref().and_then(|event| event.CGEvent()) else { return };
-        // SAFETY: the event lives until the end of this turn.
-        unsafe { CGEventPost(HID, Retained::as_ptr(&event).cast_mut().cast()) };
+        event?.CGEvent().map(Self::of)
+    }
+}
+
+pub fn media(key: Media) {
+    for down in [true, false] {
+        let Some(stroke) = Stroke::media(key, down) else { return };
+        stroke.post();
         thread::sleep(HELD);
     }
 }
@@ -269,9 +263,24 @@ mod tests {
 
     #[test]
     fn modifiers_have_the_bits_of_macos() {
-        let of = |text: &str| flags(&text.parse().unwrap());
+        let of = |text: &str| flags(&text.parse().unwrap()).0;
         assert_eq!(of("cmd+["), 0x10_0000);
         assert_eq!(of("ctrl+alt+shift+cmd+a"), 0x1e_0000);
         assert_eq!(of("a"), 0);
+    }
+    // spec: docs/specs/keys-on-screen.md#9
+    /// It only makes them, and sends none.
+    #[test]
+    fn what_we_press_has_our_mark() {
+        let paste = flags(&"cmd+v".parse().unwrap());
+        let strokes = [
+            Stroke::key(9, true, paste),
+            Stroke::mouse(CGEventType::LeftMouseUp, NSPoint::ZERO, 0),
+            Stroke::media(Media::Play, true),
+        ];
+        for stroke in strokes {
+            assert!(Stroke::is(stroke.expect("an event").event()));
+        }
+        assert!(!Stroke::is(&CGEvent::new(None).expect("an event")), "one of the user");
     }
 }

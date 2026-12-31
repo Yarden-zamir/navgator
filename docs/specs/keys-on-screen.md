@@ -18,7 +18,7 @@ The keys that you press, in the [popup](popup.md): to show others what a key doe
 6. A rule is `show` or `hide` and a search. The last one that fits wins, and without one nothing shows. `off` before it turns it off. It can ask for the key, its modifiers, what it writes, whether it repeats, the keyboard and the app in front.
 7. With a mistake in the settings nothing shows, and it is said.
 8. While macOS keeps the keys for a password, nothing shows, and the popup says so once.
-9. It only listens, and it cannot hold up, change or lose a key. What navgator itself presses for the user does not show. (untested: it needs the real keyboard)
+9. It only listens, and it cannot hold up, change or lose a key. What navgator itself presses for the user does not show, also not its paste.
 10. A command in the list turns it on and off, also from a shortcut. It says when it is on. This is a setting, so it survives a restart and can be undone.
 11. It is off until the user turns it on. While it is off, nothing listens and there is no window.
 12. What was pressed goes to the popup and nowhere else. The types that hold it cannot be printed. (untested: the compiler checks it)
