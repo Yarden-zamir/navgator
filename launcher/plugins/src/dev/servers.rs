@@ -11,6 +11,7 @@ use std::{
     net::{Ipv4Addr, Ipv6Addr, SocketAddr, TcpStream},
     path::{Path, PathBuf},
     sync::Mutex,
+    thread,
     time::{Duration, Instant},
 };
 
@@ -18,7 +19,9 @@ use std::{
 const FRESH: Duration = Duration::from_secs(2);
 /// A server that compiles its first page is slow; a dead one must not hold the
 /// tab for long.
-const PATIENCE: Duration = Duration::from_secs(4);
+pub(super) const PATIENCE: Duration = Duration::from_secs(4);
+/// For a command that someone waits for. A server on this Mac needs moments.
+pub(super) const SHORT: Duration = Duration::from_secs(1);
 /// How soon it notices that nobody waits any more.
 const BLINK: Duration = Duration::from_millis(100);
 
@@ -46,8 +49,10 @@ impl Servers {
             .map(|server| server.port)
             .collect::<Vec<_>>();
         ports.dedup();
-        ports.retain(|port| !cancel.is_cancelled() && shows_a_page(*port, cancel));
-        Ok(ports.iter().map(|port| format!("http://localhost:{port}/")).collect())
+        let answers = pages(&ports, PATIENCE, cancel);
+        let pages = ports.iter().zip(answers).filter(|(_, answer)| *answer == Some(true));
+        let ports = pages.map(|(port, _)| port);
+        Ok(ports.map(|port| format!("http://localhost:{port}/")).collect())
     }
 
     /// The programs that listen in a folder of the home folder, by their port.
@@ -63,10 +68,6 @@ impl Servers {
         Ok(mine)
     }
 
-    pub fn is_page(&self, port: u16, cancel: &Cancel) -> bool {
-        shows_a_page(port, cancel)
-    }
-
     fn listeners(&self) -> Result<Vec<Listener>, Problem> {
         let mut seen = self.seen.held();
         if let Some((_, listeners)) = seen.as_ref().filter(|(at, _)| at.elapsed() < FRESH) {
@@ -80,18 +81,33 @@ impl Servers {
     }
 }
 
-/// Ask for the start page, as the preview will do a moment later.
-fn shows_a_page(port: u16, cancel: &Cancel) -> bool {
-    let end = Instant::now() + PATIENCE;
-    let address = [
+/// Ask all of them at once whether they show a page, and wait so long for all
+/// together. `None` for one that said nothing until then.
+pub(super) fn pages(ports: &[u16], patience: Duration, cancel: &Cancel) -> Vec<Option<bool>> {
+    let end = Instant::now() + patience;
+    thread::scope(|scope| {
+        let ask = |port: &u16| {
+            let port = *port;
+            scope.spawn(move || shows_a_page(port, end, cancel))
+        };
+        let asked = ports.iter().map(ask).collect::<Vec<_>>();
+        asked.into_iter().map(|one| one.join().unwrap_or(Some(false))).collect()
+    })
+}
+
+/// Ask for the start page, as the preview will do a moment later. `None` when it
+/// took the question and says nothing.
+fn shows_a_page(port: u16, end: Instant, cancel: &Cancel) -> Option<bool> {
+    let addresses = [
         SocketAddr::from((Ipv4Addr::LOCALHOST, port)),
         SocketAddr::from((Ipv6Addr::LOCALHOST, port)),
     ];
-    address.iter().any(|address| {
-        let ask = || -> std::io::Result<bool> {
-            let mut stream = TcpStream::connect_timeout(address, Duration::from_millis(300))?;
+    let mut silent = false;
+    for address in addresses {
+        let ask = || -> std::io::Result<Option<bool>> {
+            let mut stream = TcpStream::connect_timeout(&address, Duration::from_millis(300))?;
             stream.set_read_timeout(Some(BLINK))?;
-            stream.set_write_timeout(Some(PATIENCE))?;
+            stream.set_write_timeout(Some(SHORT))?;
             // In one piece: a small server answers and hangs up after the first.
             let ask = format!(
                 "GET / HTTP/1.1\r\nHost: localhost:{port}\r\nAccept: text/html\r\nConnection: close\r\n\r\n"
@@ -102,7 +118,7 @@ fn shows_a_page(port: u16, cancel: &Cancel) -> bool {
             while !head.windows(4).any(|end| end == b"\r\n\r\n") {
                 // A server of another kind waits for more, and says nothing.
                 if cancel.is_cancelled() || Instant::now() > end {
-                    break;
+                    return Ok(None);
                 }
                 let count = match stream.read(&mut bytes) {
                     Err(error)
@@ -120,10 +136,15 @@ fn shows_a_page(port: u16, cancel: &Cancel) -> bool {
                     break;
                 }
             }
-            Ok(is_page(&String::from_utf8_lossy(&head)))
+            Ok(Some(is_page(&String::from_utf8_lossy(&head))))
         };
-        ask().unwrap_or(false)
-    })
+        match ask() {
+            Ok(Some(true)) => return Some(true),
+            Ok(None) => silent = true,
+            Ok(Some(false)) | Err(_) => {}
+        }
+    }
+    (!silent).then_some(false)
 }
 
 fn is_page(head: &str) -> bool {
@@ -310,12 +331,23 @@ mod tests {
         let cancel = Cancel::default();
         let (send, answer) = std::sync::mpsc::channel();
         let other = cancel.clone();
-        std::thread::spawn(move || send.send(shows_a_page(port, &other)));
+        std::thread::spawn(move || send.send(pages(&[port], PATIENCE, &other)));
         // It asked, so it waits for the answer now.
         let (_caller, _) = listener.accept().expect("a caller");
         let start = Instant::now();
         cancel.cancel();
-        assert_eq!(answer.recv_timeout(PATIENCE * 5), Ok(false));
+        assert_eq!(answer.recv_timeout(PATIENCE * 5), Ok(vec![None]));
         assert!(start.elapsed() < PATIENCE / 2, "{:?}", start.elapsed());
+    }
+
+    #[test]
+    fn servers_that_say_nothing_share_one_wait() {
+        // Each takes the question, and nobody ever answers it.
+        let silent = [(); 6].map(|()| std::net::TcpListener::bind("127.0.0.1:0").expect("a port"));
+        let ports = silent.each_ref().map(|one| one.local_addr().expect("an address").port());
+        let start = Instant::now();
+        let heard = pages(&ports, SHORT, &Cancel::default());
+        assert_eq!(heard, [None; 6], "nobody knows yet, and that is no answer");
+        assert!(start.elapsed() < SHORT * 3, "{:?}", start.elapsed());
     }
 }
