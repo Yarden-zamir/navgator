@@ -196,6 +196,7 @@ fn begin(
         // the user then, so it goes first.
         let host = start(mac);
         crate::init(&host.config(), cx);
+        super::popup::listen(&host, cx);
         super::pictures::install(Arc::clone(host.world()), &cache_folder(), cx);
         if let Err(problem) = hotkey::listen(requests) {
             // It starts a program, which can take its time.

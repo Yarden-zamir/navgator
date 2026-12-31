@@ -12,7 +12,7 @@ use objc2_foundation::{NSPoint, NSRect, NSSize};
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 use std::sync::atomic::{AtomicBool, Ordering};
 
-fn native_view(window: &Window) -> Option<Retained<NSView>> {
+pub(super) fn native_view(window: &Window) -> Option<Retained<NSView>> {
     let handle = HasWindowHandle::window_handle(window).ok()?;
     let RawWindowHandle::AppKit(handle) = handle.as_raw() else {
         return None;
@@ -22,7 +22,7 @@ fn native_view(window: &Window) -> Option<Retained<NSView>> {
     unsafe { Retained::retain(handle.ns_view.cast::<NSView>().as_ptr()) }
 }
 
-fn native_window(window: &Window) -> Option<Retained<NSWindow>> {
+pub(super) fn native_window(window: &Window) -> Option<Retained<NSWindow>> {
     native_view(window)?.window()
 }
 

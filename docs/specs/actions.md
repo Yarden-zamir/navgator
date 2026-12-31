@@ -24,3 +24,4 @@ What can be done with an item. Plugins offer actions, the user can add, hide and
 12. A failure says what did not happen and why, and offers what fixes it.
 13. A program that an action opened is no part of its run: it goes on without navgator, and nothing waits for it.
 14. An app opens without waiting: the panel goes at once, however long the app takes. (untested: it starts a real app)
+15. An action can change a setting of its own plugin. It is a change of the config like any other: it is written there, and can be undone.

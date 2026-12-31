@@ -60,6 +60,7 @@ The [engine](engine.md) is a list with previews that anything can be built with.
 | [panel](panel.md) | the window, its focus and its process |
 | [keys](keys.md) | keys inside the panel, and how they show |
 | [shortcuts](shortcuts.md) | keys and gestures in every app, and swapped keys |
+| [popup](popup.md) | a few words over all apps that go away by themselves |
 | [settings](settings.md) | the config, its page, undo and presets |
 | [user-data](user-data.md) | tags, notes, names and what else the user said |
 | [strangers](strangers.md) | what comes from others: websites, texts, pictures, addresses |
@@ -75,6 +76,7 @@ The [engine](engine.md) is a list with previews that anything can be built with.
 | [screenshots](screenshots.md) | the last pictures and films of the screen |
 | [files](files.md) | every file by its name, with and without Spotlight |
 | [other-apps](other-apps.md) | windows, menus, the pointer and pasting |
+| [keys-on-screen](keys-on-screen.md) | the keys that you press, for others to see and to test a keyboard |
 | [command-line](command-line.md) | `navgator` for the shell, scripts and agents |
 
 ### Drafts

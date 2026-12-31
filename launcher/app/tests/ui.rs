@@ -386,6 +386,7 @@ fn main() {
         std::process::exit(0);
     }
     if std::env::var_os("NAVGATOR_SPEED").is_some() {
+        steps::popup::speed();
         speed::measure(demo::many(5_000));
         std::process::exit(0);
     }

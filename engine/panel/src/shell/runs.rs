@@ -318,6 +318,12 @@ impl Shell {
                     self.ended(id, Ok(String::new()), window, cx);
                     self.jump(&text, window, cx);
                 }
+                Some(Effect::Set { name, value }) if !stopped => {
+                    let action = &task.job.action;
+                    let path = format!("plugins.{}.{name}", action.plugin);
+                    let set = self.edits.set(&action.label, &path, &value);
+                    self.ended(id, set.map(|()| String::new()), window, cx);
+                }
                 // A shell goes there itself.
                 Some(effect) if !stopped && task.job.caller.is_none() => {
                     task.state = State::Performs;
