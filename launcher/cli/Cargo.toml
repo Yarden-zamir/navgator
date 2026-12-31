@@ -12,6 +12,7 @@ navgator-core = { path = "../../engine/core" }
 navgator-mac = { path = "../../engine/mac" }
 navgator-plugins = { path = "../plugins" }
 navgator-product = { path = "../product" }
+serde = "1"
 serde_json = "1"
 
 [[bin]]

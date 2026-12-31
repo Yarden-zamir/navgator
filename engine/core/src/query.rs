@@ -34,8 +34,9 @@ pub struct Term {
 pub enum Test {
     /// `exact` asks for the words as they are, not for something like them.
     Text { text: String, exact: bool },
-    /// The item says one of these values about a key.
-    Says { key: Key, op: Op, values: Values },
+    /// The item says one of these values about a key, such as `rust|go`. There is
+    /// at least one.
+    Says { key: Key, op: Op, values: Vec<String> },
 }
 
 /// What a term asks about. Each has a word of its own in the search.
@@ -66,19 +67,6 @@ pub enum Time {
     Created,
     Opened,
     Recent,
-}
-
-/// `rust|go`: at least one.
-#[derive(Clone, Debug, PartialEq)]
-pub struct Values {
-    pub first: String,
-    pub more: Vec<String>,
-}
-
-impl Values {
-    pub fn iter(&self) -> impl Iterator<Item = &String> {
-        std::iter::once(&self.first).chain(&self.more)
-    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -225,7 +213,7 @@ impl Test {
         match key {
             // `changed:<7d`: the change is less than seven days old.
             Key::Time(time) => {
-                let times = time.of(item).zip(seconds(&values.first));
+                let times = time.of(item).zip(seconds(&values[0]));
                 return times.is_some_and(|(time, age)| match op {
                     Op::More => now.saturating_sub(time) > age,
                     _ => now.saturating_sub(time) < age,
@@ -411,12 +399,11 @@ pub(crate) fn term(text: &str) -> Option<Term> {
     };
     let value = value.replace('"', "");
     let mut values = match key.has_choices() {
-        true => value.split('|').filter(|value| !value.is_empty()).map(str::to_string).collect(),
-        false => Vec::from_iter((!value.is_empty()).then_some(value)),
-    }
-    .into_iter();
-    let values = Values { first: values.next()?, more: values.collect() };
-    Some(Term { not, test: Test::Says { key, op, values } })
+        true => value.split('|').map(str::to_string).collect(),
+        false => vec![value],
+    };
+    values.retain(|value| !value.is_empty());
+    (!values.is_empty()).then_some(Term { not, test: Test::Says { key, op, values } })
 }
 
 /// Quote what would fall apart at a space.
@@ -440,7 +427,6 @@ impl fmt::Display for Term {
                     Op::Less => "<",
                     Op::More => ">",
                 };
-                let values = values.iter().map(String::as_str).collect::<Vec<_>>();
                 write!(out, "{key}{op}{}", quoted(&values.join("|")))
             }
         }

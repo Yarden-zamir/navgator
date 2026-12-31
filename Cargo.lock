@@ -3499,9 +3499,7 @@ dependencies = [
 name = "navgator-app"
 version = "2.8.1"
 dependencies = [
- "futures",
  "gpui",
- "gpui-component",
  "gpui_platform",
  "image",
  "navgator-core",
@@ -3525,6 +3523,7 @@ dependencies = [
  "navgator-mac",
  "navgator-plugins",
  "navgator-product",
+ "serde",
  "serde_json",
  "tempfile",
 ]
@@ -3562,7 +3561,6 @@ dependencies = [
  "objc2-app-kit 0.3.2",
  "objc2-core-graphics",
  "objc2-foundation 0.3.2",
- "percent-encoding",
  "serde",
  "serde_json",
  "tempfile",
@@ -3629,7 +3627,6 @@ dependencies = [
  "navgator-product",
  "objc2 0.6.5",
  "objc2-app-kit 0.3.2",
- "objc2-core-graphics",
  "objc2-foundation 0.3.2",
  "objc2-uniform-type-identifiers",
  "percent-encoding",
