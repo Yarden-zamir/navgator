@@ -386,14 +386,7 @@ fn open(label: &str, url: &str) -> Action {
 fn file(name: &str) -> String {
     let safe = |ch: char| if ch.is_ascii_alphanumeric() { ch } else { '-' };
     let short = name.chars().take(60).map(safe).collect::<String>();
-    format!("github/{short}-{:016x}.json", hash(name))
-}
-
-/// The same in each version, for the names of files in the cache.
-pub fn hash(text: &str) -> u64 {
-    text.bytes().fold(0xcbf2_9ce4_8422_2325, |hash, byte| {
-        (hash ^ u64::from(byte)).wrapping_mul(0x0100_0000_01b3)
-    })
+    format!("github/{short}-{:016x}.json", navgator_core::world::hash(name))
 }
 
 #[cfg(test)]

@@ -27,6 +27,20 @@ pub fn themes(ui: &mut Ui) {
     ui.keys("cmd-t right enter");
     assert_eq!(ui.host.config().look.theme, "neo-brutalism");
     assert_ne!(surface(ui), before);
+    // The dialog begins with the chosen one, however its id is written.
+    ui.host
+        .write_config(&format!("[look]\ntheme = \"Console\"\n{}", crate::demo::CONFIG))
+        .expect("valid");
+    ui.settle();
+    let console = surface(ui);
+    ui.keys("cmd-t");
+    assert_eq!(surface(ui), console);
+    assert_eq!(ui.above(), "themes");
+    ui.keys("escape");
+    ui.text(">theme console");
+    let is_on = ui.with(|shell, _, cx| shell.list.read(cx).choice().map(|choice| choice.row.on));
+    assert_eq!(is_on, Some(true));
+    ui.keys("escape escape");
     // A theme that does not exist says so and still shows something.
     let text = format!("[look]\ntheme = \"nope\"\n{}", crate::demo::CONFIG);
     ui.host.write_config(&text).expect("valid");
@@ -86,7 +100,12 @@ pub fn eyes(ui: &mut Ui) {
         })
     };
     let to = |ui: &mut Ui, x: f32, y: f32| {
-        ui.cx.simulate_mouse_move(ui.window, point(px(x), px(y)), None, Modifiers::default());
+        ui.panel.cx.simulate_mouse_move(
+            ui.panel.window,
+            point(px(x), px(y)),
+            None,
+            Modifiers::default(),
+        );
         ui.settle();
     };
     to(ui, 900., 700.);
@@ -119,7 +138,7 @@ pub fn eyes(ui: &mut Ui) {
 
     for _ in 0..5 {
         let at = point(px(x), px(y));
-        ui.cx.simulate_click(ui.window, at, Modifiers::default());
+        ui.panel.cx.simulate_click(ui.panel.window, at, Modifiers::default());
     }
     assert_eq!(look(ui).0, Mood::Dizzy);
     ui.wait(Duration::from_secs(12));

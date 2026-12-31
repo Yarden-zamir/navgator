@@ -1,14 +1,12 @@
-//! Questions of the settings: what a source would bring, what a plugin brings,
-//! and why an item does not show.
+//! Questions of the settings: what a source would bring, and what a plugin
+//! brings.
 
 use super::Host;
 use crate::{
     catalog::Catalog,
     config::Source,
-    item::{Item, ItemId},
-    list::{self, HiddenReason},
+    item::Item,
     plugin::{Action, Batch, Cancel, Event, Scan, Suggestion, Values, SOURCE},
-    sync::Held,
 };
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -62,13 +60,6 @@ impl Host {
         answer: impl Fn(Event<Vec<Suggestion>>) + Send + Sync + 'static,
     ) -> Cancel {
         self.suggest(None, &Action::new(SOURCE, "", "").of(plugin), field, values, answer)
-    }
-
-    pub fn why_hidden(&self, id: &ItemId) -> Option<HiddenReason> {
-        let catalog = self.catalog();
-        let id = &catalog.get(id)?.item.id;
-        let marks = self.state.held().marks.clone();
-        list::why_hidden(&catalog, id, &marks, &self.config().rules, self.world.now())
     }
 
     /// [`Host::learn`] for the items that [`Self::brings`] asks for.

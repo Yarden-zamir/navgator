@@ -56,10 +56,13 @@ struct Seen {
     plugins: BTreeMap<PathBuf, Option<u64>>,
 }
 
+/// More than any config, list of notes or manifest has.
+const LARGEST: u64 = 256 << 20;
+
 /// `None` for a file that is not there or that nobody can read.
 fn print(path: &Path) -> Option<u64> {
     let mut hasher = DefaultHasher::new();
-    fs::read(path).ok()?.hash(&mut hasher);
+    paths::read(path, LARGEST).ok()?.hash(&mut hasher);
     Some(hasher.finish())
 }
 
@@ -145,7 +148,9 @@ fn work(
             continue;
         }
         if now.plugins != seen.plugins {
-            host.use_folder_plugins(external::discover(&config.join(FOLDER)));
+            let built_in = host.plugins().filter(|info| info.folder.is_none());
+            let taken = built_in.map(|info| info.id);
+            host.use_folder_plugins(external::discover(&config.join(FOLDER), taken));
         }
         if now.themes != seen.themes {
             host.tell(&Change::Themes);

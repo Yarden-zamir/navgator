@@ -12,13 +12,12 @@ pub(super) use save::remove;
 use super::{
     keys::{command_at, Took},
     known::AllBrings,
-    later::Later,
     trial::Trial,
     SettingsEvent,
 };
-use crate::shell::{
-    config::{entries, Edits},
-    form::{
+use crate::{
+    later::Later,
+    shell::form::{
         fields::Fields,
         filled::Filled,
         plan::Shape,
@@ -30,12 +29,14 @@ use gpui_component::input::InputState;
 use navgator_core::{
     catalog::Catalog,
     command::{Bound, Chord, Command},
-    config::{Config, UserAction},
+    config::{change::entries, Config, UserAction},
     host::Host,
     item::{Item, ItemId},
     list::{self, Matches},
+    name::ActionName,
     problem::Problem,
     rebind::Owner,
+    user,
 };
 use serde_json::{json, Map, Value};
 use std::{collections::BTreeMap, sync::Arc};
@@ -111,7 +112,6 @@ pub enum EditorEvent {
 
 pub struct Editor {
     pub(super) host: Arc<Host>,
-    edits: Edits,
     pub edit: Edit,
     pub fields: Fields,
     /// The keys that the action had.
@@ -145,7 +145,6 @@ impl EventEmitter<EditorEvent> for Editor {}
 impl Editor {
     pub fn new(
         host: Arc<Host>,
-        edits: Edits,
         edit: Edit,
         item: Option<Arc<Item>>,
         scroll: ScrollHandle,
@@ -157,7 +156,6 @@ impl Editor {
         let keys = fields.all.iter().find(|field| field.plan.shape == Shape::Keys);
         let mut editor = Self {
             host,
-            edits,
             edit,
             had: keys.map(|field| field.value.clone()).unwrap_or_default(),
             fields,
@@ -249,7 +247,8 @@ impl Editor {
             name => name,
         };
         // A new action has no id yet, and so no keys.
-        let action = Bound::Action(self.edit.text("id").unwrap_or_default().to_string());
+        let action =
+            Bound::Action(ActionName::short(user::ID, self.edit.text("id").unwrap_or_default()));
         match recorder::hear(&self.host, &self.brings, chords, &action, &name) {
             Heard::Stop => {}
             Heard::Refused(problem) => self.problem = Some(problem),
@@ -307,7 +306,8 @@ impl Filled for Editor {
             // is for all items.
             let when = when.filter(|field| !field.is_missing(cx));
             let (catalog, now) = (self.host.catalog(), self.host.world().now());
-            self.matches = when.map(|field| list::rule_matches(&catalog, &field.text(cx), now, 4));
+            self.matches =
+                when.map(|field| list::rule_matches(&catalog, &field.text(cx).into(), now, 4));
             self.try_soon(cx);
             if let Edit::Plugin(id) = &self.edit {
                 let config = self.host.config();
@@ -364,9 +364,9 @@ impl Filled for Editor {
         // What the answer said counts, not what is true by now.
         match self.looked.get(&id) {
             None => cx.emit(EditorEvent::Sources),
-            Some(entry) if entry.hidden => {
+            Some(entry) if entry.hidden.is_some() => {
                 // The word of the user is stronger than every rule.
-                match self.edits.hide(&format!("Always show {name}"), &id, Some(false)) {
+                match self.host.hide(&format!("Always show {name}"), &id, Some(false)) {
                     Ok(()) => self.say(format!("{name} shows from now on"), cx),
                     Err(problem) => self.problem = Some(problem),
                 }

@@ -1,0 +1,3 @@
+disallowed-methods = [
+    { path = "std::os::unix::process::CommandExt::pre_exec", reason = "code of ours in the new process makes each start copy the whole app first" },
+]

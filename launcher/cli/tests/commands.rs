@@ -63,7 +63,9 @@ impl Home {
             .env("HOME", self.0.path())
             .env("PATH", format!("{home}:{}:/usr/bin:/bin", bin.display()))
             .env("GIT_CONFIG_GLOBAL", "/dev/null")
-            .env("GIT_CONFIG_NOSYSTEM", "1");
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            // Never the clipboard of the user.
+            .env("NAVGATOR_CLIPBOARD", self.path("clipboard"));
         command
     }
     fn exec(&self, args: &str) -> Output {
@@ -95,6 +97,10 @@ impl Home {
         self.write(program, "#!/bin/sh\nprintf '%s\\n' \"$@\" > \"$HOME/args\"\n/bin/cat > \"$HOME/input\"\necho active\n");
         fs::set_permissions(self.path(program), fs::Permissions::from_mode(0o755)).unwrap()
     }
+    /// What went to the clipboard: each type with its text.
+    fn clipboard(&self) -> Value {
+        serde_json::from_str(&self.read("clipboard")).unwrap()
+    }
     /// The app, which gives these answers and tells what it was asked.
     fn app(&self, answers: Vec<Value>) -> thread::JoinHandle<Vec<Value>> {
         fs::create_dir(self.path("cache")).unwrap();
@@ -124,12 +130,33 @@ fn config_edits_preserve_comments_and_defaults() {
     h.ok("config set look.size 14");
     let before = h.read(CONFIG);
     assert!(before.contains("14 # keep"), "{before}");
+    // A default needs no words.
+    for (set, has) in [
+        ("look.density roomy", true),
+        ("look.density normal", false),
+        ("list.group true", true),
+        ("list.group false", false),
+    ] {
+        h.ok(&format!("config set {set}"));
+        let (path, value) = set.split_once(' ').unwrap();
+        assert_eq!(h.json(&format!("config get {path}")).to_string().trim_matches('"'), value);
+        let name = path.split_once('.').unwrap().1;
+        assert_eq!(h.read(CONFIG).contains(name), has, "{set}");
+    }
+    assert_eq!(before, h.read(CONFIG));
     h.fails("config set look.density unknown");
     h.fails("source remove 0");
     assert_eq!(before, h.read(CONFIG));
     assert_eq!(h.json("config get look.size"), 14.0);
     assert!(h.json("config schema").is_object());
     h.ok("config check");
+    // What loads and does nothing is only a warning.
+    let quiet = h.exec("config check");
+    assert!(quiet.stderr.is_empty(), "{}", said(&quiet));
+    h.write(CONFIG, "[app]\nhotkey = \"banana\"\n[[sources]]\nplugin = \"gone\"\n");
+    let warned = h.exec("config check");
+    assert!(warned.status.success() && warned.stdout == b"OK\n", "{}", said(&warned));
+    assert!(said(&warned).contains("banana") && said(&warned).contains("gone"));
     h.write(CONFIG, "");
     let count = h.json("rule list").as_array().unwrap().len();
     h.ok("rule add kind:host boost=4");
@@ -138,6 +165,30 @@ fn config_edits_preserve_comments_and_defaults() {
         h.ok("rule remove 1");
     }
     assert_eq!(h.json("rule list"), json!([]));
+    // Each comment stays with its row, whichever way the rows are written.
+    let tables = "[[rules]] # one\nwhen = \"#a\"\nhide = true # why\n\n# two\n[[rules]]\nwhen = \"#b\"\nhide = true\n";
+    let inline = "rules = [\n  { when = \"#a\", hide = true }, # why\n  # two\n  { when = \"#b\", hide = true },\n]\n";
+    for text in [tables, inline] {
+        h.write(CONFIG, text);
+        h.ok("rule add '#c' boost=2 tags='[\"x\"]'");
+        let more = h.read(CONFIG);
+        assert!(more.contains("# why") && more.contains("# two"), "{more}");
+        assert_eq!(h.json("rule list")[2]["tags"], json!(["x"]));
+        h.ok("rule remove 1");
+        let less = h.read(CONFIG);
+        assert!(!less.contains("# why") && less.contains("# two"), "{less}");
+        h.ok("rule remove 2");
+        assert_eq!(h.json("rule list").as_array().unwrap().len(), 1);
+    }
+    for (args, says) in [
+        ("config set look.size.x 1", "expected a table in key path"),
+        ("config set look..size 1", "empty key"),
+        ("config set rules 1", ""),
+    ] {
+        h.write(CONFIG, "[look]\nsize = 12\n");
+        assert!(h.fails(args).contains(says), "{args}");
+    }
+    assert!(h.fails("config set look 1").contains("cannot replace a whole table"));
     // Tables in one line, too.
     h.write(CONFIG, "sources = []\nplugins = {}\nlook = { theme = \"quiet\", size = 12 } # keep\n");
     h.ok("config set look.theme console");
@@ -293,7 +344,6 @@ fn words_that_look_like_options_stay_words() {
 fn fleet_never_uses_real_ssh() {
     let h = Home::new();
     h.fake("ssh");
-    h.fake("pbcopy");
     let fleet = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins/ssh-fleet");
     // A plugin can be a link to its folder.
     fs::create_dir_all(h.path("config/plugins")).unwrap();
@@ -326,7 +376,7 @@ fn fleet_never_uses_real_ssh() {
     assert!(h.read("args").contains("127.0.0.1:9000:localhost:80"));
     h.fails("run ssh:acorn tunnel remote=65536");
     h.ok("run ssh:acorn copy");
-    assert_eq!(h.read("input"), "acorn");
+    assert_eq!(h.clipboard(), json!({ "public.utf8-plain-text": "acorn" }));
     h.ok("run - ssh-fleet:add host=lantern environment=dev");
     h.fails("run ssh:acorn add host=lantern environment=dev");
     h.fails("run ssh:acorn add host=-bad environment=dev");
@@ -445,6 +495,46 @@ fn a_yes_answers_only_the_question_of_the_action_that_was_started() {
     let values: Value = serde_json::from_slice(&out.stdout).unwrap();
     assert_eq!(values, json!({"target": "the ferry's"}));
     assert_eq!(h.read("ones"), "1");
+}
+
+// spec: docs/specs/actions.md#2
+// spec: docs/specs/command-line.md#3
+#[test]
+fn what_needs_a_folder_gets_one_first() {
+    let script = r#"require "json"
+request = JSON.parse(STDIN.readline)
+if request["ask"] == "scan"
+  puts JSON.generate(put: [{id: "acorn:pull", kind: "pull", name: "Moon", on: ["branch:gone"]}])
+  puts JSON.generate("complete")
+else
+  action = request["action"]
+  File.write(File.join(ENV["HOME"], "ran"), [action, request["item"]["path"]].join(" ") + "\n", mode: "a")
+  made = {say: "Made it", select: "path:/c/moon"}
+  puts JSON.generate(finished: action == "make" ? made : {say: "Opened it"})
+end
+"#;
+    for asks in [false, true] {
+        let h = Home::new();
+        h.acorn();
+        let confirm = if asks { "confirm = \"Open it?\"\n" } else { "" };
+        let make = "[[actions]]\nid = \"make\"\nlabel = \"New worktree\"\ngives = true\n";
+        let edit =
+            format!("[[actions]]\nid = \"edit\"\nlabel = \"Edit\"\nfolder = true\n{confirm}");
+        h.write(MANIFEST, format!("{}\n{make}{edit}", h.read(MANIFEST)));
+        h.write(MAIN, script);
+        let out = h.exec("run acorn:pull edit --yes");
+        let text = said(&out);
+        if asks {
+            // The yes came before there was a folder to open.
+            assert!(!out.status.success() && text.contains("Open it?"), "{text}");
+            assert!(text.contains("navgator run --yes path:/c/moon acorn:edit"), "{text}");
+            assert_eq!(h.read("ran"), "make \n");
+        } else {
+            assert!(out.status.success() && text.contains("Made it"), "{text}");
+            assert_eq!(String::from_utf8_lossy(&out.stdout), "Opened it\n");
+            assert_eq!(h.read("ran"), "make \nedit /c/moon\n");
+        }
+    }
 }
 
 // spec: docs/specs/actions.md#6
@@ -601,11 +691,53 @@ fn a_program_of_its_own_reads_a_picture() {
     assert!(!out.status.success() && out.stdout.is_empty() && !said(&out).is_empty());
 }
 
+// spec: docs/specs/command-line.md#11
+#[test]
+fn a_name_of_a_stranger_cannot_control_the_terminal() {
+    let home = Home::new();
+    home.acorn();
+    let name = r"\u001b]0;owned\u0007re\u009b2Jef";
+    let item = format!(r#"{{"id":"acorn:acorn","kind":"x","name":"{name}"}}"#);
+    let script = format!("echo '{{\"put\":[{item}]}}'\necho '\"complete\"'\n");
+    home.write("config/plugins/acorn/say.sh", script);
+    let manifest = home.read("config/plugins/acorn/plugin.toml");
+    let run = manifest.lines().find(|line| line.starts_with("run")).unwrap();
+    let ours = manifest.replace(run, "run = [\"sh\", \"say.sh\"]");
+    home.write("config/plugins/acorn/plugin.toml", &ours);
+    let controls = |text: &str| text.contains(|sign: char| sign.is_control() && sign != '\t');
+    let list = home.ok("list");
+    assert!(list.contains("ef") && !controls(&list), "{list:?}");
+    assert!(!controls(&home.ok("list --tsv")));
+    // For a program each letter counts, and JSON can say it without the sign.
+    let all = home.ok("list --json");
+    assert!(!controls(&all), "{all:?}");
+    let exact = serde_json::from_str::<String>(&format!("\"{name}\"")).unwrap();
+    assert_eq!(serde_json::from_str::<Value>(&all).unwrap()[0]["name"], exact.as_str());
+    // A message on the error output, from a source that fails.
+    let bad = format!(r#"{{"failed":{{"title":"{name}"}}}}"#);
+    home.write("config/plugins/acorn/say.sh", format!("echo '{bad}'\n"));
+    let said = home.fails("list --fresh");
+    assert!(said.contains("ef") && !controls(&said.replace('\n', "")), "{said:?}");
+}
+
+// spec: docs/specs/clipboard.md#14
+#[test]
+fn a_new_password_is_copied_with_the_mark_of_a_secret() {
+    let home = Home::new();
+    home.write(CONFIG, "[[sources]]\nplugin = \"generator\"\n");
+    let out = home.exec("run generator:hex copy");
+    assert!(out.status.success(), "{}", said(&out));
+    let all = home.clipboard();
+    let secret = all["public.utf8-plain-text"].as_str().unwrap();
+    assert_eq!(secret.len(), 64);
+    assert_eq!(all["org.nspasteboard.ConcealedType"], "", "a history would keep it");
+    assert!(!said(&out).contains(secret) && out.stdout.is_empty());
+}
+
 // spec: docs/specs/picture-text.md#3,7
 #[test]
 fn the_command_copies_the_text_of_a_picture_and_never_lists_it() {
     let home = Home::new();
-    home.fake("pbcopy");
     home.write(
         CONFIG,
         "[[sources]]\nplugin = \"screenshots\"\n[plugins.screenshots]\ntext = false\n",
@@ -615,7 +747,7 @@ fn the_command_copies_the_text_of_a_picture_and_never_lists_it() {
     assert!(home.shell(mark).status().unwrap().success());
     let id = format!("path:{}", home.path("Desktop/tide.bmp").display());
     home.ok(&format!("run '{id}' copy-text"));
-    assert!(home.read("input").to_uppercase().contains("TIDE"), "{}", home.read("input"));
+    assert!(home.read("clipboard").to_uppercase().contains("TIDE"), "{}", home.read("clipboard"));
     assert!(!home.path("user/screenshots").exists(), "it kept nothing");
 
     // Kept by the app, and still not for others.

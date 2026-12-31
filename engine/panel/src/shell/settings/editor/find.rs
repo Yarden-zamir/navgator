@@ -4,9 +4,10 @@ use super::{Edit, Editor};
 use crate::shell::form::{plan::Shape, VALUES};
 use gpui::Context;
 use navgator_core::{
+    catalog::Hidden,
     host::Host,
     item::Item,
-    list::{self, HiddenReason},
+    list,
     plugin::{Event, Suggestion, Values},
     user,
 };
@@ -89,17 +90,18 @@ impl Editor {
             let lower = name.to_lowercase();
             let fits = words.iter().all(|word| lower.contains(word));
             // Without a name, only what is hidden is worth a line.
-            (fits && (entry.hidden || !words.is_empty())).then_some((entry, name))
+            (fits && (entry.hidden.is_some() || !words.is_empty())).then_some((entry, name))
         });
         let mut named = named.collect::<Vec<_>>();
-        named.sort_by_key(|(entry, _)| !entry.hidden);
+        named.sort_by_key(|(entry, _)| entry.hidden.is_none());
         let found = named.into_iter().take(SHOWN).map(|(entry, name)| {
             let id = &entry.item.id;
-            let about = match self.host.why_hidden(id).filter(|_| entry.hidden) {
-                Some(HiddenReason::Rule { when, .. }) => format!("the rule {when}"),
-                Some(HiddenReason::UserMark) => "you hid it".to_string(),
-                Some(HiddenReason::Below(above)) => format!("{above} is hidden"),
-                None if entry.hidden => String::new(),
+            let about = match &entry.hidden {
+                Some(Hidden::Rule(when)) => format!("the rule {when}"),
+                Some(Hidden::ByUser) => "you hid it".to_string(),
+                Some(Hidden::Below(above)) => {
+                    format!("{} is hidden", self.looked.entries[*above].item.name)
+                }
                 None => match entry.item.above.last() {
                     Some(above) => format!("it shows, inside {above}"),
                     None => "it shows".to_string(),

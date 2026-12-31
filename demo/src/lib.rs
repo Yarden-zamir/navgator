@@ -42,12 +42,8 @@ impl Plugin for Demo {
         }
     }
 
-    fn scan(&self, scan: &Scan, sink: Sink<Batch>) {
-        if scan.search.is_none() {
-            sink.put(Batch::Put(self.items.clone()));
-            sink.put(Batch::Complete);
-        }
-        sink.done(Ok(()));
+    fn scan(&self, _: &Scan, sink: Sink<Batch>) {
+        sink.list(Ok(self.items.clone()));
     }
 
     fn tabs(&self, _item: &Item) -> Vec<Tab> {

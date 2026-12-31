@@ -8,7 +8,7 @@ use super::{
     Page, SettingsEvent,
 };
 use crate::{
-    platform,
+    platform, setting,
     shell::form::words::{bytes, join_words},
 };
 use gpui::{Context, SharedString, Window};
@@ -70,12 +70,7 @@ impl Page {
                         .collect(),
                 )),
         );
-        parts.row(
-            Row::new("app.hide_on_blur", "Hide when another window takes the keyboard")
-                .about("The panel is not the key window any more (app.hide_on_blur)")
-                .words("blur focus")
-                .toggle(app.hide_on_blur),
-        );
+        parts.row(Row::setting(&setting::HIDE, &self.host.config()));
         let product = self.host.world().product();
         if let Some(on) = platform::starts_at_login(product) {
             let turn = act(move |page, cx| {

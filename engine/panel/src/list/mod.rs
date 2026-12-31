@@ -25,7 +25,6 @@ use navgator_core::{
     item::{flag, kind, Item, ItemId},
     list::{Ask, ItemRow, Row, View},
     plugin::{Action, Kind},
-    theme::Theme,
 };
 use std::{
     collections::{BTreeSet, HashMap},
@@ -97,7 +96,6 @@ pub struct ListPane {
     touched: bool,
     /// Grows with each thing that the user types, selects or folds.
     pub deeds: u64,
-    pub themes: Vec<Theme>,
     pub scroll: UniformListScrollHandle,
     pub focused: bool,
     pub busy: bool,
@@ -147,7 +145,6 @@ impl ListPane {
             hovered: None,
             touched: false,
             deeds: 0,
-            themes: Vec::new(),
             scroll: UniformListScrollHandle::new(),
             focused: true,
             busy: false,
@@ -254,7 +251,7 @@ impl ListPane {
         if let Some(text) = self.search.read(cx).command() {
             let (config, item) = (self.host.config(), self.acting.clone());
             self.choices =
-                choice::commands(&config, &self.themes, &self.actions, item, Ui::get(cx));
+                choice::commands(&config, &self.host.themes(), &self.actions, item, Ui::get(cx));
             self.lines = choice::find(&self.choices, text).into_iter().map(Line::Choice).collect();
             self.at = self.at.min(self.lines.len().saturating_sub(1));
             self.show_row(ScrollStrategy::Center);
@@ -420,7 +417,8 @@ impl ListPane {
         }
         let is_copy = |at: &usize| self.is_copy(*at);
         row.because.filter(is_copy).or_else(|| {
-            let shows = |at: &usize| entry.hidden || !self.catalog.entries[*at].hidden;
+            let shows =
+                |at: &usize| entry.hidden.is_some() || self.catalog.entries[*at].hidden.is_none();
             let copies = entry.children.iter().copied().filter(is_copy).filter(shows);
             let last = copies.max_by_key(|at| self.item_of(*at).recent());
             last.filter(|_| entry.item.is(flag::HOLLOW))

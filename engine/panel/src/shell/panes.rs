@@ -1,16 +1,16 @@
 //! The panes: the list and the two rows of previews. What is selected, who has
 //! the keyboard, and the search that goes beyond the lists.
 
-use super::{runs::is_same, Job, Lead, Overlay, PaneId, Shell};
+use super::{Lead, Overlay, PaneId, Shell};
 use crate::{
     list::{ListEvent, ListPane},
     preview::{PreviewEvent, PreviewPane},
 };
 use gpui::{App, Context, Entity, Focusable, Task, Window};
 use navgator_core::{
+    flow::Job,
     item::{Item, ItemId},
     plugin::{Action, Effect},
-    query::{Query, Term, Test},
 };
 use std::{sync::Arc, time::Duration};
 
@@ -20,10 +20,6 @@ const PATIENCE: Duration = Duration::from_secs(4);
 const SETTLED: Duration = Duration::from_millis(300);
 /// Wait this long after the last letter.
 const TYPED: Duration = Duration::from_millis(300);
-/// So many results need no others from the sources.
-const ENOUGH: usize = 8;
-/// Fewer letters say too little for a search beyond the lists.
-const SHORTEST: usize = 3;
 
 impl Shell {
     pub(super) fn on_list(
@@ -64,9 +60,13 @@ impl Shell {
                     self.focus(*next, window, cx);
                 }
             }
-            PreviewEvent::Moved(moved, said) => {
+            PreviewEvent::Moved(moved) => {
                 if let Some(item) = from.read(cx).item.clone() {
-                    self.set_toast(format!("{said} for"), Lead::Moved(moved.clone(), item), cx);
+                    self.set_toast(
+                        format!("{} for", moved.what),
+                        Lead::Moved(moved.clone(), item),
+                        cx,
+                    );
                 }
             }
             PreviewEvent::Rows => {
@@ -163,7 +163,7 @@ impl Shell {
         let settled = self.settle.as_ref().is_some_and(Task::is_ready);
         let add = |have: &mut Vec<Action>, mut now: Vec<Action>| {
             if settled {
-                now.retain(|one| !have.iter().any(|old| is_same(old, one)));
+                now.retain(|one| !have.iter().any(|old| old.is(one)));
                 have.append(&mut now);
             } else {
                 *have = now;
@@ -399,27 +399,10 @@ impl Shell {
             self.live_later = !text.is_empty();
             return;
         }
-        let query = Query::parse(&text);
-        let letters = query.words().collect::<Vec<_>>().join(" ").chars().count();
-        // An owner is enough: the sources know what else they have.
-        let owner =
-            |term: &Term| !term.not && matches!(&term.test, Test::Says { key, .. } if key == "@");
-        // So is a source: `in:emoji` shows all of them.
-        let source =
-            |term: &Term| !term.not && matches!(&term.test, Test::Says { key, .. } if key == "in:");
-        let asks =
-            letters >= SHORTEST || query.terms.iter().any(|term| owner(term) || source(term));
-        // What a plugin looks up only now is a question of its own. The rest of
-        // the words would lead others astray.
-        let parts = query.terms.iter().map(|term| term.to_string());
-        let changes = parts.into_iter().find(|part| self.host.is_on_request(part));
         self.live = Some(cx.spawn(async move |this, cx| {
             cx.background_executor().timer(TYPED).await;
             let _ = this.update(cx, |this, cx| {
-                let few = this.list.read(cx).found_here() < ENOUGH;
-                let far = few || changes.is_some();
-                let text = changes.or(asks.then_some(text)).unwrap_or_default();
-                this.host.search_in(&text, far);
+                this.host.look_beyond(&text, this.list.read(cx).found_here());
                 this.list.update(cx, |list, cx| list.refresh(cx));
             });
         }));

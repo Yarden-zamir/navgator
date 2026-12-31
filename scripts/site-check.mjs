@@ -3,6 +3,8 @@
 //   scripts/build-site.sh
 //   npm install --prefix <folder> playwright-core
 //   node scripts/site-check.mjs <folder> [folder for screenshots]
+//
+// NO_GPU=1 draws without the GPU, as site.yml does at GitHub.
 import assert from "node:assert/strict";
 import { mkdirSync } from "node:fs";
 import { createRequire } from "node:module";
@@ -15,9 +17,14 @@ if (shots) mkdirSync(shots, { recursive: true });
 // SITE=https://... checks a page that is online.
 const online = process.env.SITE && new URL("/", process.env.SITE).href;
 const server = online ? { address: online, close() {} } : await serve();
+// A Linux runner has no GPU, so Chrome draws WebGL by itself there. That is slow.
+const gpu = process.platform === "darwin" && !process.env.NO_GPU;
+const load = { timeout: gpu ? 40_000 : 120_000 };
 const browser = await chromium.launch({
   channel: "chrome",
-  args: ["--enable-unsafe-webgpu", "--enable-gpu", ...(process.platform === "darwin" ? ["--use-angle=metal"] : [])],
+  args: gpu
+    ? ["--enable-unsafe-webgpu", "--enable-gpu", "--use-angle=metal"]
+    : ["--disable-gpu", "--use-angle=swiftshader", "--enable-unsafe-swiftshader"],
 });
 
 async function visit(name, options, steps) {
@@ -54,10 +61,21 @@ async function visit(name, options, steps) {
   }
 }
 
-const started = (page) => page.waitForSelector("#sets:not([hidden])", { timeout: 40_000 });
+const started = (page) => page.waitForSelector("#sets:not([hidden])", load);
 const demo = (page, run) => page.frames()[1].evaluate(run);
 const config = (page) => demo(page, () => window.navgator.config());
 const settle = (page) => page.waitForTimeout(700);
+/** Without a GPU, an answer can take longer than `settle` waits. */
+async function soon(look) {
+  for (let left = 40; ; left--) {
+    try {
+      return await look();
+    } catch (error) {
+      if (!left) throw error;
+      await new Promise((done) => setTimeout(done, 250));
+    }
+  }
+}
 
 const checks = [
   ["desktop", {}, async (page, shot) => {
@@ -86,7 +104,7 @@ const checks = [
     await settle(page);
     await page.keyboard.press("Escape");
     await settle(page);
-    assert.equal(await page.evaluate(() => document.activeElement.id), "leave");
+    await soon(async () => assert.equal(await page.evaluate(() => document.activeElement.id), "leave"));
   }],
   ["themes", {}, async (page, shot) => {
     const canvas = () => page.evaluate(() => getComputedStyle(document.body).backgroundColor);
@@ -99,31 +117,31 @@ const checks = [
     await page.click("label[for=mode-dark]");
     await page.click("label[for=theme-console]");
     await settle(page);
-    assert.match(await config(page), /theme = "console"[^[]*mode = "dark"/);
+    await soon(async () => assert.match(await config(page), /theme = "console"[^[]*mode = "dark"/));
     await shot("console");
     // And the other way round.
     await page.click("#config summary");
     await page.fill("#toml", (await config(page)).replace('"console"', '"catppuccin"'));
     await settle(page);
-    assert(await page.isChecked("#theme-catppuccin"));
+    await soon(async () => assert(await page.isChecked("#theme-catppuccin")));
     await page.fill("#toml", "[look");
     await settle(page);
-    assert.match(await page.textContent("#wrong"), /mistake/);
+    await soon(async () => assert.match(await page.textContent("#wrong"), /mistake/));
     await shot("mistake");
   }],
   ["look while it loads", {}, async (page) => {
-    let load;
-    const chosen = new Promise((then) => (load = then));
+    let go;
+    const chosen = new Promise((then) => (go = then));
     await page.route("**/*.wasm.gz", async (route) => (await chosen, route.continue()));
     await page.click("label[for=theme-quiet]");
     await page.click("#start");
     await page.waitForSelector("#demo iframe");
     await page.click("label[for=theme-console]");
     await page.click("label[for=mode-dark]");
-    load();
+    go();
     await started(page);
     await settle(page);
-    assert.match(await config(page), /theme = "console"[^[]*mode = "dark"/);
+    await soon(async () => assert.match(await config(page), /theme = "console"[^[]*mode = "dark"/));
     assert(await page.isChecked("#theme-console") && await page.isChecked("#mode-dark"));
   }],
   ["eyes", {}, async (page, shot) => {
@@ -149,23 +167,23 @@ const checks = [
     await page.click("#servers .needs");
     await started(page);
     await page.waitForTimeout(1500);
-    assert.match(await config(page), /plugin = "fleet"/);
+    await soon(async () => assert.match(await config(page), /plugin = "fleet"/));
     await shot("servers");
     await page.click('td [data-search="#maps"]');
     await settle(page);
-    assert.match(await config(page), /plugin = "folders"/, "a search for projects brings them back");
+    await soon(async () => assert.match(await config(page), /plugin = "folders"/, "a search for projects brings them back"));
     await shot("rule");
   }],
   ["dark", { colorScheme: "dark" }, (_, shot) => shot("whole", true)],
   ["phone", { viewport: { width: 390, height: 844 }, hasTouch: true }, async (page, shot) => {
     await shot("whole", true);
     await page.click("#start");
-    await page.waitForFunction(() => performance.getEntriesByName("shown").length, null, { timeout: 40_000 });
+    await page.waitForFunction(() => performance.getEntriesByName("shown").length, null, load);
     await page.waitForTimeout(1500);
     await shot("demo");
     await page.goBack();
     await page.click("#servers .needs");
-    await page.waitForFunction(() => window.navgator?.config().includes('plugin = "fleet"'), null, { timeout: 40_000 });
+    await page.waitForFunction(() => window.navgator?.config().includes('plugin = "fleet"'), null, load);
   }],
   ["phone-dark", { viewport: { width: 390, height: 844 }, colorScheme: "dark" }, (_, shot) => shot("whole", true)],
   ["no-script", { javaScriptEnabled: false }, async (page, shot) => {
@@ -179,7 +197,7 @@ try {
   const run = async () => {
     for (let check = checks.shift(); check; check = checks.shift()) await visit(...check);
   };
-  await Promise.all([run(), run(), run()]);
+  await Promise.all(gpu ? [run(), run(), run()] : [run()]);
 } finally {
   await browser.close();
   server.close();

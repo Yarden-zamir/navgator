@@ -114,22 +114,9 @@ rm -rf "$target"
 mv "$bundle" "$target"
 echo "Installed $target ($version)"
 
-agent="$HOME/Library/LaunchAgents/com.yarden-zamir.navgator.plist"
 if $login; then
-    mkdir -p "$(dirname "$agent")"
-    # plutil writes the XML, so the folder can have any name. The old file stays
-    # until the new one is whole.
-    new="$stage/agent.plist"
-    /usr/bin/plutil -create xml1 "$new"
-    /usr/bin/plutil -insert Label -string com.yarden-zamir.navgator "$new"
-    /usr/bin/plutil -insert ProgramArguments -array "$new"
-    for word in /usr/bin/open -g "$target" --args start; do
-        /usr/bin/plutil -insert ProgramArguments -string "$word" -append "$new"
-    done
-    /usr/bin/plutil -insert RunAtLoad -bool true "$new"
-    /usr/bin/plutil -insert LimitLoadToSessionType -string Aqua "$new"
-    mv "$new" "$agent"
-    echo "Starts at login: $agent"
+    "$target/Contents/MacOS/navgator-app" login on
+    echo "Starts at login"
 fi
 if $start; then
     /usr/bin/open "$target"

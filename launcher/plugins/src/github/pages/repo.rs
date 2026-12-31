@@ -2,10 +2,7 @@
 
 use super::*;
 use crate::{
-    github::{
-        api::hash,
-        readme::{encode, Readme},
-    },
+    github::readme::{encode, Readme},
     paths,
     web::address,
 };
@@ -53,7 +50,7 @@ impl Desk<'_> {
         if let [Some(repo), Some(readme)] = &answers {
             let readme = Readme::read(readme).filter(|_| repo["private"] == true);
             if readme.is_some_and(|readme| pictures.fetch(&readme, self)) {
-                self.sink.put(doc(&answers).expect("there is always a page"));
+                self.out.put(doc(&answers).expect("there is always a page"));
             }
         }
         Ok(())
@@ -138,7 +135,7 @@ impl Pictures<'_> {
     fn file(&self, path: &str) -> PathBuf {
         let end = path.rsplit('/').next().unwrap_or(path);
         let end = end.replace(|ch: char| !ch.is_ascii_alphanumeric() && ch != '.', "-");
-        self.folder.join(format!("{:016x}-{end}", hash(path)))
+        self.folder.join(format!("{:016x}-{end}", navgator_core::world::hash(path)))
     }
 
     /// Get the pictures that are missing or old. A picture that does not come
@@ -157,7 +154,7 @@ impl Pictures<'_> {
             let one = next.held().next();
             let Some((file, path)) = one else { return };
             let ask = format!("{}/contents/{}", self.path, encode(&path));
-            let Ok(bytes) = desk.api.about("No picture", &desk.sink.cancel).bytes(&ask) else {
+            let Ok(bytes) = desk.api.about("No picture", &desk.out.cancel).bytes(&ask) else {
                 continue;
             };
             if fs::read(&file).is_ok_and(|have| have == bytes) {

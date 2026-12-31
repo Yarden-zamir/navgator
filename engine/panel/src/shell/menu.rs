@@ -2,7 +2,6 @@
 //! actions, which can also be changed there.
 
 use super::{
-    runs::is_same,
     settings::{Edit, Editor, EditorEvent, SettingsEvent},
     Overlay, Shell,
 };
@@ -397,7 +396,7 @@ impl Shell {
                     Pick::Does(Does::Action(action, _)) => Some(action),
                     _ => None,
                 });
-                let before = shown.take_while(|one| !is_same(one, &action)).last();
+                let before = shown.take_while(|one| !one.is(&action)).last();
                 let rank = before.map_or(action.rank + 10, |one| one.rank + 1);
                 let what = "Order of the actions";
                 self.override_action(what, &action, |one| one.rank = Some(rank), cx);
@@ -413,8 +412,8 @@ impl Shell {
         change: impl FnOnce(&mut ActionOverride),
         cx: &mut Context<Self>,
     ) {
-        let key = format!("{}:{}", action.plugin, action.id);
-        let result = self.edits.adjust(what, "action_overrides", |config: &Config| {
+        let key = action.name().to_string();
+        let result = self.host.adjust(what, "action_overrides", |config: &Config| {
             let mut all = config.action_overrides.clone();
             let one = all.entry(key.clone()).or_default();
             change(one);
@@ -430,10 +429,10 @@ impl Shell {
     /// new one.
     fn edit_action(&mut self, id: Option<&str>, window: &mut Window, cx: &mut Context<Self>) {
         let edit = Edit::action(&self.host.config(), id);
-        let (host, edits) = (Arc::clone(&self.host), self.edits.clone());
+        let host = Arc::clone(&self.host);
         let Some(acting) = self.menu().and_then(|menu| menu.acting.as_mut()) else { return };
         let (item, scroll) = (Some(Arc::clone(&acting.item)), acting.scroll.clone());
-        let editor = cx.new(|cx| Editor::new(host, edits, edit, item, scroll, window, cx));
+        let editor = cx.new(|cx| Editor::new(host, edit, item, scroll, window, cx));
         // They stand in the footer of the dialog.
         editor.update(cx, |editor, _| editor.has_buttons = false);
         let events = cx.subscribe_in(&editor, window, Self::on_action_editor);

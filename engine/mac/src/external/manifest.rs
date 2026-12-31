@@ -3,8 +3,8 @@ use navgator_core::{
     config,
     item::{Icon, Item},
     plugin::{Action, Info, Kind, Outlook, Tab, Values, PROTOCOL},
-    query::Query,
-    starter::valid_id,
+    query::Filter,
+    starter::{is_reserved, valid_id},
     user::fill,
 };
 use serde::{Deserialize, Deserializer};
@@ -52,15 +52,11 @@ fn icon<'de, D: Deserializer<'de>>(d: D) -> Result<Option<Icon>, D::Error> {
     }
 }
 
-fn query<'de, D: Deserializer<'de>>(d: D) -> Result<Query, D::Error> {
-    String::deserialize(d).map(|s| Query::parse(&s))
-}
-
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct Entry<T> {
-    #[serde(default, deserialize_with = "query")]
-    when: Query,
+    #[serde(default)]
+    when: Filter,
     /// Only for something to create: what comes of it.
     result: Option<String>,
     #[serde(flatten)]
@@ -72,7 +68,9 @@ pub(super) fn fitting<'a, T: Clone + 'a>(
     entries: impl IntoIterator<Item = &'a Entry<T>>,
     item: Option<&Item>,
 ) -> Vec<T> {
-    let fits = |when: &Query| when.is_empty() || item.is_some_and(|item| when.matches(item, now()));
+    let fits = |when: &Filter| {
+        when.query().is_empty() || item.is_some_and(|item| when.matches(item, now()))
+    };
     let entries = entries.into_iter().filter(|entry| fits(&entry.when));
     entries.map(|entry| entry.value.clone()).collect()
 }
@@ -97,6 +95,9 @@ impl Manifest {
             || m.timeout_ms == 0
         {
             return Err("provide an id, name, command and positive timeout_ms".into());
+        }
+        if is_reserved(&m.id) {
+            return Err(format!("the app has the id {:?} for itself", m.id));
         }
         let mut results = m.previews.iter().map(|tab| &tab.result);
         if results.any(Option::is_some) || m.actions.iter().any(|action| action.result.is_some()) {

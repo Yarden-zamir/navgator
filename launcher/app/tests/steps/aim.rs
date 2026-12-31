@@ -86,12 +86,12 @@ pub fn search_keeps(ui: &mut Ui) {
 pub fn pick_is_safe(ui: &mut Ui) {
     let sink = ui.slow();
     let wait = ui.ask(|answer| Request::Pick { text: "kettle".to_string(), answer });
-    ui.end(&sink, Outcome::default());
+    ui.end(sink, Outcome::default());
     assert!(ui.visible(), "the shell still waits for a path");
     assert_eq!(ui.query(), "kettle");
     // So does one that began while it waits.
     let sink = ui.slow();
-    ui.end(&sink, Outcome::default());
+    ui.end(sink, Outcome::default());
     assert!(ui.visible());
     ui.keys("enter");
     assert_eq!(wait.recv(), Ok(Reply::Picked("/code/acorn/kettle".to_string())));
@@ -118,7 +118,7 @@ pub fn changed_action_asks(ui: &mut Ui) {
     assert!(ui.toast().contains("changed"), "{}", ui.toast());
     // Other changes of the config leave a question alone.
     ui.keys("cmd-k enter");
-    ui.host.set_config("look.size", &15.into()).expect("it saves");
+    ui.host.set("look.size", "look.size", &15.into()).expect("it saves");
     ui.settle();
     assert_eq!(ui.above(), "confirm");
     ui.keys("enter");

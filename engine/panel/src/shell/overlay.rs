@@ -1,10 +1,11 @@
 //! What can lie above the panes, and how it opens and closes.
 
-use super::{runs::Job, Form, Menu, Page, Presets, Shell};
+use super::{Form, Menu, Page, Presets, Question, Shell};
 use gpui::{point, px, App, Context, Entity, Window};
 use gpui_component::input::InputState;
 use navgator_core::{
     command::{Chord, Command},
+    flow::Job,
     item::Item,
     problem::Problem,
 };
@@ -25,11 +26,11 @@ pub struct Failure {
 
 pub enum Overlay {
     Menu(Box<Menu>),
-    /// The theme at this place in `Shell::themes` shows on the whole app.
-    Themes(usize),
+    /// The theme with this id shows on the whole app.
+    Themes(String),
     Form(Box<Form>),
     /// Ask before something that cannot be undone.
-    Confirm(Vec<Job>),
+    Confirm(Question),
     /// The run with this number.
     Progress(u64),
     Problem(Failure),
@@ -57,6 +58,7 @@ impl Overlay {
         match self {
             Self::Form(_) | Self::Progress(_) | Self::Settings(_) => true,
             Self::Menu(menu) => menu.editor().is_some(),
+            Self::Confirm(question) => question.has_form(),
             _ => false,
         }
     }
@@ -106,6 +108,9 @@ impl Shell {
             self.apply_focus(window, cx);
             return cx.notify();
         }
+        if self.form_again(window, cx) {
+            return;
+        }
         // The work goes on; its result comes as a message.
         self.close(window, cx);
         self.stop_making(window, cx);
@@ -129,14 +134,13 @@ impl Shell {
         };
         let pick = command == Some(Command::MenuPick);
         match &mut self.overlay {
-            Some(Overlay::Themes(at)) if by != 0 => {
-                let count = self.themes.all.len() as isize;
-                *at = (*at as isize + by).rem_euclid(count) as usize;
+            Some(Overlay::Themes(id)) if by != 0 => {
+                id.clone_from(&self.host.themes().beside(id, by).id);
                 self.apply_look(cx);
             }
-            Some(Overlay::Themes(at)) if pick => {
-                let at = *at;
-                self.use_theme(at, window, cx);
+            Some(Overlay::Themes(id)) if pick => {
+                let id = std::mem::take(id);
+                self.use_theme(&id, window, cx);
             }
             Some(Overlay::Presets(presets)) if by != 0 => {
                 let count = presets.all.len() as isize;
@@ -167,26 +171,13 @@ impl Shell {
         cx.notify();
     }
 
-    /// The user said yes.
-    pub(super) fn confirm(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(Overlay::Confirm(jobs)) =
-            self.overlay.take_if(|it| matches!(it, Overlay::Confirm(_)))
-        {
-            self.close(window, cx);
-            self.run_jobs(jobs, window, cx);
-        }
-    }
-
     pub(super) fn show_themes(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let now = &self.config.look.theme;
-        let at = self.themes.all.iter().position(|theme| theme.id == *now);
-        self.show_overlay(Overlay::Themes(at.unwrap_or(0)), window, cx);
+        let id = self.host.themes().get(&self.config.look.theme).id.clone();
+        self.show_overlay(Overlay::Themes(id), window, cx);
     }
 
-    pub(super) fn use_theme(&mut self, at: usize, window: &mut Window, cx: &mut Context<Self>) {
-        let theme = &self.themes.all[at];
-        let (what, id) = (format!("Theme: {}", theme.name), theme.id.clone());
-        self.set(&what, "look.theme", &id.into(), cx);
+    pub(super) fn use_theme(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
+        self.check(self.host.use_theme(self.host.themes().get(id)), cx);
         self.config = self.host.config();
         self.close(window, cx);
     }

@@ -16,7 +16,7 @@ mod strip;
 #[cfg(target_family = "wasm")]
 mod web;
 
-use crate::{components::TabState, context::Spot, ui::Ui};
+use crate::{components::TabState, context::Spot, later::Later, ui::Ui};
 use gpui::{
     prelude::*, px, size, App, Context, EventEmitter, FocusHandle, Focusable, KeyDownEvent,
     ListOffset, ListState, Pixels, Point, ScrollHandle, Size, Subscription, Task, Window,
@@ -40,7 +40,6 @@ use std::{
     time::Duration,
 };
 use strip::{Phase, Slot, Strip};
-use tokio::sync::mpsc::{unbounded_channel, UnboundedReceiver, UnboundedSender};
 
 /// A held arrow key passes many items. Load when the selection rests.
 const REST: Duration = Duration::from_millis(120);
@@ -68,7 +67,7 @@ pub enum PreviewEvent {
     /// The arrows left the row of tabs, to the right or to the left.
     Beyond(isize),
     /// The user moved a preview or turned it off. With what to say about it.
-    Moved(Moved, String),
+    Moved(Moved),
     /// Other previews are in the rows now.
     Rows,
     /// The right button was pressed on this.
@@ -87,13 +86,6 @@ pub enum PreviewEvent {
     Say(String),
     /// With the item that it is about.
     Trouble(Problem, Option<Arc<Item>>),
-}
-
-enum News {
-    /// The key of the tab and the turn of its load.
-    Answer(String, u64, Preview),
-    /// The user turned previews on or off, or wrote one.
-    Config,
 }
 
 pub struct PreviewPane {
@@ -140,7 +132,7 @@ pub struct PreviewPane {
     /// What had the keyboard when it was drawn last.
     held: Option<FocusHandle>,
     turn: u64,
-    news: UnboundedSender<News>,
+    later: Later<Self>,
     _rest: Option<Task<()>>,
     _subscriptions: Vec<Subscription>,
 }
@@ -165,15 +157,17 @@ impl PreviewPane {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        let (news, incoming) = unbounded_channel();
-        let send = news.clone();
+        let later = Later::new(cx);
+        let news = later.clone();
         host.on_change(move |change| {
             if *change == Change::Config {
-                // A closed channel means that the window is gone.
-                let _ = send.send(News::Config);
+                // The user turned previews on or off, or wrote one.
+                news.run(|this: &mut Self, cx| {
+                    this.refresh_tabs(cx);
+                    cx.notify();
+                });
             }
         });
-        Self::listen(incoming, cx);
         let sites = cx.new(live::open);
         let keymap = Arc::clone(&Ui::get(cx).keymap);
         let focus = cx.focus_handle();
@@ -220,28 +214,10 @@ impl PreviewPane {
             room: Rc::new(Cell::new(size(px(700.), px(600.)))),
             held: None,
             turn: 0,
-            news,
+            later,
             _rest: None,
             _subscriptions: subscriptions,
         }
-    }
-
-    fn listen(mut incoming: UnboundedReceiver<News>, cx: &mut Context<Self>) {
-        cx.spawn(async move |this, cx| {
-            while let Some(news) = incoming.recv().await {
-                let known = this.update(cx, |this, cx| {
-                    match news {
-                        News::Answer(key, turn, answer) => this.answer(&key, turn, answer, cx),
-                        News::Config => this.refresh_tabs(cx),
-                    }
-                    cx.notify();
-                });
-                if known.is_err() {
-                    return;
-                }
-            }
-        })
-        .detach();
     }
 
     /// The pages must not see keys that got a meaning just now.
@@ -429,15 +405,9 @@ impl PreviewPane {
     /// What loads now stops, and starts again when the panel shows.
     fn stop_loads(&mut self) {
         self.stopped = self._rest.take().is_some_and(|rest| !rest.is_ready());
-        self.turn += 1;
-        let turn = self.turn;
-        for key in self.strip.keys(|slot| slot.phase == Phase::Loading) {
+        for key in self.strip.keys(Slot::is_loading) {
             self.stopped = true;
-            self.strip.change_slot(&key, |slot| {
-                slot.cancel.cancel();
-                slot.phase = Phase::Waiting;
-                slot.turn = turn;
-            });
+            self.strip.change_slot(&key, |slot| slot.phase = Phase::Waiting);
         }
     }
 
@@ -605,7 +575,7 @@ impl PreviewPane {
             self.chosen.insert(item.id.clone(), (key, now));
         }
         self.layout();
-        let waits = |slot: &&Slot| slot.phase == Phase::Waiting && self.may_ask(slot);
+        let waits = |slot: &&Slot| slot.is_waiting() && self.may_ask(slot);
         if let Some(key) = self.strip.active().filter(waits).map(|slot| slot.key.clone()) {
             self.load(&key, cx);
         }
@@ -627,7 +597,7 @@ impl PreviewPane {
         let active = self.tab();
         let mut keys = self.strip.keys(|slot| {
             let here = Some(&slot.key) == active.as_ref();
-            slot.phase != Phase::Waiting
+            !slot.is_waiting()
                 || match slot.of.tab.load {
                     Load::Auto => true,
                     Load::OnOpen => here && !self.waits_for_look(slot),
@@ -646,51 +616,32 @@ impl PreviewPane {
             return;
         };
         let of = slot.of.clone();
-        slot.cancel.cancel();
+        self.strip.change_slot(key, |slot| slot.phase = Phase::Waiting);
         self.turn += 1;
         let turn = self.turn;
-        // The host can answer before it returns, so the turn must be known.
-        self.strip.change_slot(key, |slot| {
-            slot.phase = Phase::Loading;
-            slot.came = false;
-            slot.turn = turn;
-            slot.opened = true;
-        });
-        let (send, name) = (self.news.clone(), key.to_string());
+        let (later, name) = (self.later.clone(), key.to_string());
         let cancel = self.host.preview(&item, &of, move |answer| {
-            // Nobody waits for it when the window is gone.
-            let _ = send.send(News::Answer(name.clone(), turn, answer));
+            let key = name.clone();
+            later.run(move |this, cx| {
+                this.answer(&key, turn, answer, cx);
+                cx.notify();
+            });
         });
-        self.strip.change_slot(key, |slot| slot.cancel = cancel);
+        self.strip.change_slot(key, |slot| slot.load(turn, cancel));
         self.layout();
         cx.notify();
     }
 
     fn answer(&mut self, key: &str, turn: u64, answer: Preview, cx: &mut Context<Self>) {
-        if self.strip.slot(key).is_none_or(|slot| slot.turn != turn) {
+        let mut took = false;
+        self.strip.change_slot(key, |slot| took = slot.take(turn, answer));
+        if !took {
             return;
         }
-        self.strip.change_slot(key, |slot| match answer {
-            // What is on the screen is as new as what is known.
-            Preview::Doc { fresh: false, .. } if slot.fresh => {}
-            Preview::Doc { doc, fresh } => {
-                slot.doc = Some(doc);
-                slot.fresh = fresh;
-                slot.came |= fresh;
-            }
-            Preview::Done(Ok(())) => {
-                slot.phase = Phase::Done;
-                // Nothing came, so what was known is not true any more.
-                if !slot.came {
-                    slot.doc = None;
-                }
-                slot.fresh = true;
-            }
-            Preview::Done(Err(problem)) => slot.phase = Phase::Failed(problem),
-        });
-        let good = self.strip.slot(key).is_some_and(|slot| {
-            slot.phase == Phase::Done && !slot.is_empty() && slot.site().is_none()
-        });
+        let good = self
+            .strip
+            .slot(key)
+            .is_some_and(|slot| slot.is_done() && !slot.is_empty() && slot.site().is_none());
         if good {
             self.ready(key);
         }
@@ -729,10 +680,10 @@ impl PreviewPane {
             }
             match &slot.doc {
                 Some(doc) => pieces.extend(pieces::pieces(doc, &self.folds)),
-                None if slot.phase == Phase::Done => {
+                None if slot.is_done() => {
                     pieces.push(Piece::Note("There is nothing to show here".into()));
                 }
-                None if slot.phase == Phase::Loading => pieces.push(Piece::Loading),
+                None if slot.is_loading() => pieces.push(Piece::Loading),
                 None => {}
             }
         }
@@ -842,7 +793,7 @@ impl PreviewPane {
             return;
         }
         // One that still loads can become a website, which Enter goes into.
-        let ends = |slot: &Slot| slot.phase == Phase::Done && slot.site().is_none();
+        let ends = |slot: &Slot| slot.is_done() && slot.site().is_none();
         if let Some(at) = self.cursor {
             self.follow(at, cx);
         } else if self.page().is_some() {

@@ -19,10 +19,11 @@ use navgator_core::{
     doc::{Block, Doc, Fact, Link, Row, Tone},
     item::{Icon, Item, ItemId, Site},
     plugin::{
-        Action, Batch, Effect, Hand, Info, Kind, News, Outcome, Plugin, Scan, Sink, Step, Tab,
-        Values,
+        self, Action, Base, Batch, Effect, Hand, Info, Kind, Outcome, Plugin, Scan, Sink, Step,
+        Tab, Values,
     },
     problem::Problem,
+    sync::Held,
     world::{Place, World},
 };
 use navgator_product::{flag, git, kind};
@@ -30,11 +31,11 @@ use serde_json::{json, Value};
 use std::{
     collections::{BTreeMap, HashMap},
     path::{Path, PathBuf},
-    sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError, Weak},
+    sync::{Arc, Mutex, OnceLock},
     thread,
-    time::Duration,
+    time::{Duration, Instant},
 };
-use store::{Body, Clip, Limits, Store};
+use store::{Body, Clip, Limits, Shelf, Store};
 use what::What;
 
 pub const ID: &str = "clipboard";
@@ -44,63 +45,19 @@ const TAB: &str = "clip";
 /// macOS tells nobody of a copy, so everyone who wants to know asks. It is a
 /// question for one number.
 const BEAT: Duration = Duration::from_millis(400);
+/// Between two looks for clips that are too old, while nobody opens the list.
+const TIDY: Duration = Duration::from_secs(3_600);
 /// Of a long text, so much can be found.
 const FINDABLE: usize = 4_000;
 const NAME: usize = 120;
 
-type Shared = Arc<Mutex<Option<Store>>>;
-
 pub struct Clipboard {
-    world: Weak<Mac>,
-    folder: PathBuf,
+    shelf: Arc<Shelf>,
     swatches: PathBuf,
-    /// Read when someone asks for it first.
-    store: Shared,
-    limits: Arc<Mutex<Limits>>,
     /// Tells the list of a change, once the app runs.
-    news: OnceLock<News>,
+    base: OnceLock<Base>,
     names: Mutex<HashMap<String, Option<String>>>,
     texts: Arc<Texts>,
-}
-
-fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
-    mutex.lock().unwrap_or_else(PoisonError::into_inner)
-}
-
-fn with<T>(
-    store: &Shared,
-    world: &dyn World,
-    work: impl FnOnce(&mut Store) -> Result<T, Problem>,
-) -> Result<T, Problem> {
-    let mut store = lock(store);
-    if store.is_none() {
-        *store = Some(Store::read(world)?);
-    }
-    work(store.as_mut().expect("it was just read"))
-}
-
-/// Change it and save it. What cannot be saved did not happen.
-fn change<T>(
-    store: &Shared,
-    world: &dyn World,
-    folder: &Path,
-    limits: Limits,
-    work: impl FnOnce(&mut Store) -> Result<T, Problem>,
-) -> Result<T, Problem> {
-    let result = with(store, world, |store| {
-        store::prepare(folder)
-            .map_err(|error| Problem::new("Cannot save what you copied").because(error))?;
-        let result = work(store)?;
-        store.trim(world.now(), limits);
-        store.write(world)?;
-        store.sweep(folder);
-        Ok(result)
-    });
-    if result.is_err() {
-        // The disk knows what is true.
-        *lock(store) = None;
-    }
-    result
 }
 
 fn short(text: &str, most: usize) -> String {
@@ -159,35 +116,24 @@ fn full(folder: &Path, name: &str) -> String {
 
 impl Clipboard {
     pub fn open(world: &Arc<Mac>) -> Self {
-        let folder = store::folder(world.folder(Place::User));
+        let shelf = Shelf::new(world);
         Self {
-            texts: Texts::new(folder.clone()),
-            swatches: folder.join(store::SWATCHES),
-            world: Arc::downgrade(world),
-            folder,
-            store: Shared::default(),
-            limits: Arc::default(),
-            news: OnceLock::new(),
+            texts: Texts::new(shelf.folder.clone()),
+            swatches: shelf.folder.join(store::SWATCHES),
+            shelf: Arc::new(shelf),
+            base: OnceLock::new(),
             names: Mutex::default(),
         }
     }
 
-    fn world(&self) -> Result<Arc<Mac>, Problem> {
-        let gone = || Problem::new("navgator ends");
-        self.world.upgrade().ok_or_else(gone)
-    }
-
     fn clip(&self, item: &Item) -> Result<Clip, Problem> {
         let id = item.id.as_str().strip_prefix(CLIP).unwrap_or_default();
-        let world = self.world()?;
-        with(&self.store, &*world, |store| {
-            let gone = || Problem::new("This is not in the history any more");
-            store.get(id).cloned().ok_or_else(gone)
-        })
+        let gone = || Problem::new("This is not in the history any more");
+        self.shelf.now()?.get(id).cloned().ok_or_else(gone)
     }
 
     fn app_name(&self, id: &str) -> Option<String> {
-        let mut names = lock(&self.names);
+        let mut names = self.names.held();
         let name = names.entry(id.to_string());
         name.or_insert_with(|| board::app_name(id)).clone()
     }
@@ -217,7 +163,7 @@ impl Clipboard {
                         item.url = Some(url.to_string());
                         // Whoever wrote the link is a stranger, so it asks.
                         item.site = Some(Site { url: url.to_string(), trusted: false });
-                        item.icon = Some(glyph(what.sign()));
+                        item.icon = Icon::glyph(what.sign());
                     }
                     What::Color(color) => {
                         let picture = swatch::save(&self.swatches, *color).ok();
@@ -227,7 +173,7 @@ impl Clipboard {
                         ));
                     }
                     What::Text => {}
-                    _ => item.icon = Some(glyph(what.sign())),
+                    _ => item.icon = Icon::glyph(what.sign()),
                 }
                 (what.word(), size)
             }
@@ -237,9 +183,9 @@ impl Clipboard {
                 ("files", paths::count(files.len(), "file"))
             }
             Body::Picture { name, width, height } => {
-                item.icon = Some(Icon::File(full(&self.folder, name)));
+                item.icon = Some(Icon::File(full(&self.shelf.folder, name)));
                 item.inside = key(name)
-                    .filter(|_| lock(&self.limits).text)
+                    .filter(|_| self.shelf.limits.held().text)
                     .and_then(|key| self.texts.get(key));
                 ("picture", format!("{width} × {height}"))
             }
@@ -266,7 +212,7 @@ impl Clipboard {
         let mut facts = Vec::new();
         let known = |key: &str| item.facts.get(key).cloned();
         let mut fact = |sign: &str, text: Option<String>| {
-            facts.extend(text.map(|text| Fact { icon: Some(glyph(sign)), text }));
+            facts.extend(text.map(|text| Fact { icon: Icon::glyph(sign), text }));
         };
         fact("\u{f02b}", known("what"));
         fact("\u{f0c9}", known("size"));
@@ -277,7 +223,7 @@ impl Clipboard {
         match &clip.body {
             Body::Text(text) => blocks.extend(self.text(text)),
             Body::Picture { name, .. } => {
-                blocks.push(Block::Image { icon: Icon::File(full(&self.folder, name)) })
+                blocks.push(Block::Image { icon: Icon::File(full(&self.shelf.folder, name)) })
             }
             Body::Files(files) => {
                 for file in files.iter().take(12) {
@@ -305,7 +251,7 @@ impl Clipboard {
     fn pictures(&self, clips: &[Clip]) -> Vec<Wanted> {
         let pictures = clips.iter().filter_map(|clip| match &clip.body {
             Body::Picture { name, .. } => {
-                Some(Wanted { key: key(name)?.to_string(), path: self.folder.join(name) })
+                Some(Wanted { key: key(name)?.to_string(), path: self.shelf.folder.join(name) })
             }
             _ => None,
         });
@@ -315,10 +261,8 @@ impl Clipboard {
     /// What the history holds, by its sorts, and the last ones.
     fn overview(&self) -> Result<Doc, Problem> {
         const LAST: usize = 12;
-        let world = self.world()?;
-        let (clips, paused) =
-            with(&self.store, &*world, |store| Ok((store.clips.clone(), store.paused)))?;
-        let items = clips.iter().map(|clip| self.item(clip)).collect::<Vec<_>>();
+        let store = self.shelf.now()?;
+        let items = store.clips.iter().map(|clip| self.item(clip)).collect::<Vec<_>>();
         let mut counts = BTreeMap::<&str, usize>::new();
         for item in &items {
             let what = item.facts.get("what").map_or("text", String::as_str);
@@ -336,7 +280,7 @@ impl Clipboard {
             tone: Tone::Plain,
             to: Some(Link::Item(item.id.clone())),
         });
-        let note = match paused {
+        let note = match store.paused {
             true => "Paused: nothing new is kept until you go on.",
             false => "It stays on this Mac. What a password manager marks as secret is never kept.",
         };
@@ -379,7 +323,7 @@ impl Clipboard {
         }
         // Enter on a row pastes it so.
         let ways = what.ways(text).into_iter().map(|(id, label, way)| Row {
-            icon: Some(glyph("\u{f0d0}")),
+            icon: Icon::glyph("\u{f0d0}"),
             text: match name_of(&Body::Text(way)) {
                 short if matches!(what, What::Link(_) | What::Color(_)) => short,
                 _ => label.to_string(),
@@ -421,10 +365,10 @@ impl Plugin for Clipboard {
             about: format!(
                 "What you copied, on this Mac only (NSPasteboard, asked every {} ms, kept in {}). What a password manager marks as secret (org.nspasteboard.ConcealedType) is never kept.",
                 BEAT.as_millis(),
-                crate::paths::show(&self.folder)
+                crate::paths::show(&self.shelf.folder)
             ),
-            icon: Some(glyph("\u{f0ea}")),
-            source: Some(json!({ "type": "object", "properties": {} })),
+            icon: Icon::glyph("\u{f0ea}"),
+            source: Info::no_options(),
             settings: Some(settings),
             kinds: vec![Kind::new(kind::CLIP, "Copied", "\u{f0ea}").itself()],
             private: true,
@@ -433,10 +377,8 @@ impl Plugin for Clipboard {
     }
 
     fn configure(&self, settings: &Value) -> Result<(), Problem> {
-        let limits = serde_json::from_value::<Option<Limits>>(settings.clone())
-            .map_err(|error| Problem::new("[plugins.clipboard] is wrong").because(error))?;
-        let limits = limits.unwrap_or_default();
-        *lock(&self.limits) = limits;
+        let limits = plugin::settings::<Limits>(ID, settings)?;
+        *self.shelf.limits.held() = limits;
         if !limits.text {
             self.texts.forget();
         }
@@ -444,72 +386,71 @@ impl Plugin for Clipboard {
     }
 
     /// Keep what the user copies.
-    fn follow(&self, news: News) {
+    fn follow(&self, base: Base) {
         // Only the app calls this, and once.
-        let _ = self.news.set(news.clone());
-        self.texts.follow("navgator-copied-text", news.clone());
-        let (store, limits) = (Arc::clone(&self.store), Arc::clone(&self.limits));
-        let (folder, world) = (self.folder.clone(), Weak::clone(&self.world));
+        let _ = self.base.set(base.clone());
+        self.texts.follow("navgator-copied-text", base.clone());
+        let shelf = Arc::clone(&self.shelf);
         let work = move || {
             let mut before = None;
-            while let Some(wanted) = news.wanted() {
+            let mut tidied = Instant::now();
+            while let Some(wanted) = base.wanted() {
                 thread::sleep(BEAT);
-                let Some(world) = world.upgrade() else { return };
                 if !wanted {
                     before = None;
                     continue;
+                }
+                if tidied.elapsed() > TIDY {
+                    tidied = Instant::now();
+                    // The next look at the list says what is wrong.
+                    let _ = shelf.tidy();
                 }
                 let now = board::turn();
                 // What was there before the app is not asked for.
                 if before.replace(now).is_none_or(|before| before == now) {
                     continue;
                 }
-                let paused = with(&store, &*world, |store| Ok(store.paused));
-                if paused.unwrap_or(true) {
+                if shelf.now().map_or(true, |store| store.paused) {
                     continue;
                 }
-                let Some((body, from)) = board::read(&folder) else {
+                let Some((body, from)) = board::read(&shelf.folder) else {
                     continue;
                 };
-                let limits = *lock(&limits);
-                let kept = change(&store, &*world, &folder, limits, |store| {
-                    store.put(body, from, world.now());
+                let Ok(world) = shelf.world() else { return };
+                let kept = shelf.change(|store| {
+                    // Someone can have paused it since.
+                    if !store.paused {
+                        store.put(body, from, world.now());
+                    }
                     Ok(())
                 });
                 match kept {
-                    Ok(()) => news.refresh(),
-                    Err(problem) => news.trouble(problem),
+                    Ok(()) => base.refresh(),
+                    Err(problem) => base.trouble(problem),
                 }
             }
         };
-        let thread = thread::Builder::new().name("navgator-clipboard".to_string());
-        thread.spawn(work).expect("the system starts a thread");
+        crate::watch::start("navgator-clipboard", work);
     }
 
     fn shown(&self) {
         self.texts.ring();
     }
 
-    fn scan(&self, scan: &Scan, sink: Sink<Batch>) {
-        if scan.search.is_some() {
-            return sink.done(Ok(()));
-        }
-        let result = self.world().and_then(|world| {
+    fn scan(&self, _: &Scan, sink: Sink<Batch>) {
+        let result = self.shelf.world().and_then(|world| {
             // Older versions had the colors in the cache.
             let _ = std::fs::remove_dir_all(world.folder(Place::Cache).join(store::SWATCHES));
-            let limits = *lock(&self.limits);
-            // Also when nobody copies anything, an old one goes in time.
-            if with(&self.store, &*world, |store| Ok(store.is_due(world.now(), limits)))? {
-                change(&self.store, &*world, &self.folder, limits, |_| Ok(()))?;
-            }
-            with(&self.store, &*world, |store| Ok((store.clips.clone(), store.paused)))
+            self.shelf.tidy()?;
+            self.shelf.now()
         });
-        sink.done(result.map(|(clips, paused)| {
-            if lock(&self.limits).text {
-                self.texts.want(self.pictures(&clips));
+        sink.list(result.map(|store| {
+            let (clips, paused) = (&store.clips, store.paused);
+            if self.shelf.limits.held().text {
+                self.texts.want(self.pictures(clips));
             }
             let mut shelf = Item::new(ItemId::new(SHELF), kind::SHELF, "Clipboard");
-            shelf.icon = Some(glyph("\u{f0ea}"));
+            shelf.icon = Icon::glyph("\u{f0ea}");
             shelf.about = Some(match paused {
                 true => "Paused: nothing new is kept".to_string(),
                 false => "What you copied, on this Mac only".to_string(),
@@ -518,8 +459,7 @@ impl Plugin for Clipboard {
                 shelf.flags.insert("paused".to_string());
             }
             let clips = clips.iter().map(|clip| self.item(clip));
-            sink.put(Batch::Put(std::iter::once(shelf).chain(clips).collect()));
-            sink.put(Batch::Complete);
+            std::iter::once(shelf).chain(clips).collect()
         }));
     }
 
@@ -528,7 +468,7 @@ impl Plugin for Clipboard {
         let tab = fits.then(|| Tab {
             id: TAB.to_string(),
             title: "Copied".to_string(),
-            icon: Some(glyph("\u{f0ea}")),
+            icon: Icon::glyph("\u{f0ea}"),
             rank: 80,
             ..Tab::default()
         });
@@ -537,50 +477,41 @@ impl Plugin for Clipboard {
 
     fn preview(&self, item: &Item, _: &str, sink: Sink<Doc>) {
         if item.id.as_str() == SHELF {
-            return sink.done(self.overview().map(|doc| sink.put(doc)));
+            return sink.end(self.overview());
         }
         let clip = self.clip(item);
-        sink.done(clip.map(|clip| sink.put(self.doc(item, &clip))));
+        sink.end(clip.map(|clip| self.doc(item, &clip)));
     }
 
     fn actions(&self, item: &Item) -> Vec<Action> {
-        let ranked = |rank: i32, id: &str, label: &str, sign: &str| Action {
-            rank,
-            ..Action::new(id, label, sign)
-        };
-        let stays = |action: Action| Action { stay: true, ..action };
         if item.id.as_str() == SHELF {
             let paused = item.is("paused");
-            let mut actions = vec![stays(match paused {
-                true => ranked(90, "resume", "Keep what I copy again", "\u{f04b}"),
-                false => ranked(90, "pause", "Pause: keep nothing for now", "\u{f04c}"),
-            })];
+            let mut actions = vec![match paused {
+                true => Action::new("resume", "Keep what I copy again", "\u{f04b}").rank(90),
+                false => Action::new("pause", "Pause: keep nothing for now", "\u{f04c}").rank(90),
+            }];
             if tinycast::file().is_file() {
-                actions.push(stays(Action {
-                    confirm: Some(
-                        "Copy the clipboard history of Tinycast into navgator? Tinycast keeps its own."
-                            .to_string(),
-                    ),
-                    ..ranked(80, "tinycast", "Bring the history of Tinycast", "\u{f019}")
-                }));
+                let bring = Action::new("tinycast", "Bring the history of Tinycast", "\u{f019}");
+                actions.push(bring.rank(80).confirm(
+                    "Copy the clipboard history of Tinycast into navgator? Tinycast keeps its own.",
+                ));
             }
-            actions.push(stays(Action {
-                confirm: Some("Forget everything you copied, except what you keep?".to_string()),
-                ..ranked(70, "forget-all", "Forget everything", "\u{f1f8}")
-            }));
-            return actions;
+            let forget = Action::new("forget-all", "Forget everything", "\u{f1f8}").rank(70);
+            let question = "Forget everything you copied, except what you keep?";
+            actions.push(forget.confirm(question));
+            return actions.into_iter().map(Action::stay).collect();
         }
         if item.kind != kind::CLIP {
             return Vec::new();
         }
         let mut actions = vec![
-            ranked(1000, "paste", "Paste", "\u{f0ea}"),
-            ranked(980, "copy", "Copy again", "\u{f0c5}"),
+            Action::new("paste", "Paste", "\u{f0ea}").rank(1000),
+            Action::new("copy", "Copy again", "\u{f0c5}").rank(980),
         ];
         if let Some(url) = item.url.as_deref().and_then(|url| url::Url::parse(url).ok()) {
-            actions.push(ranked(970, "link", "Open the link", "\u{f08e}"));
+            actions.push(Action::new("link", "Open the link", "\u{f08e}").rank(970));
             if what::repo(&url).is_some() {
-                actions.push(ranked(960, "clone", "Clone this repo", "\u{f019}"));
+                actions.push(Action::new("clone", "Clone this repo", "\u{f019}").rank(960));
             }
         }
         let holds = item.facts.get("holds").map(String::as_str).unwrap_or_default();
@@ -588,21 +519,24 @@ impl Plugin for Clipboard {
         if item.facts.get("what").is_some_and(|what| what != "files") {
             let ways = What::of(holds).ways(holds);
             for (at, (id, label, _)) in ways.into_iter().enumerate() {
-                actions.push(ranked(950 - at as i32, &format!("as:{id}"), label, "\u{f0d0}"));
+                actions.push(
+                    Action::new(&format!("as:{id}"), label, "\u{f0d0}").rank(950 - at as i32),
+                );
             }
         }
         if item.fact("what") == Some("picture") {
             actions.push(picture_text::copy_action(940));
         }
         if matches!(item.facts.get("what").map(String::as_str), Some("files" | "path")) {
-            actions.push(ranked(930, "open", "Open it", "\u{f08e}"));
-            actions.push(ranked(920, "reveal", "Show in Finder", "\u{f07b}"));
+            actions.push(Action::new("open", "Open it", "\u{f08e}").rank(930));
+            actions.push(Action::new("reveal", "Show in Finder", "\u{f07b}").rank(920));
         }
-        actions.push(stays(match item.is(flag::KEPT) {
-            true => ranked(300, "let-go", "Do not keep it any more", "\u{f08d}"),
-            false => ranked(300, "keep", "Keep it at the top", "\u{f08d}"),
-        }));
-        actions.push(stays(ranked(200, "forget", "Forget it", "\u{f1f8}")));
+        let keep = match item.is(flag::KEPT) {
+            true => Action::new("let-go", "Do not keep it any more", "\u{f08d}"),
+            false => Action::new("keep", "Keep it at the top", "\u{f08d}"),
+        };
+        actions.push(keep.rank(300).stay());
+        actions.push(Action::new("forget", "Forget it", "\u{f1f8}").rank(200).stay());
         actions
     }
 
@@ -612,14 +546,14 @@ impl Plugin for Clipboard {
                 match action {
                     picture_text::COPY => match self.clip(item)?.body {
                         Body::Picture { name, .. } => {
-                            picture_text::copy(&self.folder.join(name), &sink.cancel)
+                            picture_text::copy(&self.shelf.folder.join(name), &sink.cancel)
                         }
                         _ => Err(Problem::new("This is no picture")),
                     },
                     _ => self.act(item, action),
                 }
             });
-        sink.done(result.map(|outcome| sink.put(Step::Finished(outcome))));
+        sink.finish(result);
     }
 }
 
@@ -627,16 +561,13 @@ impl Clipboard {
     fn act(&self, item: &Item, action: &str) -> Result<Outcome, Problem> {
         let then = |effect| Ok(Outcome { then: Some(effect), ..Outcome::default() });
         let said = |text: String| {
-            if let Some(news) = self.news.get() {
-                news.refresh();
+            if let Some(base) = self.base.get() {
+                base.refresh();
             }
             Ok(Outcome { say: text, ..Outcome::default() })
         };
-        let world = self.world()?;
-        let limits = *lock(&self.limits);
-        let change = |work: &mut dyn FnMut(&mut Store) -> Result<(), Problem>| {
-            change(&self.store, &*world, &self.folder, limits, work)
-        };
+        let change =
+            |work: &mut dyn FnMut(&mut Store) -> Result<(), Problem>| self.shelf.change(work);
         match action {
             "pause" | "resume" => {
                 change(&mut |store| {
@@ -656,7 +587,7 @@ impl Clipboard {
                 return said("Forgotten".to_string());
             }
             "tinycast" => {
-                let mut clips = tinycast::read(&self.folder, limits.most)?;
+                let mut clips = tinycast::read(&self.shelf.folder, self.shelf.limits.held().most)?;
                 let mut count = 0;
                 change(&mut |store| {
                     count = store.take_in(std::mem::take(&mut clips));
@@ -680,9 +611,10 @@ impl Clipboard {
             })
         };
         match action {
-            "paste" | "copy" => {
-                then(Effect::Hand { what: hand(&clip, &self.folder), paste: action == "paste" })
-            }
+            "paste" | "copy" => then(Effect::Hand {
+                what: hand(&clip, &self.shelf.folder),
+                paste: action == "paste",
+            }),
             "link" => match What::of(text) {
                 What::Link(url) => then(Effect::OpenUrl(url.to_string())),
                 _ => Err(no()),

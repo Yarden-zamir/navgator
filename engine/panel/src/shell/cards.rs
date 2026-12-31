@@ -2,27 +2,26 @@
 
 use super::{
     form::recorder,
-    runs::{told, Job},
+    runs::{told, Question},
     Failure, Menu, Shell,
 };
 use crate::{
     choice::{self, ActionDo, Pick},
     components::{
-        glyph, keycap, menu, problem_card, spinner, tip, Button, Dialog, Kind, MenuRow, ROW,
+        glyph, keycap, menu, problem_card, segments, spinner, theme_tile, tip, Button, Dialog,
+        Kind, MenuRow, ROW,
     },
-    preview,
-    theme::{dots, Palette, Shapes},
+    preview, setting,
+    theme::Shapes,
     ui::{Does, Ui},
 };
 use gpui::{
-    anchored, div, prelude::*, px, rems, AnyElement, App, ClickEvent, Context, CursorStyle, Div,
-    MouseButton, SharedString, Window,
+    anchored, div, prelude::*, px, rems, AnyElement, App, Context, CursorStyle, MouseButton, Window,
 };
 use navgator_core::{
     command::{Bound, Chord, Command, Where},
     user,
 };
-use std::{collections::BTreeMap, rc::Rc};
 
 /// What some keys do, and the keys.
 type KeyLine = (String, Vec<Chord>);
@@ -204,11 +203,12 @@ impl Shell {
     }
 
     /// What cannot be undone, for one item or for several.
-    pub(super) fn confirm_card(&self, jobs: &[Job], cx: &mut Context<Self>) -> AnyElement {
-        let label = jobs[0].action.label.clone();
-        let (width, note, yes) = match jobs {
-            [job] => (30., job.name(), label.clone()),
-            _ => (34., format!("{} items", jobs.len()), format!("{label}: all {}", jobs.len())),
+    pub(super) fn confirm_card(&self, question: &Question, cx: &mut Context<Self>) -> AnyElement {
+        let flows = &question.flows[..];
+        let label = flows[0].job().action.label.clone();
+        let (width, note, yes) = match flows {
+            [flow] => (30., flow.job().name(), label.clone()),
+            _ => (34., format!("{} items", flows.len()), format!("{label}: all {}", flows.len())),
         };
         Dialog::new(label, width)
             .note(note)
@@ -219,7 +219,7 @@ impl Shell {
                     .overflow_y_scroll()
                     .track_scroll(&self.overlay_scroll)
                     .down(0.25)
-                    .children(told(jobs)),
+                    .children(told(flows)),
             )
             .footer(div().flex_1())
             .footer(leave("Cancel"))
@@ -250,12 +250,15 @@ impl Shell {
             let said = &first.messages[first.messages.len().saturating_sub(LINES)..];
             let lines = div().rest().code().small(ui);
             let lines = lines.when(said.is_empty(), |lines| lines.child("Working"));
-            (first.job.name(), lines.children(said.iter().map(|line| div().child(line.clone()))))
+            (
+                first.flow.job().name(),
+                lines.children(said.iter().map(|line| div().child(line.clone()))),
+            )
         };
         let stop = Button::new("stop", "Stop", Kind::Plain)
             .on_click(cx.listener(|this, _, window, cx| this.stop_shown(window, cx)));
         let body = div().p(rems(0.9)).flex().gap(rems(0.6)).child(spinner("progress", cx));
-        let card = Dialog::new(first.job.action.label.clone(), 34.)
+        let card = Dialog::new(first.flow.job().action.label.clone(), 34.)
             .note(note)
             .child(body.child(says))
             .footer(div().flex_1())
@@ -285,8 +288,6 @@ impl Shell {
         Dialog::new("That did not work", 38.).child(body.child(card)).into_any_element()
     }
 
-    /// Every theme in its own colors and shapes. The page behind shows the
-    /// selected one.
     /// Waits for the key.
     pub(super) fn record_card(&self, name: &str, ui: &Ui) -> AnyElement {
         let page = div()
@@ -303,43 +304,31 @@ impl Shell {
             .into_any_element()
     }
 
-    pub(super) fn themes_card(
-        &self,
-        selected: usize,
-        ui: &Ui,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
-        let palette = ui.palette;
-        let tiles = self.themes.all.iter().enumerate().map(|(index, theme)| {
-            let on = index == selected;
-            div()
-                .id(("theme", index))
-                .w(rems(11.6))
-                .p(rems(0.4))
-                .down(0.35)
-                .border_2()
-                .border_color(if on { palette.accent } else { gpui::transparent_black() })
-                .rounded(palette.card_corner())
-                .cursor(CursorStyle::PointingHand)
-                .when(!on, |tile| tile.hover(move |style| style.bg(palette.raised)))
-                .child(sample(&Palette::new(theme, palette.dark)))
-                .child(div().font_weight(palette.strong()).child(theme.name.clone()))
-                .on_click(cx.listener(move |this, _, window, cx| {
+    /// Every theme in its own colors and shapes. The page behind shows the
+    /// selected one.
+    pub(super) fn themes_card(&self, id: &str, ui: &Ui, cx: &mut Context<Self>) -> AnyElement {
+        let themes = self.host.themes();
+        let selected = themes.get(id);
+        let tiles = themes.all().iter().enumerate().map(|(index, theme)| {
+            let id = theme.id.clone();
+            theme_tile(theme, theme.id == selected.id, true, ui).id(("theme", index)).on_click(
+                cx.listener(move |this, _, window, cx| {
                     cx.stop_propagation();
-                    this.use_theme(index, window, cx);
-                }))
+                    this.use_theme(&id, window, cx);
+                }),
+            )
         });
         let tiles = div().id("themes").overflow_y_scroll().p(rems(0.6)).children(tiles);
-        let about = self.themes.all.get(selected).map(|theme| theme.about.clone());
+        let id = selected.id.clone();
         Dialog::new("Themes", 62.)
-            .note(about.unwrap_or_default())
+            .note(selected.about.clone())
             .child(tiles.flex().flex_wrap().gap(rems(0.2)))
             .footer(self.modes(ui, cx))
             .footer(div().flex_1())
             .footer(leave("Keep the old one"))
             .footer(
                 Button::of(Command::MenuPick, Kind::Primary).label("Use it").icon(None).on_click(
-                    cx.listener(move |this, _, window, cx| this.use_theme(selected, window, cx)),
+                    cx.listener(move |this, _, window, cx| this.use_theme(&id, window, cx)),
                 ),
             )
             .into_any_element()
@@ -347,7 +336,7 @@ impl Shell {
 
     /// Light or dark, for the dialog of the themes.
     fn modes(&self, ui: &Ui, cx: &mut Context<Self>) -> AnyElement {
-        let all = choice::modes(self.config.look.mode);
+        let all = setting::MODE.choices(&self.config);
         let on = all.iter().position(|choice| choice.row.on).unwrap_or(0);
         let labels = all.iter().map(|choice| choice.row.label.clone()).collect::<Vec<_>>();
         let this = cx.weak_entity();
@@ -357,19 +346,9 @@ impl Shell {
         })
     }
 
-    /// What the actions with a key are called, by their ids.
-    fn action_names(&self) -> BTreeMap<String, String> {
-        let brought = self.host.brings().into_values().flat_map(|brings| brings.actions);
-        // Those of the config are known also when they are for other items.
-        let own = self.config.actions.iter().filter(|one| !one.label.is_empty());
-        let own = own.map(|one| (one.id.clone(), one.label.clone()));
-        let here = self.actions.iter().map(|one| (one.id.clone(), one.label.clone()));
-        brought.chain(own).chain(here).collect()
-    }
-
     /// Every key with what it does, by the place where it works.
     pub fn listed_keys(&self, cx: &App) -> Vec<(&'static str, Vec<KeyLine>)> {
-        let names = self.action_names();
+        let brings = self.host.brings();
         let keymap = &Ui::get(cx).keymap;
         let places =
             [Where::Always, Where::List, Where::Preview, Where::Menu, Where::Form, Where::Settings];
@@ -380,16 +359,19 @@ impl Shell {
                 let name = match bound {
                     // The first and the last one say it for all.
                     Bound::Command(Command::Tab1 | Command::Tab9) => {
-                        "Go to a preview by its number"
+                        "Go to a preview by its number".to_string()
                     }
                     Bound::Command(command) if Command::TABS.contains(command) => continue,
-                    Bound::Command(command) => command.title(),
-                    Bound::Action(id) => names.get(id).unwrap_or(id),
+                    Bound::Command(command) => command.title().to_string(),
                     Bound::Off => continue,
+                    Bound::Action(action) => match action.find(&self.actions) {
+                        Some(here) => here.label.clone(),
+                        None => recorder::name_of(&self.host, &brings, bound),
+                    },
                 };
                 match lines.iter_mut().find(|(have, _)| *have == name) {
                     Some((_, chords)) => chords.push(chord.clone()),
-                    None => lines.push((name.to_string(), vec![chord.clone()])),
+                    None => lines.push((name, vec![chord.clone()])),
                 }
             }
             if place == Where::Preview {
@@ -424,95 +406,4 @@ impl Shell {
             .child(page.p(rems(0.9)).flex().flex_wrap().gap(rems(1.4)).children(groups))
             .into_any_element()
     }
-}
-
-/// A click on a part of something that has clicks of its own.
-pub(super) fn click(
-    does: impl Fn(&mut Window, &mut App) + 'static,
-) -> impl Fn(&ClickEvent, &mut Window, &mut App) + 'static {
-    move |_, window, cx| {
-        cx.stop_propagation();
-        does(window, cx);
-    }
-}
-
-/// A few values side by side. `turn` gets how far the click is from the value
-/// that holds now.
-pub(super) fn segments(
-    id: usize,
-    labels: &[SharedString],
-    now: Option<usize>,
-    wide: Option<f32>,
-    ui: &Ui,
-    turn: impl Fn(isize, &mut Window, &mut App) + 'static,
-) -> AnyElement {
-    let palette = ui.palette;
-    let turn = Rc::new(turn);
-    let part = |(index, label): (usize, &SharedString)| {
-        let turn = Rc::clone(&turn);
-        let (by, on) = (index as isize - now.unwrap_or(0) as isize, Some(index) == now);
-        div()
-            .id((SharedString::from(format!("segment-{id}")), index))
-            .h(rems(1.7))
-            .px(rems(0.65))
-            .flex()
-            .items_center()
-            .text_size(rems(ui.size.small + 0.04))
-            .border(palette.edge())
-            .border_color(palette.line)
-            .when(index > 0, |part| part.ml(-palette.edge()))
-            .when(index == 0, |part| part.rounded_l(palette.corner()))
-            .when(index + 1 == labels.len(), |part| part.rounded_r(palette.corner()))
-            .cursor(CursorStyle::PointingHand)
-            .when_some(wide, |part, wide| part.w(rems(wide)).justify_center())
-            .map(|part| match on {
-                true => part.bg(palette.select).text_color(palette.select_ink).bold(),
-                false => part.hover(move |style| style.bg(palette.raised)),
-            })
-            .child(label.clone())
-            .on_click(click(move |window, cx| {
-                if !on {
-                    turn(by, window, cx);
-                }
-            }))
-    };
-    div().flex().children(labels.iter().enumerate().map(part)).into_any_element()
-}
-
-/// A small page in the colors and shapes of a theme.
-pub(super) fn sample(palette: &Palette) -> Div {
-    let row = |name: &'static str| div().relative().pad(0.5, 0.1).truncate().child(name);
-    let mark = div().absolute().left_0().top_0().bottom_0().w(px(palette.mark.min(4.)));
-    let selected = row("lantern").bg(palette.select).text_color(palette.select_ink);
-    let words = div()
-        .pad(0.5, 0.2)
-        .flex()
-        .gap(rems(0.4))
-        .child(div().text_color(palette.accent).child("accent"))
-        .child(div().text_color(palette.muted).child("quiet"));
-    let card = div()
-        .relative()
-        .outlined(palette)
-        .bg(palette.surface)
-        .when(palette.cards, |card| {
-            card.shadow(palette.hard_shadow(palette.shadow_offset, palette.shade))
-        })
-        .overflow_hidden()
-        .child(row("ferry-times"))
-        .child(selected.child(mark.bg(palette.accent)))
-        .child(row("tidepool").bg(palette.stripe))
-        .child(words);
-    div()
-        .relative()
-        .overflow_hidden()
-        .p(rems(0.5))
-        .bg(palette.canvas)
-        .border_1()
-        .border_color(palette.line)
-        .rounded(palette.corner())
-        .font_family(palette.sans())
-        .text_color(palette.ink)
-        .text_size(rems(0.8))
-        .when(palette.cards, |page| page.child(dots(*palette).cover()))
-        .child(card)
 }

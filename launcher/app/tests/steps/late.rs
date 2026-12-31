@@ -26,7 +26,7 @@ pub fn link(ui: &mut Ui) {
 
 pub fn on_its_way(ui: &mut Ui) {
     let sink = ui.slow();
-    ui.end(&sink, ready().select(ItemId::new("path:/code/acorn/tidepool/not-yet")));
+    ui.end(sink, ready().select(ItemId::new("path:/code/acorn/tidepool/not-yet")));
     ui.keys("enter");
     assert!(ui.ran().is_empty() && ui.visible(), "nothing else opens in its place");
     ui.keys("cmd-k");
@@ -39,7 +39,7 @@ pub fn on_its_way(ui: &mut Ui) {
 /// Once the user went on, the end of a run is only a message.
 pub fn ends(ui: &mut Ui) {
     // Short work shows nothing.
-    ui.with(|shell, window, cx| shell.start_named("slow", window, cx));
+    ui.with(|shell, window, cx| shell.start_named(&"slow".into(), window, cx));
     assert_eq!(ui.above(), "nothing");
     ui.settle();
     assert_eq!(ui.above(), "progress");
@@ -50,7 +50,7 @@ pub fn ends(ui: &mut Ui) {
     let sink = ui.slow();
     ui.keys("escape");
     ui.text("kettle");
-    ui.end(&sink, ready());
+    ui.end(sink, ready());
     assert_eq!((ui.query().as_str(), ui.selected().as_str()), ("kettle", "kettle"));
     assert!(ui.toast().contains("The worktree is ready"), "{}", ui.toast());
     ui.shot("late-result");
@@ -62,7 +62,7 @@ pub fn ends(ui: &mut Ui) {
     let sink = ui.slow();
     ui.keys("escape");
     ui.text("kett");
-    ui.end(&sink, Outcome::default());
+    ui.end(sink, Outcome::default());
     assert!(ui.visible() && ui.query() == "kett");
     assert!(ui.toast().contains("Fetch"), "{}", ui.toast());
 
@@ -82,7 +82,7 @@ pub fn ends(ui: &mut Ui) {
     ui.fresh();
     let sink = ui.slow();
     ui.keys("escape");
-    ui.end(&sink, Outcome::default());
+    ui.end(sink, Outcome::default());
     assert!(!ui.visible());
 }
 
@@ -92,7 +92,7 @@ pub fn goes_on(ui: &mut Ui) {
     ui.text("kett");
     let next = Action::new("worktree", "New worktree", "").of("hands");
     let next = Action { values: values([("branch", "feat/steam")]), ..next };
-    ui.end(&sink, Outcome::default().then(Effect::Action(Box::new(next))));
+    ui.end(sink, Outcome::default().then(Effect::Action(Box::new(next))));
     assert_eq!(ui.above(), "nothing");
     ui.read_toast();
     assert_eq!(ui.above(), "form");
@@ -125,15 +125,29 @@ pub fn stopped(ui: &mut Ui) {
     };
     // The stop came too late.
     let sink = stopped(ui);
-    ui.end(&sink, ready());
+    ui.end(sink, ready());
     assert_eq!(ui.toast(), "Too late to stop: The worktree is ready");
     assert_eq!(ui.selected(), "tidepool", "it takes nothing over");
     ui.read_toast();
     assert_eq!(ui.selected(), "  dark-paper", "the message leads to it");
     // The last step of what the user stopped does not start by itself.
     let sink = stopped(ui);
-    ui.end(&sink, Outcome::default().then(Effect::OpenUrl("https://example.com".to_string())));
+    ui.end(sink, Outcome::default().then(Effect::OpenUrl("https://example.com".to_string())));
     assert!(ui.effects().is_empty() && ui.visible());
+    let search = || Outcome::default().then(Effect::Search("kettle".to_string()));
+    let sink = stopped(ui);
+    ui.end(sink, search());
+    assert_eq!(ui.query(), "", "nor does a search");
+    ui.fresh();
+    let sink = ui.slow();
+    ui.keys("escape");
+    ui.text("lamp");
+    ui.end(sink, search());
+    assert_eq!(ui.query(), "lamp", "and none takes the place of what the user types");
+    ui.fresh();
+    let sink = ui.slow();
+    ui.end(sink, search());
+    assert_eq!((ui.visible(), ui.query().trim()), (true, "kettle"), "it does for who waits");
     // It really stopped, and the user knows.
     for end in [Ok(()), Err(Problem::new("Stopped"))] {
         stopped(ui).done(end);
@@ -194,7 +208,7 @@ pub fn hidden_search(ui: &mut Ui) {
         ui.wait(Duration::from_secs(1));
     };
     asked(ui);
-    ui.cx.simulate_input(ui.window, "whale");
+    ui.panel.cx.simulate_input(ui.panel.window, "whale");
     hide(ui, false);
     assert!(asked(ui).is_empty(), "nobody waits for it");
     ui.show();
@@ -371,16 +385,17 @@ fn quits(ui: &mut Ui) -> bool {
 
 pub fn quit(ui: &mut Ui) {
     assert!(quits(ui), "nothing to wait for");
-    type End = fn(&mut Ui, &Sink<Step>);
+    type End = fn(&mut Ui, Sink<Step>);
     let ends: [End; 2] = [
         |ui, sink| {
             sink.done(Err(Problem::new("Stopped")));
             ui.settle();
         },
         // It hears nothing, and does not keep the app.
-        |ui, _| {
+        |ui, sink| {
             ui.wait(Duration::from_secs(5));
             ui.settle();
+            drop(sink);
         },
     ];
     for end in ends {
@@ -388,7 +403,7 @@ pub fn quit(ui: &mut Ui) {
         let sink = ui.slow();
         assert!(!quits(ui), "it may be in the middle of a step");
         assert!(sink.cancel.is_cancelled(), "the run hears of it");
-        end(ui, &sink);
+        end(ui, sink);
         assert!(platform::has_quit());
     }
     ui.again();

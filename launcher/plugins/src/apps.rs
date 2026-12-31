@@ -3,7 +3,7 @@
 use crate::{address, bundles::find};
 use navgator_core::{
     item::{Icon, Item},
-    plugin::{Action, Effect, Info, Look, Outcome, Plugin, Sink, Step, Values},
+    plugin::{self, Action, Effect, Info, Look, Outcome, Plugin, Sink, Step, Values},
     problem::Problem,
     sync::Held,
     world::{Place, World},
@@ -388,10 +388,9 @@ impl Plugin for Apps {
     }
 
     fn configure(&self, settings: &Value) -> Result<(), Problem> {
-        let settings = Option::<Settings>::deserialize(settings).map_err(|error| {
-            Problem::new("The settings of the apps have a mistake").because(error)
-        })?;
-        let settings = settings.unwrap_or_default();
+        let settings = plugin::settings::<Settings>("apps", settings);
+        let title = || "The settings of the apps have a mistake".to_string();
+        let settings = settings.map_err(|problem| Problem { title: title(), ..problem })?;
         let mut state = self.state.held();
         if state.settings != settings {
             state.settings = settings;

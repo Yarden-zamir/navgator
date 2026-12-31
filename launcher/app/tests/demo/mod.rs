@@ -67,7 +67,10 @@ struct Work;
 
 pub fn pull(number: u32, name: &str, branch: &str) -> Item {
     Item {
-        on: vec![format!("path:/code/acorn/lantern/{branch}"), "path:/code/acorn/lantern".into()],
+        on: vec![
+            format!("path:/code/acorn/lantern/{branch}").into(),
+            "path:/code/acorn/lantern".into(),
+        ],
         prefix: Some(format!("#{number} ")),
         part: true,
         state: Some(State { tone: Tone::Bad, text: "checks fail".to_string() }),
@@ -88,7 +91,7 @@ impl Plugin for Work {
 
     fn scan(&self, _: &Scan, sink: Sink<Batch>) {
         let on = |id: &str, kind: &str, name: &str| Item {
-            on: vec!["path:/code/acorn/lantern/dark-paper".to_string()],
+            on: vec!["path:/code/acorn/lantern/dark-paper".into()],
             ..Item::new(ItemId::new(id), kind, name)
         };
         let agent = Item { part: true, ..on("agent:1", "agent", "Fold the paper") };
@@ -105,7 +108,7 @@ impl Plugin for Work {
     fn preview(&self, _: &Item, _: &str, sink: Sink<Doc>) {
         // `named` finds the nearest place above a path, so this one is by itself.
         let mut away = pull(5, "A second wick", "wick");
-        away.on[0] = "branch:wick".to_string();
+        away.on[0] = "branch:wick".into();
         let all = [pull(4, "feat: paper that glows", "dark-paper"), away];
         sink.end(Ok(Doc::of([Block::items("Open", all)])));
     }
@@ -184,24 +187,22 @@ impl Plugin for Plugged {
         }
     }
 
-    fn scan(&self, scan: &Scan, sink: Sink<Batch>) {
-        match scan.search.as_deref() {
-            None => {
-                self.0.scans.fetch_add(1, Ordering::SeqCst);
-            }
-            Some(text) => {
-                self.0.searches.lock().unwrap().push(text.to_string());
-                if text == "whelk" {
-                    return self.0.looking.lock().unwrap().push(sink);
-                }
-                if text.contains("whale") {
-                    let song = far("whale-song".to_string());
-                    let prefix = Some("ocean/".to_string());
-                    sink.put(Batch::Put(vec![Item { prefix, ..song }]));
-                } else if text.starts_with("wha") {
-                    sink.put(Batch::Put((0..12).map(|at| far(format!("whal-{at}"))).collect()));
-                }
-            }
+    fn scan(&self, _: &Scan, sink: Sink<Batch>) {
+        self.0.scans.fetch_add(1, Ordering::SeqCst);
+        sink.done(self.0.trouble.lock().unwrap().clone().map_or(Ok(()), Err));
+    }
+
+    fn search(&self, _: &Scan, text: &str, sink: Sink<Batch>) {
+        self.0.searches.lock().unwrap().push(text.to_string());
+        if text == "whelk" {
+            return self.0.looking.lock().unwrap().push(sink);
+        }
+        if text.contains("whale") {
+            let song = far("whale-song".to_string());
+            let prefix = Some("ocean/".to_string());
+            sink.put(Batch::Put(vec![Item { prefix, ..song }]));
+        } else if text.starts_with("wha") {
+            sink.put(Batch::Put((0..12).map(|at| far(format!("whal-{at}"))).collect()));
         }
         sink.done(self.0.trouble.lock().unwrap().clone().map_or(Ok(()), Err));
     }
@@ -280,11 +281,11 @@ impl Plugin for Plugged {
             let values = values([(key, value)]);
             Ok(Outcome::default().then(Effect::Action(Box::new(Action { values, ..action }))))
         };
+        if action == "slow" || get("branch") == "later" {
+            sink.put(Step::Say("Asking the remote".to_string()));
+            return self.0.waiting.lock().unwrap().push(sink);
+        }
         sink.finish(match action {
-            _ if action == "slow" || get("branch") == "later" => {
-                sink.put(Step::Say("Asking the remote".to_string()));
-                return self.0.waiting.lock().unwrap().push(sink);
-            }
             "code" => Ok(Outcome::default().then(code(folder))),
             "terminal" => {
                 let shell = Effect::Terminal { program: None, args: Vec::new(), folder };

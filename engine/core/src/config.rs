@@ -2,13 +2,17 @@
 
 // spec: docs/specs/settings.md
 
+pub mod change;
+pub mod check;
+
 use crate::{
     command::{Command, Keymap},
     item::{Icon, Item},
+    name::ActionName,
     plugin::{Action, Field, Scan},
     problem::Problem,
     product::Product,
-    query::Query,
+    query::{Filter, Query},
 };
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -148,6 +152,18 @@ pub enum Sort {
     Name,
 }
 
+impl Sort {
+    /// The time that the order and the list go by.
+    pub fn time(self, item: &Item) -> Option<i64> {
+        match self {
+            Self::Recent | Self::Name => item.recent(),
+            Self::Opened => item.opened,
+            Self::Changed => item.changed,
+            Self::Created => item.created,
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(default, deny_unknown_fields)]
 pub struct PreviewSettings {
@@ -196,9 +212,9 @@ impl PreviewSettings {
     }
 
     /// The one for this item. As with rules, a later one counts more.
-    pub fn layout(&self, item: &Item) -> Option<&Layout> {
+    pub fn layout(&self, item: &Item, now: i64) -> Option<&Layout> {
         let mut layouts = self.layouts.iter().rev();
-        layouts.find(|layout| when(&layout.when).matches(item, 0))
+        layouts.find(|layout| layout.when.matches(item, now))
     }
 
     /// The seconds of `remember`. `None` when it is off.
@@ -212,7 +228,7 @@ impl PreviewSettings {
 #[serde(default, deny_unknown_fields)]
 pub struct Layout {
     /// A search, such as "is:worktree" or "kind:repo !is:local".
-    pub when: String,
+    pub when: Filter,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub off: Vec<String>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
@@ -301,7 +317,7 @@ pub struct Source {
 #[serde(default, deny_unknown_fields)]
 pub struct Rule {
     /// A search, such as "in:github is:archived".
-    pub when: String,
+    pub when: Filter,
     /// Leave these out, unless the search asks for them.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub hide: Option<bool>,
@@ -356,7 +372,7 @@ pub struct Doing {
 #[serde(default, deny_unknown_fields)]
 pub struct View {
     pub name: String,
-    pub show: Vec<String>,
+    pub show: Vec<Filter>,
 }
 
 impl View {
@@ -385,8 +401,8 @@ pub struct UserAction {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub icon: Option<String>,
     /// Only for items that this search finds.
-    #[serde(skip_serializing_if = "String::is_empty")]
-    pub when: String,
+    #[serde(skip_serializing_if = "Filter::is_empty")]
+    pub when: Filter,
     /// The program and its arguments.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub run: Vec<String>,
@@ -414,8 +430,8 @@ pub struct UserPreview {
     pub title: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub icon: Option<String>,
-    #[serde(skip_serializing_if = "String::is_empty")]
-    pub when: String,
+    #[serde(skip_serializing_if = "Filter::is_empty")]
+    pub when: Filter,
     /// Show this website, such as "https://grafana.local/d/{name}".
     #[serde(skip_serializing_if = "Option::is_none")]
     pub site: Option<String>,
@@ -434,8 +450,8 @@ pub struct Recipe {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub icon: Option<String>,
     /// Offer it near items that this search finds.
-    #[serde(skip_serializing_if = "String::is_empty")]
-    pub when: String,
+    #[serde(skip_serializing_if = "Filter::is_empty")]
+    pub when: Filter,
     #[schemars(with = "Vec<Map<String, Value>>")]
     pub fields: Vec<Field>,
     /// The program and its arguments. Each {field} is one of the fields.
@@ -462,13 +478,13 @@ impl Source {
 impl Config {
     /// A rule hides or shows with the time alone.
     pub fn asks_time(&self) -> bool {
-        self.rules.iter().any(|rule| Query::parse(&rule.when).asks_time())
+        self.rules.iter().any(|rule| rule.when.query().asks_time())
     }
 
     /// The searches behind each `view:`, by its word.
     pub fn searches(&self) -> HashMap<String, Vec<Query>> {
-        let parse = |view: &View| view.show.iter().map(|text| Query::parse(text)).collect();
-        self.views.iter().map(|view| (view.word(), parse(view))).collect()
+        let read = |view: &View| view.show.iter().map(|one| one.query().clone()).collect();
+        self.views.iter().map(|view| (view.word(), read(view))).collect()
     }
 
     fn empty() -> Self {
@@ -534,7 +550,7 @@ impl Config {
     /// Look up an override for a plugin action by `plugin:id`, then by `id`.
     pub fn action_override(&self, plugin: &str, id: &str) -> Option<&ActionOverride> {
         self.action_overrides
-            .get(&format!("{plugin}:{id}"))
+            .get(ActionName::whole(plugin, id).as_str())
             .or_else(|| self.action_overrides.get(id))
     }
 
@@ -551,11 +567,6 @@ fn mistake(cause: impl Display) -> Problem {
 fn is_old(given: &toml::Table) -> bool {
     ["paths", "ui", "web"].iter().any(|key| given.contains_key(*key))
         || given.get("actions").is_some_and(toml::Value::is_table)
-}
-
-/// `when` of a rule, action or preview. Empty applies to everything.
-pub fn when(text: &str) -> Query {
-    Query::parse(text)
 }
 
 /// The icon that a text in the config means.
@@ -600,13 +611,25 @@ mod tests {
         assert_eq!(["hub", "readme", "new"].map(|key| rows.place(key)), [Some(0), Some(2), None]);
     }
 
+    // spec: docs/specs/search.md#2
+    #[test]
+    fn a_time_in_a_layout_counts_from_now() {
+        let text = "[[preview.layouts]]\nwhen = \"changed:<7d\"\ntop = [\"git\"]\n";
+        let preview = Config::parse(text, &REEF).expect("valid").preview;
+        let now = 100 * 86_400;
+        let mut item = Item { changed: Some(now - 86_400), ..Item::default() };
+        assert!(preview.layout(&item, now).is_some());
+        item.changed = Some(now - 30 * 86_400);
+        assert!(preview.layout(&item, now).is_none());
+    }
+
     // spec: docs/specs/settings.md#1
     #[test]
     fn a_part_that_is_not_there_has_its_default() {
         let config = Config::parse("", &REEF).expect("valid");
         assert!(!config.sources.is_empty() && !config.rules.is_empty());
         for rule in &config.rules {
-            assert_eq!(when(&rule.when).to_string(), rule.when, "no lost term");
+            assert_eq!(rule.when.query().to_string(), rule.when.to_string(), "no lost term");
         }
         let text = "[[sources]]\nplugin = \"folders\"\npath = \"~/tide\"\n";
         let own = Config::parse(text, &REEF).expect("valid");

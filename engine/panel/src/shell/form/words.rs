@@ -1,5 +1,7 @@
 //! Lists and commands as one line of text, and back.
 
+pub use navgator_core::words::count;
+
 /// `a, "b, c"` for a list of names.
 pub fn join_list(all: &[String]) -> String {
     let quoted = all.iter().map(|text| {
@@ -80,21 +82,6 @@ pub fn split_words(text: &str) -> Vec<String> {
     words
 }
 
-/// "3 repos", "1 repo", "2 branches".
-pub fn count(number: usize, word: &str) -> String {
-    if number == 1 {
-        return format!("1 {word}");
-    }
-    let many = if word.ends_with(['s', 'x']) || word.ends_with("ch") {
-        format!("{word}es")
-    } else if word.ends_with('y') && !["ay", "ey", "oy"].iter().any(|end| word.ends_with(end)) {
-        format!("{}ies", &word[..word.len() - 1])
-    } else {
-        format!("{word}s")
-    };
-    format!("{number} {many}")
-}
-
 /// `2.4 MB`.
 pub fn bytes(size: u64) -> String {
     match size {
@@ -140,12 +127,7 @@ mod tests {
     }
 
     #[test]
-    fn numbers_have_words() {
-        assert_eq!(count(1, "branch"), "1 branch");
-        assert_eq!(count(2, "branch"), "2 branches");
-        assert_eq!(count(0, "repo"), "0 repos");
-        assert_eq!(count(2, "library"), "2 libraries");
-        assert_eq!(count(2, "key"), "2 keys");
+    fn sizes_and_ids_are_short() {
         assert_eq!(bytes(2_440_000), "2.4 MB");
         assert_eq!(slug("Run the tests!"), "run-the-tests");
     }

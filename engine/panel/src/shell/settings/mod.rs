@@ -8,7 +8,6 @@ mod editor;
 mod keymap;
 mod keys;
 mod known;
-mod later;
 mod look;
 mod offers;
 mod own;
@@ -18,28 +17,27 @@ mod rules;
 mod sources;
 mod trial;
 
-pub(super) use controls::switch;
 pub use editor::{Edit, Editor, EditorEvent};
 pub use keys::Took;
 pub use known::{Known, Shared};
 pub use parts::{Control, Part, Row};
 
-pub use super::config::ensure as ensure_config;
-use super::config::{entries, is_same, Edits, Now};
+use crate::later::Later;
 use gpui::{
     prelude::*, Context, Entity, EventEmitter, FocusHandle, ScrollHandle, SharedString, Window,
 };
 use gpui_component::input::{InputEvent, InputState};
 use keymap::Recording;
-use later::Later;
 use navgator_core::{
     command::Chord,
-    config::Config,
+    config::{
+        change::{entries, is_same, Now},
+        Config,
+    },
     host::Host,
     item::{Item, ItemId},
     plugin::Effect,
     problem::Problem,
-    theme::Theme,
     world::Place,
 };
 use parts::{act, entry_key, Entry, Parts};
@@ -104,21 +102,11 @@ pub enum SettingsEvent {
     Go(ItemId),
 }
 
-/// The themes that there are, and the files that are none.
-#[derive(Clone, Default)]
-pub struct Themes {
-    pub all: Vec<Theme>,
-    /// The id of each file with a mistake.
-    pub broken: Vec<(String, Problem)>,
-}
-
 /// More rows than anybody reads through, and than one frame draws.
 const MOST_FOUND: usize = 80;
 
 pub struct Page {
     host: Arc<Host>,
-    edits: Edits,
-    pub themes: Themes,
     /// The zoom of the app, which comes on top of the text size.
     zoom: f32,
     pub section: Section,
@@ -168,9 +156,7 @@ impl EventEmitter<SettingsEvent> for Page {}
 impl Page {
     pub fn new(
         host: Arc<Host>,
-        edits: Edits,
         known: Shared,
-        themes: Themes,
         zoom: f32,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -192,8 +178,6 @@ impl Page {
         .detach();
         let mut page = Self {
             host,
-            edits,
-            themes,
             zoom,
             section: Section::Look,
             search,
@@ -226,8 +210,7 @@ impl Page {
     }
 
     /// Something changed outside of the page.
-    pub fn news(&mut self, themes: Themes, plugins: bool, cx: &mut Context<Self>) {
-        self.themes = themes;
+    pub fn news(&mut self, plugins: bool, cx: &mut Context<Self>) {
         if plugins {
             self.asked.plugins_changed();
         }
@@ -441,7 +424,7 @@ impl Page {
     }
 
     fn set(&mut self, what: &str, path: &str, value: Value, cx: &mut Context<Self>) {
-        let result = self.edits.set(what, path, &value);
+        let result = self.host.set(what, path, &value);
         self.did(result, cx);
     }
 
@@ -453,7 +436,7 @@ impl Page {
         entry: &Value,
         cx: &mut Context<Self>,
     ) -> Option<usize> {
-        let result = self.edits.change(what, |now| {
+        let result = self.host.change(what, |now| {
             let all = now.list(list)?;
             all.push(entry.clone());
             Ok(all.len() - 1)
@@ -469,7 +452,7 @@ impl Page {
         change: impl FnOnce(&mut Now) -> Result<usize, Problem>,
         cx: &mut Context<Self>,
     ) {
-        let result = self.edits.change(what, change);
+        let result = self.host.change(what, change);
         if let Some(at) = self.did(result, cx) {
             self.select(&entry_key(list, at), cx);
         }
@@ -501,7 +484,7 @@ impl Page {
 
     /// Take the last change back, or do it once more.
     pub fn step(&mut self, again: bool, cx: &mut Context<Self>) {
-        let result = self.edits.step(again);
+        let result = self.host.undo(again);
         let text = match self.did(result, cx) {
             Some(Some(what)) => format!("{}: {what}", if again { "Again" } else { "Undone" }),
             Some(None) => "There is nothing left to undo".to_string(),
@@ -528,9 +511,9 @@ impl Page {
         self.sure = false;
         self.edited = self.row().cloned().unwrap_or_default();
         let about = self.brought(&edit);
-        let (host, edits) = (Arc::clone(&self.host), self.edits.clone());
+        let host = Arc::clone(&self.host);
         let (item, scroll) = (self.item.clone(), self.scroll.clone());
-        let editor = cx.new(|cx| Editor::new(host, edits, edit, item, scroll, window, cx));
+        let editor = cx.new(|cx| Editor::new(host, edit, item, scroll, window, cx));
         let brings = self.brings();
         editor.update(cx, |editor, _| (editor.about, editor.brings) = (about, brings));
         cx.subscribe_in(&editor, window, Self::on_editor).detach();

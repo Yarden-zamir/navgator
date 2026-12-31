@@ -6,10 +6,7 @@ pub use super::web::*;
 #[cfg(not(target_family = "wasm"))]
 pub use crate::platform::site::{open, reserve_keys, SiteEvent, Sites, State};
 
-use super::{
-    strip::{Phase, Slot},
-    PreviewEvent, PreviewPane,
-};
+use super::{strip::Slot, PreviewEvent, PreviewPane};
 use crate::{
     components::{glyph, keycap, problem_card, spinner, Button, Kind},
     context::Spot,
@@ -86,10 +83,7 @@ impl PreviewPane {
     /// Such a tab can ask a server. Being the first one is no choice of the
     /// user, who may only walk past the item.
     pub(super) fn waits_for_look(&self, slot: &Slot) -> bool {
-        slot.of.tab.load == Load::OnOpen
-            && slot.phase == Phase::Waiting
-            && !slot.opened
-            && !self.focused
+        slot.of.tab.load == Load::OnOpen && slot.is_waiting() && !slot.opened && !self.focused
     }
 
     /// Names a tab of this item among the things that the user agreed to.
@@ -104,7 +98,7 @@ impl PreviewPane {
         let slot = self.strip.active().filter(|_| self.offers.is_none())?;
         match slot.site() {
             Some(site) if slot.fresh => (!self.may_load(site)).then(|| site.url.clone()),
-            _ if slot.phase == Phase::Waiting && !self.may_ask(slot) => {
+            _ if slot.is_waiting() && !self.may_ask(slot) => {
                 let site = self.item.as_ref().and_then(|item| item.site.as_ref());
                 // The address of another site would be a lie.
                 let site = site.filter(|site| !site.trusted);

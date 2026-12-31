@@ -65,5 +65,7 @@ fn main() {
         println!("{card}{{{light}{shape}}}");
         println!("@media(prefers-color-scheme:dark){{:root:not(:has(#mode-light:checked)) {card}{{{dark}}}}}");
         println!(":root:has(#mode-dark:checked) {card}{{{dark}}}");
+        // The one that is on has a mark.
+        println!(":root:has(#theme-{id}:checked) .cards {card}{{outline:3px solid var(--accent);outline-offset:3px}}");
     }
 }

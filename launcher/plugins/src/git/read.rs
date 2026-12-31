@@ -4,12 +4,19 @@
 //! Only a repo with the "reftable" storage, which has no such files, asks git.
 
 use super::{remote::Remote, run::Git};
+use crate::paths;
 use std::{
     collections::BTreeMap,
     fs,
     io::{self, ErrorKind},
     path::{Path, PathBuf},
 };
+
+/// A file that names something, such as HEAD. A stranger can have made it, and an
+/// unpacked archive can have a pipe in its place.
+const SMALL: u64 = 1 << 20;
+/// One that grows with the repo: its config, its refs and the log of a branch.
+pub(super) const LARGE: u64 = 256 << 20;
 
 /// What people call the default branch.
 const USUAL: [&str; 3] = ["main", "master", "trunk"];
@@ -94,7 +101,7 @@ pub enum Found {
 /// What `folder` itself is. A folder inside a checkout is nothing.
 pub fn look(folder: &Path) -> io::Result<Found> {
     let dot = folder.join(".git");
-    match fs::read_to_string(&dot) {
+    match paths::text(&dot, SMALL) {
         Ok(text) => {
             if let Some(found) = follow(folder, &text)? {
                 return Ok(found);
@@ -125,7 +132,7 @@ fn follow(folder: &Path, text: &str) -> io::Result<Option<Found>> {
     let Some(target) = pointer(folder, text) else {
         return Ok(None);
     };
-    if let Ok(common) = fs::read_to_string(target.join("commondir")) {
+    if let Ok(common) = paths::text(&target.join("commondir"), SMALL) {
         let Ok(common) = target.join(common.trim_end()).canonicalize() else {
             return Ok(None);
         };
@@ -151,7 +158,7 @@ fn is_git_folder(path: &Path) -> bool {
 
 impl Repo {
     fn open(root: PathBuf, common: PathBuf, layout: Layout) -> io::Result<Self> {
-        let config = match fs::read(common.join("config")) {
+        let config = match paths::read(&common.join("config"), LARGE) {
             Ok(text) => Config::parse(&String::from_utf8_lossy(&text)),
             Err(error) if error.kind() == ErrorKind::NotFound => Config::default(),
             Err(error) => return Err(error),
@@ -221,7 +228,7 @@ impl Repo {
                 continue;
             };
             // Another worktree can have taken the folder since.
-            let points_back = match fs::read_to_string(&dot) {
+            let points_back = match paths::text(&dot, SMALL) {
                 Ok(text) => {
                     let target = text.strip_prefix("gitdir:").map(str::trim);
                     target.is_some_and(|target| {
@@ -234,7 +241,12 @@ impl Repo {
             };
             let locked = gitdir.join("locked");
             if let (true, Ok(path)) = (points_back, folder.canonicalize()) {
-                let (head, locked) = (self.head(&gitdir, &path), fs::read_to_string(locked).ok());
+                let locked = match paths::text(&locked, SMALL) {
+                    Err(error) if error.kind() == ErrorKind::NotFound => None,
+                    // Locked, for a reason that nobody can read.
+                    reason => Some(reason.unwrap_or_default()),
+                };
+                let head = self.head(&gitdir, &path);
                 found.push(Checkout { path, gitdir, linked: true, head, locked });
             } else if !locked.exists()
                 && folder.parent().is_some_and(Path::exists)
@@ -252,7 +264,7 @@ impl Repo {
     fn trees(&self) -> io::Result<Vec<(PathBuf, PathBuf)>> {
         let named = |gitdir: PathBuf| {
             // Without this file, git knows no worktree here either.
-            let text = fs::read_to_string(gitdir.join("gitdir")).ok()?;
+            let text = paths::text(&gitdir.join("gitdir"), SMALL).ok()?;
             let dot = gitdir.join(text.trim_end_matches('\n'));
             Some((gitdir, dot))
         };
@@ -304,7 +316,7 @@ impl Repo {
     }
 
     pub(super) fn head(&self, gitdir: &Path, folder: &Path) -> Head {
-        let text = fs::read_to_string(gitdir.join("HEAD")).unwrap_or_default();
+        let text = paths::text(&gitdir.join("HEAD"), SMALL).unwrap_or_default();
         let text = text.trim();
         match text.strip_prefix("ref:").map(str::trim) {
             Some("refs/heads/.invalid") => {
@@ -356,7 +368,7 @@ impl Repo {
     fn remote_default(&self) -> Option<String> {
         let remote = self.remote_name()?;
         let file = self.common.join(format!("refs/remotes/{remote}/HEAD"));
-        let text = fs::read_to_string(file).ok()?;
+        let text = paths::text(&file, SMALL).ok()?;
         let name = text.trim().strip_prefix("ref:")?.trim();
         let branch = name.strip_prefix(&format!("refs/remotes/{remote}/"))?;
         Some(branch.to_string())
@@ -449,7 +461,7 @@ impl Repo {
 
     /// The names of the refs that git put into one file.
     fn packed(&self) -> Vec<String> {
-        let text = fs::read(self.common.join("packed-refs")).unwrap_or_default();
+        let text = paths::read(&self.common.join("packed-refs"), LARGE).unwrap_or_default();
         let text = String::from_utf8_lossy(&text);
         let lines = text.lines().filter(|line| !line.starts_with(['#', '^']));
         lines.filter_map(|line| Some(line.split_once(' ')?.1.to_string())).collect()
@@ -488,17 +500,13 @@ pub fn name(path: &Path) -> String {
 
 /// What is in a folder. One that is not there has nothing.
 pub(super) fn entries(folder: &Path) -> io::Result<Vec<PathBuf>> {
-    match fs::read_dir(folder) {
-        Ok(entries) => entries.map(|entry| Ok(entry?.path())).collect(),
-        Err(error) if error.kind() == ErrorKind::NotFound => Ok(Vec::new()),
-        Err(error) => Err(error),
-    }
+    Ok(paths::entries(folder)?.iter().map(fs::DirEntry::path).collect())
 }
 
 /// The branches that a rebase or a bisect goes back to or moves at its end.
 /// HEAD does not name them meanwhile.
 fn waiting(gitdir: &Path) -> Vec<String> {
-    let read = |file: &str| fs::read_to_string(gitdir.join(file)).unwrap_or_default();
+    let read = |file: &str| paths::text(&gitdir.join(file), SMALL).unwrap_or_default();
     let files = ["rebase-merge/head-name", "rebase-apply/head-name", "rebase-merge/update-refs"];
     let text = files.map(read).join("\n");
     let mut names = Vec::from_iter(
@@ -594,6 +602,38 @@ fn value(text: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::{super::fixture::*, *};
+
+    // spec: docs/specs/strangers.md#5
+    #[test]
+    fn a_pipe_in_the_place_of_a_git_file_holds_up_nobody() {
+        let desk = Desk::new();
+        let reef = desk.folder("code/reef");
+        pipe(&reef.join(".git"));
+        let clone = desk.clone_of("acorn/tidepool");
+        for name in ["HEAD", "packed-refs", "refs/remotes/origin/HEAD", "BISECT_START"] {
+            let _ = fs::remove_file(clone.join(".git").join(name));
+            pipe(&clone.join(".git").join(name));
+        }
+        let lost = desk.clone_of("acorn/lost");
+        fs::remove_file(lost.join(".git/config")).expect("removed");
+        pipe(&lost.join(".git/config"));
+        let (send, answer) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let read = |path: &Path| look(path).map(|found| !matches!(found, Found::Nothing));
+            let known = [&reef, &lost].map(|path| read(path).ok());
+            // One without a HEAD to read is still a repo.
+            send.send((
+                known,
+                read(&clone).ok(),
+                Repo::of(&clone.join(".git")).is_ok_and(|repo| {
+                    repo.branches();
+                    repo.checkouts().is_ok()
+                }),
+            ))
+        });
+        let answer = answer.recv_timeout(std::time::Duration::from_secs(20));
+        assert_eq!(answer.expect("it does not wait"), ([Some(false), None], Some(true), true));
+    }
 
     #[test]
     fn every_layout_is_a_repo_with_the_same_facts() {

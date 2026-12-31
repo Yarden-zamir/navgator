@@ -13,6 +13,13 @@ pub enum Place {
     Cache,
 }
 
+/// The same in each version, for the names of files in [`Place::Cache`].
+pub fn hash(text: &str) -> u64 {
+    text.bytes().fold(0xcbf2_9ce4_8422_2325, |hash, byte| {
+        (hash ^ u64::from(byte)).wrapping_mul(0x0100_0000_01b3)
+    })
+}
+
 /// What a world does not say itself, it passes on to its `inner` one. So a
 /// world that only changes how jobs run cannot lose a lock on the way.
 pub trait World: Send + Sync + 'static {
@@ -45,7 +52,7 @@ pub trait World: Send + Sync + 'static {
     }
 
     /// Read a file, change it and write it, while no other program does the
-    /// same. When `change` fails, the file stays as it is.
+    /// same. When `change` fails or changes nothing, nobody writes.
     fn change(
         &self,
         place: Place,
@@ -55,8 +62,12 @@ pub trait World: Send + Sync + 'static {
         if let Some(inner) = self.inner() {
             return inner.change(place, name, change);
         }
-        let text = change(self.read(place, name)?)?;
-        self.write(place, name, &text)
+        let old = self.read(place, name)?;
+        let text = change(old.clone())?;
+        match old.is_some_and(|old| old == text) {
+            true => Ok(()),
+            false => self.write(place, name, &text),
+        }
     }
 
     /// Copy a file as it is, also one that is no text. `false` when `to` is
@@ -119,5 +130,15 @@ pub trait World: Send + Sync + 'static {
     /// Text that people read, such as `~/x` for a path in the home folder.
     fn show_path(&self, path: &str) -> String {
         self.inner().map_or_else(|| path.to_string(), |inner| inner.show_path(path))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    /// Another number would lose what the cache has.
+    #[test]
+    fn a_name_in_the_cache_stays() {
+        let [empty, one] = ["", "a"].map(super::hash);
+        assert_eq!((empty, one), (0xcbf2_9ce4_8422_2325, 0xaf63_dc4c_8601_ec8c));
     }
 }

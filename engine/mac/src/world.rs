@@ -13,13 +13,10 @@ use navgator_core::{
 use std::{
     collections::VecDeque,
     env, fs,
-    io::{self, ErrorKind, Write},
-    os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt},
+    io::{self, ErrorKind},
+    os::unix::fs::PermissionsExt,
     path::{Path, PathBuf},
-    sync::{
-        atomic::{AtomicU64, Ordering},
-        Arc, Condvar, Mutex, PoisonError,
-    },
+    sync::{Arc, Condvar, Mutex, PoisonError},
     thread,
     time::{SystemTime, UNIX_EPOCH},
 };
@@ -118,7 +115,7 @@ impl Mac {
                 // A link leads to a folder that is not ours.
                 if entry.file_type().is_ok_and(|kind| kind.is_dir()) {
                     // The next write into it says what is wrong.
-                    let _ = private(&entry.path());
+                    let _ = paths::private(&entry.path());
                 }
             }
         }
@@ -214,7 +211,9 @@ impl World for Mac {
         let closed = place != Place::Config;
         let ready = match path.parent().filter(|_| closed) {
             // Each by itself, so that an open one above gives nothing away.
-            Some(folder) => private(self.folder(place)).and_then(|()| private(folder)),
+            Some(folder) => {
+                paths::private(self.folder(place)).and_then(|()| paths::private(folder))
+            }
             None => Ok(()),
         };
         let done = ready.and_then(|()| write(&path, text, closed));
@@ -246,8 +245,12 @@ impl World for Mac {
         // beside it.
         let path = self.folder(place).join(format!("{name}.lock"));
         let _lock = lock(&path).map_err(cannot("lock", &path))?;
-        let text = change(self.read(place, name)?)?;
-        self.write(place, name, &text)
+        let old = self.read(place, name)?;
+        let text = change(old.clone())?;
+        match old.is_some_and(|old| old == text) {
+            true => Ok(()),
+            false => self.write(place, name, &text),
+        }
     }
 
     fn copy(&self, place: Place, from: &str, to: &str) -> Result<bool, Problem> {
@@ -345,21 +348,9 @@ fn lost(path: &Path) -> Option<io::Error> {
     (!path.exists()).then(|| io::Error::new(ErrorKind::NotFound, text))
 }
 
-/// A folder of ours that no other account of this Mac can look into.
-fn private(folder: &Path) -> io::Result<()> {
-    fs::DirBuilder::new().recursive(true).mode(0o700).create(folder)?;
-    let mode = fs::metadata(folder)?.permissions().mode();
-    if mode & 0o077 != 0 {
-        fs::set_permissions(folder, fs::Permissions::from_mode(0o700))?;
-    }
-    Ok(())
-}
-
-/// Write next to the file, then move it into place. A link, such as a config
-/// that lives in a dotfiles repo, stays a link. With `closed`, only the user can
-/// read it.
+/// Write it as a whole. A link, such as a config that lives in a dotfiles repo,
+/// stays a link. With `closed`, only the user can read it.
 fn write(path: &Path, text: &str, closed: bool) -> io::Result<()> {
-    static NEXT: AtomicU64 = AtomicU64::new(0);
     if let Some(error) = lost(path) {
         return Err(error);
     }
@@ -370,27 +361,10 @@ fn write(path: &Path, text: &str, closed: bool) -> io::Result<()> {
         let text = "The file is read-only";
         return Err(io::Error::new(ErrorKind::PermissionDenied, text));
     }
-    let folder = path.parent().ok_or(ErrorKind::InvalidInput)?;
-    fs::create_dir_all(folder)?;
-    let number = NEXT.fetch_add(1, Ordering::Relaxed);
-    let new = folder.join(format!(".new-{}-{number}", std::process::id()));
-    let mut options = fs::OpenOptions::new();
-    options.write(true).create(true).truncate(true).mode(if closed { 0o600 } else { 0o666 });
-    let result = options
-        .open(&new)
-        .and_then(|mut file| {
-            // A file that only its owner may read stays like that.
-            if let Some(old) = old.filter(|_| !closed) {
-                file.set_permissions(old)?;
-            }
-            file.write_all(text.as_bytes())
-        })
-        .and_then(|()| fs::rename(&new, &path));
-    if result.is_err() {
-        // The first error counts; this only cleans up.
-        let _ = fs::remove_file(&new);
-    }
-    result
+    fs::create_dir_all(path.parent().ok_or(ErrorKind::InvalidInput)?)?;
+    // A config that only its owner may read stays like that.
+    let mode = if closed { Some(fs::Permissions::from_mode(0o600)) } else { old };
+    paths::beside(&path, text.as_bytes(), mode)
 }
 
 #[cfg(test)]

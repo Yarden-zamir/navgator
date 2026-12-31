@@ -32,17 +32,12 @@ const DATES: u64 = 24 * 3600;
 /// After a long time without a look there is much to tell.
 const PATIENCE: Duration = Duration::from_secs(120);
 
-/// The names in a folder that the saved list does not have.
-#[derive(Clone, Debug, Default, PartialEq)]
-struct Late {
-    names: Vec<String>,
-}
-
 #[derive(Clone, Default)]
 struct Now {
     saved: Option<Arc<Saved>>,
-    /// The folders that changed since. The saved list may have them.
-    late: Arc<BTreeMap<PathBuf, Late>>,
+    /// The folders that changed since, each with the names that the saved list
+    /// does not have.
+    late: Arc<BTreeMap<PathBuf, Vec<String>>>,
 }
 
 #[derive(Default)]
@@ -123,7 +118,7 @@ impl Keeper {
         state.lost.append(&mut lost);
         let made = state.now.saved.as_ref().map_or(0, |saved| saved.view().made);
         let age = seconds().saturating_sub(made);
-        let count = state.now.late.values().map(|late| late.names.len() + 1).sum::<usize>();
+        let count = state.now.late.values().map(|late| late.len() + 1).sum::<usize>();
         let dated = state.now.saved.as_ref().map_or(0, |saved| saved.view().dated);
         let dates = !state.lost.is_empty() && seconds().saturating_sub(dated) > DATES;
         let due = dates || count > MANY || !state.now.late.is_empty() && age > OLD;
@@ -148,7 +143,7 @@ impl Keeper {
     }
 
     /// Read the folders that changed, and what is new in them.
-    fn read(&self, now: &Now, changed: BTreeSet<PathBuf>) -> BTreeMap<PathBuf, Late> {
+    fn read(&self, now: &Now, changed: BTreeSet<PathBuf>) -> BTreeMap<PathBuf, Vec<String>> {
         let mut late = BTreeMap::clone(&now.late);
         let (Some(saved), Some(disk)) = (&now.saved, crawl::disk_of(&self.top)) else {
             return late;
@@ -175,12 +170,12 @@ impl Keeper {
                 }
                 for (path, inside) in crawl::all_in(path, disk, &self.stop) {
                     let names = [inside.files, inside.folders].concat();
-                    late.insert(path, Late { names });
+                    late.insert(path, names);
                 }
             }
             let names = inside.files.into_iter().chain(inside.folders);
             let names = names.filter(|name| !old.contains(name.as_str())).collect();
-            late.insert(path, Late { names });
+            late.insert(path, names);
         }
         late
     }
@@ -240,10 +235,10 @@ impl Keeper {
     pub fn search(&self, ask: &Ask) -> Option<Vec<(PathBuf, u8)>> {
         let now = self.state.held().now.clone();
         let mut found = now.saved.as_ref()?.view().search(ask);
-        let all = ((1_u16 << ask.words.len().min(8)) - 1) as u8;
+        let all = ask.all();
         for (folder, late) in now.late.iter() {
             let mut above = None;
-            for name in &late.names {
+            for name in late {
                 let (held, fit) = ask.look(name);
                 if fit == 0 {
                     continue;

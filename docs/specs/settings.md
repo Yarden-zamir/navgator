@@ -28,3 +28,4 @@ The config is one file that the user, the settings page, the command and a dotfi
 16. Everything that a row offers can be done with the keyboard alone. Enter does the main thing and the button shows that key. `actions` goes to the other buttons, the arrows from one to the next, and Enter presses one.
 17. Enter on a plugin configures it, whoever made it. One without settings says so, and what it brings.
 18. "Remove" in the form of an entry has a key, which the button shows. It never belongs to the text of a field.
+19. `config check` warns about what loads and does nothing, such as a key, a theme or a plugin that does not exist. It never stops a config that works.

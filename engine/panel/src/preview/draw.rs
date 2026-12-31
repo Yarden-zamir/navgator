@@ -46,9 +46,9 @@ impl PreviewPane {
             Some(State::Failed(_)) => return TabState::Failed,
             _ => {}
         }
-        match slot.phase {
+        match &slot.phase {
             // An older state is on the screen, so nobody waits.
-            Phase::Loading if slot.doc.is_none() => TabState::Loading,
+            Phase::Loading(_) if slot.doc.is_none() => TabState::Loading,
             _ if slot.news => TabState::News,
             _ => TabState::Ready,
         }

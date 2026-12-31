@@ -1,5 +1,8 @@
 use super::*;
-use navgator_core::plugin::{Cancel, Event};
+use navgator_core::{
+    flow::{Flow, Job},
+    plugin::{Cancel, Event},
+};
 use navgator_product::PRODUCT;
 
 struct Desk {
@@ -26,17 +29,11 @@ fn desk() -> Desk {
 impl Desk {
     fn copy(&self, text: &str, at: i64) {
         let body = Body::Text(text.to_string());
-        change(
-            &self.clipboard.store,
-            &*self.world,
-            &self.clipboard.folder,
-            Limits::default(),
-            |store| {
-                store.put(body, None, self.world.now() - 1000 + at);
-                Ok(())
-            },
-        )
-        .expect("saved");
+        let put = |store: &mut Store| {
+            store.put(body, None, self.world.now() - 1000 + at);
+            Ok(())
+        };
+        self.clipboard.shelf.change(put).expect("saved");
     }
 
     fn items(&self) -> Vec<Item> {
@@ -44,11 +41,11 @@ impl Desk {
         let put = Arc::clone(&items);
         let sink = Sink::new(Cancel::default(), move |event| {
             if let Event::Item(Batch::Put(items)) = event {
-                lock(&put).extend(items);
+                put.held().extend(items);
             }
         });
         self.clipboard.scan(&Scan::default(), sink);
-        let items = lock(&items).clone();
+        let items = items.held().clone();
         items
     }
 
@@ -111,9 +108,9 @@ fn only_the_user_can_read_it() {
     use std::os::unix::fs::PermissionsExt;
     let desk = desk();
     desk.copy("moon", 1);
-    let name = store::save_picture(&desk.clipboard.folder, b"tide").expect("saved");
+    let name = store::save_picture(&desk.clipboard.shelf.folder, b"tide").expect("saved");
     let mode = |name: &str| {
-        let about = std::fs::metadata(desk.clipboard.folder.join(name));
+        let about = std::fs::metadata(desk.clipboard.shelf.folder.join(name));
         about.expect("it is there").permissions().mode() & 0o077
     };
     // Nobody else gets into the folder, so the modes inside matter less.
@@ -149,16 +146,16 @@ fn a_pause_says_so_and_ends() {
 #[test]
 fn a_copied_picture_is_found_by_its_text_only_if_the_user_wants() {
     let desk = desk();
-    let own = &desk.clipboard.folder;
+    let own = &desk.clipboard.shelf.folder;
     let name = store::save_picture(own, b"a picture").expect("saved");
     let text = own.join(&name).with_extension("txt");
     let put = |name: &str| {
         let body = Body::Picture { name: name.to_string(), width: 9, height: 9 };
-        change(&desk.clipboard.store, &*desk.world, own, Limits::default(), |store| {
+        let put = |store: &mut Store| {
             store.put(body, None, desk.world.now());
             Ok(())
-        })
-        .expect("saved");
+        };
+        desk.clipboard.shelf.change(put).expect("saved");
     };
     put(&name);
     let write = || std::fs::write(&text, "a lantern").expect("written");
@@ -182,16 +179,18 @@ fn an_old_clip_goes_without_a_new_copy() {
     let desk = desk();
     desk.copy("a lantern", -100 * 86_400);
     desk.copy("#ff8800", 1);
-    let swatch = desk.clipboard.folder.join("swatches/ff8800ff.png");
+    let swatch = desk.clipboard.shelf.folder.join("swatches/ff8800ff.png");
     // Kept longer than the start allows.
-    let long = Limits { days: 0, ..Limits::default() };
+    let shelf = &desk.clipboard.shelf;
+    let usual = std::mem::replace(&mut shelf.limits.held().days, 0);
     let old = Body::Text("an old anchor".to_string());
-    change(&desk.clipboard.store, &*desk.world, &desk.clipboard.folder, long, |store| {
+    let bring = |store: &mut Store| {
         store.take_in([Clip { id: "old".to_string(), at: 5, from: None, kept: false, body: old }]);
         Ok(())
-    })
-    .expect("saved");
-    let file = desk.clipboard.folder.join("clips.json");
+    };
+    shelf.change(bring).expect("saved");
+    shelf.limits.held().days = usual;
+    let file = desk.clipboard.shelf.folder.join("clips.json");
     let read = || std::fs::read_to_string(&file).expect("the file");
     assert!(read().contains("anchor") && !read().contains("lantern"));
     let items = desk.items();
@@ -228,19 +227,19 @@ fn a_secret_that_was_copied_is_nowhere_but_in_the_store() {
 
     const WORDS: &[&str] = &["hunter2lantern", "12ab34", "p1c7ure"];
     let desk = desk();
-    let picture = desk.clipboard.folder.join("p1c7ure.png");
-    store::prepare(&desk.clipboard.folder).expect("a folder");
+    let picture = desk.clipboard.shelf.folder.join("p1c7ure.png");
+    std::fs::create_dir_all(&desk.clipboard.shelf.folder).expect("a folder");
     desk.copy("password hunter2lantern", 1);
     desk.copy("https://tides.example.com/?key=hunter2lantern", 2);
     desk.copy("#12ab34", 3);
     // A copy sweeps out the pictures that no clip has.
     crate::picture_text::tests::draw(&picture, "Lantern");
     let body = Body::Picture { name: "p1c7ure.png".to_string(), width: 9, height: 9 };
-    change(&desk.clipboard.store, &*desk.world, &desk.clipboard.folder, Limits::default(), |all| {
-        all.put(body, None, desk.world.now());
+    let put = |store: &mut Store| {
+        store.put(body, None, desk.world.now());
         Ok(())
-    })
-    .expect("saved");
+    };
+    desk.clipboard.shelf.change(put).expect("saved");
     let config = "[[sources]]\nplugin = \"clipboard\"\n";
     desk.world.write(Place::Config, "config.toml", config).expect("written");
     let cache = desk.world.folder(Place::Cache).to_path_buf();
@@ -290,17 +289,92 @@ fn a_secret_that_was_copied_is_nowhere_but_in_the_store() {
     assert!(asked > 4, "the link has a website too");
     wait("the previews", &|| ended.load(std::sync::atomic::Ordering::SeqCst) == asked);
     wait("nothing in the cache", &|| traces(&cache, WORDS).is_empty());
-    assert!(!traces(&desk.clipboard.folder, WORDS).is_empty(), "the store has them");
+    assert!(!traces(&desk.clipboard.shelf.folder, WORDS).is_empty(), "the store has them");
 
     // Forgotten, and nowhere at all, also not that it was used.
     let ids = clips().into_iter().map(|clip| clip.id.to_string()).collect::<Vec<_>>();
     for clip in clips() {
         let action = host.actions(&clip).into_iter().find(|one| one.id == "forget");
-        host.run(Some(&clip), &action.expect("it can go"), &Values::new(), |_| {});
+        let job = Job::new(action.expect("it can go"), Some(Arc::new(clip)));
+        Flow::new(job, &host.config()).run(&host, |_| {});
     }
     let all = desk._folder.path();
     wait("they are gone", &|| traces(all, WORDS).is_empty());
     host.refresh_plugin(ID);
     let ids = ids.iter().map(String::as_str).collect::<Vec<_>>();
     wait("no note of them", &|| clips().is_empty() && traces(all, &ids).is_empty());
+}
+
+// spec: docs/specs/user-data.md#6
+#[test]
+fn what_is_private_is_closed_by_itself() {
+    use std::{
+        fs::{self, Permissions},
+        os::unix::fs::PermissionsExt,
+    };
+    let home = tempfile::tempdir().expect("a folder");
+    let folder = home.path().join("open");
+    fs::create_dir(&folder).expect("made");
+    let open = || fs::set_permissions(&folder, Permissions::from_mode(0o755)).expect("open");
+    let mode = |path: &Path| {
+        let about = fs::metadata(path).expect("it is there");
+        about.permissions().mode() & 0o777
+    };
+    open();
+    let color = swatch::save(&folder, [1, 2, 3, 4]).expect("saved");
+    assert_eq!((mode(&color), mode(&folder)), (0o600, 0o700), "the color is its name");
+    open();
+    let picture = folder.join(store::save_picture(&folder, b"tide").expect("saved"));
+    assert_eq!((mode(&picture), mode(&folder)), (0o600, 0o700));
+}
+
+/// The app runs, and `navgator run clip:… forget` is another program.
+// spec: docs/specs/clipboard.md#3,8
+#[test]
+fn what_another_program_does_counts() {
+    let app = desk();
+    app.copy("moon", 1);
+    app.copy("reef", 2);
+    let command = Desk {
+        _folder: tempfile::tempdir().expect("a folder"),
+        world: Arc::clone(&app.world),
+        clipboard: Clipboard::open(&app.world),
+    };
+    let items = command.items();
+    command.act(&items[2], "forget");
+    command.act(&items[1], "keep");
+    command.act(&items[0], "pause");
+    let file = app.world.folder(Place::User).join("clipboard/clips.json");
+    let text = || std::fs::read_to_string(&file).expect("the file");
+    assert!(!text().contains("moon"), "the command forgets it");
+    app.copy("tide", 3);
+    assert!(!text().contains("moon"), "it is back after the next copy: {}", text());
+    let items = app.items();
+    assert!(items[0].is("paused") && items[2].is(flag::KEPT), "{items:?}");
+}
+
+/// Both save something at once, and each has a picture without a clip for a
+/// moment.
+// spec: docs/specs/clipboard.md#3
+#[test]
+fn two_programs_lose_no_copy_of_each_other() {
+    let app = desk();
+    let other = Clipboard::open(&app.world);
+    let folder = &app.clipboard.shelf.folder;
+    let waits = store::save_picture(folder, b"the other one").expect("saved");
+    std::thread::scope(|scope| {
+        for (name, shelf) in [("app", &app.clipboard.shelf), ("command", &other.shelf)] {
+            scope.spawn(move || {
+                for at in 0..40 {
+                    let put = |store: &mut Store| {
+                        store.put(Body::Text(format!("{name} {at}")), None, 1_798_300_000 + at);
+                        Ok(())
+                    };
+                    shelf.change(put).expect("saved");
+                }
+            });
+        }
+    });
+    assert_eq!(app.clipboard.shelf.now().expect("it reads").clips.len(), 80);
+    assert!(folder.join(waits).exists(), "it can still get its clip");
 }

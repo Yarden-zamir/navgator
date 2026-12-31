@@ -161,15 +161,7 @@ label = "Copy cd command"
 when = "is:local kind:repo|worktree"
 ```
 
-```ruby
-# main.rb
-require "json"
-require "shellwords"
-path = JSON.parse(STDIN.readline)["item"]["path"]
-puts JSON.generate(finished: { then: { copy: "cd -- " + Shellwords.escape(path) } })
-```
-
-Read [how plugins work](docs/plugins.md), or look at the example [ssh-fleet](plugins/ssh-fleet).
+The program and the rest are in [how plugins work](docs/plugins.md). Or look at the example [ssh-fleet](plugins/ssh-fleet).
 
 ## Command line
 

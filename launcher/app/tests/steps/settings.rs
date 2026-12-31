@@ -107,9 +107,6 @@ impl Plugin for Harbor {
     }
 
     fn scan(&self, scan: &Scan, sink: Sink<Batch>) {
-        if scan.search.is_some() {
-            return sink.done(Ok(()));
-        }
         let path = scan.options["path"].as_str().unwrap_or_default();
         if path.contains("nowhere") {
             return sink.done(Err(Problem::new(format!("There is no {path}"))
@@ -133,9 +130,7 @@ impl Plugin for Harbor {
                 ..Item::new(id, "repo", name)
             }
         });
-        sink.put(Batch::Put(boats.to_vec()));
-        sink.put(Batch::Complete);
-        sink.done(Ok(()));
+        sink.list(Ok(boats.to_vec()));
     }
 
     fn suggest(
@@ -564,7 +559,7 @@ pub fn rules(_: &mut Ui) {
     page.keys("enter");
     assert!(!page.lists("gull"));
     let rule = page.config().rules[1].clone();
-    assert_eq!((&*rule.when, rule.hide), ("@harbor-labs", Some(true)));
+    assert_eq!((&**rule.when.text(), rule.hide), ("@harbor-labs", Some(true)));
 
     // It becomes one that marks, and a rule without an effect is none.
     page.keys("enter tab right enter");
@@ -765,10 +760,9 @@ pub fn theme_files(_: &mut Ui) {
     page.update(|page, window, cx| copy(page, window, cx));
     page.settle();
     assert_eq!(page.config().look.theme, "quiet-copy");
-    let names = page.update(|page, _, _| {
-        page.themes.all.iter().map(|theme| theme.id.clone()).collect::<Vec<_>>()
-    });
-    assert_eq!((names.len(), &*names[5]), (6, "quiet-copy"));
+    let themes = page.host.themes();
+    let names = themes.all().iter().map(|theme| theme.id.as_str()).collect::<Vec<_>>();
+    assert_eq!((names.len(), names[5]), (6, "quiet-copy"));
     let file = "themes/quiet-copy.toml";
     assert_opens(&mut page, file);
 
@@ -923,7 +917,7 @@ pub fn same_entry(_: &mut Ui) {
     page.saved_elsewhere(&CONFIG.replacen("[[rules]]", first, 1), false);
     page.keys("cmd-backspace");
     let left = page.config().rules.iter().map(|rule| rule.when.clone()).collect::<Vec<_>>();
-    assert_eq!(left, ["@acorn"]);
+    assert_eq!(left, ["@acorn".into()]);
 }
 
 /// Without the entry, or with two of them, nothing is written.

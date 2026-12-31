@@ -5,14 +5,11 @@ use super::{
     walk::{Kind, Node, Walk},
 };
 use crate::{
-    git::{
-        dirty,
-        read::{modified, name, Checkout, Head, Layout, Repo},
-    },
+    git::read::{modified, name, Checkout, Head, Layout, Repo},
     paths,
 };
 use navgator_core::{
-    item::{Item, ItemId},
+    item::{Item, ItemId, Name},
     plugin::Cancel,
 };
 use navgator_product::{flag, kind};
@@ -124,7 +121,7 @@ pub fn of_repo(repo: &Repo, place: &Place) -> Vec<Item> {
     }
     if let Some(remote) = repo.remote() {
         item.url = remote.page();
-        item.same_as = vec![remote.same_as()];
+        item.same_as = vec![remote.same_as().into()];
     }
     if let Some(branch) = repo.default_branch() {
         fact(&mut item, "default", &branch);
@@ -174,16 +171,13 @@ fn of_worktree(repo: &Repo, checkout: &Checkout) -> Item {
 }
 
 /// What a pull request calls the branch of a checkout.
-fn branch_name(repo: &Repo, checkout: &Checkout) -> Option<String> {
+fn branch_name(repo: &Repo, checkout: &Checkout) -> Option<Name> {
     let there = repo.remote()?.same_as().replacen("git:", "branch:", 1);
-    Some(format!("{there}#{}", checkout.branch()?))
+    Some(format!("{there}#{}", checkout.branch()?).into())
 }
 
 fn on_checkout(item: &mut Item, checkout: &Checkout) {
     item.changed = checkout.changed();
-    if dirty::flags().is_dirty(&checkout.path.to_string_lossy()) {
-        item.flags.insert(flag::DIRTY.to_string());
-    }
     match &checkout.head {
         Head::Branch(branch) => fact(item, "branch", branch),
         Head::Detached(_) => {
@@ -290,6 +284,7 @@ fn count_groups(items: &mut [Item]) {
         });
         // The folder has the name of an owner, and holds a repo of that owner.
         let end = format!("/{}", item.name.to_lowercase());
-        item.same_as = owners.into_iter().find(|owner| owner.ends_with(&end)).into_iter().collect();
+        let owner = owners.into_iter().find(|owner| owner.ends_with(&end));
+        item.same_as = owner.map(Name::from).into_iter().collect();
     }
 }

@@ -2,11 +2,11 @@
 
 use super::{EditKind, Line, ListEvent, ListPane};
 use crate::{
-    choice,
     components::{
         calls, face, glyph, icon, keycap, row, spinner, tag, tip, Button, Kind, Pane, Sight,
     },
     context::Spot,
+    setting,
     theme::{hue_of, Presses, Shapes},
     time::age,
     ui::Ui,
@@ -18,7 +18,6 @@ use gpui::{
 use navgator_core::{
     catalog::Entry,
     command::Command,
-    config::Sort,
     item::{kind, Item},
     list::{ItemRow, Row},
     plugin::Kind as KindOf,
@@ -89,7 +88,7 @@ impl ListPane {
         let tools = div()
             .flex_none()
             .flex()
-            .child(Button::of(Command::Sort, Kind::Tool).icon(choice::sort_icon(self.ask.sort)))
+            .child(Button::of(Command::Sort, Kind::Tool).icon(setting::sort_icon(self.ask.sort)))
             .child(Button::of(Command::Group, Kind::Tool).on(self.ask.group))
             .child(Button::of(Command::Create, Kind::Tool));
         div()
@@ -498,7 +497,7 @@ impl ListPane {
             .when(at % 2 == 1 && !selected && palette.stripe != palette.surface, |row| {
                 row.bg(palette.stripe)
             })
-            .when(entry.hidden || item.is("archived"), |row| row.opacity(0.7))
+            .when(entry.hidden.is_some() || item.is("archived"), |row| row.opacity(0.7))
             .when(self.is_chosen(at) && !selected, |row| row.bg(palette.select.opacity(0.7)))
             .child(self.indent(row.depth, ui))
             .child(self.chevron(at, row, ui, cx).text_color(quiet))
@@ -683,13 +682,7 @@ impl ListPane {
         // The badge names a worktree, and then the time is that of the worktree.
         let shown = self.stands_for(row).or(row.because);
         let item = shown.map_or(&entry.item, |at| self.item_of(at));
-        let time = match self.ask.sort {
-            Sort::Recent | Sort::Name => item.recent(),
-            Sort::Opened => item.opened,
-            Sort::Changed => item.changed,
-            Sort::Created => item.created,
-        };
-        time.map(|then| age(self.ask.now, then)).unwrap_or_default()
+        self.ask.sort.time(item).map(|then| age(self.ask.now, then)).unwrap_or_default()
     }
 
     /// Buttons over the time while the pointer is on the row, so that they

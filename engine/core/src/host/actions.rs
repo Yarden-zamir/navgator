@@ -6,6 +6,7 @@ use super::{Change, Host};
 use crate::{
     item::Item,
     plugin::{Action, Cancel, Event, Info, Outcome, Outlook, Plugin, Step, Suggestion, Values},
+    problem::Problem,
     user,
 };
 use std::sync::Arc;
@@ -20,7 +21,10 @@ impl Host {
     pub fn all_actions(&self, item: &Item) -> Vec<(Action, bool)> {
         let config = self.config();
         let mut all = self.gather(|plugin| plugin.actions(item));
-        all.extend(self.borrowed(item, &all));
+        // Without a folder, the same action of the item itself has nothing to open.
+        let borrowed = self.borrowed(item, &all);
+        all.retain(|own| !borrowed.iter().any(|one| one.is(own)));
+        all.extend(borrowed);
         let actions = all.into_iter().map(|mut action| {
             let own = config.action_override(&action.plugin, &action.id);
             action.rank = own.and_then(|own| own.rank).unwrap_or(action.rank);
@@ -44,10 +48,11 @@ impl Host {
             all
         };
         let catalog = self.catalog();
-        let home = catalog.named(&item.on[0]).map(|at| &catalog.entries[at].item);
+        let home =
+            item.home().and_then(|home| catalog.named(home)).map(|at| &catalog.entries[at].item);
         if let Some(home) = home.filter(|home| home.path.is_some()) {
             let on = |action| Action {
-                on: Some(home.id.clone()),
+                on: Some(home.id.clone().into()),
                 hint: format!("in {}", home.name),
                 ..action
             };
@@ -81,20 +86,27 @@ impl Host {
     }
 
     /// The whole action behind one that only names its plugin, its id and some
-    /// values, as in [`crate::plugin::Effect::Action`]. `None` when no plugin
-    /// offers it here.
-    pub fn complete(&self, item: Option<&Item>, short: &Action) -> Option<Action> {
-        let here = item.map(|item| self.actions(item)).unwrap_or_default();
-        let mut all = here.into_iter().chain(self.creators(item));
-        let mut action =
-            all.find(|action| (&action.plugin, &action.id) == (&short.plugin, &short.id))?;
+    /// values, as in [`crate::plugin::Effect::Action`], and what it is for: the
+    /// item that it names, else this one. `None` when no plugin offers it there.
+    pub fn complete(
+        &self,
+        item: Option<Arc<Item>>,
+        short: &Action,
+    ) -> Option<(Action, Option<Arc<Item>>)> {
+        let catalog = self.catalog();
+        let on = short.on.as_ref().and_then(|on| catalog.named(on));
+        let item = on.map(|on| Arc::new(catalog.entries[on].item.clone())).or(item);
+        let near = item.as_deref();
+        let here = near.map(|item| self.actions(item)).unwrap_or_default();
+        let mut all = here.into_iter().chain(self.creators(near));
+        let mut action = all.find(|action| action.is(short))?;
         for (key, value) in &short.values {
             match action.fields.iter_mut().find(|field| field.id == *key) {
                 Some(field) => field.value.clone_from(value),
                 None => action = action.value(key, value),
             }
         }
-        Some(action)
+        Some((action, item))
     }
 
     /// Let the plugins look up what they do not know about the actions of this
@@ -127,8 +139,9 @@ impl Host {
         }
     }
 
-    /// Run an action. The front end performs the effect of its outcome.
-    pub fn run(
+    /// Run an action. Only a [`crate::flow::Flow`] does, which knows what it has
+    /// to ask before.
+    pub(crate) fn run(
         self: &Arc<Self>,
         item: Option<&Item>,
         action: &Action,
@@ -139,9 +152,19 @@ impl Host {
         all.extend(values.clone());
         // An action of the host itself has no plugin.
         let plugin = if action.plugin.is_empty() { user::ID } else { &action.plugin };
-        let catalog = self.catalog();
-        let on = action.on.as_ref().and_then(|on| catalog.get(on)).map(|entry| &entry.item);
-        let (item, id) = (on.or(item).cloned(), action.id.clone());
+        let mut item = item.cloned();
+        if let Some(on) = &action.on {
+            let catalog = self.catalog();
+            let Some(at) = catalog.exactly(on) else {
+                // What the user selected is something else, and so is the
+                // folder above it.
+                let gone = Problem::new(format!("{} did not run", action.label));
+                news(Event::Done(Err(gone.because(format!("{} is not there now.", &**on)))));
+                return Cancel::default();
+            };
+            item = Some(catalog.entries[at].item.clone());
+        }
+        let id = action.id.clone();
         let (host, own) = (Arc::clone(self), action.plugin.clone());
         let answer = move |event| {
             if let Event::Item(Step::Finished(Outcome { changed, .. })) = &event {

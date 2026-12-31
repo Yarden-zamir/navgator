@@ -28,7 +28,7 @@ fn each_item_offers_what_fits() {
     let tree = item(&desk.path("code/acorn/lantern/main"), kind::WORKTREE);
     let folder = item(&desk.path("code"), kind::FOLDER);
     let mut away = Item::new(ItemId::new("github:acorn/kettle"), kind::REPO, "kettle");
-    away.same_as.push("git:github.com/acorn/kettle".to_string());
+    away.same_as.push("git:github.com/acorn/kettle".into());
     for (item, actions, tabs) in [
         (&clone, "worktree fetch switch", 1),
         (&bare, "worktree fetch", 1),

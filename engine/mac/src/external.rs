@@ -2,6 +2,7 @@
 mod discovery;
 mod manifest;
 mod process;
+use crate::paths;
 pub use discovery::discover;
 pub use discovery::find;
 use manifest::{fitting, Manifest};
@@ -14,10 +15,12 @@ use navgator_core::{
 };
 use serde_json::Value;
 use std::{
-    fs,
     path::{Path, PathBuf},
     sync::RwLock,
 };
+
+/// Of a manifest.
+const LARGEST: u64 = 1 << 20;
 
 pub struct External {
     dir: PathBuf,
@@ -43,7 +46,7 @@ impl External {
         let path = dir.join("plugin.toml");
         let bad =
             |cause: String| Problem::new(format!("Cannot load {}", path.display())).because(cause);
-        let text = fs::read_to_string(&path).map_err(|e| bad(e.to_string()))?;
+        let text = paths::text(&path, LARGEST).map_err(|e| bad(e.to_string()))?;
         let manifest = Manifest::parse(&text).map_err(bad)?;
         Ok(Self {
             dir: dir.canonicalize().map_err(|e| bad(e.to_string()))?,
@@ -72,7 +75,23 @@ impl External {
             let values = answers.into_iter().map(decode).collect::<Option<Vec<_>>>();
             values.ok_or_else(|| self.unexpected())
         });
-        sink.done(values.map(|values| values.into_iter().for_each(|value| sink.put(value))));
+        sink.end_with(|out| {
+            values.map(|values| values.into_iter().for_each(|value| out.put(value)))
+        });
+    }
+
+    fn look(&self, scan: &Scan, text: Option<&str>, sink: Sink<Batch>) {
+        if self.manifest.source.is_none() {
+            return sink.done(Err(self.unexpected()));
+        }
+        let scan = Question { scan: scan.clone(), search: text.map(str::to_string) };
+        self.send(Ask::Scan { scan }, sink, |answer| match answer {
+            Answer::Put(items) => Some(Batch::Put(items)),
+            Answer::Gone(ids) => Some(Batch::Gone(ids)),
+            Answer::Unsure(ids) => Some(Batch::Unsure(ids)),
+            Answer::Complete => Some(Batch::Complete),
+            _ => None,
+        })
     }
 }
 
@@ -85,17 +104,12 @@ impl Plugin for External {
         Ok(())
     }
     fn scan(&self, scan: &Scan, sink: Sink<Batch>) {
-        if self.manifest.source.is_none() {
-            return sink.done(Err(self.unexpected()));
-        }
-        self.send(Ask::Scan { scan: scan.clone() }, sink, |answer| match answer {
-            Answer::Put(items) => Some(Batch::Put(items)),
-            Answer::Gone(ids) => Some(Batch::Gone(ids)),
-            Answer::Unsure(ids) => Some(Batch::Unsure(ids)),
-            Answer::Complete => Some(Batch::Complete),
-            _ => None,
-        })
+        self.look(scan, None, sink);
     }
+    fn search(&self, scan: &Scan, text: &str, sink: Sink<Batch>) {
+        self.look(scan, Some(text), sink);
+    }
+
     fn tabs(&self, item: &Item) -> Vec<Tab> {
         fitting(&self.manifest.previews, Some(item))
     }

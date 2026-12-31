@@ -42,15 +42,15 @@ pub struct Counts {
     rules: Vec<Rule>,
     at: i64,
     /// By the search of the rule.
-    pub found: BTreeMap<String, Matches>,
+    pub found: BTreeMap<Arc<str>, Matches>,
     pub ideas: Vec<Suggested>,
 }
 
 impl Counts {
     fn of(catalog: &Arc<Catalog>, rules: &[Rule], ideas: &[(&str, &str)], at: i64) -> Self {
-        let found = rules
-            .iter()
-            .map(|rule| (rule.when.clone(), list::rule_matches(catalog, &rule.when, at, 3)));
+        let found = rules.iter().map(|rule| {
+            (Arc::clone(rule.when.text()), list::rule_matches(catalog, &rule.when, at, 3))
+        });
         Self {
             catalog: Arc::downgrade(catalog),
             rules: rules.to_vec(),

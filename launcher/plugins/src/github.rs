@@ -21,7 +21,9 @@ use lists::Options;
 use navgator_core::{
     doc::Doc,
     item::{Icon, Item},
-    plugin::{Action, Batch, Info, Outlook, Plugin, Scan, Sink, Step, Suggestion, Tab, Values},
+    plugin::{
+        self, Action, Batch, Info, Out, Outlook, Plugin, Scan, Sink, Step, Suggestion, Tab, Values,
+    },
     problem::Problem,
     sync::Shared,
     world::World,
@@ -58,23 +60,26 @@ impl Github {
         Self { api: Api::new(Arc::new(Gh::new(None)), world), pictures, options: RwLock::default() }
     }
 
-    fn look(&self, scan: &Scan, sink: &Sink<Batch>) -> Result<(), Fault> {
-        let mut options = Options::read(scan)?;
-        if scan.fresh {
-            options.every = "0h".to_string();
-        }
-        if let Some(text) = &scan.search {
-            return search::search(&self.api, &options, text, sink);
-        }
+    fn look(&self, scan: &Scan, out: &Out<Batch>) -> Result<(), Fault> {
+        let options = options(scan)?;
         if !scan.changed.is_empty() {
-            return lists::look_again(&self.api, &options, &scan.changed, sink);
+            return lists::look_again(&self.api, &options, &scan.changed, out);
         }
         // The previews and forms go on with the options that the user saved.
         if !scan.trial {
             self.options.changed().clone_from(&options);
         }
-        lists::list(&self.api, &options, sink)
+        lists::list(&self.api, &options, out)
     }
+}
+
+/// What a source asks for. To look again counts more than its patience.
+fn options(scan: &Scan) -> Result<Options, Problem> {
+    let mut options = Options::read(scan)?;
+    if scan.fresh {
+        options.every = "0h".to_string();
+    }
+    Ok(options)
 }
 
 impl Plugin for Github {
@@ -94,15 +99,18 @@ impl Plugin for Github {
     }
 
     fn configure(&self, settings: &Value) -> Result<(), Problem> {
-        let settings = serde_json::from_value::<Option<Settings>>(settings.clone())
-            .map_err(|error| Problem::new("[plugins.github] is wrong").because(error))?;
-        let program = settings.unwrap_or_default().program;
+        let program = plugin::settings::<Settings>(ID, settings)?.program;
         self.api.use_wire(Arc::new(Gh::new(program.as_deref())));
         Ok(())
     }
 
     fn scan(&self, scan: &Scan, sink: Sink<Batch>) {
-        sink.done(self.look(scan, &sink).or_else(Fault::end));
+        sink.end_with(|out| self.look(scan, out).or_else(Fault::end));
+    }
+
+    fn search(&self, scan: &Scan, text: &str, sink: Sink<Batch>) {
+        let look = |out: &Out<Batch>| search::search(&self.api, &options(scan)?, text, out);
+        sink.end_with(|out| look(out).or_else(Fault::end));
     }
 
     fn tabs(&self, item: &Item) -> Vec<Tab> {
@@ -111,8 +119,10 @@ impl Plugin for Github {
 
     fn preview(&self, item: &Item, tab: &str, sink: Sink<Doc>) {
         let options = self.options.seen().clone();
-        let result = pages::preview(&self.api, &options, &self.pictures, item, tab, &sink);
-        sink.done(result.or_else(Fault::end));
+        sink.end_with(|out| {
+            let shown = pages::preview(&self.api, &options, &self.pictures, item, tab, out);
+            shown.or_else(Fault::end)
+        });
     }
 
     fn actions(&self, item: &Item) -> Vec<Action> {
@@ -124,9 +134,10 @@ impl Plugin for Github {
     }
 
     fn run(&self, item: Option<&Item>, action: &str, values: &Values, sink: Sink<Step>) {
-        let result = act::run(&self.api, item, action, values, &sink);
-        let result = result.map(|outcome| sink.put(Step::Finished(outcome)));
-        sink.done(result.or_else(Fault::end));
+        sink.end_with(|out| {
+            let done = act::run(&self.api, item, action, values, out);
+            done.map(|outcome| out.put(Step::Finished(outcome))).or_else(Fault::end)
+        });
     }
 
     fn suggest(
@@ -138,8 +149,10 @@ impl Plugin for Github {
         sink: Sink<Vec<Suggestion>>,
     ) {
         let options = self.options.seen().clone();
-        let result = act::suggest(&self.api, &options, item, action, field, values, &sink);
-        sink.done(result.or_else(Fault::end));
+        sink.end_with(|out| {
+            let found = act::suggest(&self.api, &options, item, action, field, values, out);
+            found.or_else(Fault::end)
+        });
     }
 
     fn outlook(&self, _item: Option<&Item>, action: &str, values: &Values) -> Outlook {

@@ -6,21 +6,23 @@ use super::{
 };
 use crate::{
     platform,
-    shell::{
-        config::{lost, Now},
-        form::{
-            recorder::{self, name_of, place, Heard, Taken},
-            words::count,
-        },
+    shell::form::{
+        recorder::{self, name_of, place, Heard, Taken},
+        words::count,
     },
 };
 use gpui::Context;
 use navgator_core::{
     command::{Bound, Chord, Command, Keymap, Mods, Where},
-    config::{Config, Shortcut},
+    config::{
+        change::{lost, Now},
+        Config, Shortcut,
+    },
     item::ItemId,
+    name::ActionName,
     problem::Problem,
     rebind::{self, Owner},
+    user,
 };
 use serde_json::json;
 use std::collections::BTreeMap;
@@ -72,17 +74,31 @@ pub(super) fn record(recording: Recording) -> Act {
 }
 
 impl Page {
-    /// The names of all actions by their ids: those of the user, those that
-    /// have a key, and those of the items that there are.
-    fn known_actions(&self) -> BTreeMap<String, String> {
-        let config = self.host.config();
-        let is_action = |name: &&String| {
-            *name != "off" && !Command::ALL.iter().any(|command| command.id() == **name)
+    /// What all actions are called: those of the user, those that have a key,
+    /// and those of the items that there are.
+    fn known_actions(&self) -> BTreeMap<ActionName, String> {
+        let (config, brings) = (self.host.config(), self.brings());
+        let bound = config.keys.values().filter_map(|name| match Bound::from(name.as_str()) {
+            Bound::Action(name) => {
+                let label = name_of(&self.host, &brings, &Bound::Action(name.clone()));
+                Some((name, label))
+            }
+            _ => None,
+        });
+        let mut all = bound.collect::<BTreeMap<_, _>>();
+        let mut add = |plugin: &str, id: &str, label: &str| {
+            let name = ActionName::short(plugin, id);
+            // Several plugins can have one, and each has a row then.
+            let label = match name.as_str() == id {
+                true => label.to_string(),
+                false => format!("{label} · {plugin}"),
+            };
+            all.insert(name, label);
         };
-        let bound = config.keys.values().filter(is_action);
-        let mut all = bound.map(|id| (id.clone(), id.clone())).collect::<BTreeMap<_, _>>();
-        all.extend(self.brings().values().flat_map(|brings| brings.actions.clone()));
-        all.extend(config.actions.iter().map(|one| (one.id.clone(), one.label.clone())));
+        for (plugin, brings) in brings.iter() {
+            brings.actions.iter().for_each(|(id, label)| add(plugin, id, label));
+        }
+        config.actions.iter().for_each(|one| add(user::ID, &one.id, &one.label));
         all
     }
 
@@ -119,9 +135,9 @@ impl Page {
             })
         };
         let mut known = self.known_actions();
-        let action = |(id, label): (&String, &String)| {
-            let bound = Bound::Action(id.clone());
-            let row = self.key_row(&config, &keymap, &format!("action/{id}"), label, bound)?;
+        let action = |(name, label): (&ActionName, &String)| {
+            let bound = Bound::Action(name.clone());
+            let row = self.key_row(&config, &keymap, &format!("action/{name}"), label, bound)?;
             Some(row.sign("\u{f0e7}"))
         };
         if !self.searches() && self.pressed.is_none() {
@@ -160,11 +176,11 @@ impl Page {
         let all = known.len();
         if !self.searches() && self.pressed.is_none() {
             let brings = self.brings();
-            let many = brings.values().map(|brings| &brings.actions);
-            let many = many.filter(|all| all.len() > MANY).flat_map(|all| all.keys());
-            for id in many {
-                if keymap.chords(&Bound::Action(id.clone())).is_empty() {
-                    known.remove(id);
+            for (plugin, brings) in brings.iter().filter(|(_, one)| one.actions.len() > MANY) {
+                for name in brings.actions.keys().map(|id| ActionName::short(plugin, id)) {
+                    if keymap.chords(&Bound::Action(name.clone())).is_empty() {
+                        known.remove(&name);
+                    }
                 }
             }
         }
@@ -240,7 +256,7 @@ impl Page {
                     now.keys(|keys| rebind::reset(keys, &bound));
                     Ok(())
                 };
-                let result = page.edits.change(&what, reset);
+                let result = page.host.change(&what, reset);
                 page.did(result, cx);
             });
             row.reset = Some(reset);
@@ -259,7 +275,7 @@ impl Page {
             let words = format!("key shortcut global {} {key}", chord.signs());
             let (what, was) = (format!("No {} in every app", chord.signs()), key.clone());
             let remove = act(move |page, cx| {
-                let result = page.edits.adjust(&what, "shortcuts", |config| {
+                let result = page.host.adjust(&what, "shortcuts", |config| {
                     let mut all = config.shortcuts.clone();
                     all.remove(&was).ok_or_else(lost)?;
                     Ok(json!(all))
@@ -411,7 +427,7 @@ impl Page {
     /// Give what a shortcut does to another key.
     fn move_shortcut(&mut self, was: &str, does: &Shortcut, chord: &Chord, cx: &mut Context<Self>) {
         let what = format!("{} in every app", chord.signs());
-        let result = self.edits.adjust(&what, "shortcuts", |config| {
+        let result = self.host.adjust(&what, "shortcuts", |config| {
             let mut all = config.shortcuts.clone();
             if all.remove(was).as_ref() != Some(does) || all.contains_key(&chord.to_string()) {
                 return Err(lost());
@@ -435,13 +451,13 @@ impl Page {
         let brings = self.brings();
         let what = format!("{} for {}", chord.signs(), name_of(&self.host, &brings, wanted));
         let name = |bound: &Bound| name_of(&self.host, &brings, bound);
-        let result = self.edits.change(&what, |now| now.bind(chord, wanted, seen, name));
+        let result = self.host.change(&what, |now| now.bind(chord, wanted, seen, name));
         self.did(result, cx);
     }
 
     fn unbind(&mut self, chord: &Chord, from: &Bound, cx: &mut Context<Self>) {
         let (key, name) = (chord.signs(), name_of(&self.host, &self.brings(), from));
-        let result = self.edits.change(&format!("No {key} for {name}"), |now| {
+        let result = self.host.change(&format!("No {key} for {name}"), |now| {
             let keymap = now.config.keymap().unwrap_or_default();
             if !keymap.chords(from).contains(&chord) {
                 return Err(Problem::new(format!("{key} does not belong to “{name}” any more"))

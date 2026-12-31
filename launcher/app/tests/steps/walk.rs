@@ -14,7 +14,7 @@ fn middle(row: f32) -> f32 {
 
 fn press_right(ui: &mut Ui, x: f32, y: f32) {
     let at = point(px(x), px(y));
-    ui.cx.simulate_mouse_down(ui.window, at, MouseButton::Right, Modifiers::default());
+    ui.panel.cx.simulate_mouse_down(ui.panel.window, at, MouseButton::Right, Modifiers::default());
     ui.settle();
 }
 
@@ -205,7 +205,7 @@ pub fn hover_buttons(_: &mut Ui) {
     let hovered = |ui: &mut Ui| ui.with(|shell, _, cx| shell.list.read(cx).hovered);
     let to = |ui: &mut Ui, x: f32, row: f32| {
         let at = point(px(x), px(middle(row)));
-        ui.cx.simulate_mouse_move(ui.window, at, None, Modifiers::default());
+        ui.panel.cx.simulate_mouse_move(ui.panel.window, at, None, Modifiers::default());
         ui.settle();
     };
     // The end of a row, where the time or the buttons are.
@@ -239,7 +239,7 @@ pub fn hover_buttons(_: &mut Ui) {
             delta: ScrollDelta::Pixels(point(px(0.), px(by))),
             ..ScrollEvent::default()
         };
-        ui.cx.simulate_event(ui.window, event);
+        ui.panel.cx.simulate_event(ui.panel.window, event);
         ui.settle();
     };
     wheel(ui, -ROW * 2.);

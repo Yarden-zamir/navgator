@@ -28,9 +28,8 @@ impl Yours {
         self.host().map(|host| host.config()).unwrap_or_default()
     }
 
-    fn applies(&self, when: &str, item: &Item) -> bool {
-        let now = self.host().map_or(0, |host| host.world().now());
-        config::when(when).matches(item, now)
+    fn now(&self) -> i64 {
+        self.host().map_or(0, |host| host.world().now())
     }
 
     fn outcome(&self, item: Option<&Item>, id: &str, values: &Values) -> Result<Outcome, Problem> {
@@ -158,8 +157,8 @@ impl Plugin for Yours {
 
     fn tabs(&self, item: &Item) -> Vec<Tab> {
         let config = self.config();
-        let previews = config.previews.iter();
-        let fit = previews.filter(|own| self.applies(&own.when, item) && own.fits(item));
+        let (previews, now) = (config.previews.iter(), self.now());
+        let fit = previews.filter(|own| own.when.matches(item, now) && own.fits(item));
         let tabs = fit.map(|own| Tab {
             icon: own.icon.as_deref().map(config::icon),
             rank: own.rank.unwrap_or(0),
@@ -182,9 +181,8 @@ impl Plugin for Yours {
         let config = self.config();
         // Before those of the plugins, in the order of the file.
         let ranks = (1_001..=1_000 + config.actions.len() as i32).rev();
-        let all = config.actions.iter().zip(ranks);
-        let fit =
-            all.filter(|(own, _)| self.applies(&own.when, item) && own.effect(item).is_some());
+        let (all, now) = (config.actions.iter().zip(ranks), self.now());
+        let fit = all.filter(|(own, _)| own.when.matches(item, now) && own.effect(item).is_some());
         let actions = fit.map(|(own, rank)| Action {
             rank: own.rank.unwrap_or(rank),
             confirm: own.confirm.clone(),
@@ -194,9 +192,9 @@ impl Plugin for Yours {
     }
 
     fn creators(&self, near: Option<&Item>) -> Vec<Action> {
-        let config = self.config();
+        let (config, now) = (self.config(), self.now());
         let fit = config.create.iter().filter(|own| {
-            own.when.is_empty() || near.is_some_and(|item| self.applies(&own.when, item))
+            own.when.is_empty() || near.is_some_and(|item| own.when.matches(item, now))
         });
         let actions = fit
             .map(|own| action(&own.id, &own.label, own.icon.as_ref()).fields(own.fields.clone()));
@@ -223,7 +221,7 @@ impl Plugin for Yours {
 
     fn outlook(&self, item: Option<&Item>, id: &str, values: &Values) -> Outlook {
         if id == NEW_PREVIEW {
-            return user_preview::outlook(item, values);
+            return user_preview::outlook(item, values, self.now());
         }
         let config = self.config();
         let recipe = config.create.iter().find(|recipe| recipe.id == id);

@@ -11,13 +11,11 @@ mod gallery;
 mod monkey;
 mod speed;
 mod steps;
+#[path = "../../../engine/panel/tests/window/mod.rs"]
+mod window;
 
-use gpui::{
-    point, px, size, AnyWindowHandle, Entity, Modifiers, ModifiersChangedEvent, Pixels, Size,
-    VisualTestAppContext,
-};
+use gpui::{point, px, size, Modifiers, ModifiersChangedEvent, Pixels, Size};
 use navgator_core::{
-    command::Command,
     config::FILE,
     host::Host,
     item::ItemId,
@@ -29,9 +27,10 @@ use navgator_core::{
 use navgator_panel::{
     list::Line,
     platform,
-    shell::{Answer, Form, Menu, Overlay, PaneId, Request, Shell},
+    shell::{Answer, Form, Menu, Overlay, PaneId, Request},
 };
 use std::{
+    ops::{Deref, DerefMut},
     path::PathBuf,
     sync::{
         mpsc::{channel, Receiver},
@@ -39,6 +38,7 @@ use std::{
     },
     time::Duration,
 };
+use window::Window;
 
 const PAGE: Size<Pixels> = size(px(1280.), px(800.));
 
@@ -47,19 +47,30 @@ pub fn take<T>(list: &Mutex<Vec<T>>) -> Vec<T> {
     std::mem::take(&mut list.lock().unwrap())
 }
 
-pub fn end(sink: &Sink<Step>, outcome: Outcome) {
-    sink.put(Step::Finished(outcome));
-    sink.done(Ok(()));
+pub fn end(sink: Sink<Step>, outcome: Outcome) {
+    sink.finish(Ok(outcome));
 }
 
+/// The app with the made-up projects.
 pub struct Ui {
-    pub cx: VisualTestAppContext,
-    pub window: AnyWindowHandle,
-    pub shell: Entity<Shell>,
-    pub host: Arc<Host>,
+    pub panel: Window,
     pub plugin: demo::Handle,
     shots: Option<PathBuf>,
     count: usize,
+}
+
+impl Deref for Ui {
+    type Target = Window;
+
+    fn deref(&self) -> &Window {
+        &self.panel
+    }
+}
+
+impl DerefMut for Ui {
+    fn deref_mut(&mut self) -> &mut Window {
+        &mut self.panel
+    }
 }
 
 impl Ui {
@@ -74,47 +85,11 @@ impl Ui {
     }
 
     pub fn on(host: Arc<Host>, plugin: demo::Handle, page: Size<Pixels>) -> Self {
-        let mut cx = VisualTestAppContext::new(gpui_platform::current_platform(false));
-        let settings = host.config();
-        cx.update(|cx| navgator_panel::init(&settings, cx));
-        let on = Arc::clone(&host);
-        let window = cx
-            .open_offscreen_window(page, |window, cx| navgator_panel::open(on, window, cx))
-            .expect("the offscreen window opens");
-        let shell = cx
-            .update_window(window.into(), |root, _, cx| {
-                let root = root.downcast::<gpui_component::Root>().expect("our root");
-                navgator_panel::shell(root.read(cx))
-            })
-            .expect("the window is open");
         let shots = std::env::var_os("NAVGATOR_SHOTS").map(PathBuf::from);
         if let Some(shots) = &shots {
             std::fs::create_dir_all(shots).expect("a folder for the screenshots");
         }
-        let mut ui = Self { cx, window: window.into(), shell, host, plugin, shots, count: 0 };
-        ui.show();
-        ui
-    }
-
-    pub fn with<R>(
-        &mut self,
-        work: impl FnOnce(&mut Shell, &mut gpui::Window, &mut gpui::Context<Shell>) -> R,
-    ) -> R {
-        let shell = self.shell.clone();
-        self.cx
-            .update_window(self.window, |_, window, cx| {
-                shell.update(cx, |shell, cx| work(shell, window, cx))
-            })
-            .expect("the window is open")
-    }
-
-    /// Let timers and answers arrive. The clock is simulated, so this takes no
-    /// time; it is longer than every wait of the app but that of a message.
-    pub fn settle(&mut self) {
-        for _ in 0..6 {
-            self.cx.advance_clock(Duration::from_millis(100));
-            self.cx.run_until_parked();
-        }
+        Self { panel: Window::open(host, page, |_| {}), plugin, shots, count: 0 }
     }
 
     pub fn wait(&mut self, time: Duration) {
@@ -122,24 +97,9 @@ impl Ui {
         self.cx.run_until_parked();
     }
 
-    pub fn keys(&mut self, keys: &str) {
-        self.cx.simulate_keystrokes(self.window, keys);
-        self.settle();
-    }
-
-    pub fn text(&mut self, text: &str) {
-        self.cx.simulate_input(self.window, text);
-        self.settle();
-    }
-
-    pub fn command(&mut self, command: Command) {
-        self.with(|shell, window, cx| shell.command(command, window, cx));
-        self.settle();
-    }
-
     /// Start the action with this id, as its key would.
     pub fn start(&mut self, id: &str) {
-        self.with(|shell, window, cx| shell.start_named(id, window, cx));
+        self.with(|shell, window, cx| shell.start_named(&id.into(), window, cx));
         self.settle();
     }
 
@@ -150,7 +110,7 @@ impl Ui {
         self.plugin.waiting.lock().unwrap().pop().expect("it runs")
     }
 
-    pub fn end(&mut self, sink: &Sink<Step>, outcome: Outcome) {
+    pub fn end(&mut self, sink: Sink<Step>, outcome: Outcome) {
         end(sink, outcome);
         self.settle();
     }
@@ -158,11 +118,6 @@ impl Ui {
     /// Follow the message on the screen.
     pub fn read_toast(&mut self) {
         self.with(|shell, window, cx| shell.read_toast(window, cx));
-        self.settle();
-    }
-
-    pub fn show(&mut self) {
-        self.with(|shell, window, cx| shell.show(window, cx));
         self.settle();
     }
 
@@ -192,13 +147,13 @@ impl Ui {
 
     pub fn hold(&mut self, modifiers: Modifiers) {
         let event = ModifiersChangedEvent { modifiers, capslock: gpui::Capslock::default() };
-        self.cx.simulate_event(self.window, event);
+        self.panel.cx.simulate_event(self.panel.window, event);
     }
 
     pub fn click(&mut self, x: f32, y: f32) {
         let at = point(px(x), px(y));
-        self.cx.simulate_mouse_move(self.window, at, None, Modifiers::default());
-        self.cx.simulate_click(self.window, at, Modifiers::default());
+        self.panel.cx.simulate_mouse_move(self.panel.window, at, None, Modifiers::default());
+        self.panel.cx.simulate_click(self.panel.window, at, Modifiers::default());
         self.settle();
     }
 
@@ -208,8 +163,8 @@ impl Ui {
         let row = rows.iter().position(|row| row.trim() == name);
         let row = row.unwrap_or_else(|| panic!("no {name} in {rows:?}"));
         let at = point(px(200.), px(36. + 4. + 24.5 * (row as f32 + 0.5)));
-        self.cx.simulate_mouse_move(self.window, at, None, Modifiers::default());
-        self.cx.simulate_click(self.window, at, held);
+        self.panel.cx.simulate_mouse_move(self.panel.window, at, None, Modifiers::default());
+        self.panel.cx.simulate_click(self.panel.window, at, held);
         self.settle();
     }
 
@@ -293,7 +248,7 @@ impl Ui {
             Some(Overlay::Form(form)) if form.kinds.is_some() => "create",
             Some(Overlay::Themes(_)) => "themes",
             Some(Overlay::Form(_)) => "form",
-            Some(Overlay::Confirm(jobs)) if jobs.len() > 1 => "many",
+            Some(Overlay::Confirm(question)) if question.flows.len() > 1 => "many",
             Some(Overlay::Confirm(_)) => "confirm",
             Some(Overlay::Progress(_)) => "progress",
             Some(Overlay::Problem(..)) => "problem",
@@ -328,7 +283,7 @@ impl Ui {
             self.config("");
         }
         // What a check left running shows in the footer.
-        take(&self.plugin.waiting).iter().for_each(|sink| end(sink, Outcome::default()));
+        take(&self.plugin.waiting).into_iter().for_each(|sink| end(sink, Outcome::default()));
         self.hold(Modifiers::default());
         self.with(|shell, window, cx| {
             shell.overlay = None;
@@ -348,12 +303,6 @@ impl Ui {
         self.count += 1;
         let name = format!("{:02}-{name}", self.count);
         self.picture(&name);
-    }
-
-    pub fn image(&mut self) -> image::RgbaImage {
-        self.with(|_, window, _| window.refresh());
-        self.cx.run_until_parked();
-        self.cx.capture_screenshot(self.window).expect("the app draws")
     }
 
     pub fn picture(&mut self, name: &str) {

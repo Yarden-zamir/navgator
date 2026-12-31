@@ -12,7 +12,7 @@ use std::{
 /// What a test turned on. It must not touch the login of this Mac.
 static PRETEND: AtomicBool = AtomicBool::new(false);
 
-/// The name of the bundle. A script that installs the app writes the same file.
+/// The name of the bundle.
 fn file(name: &str) -> Option<PathBuf> {
     let home = PathBuf::from(std::env::var_os("HOME")?);
     Some(home.join(format!("Library/LaunchAgents/{name}.plist")))
@@ -91,15 +91,23 @@ mod tests {
     fn the_file_comes_and_goes() {
         let folder = tempfile::tempdir().expect("a folder");
         let file = folder.path().join("LaunchAgents/nav.plist");
-        write(&file, "reef", Some(Path::new("/Apps/R&D/Reef.app"))).expect("it writes");
+        write(&file, "reef", Some(Path::new("/Apps/R&D <new>/Reef.app"))).expect("it writes");
         let text = fs::read_to_string(&file).expect("it is there");
-        assert!(text.contains("<string>/Apps/R&amp;D/Reef.app</string>"));
-        let valid = std::process::Command::new("/usr/bin/plutil")
-            .arg("-lint")
-            .arg(&file)
-            .output()
-            .expect("plutil runs");
-        assert!(valid.status.success(), "{valid:?}");
+        assert!(text.contains("<string>/Apps/R&amp;D &lt;new&gt;/Reef.app</string>"));
+        let read = |key: &str| {
+            let mut plutil = std::process::Command::new("/usr/bin/plutil");
+            let said = plutil.args(["-extract", key, "raw"]).arg(&file).output();
+            String::from_utf8(said.expect("plutil runs").stdout).expect("a text").trim().to_string()
+        };
+        for (key, value) in [
+            ("ProgramArguments", "5"),
+            ("ProgramArguments.0", "/usr/bin/open"),
+            ("ProgramArguments.2", "/Apps/R&D <new>/Reef.app"),
+            ("ProgramArguments.4", "start"),
+            ("RunAtLoad", "true"),
+        ] {
+            assert_eq!(read(key), value, "{key}");
+        }
         write(&file, "reef", None).expect("it goes");
         write(&file, "reef", None).expect("it may be gone already");
         assert!(!file.exists());

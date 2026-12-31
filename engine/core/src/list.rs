@@ -7,7 +7,7 @@ use crate::{
     catalog::Catalog,
     config::Sort,
     item::{flag, kind, Item, ItemId},
-    query::{Query, Test},
+    query::{Key, Query, Test},
     rank::{self, Match, Word},
 };
 use std::{
@@ -17,9 +17,7 @@ use std::{
 };
 
 pub use crate::list_complete::{chips, complete, Completion};
-pub use crate::list_rules::{
-    rule_matches, suggest_rules, why_hidden, HiddenReason, Matches, Suggested,
-};
+pub use crate::list_rules::{rule_matches, suggest_rules, Matches, Suggested};
 
 /// Of the children that show only because their parent fits, this many show.
 const ALONG: usize = 5;
@@ -176,8 +174,8 @@ fn in_views(query: Query, views: &HashMap<String, Vec<Query>>) -> (Vec<(bool, &[
     let mut rest = Query::default();
     for term in query.terms {
         match &term.test {
-            Test::Says { key, values, .. } if key == "view:" => {
-                let known = values.first().and_then(|name| views.get(&name.to_lowercase()));
+            Test::Says { key: Key::View, values, .. } => {
+                let known = views.get(&values.first.to_lowercase());
                 asked.push((term.not, known.map_or(&[][..], Vec::as_slice)));
             }
             _ => rest.terms.push(term),
@@ -234,7 +232,7 @@ fn fitting(
         let holder = entry.parent.map(|at| catalog.entries[at].item.kind.as_str());
         let lost = entry.item.part && holder.is_none_or(kind::only_holds);
         let aside = entry.item.aside || lost;
-        let shows = searching || !entry.hidden && (near || !aside);
+        let shows = searching || entry.hidden.is_none() && (near || !aside);
         let fits = shows && query.filters(&entry.item, now);
         fits.then(|| rank::score(entry, index.places(at), words, typos, now))?
     });
@@ -322,17 +320,12 @@ impl List<'_> {
     fn branch(&self, at: usize) -> Branch {
         let entry = &self.catalog.entries[at];
         let item = &entry.item;
-        let own = match self.ask.sort {
-            Sort::Recent | Sort::Name => item.recent(),
-            Sort::Opened => item.opened,
-            Sort::Changed => item.changed,
-            Sort::Created => item.created,
-        };
-        let own = own.unwrap_or(0);
+        let own = self.ask.sort.time(item).unwrap_or(0);
         let below = entry.children.iter().filter_map(|&child| self.branches[child].score);
         let score = below.chain(self.fits[at].as_ref().map(|fit| fit.score)).max();
         // Nobody expects Enter to open what they hid.
-        let hidden = |child: usize| self.catalog.entries[child].hidden && !entry.hidden;
+        let hidden =
+            |child: usize| self.catalog.entries[child].hidden.is_some() && entry.hidden.is_none();
         let children = entry.children.iter().filter(|child| !hidden(**child));
         let newest = children.min_by_key(|child| Reverse(self.branches[**child].time));
         match newest.filter(|child| self.branches[**child].time > own) {
@@ -379,7 +372,7 @@ impl List<'_> {
         let children = entries[at].children.iter().copied();
         let children = children.filter(|&child| {
             let entry = &entries[child];
-            entry.item.part && !entry.item.aside && !entry.hidden
+            entry.item.part && !entry.item.aside && entry.hidden.is_none()
         });
         let children = children.collect::<Vec<_>>();
         let kind = |child: usize| entries[child].item.kind.as_str();
@@ -437,7 +430,7 @@ impl List<'_> {
         } else if !fit.is_empty() {
             0
         } else {
-            rest.retain(|child| !self.catalog.entries[*child].hidden);
+            rest.retain(|child| self.catalog.entries[*child].hidden.is_none());
             ALONG
         };
         let hidden = rest.len().saturating_sub(some);

@@ -1,8 +1,11 @@
 //! The engine without navgator: another product with one plugin, and one with
 //! none. Nothing here may come from the launcher. No test can show a window.
 
-use gpui::{px, size, AnyWindowHandle, Entity, VisualTestAppContext};
+mod window;
+
+use gpui::{px, size};
 use navgator_core::{
+    command::Command,
     config::FILE,
     doc::{Block, Doc},
     host::Host,
@@ -16,14 +19,9 @@ use navgator_core::{
     product::Product,
     world::Place,
 };
-use navgator_panel::{
-    platform,
-    shell::{Overlay, Shell},
-};
-use std::{
-    sync::{Arc, Mutex},
-    time::Duration,
-};
+use navgator_panel::{platform, shell::Overlay};
+use std::sync::{Arc, Mutex};
+use window::Window;
 
 const HARBOR: Product = Product {
     name: "Harbor",
@@ -60,9 +58,7 @@ impl Plugin for Boats {
         };
         let boats =
             [boat("Kittiwake", "maren", ""), boat("Dunlin", "olav", ""), boat("Auk", "", "sunk")];
-        sink.put(Batch::Put(boats.to_vec()));
-        sink.put(Batch::Complete);
-        sink.done(Ok(()));
+        sink.list(Ok(boats.to_vec()));
     }
 
     fn tabs(&self, _: &Item) -> Vec<Tab> {
@@ -71,8 +67,7 @@ impl Plugin for Boats {
 
     fn preview(&self, item: &Item, _: &str, sink: Sink<Doc>) {
         self.0.lock().unwrap().push(format!("preview {}", item.name));
-        sink.put(Doc::of([Block::Title { text: item.name.clone() }]));
-        sink.done(Ok(()));
+        sink.end(Ok(Doc::of([Block::Title { text: item.name.clone() }])));
     }
 
     fn actions(&self, _: &Item) -> Vec<Action> {
@@ -99,87 +94,36 @@ impl Plugin for Boats {
     }
 }
 
-struct Ui {
-    cx: VisualTestAppContext,
-    window: AnyWindowHandle,
-    shell: Entity<Shell>,
-    host: Arc<Host>,
+fn open(product: &'static Product, plugins: Vec<Arc<dyn Plugin>>) -> Window {
+    let world = Memory::new(|job| job()).of(product).with(Place::Config, FILE, "");
+    Window::open(Host::start(Arc::new(world), plugins), size(px(1000.), px(640.)), |_| {})
 }
 
-impl Ui {
-    fn open(product: &'static Product, config: &str, plugins: Vec<Arc<dyn Plugin>>) -> Self {
-        let world = Memory::new(|job| job()).of(product).with(Place::Config, FILE, config);
-        let host = Host::start(Arc::new(world), plugins);
-        let mut cx = VisualTestAppContext::new(gpui_platform::current_platform(false));
-        let (settings, on) = (host.config(), Arc::clone(&host));
-        cx.update(|cx| navgator_panel::init(&settings, cx));
-        let page = size(px(1000.), px(640.));
-        let window = cx
-            .open_offscreen_window(page, |window, cx| navgator_panel::open(on, window, cx))
-            .expect("the offscreen window opens");
-        let shell = window.read_with(&cx, |root, _| navgator_panel::shell(root));
-        let mut ui = Self { cx, window: window.into(), shell: shell.expect("it is open"), host };
-        ui.with(|shell, window, cx| shell.show(window, cx));
-        ui
-    }
-
-    fn with<R>(
-        &mut self,
-        work: impl FnOnce(&mut Shell, &mut gpui::Window, &mut gpui::Context<Shell>) -> R,
-    ) -> R {
-        let shell = self.shell.clone();
-        let update = |_, window: &mut gpui::Window, cx: &mut gpui::App| {
-            shell.update(cx, |shell, cx| work(shell, window, cx))
-        };
-        let result = self.cx.update_window(self.window, update).expect("the window is open");
-        for _ in 0..6 {
-            self.cx.advance_clock(Duration::from_millis(100));
-            self.cx.run_until_parked();
-        }
-        result
-    }
-
-    fn keys(&mut self, keys: &str) {
-        self.cx.simulate_keystrokes(self.window, keys);
-        self.with(|_, _, _| ());
-    }
-
-    fn text(&mut self, text: &str) {
-        self.cx.simulate_input(self.window, text);
-        self.with(|_, _, _| ());
-    }
-
-    fn rows(&mut self) -> Vec<String> {
-        self.with(|shell, _, cx| {
-            let list = shell.list.read(cx);
-            let rows = (0..list.lines.len()).filter_map(|at| match list.row(at) {
-                Some(Row::Item(row)) => Some(list.catalog.entries[row.entry].item.name.clone()),
-                _ => None,
-            });
-            rows.collect()
-        })
-    }
-
-    fn draws(&mut self) {
-        self.with(|_, window, _| window.refresh());
-        self.cx.capture_screenshot(self.window).expect("it draws");
-    }
+fn rows(ui: &mut Window) -> Vec<String> {
+    ui.with(|shell, _, cx| {
+        let list = shell.list.read(cx);
+        let rows = (0..list.lines.len()).filter_map(|at| match list.row(at) {
+            Some(Row::Item(row)) => Some(list.catalog.entries[row.entry].item.name.clone()),
+            _ => None,
+        });
+        rows.collect()
+    })
 }
 
 // spec: docs/specs/engine.md#3
 // spec: docs/specs/plugins.md#11
 fn another_product_finds_shows_and_does_its_own() {
     let log = Log::default();
-    let mut ui = Ui::open(&HARBOR, "", vec![Arc::new(Boats(Arc::clone(&log)))]);
-    let mut rows = ui.rows();
-    rows.sort();
-    assert_eq!(rows, ["Dunlin", "Kittiwake"], "its defaults count, also its rules");
+    let mut ui = open(&HARBOR, vec![Arc::new(Boats(Arc::clone(&log)))]);
+    let mut all = rows(&mut ui);
+    all.sort();
+    assert_eq!(all, ["Dunlin", "Kittiwake"], "its defaults count, also its rules");
     ui.text("kitwa");
-    assert_eq!(ui.rows(), ["Kittiwake"], "letters in order find a name");
+    assert_eq!(rows(&mut ui), ["Kittiwake"], "letters in order find a name");
     ui.keys("cmd-a");
     ui.text("olav");
-    assert_eq!(ui.rows(), ["Dunlin"], "a fact can be a name too");
-    ui.draws();
+    assert_eq!(rows(&mut ui), ["Dunlin"], "a fact can be a name too");
+    ui.image();
     assert!(log.lock().unwrap().iter().any(|line| line == "preview Dunlin"));
     ui.keys("enter");
     assert_eq!(log.lock().unwrap().last().map(String::as_str), Some("sail Dunlin"));
@@ -187,14 +131,12 @@ fn another_product_finds_shows_and_does_its_own() {
 
 // spec: docs/specs/engine.md#3
 fn its_plugin_says_what_a_text_is() {
-    let mut ui = Ui::open(&HARBOR, "", vec![Arc::new(Boats(Log::default()))]);
-    ui.with(|shell, window, cx| {
-        shell.command(navgator_core::command::Command::Create, window, cx);
-    });
+    let mut ui = open(&HARBOR, vec![Arc::new(Boats(Log::default()))]);
+    ui.command(Command::Create);
     let mut chosen = |text: &str| {
         ui.keys("cmd-a");
         ui.text(text);
-        ui.draws();
+        ui.image();
         ui.with(|shell, _, _| match &shell.overlay {
             Some(Overlay::Form(form)) => form.job.action.id.clone(),
             _ => panic!("the sheet shows"),
@@ -206,16 +148,14 @@ fn its_plugin_says_what_a_text_is() {
 
 // spec: docs/specs/engine.md#4
 fn without_a_plugin_it_opens_and_says_where_to_look() {
-    let mut ui = Ui::open(&Product::BARE, "", Vec::new());
-    assert!(ui.rows().is_empty() && ui.host.catalog().sources.is_empty());
-    ui.draws();
+    let mut ui = open(&Product::BARE, Vec::new());
+    assert!(rows(&mut ui).is_empty() && ui.host.catalog().sources.is_empty());
+    ui.image();
     ui.text("anything");
-    ui.draws();
+    ui.image();
     ui.keys("escape");
-    ui.with(|shell, window, cx| {
-        shell.command(navgator_core::command::Command::Settings, window, cx);
-    });
-    ui.draws();
+    ui.command(Command::Settings);
+    ui.image();
     assert!(ui.with(|shell, _, _| matches!(shell.overlay, Some(Overlay::Settings(_)))));
 }
 

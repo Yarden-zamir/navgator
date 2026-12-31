@@ -6,13 +6,16 @@ use super::{
     parts::{act, edit, Act, Control, Group, Key, Parts, Row},
     Page, Section,
 };
-use crate::shell::{
-    config::{entries, lost},
-    form::words::{count, join_words},
+use crate::{
+    setting,
+    shell::form::words::{count, join_words},
 };
 use navgator_core::{
-    command::Bound,
-    config::{self, Config},
+    config::{
+        self,
+        change::{entries, lost},
+        Config,
+    },
     problem::Problem,
     user,
 };
@@ -34,7 +37,7 @@ fn adjust(
     value: impl Fn(&Config) -> Result<Value, Problem> + 'static,
 ) -> Act {
     act(move |page, cx| {
-        let result = page.edits.adjust(&what, path, &value);
+        let result = page.host.adjust(&what, path, &value);
         page.did(result, cx);
     })
 }
@@ -46,13 +49,14 @@ impl Page {
         parts.title("Your actions", "they come before those of the plugins");
         let all = config.actions.iter().zip(entries(&config, "actions"));
         for (at, (action, entry)) in all.enumerate() {
-            let chords = keymap.chords(&Bound::Action(action.id.clone())).into_iter().cloned();
+            let chords = keymap.chords_that(|bound| bound.fits(user::ID, &action.id));
+            let chords = chords.into_iter().cloned();
             let keys = chords.map(|chord| Key { chord, remove: None });
             parts.row(
                 Row::entry("actions", at, &entry, action.label.clone())
                     .sign("\u{f0e7}")
                     .icon(action.icon.as_deref().map(config::icon))
-                    .about(told(&action.run, action.open.as_ref(), &action.when))
+                    .about(told(&action.run, action.open.as_ref(), action.when.text()))
                     .words("action program")
                     .control(Control::Keys(keys.collect())),
             );
@@ -91,7 +95,7 @@ impl Page {
                 Row::entry("previews", at, &entry, preview.title.clone())
                     .sign("\u{f06e}")
                     .icon(preview.icon.as_deref().map(config::icon))
-                    .about(told(&preview.run, preview.site.as_ref(), &preview.when))
+                    .about(told(&preview.run, preview.site.as_ref(), preview.when.text()))
                     .words("preview tab website"),
             );
         }
@@ -102,22 +106,7 @@ impl Page {
                 .words("new preview tab website")
                 .button("Add…", edit(Edit::New("previews", json!({})))),
         );
-        let mut times =
-            vec![("Never", "off"), ("An hour", "1h"), ("A day", "1d"), ("A week", "7d")];
-        let now = config.preview.remember.as_str();
-        let on = times.iter().position(|(_, time)| *time == now).unwrap_or_else(|| {
-            // Another time of the config has a place of its own.
-            times.push((now, now));
-            times.len() - 1
-        });
-        let times = times.into_iter().map(|(name, time)| (name.to_string().into(), json!(time)));
-        parts.row(
-            Row::new("preview.remember", "Come back to the same tab")
-                .sign("\u{f1da}")
-                .about("For how long an item shows the preview that you chose last")
-                .words("remember preview tab time")
-                .choice(times.collect(), on),
-        );
+        parts.row(Row::setting(&setting::REMEMBER, &config).sign("\u{f1da}"));
         for (at, layout) in config.preview.layouts.iter().enumerate() {
             let (what, was) = (format!("Rows for {}", layout.when), layout.clone());
             let rows = layout.rows();

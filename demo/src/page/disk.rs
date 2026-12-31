@@ -18,9 +18,6 @@ pub struct Folders(pub Arc<Made>);
 
 impl Play for Folders {
     fn scan(&self, scan: &Scan) -> Result<(u32, Vec<Batch>), Problem> {
-        if scan.search.is_some() {
-            return Ok((0, Vec::new()));
-        }
         let path = scan.options["path"].as_str().unwrap_or_default();
         if path.trim_end_matches('/') != "~/code" {
             return Err(Problem::new(format!("Cannot look into {path}"))

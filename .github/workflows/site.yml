@@ -24,6 +24,10 @@ jobs:
           scripts/site-tools.sh "$RUNNER_TEMP/tools"
           echo "$RUNNER_TEMP/tools" >> "$GITHUB_PATH"
       - run: scripts/build-site.sh
+      # As a visitor, with the Chrome of the runner.
+      - run: |
+          npm install --prefix "$RUNNER_TEMP/browser" --no-save playwright-core@1.64.1
+          node scripts/site-check.mjs "$RUNNER_TEMP/browser"
       - uses: actions/upload-artifact@v7
         with:
           name: site

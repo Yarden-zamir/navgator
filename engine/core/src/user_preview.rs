@@ -2,7 +2,7 @@
 
 use crate::{
     ansi,
-    config::{self, Config, UserPreview},
+    config::UserPreview,
     doc::{Block, Doc, Span, Tone},
     host::Host,
     item::{Item, Site},
@@ -115,14 +115,14 @@ fn read(values: &Values) -> UserPreview {
     let site = get("kind") != PROGRAM;
     UserPreview {
         title: get("title").to_string(),
-        when: get("when").to_string(),
+        when: get("when").into(),
         site: site.then(|| get(SITE).to_string()),
         run: if site { Vec::new() } else { words(get(PROGRAM)) },
         ..UserPreview::default()
     }
 }
 
-pub(crate) fn outlook(item: Option<&Item>, values: &Values) -> Outlook {
+pub(crate) fn outlook(item: Option<&Item>, values: &Values, now: i64) -> Outlook {
     let preview = read(values);
     let filled = preview.filled(item);
     let result = filled.as_ref().map(|parts| parts.join(" ")).unwrap_or_default();
@@ -137,7 +137,7 @@ pub(crate) fn outlook(item: Option<&Item>, values: &Values) -> Outlook {
     if is_site && !result.is_empty() && !is_web {
         wrong.push((SITE.to_string(), "It starts with http:// or https://".to_string()));
     }
-    if item.is_some_and(|item| !config::when(&preview.when).matches(item, 0)) {
+    if item.is_some_and(|item| !preview.when.matches(item, now)) {
         let missing = "This search does not find the selected item";
         wrong.push(("when".to_string(), missing.to_string()));
     }
@@ -177,12 +177,11 @@ pub(crate) fn add(host: &Arc<Host>, values: &Values) -> Result<Outcome, Problem>
     let name = preview.title.to_lowercase();
     let parts = name.split(|ch: char| !ch.is_alphanumeric()).filter(|part| !part.is_empty());
     let name = parts.collect::<Vec<_>>().join("-");
-    host.edit_config(&mut |text| {
-        // From the file: another program can have added one.
-        let mut previews = Config::parse(text, host.world().product())?.previews;
-        preview.id = crate::free_name(&name, |id| previews.iter().any(|preview| preview.id == id));
-        previews.push(preview.clone());
-        crate::edit::set_path(text, "previews", &json!(previews))
+    host.change(&format!("Add {}", preview.title), |now| {
+        let taken = |id: &str| now.config.previews.iter().any(|preview| preview.id == id);
+        preview.id = crate::free_name(&name, taken);
+        now.list("previews")?.push(json!(preview));
+        Ok(())
     })?;
     Ok(Outcome::say(format!("Added {}", preview.title)))
 }
@@ -197,6 +196,7 @@ mod tests {
         item::ItemId,
         memory::Memory,
         plugin::{values, Event},
+        query::Filter,
         sync::Held,
         world::{Job, Place},
     };
@@ -282,18 +282,21 @@ mod tests {
 
     #[test]
     fn the_form_says_what_is_wrong() {
-        let item = tidepool();
+        const DAY: i64 = 86_400;
+        let item = Item { changed: Some(60 * DAY), ..tidepool() };
         for (id, text, kind, wrong) in [
             ("site", "https://x.example/{name}", "site", None),
             ("site", "{url}", "site", Some("site")),
             ("site", "x.example", "site", Some("site")),
             ("run", "ssh {host}", "run", Some("run")),
             ("when", "lang:rust", "run", Some("when")),
+            ("when", "changed:>30d", "site", None),
+            ("when", "changed:<7d", "run", Some("when")),
         ] {
-            let outlook = outlook(Some(&item), &values([("kind", kind), (id, text)]));
+            let outlook = outlook(Some(&item), &values([("kind", kind), (id, text)]), 100 * DAY);
             assert_eq!(outlook.wrong.first().map(|(id, _)| id.as_str()), wrong, "{text}");
         }
-        let finds = |place: &Suggestion| config::when(&place.value).matches(&item, 0);
+        let finds = |place: &Suggestion| Filter::from(&place.value).matches(&item, 0);
         assert!(places(&item).iter().all(finds));
     }
 

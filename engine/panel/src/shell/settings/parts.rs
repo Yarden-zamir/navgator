@@ -6,13 +6,15 @@ use super::{
     offers::run,
     open_folder, Page, Section, SettingsEvent,
 };
+use crate::{choice::Pick, setting::Setting};
 use gpui::{Context, SharedString, Window};
 use navgator_core::{
     command::{Chord, Command},
+    config::Config,
     item::Icon,
     problem::Problem,
 };
-use serde_json::{json, Value};
+use serde_json::Value;
 use std::{collections::BTreeMap, rc::Rc};
 
 /// What a key or a click does. The keyboard finds its place again after it.
@@ -237,7 +239,7 @@ impl Row {
         let row = Self::new(entry_key(list, at), label)
             .enter(edit(Edit::Entry(list, was.clone())))
             .remove(act(move |page, cx| {
-                let result = remove(&page.edits, &what, list, &gone);
+                let result = remove(&page.host, &what, list, &gone);
                 page.did(result, cx);
             }));
         Self { entry: Some(Entry { list, at, was: was.clone() }), ..row }
@@ -292,11 +294,24 @@ impl Row {
         self.control(Control::Switch { on, turn })
     }
 
-    /// A switch for the setting that is the key of the row.
-    pub fn toggle(self, on: bool) -> Self {
-        let what = format!("{}: {}", self.label, if on { "off" } else { "on" });
-        let turn = set(what, self.key.clone(), json!(!on));
-        self.switch(on, turn)
+    /// A setting with all that the table says of it.
+    pub fn setting(setting: &Setting, config: &Config) -> Self {
+        let row = Self::new(setting.path, setting.title).about(setting.about).words(setting.words);
+        let choices = setting.choices(config);
+        let on = choices.iter().position(|choice| choice.row.on).unwrap_or(0);
+        let mut acts = choices.into_iter().filter_map(|choice| match choice.pick {
+            Pick::Set { path, value, what } => {
+                Some((choice.row.label, set(what, path.into(), value)))
+            }
+            _ => None,
+        });
+        match setting.is_on(config) {
+            Some(on) => match acts.next() {
+                Some((_, turn)) => row.switch(on, turn),
+                None => row,
+            },
+            None => row.control(Control::Choice { all: acts.collect(), on }),
+        }
     }
 
     /// The values of the setting that is the key of the row, by their names.

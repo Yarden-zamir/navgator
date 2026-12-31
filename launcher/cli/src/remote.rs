@@ -3,24 +3,20 @@ use navgator_core::{
     remote::{Reply, Request, SOCKET},
     world::Place,
 };
-use navgator_mac::world::Mac;
-use std::{
-    io::{BufRead, BufReader, Write},
-    os::unix::net::UnixStream,
-};
+use navgator_mac::{remote::ask, world::Mac};
+use std::os::unix::net::UnixStream;
 
 pub fn send(mac: &Mac, request: Request) -> Said {
     let path = mac.folder(Place::Cache).join(SOCKET);
-    let mut stream = UnixStream::connect(&path).map_err(|e| {
+    let stream = UnixStream::connect(&path).map_err(|e| {
         format!(
             "Start the navgator app with the same home. Cannot connect to {} ({e})",
             path.display()
         )
     })?;
-    writeln!(stream, "{}", serde_json::to_string(&request)?)?;
-    let mut line = String::new();
-    BufReader::new(stream).read_line(&mut line)?;
-    match (request, serde_json::from_str::<Reply>(&line)?) {
+    // A pick waits for the user.
+    let reply = ask(stream, &path, &request, None)?;
+    match (request, reply) {
         (Request::Pick { .. }, Reply::Picked(path)) | (Request::Make { .. }, Reply::Made(path)) => {
             Ok(Some(path))
         }

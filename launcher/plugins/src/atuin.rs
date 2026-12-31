@@ -5,6 +5,7 @@ use crate::{
     paths,
     run::{End, Task},
     spotlight::time,
+    tools::asked,
 };
 use navgator_core::{
     doc::{Block, Doc, Tone},
@@ -14,7 +15,6 @@ use navgator_core::{
         Tab, Values,
     },
     problem::Problem,
-    query::{Query, Test},
 };
 use navgator_product::kind;
 use schemars::JsonSchema;
@@ -140,7 +140,7 @@ impl Thread {
         item.created = self.started_at.as_deref().and_then(time);
         item.tier = Tier::Mine;
         if let Some(folder) = &self.cwd {
-            item.on = vec![format!("path:{folder}")];
+            item.on = vec![format!("path:{folder}").into()];
             item.facts.insert("folder".to_string(), folder.clone());
         }
         let count = self.message_count.map(|count| count.to_string());
@@ -155,7 +155,7 @@ impl Thread {
                 item.facts.insert(key.to_string(), value);
             }
         }
-        let quiet = item.changed.map_or(i64::MAX, |changed| now - changed);
+        let quiet = item.changed.map_or(i64::MAX, |changed| now.saturating_sub(changed));
         item.part = quiet < DAY;
         item.aside = !item.part;
         if quiet < ACTIVE {
@@ -175,7 +175,7 @@ impl Line {
         item.changed = time(&self.timestamp);
         item.aside = true;
         item.tier = Tier::Ours;
-        item.on = vec![format!("path:{}", self.cwd)];
+        item.on = vec![format!("path:{}", self.cwd).into()];
         item.about = Some(format!("in {}", paths::show(self.cwd.as_ref())));
         let seconds = self.duration_ns / 1_000_000_000;
         for (key, value) in [
@@ -218,12 +218,7 @@ fn commands(args: &[&str], cancel: &Cancel) -> Result<Vec<Item>, Problem> {
 }
 
 fn search(text: &str, cancel: &Cancel) -> Result<Vec<Item>, Problem> {
-    let query = Query::parse(text);
-    let words = query.terms.iter().filter_map(|term| match &term.test {
-        Test::Text { text, .. } if !term.not => Some(text.as_str()),
-        _ => None,
-    });
-    let words = words.collect::<Vec<_>>().join(" ");
+    let words = asked(text, ID).0.join(" ");
     if words.chars().count() < 3 {
         return Ok(Vec::new());
     }
@@ -309,15 +304,14 @@ impl Plugin for Atuin {
         }
     }
 
-    fn scan(&self, scan: &Scan, sink: Sink<Batch>) {
-        let items = match &scan.search {
-            Some(text) => search(text, &sink.cancel).map(|items| sink.put(Batch::Put(items))),
-            None => threads(&[], &sink.cancel).map(|items| {
-                sink.put(Batch::Put(items));
-                sink.put(Batch::Complete);
-            }),
-        };
-        sink.done(items);
+    fn scan(&self, _: &Scan, sink: Sink<Batch>) {
+        let items = threads(&[], &sink.cancel);
+        sink.list(items);
+    }
+
+    fn search(&self, _: &Scan, text: &str, sink: Sink<Batch>) {
+        let found = search(text, &sink.cancel);
+        sink.end(found.map(Batch::Put));
     }
 
     fn tabs(&self, item: &Item) -> Vec<Tab> {
@@ -335,7 +329,8 @@ impl Plugin for Atuin {
 
     fn preview(&self, item: &Item, tab: &str, sink: Sink<Doc>) {
         if let Some(id) = thread_id(item) {
-            return sink.end(talk(id, &sink.cancel));
+            let talk = talk(id, &sink.cancel);
+            return sink.end(talk);
         }
         let folder = place(item).unwrap_or_default();
         let limit = SHOWN.to_string();

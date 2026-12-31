@@ -6,17 +6,20 @@
 //! end. The outside world comes in through [`world::World`].
 
 mod ansi;
+mod base;
 pub mod catalog;
 pub mod command;
 pub mod config;
 pub mod doc;
 pub mod edit;
+pub mod flow;
 pub mod host;
 pub mod item;
 pub mod list;
 mod list_complete;
 mod list_rules;
 pub mod memory;
+pub mod name;
 pub mod plugin;
 pub mod popup;
 pub mod presets;
@@ -26,11 +29,13 @@ pub mod query;
 mod rank;
 pub mod rebind;
 pub mod remote;
+pub mod secret;
 pub mod starter;
 pub mod sync;
 pub mod theme;
 pub mod user;
 mod user_preview;
+pub mod words;
 pub mod world;
 
 /// This name, or the first of `name-2`, `name-3` and so on that is not taken.

@@ -3,13 +3,9 @@
 
 // spec: docs/specs/freshness.md
 
-use super::{
-    cache_name,
-    marks::{space, Kept},
-    Change, Host,
-};
+use super::{cache_name, marks::space, Change, Host};
 use crate::{
-    catalog::{self, Marks, Status},
+    catalog::{self, Status},
     config::Source,
     doc::{Block, Doc},
     item::{Item, ItemId},
@@ -35,9 +31,6 @@ pub struct State {
     pub(super) found: Vec<Found>,
     /// The number of the last source.
     pub(super) next: u64,
-    pub(super) marks: Marks,
-    /// Items of a live search that the user opened or marked.
-    pub(super) kept: Kept,
     /// The kinds that stay in the list only for what the user said about them.
     pub(super) brief: BTreeSet<String>,
     live: Live,
@@ -61,7 +54,7 @@ pub struct Found {
     /// Never changes and never comes back, also when the config moves the entry.
     pub(super) number: u64,
     pub(super) source: Source,
-    /// Stops the full look that runs now.
+    /// Stops the looks that run now.
     pub(super) cancel: Cancel,
     /// A good look ended once, now or before the start. It can have found
     /// nothing.
@@ -72,17 +65,45 @@ pub struct Found {
     pub(super) items: BTreeMap<ItemId, Arc<Item>>,
     /// The spaces of the ids that it brought since the start.
     pub(super) spaces: BTreeSet<String>,
-    /// What that look has found so far.
-    seen: HashSet<ItemId>,
-    /// What it could not look into.
-    unsure: HashSet<ItemId>,
-    loading: bool,
+    /// The full look that runs now.
+    look: Option<Look>,
     /// The list says that it loads.
     says_so: bool,
     /// The last look failed. The items are those of the last good one.
     problem: Option<Problem>,
     /// The snapshot does not have the last changes.
     unsaved: bool,
+}
+
+/// What a full look has said so far. A small one needs none: it cannot know what
+/// is gone.
+#[derive(Default)]
+struct Look {
+    seen: HashSet<ItemId>,
+    /// What it could not look into.
+    unsure: HashSet<ItemId>,
+}
+
+impl Look {
+    /// It sits below something that the look could not look into.
+    fn is_unsure(&self, id: &ItemId, items: &BTreeMap<ItemId, Arc<Item>>) -> bool {
+        let parent = |id: &&ItemId| items.get(*id)?.parent.as_ref();
+        // A circle of parents ends too.
+        let mut above = std::iter::successors(Some(id), parent).take(32);
+        above.any(|id| self.unsure.contains(id))
+    }
+}
+
+/// An item of the live search.
+struct Far {
+    /// The number of its source, and what the user calls that.
+    source: u64,
+    name: String,
+    /// Of a private plugin.
+    private: bool,
+    /// The number of the search that brought it.
+    turn: u64,
+    item: Arc<Item>,
 }
 
 /// The live search and what it found. The items of the one before stay until
@@ -94,8 +115,7 @@ struct Live {
     cancel: Cancel,
     /// Sources that still look.
     open: usize,
-    /// With the source and the search that brought them.
-    items: BTreeMap<ItemId, (String, u64, Arc<Item>)>,
+    items: BTreeMap<ItemId, Far>,
 }
 
 /// The start of a [`Snapshot`], to see whose it is.
@@ -125,8 +145,8 @@ impl State {
 
     /// An item that only the live search found, with its source.
     pub(super) fn found_live(&self, id: &ItemId) -> Option<(String, Item)> {
-        if let Some((source, _, item)) = self.live.items.get(id) {
-            return Some((source.clone(), Item::clone(item)));
+        if let Some(far) = self.live.items.get(id) {
+            return Some((far.name.clone(), Item::clone(&far.item)));
         }
         let mut seen = self.seen.iter().rev();
         seen.find_map(|(_, plugin, items)| {
@@ -137,27 +157,18 @@ impl State {
 }
 
 impl Found {
-    /// It sits below something that the look could not look into.
-    fn is_unsure(&self, id: &ItemId) -> bool {
-        let parent = |id: &&ItemId| self.items.get(*id)?.parent.as_ref();
-        // A circle of parents ends too.
-        let mut above = std::iter::successors(Some(id), parent).take(32);
-        above.any(|id| self.unsure.contains(id))
-    }
-
     /// Take in what a look said. Gives whether the items changed.
     fn take(&mut self, batch: Batch, partial: bool) -> bool {
-        match batch {
-            // A look at a few paths cannot know that the rest is gone.
-            Batch::Complete | Batch::Unsure(_) if partial => false,
-            Batch::Put(items) => {
+        let look = self.look.as_mut().filter(|_| !partial);
+        match (batch, look) {
+            (Batch::Put(items), mut look) => {
                 let mut changed = false;
                 for item in items {
                     if let Some(space) = space(&item.id).filter(|one| !self.spaces.contains(*one)) {
                         self.spaces.insert(space.to_string());
                     }
-                    if !partial {
-                        self.seen.insert(item.id.clone());
+                    if let Some(look) = &mut look {
+                        look.seen.insert(item.id.clone());
                     }
                     if self.items.get(&item.id).is_none_or(|have| **have != item) {
                         self.items.insert(item.id.clone(), Arc::new(item));
@@ -166,19 +177,23 @@ impl Found {
                 }
                 changed
             }
-            Batch::Gone(ids) => {
+            (Batch::Gone(ids), _) => {
                 let gone = ids.iter().filter_map(|id| self.items.remove(id));
                 gone.count() > 0
             }
-            Batch::Unsure(ids) => {
-                self.unsure.extend(ids);
+            (Batch::Unsure(ids), Some(look)) => {
+                look.unsure.extend(ids);
                 false
             }
-            Batch::Complete => {
-                let missing = self.items.keys().filter(|id| !self.seen.contains(*id));
-                let gone = missing.filter(|id| !self.is_unsure(id)).cloned().collect();
-                self.take(Batch::Gone(gone), partial)
+            (Batch::Complete, Some(look)) => {
+                let missing = self.items.keys().filter(|id| !look.seen.contains(*id));
+                let gone = missing.filter(|id| !look.is_unsure(id, &self.items));
+                let gone = gone.cloned().collect::<Vec<_>>();
+                gone.iter().for_each(|id| drop(self.items.remove(id)));
+                !gone.is_empty()
             }
+            // A look at a few paths cannot know that the rest is gone.
+            (Batch::Unsure(_) | Batch::Complete, None) => false,
         }
     }
 }
@@ -274,10 +289,8 @@ impl Host {
         if !partial {
             found.cancel.cancel();
             found.cancel = Cancel::default();
-            found.loading = true;
+            found.look = Some(Look::default());
             found.looked = self.world.now();
-            found.seen.clear();
-            found.unsure.clear();
         }
         let scan = Scan { changed: changed.to_vec(), fresh, ..found.source.scan() };
         let (plugin, cancel) = (found.source.plugin.clone(), found.cancel.clone());
@@ -324,7 +337,7 @@ impl Host {
             }
             Event::Done(_) if partial => {}
             Event::Done(result) => {
-                found.loading = false;
+                found.look = None;
                 let problem = result.err();
                 news = found.says_so || found.problem != problem || aged;
                 found.problem = problem;
@@ -357,14 +370,19 @@ impl Host {
         }
     }
 
-    /// Whether a private plugin brought this item.
-    pub(super) fn is_private(&self, item: &Item) -> bool {
-        let state = self.state.held();
-        item.sources.iter().any(|name| {
-            let found = state.found.iter().find(|found| found.source.name() == name);
-            // A preview brings items under the name of its plugin.
-            self.is_private_plugin(found.map_or(name, |found| &found.source.plugin))
-        })
+    /// Whether a private plugin brought this item. What nobody knows counts as
+    /// private.
+    pub(super) fn is_private(&self, id: &ItemId) -> bool {
+        self.catalog().get(id).is_none_or(|entry| entry.private)
+    }
+
+    /// The same for an item of a file, which has only a name for its source. It
+    /// can be that of two sources, or of a plugin whose preview brought it, and
+    /// one of them is enough.
+    pub(super) fn can_be_private(&self, state: &State, name: &str) -> bool {
+        let mut named = state.found.iter().filter(|found| found.source.name() == name);
+        named.any(|found| self.is_private_plugin(&found.source.plugin))
+            || self.is_private_plugin(name)
     }
 
     /// Clean up what older versions wrote, and what is of a plugin that is
@@ -394,16 +412,16 @@ impl Host {
     }
 
     /// Without `far`, only the plugins that answer in a moment look.
-    pub fn search_in(self: &Arc<Self>, text: &str, far: bool) {
+    pub(super) fn search_in(self: &Arc<Self>, text: &str, far: bool) {
         let plugins = self.all_plugins();
         let asks = |source: &Source| {
             let mut infos = plugins.iter().map(|(info, _)| info);
             infos.any(|info| info.id == source.plugin && (far || info.near))
         };
         let mut state = self.state.held();
-        let sources = state.found.iter().map(|found| found.source.clone());
+        let sources = state.found.iter().map(|found| (found.number, found.source.clone()));
         let mut sources = sources.collect::<Vec<_>>();
-        sources.retain(|source| !text.is_empty() && asks(source));
+        sources.retain(|(_, source)| !text.is_empty() && asks(source));
         let live = &mut state.live;
         live.cancel.cancel();
         live.cancel = Cancel::default();
@@ -412,21 +430,36 @@ impl Host {
         let (turn, cancel) = (live.turn, live.cancel.clone());
         // Nobody replaces what a source brought that is not asked now.
         let had = live.items.len();
-        live.items.retain(|_, (from, ..)| sources.iter().any(|source| source.name() == from));
+        live.items.retain(|_, far| sources.iter().any(|(number, _)| *number == far.source));
         let had = live.items.len() < had;
         drop(state);
         if had {
             self.later();
         }
-        for source in sources {
-            let scan = Scan { search: Some(text.to_string()), ..source.scan() };
+        for (number, source) in sources {
+            let private = self.is_private_plugin(&source.plugin);
+            let (scan, text) = (source.scan(), text.to_string());
             let (host, name) = (Arc::clone(self), scan.source.clone());
-            let sink = Sink::new(cancel.clone(), move |event| host.found_live(turn, &name, event));
-            self.send(&source.plugin, "", true, sink, move |plugin, sink| plugin.scan(&scan, sink));
+            let sink = Sink::new(cancel.clone(), move |event| {
+                let far = |item| {
+                    let (name, item) = (name.clone(), Arc::new(item));
+                    Far { source: number, name, private, turn, item }
+                };
+                host.found_live(turn, number, event, far);
+            });
+            self.send(&source.plugin, "", true, sink, move |plugin, sink| {
+                plugin.search(&scan, &text, sink);
+            });
         }
     }
 
-    fn found_live(self: &Arc<Self>, turn: u64, source: &str, event: Event<Batch>) {
+    fn found_live(
+        self: &Arc<Self>,
+        turn: u64,
+        source: u64,
+        event: Event<Batch>,
+        far: impl Fn(Item) -> Far,
+    ) {
         let mut state = self.state.held();
         let live = &mut state.live;
         // Nobody waits for a search that was replaced.
@@ -435,17 +468,14 @@ impl Host {
         }
         let result = match event {
             Event::Item(Batch::Put(items)) => {
-                let items = items.into_iter();
-                let items =
-                    items.map(|item| (item.id.clone(), (source.to_string(), turn, Arc::new(item))));
-                live.items.extend(items);
+                live.items.extend(items.into_iter().map(|item| (item.id.clone(), far(item))));
                 Ok(())
             }
             Event::Item(_) => return,
             Event::Done(result) => {
                 live.open -= 1;
                 if result.is_ok() {
-                    live.items.retain(|_, (from, then, _)| from != source || *then == turn);
+                    live.items.retain(|_, far| far.source != source || far.turn == turn);
                 }
                 result
             }
@@ -484,9 +514,11 @@ impl Host {
 
     /// The items that are only there because of the live search.
     pub fn live(&self) -> HashSet<ItemId> {
+        let (kept, marks) = (self.kept.now(), self.marks.now());
         let state = self.state.held();
         let live = state.live.items.keys();
-        live.filter(|id| !state.stays(id) && !state.is_listed(id)).cloned().collect()
+        let only = live.filter(|id| !state.stays(id, &kept, &marks) && !state.is_listed(id));
+        only.cloned().collect()
     }
 
     /// A live search still runs. A change of the catalog follows its end.
@@ -507,45 +539,49 @@ impl Host {
         let turn = self.builds.held();
         self.building.store(false, Ordering::SeqCst);
         let (config, now) = (self.config(), self.world.now());
+        let (kept, marks) = (self.kept.now(), self.marks.now());
         let mut state = self.state.held();
         state.version += 1;
         state.built = now;
         let version = state.version;
         // Only what a look at the state needs. To build takes long, and each
         // letter that the user types asks for the state too.
-        let mut names = Vec::new();
+        // Each source with what the user calls it, and whether it is private.
+        let mut names = Vec::<(String, bool)>::new();
         let mut all = Vec::<(usize, Arc<Item>)>::new();
         for found in &mut state.found {
-            found.says_so = found.loading;
+            found.says_so = found.look.is_some();
             let items = found.items.values().map(|item| (names.len(), Arc::clone(item)));
             all.extend(items);
-            names.push(found.source.name().to_string());
+            let private = self.is_private_plugin(&found.source.plugin);
+            names.push((found.source.name().to_string(), private));
         }
-        for (source, _, item) in state.live.items.values() {
-            all.push((names.len(), Arc::clone(item)));
-            names.push(source.clone());
+        for far in state.live.items.values() {
+            all.push((names.len(), Arc::clone(&far.item)));
+            names.push((far.name.clone(), far.private));
         }
-        for (_, (source, item)) in state.kept.iter().filter(|(id, _)| state.stays(id)) {
+        for (_, (source, item)) in kept.iter().filter(|(id, _)| state.stays(id, &kept, &marks)) {
             all.push((names.len(), Arc::new(item.clone())));
-            names.push(source.clone());
+            names.push((source.clone(), self.can_be_private(&state, source)));
         }
         for (_, plugin, items) in &state.seen {
             all.extend(items.iter().map(|item| (names.len(), Arc::new(item.clone()))));
-            names.push(plugin.clone());
+            names.push((plugin.clone(), self.is_private_plugin(plugin)));
         }
         let sources = state.found.iter().map(|found| Status {
             source: found.source.name().to_string(),
             plugin: found.source.plugin.clone(),
             items: found.items.len(),
-            loading: found.loading,
+            loading: found.look.is_some(),
             problem: found.problem.clone(),
         });
         let sources = sources.collect();
-        let marks = state.marks.clone();
         drop(state);
 
-        let all = all.iter().map(|(name, item)| (names[*name].as_str(), &**item));
-        let mut catalog = catalog::build(all, &marks, &config.rules, now);
+        let found = all.iter().map(|(name, item)| (names[*name].0.as_str(), &**item));
+        let mut catalog = catalog::build(found, &marks, &config.rules, now);
+        catalog
+            .keep_private(all.iter().filter(|(name, _)| names[*name].1).map(|(_, item)| &item.id));
         (catalog.version, catalog.sources) = (version, sources);
         let plugins = self.every_plugin();
         let facts = plugins.iter().flat_map(|(info, _)| &info.names);

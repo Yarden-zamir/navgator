@@ -20,3 +20,4 @@ pillars: [2, 3, 6]
 8. A reader that leaves early is no failure.
 9. The shell goes to exactly what was picked, whatever is in its name.
 10. The skill in `skills/navgator` is enough for an agent to find, tag, open and configure. (untested: a person tries it with an agent)
+11. What others wrote, such as a name or a message, cannot control the terminal. Its control characters are spaces for a person and escapes in JSON.

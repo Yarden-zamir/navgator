@@ -37,8 +37,7 @@ impl Shell {
         let Some(preset) = presets.all.get(at).cloned() else { return };
         let infos = self.host.plugins().collect::<Vec<_>>();
         let what = format!("Preset: {}", preset.name);
-        let product = self.host.world().product();
-        let result = self.edits.rewrite(&what, |text| preset.apply(text, &infos, product));
+        let result = self.host.change(&what, |now| preset.apply(now, &infos));
         if self.check(result, cx) {
             self.close(window, cx);
             self.say(format!("{} · change it any time with >preset", preset.name), cx);
@@ -53,7 +52,7 @@ impl Shell {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let run = format!("{}:{}", action.plugin, action.id);
+        let run = action.name().to_string();
         self.records = Some(Doing { run, on: item.map(|item| item.id.to_string()) });
         let name = item.map(|item| format!("{} \u{b7} {}", action.label, item.name));
         let name = name.unwrap_or_else(|| action.label.clone());
@@ -80,7 +79,7 @@ impl Shell {
         self.close(window, cx);
         let key = chord.to_string();
         let what = format!("{} in every app", chord.signs());
-        let result = self.edits.adjust(&what, "shortcuts", |config| {
+        let result = self.host.adjust(&what, "shortcuts", |config| {
             let mut all = config.shortcuts.clone();
             all.insert(key.clone(), Shortcut::Run(doing.clone()));
             Ok(json!(all))

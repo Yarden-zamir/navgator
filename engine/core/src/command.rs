@@ -4,6 +4,7 @@
 
 // spec: docs/specs/keys.md
 
+use crate::name::ActionName;
 use serde::{Deserialize, Serialize};
 use std::{collections::BTreeMap, fmt, str::FromStr};
 
@@ -240,6 +241,10 @@ commands! {
 }
 
 impl Command {
+    pub fn named(id: &str) -> Option<Self> {
+        Self::ALL.iter().copied().find(|command| command.id() == id)
+    }
+
     /// One for each preview that the user sees, from the first on.
     pub const TABS: [Self; 9] = [
         Self::Tab1,
@@ -254,12 +259,49 @@ impl Command {
     ];
 }
 
-/// What a key does: a command, an action of the config, or nothing.
+/// What a key or a shortcut does: a command, an action, or nothing.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Bound {
     Command(Command),
-    Action(String),
+    Action(ActionName),
     Off,
+}
+
+/// The words of the config. A command wins over an action with its id.
+impl From<&str> for Bound {
+    fn from(text: &str) -> Self {
+        let id = text.strip_prefix("app:").unwrap_or(text);
+        match Command::named(id) {
+            Some(command) => Self::Command(command),
+            None if text == "off" => Self::Off,
+            None => Self::Action(text.into()),
+        }
+    }
+}
+
+impl fmt::Display for Bound {
+    fn fmt(&self, out: &mut fmt::Formatter<'_>) -> fmt::Result {
+        out.write_str(match self {
+            Self::Command(command) => command.id(),
+            Self::Action(name) => name.as_str(),
+            Self::Off => "off",
+        })
+    }
+}
+
+impl Bound {
+    /// Where a key of it counts.
+    pub fn place(&self) -> Where {
+        match self {
+            Self::Command(command) => command.place(),
+            Self::Action(_) | Self::Off => Where::Always,
+        }
+    }
+
+    /// A key with this does this action, when it is offered.
+    pub fn fits(&self, plugin: &str, id: &str) -> bool {
+        matches!(self, Self::Action(name) if name.fits(plugin, id))
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -279,46 +321,42 @@ impl Default for Keymap {
 
 impl Keymap {
     /// The built-in keys with the `[keys]` of the config on top:
-    /// `"cmd+j" = "actions"`, `"cmd+t" = "off"` or `"cmd+1" = "open-t3"` for
-    /// an action id.
+    /// `"cmd+j" = "actions"`, `"cmd+t" = "off"`, or `"cmd+1" = "open-t3"` and
+    /// `"cmd+2" = "git:fetch"` for an action.
     pub fn with(keys: &BTreeMap<String, String>) -> Result<Self, String> {
         let mut keymap = Self::default();
         for (key, name) in keys {
             let chord = key.parse::<Chord>().map_err(|error| format!("keys.{key:?}: {error}"))?;
-            let command = Command::ALL.iter().copied().find(|command| command.id() == name);
+            let bound = Bound::from(name.as_str());
             // A key of the panes has one meaning, wherever it had others before.
             // Menus and forms keep theirs, or Enter for an action would leave
             // no way to choose in a menu.
-            let place = command.map_or(Where::Always, Command::place);
+            let place = bound.place();
             if place == Where::Always {
                 keymap.bound.retain(|(at, have), _| at.is_above() || *have != chord);
             }
-            let bound = match command {
-                Some(command) => Bound::Command(command),
-                None if name == "off" => Bound::Off,
-                None => Bound::Action(name.clone()),
-            };
             keymap.bound.insert((place, chord), bound);
         }
         Ok(keymap)
     }
 
     pub fn find(&self, place: Where, chord: &Chord) -> Option<&Bound> {
-        self.nearest(&[place, Where::Always], chord)
+        self.at(&[place, Where::Always], chord)
     }
 
-    fn nearest(&self, places: &[Where], chord: &Chord) -> Option<&Bound> {
+    /// What the key does where these places count, the inner one first.
+    pub fn at(&self, places: &[Where], chord: &Chord) -> Option<&Bound> {
         places.iter().find_map(|place| self.bound.get(&(*place, chord.clone())))
-    }
-
-    /// The key does this where these places count, the inner one first.
-    pub fn reaches(&self, places: &[Where], chord: &Chord, wanted: &Bound) -> bool {
-        self.nearest(places, chord) == Some(wanted)
     }
 
     /// The keys of a command, the shortest first.
     pub fn chords(&self, wanted: &Bound) -> Vec<&Chord> {
-        let chords = self.all().filter(|(_, _, bound)| *bound == wanted);
+        self.chords_that(|bound| bound == wanted)
+    }
+
+    /// The keys that do it, the shortest first.
+    pub fn chords_that(&self, does: impl Fn(&Bound) -> bool) -> Vec<&Chord> {
+        let chords = self.all().filter(|(_, _, bound)| does(bound));
         let mut chords = chords.map(|(_, chord, _)| chord).collect::<Vec<_>>();
         let weight = |Chord { mods, .. }: &Chord| {
             [mods.cmd, mods.ctrl, mods.alt, mods.shift].into_iter().filter(|held| *held).count()
@@ -388,7 +426,7 @@ mod tests {
         assert_eq!(find("cmd+j"), Some(Bound::Command(Command::Actions)));
         assert_eq!(find("cmd+k"), Some(Bound::Command(Command::Actions)));
         assert_eq!(find("cmd+t"), Some(Bound::Off));
-        assert_eq!(find("enter"), Some(Bound::Action("open-t3".to_string())));
+        assert_eq!(find("enter"), Some(Bound::Action("open-t3".into())));
         let enter = "enter".parse().expect("a key");
         assert_eq!(
             keymap.find(Where::Menu, &enter),

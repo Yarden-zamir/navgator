@@ -138,9 +138,3 @@ footer{display:flex;flex-wrap:wrap;gap:8px 24px;padding:80px 0 36px;font-size:.9
   .poster{background-image:var(--shot-phone)}
 }
 @media(prefers-reduced-motion:reduce){*{transition:none!important}html{scroll-behavior:auto}}
-/* The theme that is on has a mark on its card. */
-:root:has(#theme-neo-brutalism:checked) .cards [data-theme=neo-brutalism]{outline:3px solid var(--accent);outline-offset:3px}
-:root:has(#theme-quiet:checked) .cards [data-theme=quiet]{outline:3px solid var(--accent);outline-offset:3px}
-:root:has(#theme-console:checked) .cards [data-theme=console]{outline:3px solid var(--accent);outline-offset:3px}
-:root:has(#theme-catppuccin:checked) .cards [data-theme=catppuccin]{outline:3px solid var(--accent);outline-offset:3px}
-:root:has(#theme-tokyo-night:checked) .cards [data-theme=tokyo-night]{outline:3px solid var(--accent);outline-offset:3px}

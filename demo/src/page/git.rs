@@ -5,13 +5,13 @@ use super::{
     ago,
     data::{self, Made},
     dice,
-    play::{typed, End, Play},
+    play::{End, Play},
 };
 use crate::NOW;
 use navgator_core::{
     doc::{Block, Doc, Fact, Link, Row, Span, Tone},
     item::{Item, ItemId},
-    plugin::{Action, Outcome, Outlook, Suggestion, Values},
+    plugin::{typed, Action, Outcome, Outlook, Suggestion, Values},
     problem::Problem,
 };
 use navgator_product::{flag, git, kind};

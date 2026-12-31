@@ -4,15 +4,14 @@
 
 use crate::{
     config::{self, Arrangement, Rule},
-    item::{add_new, Item, ItemId, Tier},
+    item::{add_new, Item, ItemId, Name, Tier},
     problem::Problem,
-    query::Query,
     rank::Index,
 };
 use serde::{Deserialize, Serialize};
 use std::{
     collections::{BTreeMap, HashMap},
-    sync::OnceLock,
+    sync::{Arc, OnceLock},
 };
 
 /// An item with its place in the list.
@@ -20,10 +19,12 @@ use std::{
 pub struct Entry {
     /// It knows its sources and what is above it.
     pub item: Item,
-    /// A rule or the user hides it. A search can still ask for it.
-    pub hidden: bool,
+    /// Why it is not in the list. A search can still ask for it.
+    pub hidden: Option<Hidden>,
     pub boost: i32,
     pub note: Option<String>,
+    /// A private plugin brought it, so nothing of it goes to the disk.
+    pub private: bool,
     /// The user gave it its name.
     pub renamed: bool,
     pub parent: Option<usize>,
@@ -31,6 +32,16 @@ pub struct Entry {
     pub children: Vec<usize>,
     /// What it is about, and what is about it.
     pub links: Vec<usize>,
+}
+
+/// What hides an item.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Hidden {
+    ByUser,
+    /// The rule with this `when`.
+    Rule(Arc<str>),
+    /// Its parent, in [`Catalog::entries`], is hidden.
+    Below(usize),
 }
 
 #[derive(Clone, Debug, Default)]
@@ -57,7 +68,7 @@ pub struct Catalog {
     texts: OnceLock<Index>,
     index: HashMap<ItemId, usize>,
     /// By the names of `Item::same_as`.
-    names: HashMap<String, usize>,
+    names: HashMap<Name, usize>,
 }
 
 impl Catalog {
@@ -77,20 +88,21 @@ impl Catalog {
     }
 
     /// What a name of [`Item::on`] means here.
-    pub fn named(&self, name: &str) -> Option<usize> {
-        let known = |name: &str| {
-            let by_id = self.index.get(&ItemId::new(name));
-            by_id.or_else(|| self.names.get(name)).copied()
-        };
-        known(name).or_else(|| {
+    pub fn named(&self, name: &Name) -> Option<usize> {
+        self.exactly(name).or_else(|| {
             let mut path = name.strip_prefix("path:")?;
             loop {
                 path = path.rsplit_once('/')?.0;
-                if let Some(at) = known(&format!("path:{path}")) {
+                if let Some(at) = self.exactly(&Name::path(path)) {
                     return Some(at);
                 }
             }
         })
+    }
+
+    /// The item with this id or name, and not one above that place.
+    pub(crate) fn exactly(&self, name: &Name) -> Option<usize> {
+        self.at(&ItemId::new(&**name)).or_else(|| self.names.get(name).copied())
     }
 
     /// Everything above an entry, the nearest first.
@@ -109,6 +121,43 @@ impl Catalog {
         names.sort_by_cached_key(|id| (id != own, id.clone()));
         names
     }
+}
+
+/// How many levels the tree has. Whoever walks over it can trust that.
+const LEVELS: usize = 32;
+
+/// A tree of these parents. A circle ends at its last entry, and what would be
+/// too deep hangs one level higher. However long a chain is, no entry is looked
+/// at more than a few times.
+fn tree(mut parents: Vec<Option<usize>>) -> Vec<Option<usize>> {
+    // The walk that came by first.
+    let mut seen = vec![None; parents.len()];
+    for start in 0..parents.len() {
+        let mut next = Some(start);
+        while let Some(at) = next {
+            match seen[at] {
+                None => (seen[at], next) = (Some(start), parents[at]),
+                Some(walk) if walk == start => {
+                    let around = std::iter::successors(parents[at], |one| parents[*one]);
+                    let last = around.take_while(|one| *one != at).fold(at, usize::max);
+                    (parents[last], next) = (None, None);
+                }
+                Some(_) => next = None,
+            }
+        }
+    }
+    let mut levels = vec![None; parents.len()];
+    for start in 0..parents.len() {
+        let way = std::iter::successors(Some(start), |at| parents[*at]);
+        let way = way.take_while(|at| levels[*at].is_none()).collect::<Vec<_>>();
+        for at in way.into_iter().rev() {
+            if let Some(up) = parents[at].filter(|up| levels[*up] == Some(LEVELS - 1)) {
+                parents[at] = parents[up];
+            }
+            levels[at] = Some(parents[at].and_then(|up| levels[up]).map_or(0, |level| level + 1));
+        }
+    }
+    parents
 }
 
 /// What the user said about an item. It outlives every scan.
@@ -173,6 +222,15 @@ pub fn build<'a>(
 }
 
 impl Catalog {
+    /// A private plugin brought these, also when another one has them too.
+    pub(crate) fn keep_private<'a>(&mut self, ids: impl Iterator<Item = &'a ItemId>) {
+        for id in ids {
+            if let Some(at) = self.at(id) {
+                self.entries[at].private = true;
+            }
+        }
+    }
+
     fn add(&mut self, source: &str, item: &Item) {
         let sources = vec![source.to_string()];
         let item = Item { sources, above: Vec::new(), ..item.clone() };
@@ -200,11 +258,11 @@ impl Catalog {
         let mut order = (0..old.len()).collect::<Vec<_>>();
         order.sort_by_key(|at| old[*at].item.tier);
         // Who has a name, and into whom each entry goes.
-        let mut owners = HashMap::<&str, Vec<usize>>::new();
+        let mut owners = HashMap::<&Name, Vec<usize>>::new();
         let mut into = vec![Vec::new(); old.len()];
         for at in order {
             let names = &old[at].item.same_as;
-            let known = names.iter().filter_map(|name| owners.get(name.as_str()));
+            let known = names.iter().filter_map(|name| owners.get(name));
             match known.min_by_key(|owners| !is_here(owners[0])) {
                 Some(owners) if !is_here(at) => into[at].clone_from(owners),
                 _ => names.iter().for_each(|name| owners.entry(name).or_default().push(at)),
@@ -234,17 +292,18 @@ impl Catalog {
         }
     }
 
-    fn link(&mut self) {
-        for at in 0..self.entries.len() {
-            let item = &self.entries[at].item;
+    /// What each entry wants to hang on.
+    fn wanted(&self) -> Vec<Option<usize>> {
+        let wanted = self.entries.iter().enumerate().map(|(at, Entry { item, .. })| {
             let parent = item.parent.as_ref().and_then(|id| self.at(id));
-            let parent = parent.or_else(|| {
-                item.on.iter().find_map(|name| self.named(name).filter(|on| *on != at))
-            });
-            // A circle of parents ends here.
-            let circle =
-                |parent: &usize| *parent == at || self.above(*parent).any(|above| above == at);
-            let parent = parent.filter(|parent| !circle(parent));
+            parent
+                .or_else(|| item.on.iter().find_map(|name| self.named(name).filter(|on| *on != at)))
+        });
+        wanted.collect()
+    }
+
+    fn link(&mut self) {
+        for (at, parent) in tree(self.wanted()).into_iter().enumerate() {
             self.entries[at].parent = parent;
             match parent {
                 Some(parent) => self.entries[parent].children.push(at),
@@ -253,9 +312,7 @@ impl Catalog {
         }
         for at in 0..self.entries.len() {
             let links = &self.entries[at].item.links;
-            let links = links.iter().filter_map(|name| {
-                self.at(&ItemId::new(name)).or_else(|| self.names.get(name).copied())
-            });
+            let links = links.iter().filter_map(|name| self.exactly(name));
             for to in links.filter(|to| *to != at).collect::<Vec<_>>() {
                 for (from, to) in [(at, to), (to, at)] {
                     let links = &mut self.entries[from].links;
@@ -310,14 +367,13 @@ impl Catalog {
     }
 
     fn rule(&mut self, rules: &[Rule], now: i64) {
-        let rules = rules.iter().map(|rule| (Query::parse(&rule.when), rule)).collect::<Vec<_>>();
         for entry in &mut self.entries {
-            for (when, rule) in &rules {
-                if !when.matches(&entry.item, now) {
+            for rule in rules {
+                if !rule.when.matches(&entry.item, now) {
                     continue;
                 }
                 if let Some(hide) = rule.hide {
-                    entry.hidden = hide;
+                    entry.hidden = hide.then(|| Hidden::Rule(Arc::clone(rule.when.text())));
                 }
                 if let Some(nest) = rule.nest {
                     entry.item.aside = !nest;
@@ -340,12 +396,16 @@ impl Catalog {
     fn hide(&mut self, said: &BTreeMap<usize, Mark>) {
         // What is below something hidden goes with it, unless the user wants
         // to see it.
-        let mut open = self.roots.iter().map(|&at| (at, false)).collect::<Vec<_>>();
+        let mut open = self.roots.iter().map(|&at| (at, None)).collect::<Vec<_>>();
         while let Some((at, above)) = open.pop() {
             let entry = &mut self.entries[at];
             let chosen = said.get(&at).and_then(|mark| mark.hidden);
-            entry.hidden = chosen.unwrap_or(entry.hidden || above);
-            open.extend(entry.children.iter().map(|&child| (child, entry.hidden)));
+            entry.hidden = match chosen {
+                Some(hides) => hides.then_some(Hidden::ByUser),
+                None => entry.hidden.take().or(above),
+            };
+            let below = entry.hidden.is_some().then_some(Hidden::Below(at));
+            open.extend(entry.children.iter().map(|&child| (child, below.clone())));
         }
     }
 }
@@ -359,7 +419,7 @@ mod tests {
         let mut item = Item::new(ItemId::new(id), "repo", id.rsplit(':').next().expect("a name"));
         item.parent = Some(ItemId::new(parent));
         item.tier = tier;
-        item.same_as.extend((!same.is_empty()).then(|| same.to_string()));
+        item.same_as.extend((!same.is_empty()).then(|| same.into()));
         item
     }
 
@@ -408,7 +468,7 @@ mod tests {
         // A clone is nearer than any page, whichever name comes first.
         let other = item("d:x", "", Tier::Mine, "moon:tide");
         let mut both = item("e:x", "", Tier::Mine, "moon:tide");
-        both.same_as.push("git:tide".to_string());
+        both.same_as.push("git:tide".into());
         let clone = item("f:x", "", Tier::Here, "git:tide");
         let items = [other, both, clone];
         let catalog = list(&items, &Marks::new(), &[]);
@@ -439,13 +499,48 @@ mod tests {
         assert_eq!(list(&items, &Marks::new(), &[]).roots.len(), 2);
     }
 
+    // spec: docs/specs/items.md#3
+    #[test]
+    fn a_circle_is_cut_once_and_all_the_others_hang_on() {
+        let item = |id, parent| item(id, parent, Tier::Here, "");
+        let items =
+            [item("a:0", "a:1"), item("a:1", "a:2"), item("a:2", "a:3"), item("a:3", "a:1")];
+        let catalog = list(&items, &Marks::new(), &[]);
+        assert_eq!(catalog.roots, [3]);
+        let parents = catalog.entries.iter().map(|entry| entry.parent).collect::<Vec<_>>();
+        assert_eq!(parents, [Some(1), Some(2), Some(3), None]);
+    }
+
+    // spec: docs/specs/items.md#3
+    // spec: docs/specs/plugins.md#7
+    /// Each one below the next, or below the one before.
+    #[test]
+    fn a_long_chain_hangs_on_its_last_level() {
+        const COUNT: usize = 3_000;
+        for down in [true, false] {
+            let items = (0..COUNT).map(|at| {
+                let parent = if down { at.wrapping_sub(1) } else { at + 1 };
+                item(&format!("a:{at}"), &format!("a:{parent}"), Tier::Here, "")
+            });
+            let catalog = list(&items.collect::<Vec<_>>(), &Marks::new(), &[]);
+            assert_eq!(catalog.roots.len(), 1);
+            let deep = |at: usize| catalog.above(at).count();
+            let names = catalog.entries.iter().map(|entry| entry.item.above.len());
+            assert!((0..COUNT).map(deep).eq(names));
+            assert_eq!((0..COUNT).map(deep).max(), Some(31));
+            assert_eq!((0..COUNT).filter(|at| deep(*at) == 31).count(), COUNT - 31);
+            let children = catalog.entries.iter().map(|entry| entry.children.len());
+            assert_eq!(children.sum::<usize>(), COUNT - 1, "none is lost");
+        }
+    }
+
     // spec: docs/specs/items.md#11
     #[test]
     fn the_user_wins_over_the_rules() {
         let near = item("disk:tide", "", Tier::Here, "git:tide");
         let far = item("web:tide", "", Tier::Mine, "git:tide");
         let rule = |when: &str, hide, boost| Rule {
-            when: when.to_string(),
+            when: when.into(),
             hide,
             boost,
             tags: vec!["seen".to_string()],
@@ -454,7 +549,7 @@ mod tests {
         let rules = [rule("tide", Some(true), None), rule("in:disk", None, Some(3))];
         let items = [near.clone(), far.clone()];
         let ruled = &list(&items, &Marks::new(), &rules).entries[0];
-        assert_eq!((ruled.hidden, ruled.boost), (true, 3));
+        assert_eq!((&ruled.hidden, ruled.boost), (&Some(Hidden::Rule("tide".into())), 3));
         assert_eq!(ruled.item.tags, ["seen"], "a tag comes once");
         // The first name of a thing counts most, the other one fills the gaps.
         let marks = Marks::from([
@@ -472,9 +567,35 @@ mod tests {
         ]);
         let catalog = list(&items, &marks, &rules);
         let entry = &catalog.entries[0];
-        assert_eq!((entry.hidden, entry.item.recent()), (false, Some(9)));
+        assert_eq!((&entry.hidden, entry.item.recent()), (&None, Some(9)));
         assert_eq!((entry.item.name.as_str(), entry.note.as_deref()), ("Tides", Some("far")));
         let said = Mark::of(&catalog.names(&entry.item.id), &marks);
         assert_eq!((said.hidden, said.note), (Some(false), entry.note.clone()), "the edit agrees");
+    }
+
+    // spec: docs/specs/list.md#8
+    #[test]
+    fn the_strongest_reason_hides_an_item() {
+        let clone = item("disk:tide", "", Tier::Here, "git:tide");
+        let page = item("web:tide", "", Tier::Mine, "git:tide");
+        let rule = |when: &str, hide| Rule { when: when.into(), hide, ..Rule::default() };
+        let tags = |when: &str| Rule { tags: vec!["work".to_string()], ..rule(when, None) };
+        let hide = rule("tide", Some(true));
+        let by_rule = Some(Hidden::Rule("tide".into()));
+        for (rules, mark, why) in [
+            (vec![], None, None),
+            (vec![hide.clone(), rule("in:disk", None)], None, by_rule),
+            (vec![hide.clone(), rule("in:disk", Some(false))], None, None),
+            (vec![hide], Some(false), None),
+            // Under the other name of the thing.
+            (vec![], Some(true), Some(Hidden::ByUser)),
+            // A tag that comes later hides nothing.
+            (vec![rule("#work", Some(true)), tags("tide")], None, None),
+        ] {
+            let mark = Mark { hidden: mark, ..Mark::default() };
+            let marks = Marks::from([(page.id.clone(), mark)]);
+            let catalog = list(&[clone.clone(), page.clone()], &marks, &rules);
+            assert_eq!(catalog.entries[0].hidden, why, "{rules:?}");
+        }
     }
 }

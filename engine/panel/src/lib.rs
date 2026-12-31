@@ -5,12 +5,14 @@ pub mod choice;
 pub mod components;
 pub mod context;
 pub mod keys;
+mod later;
 pub mod list;
 pub mod pictures;
 pub mod platform;
 pub mod popup;
 pub mod preview;
 pub mod search;
+pub mod setting;
 pub mod shell;
 pub mod theme;
 pub mod time;
@@ -18,7 +20,7 @@ pub mod ui;
 
 use gpui::{prelude::*, App, Entity, Window};
 use gpui_component::Root;
-use navgator_core::{config::Config, host::Host, theme as core_theme};
+use navgator_core::{config::Config, host::Host, theme::Themes};
 use shell::Shell;
 use std::sync::Arc;
 use ui::Ui;
@@ -29,8 +31,9 @@ use ui::Ui;
 pub fn init(config: &Config, cx: &mut App) {
     gpui_component::init(cx);
     theme::load_fonts(cx);
-    let theme = core_theme::resolve(&config.look.theme, &[]);
-    let palette = theme::Palette::new(&theme, theme::is_dark(config.look.mode, cx));
+    let themes = Themes::default();
+    let palette =
+        theme::Palette::new(themes.get(&config.look.theme), theme::is_dark(config.look.mode, cx));
     palette.install(cx);
     let keymap = config.keymap().unwrap_or_default();
     cx.set_global(Ui::new(palette, config.look.density, keymap));

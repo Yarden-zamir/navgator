@@ -2,18 +2,41 @@
 
 use crate::{demo, Ui};
 use gpui::{point, px, size, Context, ScrollDelta, ScrollEvent};
-use navgator_core::list::{Ask, View};
+use navgator_core::{
+    host::Host,
+    list::{Ask, View},
+};
 use navgator_panel::shell::{Overlay, Page, Section};
 use std::{
     cell::Cell,
     rc::Rc,
+    sync::Arc,
     time::{Duration, Instant},
 };
 
-fn report(what: &str, mut times: Vec<Duration>) {
+/// The milliseconds that this share of them took at most.
+fn within(times: &mut [Duration], share: f32) -> f32 {
     times.sort();
-    let at = |share: f32| times[((times.len() - 1) as f32 * share) as usize].as_secs_f32() * 1e3;
-    println!("{what}: median {:.2} ms, p95 {:.2} ms", at(0.5), at(0.95));
+    times[((times.len() - 1) as f32 * share) as usize].as_secs_f32() * 1e3
+}
+
+pub fn report(what: &str, mut times: Vec<Duration>) {
+    let [half, most] = [0.5, 0.95].map(|share| within(&mut times, share));
+    println!("{what}: median {half:.2} ms, p95 {most:.2} ms");
+}
+
+/// The host with the real files, once its lists are complete or so many seconds
+/// went by.
+fn real_host(most: u64) -> Arc<Host> {
+    let start = Instant::now();
+    let host = navgator_plugins::start(Arc::new(navgator_plugins::mac()));
+    println!("start: {:.1} ms", start.elapsed().as_secs_f32() * 1e3);
+    let loading = || host.catalog().sources.iter().any(|one| one.loading);
+    while loading() && start.elapsed().as_secs() < most {
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    println!("lists after {:.2} s", start.elapsed().as_secs_f32());
+    host
 }
 
 /// Counts how often the list asked for a frame.
@@ -32,7 +55,7 @@ fn frames(ui: &mut Ui) -> Rc<Cell<usize>> {
 fn key(ui: &mut Ui, frames: &Cell<usize>, key: &str) -> Duration {
     let before = frames.get();
     let start = Instant::now();
-    ui.cx.simulate_keystrokes(ui.window, key);
+    ui.panel.cx.simulate_keystrokes(ui.panel.window, key);
     let took = start.elapsed();
     assert!(frames.get() > before, "{key} changed nothing on the screen");
     took
@@ -51,15 +74,8 @@ fn open(ui: &mut Ui, section: Section) {
 
 /// The same with the real host, once its lists are complete or 40 s went by.
 pub fn real() {
-    let start = Instant::now();
-    let host = navgator_plugins::start(std::sync::Arc::new(navgator_plugins::mac()));
-    println!("start: {:.1} ms", start.elapsed().as_secs_f32() * 1e3);
-    let loading = || host.catalog().sources.iter().any(|one| one.loading);
     // The settings are about what is there, which the cache brings.
-    let most = if only_settings() { 10 } else { 40 };
-    while loading() && start.elapsed().as_secs() < most {
-        std::thread::sleep(Duration::from_millis(5));
-    }
+    let host = real_host(if only_settings() { 10 } else { 40 });
     if only_settings() {
         let page = size(px(1728.), px(1080.));
         return walk_settings(&mut Ui::on(host, demo::Handle::default(), page));
@@ -67,9 +83,7 @@ pub fn real() {
     for one in &host.catalog().sources {
         println!("{}: {} items, problem: {}", one.source, one.items, one.problem.is_some());
     }
-    println!("lists after {:.2} s", start.elapsed().as_secs_f32());
-    let mut ui =
-        Ui::on(std::sync::Arc::clone(&host), demo::Handle::default(), size(px(1728.), px(1080.)));
+    let mut ui = Ui::on(Arc::clone(&host), demo::Handle::default(), size(px(1728.), px(1080.)));
     ui.picture("start");
     ui.text("nav");
     std::thread::sleep(Duration::from_millis(300));
@@ -116,17 +130,12 @@ fn both(what: &str, count: usize, mut step: impl FnMut(usize)) {
         (worked().checked_sub(before).unwrap_or_default(), start.elapsed())
     });
     let (mut work, mut wait): (Vec<_>, Vec<_>) = times.by_ref().unzip();
-    work.sort();
-    wait.sort();
-    let ms = |all: &[Duration], share: f32| {
-        all[((all.len() - 1) as f32 * share) as usize].as_secs_f32() * 1e3
-    };
     println!(
         "{what}: work {:.2}, most {:.2} | wait {:.2}, p95 {:.2} ms",
-        ms(&work, 0.5),
-        ms(&work, 1.),
-        ms(&wait, 0.5),
-        ms(&wait, 0.95),
+        within(&mut work, 0.5),
+        within(&mut work, 1.),
+        within(&mut wait, 0.5),
+        within(&mut wait, 0.95),
     );
 }
 
@@ -138,7 +147,7 @@ fn walk_settings(ui: &mut Ui) {
             _ => panic!("the settings are open"),
         })
     }
-    let press = |ui: &mut Ui, keys: &str| ui.cx.simulate_keystrokes(ui.window, keys);
+    let press = |ui: &mut Ui, keys: &str| ui.panel.cx.simulate_keystrokes(ui.panel.window, keys);
     ui.keys("escape");
     for section in Section::ALL {
         both(&format!("{}, for the first time", section.title()), 1, |_| open(ui, section));
@@ -154,7 +163,7 @@ fn walk_settings(ui: &mut Ui) {
         let name = format!("{}, {rows} parts", section.title());
         both(&format!("{name}, read"), 20, |_| page(ui, Page::refresh));
         both(&format!("{name}, news of a plugin"), 5, |_| {
-            page(ui, |page, cx| page.news(page.themes.clone(), true, cx));
+            page(ui, |page, cx| page.news(true, cx));
         });
         std::thread::sleep(Duration::from_millis(500));
         ui.settle();
@@ -166,7 +175,7 @@ fn walk_settings(ui: &mut Ui) {
                 delta: ScrollDelta::Pixels(point(px(0.), px(by))),
                 ..Default::default()
             };
-            ui.cx.simulate_event(ui.window, event);
+            ui.panel.cx.simulate_event(ui.panel.window, event);
         });
     }
     open(ui, Section::Keys);
@@ -191,14 +200,9 @@ fn walk_settings(ui: &mut Ui) {
 /// The first letters after the panel opens, as a person types them, while the
 /// real sources look again. `NAVGATOR_HOME` has a copy of real lists.
 pub fn wake() {
-    let host = navgator_plugins::start(std::sync::Arc::new(navgator_plugins::mac()));
-    let start = Instant::now();
-    while host.catalog().sources.iter().any(|one| one.loading) && start.elapsed().as_secs() < 25 {
-        std::thread::sleep(Duration::from_millis(20));
-    }
+    let host = real_host(25);
     println!("{} items", host.catalog().entries.len());
-    let mut ui =
-        Ui::on(std::sync::Arc::clone(&host), demo::Handle::default(), size(px(1728.), px(1080.)));
+    let mut ui = Ui::on(Arc::clone(&host), demo::Handle::default(), size(px(1728.), px(1080.)));
     let (mut shown, mut letters, mut between) = (Vec::new(), Vec::new(), Vec::new());
     for _ in 0..12 {
         ui.with(|shell, window, cx| shell.dismiss(true, window, cx));
@@ -212,7 +216,7 @@ pub fn wake() {
         shown.push(begin.elapsed());
         for letter in ["n", "a", "v", "g", "a", "t"] {
             let begin = Instant::now();
-            ui.cx.simulate_keystrokes(ui.window, letter);
+            ui.panel.cx.simulate_keystrokes(ui.panel.window, letter);
             letters.push(begin.elapsed());
             // What else the main thread does until the next letter: each turn of
             // it holds up a letter that comes meanwhile.
@@ -235,22 +239,17 @@ pub fn wake() {
     }
     parts(&host);
     println!("{} other turns of the main thread over 1 ms", between.len());
-    let worst = |what: &str, all: &[Duration]| {
-        println!(
-            "{what}: worst {:.1} ms",
-            all.iter().max().map_or(0., |one| one.as_secs_f32() * 1e3)
-        );
-    };
-    worst("show", &shown);
-    worst("letter", &letters);
-    worst("between", &between);
+    for (what, all) in [("show", &shown), ("letter", &letters), ("between", &between)] {
+        let worst = all.iter().max().map_or(0., |one| one.as_secs_f32() * 1e3);
+        println!("{what}: worst {worst:.1} ms");
+    }
     report("show the panel", shown);
     report("one of the first letters", letters);
     report("a turn between two letters", between);
 }
 
 /// What one letter is made of, each part alone.
-fn parts(host: &std::sync::Arc<navgator_core::host::Host>) {
+fn parts(host: &Arc<Host>) {
     let catalog = host.catalog();
     let now = host.world().now();
     let time = |work: &dyn Fn()| {
@@ -281,7 +280,7 @@ fn parts(host: &std::sync::Arc<navgator_core::host::Host>) {
     report("  a copy of the catalog", time(&copy));
 }
 
-pub fn measure(host: std::sync::Arc<navgator_core::host::Host>) {
+pub fn measure(host: Arc<Host>) {
     let mut ui = Ui::on(host, demo::Handle::default(), size(px(1728.), px(1080.)));
     if only_settings() {
         return walk_settings(&mut ui);

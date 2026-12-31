@@ -1,11 +1,13 @@
 //! Paths as people write and read them.
 
+pub use navgator_core::words::count;
+
 use navgator_core::plugin::Suggestion;
 use std::{
     env,
-    fs::{self, DirEntry, File, OpenOptions},
-    io::{self, ErrorKind, Read},
-    os::unix::fs::OpenOptionsExt,
+    fs::{self, DirEntry, File, OpenOptions, Permissions},
+    io::{self, ErrorKind, Read, Write},
+    os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt},
     path::{Component, Path, PathBuf},
     process,
     sync::atomic::{AtomicU64, Ordering},
@@ -69,10 +71,12 @@ pub fn open(path: &Path) -> io::Result<File> {
         // Without it, the system waits at a pipe before we can look at it.
         .custom_flags(libc::O_NONBLOCK)
         .open(path)?;
-    if file.metadata()?.is_file() {
-        return Ok(file);
+    let kind = file.metadata()?.file_type();
+    match kind.is_dir() {
+        _ if kind.is_file() => Ok(file),
+        true => Err(ErrorKind::IsADirectory.into()),
+        false => Err(io::Error::new(ErrorKind::InvalidInput, "It is not a normal file")),
     }
-    Err(io::Error::new(ErrorKind::InvalidInput, "It is not a normal file"))
 }
 
 /// All of a normal file with at most this many bytes.
@@ -86,14 +90,48 @@ pub fn read(path: &Path, most: u64) -> io::Result<Vec<u8>> {
     Ok(bytes)
 }
 
-/// Write next to the file, then move it into place, so that nobody sees a half
-/// of it. Others may write the same file now.
+/// The same for a text. Every file that is not ours is read with one of these
+/// two, or from the start of what [`open`] gives.
+pub fn text(path: &Path, most: u64) -> io::Result<String> {
+    String::from_utf8(read(path, most)?)
+        .map_err(|error| io::Error::new(ErrorKind::InvalidData, error))
+}
+
+/// A folder of ours that no other account of this Mac can look into.
+pub fn private(folder: &Path) -> io::Result<()> {
+    fs::DirBuilder::new().recursive(true).mode(0o700).create(folder)?;
+    let mode = fs::metadata(folder)?.permissions().mode();
+    if mode & 0o077 != 0 {
+        fs::set_permissions(folder, Permissions::from_mode(0o700))?;
+    }
+    Ok(())
+}
+
+/// Write a file that only the user can read, in a folder of ours that only they
+/// can open. Nobody sees a half of it, and others may write the same file now.
 pub fn replace(path: &Path, bytes: &[u8]) -> io::Result<()> {
+    private(path.parent().ok_or(ErrorKind::InvalidInput)?)?;
+    beside(path, bytes, Some(Permissions::from_mode(0o600)))
+}
+
+/// Write next to the file, then move it into place. Without `mode`, it is like
+/// every new file of the user.
+pub(crate) fn beside(path: &Path, bytes: &[u8], mode: Option<Permissions>) -> io::Result<()> {
     static NEXT: AtomicU64 = AtomicU64::new(0);
-    fs::create_dir_all(path.parent().ok_or(ErrorKind::InvalidInput)?)?;
+    let folder = path.parent().ok_or(ErrorKind::InvalidInput)?;
     let number = NEXT.fetch_add(1, Ordering::Relaxed);
-    let new = path.with_extension(format!("{}-{number}.new", process::id()));
-    let done = fs::write(&new, bytes).and_then(|()| fs::rename(&new, path));
+    let new = folder.join(format!(".new-{}-{number}", process::id()));
+    let mut options = OpenOptions::new();
+    options.write(true).create(true).truncate(true);
+    // Closed from its first moment.
+    options.mode(if mode.is_some() { 0o600 } else { 0o666 });
+    let done = options.open(&new).and_then(|mut file| {
+        if let Some(mode) = mode {
+            file.set_permissions(mode)?;
+        }
+        file.write_all(bytes)?;
+        fs::rename(&new, path)
+    });
     if done.is_err() {
         // The first error counts; this only cleans up.
         let _ = fs::remove_file(&new);
@@ -127,16 +165,6 @@ pub fn project(file: &Path) -> Option<PathBuf> {
     let mut above = folder.ancestors().take_while(|at| *at != home);
     let top = above.find(|at| at.join(".git").exists());
     Some(top.unwrap_or(folder).to_path_buf())
-}
-
-/// "3 repos", "1 repo".
-pub fn count(number: usize, one: &str) -> String {
-    let end = match (number, one) {
-        (1, _) => "",
-        (_, "branch") => "es",
-        _ => "s",
-    };
-    format!("{number} {one}{end}")
 }
 
 pub fn now() -> i64 {
@@ -206,11 +234,43 @@ mod tests {
         fs::write(&file, "tide").expect("writable");
         assert_eq!(read(&file, 4).expect("it is small"), b"tide");
         assert!(read(&file, 3).is_err());
+        assert_eq!(text(&file, 4).expect("it is a text"), "tide");
+        fs::write(&file, [0xff]).expect("writable");
+        let wrong = |path: &Path| text(path, 4).expect_err("no text").kind();
+        assert_eq!(wrong(&file), ErrorKind::InvalidData);
+        assert_eq!(wrong(folder.path()), ErrorKind::IsADirectory);
+        assert_eq!(wrong(&folder.path().join("gone")), ErrorKind::NotFound);
         let fifo = folder.path().join("pipe");
         pipe(&fifo);
         for odd in [&fifo, folder.path(), Path::new("/dev/zero")] {
             assert!(read(odd, 10).is_err(), "{}", odd.display());
         }
+    }
+
+    // spec: docs/specs/user-data.md#6
+    #[test]
+    fn a_file_of_ours_is_for_the_user_alone() {
+        let all = tempfile::tempdir().expect("a folder");
+        let mode = |path: &Path| fs::metadata(path).expect("there").permissions().mode() & 0o777;
+        let (folder, file) = (all.path().join("a"), all.path().join("a/b.png"));
+        // One of an older version is open.
+        fs::create_dir(&folder).expect("a folder");
+        fs::write(&file, "old").expect("writable");
+        for (path, mode) in [(&folder, 0o755), (&file, 0o644)] {
+            fs::set_permissions(path, Permissions::from_mode(mode)).expect("changed");
+        }
+        replace(&file, b"tide").expect("it works");
+        replace(&folder.join("new/c.png"), b"tide").expect("it works");
+        for path in ["a", "a/new"] {
+            assert_eq!(mode(&all.path().join(path)), 0o700, "{path}");
+        }
+        for path in ["a/b.png", "a/new/c.png"] {
+            assert_eq!(mode(&all.path().join(path)), 0o600, "{path}");
+        }
+        assert_eq!(fs::read(&file).expect("there"), b"tide");
+        // A folder stands in the way, and nothing is left over.
+        assert!(replace(&folder.join("new"), b"tide").is_err());
+        assert_eq!(fs::read_dir(&folder).expect("a folder").count(), 2);
     }
 
     #[test]

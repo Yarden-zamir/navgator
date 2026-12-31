@@ -12,9 +12,9 @@ What the user copied, found like everything else.
 
 1. What a password manager marks as secret is never kept, and nothing copied in one. (untested: it needs the clipboard of the user)
 2. Only the user can read the history. It is in the folder of their notes and not in the cache.
-3. What is forgotten is gone from every file, pictures too.
+3. What is forgotten is gone from every file, pictures too. The app and the command line each start from what is there now, so none of them brings it back.
 4. A second copy of the same thing moves it to the front, and it stays one item.
-5. How many, how many pictures and for how long is up to the user. 0 is no limit. What the user keeps never goes.
+5. How many, how many pictures and for how long is up to the user. 0 is no limit. What the user keeps never goes. Only time that someone saw go by makes a clip older: a jump of the clock, or more than a day with the Mac off, takes nothing.
 6. A copy says what it is: a link, a path, a color, code, a mail address. Each has the actions that fit.
 7. Its previews are private.
 8. The history can be paused, and says so while it is.
@@ -23,3 +23,4 @@ What the user copied, found like everything else.
 11. To turn it off deletes what was kept.
 12. Nothing of a clip is in the cache: no text, name, address, color or picture, also not in what another plugin shows of it. What an older version left there goes at the start.
 13. A clip that is forgotten or too old is gone from the store too, with its picture, its text and its color, and nothing says that it was used. An old one goes also when nobody copies anything new.
+14. A new password, and every other secret that navgator makes, goes to the clipboard with the mark that keeps it out of clipboard histories (`org.nspasteboard.ConcealedType`), from the app and from the command line. No log can have it.
