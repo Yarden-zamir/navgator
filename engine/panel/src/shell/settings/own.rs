@@ -3,12 +3,12 @@
 
 use super::{
     editor::Edit,
-    parts::{act, edit, Act, Control, Key, Parts, Row},
+    parts::{act, edit, Act, Control, Group, Key, Parts, Row},
     Page, Section,
 };
 use crate::shell::{
     config::{entries, lost},
-    form::words::join_words,
+    form::words::{count, join_words},
 };
 use navgator_core::{
     command::Bound,
@@ -128,11 +128,10 @@ impl Page {
         }
         let note =
             "where an item has them. The + beside the tabs puts them in two rows and in order";
-        parts.title("Show these", note);
+        let (brings, mut tabs) = (self.brings(), Vec::new());
         // Those that the user wrote are above. To take one away, remove it.
         for info in self.host.plugins().filter(|info| info.id != user::ID) {
-            let previews =
-                self.brings.get(&info.id).into_iter().flat_map(|brings| &brings.previews);
+            let previews = brings.get(&info.id).into_iter().flat_map(|brings| &brings.previews);
             for (key, name) in previews {
                 let on = !config.preview.off.contains(key);
                 let name = if name.is_empty() { &info.name } else { name };
@@ -154,17 +153,20 @@ impl Page {
                     .about(about)
                     .words("preview tab hide show")
                     .switch(on, turn);
-                parts.row(Row { off: !on, ..row });
+                tabs.push(Row { off: !on, ..row });
             }
         }
-    }
-
-    /// The plugins answer from memory, but there are many questions. Ask them
-    /// when the user wants to see it.
-    pub(super) fn look_what_plugins_bring(&mut self) {
-        if self.brings.is_empty() {
-            self.host.learn_samples();
-            self.brings = self.host.brings();
+        if tabs.is_empty() && self.asked.waits_for_plugins() {
+            parts.title("Show these", note);
+            parts.note("Asking the plugins");
         }
+        let group = Group {
+            key: "fold:previews",
+            title: "Show these",
+            note,
+            holds: count(tabs.len(), "preview"),
+            open: true,
+        };
+        parts.fold(group, tabs);
     }
 }

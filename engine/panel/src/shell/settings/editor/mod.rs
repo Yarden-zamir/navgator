@@ -11,6 +11,7 @@ pub(super) use save::remove;
 
 use super::{
     keys::{command_at, Took},
+    known::AllBrings,
     later::Later,
     trial::Trial,
     SettingsEvent,
@@ -123,6 +124,8 @@ pub struct Editor {
     item: Option<Arc<Item>>,
     /// Quiet lines above the fields.
     pub(super) about: Vec<(&'static str, String)>,
+    /// What the plugins bring, for the names of their actions.
+    pub(super) brings: AllBrings,
     pub problem: Option<Problem>,
     pub trial: Option<Trial>,
     /// The list that the answers of the lookup come from.
@@ -162,6 +165,7 @@ impl Editor {
             saved: None,
             item,
             about: Vec::new(),
+            brings: AllBrings::default(),
             problem: None,
             trial: None,
             looked: Arc::default(),
@@ -239,7 +243,7 @@ impl Editor {
         };
         // A new action has no id yet, and so no keys.
         let action = Bound::Action(self.edit.text("id").unwrap_or_default().to_string());
-        match recorder::hear(&self.host, chords, &action, &name) {
+        match recorder::hear(&self.host, &self.brings, chords, &action, &name) {
             Heard::Stop => {}
             Heard::Refused(problem) => self.problem = Some(problem),
             Heard::Free(chord) => self.add_key(chord, Vec::new()),

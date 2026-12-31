@@ -2,7 +2,7 @@
 
 use super::{
     editor::Edit,
-    parts::{act, edit, entry_key, Parts, Row},
+    parts::{act, edit, entry_key, Group, Parts, Row},
     Page,
 };
 use crate::shell::{
@@ -78,17 +78,23 @@ impl Page {
                 )
         });
         parts.group("Found on this Mac", "places that a plugin knows", offers);
-        parts.title("Add a source", "");
-        for info in self.host.plugins().filter(|info| info.source.is_some()) {
-            parts.row(
-                Row::new(format!("add:{}", info.id), info.name)
-                    .sign("\u{f1c0}")
-                    .icon(info.icon)
-                    .about(info.about)
-                    .words("add new plugin")
-                    .button("Add…", edit(Edit::source(&info.id))),
-            );
-        }
+        let new = self.host.plugins().filter(|info| info.source.is_some()).map(|info| {
+            Row::new(format!("add:{}", info.id), info.name)
+                .sign("\u{f1c0}")
+                .icon(info.icon)
+                .about(info.about)
+                .words("add new plugin")
+                .button("Add…", edit(Edit::source(&info.id)))
+        });
+        let new = new.collect::<Vec<_>>();
+        let group = Group {
+            key: "fold:new-sources",
+            title: "Add a source",
+            note: "",
+            holds: count(new.len(), "plugin"),
+            open: true,
+        };
+        parts.fold(group, new);
     }
 
     fn source_row(&self, at: usize, source: &Source, was: Value, status: Option<&Status>) -> Row {

@@ -226,6 +226,14 @@ pub const STEPS: &[Step] = &[
     // spec: docs/specs/keys.md#7
     ("a key moves after a look at both sides", settings::keys),
     ("a key finds what it does", settings::find_key),
+    // spec: docs/specs/settings.md#13
+    ("a long section folds", settings::folds),
+    // spec: docs/specs/keys.md#12
+    ("a key is found, changed and reset by keyboard", settings::keys_by_keyboard),
+    // spec: docs/specs/keys.md#12
+    ("the shortcuts are on the keys page", settings::shortcuts),
+    // spec: docs/specs/settings.md#14
+    ("the settings wait for no plugin and no count", settings::waits_for_nothing),
     ("the key from everywhere is recorded", settings::hotkey),
     // spec: docs/specs/look.md#3
     ("a theme of the user is a file", settings::theme_files),

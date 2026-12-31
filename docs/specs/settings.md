@@ -22,3 +22,5 @@ The config is one file that the user, the settings page, the command and a dotfi
 10. A preset turns plugins on and off and gives them a start. It never takes a source, a setting or a key away, so going from one to another loses nothing.
 11. The first start offers the presets once. A file of the user is a preset too.
 12. An old config that cannot be read can go aside, and a new one starts.
+13. A long section folds, with the keys and the signs of the list, and a heading says what it holds. It stays as the user left it while the app runs. A search sees through folds and shows the open section first. When it finds more than a frame can draw, the last row shows the rest.
+14. The page never waits for a plugin or a count. It shows what it knew last, and the news comes behind it.
