@@ -221,6 +221,7 @@ fn fitting(
     typos: bool,
     now: i64,
 ) -> Vec<Option<Match>> {
+    let index = catalog.index();
     let entries = catalog.entries.iter().enumerate().map(|(at, entry)| {
         if inside.is_some_and(|inside| !inside.all.contains(&at)) {
             return None;
@@ -233,7 +234,7 @@ fn fitting(
         let aside = entry.item.aside || lost;
         let shows = searching || !entry.hidden && (near || !aside);
         let fits = shows && query.filters(&entry.item, now);
-        fits.then(|| rank::score(entry, &catalog.names_in, words, typos, now))?
+        fits.then(|| rank::score(entry, index.places(at), words, typos, now))?
     });
     let mut fits = entries.collect::<Vec<_>>();
     // A worktree does not fit because its repo has the word: it only comes

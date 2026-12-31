@@ -10,6 +10,7 @@ mod paste;
 pub mod pictures;
 mod process;
 pub mod site;
+mod slow;
 mod socket;
 mod touch;
 
@@ -18,6 +19,7 @@ pub use hotkey::{asked_hotkey, press, set_hotkey, set_shortcuts};
 pub use login::{set_start_at_login, starts_at_login};
 pub use panel::{bring_up, hide, is_offscreen, reduce_motion, stay_offscreen};
 pub use process::run;
+pub use slow::typed;
 
 use gpui::App;
 use std::sync::atomic::{AtomicBool, Ordering};
