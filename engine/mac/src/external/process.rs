@@ -18,6 +18,8 @@ struct Reader<F> {
     early: F,
     /// Bytes that are read.
     at: usize,
+    /// Up to here there was no line end after them.
+    seen: usize,
     answers: Vec<Answer>,
     done: bool,
     /// The first mistake. What comes after it does not count.
@@ -26,17 +28,21 @@ struct Reader<F> {
 
 impl<F: Fn(Answer) -> Option<Answer>> Reader<F> {
     fn new(early: F) -> Self {
-        Self { early, at: 0, answers: Vec::new(), done: false, wrong: None }
+        Self { early, at: 0, seen: 0, answers: Vec::new(), done: false, wrong: None }
     }
 
     /// `out` is everything so far. Without a line end, the last line may grow.
     fn read(&mut self, out: &[u8], ended: bool) {
         while self.wrong.is_none() && self.at < out.len() {
             let rest = &out[self.at..];
-            let size = match rest.iter().position(|byte| *byte == b'\n') {
-                Some(end) => end + 1,
+            let new = self.seen.max(self.at);
+            let size = match out[new..].iter().position(|byte| *byte == b'\n') {
+                Some(end) => new + end + 1 - self.at,
                 None if ended => rest.len(),
-                None => return,
+                None => {
+                    self.seen = out.len();
+                    return;
+                }
             };
             self.at += size;
             if let Err(wrong) = self.line(&rest[..size]) {
@@ -126,5 +132,25 @@ impl External {
             return Err(fail(status.to_string()));
         }
         Ok(answers)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // spec: docs/specs/plugins.md#7
+    /// A long line comes in many parts, and each part is searched once.
+    #[test]
+    fn a_line_is_not_searched_from_its_start_again() {
+        let mut reader = Reader::new(Some);
+        reader.read(b"\"comp", false);
+        // Only here can the part before be another one.
+        reader.read(b"\"co\np", false);
+        assert!(reader.wrong.is_none() && !reader.done);
+        reader.read(b"\"complete\"\n\"done\"", false);
+        assert!(reader.wrong.is_none() && reader.answers.len() == 1);
+        reader.read(b"\"complete\"\n\"done\"", true);
+        assert!(reader.wrong.is_none() && reader.done);
     }
 }
