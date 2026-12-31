@@ -602,17 +602,28 @@ mod tests {
         assert!(find(&of("reef", Some("la")), "la").is_none(), "two letters are everywhere");
     }
 
+    /// How long this thread worked, in nanoseconds. The wait for a busy Mac is
+    /// not in it.
+    fn worked() -> u64 {
+        extern "C" {
+            fn clock_gettime_nsec_np(clock: u32) -> u64;
+        }
+        const THREAD: u32 = 16;
+        // SAFETY: it only reads a clock.
+        unsafe { clock_gettime_nsec_np(THREAD) }
+    }
+
     // spec: docs/specs/search.md#14
     #[test]
     fn a_long_text_takes_no_longer_than_its_length() {
         let word = "a".repeat(100);
-        // The best of a few tries, as a busy Mac stops some of them halfway.
+        // The best of a few tries: a busy Mac is slower, also while it works.
         let time = |pairs: usize| {
             let text = format!("x{}", "ab".repeat(pairs));
             let tries = (0..7).map(|_| {
-                let start = std::time::Instant::now();
+                let start = worked();
                 assert!(worth(&word, &text, Fit::Loose).is_some());
-                start.elapsed()
+                worked() - start
             });
             tries.min().expect("a few tries")
         };
