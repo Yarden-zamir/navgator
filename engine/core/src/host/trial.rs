@@ -8,7 +8,6 @@ use crate::{
     item::{Item, ItemId},
     list::{self, HiddenReason},
     plugin::{Action, Batch, Cancel, Event, Scan, Suggestion, Values, SOURCE},
-    sync::Held,
 };
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -67,7 +66,7 @@ impl Host {
     pub fn why_hidden(&self, id: &ItemId) -> Option<HiddenReason> {
         let catalog = self.catalog();
         let id = &catalog.get(id)?.item.id;
-        let marks = self.state.held().marks.clone();
+        let marks = self.marks.now();
         list::why_hidden(&catalog, id, &marks, &self.config().rules, self.world.now())
     }
 

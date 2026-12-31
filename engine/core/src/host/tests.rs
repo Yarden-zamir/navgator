@@ -282,6 +282,62 @@ fn two_programs_keep_the_marks_of_each_other() {
     assert_eq!(Some(next.catalog().get(&id("reef")).expect("reef").item.tags.clone()), tags);
 }
 
+/// Its files are slow: `meanwhile` runs while one is changed.
+struct Slow {
+    memory: Memory,
+    meanwhile: Mutex<Option<Box<dyn FnOnce() + Send>>>,
+}
+
+impl World for Slow {
+    fn inner(&self) -> Option<&dyn World> {
+        Some(&self.memory)
+    }
+    fn now(&self) -> i64 {
+        NOW
+    }
+    fn spawn(&self, urgent: bool, job: Job) {
+        self.memory.spawn(urgent, job);
+    }
+    fn read(&self, place: Place, name: &str) -> Result<Option<String>, Problem> {
+        self.memory.read(place, name)
+    }
+    fn write(&self, place: Place, name: &str, text: &str) -> Result<(), Problem> {
+        self.memory.write(place, name, text)
+    }
+    fn change(
+        &self,
+        place: Place,
+        name: &str,
+        change: &mut dyn FnMut(Option<String>) -> Result<String, Problem>,
+    ) -> Result<(), Problem> {
+        if let Some(meanwhile) = self.meanwhile.held().take() {
+            meanwhile();
+        }
+        self.memory.change(place, name, change)
+    }
+}
+
+// spec: docs/specs/user-data.md#4
+#[test]
+fn nobody_waits_for_a_file_that_is_slow_to_change() {
+    let memory = Memory::new(|job| job()).with(Place::Config, FILE, ONE);
+    let world = Arc::new(Slow { memory, meanwhile: Mutex::default() });
+    let host = Host::start(Arc::clone(&world) as _, vec![Arc::new(fake("fake", &["reef"]))]);
+    let asked = Arc::clone(&host);
+    *world.meanwhile.held() = Some(Box::new(move || {
+        let (send, answer) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            asked.rebuild();
+            send.send((asked.searching(), asked.live().len(), asked.marked(&id("reef")).opened))
+        });
+        let answer = answer.recv_timeout(std::time::Duration::from_secs(20));
+        assert_eq!(answer.expect("it answers meanwhile"), (false, 0, None));
+    }));
+    host.opened(&id("reef")).expect("it saves");
+    assert!(world.meanwhile.held().is_none(), "it was asked");
+    assert_eq!(host.marked(&id("reef")).opened, Some(NOW));
+}
+
 // spec: docs/specs/user-data.md#5
 #[test]
 fn marks_that_nobody_can_read_stay_and_someone_hears_of_it() {

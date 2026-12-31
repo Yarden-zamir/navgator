@@ -17,7 +17,7 @@ pub use previews::{Preview, TabOf};
 pub use trial::Brings;
 
 use crate::{
-    catalog::Catalog,
+    catalog::{Catalog, Marks},
     config::{Config, Source},
     plugin::{Base, Cancel, Event, Info, Kind, Plugin, Reading, Scan, Sink},
     popup::Ask,
@@ -28,6 +28,7 @@ use crate::{
     world::{Place, World},
 };
 use items::State;
+use marks::{Kept, Said};
 use previews::Docs;
 use serde::Serialize;
 use std::sync::{
@@ -63,6 +64,9 @@ pub struct Host {
     plugins: RwLock<Arc<Plugins>>,
     config: RwLock<Arc<Config>>,
     state: Mutex<State>,
+    marks: Said<Marks>,
+    /// Items of a live search that the user opened or marked.
+    kept: Said<Kept>,
     catalog: RwLock<Arc<Catalog>>,
     docs: Mutex<Docs>,
     listeners: RwLock<Vec<Listener>>,
@@ -108,6 +112,8 @@ impl Host {
                 plugins: RwLock::new(Arc::new(all)),
                 config: RwLock::default(),
                 state: Mutex::default(),
+                marks: Said::new(MARKS),
+                kept: Said::new(KEPT),
                 catalog: RwLock::default(),
                 docs: Mutex::default(),
                 listeners: RwLock::default(),
@@ -122,12 +128,8 @@ impl Host {
         let kinds = plugins.iter().flat_map(|(info, _)| &info.kinds);
         let brief = kinds.filter(|kind| kind.brief).map(|kind| kind.id.clone());
         host.state.held().brief = brief.collect();
-        if let Some(marks) = host.or_tell(host.read_user(MARKS)) {
-            host.state.held().marks = marks;
-        }
-        if let Some(kept) = host.or_tell(host.read_user(KEPT)) {
-            host.state.held().kept = kept;
-        }
+        host.or_tell(host.marks.read(&*host.world));
+        host.or_tell(host.kept.read(&*host.world));
         // Work with the defaults when it has a mistake, but say so: the user
         // wrote something else.
         host.use_config(host.or_tell(host.read_config()).unwrap_or_default());
