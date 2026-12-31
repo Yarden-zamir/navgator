@@ -4,6 +4,7 @@ use super::{Change, Host};
 use crate::{
     config::{Config, Source, FILE},
     plugin::{Info, Plugin},
+    popup::Ask,
     problem::Problem,
     sync::{Held, Shared},
     world::{Place, World},
@@ -111,6 +112,17 @@ impl Host {
         for (info, plugin) in plugins {
             let settings = config.plugins.get(&info.id).cloned().unwrap_or_default();
             self.or_tell(plugin.configure(&settings));
+        }
+    }
+
+    /// Show what the popup of a plugin would be with these settings. They stay
+    /// unsaved.
+    pub fn sample(&self, plugin: &str, settings: &Value) {
+        let plugins = self.every_plugin();
+        let found = plugins.iter().find(|(info, _)| info.id == plugin);
+        let sample = found.map(|(_, plugin)| plugin.sample(settings)).unwrap_or_default();
+        if !sample.is_empty() {
+            self.tell(&Change::Popup(plugin.to_string(), Ask::Sample(sample)));
         }
     }
 

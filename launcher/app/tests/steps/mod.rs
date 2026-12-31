@@ -205,6 +205,10 @@ pub const STEPS: &[Step] = &[
     ("the wide preview and the narrow window", look::one_pane),
     // spec: docs/specs/popup.md#2,9
     ("a popup counts, waits and goes", popup::comes_and_goes),
+    // spec: docs/specs/popup.md#4,15
+    ("a popup over the panel changes nothing else", popup::over_the_panel),
+    // spec: docs/specs/popup.md#14
+    ("the settings of a popup show at once", popup::tries),
     // spec: docs/specs/actions.md#15
     // spec: docs/specs/keys-on-screen.md#10
     ("a command turns the keys on the screen on, and undo takes it back", popup::turns_on),

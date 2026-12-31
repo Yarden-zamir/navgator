@@ -18,17 +18,16 @@ use navgator_core::{
     doc::Tone,
     item::{Icon, Item, State},
     plugin::{Action, Batch, Effect, Info, Kind, News, Outcome, Plugin, Scan, Sink, Step, Values},
-    popup::{Ask, Popup},
+    popup::{Ask, Popup, Style},
     problem::Problem,
     sync::Held,
 };
 use press::{Hands, Press};
 use rules::Rules;
 use schemars::JsonSchema;
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::{
-    ops::RangeInclusive,
     path::Path,
     sync::{
         mpsc::{self, Receiver, RecvTimeoutError, Sender},
@@ -41,34 +40,41 @@ use std::{
 const ID: &str = "keys";
 const SCREEN: &str = "keys:screen";
 const TOGGLE: &str = "toggle";
-/// The same as the popup of the Dock takes.
-const TIMES: RangeInclusive<u32> = 50..=60_000;
 /// Until the user allows it, and until the config says what it said just now.
 const LATER: Duration = Duration::from_secs(2);
 const SETTLE: Duration = Duration::from_millis(300);
 const HIDDEN: &str = "Keys are hidden while you type a password";
 
-/// The names are those of the popup of the Dock.
-#[derive(Clone, Copy, Debug, PartialEq, Deserialize, JsonSchema)]
-#[serde(rename_all = "kebab-case")]
-enum Theme {
-    /// A dark pill with a blue glow.
-    GlassPill,
-    /// Yellow and black, with a hard shadow.
-    NeoBrutalist,
-}
+/// What people change most comes first in the form.
+const ORDER: &[&str] = &[
+    "on",
+    "place",
+    "size",
+    "offset",
+    "theme",
+    "duration",
+    "most",
+    "stack",
+    "repeats",
+    "modifiers",
+    "rules",
+    "screen",
+    "fade",
+    "unshared",
+];
 
-impl Theme {
-    fn word(self) -> &'static str {
-        match self {
-            Self::GlassPill => "glass-pill",
-            Self::NeoBrutalist => "neo-brutalist",
-        }
-    }
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "kebab-case")]
+enum Modifiers {
+    /// ⌃ ⌥ ⇧ ⌘
+    #[default]
+    Signs,
+    /// Ctrl Option Shift Cmd
+    Words,
 }
 
 #[derive(Clone, Debug, PartialEq, Deserialize, JsonSchema)]
-#[serde(default, deny_unknown_fields)]
+#[serde(default)]
 struct Settings {
     /// Hears keys at the HID level (kCGHIDEventTap), so also those that macOS takes, such as Cmd+Tab. Keeps nothing. Pauses while an app has secure input. Needs Accessibility. "Keys on screen" in the list changes it too.
     #[schemars(title = "Show keys on the screen (listen-only event tap)")]
@@ -76,15 +82,11 @@ struct Settings {
     /// Each is show or hide and a search, such as is:letter or key:f1. The last one that fits wins, and off before it turns it off. What a key writes comes from the current layout (UCKeyTranslate).
     #[schemars(title = "Which keys show (searches)")]
     rules: Vec<String>,
-    /// The names and colors are those of the popup of dockctl. Not set: the theme of the panel (look.theme).
-    #[schemars(title = "Look")]
-    theme: Option<Theme>,
-    /// How long all of them stay after the last key, from 50 to 60000 ms. The last 4 are side by side.
-    #[schemars(title = "Time (ms)")]
-    duration: u32,
-    /// Asks macOS to leave the popup out of screenshots and a shared screen. Programs that record with ScreenCaptureKit can still show it.
-    #[schemars(title = "Hide from screen sharing (NSWindow.sharingType)")]
-    unshared: bool,
+    /// How Control, Option, Shift and Command show.
+    #[schemars(title = "Modifiers")]
+    modifiers: Modifiers,
+    #[serde(flatten)]
+    style: Style,
 }
 
 impl Default for Settings {
@@ -92,11 +94,14 @@ impl Default for Settings {
         Self {
             on: false,
             rules: rules::FIRST.iter().map(ToString::to_string).collect(),
-            theme: None,
-            duration: 1500,
-            unshared: false,
+            modifiers: Modifiers::default(),
+            style: Style::default(),
         }
     }
+}
+
+fn schema() -> Value {
+    Style::in_schema(json!(schemars::schema_for!(Settings)), ORDER)
 }
 
 /// What the settings come to.
@@ -104,33 +109,40 @@ impl Default for Settings {
 struct Wanted {
     on: bool,
     rules: Rules,
-    look: &'static str,
-    stay: Duration,
-    unshared: bool,
+    modifiers: Modifiers,
+    style: Style,
 }
 
 impl Wanted {
     fn read(value: &Value) -> Result<Self, Problem> {
         let bad = |why: String| Problem::new("[plugins.keys] is wrong").because(why);
+        // The keys of the popup are not ours, so serde does not see what is left.
+        let mut given = value.as_object().into_iter().flat_map(|all| all.keys());
+        if let Some(unknown) = given.find(|key| !ORDER.contains(&key.as_str())) {
+            return Err(bad(format!("There is no setting {unknown:?}")));
+        }
         let settings = serde_json::from_value::<Option<Settings>>(value.clone())
             .map_err(|error| bad(error.to_string()))?
             .unwrap_or_default();
-        let time = settings.duration;
-        if !TIMES.contains(&time) {
-            let (least, most) = (TIMES.start(), TIMES.end());
-            return Err(bad(format!("duration is {time}, and can be from {least} to {most}")));
-        }
+        settings.style.check().map_err(bad)?;
         Ok(Self {
             on: settings.on,
             rules: Rules::read(&settings.rules).map_err(bad)?,
-            look: settings.theme.map_or("", Theme::word),
-            stay: Duration::from_millis(u64::from(time)),
-            unshared: settings.unshared,
+            modifiers: settings.modifiers,
+            style: settings.style,
         })
     }
 
     fn popup(&self, press: Press) -> Popup {
-        Popup { signs: press.signs, text: press.text, ..self.say("") }
+        let word = |sign: String| match (self.modifiers, sign.as_str()) {
+            (Modifiers::Words, "⌃") => "Ctrl".to_string(),
+            (Modifiers::Words, "⌥") => "Option".to_string(),
+            (Modifiers::Words, "⇧") => "Shift".to_string(),
+            (Modifiers::Words, "⌘") => "Cmd".to_string(),
+            _ => sign,
+        };
+        let signs = press.signs.into_iter().map(word).collect();
+        Popup { signs, text: press.text, ..self.say("") }
     }
 
     /// A word about the popup itself.
@@ -139,13 +151,21 @@ impl Wanted {
     }
 
     fn say(&self, text: &str) -> Popup {
-        Popup {
-            text: text.to_string(),
-            stay: self.stay,
-            look: self.look.to_string(),
-            unshared: self.unshared,
-            ..Popup::default()
-        }
+        Popup { text: text.to_string(), style: self.style.clone(), ..Popup::default() }
+    }
+
+    /// Some made-up keys, as many as have a place, and one of them twice.
+    fn sample(&self) -> Vec<Popup> {
+        let keys = [("", "F1"), ("⌃⇧", "V"), ("⌥", "←"), ("⌃⌥⇧⌘", "F1"), ("⌘", "Tab")];
+        let most = (self.style.most as usize).saturating_sub(1);
+        let mut all = keys.into_iter().cycle().skip((keys.len() - most % keys.len()) % keys.len());
+        let mut all = all.by_ref().take(most).collect::<Vec<_>>();
+        all.extend([("⇧", "Space"); 2]);
+        let popup = |(signs, text): (&str, &str)| {
+            let signs = signs.chars().map(String::from).collect();
+            self.popup(Press { signs, text: text.to_string(), item: Item::default() })
+        };
+        all.into_iter().map(popup).collect()
     }
 }
 
@@ -334,7 +354,7 @@ impl Plugin for Keys {
             about: "Shows the keys that you press, over all apps (listen-only event tap at the HID level)".to_string(),
             icon: Icon::glyph("\u{f11c}"),
             source: plain(),
-            settings: Some(json!(schemars::schema_for!(Settings))),
+            settings: Some(schema()),
             kinds: vec![Kind::new(COMMAND, "Command", COMMAND_SIGN)],
             ..Info::default()
         }
@@ -349,6 +369,10 @@ impl Plugin for Keys {
             let _ = bell.send(Bell::Settings);
         }
         wanted.map(|_| ())
+    }
+
+    fn sample(&self, settings: &Value) -> Vec<Popup> {
+        Wanted::read(settings).map(|wanted| wanted.sample()).unwrap_or_default()
     }
 
     fn follow(&self, news: News) {
