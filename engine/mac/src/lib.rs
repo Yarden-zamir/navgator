@@ -11,6 +11,7 @@ pub mod html;
 pub mod icons;
 pub mod layout;
 pub mod paths;
+pub mod remote;
 pub mod run;
 pub mod strike;
 pub mod watch;

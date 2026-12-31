@@ -51,22 +51,14 @@ pub fn own(path: &Path) -> Result<Option<Ownership>, Problem> {
 
 /// Ask the running app. `None` when no app runs.
 pub fn send(path: &Path, request: &remote::Request) -> Result<Option<Reply>, Problem> {
-    let failed = |error: std::io::Error| problem("The running app does not answer", path, error);
-    let mut stream = match UnixStream::connect(path) {
+    let stream = match UnixStream::connect(path) {
         Ok(stream) => stream,
         Err(error) => match error.kind() {
             ErrorKind::NotFound | ErrorKind::ConnectionRefused => return Ok(None),
-            _ => return Err(failed(error)),
+            _ => return Err(navgator_mac::remote::silent(path, error)),
         },
     };
-    stream.set_read_timeout(Some(Duration::from_secs(5))).map_err(failed)?;
-    let text = serde_json::to_string(request).expect("a request is JSON");
-    writeln!(stream, "{text}").map_err(failed)?;
-    let mut line = String::new();
-    BufReader::new(stream).read_line(&mut line).map_err(failed)?;
-    serde_json::from_str(&line)
-        .map(Some)
-        .map_err(|error| problem("The running app gave a strange answer", path, error))
+    navgator_mac::remote::ask(stream, path, request, Some(Duration::from_secs(5))).map(Some)
 }
 
 /// Take requests from other processes.
