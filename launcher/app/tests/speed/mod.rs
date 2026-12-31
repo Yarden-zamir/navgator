@@ -176,6 +176,99 @@ fn walk_settings(ui: &mut Ui) {
     ui.keys("escape");
 }
 
+/// The first letters after the panel opens, as a person types them, while the
+/// real sources look again. `NAVGATOR_HOME` has a copy of real lists.
+pub fn wake() {
+    let host = navgator_plugins::start(std::sync::Arc::new(navgator_plugins::mac()));
+    let start = Instant::now();
+    while host.catalog().sources.iter().any(|one| one.loading) && start.elapsed().as_secs() < 25 {
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    println!("{} items", host.catalog().entries.len());
+    let mut ui =
+        Ui::on(std::sync::Arc::clone(&host), demo::Handle::default(), size(px(1728.), px(1080.)));
+    let (mut shown, mut letters, mut between) = (Vec::new(), Vec::new(), Vec::new());
+    for _ in 0..12 {
+        ui.with(|shell, window, cx| shell.dismiss(true, window, cx));
+        ui.settle();
+        std::thread::sleep(Duration::from_millis(1_200));
+        let begin = Instant::now();
+        ui.with(|shell, window, cx| {
+            shell.show(window, cx);
+            window.refresh();
+        });
+        shown.push(begin.elapsed());
+        for letter in ["n", "a", "v", "g", "a", "t"] {
+            let begin = Instant::now();
+            ui.cx.simulate_keystrokes(ui.window, letter);
+            letters.push(begin.elapsed());
+            // What else the main thread does until the next letter: each turn of
+            // it holds up a letter that comes meanwhile.
+            let next = Instant::now() + Duration::from_millis(90);
+            while Instant::now() < next {
+                let begin = Instant::now();
+                ui.cx.advance_clock(Duration::from_millis(5));
+                ui.cx.run_until_parked();
+                let took = begin.elapsed();
+                if took > Duration::from_millis(1) {
+                    between.push(took);
+                }
+                std::thread::sleep(Duration::from_millis(2));
+            }
+        }
+    }
+    for (at, letter) in ["n", "a", "v", "g", "a", "t"].iter().enumerate() {
+        let one = letters.iter().skip(at).step_by(6).copied().collect();
+        report(&format!("letter {} ({letter})", at + 1), one);
+    }
+    parts(&host);
+    println!("{} other turns of the main thread over 1 ms", between.len());
+    let worst = |what: &str, all: &[Duration]| {
+        println!(
+            "{what}: worst {:.1} ms",
+            all.iter().max().map_or(0., |one| one.as_secs_f32() * 1e3)
+        );
+    };
+    worst("show", &shown);
+    worst("letter", &letters);
+    worst("between", &between);
+    report("show the panel", shown);
+    report("one of the first letters", letters);
+    report("a turn between two letters", between);
+}
+
+/// What one letter is made of, each part alone.
+fn parts(host: &std::sync::Arc<navgator_core::host::Host>) {
+    let catalog = host.catalog();
+    let now = host.world().now();
+    let time = |work: &dyn Fn()| {
+        let one = || {
+            let start = Instant::now();
+            work();
+            start.elapsed()
+        };
+        (0..15).map(|_| one()).collect::<Vec<_>>()
+    };
+    for text in ["", "n", "na", "nav", "navgat"] {
+        let ask = Ask { text: text.to_string(), now, ..Ask::default() };
+        report(&format!("  rank {text:?}"), time(&|| drop(View::of(&catalog, &ask))));
+        let complete = || drop(navgator_core::list::complete(&catalog, text, text.len()));
+        report(&format!("  complete {text:?}"), time(&complete));
+        let view = View::of(&catalog, &ask);
+        let item = view.rows.iter().find_map(|row| match row {
+            navgator_core::list::Row::Item(row) => Some(&catalog.entries[row.entry].item),
+            _ => None,
+        });
+        if let Some(item) = item {
+            report(&format!("  actions of {}", item.kind), time(&|| drop(host.actions(item))));
+            report("  tabs", time(&|| drop(host.tabs(item))));
+            report("  learn", time(&|| host.learn(item)));
+        }
+    }
+    let copy = || drop(std::hint::black_box((*catalog).clone()));
+    report("  a copy of the catalog", time(&copy));
+}
+
 pub fn measure(host: std::sync::Arc<navgator_core::host::Host>) {
     let mut ui = Ui::on(host, demo::Handle::default(), size(px(1728.), px(1080.)));
     if only_settings() {

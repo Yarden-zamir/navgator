@@ -247,6 +247,22 @@ pub fn show(ui: &mut Ui) {
     ui.plugin.clock.store(0, Ordering::SeqCst);
 }
 
+/// No item changes meanwhile, so no new list says what time it is.
+pub fn ages(ui: &mut Ui) {
+    for (text, hours) in [("", 2), ("kettle", 5)] {
+        ui.text(text);
+        ui.hide(false);
+        ui.plugin.clock.store(hours * 3_600, Ordering::SeqCst);
+        ui.show();
+        let now = ui.with(|shell, _, cx| shell.list.read(cx).ask.now);
+        assert_eq!(now, navgator_demo::NOW + hours * 3_600);
+        assert_eq!(ui.query(), text);
+    }
+    ui.plugin.clock.store(0, Ordering::SeqCst);
+    ui.hide(true);
+    ui.show();
+}
+
 pub fn hidden_preview(ui: &mut Ui) {
     ui.text("moon-phase");
     ui.keys("down");

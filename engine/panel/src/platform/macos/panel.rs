@@ -46,6 +46,7 @@ pub fn bring_up(input: Option<&str>, window: &mut Window, cx: &mut App) {
         return;
     }
     UP.store(true, Ordering::SeqCst);
+    super::slow::opened();
     place(window, cx);
     window.activate_window();
     if let Some(input) = input {

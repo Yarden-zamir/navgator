@@ -143,6 +143,8 @@ pub const STEPS: &[Step] = &[
     ("showing the panel starts no scan", late::show),
     // spec: docs/specs/freshness.md#5
     ("a hidden panel loads nothing", late::hidden_preview),
+    // spec: docs/specs/freshness.md#15
+    ("the ages are right when the panel shows", late::ages),
     ("a badge and its time belong together", late::badge),
     // spec: docs/specs/keys.md#4
     ("the footer offers what works", late::footer),
