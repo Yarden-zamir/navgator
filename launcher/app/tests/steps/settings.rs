@@ -10,7 +10,7 @@ use navgator_core::{
     item::{Icon, Item, ItemId},
     plugin::{Action, Batch, Effect, Info, Plugin, Scan, Sink, Suggestion, Tab, Values},
     problem::Problem,
-    world::{Place, World},
+    world::{Job, Place, World},
 };
 use navgator_demo::{Demo, Memory, NOW};
 use navgator_panel::{
@@ -24,7 +24,7 @@ use navgator_panel::{
 use serde_json::json;
 use std::{
     ops::{Deref, DerefMut},
-    sync::Arc,
+    sync::{Arc, Mutex},
 };
 
 const CONFIG: &str = r#"# Mine
@@ -226,6 +226,13 @@ fn with(config: &str, section: Section) -> Settings {
 
 fn at(section: Section) -> Settings {
     with(CONFIG, section)
+}
+
+/// The keys page with every key in sight.
+fn all_keys() -> Settings {
+    let mut page = at(Section::Keys);
+    page.keys("cmd-shift-right");
+    page
 }
 
 impl Settings {
@@ -665,7 +672,7 @@ pub fn own(_: &mut Ui) {
 }
 
 pub fn keys(_: &mut Ui) {
-    let mut page = at(Section::Keys);
+    let mut page = all_keys();
     page.go("key:themes", "enter");
     page.shot("settings-key-recording");
     page.keys("escape");
@@ -695,10 +702,15 @@ pub fn keys(_: &mut Ui) {
     assert!(page.row("key:action/row-7").is_none(), "too many");
     page.text("row 7");
     assert!(page.row("key:action/row-7").is_some(), "a search has it");
+    // One letter finds more than a frame can draw.
+    page.keys("cmd-a backspace o");
+    let some = page.rows().len();
+    page.go("found.more", "enter");
+    assert!(page.rows().len() > some && page.row("found.more").is_none());
 }
 
 pub fn find_key(_: &mut Ui) {
-    let mut page = at(Section::Keys);
+    let mut page = all_keys();
     // Shift with = is + on many keyboards, which is a key of its own.
     for (keys, found) in [
         ("enter enter", &["key:open", "key:menu-pick", "key:confirm"][..]),
@@ -706,6 +718,7 @@ pub fn find_key(_: &mut Ui) {
     ] {
         page.go("keys.find", keys);
         assert_eq!(page.rows()[1..], *found);
+        assert_eq!(page.selected(), found[0], "Enter gives it another key");
     }
     page.shot("settings-find-key");
     page.keys("escape");
@@ -963,7 +976,7 @@ pub fn keys_of_others(_: &mut Ui) {
         page.saved_elsewhere(&now, false);
         now
     };
-    let mut page = at(Section::Keys);
+    let mut page = all_keys();
     page.go("key:themes", "enter");
     add(&mut page, "\"cmd+9\" = \"actions\"");
     page.keys("cmd-8");
@@ -1000,7 +1013,7 @@ pub fn keys_of_others(_: &mut Ui) {
 
 /// Shift with = is + on many keyboards, which is a key of its own.
 pub fn both_names_of_a_key(_: &mut Ui) {
-    let mut page = at(Section::Keys);
+    let mut page = all_keys();
     page.go("key:themes", "enter cmd-shift-=");
     assert_eq!(page.bound(), ["cmd+j tests"], "it asks first");
     page.shot("settings-key-other-name");
@@ -1011,9 +1024,142 @@ pub fn both_names_of_a_key(_: &mut Ui) {
     assert_eq!(page.above(), "themes");
 }
 
+/// Every group folds, and stays as the user left it while the app runs.
+pub fn folds(_: &mut Ui) {
+    let mut page = at(Section::Keys);
+    let headings = ["fold:always", "fold:list", "fold:preview", "fold:menu", "fold:form"];
+    let first = page.rows();
+    assert_eq!(first[..3], ["keys.find", "fold:yours", "yours:key:action/tests"]);
+    assert_eq!(first[3..8], headings, "the rest is folded: {first:?}");
+    let list = page.row("fold:list").expect("a heading");
+    assert!(list.value.contains(" commands, ") && list.value.contains(" keys"), "{}", list.value);
+    page.shot("settings-keys");
+    // Right unfolds, left goes to the heading first and then folds it.
+    page.go("fold:list", "right");
+    assert!(page.row("key:open").is_some() && page.row("key:themes").is_none());
+    page.keys("down down left");
+    assert_eq!(page.selected(), "fold:list");
+    page.keys("left");
+    assert!(page.row("key:open").is_none());
+    page.keys("enter");
+    assert!(page.row("key:open").is_some(), "Enter does both");
+    page.shot("settings-keys-unfolded");
+    // It is still there after the page closed.
+    page.keys("escape cmd-,");
+    page.open(Section::Keys);
+    assert!(page.row("key:open").is_some());
+    page.keys("cmd-shift-right");
+    assert!(page.row("key:undo").is_some() && page.row("key:action/horn").is_some());
+    page.go("key:undo", "cmd-shift-left");
+    assert_eq!(page.selected(), "fold:settings", "the selection is on what is left");
+    assert_eq!(page.rows().len(), 9, "{:?}", page.rows());
+    page.keys("cmd-up");
+    assert_eq!(page.selected(), "keys.find");
+    page.keys("cmd-down");
+    assert_eq!(page.selected(), "fold:actions");
+
+    // A search sees through folds and leaves them alone.
+    page.text("undo");
+    assert_eq!(page.selected(), "key:undo", "this section comes first");
+    assert_eq!(page.row("key:undo").expect("found").value, "In the settings");
+    page.keys("escape");
+    assert!(page.row("key:undo").is_none());
+    // What leads to a folded row unfolds it.
+    page.open(Section::Plugins);
+    assert!(page.row("plugin:harbor").is_some(), "other sections start unfolded");
+    page.go("fold:plugins", "left");
+    assert!(page.row("plugin:harbor").is_none());
+}
+
+/// From a name to its key, another one and back, without the mouse.
+pub fn keys_by_keyboard(_: &mut Ui) {
+    let mut page = at(Section::Keys);
+    page.text("themes");
+    page.go("key:themes", "enter cmd-k enter");
+    assert_eq!(page.chords("key:themes"), ["cmd+k", "cmd+t"]);
+    page.keys("escape");
+    let lost = page.row("yours:key:actions").expect("it lost a key");
+    assert_eq!(lost.about, "⌘K does “Themes” now");
+    page.shot("settings-keys-yours");
+    page.go("yours:key:themes", "cmd-shift-backspace");
+    assert_eq!(page.bound(), ["cmd+j tests"]);
+    assert!(page.row("yours:key:actions").is_none(), "its key came back by itself");
+}
+
+/// The keys that work in every app stand on the same page.
+pub fn shortcuts(_: &mut Ui) {
+    let more = "\n[shortcuts]\n\"cmd+t\" = \"lang:rust\"\n\"alt+h\" = { run = \"harbor:horn\" }\n";
+    let mut page = with(&format!("{CONFIG}{more}"), Section::Keys);
+    let label = |page: &mut Settings, key: &str| page.row(key).expect(key).label.to_string();
+    assert_eq!(label(&mut page, "shortcut:cmd+t"), "Search lang:rust");
+    page.shot("settings-shortcuts");
+    page.keys("cmd-shift-right");
+    let themes = page.row("key:themes").expect("unfolded").about;
+    assert!(themes.contains("every app"), "{themes}");
+    page.go("shortcut:cmd+t", "enter alt-h");
+    assert!(page.problem().contains("taken"), "{}", page.problem());
+    page.keys("enter x");
+    assert!(page.problem().contains("needs"), "{}", page.problem());
+    page.keys("enter alt-r");
+    assert_eq!(page.selected(), "shortcut:alt+r");
+    let keys = |page: &Settings| page.config().shortcuts.keys().cloned().collect::<Vec<_>>();
+    assert_eq!(keys(&page), ["alt+h", "alt+r"]);
+    page.keys("cmd-backspace");
+    assert_eq!(keys(&page), ["alt+h"]);
+    page.keys("cmd-z cmd-z");
+    assert_eq!(keys(&page), ["alt+h", "cmd+t"]);
+    // Pressing it says so too.
+    page.go("keys.find", "enter alt-h");
+    assert_eq!(page.rows()[1..], ["shortcut:alt+h"]);
+}
+
+/// What takes long is asked behind the page, which shows without it.
+pub fn waits_for_nothing(_: &mut Ui) {
+    let jobs = Arc::new(Mutex::new(Vec::<Job>::new()));
+    let line = Arc::clone(&jobs);
+    let world = Memory::new(move |job| line.lock().unwrap().push(job));
+    let world = Arc::new(world.of(&navgator_product::PRODUCT).with(Place::Config, FILE, CONFIG));
+    let plugins: Vec<Arc<dyn Plugin>> = vec![Arc::new(Demo::default()), Arc::new(Harbor)];
+    let host = Host::start(Arc::clone(&world) as _, plugins);
+    let ui = Ui::on(host, Handle::default(), size(px(1280.), px(800.)));
+    let mut page = Settings { ui, world };
+    let work = |page: &mut Settings| {
+        // Each job can bring others.
+        loop {
+            let some = std::mem::take(&mut *jobs.lock().unwrap());
+            if some.is_empty() {
+                break;
+            }
+            some.into_iter().for_each(|job| job());
+        }
+        page.settle();
+    };
+    work(&mut page);
+    page.open(Section::Rules);
+    let rule = page.row("rule:0").expect("the rule shows before its count");
+    assert!(rule.loading && rule.value.is_empty(), "{}", rule.value);
+    work(&mut page);
+    let rule = page.row("rule:0").expect("it is still there");
+    assert!(!rule.loading && rule.value.ends_with("items"), "{}", rule.value);
+
+    page.open(Section::Previews);
+    assert!(page.row("tab:harbor/site").is_none(), "nobody has answered");
+    work(&mut page);
+    assert!(page.row("tab:harbor/site").is_some());
+    // The next page knows it at once.
+    page.keys("escape cmd-,");
+    page.open(Section::Previews);
+    assert!(page.row("tab:harbor/site").is_some());
+    page.host.tell(&Change::Actions);
+    page.settle();
+    assert!(page.row("tab:harbor/site").is_some(), "the old answer holds until the new one");
+    page.open(Section::Rules);
+    assert!(page.row("rule:0").is_some_and(|rule| !rule.loading));
+}
+
 /// The settings use the keys of a menu, and their own ones win there.
 pub fn menu_key_in_the_settings(_: &mut Ui) {
-    let mut page = at(Section::Keys);
+    let mut page = all_keys();
     page.go("key:menu-up", "enter cmd-z");
     assert_eq!(page.bound(), ["cmd+j tests"], "it says so first");
     page.shot("settings-key-in-the-settings");
@@ -1087,6 +1233,9 @@ pub fn pictures(look: &str, name: &str) {
         page.open(one);
         let name = format!("{name}-settings-{}", one.title().to_lowercase());
         page.picture(&name);
+        if one == Section::Keys {
+            page.keys("cmd-shift-right");
+        }
         // The form of a source takes a suggestion.
         let (key, keys) = match one {
             Section::Sources => ("add:harbor", vec!["enter", "down enter"]),

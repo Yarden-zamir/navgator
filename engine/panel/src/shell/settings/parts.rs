@@ -8,7 +8,7 @@ use super::{
 use gpui::{Context, SharedString, Window};
 use navgator_core::{command::Chord, item::Icon, problem::Problem};
 use serde_json::{json, Value};
-use std::rc::Rc;
+use std::{collections::BTreeMap, rc::Rc};
 
 /// What a key or a click does. The keyboard finds its place again after it.
 pub type Act = Rc<dyn Fn(&mut Page, &mut Window, &mut Context<Page>)>;
@@ -51,21 +51,75 @@ impl Part {
     }
 }
 
+/// A heading that can fold what is below it.
+pub struct Group {
+    /// It stays the same while the app runs.
+    pub key: &'static str,
+    pub title: &'static str,
+    pub note: &'static str,
+    /// What is in it, such as "12 commands".
+    pub holds: String,
+    /// Until the user says something else.
+    pub open: bool,
+}
+
 /// A section while it is written.
 #[derive(Default)]
-pub struct Parts(pub Vec<Part>);
+pub struct Parts {
+    pub all: Vec<Part>,
+    /// The rows that a fold holds back, each with its heading.
+    pub hidden: Vec<(SharedString, SharedString)>,
+    folds: BTreeMap<SharedString, bool>,
+    /// Nothing folds.
+    flat: bool,
+}
 
 impl Parts {
+    pub fn new(folds: BTreeMap<SharedString, bool>, flat: bool) -> Self {
+        Self { folds, flat, ..Self::default() }
+    }
+
+    /// Rows below a heading that folds. Without rows there is no heading. Gives
+    /// whether they show.
+    pub fn fold(&mut self, group: Group, rows: Vec<Row>) -> bool {
+        if rows.is_empty() {
+            return false;
+        }
+        if self.flat {
+            self.group(group.title, group.note, rows.into_iter());
+            return true;
+        }
+        let key = SharedString::from(group.key);
+        let open = self.folds.get(&key).copied().unwrap_or(group.open);
+        let heading = key.clone();
+        let turn = act(move |page, cx| page.fold(&heading, !open, cx));
+        let bad = !open && rows.iter().any(|row| row.problem.is_some());
+        self.row(
+            Row::new(key.clone(), group.title)
+                .about(group.note)
+                .value(group.holds)
+                .control(Control::Fold { open, bad })
+                .enter(turn),
+        );
+        for row in rows {
+            match open {
+                true => self.row(Row { within: Some(key.clone()), ..row }),
+                false => self.hidden.push((row.key, key.clone())),
+            }
+        }
+        open
+    }
+
     pub fn title(&mut self, title: impl Into<SharedString>, note: &'static str) {
-        self.0.push(Part::Title(title.into(), note.into()));
+        self.all.push(Part::Title(title.into(), note.into()));
     }
 
     pub fn note(&mut self, text: impl Into<SharedString>) {
-        self.0.push(Part::Note(text.into()));
+        self.all.push(Part::Note(text.into()));
     }
 
     pub fn row(&mut self, row: Row) {
-        self.0.push(Part::Row(Box::new(row)));
+        self.all.push(Part::Row(Box::new(row)));
     }
 
     /// The title is only there with rows.
@@ -103,6 +157,11 @@ pub enum Control {
     },
     /// Small drawings of the themes.
     Themes,
+    /// The row is a heading. Something is wrong below it, out of sight.
+    Fold {
+        open: bool,
+        bad: bool,
+    },
     Keys(Vec<Key>),
     /// What Enter does, as a button.
     Button(SharedString),
@@ -146,8 +205,14 @@ pub struct Row {
     /// Enter, or a click.
     pub enter: Option<Act>,
     pub remove: Option<Act>,
+    /// Back to the default.
+    pub reset: Option<Act>,
+    /// The heading that can fold it away.
+    pub within: Option<SharedString>,
     /// More that a click can do.
     pub more: Vec<(SharedString, Act)>,
+    /// `more` shows without the selection too.
+    pub always: bool,
     pub problem: Option<Problem>,
     pub loading: bool,
     /// It is there but does nothing now.
@@ -250,6 +315,14 @@ impl Row {
         self
     }
 
+    /// The keys that it has.
+    pub fn chords(&self) -> &[Key] {
+        match &self.control {
+            Control::Keys(keys) => keys,
+            _ => &[],
+        }
+    }
+
     /// It has every word.
     pub fn fits(&self, words: &[&str], section: &str) -> bool {
         let text = format!("{} {} {} {section}", self.label, self.about, self.words);
@@ -273,6 +346,7 @@ impl Row {
             Control::Choice { all, on } => Some(all.get(on.checked_add_signed(by)?)?.1.clone()),
             Control::Step { less, more, .. } => Some(if by < 0 { less } else { more }.clone()),
             Control::Themes => Some(act(move |page, cx| page.next_theme(by, cx))),
+            Control::Fold { open, .. } if *open == (by < 0) => self.enter.clone(),
             _ => None,
         }
     }

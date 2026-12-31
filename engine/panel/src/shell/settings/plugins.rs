@@ -2,7 +2,7 @@
 
 use super::{
     editor::Edit,
-    parts::{edit, show_folder, Parts, Row},
+    parts::{edit, show_folder, Group, Parts, Row},
     Page, Section,
 };
 use crate::shell::form::words::count;
@@ -29,13 +29,20 @@ impl Page {
         parts.title("Your plugins", "");
         yours.into_iter().for_each(|info| parts.row(self.plugin_row(info)));
         parts.row(new);
-        parts.title("Built in", "");
-        ours.into_iter().for_each(|info| parts.row(self.plugin_row(info)));
+        let ours = ours.into_iter().map(|info| self.plugin_row(info)).collect::<Vec<_>>();
+        let group = Group {
+            key: "fold:plugins",
+            title: "Built in",
+            note: "",
+            holds: count(ours.len(), "plugin"),
+            open: true,
+        };
+        parts.fold(group, ours);
     }
 
     fn plugin_row(&self, info: Info) -> Row {
         let config = self.host.config();
-        let brings = self.brings.get(&info.id).cloned().unwrap_or_default();
+        let brings = self.brings().get(&info.id).cloned().unwrap_or_default();
         let sources = config.sources.iter().filter(|source| source.plugin == info.id).count();
         let has = [
             (sources, "source"),
@@ -99,7 +106,8 @@ impl Page {
     /// The names of all that a plugin brings, for the open form.
     pub(super) fn brought(&self, edit: &Edit) -> Vec<(&'static str, String)> {
         let Edit::Plugin(id) = edit else { return Vec::new() };
-        let Some(brings) = self.brings.get(id) else { return Vec::new() };
+        let brings = self.brings();
+        let Some(brings) = brings.get(id) else { return Vec::new() };
         let names = [
             ("Previews", &brings.previews),
             ("Actions", &brings.actions),

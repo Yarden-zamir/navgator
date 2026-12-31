@@ -179,6 +179,8 @@ pub struct Shell {
     lost_theme: Option<String>,
     /// Every change of a setting, to take it back.
     edits: Edits,
+    /// What the settings page knew last.
+    known: settings::Shared,
     /// The settings, while a dialog that they opened is above them.
     behind: Option<Entity<Page>>,
     root: FocusHandle,
@@ -281,6 +283,7 @@ impl Shell {
             themes: settings::Themes::default(),
             lost_theme: None,
             edits: Edits::new(Arc::clone(&host)),
+            known: settings::Shared::default(),
             behind: None,
             root: cx.focus_handle(),
             news,
@@ -502,7 +505,8 @@ impl Shell {
         let page = self.settings().unwrap_or_else(|| {
             let (host, edits) = (Arc::clone(&self.host), self.edits.clone());
             let (themes, zoom) = (self.themes.clone(), self.saved.zoom);
-            let page = cx.new(|cx| Page::new(host, edits, themes, zoom, window, cx));
+            let known = settings::Shared::clone(&self.known);
+            let page = cx.new(|cx| Page::new(host, edits, known, themes, zoom, window, cx));
             cx.subscribe_in(&page, window, |this, _, event, window, cx| match event {
                 SettingsEvent::Do(effect) => this.perform(effect.clone(), cx),
                 SettingsEvent::Say(text) => this.say(text.clone(), cx),

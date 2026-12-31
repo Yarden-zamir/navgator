@@ -143,6 +143,8 @@ fn walk_settings(ui: &mut Ui) {
     for section in Section::ALL {
         both(&format!("{}, for the first time", section.title()), 1, |_| open(ui, section));
     }
+    // The plugins answer behind the page.
+    std::thread::sleep(Duration::from_millis(1500));
     ui.settle();
     both("open and close the settings", 10, |_| press(ui, "escape cmd-,"));
     for section in Section::ALL {
@@ -154,6 +156,8 @@ fn walk_settings(ui: &mut Ui) {
         both(&format!("{name}, news of a plugin"), 5, |_| {
             page(ui, |page, cx| page.news(page.themes.clone(), true, cx));
         });
+        std::thread::sleep(Duration::from_millis(500));
+        ui.settle();
         both(&format!("{name}, a step"), 40, |at| press(ui, if at < 30 { "down" } else { "up" }));
         both(&format!("{name}, scroll"), 40, |at| {
             let by = if at < 25 { -60. } else { 60. };
@@ -165,6 +169,14 @@ fn walk_settings(ui: &mut Ui) {
             ui.cx.simulate_event(ui.window, event);
         });
     }
+    open(ui, Section::Keys);
+    both("unfold and fold every key", 10, |at| {
+        press(ui, if at % 2 == 0 { "cmd-shift-right" } else { "cmd-shift-left" });
+    });
+    press(ui, "cmd-shift-right");
+    both("a step with every key in sight", 40, |_| press(ui, "down"));
+    both("a page with every key in sight", 10, |_| press(ui, "pagedown"));
+    press(ui, "cmd-shift-left");
     both("to the next section", 45, |_| press(ui, "tab"));
     for letter in ["o", "p", "e", "n"] {
         both(&format!("the letter {letter}"), 1, |_| press(ui, letter));

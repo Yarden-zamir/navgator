@@ -148,7 +148,7 @@ impl Editor {
         }
         for chord in only_in(&field.value, &self.had) {
             let seen = self.seen.get(&chord).map_or(&[][..], Vec::as_slice);
-            now.bind(&chord, &bound, seen, |bound| name_of(&self.host, bound))?;
+            now.bind(&chord, &bound, seen, |bound| name_of(&self.host, &self.brings, bound))?;
         }
         Ok(())
     }
