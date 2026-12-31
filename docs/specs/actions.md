@@ -1,11 +1,12 @@
 ---
 state: implemented
+part: engine
 pillars: [2, 6, 7]
 ---
 
 # Actions
 
-What can be done with an item. Plugins offer actions, the user can add, hide and move them, and the kernel puts them together.
+What can be done with an item. Plugins offer actions, the user can add, hide and move them, and the engine puts them together.
 
 ## Requirements
 

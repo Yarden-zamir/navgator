@@ -2,7 +2,21 @@
 
 How the code is cut, and the rules that keep it so. What navgator does is in the [specs](specs/README.md), and why is in the [pillars](pillars.md).
 
-## The kernel knows five things
+## Two parts
+
+**`engine/` is a list with previews, one key away.** Anything can be built with it, and it knows none of it. **`launcher/` is navgator**: the plugins, the words and the defaults that make the engine a launcher for everything on a Mac. The launcher needs the engine. The engine never needs the launcher, also not for a test, so it could move to a repo of its own as it is.
+
+A product is one `Product` (name, folders, defaults, presets) and its plugins:
+
+```rust
+navgator_panel::run(Mac::new(&PRODUCT, first_config), |mac| navgator_mac::start(mac, plugins))
+```
+
+`engine/panel/examples/bare.rs` is the engine without a plugin of ours, and `engine/panel/tests/alone.rs` a small product of its own.
+
+Where does a change go? What would also be right for a list of boats goes into the engine, in words that fit boats. All else is a plugin or a word of the launcher. What the engine has to know about a kind of item, the plugin says with `Kind`: that it is a copy of its parent (a worktree), that it is here or elsewhere (a repo), that it names the line (a pull request).
+
+## The kernel of the engine knows five things
 
 | | |
 | --- | --- |
@@ -18,13 +32,16 @@ When a feature needs something that these cannot say, make one of them more gene
 
 | | Holds | Knows |
 | --- | --- | --- |
-| `core/` | the kernel, the contract of a plugin, the host, the config, commands and themes | nothing outside. Files, processes, threads and clocks come in through `world::World` |
-| `local/` | the plugins of this Mac, one module each, and what they share | `core` |
-| `app/` | the panel, and the same app in a page | `core::host::Host`. `platform/macos` also uses the helpers of `local`, and no plugin |
-| `cli/` | `navgator` | `core`, `local` |
-| `demo/` | made-up projects for the tests and the page | `core`, `app` |
+| `engine/core` | the kernel, the contract of a plugin, the host, the config, commands and themes | nothing outside. Files, processes, threads and clocks come in through `world::World` |
+| `engine/mac` | files, programs, pictures and other apps on a Mac, and the plugins in the folder of the user | `core` |
+| `engine/panel` | the panel, and the same in a page | `core::host::Host`. `platform/macos` also uses `mac` |
+| `launcher/product` | what navgator is: its name, defaults, presets and words | `core` |
+| `launcher/plugins` | the plugins, one module each | `core`, `mac`, `product` |
+| `launcher/app` | Navgator.app: one call of the engine, and the UI checks | `panel`, `plugins` |
+| `launcher/cli` | `navgator` | `core`, `mac`, `plugins`, `product` |
+| `demo/` | made-up projects for the tests and the page | `core`, `panel`, `product` |
 
-`core/tests/specs.rs` fails when the kernel names a product, when the app names a plugin, or when a plugin uses another one. What plugins share is a module of its own in `local/`: `access` for other apps, `run` for programs, `git` for reading repos, `spotlight`, `strike` for keys and clicks, `address`, `icons`.
+`engine/core/tests/specs.rs` fails when the engine needs the launcher or says a word of it, when the panel names a plugin, or when a plugin uses another one. What plugins share is in `engine/mac` (`access` for other apps, `run` for programs, `strike` for keys and clicks, `address`, `icons`, `paths`) or a module of its own in `launcher/plugins` (`git` for reading repos, `spotlight`).
 
 ## Rules for the code
 
@@ -38,5 +55,5 @@ When a feature needs something that these cannot say, make one of them more gene
 ## Measuring
 
 - `NAVGATOR_SPEED=1 cargo test --release -p navgator-app --test ui`: keys and frames, with 5,000 items.
-- `cargo test --release -p navgator-local speed -- --ignored --nocapture`: the list of file names, made up and on the real home.
+- `cargo test --release -p navgator-plugins speed -- --ignored --nocapture`: the list of file names, made up and on the real home.
 - `NAVGATOR_MONKEY=<seed> cargo test --release -p navgator-app --test ui`: thousands of random keys and clicks.

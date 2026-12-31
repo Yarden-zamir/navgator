@@ -53,7 +53,7 @@ trap 'rm -rf "$stage"' EXIT
 bundle="$stage/Navgator.app"
 mkdir -p "$bundle/Contents/MacOS" "$bundle/Contents/Resources"
 cp "$binary" "$bundle/Contents/MacOS/navgator-app"
-cp app/assets/Navgator.icns "$bundle/Contents/Resources/Navgator.icns"
+cp launcher/app/assets/Navgator.icns "$bundle/Contents/Resources/Navgator.icns"
 cat >"$bundle/Contents/Info.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">

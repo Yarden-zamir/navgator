@@ -68,7 +68,7 @@ document.addEventListener("navgator:changed", ({ detail }) => {
 });
 
 // In the app, Esc closes the panel. Here it gives the keyboard back.
-document.addEventListener("navgator:hide", () => $("leave").focus());
+document.addEventListener("engine:hide", () => $("leave").focus());
 $("leave").addEventListener("click", () => $("more").scrollIntoView());
 
 document.addEventListener("change", ({ target }) => {

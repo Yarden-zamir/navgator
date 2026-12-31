@@ -29,6 +29,7 @@
   "path": "/code/acorn/tidepool",
   "url": "https://github.com/acorn/tidepool",
   "flags": [
+   "hollow",
    "local",
    "mine"
   ],
@@ -103,6 +104,7 @@
   "path": "/code/acorn/lantern",
   "url": "https://github.com/acorn/lantern",
   "flags": [
+   "hollow",
    "local",
    "mine"
   ],
@@ -266,6 +268,7 @@
   "path": "/code/ferry/ferry-times",
   "url": "https://github.com/ferry/ferry-times",
   "flags": [
+   "hollow",
    "local",
    "mine"
   ],
@@ -320,6 +323,7 @@
   "path": "/code/ferry/postcards",
   "url": "https://github.com/ferry/postcards",
   "flags": [
+   "hollow",
    "local",
    "mine"
   ],

@@ -1,0 +1,68 @@
+[package]
+name = "navgator-panel"
+version = "0.0.0"
+edition = "2021"
+description = "The panel of the engine: a native window on macOS, and the same in a browser page"
+license = "MIT"
+repository = "https://github.com/Yarden-zamir/navgator"
+publish = false
+
+# Everything outside `platform/macos` builds for wasm32 too.
+[dependencies]
+navgator-core = { path = "../core" }
+gpui = "=0.3.0"
+gpui-component = "=1.1.0"
+# Of gpui-component, which does not pass on whether a text is selected.
+gpui-base = "=1.1.0"
+gpui_platform = { version = "=0.3.0", default-features = false }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tokio = { version = "1.53.2", features = ["sync"] }
+url = "2"
+web-time = "1.1"
+
+[target.'cfg(target_family = "wasm")'.dependencies]
+wasm-bindgen = "0.2"
+web-sys = { version = "0.3", features = [
+    "CssStyleDeclaration",
+    "Document",
+    "Element",
+    "Event",
+    "EventTarget",
+    "HtmlElement",
+    "HtmlIFrameElement",
+    "KeyboardEvent",
+    "MediaQueryList",
+    "Navigator",
+    "Window",
+] }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+block2 = "0.6"
+image = { version = "0.25", default-features = false }
+navgator-mac = { path = "../mac" }
+global-hotkey = "0.11"
+# runtime_shaders: compile the Metal shaders at run time, so a build needs no full Xcode.
+gpui_platform = { version = "=0.3.0", features = ["runtime_shaders", "font-kit"] }
+objc2 = "0.6"
+objc2-app-kit = { version = "0.3", features = ["NSAppearance", "NSApplication", "NSEvent", "NSPasteboard", "NSResponder", "NSScreen", "NSView", "NSWindow", "NSWorkspace"] }
+objc2-foundation = "0.3"
+objc2-web-kit = "0.3"
+raw-window-handle = "0.6"
+
+[dev-dependencies]
+futures = "0.3"
+gpui = { version = "=0.3.0", features = ["test-support"] }
+gpui_platform = { version = "=0.3.0", features = ["runtime_shaders", "font-kit", "test-support"] }
+tempfile = "3"
+
+# The engine alone, with a plugin that is no launcher. It brings its own `main`,
+# because macOS wants the UI on the main thread.
+[[test]]
+name = "alone"
+harness = false
+
+# The live website, in a window that never shows. Same reason.
+[[test]]
+name = "site"
+harness = false

@@ -9,10 +9,11 @@ use super::{
 use crate::NOW;
 use navgator_core::{
     doc::{Block, Doc, Fact, Link, Row, Span, Tone},
-    item::{kind, Icon, Item, ItemId},
+    item::{Icon, Item, ItemId},
     plugin::{values, Batch, Effect, Outcome, Outlook, Scan, Values},
     problem::Problem,
 };
+use navgator_product::kind;
 use serde::Deserialize;
 use std::sync::Arc;
 

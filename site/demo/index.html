@@ -66,7 +66,7 @@ try {
     const [theme, mode, density] = app.looks();
     tell("changed", { theme, mode, density, config: app.config() });
   };
-  addEventListener("navgator:hide", () => tell("hide"));
+  addEventListener("engine:hide", () => tell("hide"));
   window.navgator = {
     look: app.look, show: app.show, search: app.search,
     config: app.config,

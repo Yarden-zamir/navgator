@@ -7,10 +7,11 @@ use super::{
 };
 use navgator_core::{
     doc::{Block, Doc, Fact, Link, Node, Row},
-    item::{kind, Item},
+    item::Item,
     plugin::{Batch, Scan},
     problem::Problem,
 };
+use navgator_product::kind;
 use std::sync::Arc;
 
 pub struct Folders(pub Arc<Made>);
