@@ -180,7 +180,6 @@ pub struct Shell {
     pub saved: Saved,
     /// The chosen theme that is not there, as the user knows by now.
     lost_theme: Option<String>,
-    /// Every change of a setting, to take it back.
     /// What the settings page knew last.
     known: settings::Shared,
     /// The settings, while a dialog that they opened is above them.

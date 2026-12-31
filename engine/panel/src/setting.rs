@@ -146,6 +146,8 @@ pub const REMEMBER: Setting = Setting {
 };
 
 impl Setting {
+    pub const ALL: [Self; 7] = [MODE, DENSITY, SORT, GROUP, SPLIT, REMEMBER, HIDE];
+
     /// `Some` for a switch.
     pub fn is_on(&self, config: &Config) -> Option<bool> {
         match self.values {
@@ -188,7 +190,7 @@ mod tests {
     // spec: docs/specs/settings.md#8
     #[test]
     fn each_value_is_one_that_the_config_takes() {
-        for setting in [MODE, DENSITY, SORT, GROUP, SPLIT, HIDE, REMEMBER] {
+        for setting in Setting::ALL {
             let all = setting.choices(&Config::default());
             for (at, choice) in all.iter().enumerate() {
                 let Pick::Set { path, value, .. } = &choice.pick else { panic!("no value") };

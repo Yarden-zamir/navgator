@@ -3,7 +3,7 @@
 use crate::{
     components::MenuRow,
     preview::rows::To,
-    setting,
+    setting::{self, Setting},
     shell::{PaneId, Section},
     ui::{Does, Ui},
 };
@@ -159,12 +159,13 @@ pub fn commands(
         choice
     };
     named("Theme", themes.all().iter().enumerate().map(theme).collect());
-    for setting in [setting::MODE, setting::DENSITY, setting::SORT] {
-        named(setting.title, setting.choices(config));
+    // To group is a command.
+    for setting in Setting::ALL.iter().filter(|one| one.path != setting::GROUP.path) {
+        let about = setting.is_on(config).map_or(setting.title, |_| "Setting");
+        named(about, setting.choices(config));
     }
     let section = |one: Section| Choice::new(one.icon(), one.title(), Pick::Settings(one));
     named("Settings", Section::ALL.map(section).into());
-    named("Setting", setting::HIDE.choices(config));
     choices
 }
 
@@ -213,6 +214,10 @@ mod tests {
         assert_eq!(first("theme tokyo").as_deref(), Some("Tokyo Night"));
         assert_eq!(first("sort name").as_deref(), Some("Name"));
         assert_eq!(first("compa").as_deref(), Some("Compact"));
+        // Each setting of the table, or a command for it.
+        for setting in Setting::ALL {
+            assert!(first(setting.title).is_some(), "{}", setting.path);
+        }
         assert_eq!(first("nothing like it"), None);
         assert_eq!(find(&choices, "").len(), choices.len());
         let key = |command| {
