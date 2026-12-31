@@ -70,19 +70,20 @@ impl Theme {
 #[derive(Clone, Debug, PartialEq, Deserialize, JsonSchema)]
 #[serde(default, deny_unknown_fields)]
 struct Settings {
-    /// Show the keys that you press. The command in the list changes it too.
-    #[schemars(title = "Show my keys")]
+    /// Hears keys at the HID level (kCGHIDEventTap), so also those that macOS takes, such as Cmd+Tab. Keeps nothing. Pauses while an app has secure input. Needs Accessibility. "Keys on screen" in the list changes it too.
+    #[schemars(title = "Show keys on the screen (listen-only event tap)")]
     on: bool,
-    /// Which keys show: show or hide, and a search such as is:letter or key:f1. Later ones win. One that starts with off does nothing.
+    /// Each is show or hide and a search, such as is:letter or key:f1. The last one that fits wins, and off before it turns it off. What a key writes comes from the current layout (UCKeyTranslate).
+    #[schemars(title = "Which keys show (searches)")]
     rules: Vec<String>,
-    /// How it looks. Without it, like the panel.
+    /// The names and colors are those of the popup of dockctl. Not set: the theme of the panel (look.theme).
     #[schemars(title = "Look")]
     theme: Option<Theme>,
-    /// How long the last key stays, in milliseconds, from 50 to 60000.
-    #[schemars(title = "Time")]
+    /// How long all of them stay after the last key, from 50 to 60000 ms. The last 4 are side by side.
+    #[schemars(title = "Time (ms)")]
     duration: u32,
-    /// Ask macOS to leave it out of screenshots and a shared screen. Newer programs for it can still show it.
-    #[schemars(title = "Not when I share my screen")]
+    /// Asks macOS to leave the popup out of screenshots and a shared screen. Programs that record with ScreenCaptureKit can still show it.
+    #[schemars(title = "Hide from screen sharing (NSWindow.sharingType)")]
     unshared: bool,
 }
 
@@ -330,7 +331,7 @@ impl Plugin for Keys {
         Info {
             id: ID.to_string(),
             name: "Keys on screen".to_string(),
-            about: "Shows the keys that you press, over all apps. You say which ones".to_string(),
+            about: "Shows the keys that you press, over all apps (listen-only event tap at the HID level)".to_string(),
             icon: Icon::glyph("\u{f11c}"),
             source: plain(),
             settings: Some(json!(schemars::schema_for!(Settings))),
