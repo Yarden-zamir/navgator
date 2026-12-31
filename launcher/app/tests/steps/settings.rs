@@ -21,7 +21,7 @@ use navgator_panel::{
     },
     ui::Ui as Look,
 };
-use serde_json::json;
+use serde_json::{json, Value};
 use std::{
     ops::{Deref, DerefMut},
     sync::{Arc, Mutex},
@@ -1156,6 +1156,101 @@ pub fn by_keyboard(_: &mut Ui) {
             }
         }
     }
+}
+
+/// What the schema of the config knows, the page has too.
+pub fn every_key(_: &mut Ui) {
+    let more =
+        "\n[shortcuts]\n\"alt+h\" = \"lang:rust\"\n\n[[preview.layouts]]\nwhen = \"is:worktree\"\n";
+    let mut page = with(&format!("{CONFIG}{more}"), Section::Look);
+    let mut rows = Vec::new();
+    for section in Section::ALL {
+        page.open(section);
+        page.keys("cmd-shift-right");
+        rows.append(&mut page.rows());
+    }
+    // What is a list or a table has a row for each entry.
+    let entries = [
+        ("sources", "source:0"),
+        ("rules", "rule:0"),
+        ("actions", "action:0"),
+        ("previews", "add:preview"),
+        ("keys", "key:open"),
+        ("shortcuts", "shortcut:alt+h"),
+        ("plugins", "plugin:harbor"),
+        ("off", "plugin:harbor"),
+        ("preview.off", "tab:harbor/cargo"),
+        // The order and the rows of the tabs are set with the + beside them.
+        ("preview.top", "tab:harbor/cargo"),
+        ("preview.bottom", "tab:harbor/cargo"),
+        ("preview.layouts", "layout:0"),
+    ];
+    let schema = Config::json_schema();
+    let named = |part: &Value| {
+        let part = if part["$ref"].is_null() { &part["allOf"][0] } else { part };
+        let name = part["$ref"].as_str().and_then(|name| name.strip_prefix('#'));
+        name.and_then(|name| schema.pointer(name)).cloned().unwrap_or_default()
+    };
+    let mut keys = Vec::new();
+    for (key, part) in schema["properties"].as_object().expect("keys") {
+        match named(part)["properties"].as_object() {
+            Some(inside) => keys.extend(inside.keys().map(|inside| format!("{key}.{inside}"))),
+            None => keys.push(key.clone()),
+        }
+    }
+    assert!(keys.contains(&"app.input".to_string()) && keys.len() > 20, "{keys:?}");
+    for key in keys {
+        let entry = entries.iter().find(|(have, _)| *have == key);
+        let row = entry.map_or(&*key, |(_, row)| row);
+        assert!(rows.iter().any(|have| have == row), "{key} has no row");
+        page.open(Section::Look);
+        page.keys("cmd-a backspace");
+        let section = Section::ALL.into_iter().find(|section| {
+            page.open(*section);
+            page.keys("cmd-shift-right");
+            page.row(row).is_some()
+        });
+        let label = page.row(row).expect("a section has it").label.to_string();
+        assert!(section.is_some());
+        page.text(&label);
+        assert!(page.row(row).is_some(), "the search for {label:?} does not find {row}");
+        page.keys("escape");
+    }
+}
+
+pub fn layout_and_lines(_: &mut Ui) {
+    let mut page = at(Section::App);
+    page.go("app.input", "right");
+    assert_eq!(page.config().app.input.as_deref(), Some("com.apple.keylayout.ABC"));
+    page.shot("settings-layout");
+    page.keys("left");
+    assert_eq!(page.file(), CONFIG, "yours stays, so there is nothing to say");
+    page.open(Section::List);
+    page.go("list.split", "enter");
+    assert!(page.config().list.split);
+    assert!(page.with(|shell, _, cx| shell.list.read(cx).ask.split), "the list has it at once");
+    page.shot("settings-list");
+    // One that is not turned on keeps its place.
+    let mut page = with(&format!("[app]\ninput = \"com.reef.Tide\"\n\n{CONFIG}"), Section::App);
+    let Control::Choice { all, on } = page.row("app.input").expect("a row").control else {
+        panic!("a choice")
+    };
+    assert!(all[on].0.contains("not turned on"), "{}", all[on].0);
+}
+
+/// Also while a text has the keyboard.
+pub fn remove_in_the_form(_: &mut Ui) {
+    let mut page = at(Section::Rules);
+    page.go("rule:0", "enter");
+    page.shot("settings-form-remove");
+    page.keys("cmd-shift-backspace");
+    assert!(!page.edits() && page.config().rules.is_empty());
+    page.keys("cmd-z");
+    assert_eq!(page.file(), CONFIG);
+    // A new one is not there yet.
+    page.go("add:rule", "enter");
+    page.keys("cmd-shift-backspace");
+    assert!(page.edits());
 }
 
 /// The keys that work in every app stand on the same page.

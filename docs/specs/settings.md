@@ -17,7 +17,7 @@ The config is one file that the user, the settings page, the command and a dotfi
 5. Every change can be undone, also after the page closed. Undo leaves alone what others wrote since.
 6. The settings lie beside the list and never over it, and a change shows on the real thing at once.
 7. A source shows what it finds before it is saved. A rule shows how many items it finds, and which.
-8. The page has a form for every key of the config, and its search finds each of them.
+8. Every key of the config has a row on the page, and its search finds each of them. All have a form but `views`, `create` and `action_overrides`: their rows say how many there are, and where they change.
 9. The config, the themes and the plugins are followed while the app runs.
 10. A preset turns plugins on and off and gives them a start. It never takes a source, a setting or a key away, so going from one to another loses nothing.
 11. The first start offers the presets once. A file of the user is a preset too.
@@ -27,3 +27,4 @@ The config is one file that the user, the settings page, the command and a dotfi
 15. A name or a description says in plain words what it does, and in brackets how: the API, the program, the file, the limit or the permission. Every plugin that comes with the product does, and the search finds these words.
 16. Everything that a row offers can be done with the keyboard alone. Enter does the main thing and the button shows that key. `actions` goes to the other buttons, the arrows from one to the next, and Enter presses one.
 17. Enter on a plugin configures it, whoever made it. One without settings says so, and what it brings.
+18. "Remove" in the form of an entry has a key, which the button shows. It never belongs to the text of a field.

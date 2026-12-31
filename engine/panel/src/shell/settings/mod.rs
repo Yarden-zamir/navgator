@@ -152,6 +152,8 @@ pub struct Page {
     offers: Option<Vec<sources::Offer>>,
     /// How much the cache holds, once somebody asked.
     cache: Option<SharedString>,
+    /// The keyboard layouts of this Mac, by id and name, once somebody looked.
+    layouts: Option<Vec<(String, String)>>,
     /// The user pressed once on something that cannot be undone.
     sure: bool,
     later: Later<Self>,
@@ -212,6 +214,7 @@ impl Page {
             asked: known::Asked::default(),
             offers: None,
             cache: None,
+            layouts: None,
             sure: false,
             later: Later::new(cx),
             scroll: ScrollHandle::new(),

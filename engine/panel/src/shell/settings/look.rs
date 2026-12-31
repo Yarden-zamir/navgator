@@ -4,7 +4,10 @@ use super::{
     parts::{act, show_folder, Control, Parts, Row},
     Page, Section,
 };
-use crate::choice::{self, Choice, Pick};
+use crate::{
+    choice::{self, Choice, Pick},
+    shell::form::words::count,
+};
 use gpui::{Context, SharedString};
 use navgator_core::{theme, world::Place};
 use serde_json::json;
@@ -106,9 +109,20 @@ impl Page {
                 .words("owner tree")
                 .toggle(list.group),
         );
+        parts.row(
+            Row::new("list.split", "Own lines for what belongs to a worktree")
+                .about("Its pull request, server and agent stand below it and not on its line (list.split)")
+                .words("split nest join pull request server agent")
+                .toggle(list.split),
+        );
         parts.title("What is in it", "");
         parts.row(Row::link("list.sources", Section::Sources, "Where the items come from"));
         parts.row(Row::link("list.rules", Section::Rules, "What to hide, move or mark"));
+        let views = self.host.config().views.len();
+        parts.row(
+            Row::in_the_file("views", "Views (searches with a name)", count(views, "view"))
+                .about("[[views]] of the config has them, and view:name finds one"),
+        );
     }
 
     // -------------------------------------------------------------- themes

@@ -3,10 +3,15 @@
 
 use super::{
     editor::{remove, Edit},
+    offers::run,
     open_folder, Page, Section, SettingsEvent,
 };
 use gpui::{Context, SharedString, Window};
-use navgator_core::{command::Chord, item::Icon, problem::Problem};
+use navgator_core::{
+    command::{Chord, Command},
+    item::Icon,
+    problem::Problem,
+};
 use serde_json::{json, Value};
 use std::{collections::BTreeMap, rc::Rc};
 
@@ -236,6 +241,14 @@ impl Row {
                 page.did(result, cx);
             }));
         Self { entry: Some(Entry { list, at, was: was.clone() }), ..row }
+    }
+
+    /// What has no form on this page. It says how many there are and opens the
+    /// config file.
+    pub fn in_the_file(key: &'static str, label: &'static str, holds: String) -> Self {
+        let open: Act = Rc::new(|_, window, cx| run(Command::OpenConfig, window, cx));
+        let row = Self::new(key, label).sign(Command::OpenConfig.icon()).value(holds);
+        row.words(format!("{key} toml")).button("Config file", open)
     }
 
     /// Leads to another section.
