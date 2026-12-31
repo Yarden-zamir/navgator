@@ -44,11 +44,11 @@ impl Desk {
         let put = Arc::clone(&items);
         let sink = Sink::new(Cancel::default(), move |event| {
             if let Event::Item(Batch::Put(items)) = event {
-                lock(&put).extend(items);
+                put.held().extend(items);
             }
         });
         self.clipboard.scan(&Scan::default(), sink);
-        let items = lock(&items).clone();
+        let items = items.held().clone();
         items
     }
 
@@ -229,7 +229,7 @@ fn a_secret_that_was_copied_is_nowhere_but_in_the_store() {
     const WORDS: &[&str] = &["hunter2lantern", "12ab34", "p1c7ure"];
     let desk = desk();
     let picture = desk.clipboard.folder.join("p1c7ure.png");
-    store::prepare(&desk.clipboard.folder).expect("a folder");
+    std::fs::create_dir_all(&desk.clipboard.folder).expect("a folder");
     desk.copy("password hunter2lantern", 1);
     desk.copy("https://tides.example.com/?key=hunter2lantern", 2);
     desk.copy("#12ab34", 3);
@@ -303,4 +303,27 @@ fn a_secret_that_was_copied_is_nowhere_but_in_the_store() {
     host.refresh_plugin(ID);
     let ids = ids.iter().map(String::as_str).collect::<Vec<_>>();
     wait("no note of them", &|| clips().is_empty() && traces(all, &ids).is_empty());
+}
+
+// spec: docs/specs/user-data.md#6
+#[test]
+fn what_is_private_is_closed_by_itself() {
+    use std::{
+        fs::{self, Permissions},
+        os::unix::fs::PermissionsExt,
+    };
+    let home = tempfile::tempdir().expect("a folder");
+    let folder = home.path().join("open");
+    fs::create_dir(&folder).expect("made");
+    let open = || fs::set_permissions(&folder, Permissions::from_mode(0o755)).expect("open");
+    let mode = |path: &Path| {
+        let about = fs::metadata(path).expect("it is there");
+        about.permissions().mode() & 0o777
+    };
+    open();
+    let color = swatch::save(&folder, [1, 2, 3, 4]).expect("saved");
+    assert_eq!((mode(&color), mode(&folder)), (0o600, 0o700), "the color is its name");
+    open();
+    let picture = folder.join(store::save_picture(&folder, b"tide").expect("saved"));
+    assert_eq!((mode(&picture), mode(&folder)), (0o600, 0o700));
 }

@@ -4,13 +4,13 @@
 use super::{
     data::Shelf,
     dice,
-    play::{typed, End, Play},
+    play::{End, Play},
 };
 use crate::NOW;
 use navgator_core::{
     doc::{Block, Doc, Fact, Link, Row, Span, Tone},
     item::{Icon, Item, ItemId},
-    plugin::{values, Batch, Effect, Outcome, Outlook, Scan, Values},
+    plugin::{typed, values, Batch, Effect, Outcome, Outlook, Scan, Values},
     problem::Problem,
 };
 use navgator_product::kind;
@@ -151,9 +151,8 @@ impl Fleet {
 }
 
 impl Play for Fleet {
-    fn scan(&self, scan: &Scan) -> Result<(u32, Vec<Batch>), Problem> {
-        let list = || vec![Batch::Put(self.items.items()), Batch::Complete];
-        Ok((0, if scan.search.is_none() { list() } else { Vec::new() }))
+    fn scan(&self, _: &Scan) -> Result<(u32, Vec<Batch>), Problem> {
+        Ok((0, vec![Batch::Put(self.items.items()), Batch::Complete]))
     }
 
     fn preview(&self, item: &Item, tab: &str) -> Doc {

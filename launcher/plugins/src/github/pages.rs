@@ -15,7 +15,7 @@ use super::{
 use navgator_core::{
     doc::{Block, Doc, Fact, Link, Row, Tone},
     item::Item,
-    plugin::{Load, Sink, Tab},
+    plugin::{Load, Out, Tab},
     problem::Problem,
     sync::Held,
 };
@@ -55,9 +55,9 @@ pub fn preview(
     pictures: &Path,
     item: &Item,
     tab: &str,
-    sink: &Sink<Doc>,
+    out: &Out<Doc>,
 ) -> Result<(), Fault> {
-    let desk = Desk { api, sink };
+    let desk = Desk { api, out };
     let full = match Spot::of(item) {
         None => return Err(Problem::new("This is not on GitHub").into()),
         Some(Spot::Owner(owner)) => return desk.owner(options, &owner),
@@ -98,7 +98,7 @@ impl Ask {
     }
 
     fn put(&self, desk: &Desk) -> Result<Value, Fault> {
-        let question = desk.api.about(&self.title, &desk.sink.cancel);
+        let question = desk.api.about(&self.title, &desk.out.cancel);
         let answer = match &self.graph {
             None => question.get(&self.name),
             Some((query, variables, thing)) => {
@@ -116,7 +116,7 @@ impl Ask {
 
 struct Desk<'a> {
     api: &'a Api,
-    sink: &'a Sink<Doc>,
+    out: &'a Out<Doc>,
 }
 
 impl Desk<'_> {
@@ -136,7 +136,7 @@ impl Desk<'_> {
         let first = kept.first().and_then(|kept| Some(kept.as_ref()?.at));
         let answers = kept.into_iter().map(|kept| kept.map(|kept| kept.body)).collect::<Vec<_>>();
         let shown = doc(&answers);
-        shown.iter().for_each(|doc| self.sink.put(doc.clone()));
+        shown.iter().for_each(|doc| self.out.put(doc.clone()));
 
         let state = Mutex::new((answers, shown));
         let ask = |at: usize| -> Result<(), Fault> {
@@ -145,7 +145,7 @@ impl Desk<'_> {
             answers[at] = Some(answer);
             let new = doc(answers);
             if let Some(new) = new.filter(|new| shown.as_ref() != Some(new)) {
-                self.sink.put(new.clone());
+                self.out.put(new.clone());
                 *shown = Some(new);
             }
             Ok(())
@@ -169,7 +169,7 @@ impl Desk<'_> {
         let why = fault.problem.cause.unwrap_or_default();
         let after_title = usize::from(matches!(doc.blocks.first(), Some(Block::Title { .. })));
         doc.blocks.insert(after_title, Block::note(why + &age.unwrap_or_default()));
-        self.sink.put(doc);
+        self.out.put(doc);
         Ok(false)
     }
 

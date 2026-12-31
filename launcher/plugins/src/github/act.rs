@@ -9,7 +9,9 @@ use super::{
 };
 use navgator_core::{
     item::{Icon, Item, ItemId},
-    plugin::{Action, Cancel, Effect, Field, FieldKind, Outcome, Sink, Step, Suggestion, Values},
+    plugin::{
+        typed, Action, Cancel, Effect, Field, FieldKind, Out, Outcome, Step, Suggestion, Values,
+    },
     problem::Problem,
 };
 use navgator_product::{flag, git, kind};
@@ -65,16 +67,12 @@ pub fn actions(item: &Item) -> Vec<Action> {
     actions
 }
 
-pub fn value<'a>(values: &'a Values, id: &str) -> &'a str {
-    values.get(id).map_or("", |value| value.trim())
-}
-
 pub fn run(
     api: &Api,
     item: Option<&Item>,
     action: &str,
     values: &Values,
-    sink: &Sink<Step>,
+    out: &Out<Step>,
 ) -> Result<Outcome, Fault> {
     let terminal = |line: &str| {
         let mut words = line.split(' ').map(str::to_string);
@@ -90,8 +88,8 @@ pub fn run(
         "scopes" => {
             return terminal("gh auth refresh --hostname github.com --scopes repo,read:org")
         }
-        "open-url" => return browse(value(values, "url").to_string()),
-        new_repo::ID => return new_repo::make(api, values, sink),
+        "open-url" => return browse(typed(values, "url").to_string()),
+        new_repo::ID => return new_repo::make(api, values, out),
         _ => {}
     }
     let item = item.ok_or_else(|| Problem::new("Select a repo first"))?;
@@ -101,7 +99,7 @@ pub fn run(
     };
     let star = |method, title: String, say: &str| {
         let path = format!("user/starred/{full}");
-        api.about(&title, &sink.cancel).change(method, &path, None)?;
+        api.about(&title, &out.cancel).change(method, &path, None)?;
         Ok(Outcome::say(say).changed([id(&full).to_string()]))
     };
     match action {
@@ -110,7 +108,7 @@ pub fn run(
         UNSTAR => star("DELETE", format!("{full} keeps its star"), "Star removed"),
         FROM_PULL | FROM_ISSUE => {
             let what = Numbered::of(action);
-            let node = what.find(api, &full, value(values, NUMBER), &sink.cancel)?;
+            let node = what.find(api, &full, typed(values, NUMBER), &out.cancel)?;
             let branch = what.branch(&node);
             Ok(Outcome::default().then(match hand_over(git::WORKTREE, git::BRANCH, branch) {
                 // The worktree is for the repo, whatever this began with.
@@ -214,9 +212,9 @@ pub fn suggest(
     action: &str,
     field: &str,
     values: &Values,
-    sink: &Sink<Vec<Suggestion>>,
+    out: &Out<Vec<Suggestion>>,
 ) -> Result<(), Fault> {
-    let typed = value(values, field).trim_start_matches('#').to_lowercase();
+    let typed = typed(values, field).trim_start_matches('#').to_lowercase();
     if (action, field) == (new_repo::ID, new_repo::TEMPLATE) {
         let templates = lists::known_repos(api, options).into_values().filter(|repo| repo.template);
         let fits = templates.filter(|repo| repo.full().to_lowercase().contains(&typed));
@@ -224,7 +222,7 @@ pub fn suggest(
             icon: repo.avatar.clone().map(Icon::Url),
             ..Suggestion::new(repo.full()).about(repo.about.unwrap_or_default())
         });
-        sink.put(fits.collect());
+        out.put(fits.collect());
         return Ok(());
     }
     let (Some(Spot::Repo(full)), NUMBER) = (item.and_then(Spot::of), field) else {
@@ -241,7 +239,7 @@ pub fn suggest(
                 .label(format!("#{} {title}", node["number"]))
                 .about(node["user"]["login"].text().unwrap_or_default())
         });
-        sink.put(all.filter(|one| one.label.to_lowercase().contains(&typed)).collect());
+        out.put(all.filter(|one| one.label.to_lowercase().contains(&typed)).collect());
     };
     let path = what.list(&full);
     let known = api.kept::<Value>(&path);
@@ -252,7 +250,7 @@ pub fn suggest(
         }
     }
     let title = format!("No list of the {}s of {full}", what.names().0);
-    let list = api.about(&title, &sink.cancel).get(&path)?;
+    let list = api.about(&title, &out.cancel).get(&path)?;
     if known.is_none_or(|kept| kept.body != list) {
         show(&list);
     }

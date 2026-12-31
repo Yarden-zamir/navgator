@@ -6,6 +6,7 @@
 //! end. The outside world comes in through [`world::World`].
 
 mod ansi;
+mod base;
 pub mod catalog;
 pub mod command;
 pub mod config;

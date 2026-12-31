@@ -1,11 +1,12 @@
 //! Random texts: passwords, ids, keys and words.
 
-use super::{item, list, plain, unknown};
+use super::{item, unknown};
 use navgator_core::{
     doc::{Block, Doc},
     item::{Icon, Item, Tier},
     plugin::{
-        Action, Batch, Effect, Hand, Info, Kind, Outcome, Plugin, Scan, Sink, Step, Tab, Values,
+        self, Action, Batch, Effect, Hand, Info, Kind, Outcome, Plugin, Scan, Sink, Step, Tab,
+        Values,
     },
     problem::Problem,
     secret::Secret,
@@ -118,7 +119,7 @@ impl Plugin for Generator {
                 "A password, a UUID, a key or some words (/dev/urandom). The clipboard history never keeps them"
                     .to_string(),
             icon: Icon::glyph("\u{f074}"),
-            source: plain(),
+            source: Info::no_options(),
             settings: Some(json!(schemars::schema_for!(Settings))),
             kinds: vec![Kind::new(RANDOM, "Random text", "")],
             private: true,
@@ -127,16 +128,11 @@ impl Plugin for Generator {
     }
 
     fn configure(&self, settings: &Value) -> Result<(), Problem> {
-        let settings = serde_json::from_value::<Option<Settings>>(settings.clone())
-            .map_err(|error| Problem::new("[plugins.generator] is wrong").because(error))?;
-        *self.settings.held() = settings.unwrap_or_default();
+        *self.settings.held() = plugin::settings::<Settings>(ID, settings)?;
         Ok(())
     }
 
-    fn scan(&self, scan: &Scan, sink: Sink<Batch>) {
-        if scan.search.is_some() {
-            return sink.done(Ok(()));
-        }
+    fn scan(&self, _: &Scan, sink: Sink<Batch>) {
         let all = ALL.iter().map(|(id, name, words, about)| {
             let mut item = item(format!("generator:{id}"), RANDOM, name, "\u{f074}");
             item.about = Some(about.to_string());
@@ -144,7 +140,7 @@ impl Plugin for Generator {
             item.facts.insert("holds".to_string(), words.to_string());
             item
         });
-        list(all.collect(), &sink);
+        sink.list(Ok(all.collect()));
     }
 
     fn tabs(&self, item: &Item) -> Vec<Tab> {

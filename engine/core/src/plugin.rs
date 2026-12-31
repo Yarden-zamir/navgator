@@ -4,10 +4,11 @@
 //! A plugin has up to four powers: bring items, preview an item, act on an
 //! item and create items. Calls that can take time get a [`Sink`]. On the Mac
 //! they run on a worker thread and may block; in the browser they must return
-//! at once and can send later. A call ends with [`Sink::done`].
+//! at once and can send later. A call ends with its sink.
 
 // spec: docs/specs/plugins.md
 
+pub use crate::base::Base;
 use crate::{
     command::Command,
     doc::Doc,
@@ -16,10 +17,11 @@ use crate::{
     problem::Problem,
     secret::Secret,
 };
-use serde::{Deserialize, Serialize};
-use serde_json::Value;
+use serde::{de::DeserializeOwned, Deserialize, Serialize};
+use serde_json::{json, Value};
 use std::{
     collections::BTreeMap,
+    ops::Deref,
     sync::{
         atomic::{AtomicBool, Ordering},
         Arc,
@@ -36,6 +38,11 @@ pub type Values = BTreeMap<String, String>;
 
 pub fn values<const N: usize>(pairs: [(&str, &str); N]) -> Values {
     pairs.map(|(key, value)| (key.to_string(), value.to_string())).into()
+}
+
+/// What the user typed into a field, without the space around it.
+pub fn typed<'a>(values: &'a Values, field: &str) -> &'a str {
+    values.get(field).map_or("", |value| value.trim())
 }
 
 /// What a word in `Item::kind` means to a person.
@@ -118,61 +125,6 @@ impl Kind {
     }
 }
 
-/// How a plugin that watches something tells of it. It works from any thread.
-#[derive(Clone)]
-pub struct News {
-    refresh: Arc<dyn Fn() + Send + Sync>,
-    trouble: Arc<dyn Fn(Problem) + Send + Sync>,
-    wanted: Arc<dyn Fn() -> Option<bool> + Send + Sync>,
-    awake: Arc<dyn Fn() -> bool + Send + Sync>,
-    popup: Arc<dyn Fn(popup::Ask) + Send + Sync>,
-}
-
-impl News {
-    pub fn new(
-        refresh: impl Fn() + Send + Sync + 'static,
-        trouble: impl Fn(Problem) + Send + Sync + 'static,
-        wanted: impl Fn() -> Option<bool> + Send + Sync + 'static,
-        awake: impl Fn() -> bool + Send + Sync + 'static,
-    ) -> Self {
-        let (refresh, trouble) = (Arc::new(refresh), Arc::new(trouble));
-        let (wanted, awake) = (Arc::new(wanted), Arc::new(awake));
-        Self { refresh, trouble, wanted, awake, popup: Arc::new(|_| {}) }
-    }
-
-    /// Who shows what [`Self::popup`] says. Without it, nobody does.
-    pub fn on_popup(self, popup: impl Fn(popup::Ask) + Send + Sync + 'static) -> Self {
-        Self { popup: Arc::new(popup), ..self }
-    }
-
-    /// Show a few words over all apps, or be ready for that. It returns at once,
-    /// and what a plugin says that is off does not show.
-    pub fn popup(&self, ask: popup::Ask) {
-        (self.popup)(ask);
-    }
-
-    /// Someone looks at the list. Without that, only what would be lost, such
-    /// as a copied text, is worth a look.
-    pub fn awake(&self) -> bool {
-        (self.awake)()
-    }
-
-    /// The items of this plugin are others now.
-    pub fn refresh(&self) {
-        (self.refresh)();
-    }
-
-    pub fn trouble(&self, problem: Problem) {
-        (self.trouble)(problem);
-    }
-
-    /// Whether the user has a source of this plugin and did not turn it off. Do
-    /// no work without it. `None` once the app is gone.
-    pub fn wanted(&self) -> Option<bool> {
-        (self.wanted)()
-    }
-}
-
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct Info {
     /// Discovery failed. Keep the plugin visible even without a source.
@@ -206,6 +158,10 @@ pub struct Info {
     /// others look again from time to time.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub paths: bool,
+    /// It shows a few words over all apps. The keys of [`popup::Style`] join its
+    /// settings, and the host reads them.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub popup: bool,
     /// What it calls the things that it brings.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub kinds: Vec<Kind>,
@@ -221,11 +177,26 @@ pub struct Info {
     pub folder: Option<String>,
 }
 
+impl Info {
+    /// The `source` of a plugin whose entries have no keys of their own.
+    pub fn no_options() -> Option<Value> {
+        Some(json!({ "type": "object", "properties": {} }))
+    }
+}
+
+/// `[plugins.<id>]` as a plugin wants it. Without one, it is the usual.
+pub fn settings<T: Default + DeserializeOwned>(id: &str, value: &Value) -> Result<T, Problem> {
+    let settings = Option::<T>::deserialize(value);
+    let settings = settings
+        .map_err(|error| Problem::new(format!("[plugins.{id}] is wrong")).because(error))?;
+    Ok(settings.unwrap_or_default())
+}
+
 /// The `action` of [`Plugin::suggest`] for a field of a `[[sources]]` entry.
 /// The settings ask for the fields whose schema says `"suggest": true`.
 pub const SOURCE: &str = "source";
 
-/// One `[[sources]]` entry of the config, or a live search in it.
+/// A look at one `[[sources]]` entry of the config.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct Scan {
     /// Names the entry. Batches replace only what this scan brought before.
@@ -235,8 +206,6 @@ pub struct Scan {
     /// Only these paths changed. Empty: look at everything.
     #[serde(default)]
     pub changed: Vec<String>,
-    /// Search for this text instead of listing.
-    pub search: Option<String>,
     /// The user asked to look again: what the plugin remembers is too old.
     #[serde(default)]
     pub fresh: bool,
@@ -685,51 +654,97 @@ pub enum Event<T> {
     Done(Result<(), Problem>),
 }
 
-/// Where a plugin sends its answer, from any thread, now or later.
-pub struct Sink<T> {
+/// Where a plugin puts its answers, from any thread, now or later.
+pub struct Out<T> {
     send: Arc<dyn Fn(Event<T>) + Send + Sync>,
     /// Counts also after a cancel.
     counts: fn(&T) -> bool,
     pub cancel: Cancel,
 }
 
-impl<T> Clone for Sink<T> {
+impl<T> Clone for Out<T> {
     fn clone(&self) -> Self {
         Self { send: Arc::clone(&self.send), counts: self.counts, cancel: self.cancel.clone() }
     }
 }
 
-impl<T> Sink<T> {
-    pub fn new(cancel: Cancel, send: impl Fn(Event<T>) + Send + Sync + 'static) -> Self {
-        Self { send: Arc::new(send), counts: |_| false, cancel }
-    }
-
-    /// These get through although nobody waits any more: what was done is done,
-    /// and the user must hear of it.
-    pub fn counting(mut self, counts: fn(&T) -> bool) -> Self {
-        self.counts = counts;
-        self
-    }
-
+impl<T> Out<T> {
     pub fn put(&self, item: T) {
         if !self.cancel.is_cancelled() || (self.counts)(&item) {
             (self.send)(Event::Item(item));
         }
     }
+}
 
-    /// Call it exactly once, also after a cancel.
-    pub fn done(&self, result: Result<(), Problem>) {
-        (self.send)(Event::Done(result));
+/// An [`Out`] with the end of the call. There is one, and each way to end takes
+/// it. A plugin that loses it, as in a panic, ends the call with a problem.
+pub struct Sink<T> {
+    out: Out<T>,
+    ended: bool,
+}
+
+impl<T> Deref for Sink<T> {
+    type Target = Out<T>;
+
+    fn deref(&self) -> &Out<T> {
+        &self.out
+    }
+}
+
+impl<T> Drop for Sink<T> {
+    fn drop(&mut self) {
+        if !self.ended {
+            let lost = Problem::new("The plugin stopped before it was done");
+            (self.out.send)(Event::Done(Err(lost
+                .because("It broke, or it forgot to say that it is done")
+                .try_again())));
+        }
+    }
+}
+
+impl<T> Sink<T> {
+    pub fn new(cancel: Cancel, send: impl Fn(Event<T>) + Send + Sync + 'static) -> Self {
+        let out = Out { send: Arc::new(send), counts: |_| false, cancel };
+        Self { out, ended: false }
+    }
+
+    /// These get through although nobody waits any more: what was done is done,
+    /// and the user must hear of it.
+    pub fn counting(mut self, counts: fn(&T) -> bool) -> Self {
+        self.out.counts = counts;
+        self
+    }
+
+    pub fn done(mut self, result: Result<(), Problem>) {
+        self.ended = true;
+        (self.out.send)(Event::Done(result));
     }
 
     /// The only answer, and the end.
-    pub fn end(&self, result: Result<T, Problem>) {
-        self.done(result.map(|item| self.put(item)));
+    pub fn end(self, result: Result<T, Problem>) {
+        self.end_with(|out| result.map(|item| out.put(item)));
+    }
+
+    /// The end is how `work` ends, which puts its answers meanwhile.
+    pub fn end_with(self, work: impl FnOnce(&Out<T>) -> Result<(), Problem>) {
+        let result = work(&self);
+        self.done(result);
+    }
+}
+
+impl Sink<Batch> {
+    /// The whole list, and the end.
+    pub fn list(self, items: Result<Vec<Item>, Problem>) {
+        self.end_with(|out| {
+            out.put(Batch::Put(items?));
+            out.put(Batch::Complete);
+            Ok(())
+        });
     }
 }
 
 impl Sink<Step> {
-    pub fn finish(&self, result: Result<Outcome, Problem>) {
+    pub fn finish(self, result: Result<Outcome, Problem>) {
         self.end(result.map(Step::Finished));
     }
 }
@@ -752,14 +767,25 @@ pub trait Plugin: Send + Sync + 'static {
         Vec::new()
     }
 
-    /// Watch what it brings, on a thread of its own. The app calls it once.
-    fn follow(&self, _news: News) {}
+    /// Watch what it brings, on a thread of its own. The app calls it once, and
+    /// the command line never.
+    fn follow(&self, _base: Base) {}
 
     /// The user opened the panel. Return at once: they wait for it.
     fn shown(&self) {}
 
+    /// The config or the list is another one now, which can have other things to
+    /// watch. Return at once.
+    fn listed(&self) {}
+
     /// Bring the items of one source.
     fn scan(&self, _scan: &Scan, sink: Sink<Batch>) {
+        sink.done(Ok(()));
+    }
+
+    /// Look for `text` beyond the list, in one source. What it puts joins the
+    /// list until the next search.
+    fn search(&self, _scan: &Scan, _text: &str, sink: Sink<Batch>) {
         sink.done(Ok(()));
     }
 
@@ -836,7 +862,7 @@ pub struct Request {
 #[serde(tag = "ask", rename_all = "kebab-case")]
 pub enum Ask {
     Scan {
-        scan: Scan,
+        scan: Question,
     },
     Preview {
         item: Item,
@@ -855,6 +881,15 @@ pub enum Ask {
         #[serde(default)]
         values: Values,
     },
+}
+
+/// A scan as a program gets it: one question for the list and for a search.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Question {
+    #[serde(flatten)]
+    pub scan: Scan,
+    /// Search for this text instead of listing.
+    pub search: Option<String>,
 }
 
 /// One line that an external plugin writes back. The last one is `done` or

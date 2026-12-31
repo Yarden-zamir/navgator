@@ -1,13 +1,13 @@
 //! Notes and snippets: folders of Markdown files. Each file is one, so any
 //! editor and any sync works with them.
 
-use super::{hands, paste, plain, unknown};
+use super::{hands, paste, unknown};
 use crate::paths;
 use navgator_core::{
     item::{Icon, Item, ItemId, Tier},
     plugin::{
-        Action, Batch, Effect, Field, FieldKind, Info, Kind, Outcome, Plugin, Reading, Scan, Sink,
-        Step, Values,
+        self, typed, Action, Batch, Effect, Field, FieldKind, Info, Kind, Outcome, Plugin, Reading,
+        Scan, Sink, Step, Values,
     },
     problem::Problem,
     sync::Held,
@@ -123,7 +123,7 @@ impl Texts {
     }
 
     fn make(&self, values: &Values) -> Result<Outcome, Problem> {
-        let name = values.get("name").map_or("", |name| name.trim());
+        let name = typed(values, "name");
         let no = || Problem::new(format!("Cannot make the {}", self.kind()));
         if name.is_empty() || name.contains('/') || name.starts_with('.') {
             return Err(no().because("It needs a name without / that does not start with a dot"));
@@ -176,7 +176,7 @@ impl Plugin for Texts {
             name: name.to_string(),
             about: about.to_string(),
             icon: Icon::glyph(sign),
-            source: plain(),
+            source: Info::no_options(),
             settings: Some(settings),
             kinds: vec![Kind::new(self.kind(), if notes { "Note" } else { "Snippet" }, "")],
             private: true,
@@ -185,26 +185,19 @@ impl Plugin for Texts {
     }
 
     fn configure(&self, settings: &Value) -> Result<(), Problem> {
-        let name = format!("[plugins.{}] is wrong", self.id());
-        let settings = serde_json::from_value::<Option<Settings>>(settings.clone())
-            .map_err(|error| Problem::new(name).because(error))?;
-        *self.settings.held() = settings.unwrap_or_default();
+        *self.settings.held() = plugin::settings(self.id(), settings)?;
         Ok(())
     }
 
-    fn scan(&self, scan: &Scan, sink: Sink<Batch>) {
-        if scan.search.is_some() {
-            return sink.done(Ok(()));
-        }
-        sink.done(self.items().map(|mut items| {
+    fn scan(&self, _: &Scan, sink: Sink<Batch>) {
+        sink.list(self.items().map(|mut items| {
             if self.sort == Sort::Notes {
                 let mut shelf = Item::new(ItemId::new("notes:all"), kind::SHELF, "Notes");
                 shelf.icon = Icon::glyph("\u{f249}");
                 shelf.about = Some(format!("In {}", paths::show(&self.folder())));
                 items.insert(0, shelf);
             }
-            sink.put(Batch::Put(items));
-            sink.put(Batch::Complete);
+            items
         }));
     }
 

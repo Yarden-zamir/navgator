@@ -6,7 +6,7 @@
 use crate::{
     access,
     strike::{self, Button, Media},
-    tools::{item, list, plain, unknown, COMMAND, COMMAND_SIGN},
+    tools::{item, unknown, COMMAND, COMMAND_SIGN},
 };
 use navgator_core::{
     item::{Icon, Item, Tier},
@@ -85,23 +85,20 @@ impl Plugin for Pointer {
                 "Context menu, back and forward, Mission Control and music, for any key or gesture (CGEventPost; all but Mission Control needs Accessibility)"
                     .to_string(),
             icon: Icon::glyph("\u{f245}"),
-            source: plain(),
+            source: Info::no_options(),
             kinds: vec![Kind::new(COMMAND, "Command", COMMAND_SIGN)],
             ..Info::default()
         }
     }
 
-    fn scan(&self, scan: &Scan, sink: Sink<Batch>) {
-        if scan.search.is_some() {
-            return sink.done(Ok(()));
-        }
+    fn scan(&self, _: &Scan, sink: Sink<Batch>) {
         let commands = ALL.iter().map(|(id, name, words, sign, _)| {
             let mut item = item(format!("pointer:{id}"), COMMAND, name, sign);
             item.tier = Tier::Mine;
             item.facts.insert("holds".to_string(), (*words).to_string());
             item
         });
-        list(commands.collect(), &sink);
+        sink.list(Ok(commands.collect()));
     }
 
     fn actions(&self, item: &Item) -> Vec<Action> {

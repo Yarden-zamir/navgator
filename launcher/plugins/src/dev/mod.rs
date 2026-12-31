@@ -4,12 +4,12 @@
 mod scripts;
 mod servers;
 
-use crate::paths;
+use crate::{awake::Awake, paths};
 use navgator_core::{
     doc::{Block, Doc, Link, Row, Tone},
     item::{Icon, Item, ItemId, Site, State},
     plugin::{
-        Action, Batch, Effect, Info, Kind, Look, News, Outcome, Plugin, Scan, Sink, Step, Tab,
+        Action, Base, Batch, Effect, Info, Kind, Look, Outcome, Plugin, Scan, Sink, Step, Tab,
         Values,
     },
     problem::Problem,
@@ -21,7 +21,6 @@ use std::{
     collections::{HashMap, HashSet},
     path::{Path, PathBuf},
     sync::{Arc, Mutex},
-    thread,
     time::Duration,
 };
 
@@ -52,6 +51,7 @@ pub struct Dev {
     /// many that are gone in a moment. `None` while nobody follows them.
     steady: Arc<Mutex<Option<Vec<Server>>>>,
     known: Arc<Mutex<Known>>,
+    awake: Awake,
 }
 
 fn item_of(port: u16, folder: &Path) -> Item {
@@ -82,65 +82,54 @@ impl Plugin for Dev {
             name: "Development".to_string(),
             about: "Runs the scripts of a project (package.json, Cargo.toml, justfile, Makefile, mise.toml) and shows its local server (listening TCP ports, from libproc)".to_string(),
             icon: Icon::glyph("\u{f120}"),
-            source: Some(serde_json::json!({ "type": "object", "properties": {} })),
+            source: Info::no_options(),
             kinds: vec![Kind::new(SERVER, "Running server", "\u{f04b}")],
             ..Info::default()
         }
     }
 
     /// Bring the servers that run now, each with the project that it is from.
-    fn scan(&self, scan: &Scan, sink: Sink<Batch>) {
-        if scan.search.is_some() {
-            return sink.done(Ok(()));
-        }
+    fn scan(&self, _: &Scan, sink: Sink<Batch>) {
         let home = paths::real(&paths::home());
         let steady = self.steady.held().clone();
         let running = steady.map_or_else(|| self.servers.running(&home), Ok);
-        sink.done(running.map(|running| {
+        let cancel = sink.cancel.clone();
+        sink.list(running.map(|running| {
             let mut known = self.pages.held().clone();
             known.retain(|server, _| running.contains(server));
             let mut items = Vec::new();
             for server in running {
                 let (port, folder) = &server;
                 let page = known.get(&server).copied();
-                let page = page.unwrap_or_else(|| self.servers.is_page(*port, &sink.cancel));
+                let page = page.unwrap_or_else(|| self.servers.is_page(*port, &cancel));
                 if page {
                     items.push(item_of(*port, folder));
                 }
                 known.insert(server, page);
             }
-            if !sink.cancel.is_cancelled() {
+            if !cancel.is_cancelled() {
                 *self.pages.held() = known;
             }
-            sink.put(Batch::Put(items));
-            sink.put(Batch::Complete);
+            items
         }));
     }
 
     /// Servers come and go with the work.
-    fn follow(&self, news: News) {
+    fn follow(&self, base: Base) {
         let (servers, steady) = (Arc::clone(&self.servers), Arc::clone(&self.steady));
-        let work = move || {
-            let home = paths::real(&paths::home());
-            let mut before = Vec::new();
-            while let Some(wanted) = news.wanted() {
-                thread::sleep(BEAT);
-                let Some(now) =
-                    (wanted && news.awake()).then(|| servers.running(&home).ok()).flatten()
-                else {
-                    continue;
-                };
-                let both = now.iter().filter(|server| before.contains(*server)).cloned();
-                let both = both.collect::<Vec<_>>();
-                before = now;
-                let had = steady.held().replace(both.clone());
-                if had.as_ref() != Some(&both) {
-                    news.refresh();
-                }
-            }
-        };
-        let thread = thread::Builder::new().name("navgator-servers".to_string());
-        thread.spawn(work).expect("the system starts a thread");
+        let home = paths::real(&paths::home());
+        let mut before = None::<Vec<Server>>;
+        self.awake.follow("navgator-servers", base, Some(BEAT), move |_| {
+            let Ok(now) = servers.running(&home) else { return false };
+            let before = before.replace(now.clone()).unwrap_or_else(|| now.clone());
+            let both = now.into_iter().filter(|server| before.contains(server));
+            let both = both.collect::<Vec<_>>();
+            steady.held().replace(both.clone()).as_ref() != Some(&both)
+        });
+    }
+
+    fn shown(&self) {
+        self.awake.shown();
     }
 
     fn tabs(&self, item: &Item) -> Vec<Tab> {
@@ -150,9 +139,12 @@ impl Plugin for Dev {
     }
 
     fn preview(&self, item: &Item, _: &str, sink: Sink<Doc>) {
-        let sites = folder_of(item).map(|folder| self.servers.sites(folder, &sink.cancel));
-        let sites = sites.unwrap_or_else(|| Ok(Vec::new()));
-        sink.done(sites.map(|sites| doc(&sites).into_iter().for_each(|doc| sink.put(doc))));
+        sink.end_with(|out| {
+            let sites = folder_of(item).map(|folder| self.servers.sites(folder, &out.cancel));
+            let doc = doc(&sites.transpose()?.unwrap_or_default());
+            doc.into_iter().for_each(|doc| out.put(doc));
+            Ok(())
+        });
     }
 
     fn actions(&self, item: &Item) -> Vec<Action> {

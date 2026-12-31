@@ -1,24 +1,25 @@
 //! The apps of this Mac themselves: start one, go to it, or end it.
 
-use crate::{paths, run, spotlight::last_used};
+use crate::{awake::Awake, paths, run, spotlight::last_used};
 use navgator_core::{
     doc::{Block, Doc, Fact, Link, Row, Tone},
     item::{Icon, Item, ItemId},
     plugin::{
-        Action, Batch, Cancel, Effect, Info, Kind, News, Outcome, Plugin, Scan, Sink, Step, Tab,
+        Action, Base, Batch, Cancel, Effect, Info, Kind, Outcome, Plugin, Scan, Sink, Step, Tab,
         Values,
     },
     problem::Problem,
+    sync::Held,
 };
 use navgator_product::{flag, kind};
 use objc2::rc::{autoreleasepool, Retained};
 use objc2_app_kit::{NSRunningApplication, NSWorkspace};
 use objc2_foundation::{NSBundle, NSString};
-use serde_json::json;
 use std::{
     collections::{BTreeMap, BTreeSet},
     fs,
     path::{Path, PathBuf},
+    sync::{Arc, Mutex},
     thread,
     time::{Duration, Instant},
 };
@@ -42,7 +43,11 @@ const FOLDERS: &[&str] = &[
 ];
 
 #[derive(Default)]
-pub struct Launcher {}
+pub struct Launcher {
+    awake: Awake,
+    /// What ran when the list was made.
+    last: Arc<Mutex<Option<BTreeSet<PathBuf>>>>,
+}
 
 fn is_app(path: &Path) -> bool {
     path.extension().is_some_and(|end| end == "app")
@@ -244,8 +249,7 @@ impl Launcher {
     fn show(&self, item: &Item, cancel: &Cancel) -> Option<Doc> {
         const SHOWN: usize = 8;
         let bundle = bundle_of(item)?;
-        let fact =
-            |sign: &str, text: String| Fact { icon: Some(Icon::Glyph(sign.to_string())), text };
+        let fact = |sign: &str, text: String| Fact { icon: Icon::glyph(sign), text };
         let mut facts = Vec::new();
         let known = |key: &str| item.facts.get(key).cloned();
         facts.extend(known("version").map(|text| fact("\u{f02b}", text)));
@@ -261,7 +265,7 @@ impl Launcher {
             let share = all.iter().map(|(_, _, share)| share).sum::<f32>();
             let heavy = memory > 2 * 1024 * 1024;
             let mut rows = vec![Row {
-                icon: Some(Icon::Glyph("\u{f0e4}".to_string())),
+                icon: Icon::glyph("\u{f0e4}"),
                 text: format!("{} in use", megabytes(memory)),
                 about: Some(format!("{share:.0} % of a processor")),
                 tone: if heavy { Tone::Wait } else { Tone::Good },
@@ -293,40 +297,30 @@ impl Plugin for Launcher {
             name: "Applications".to_string(),
             about: "The apps of this Mac: open, hide, quit (*.app in /Applications, ~/Applications and /System/Applications; NSWorkspace knows which run)".to_string(),
             icon: Some(Icon::App("/System/Applications/Apps.app".to_string())),
-            source: Some(json!({ "type": "object", "properties": {} })),
+            source: Info::no_options(),
             kinds: vec![Kind::new(kind::APP, "App", "")],
             ..Info::default()
         }
     }
 
     /// Look again when an app starts or ends.
-    fn follow(&self, news: News) {
-        let work = move || {
-            let mut before = None;
-            while let Some(wanted) = news.wanted() {
-                thread::sleep(BEAT);
-                if !wanted || !news.awake() {
-                    continue;
-                }
-                // Helpers without a window come and go all the time.
-                let now = running().into_iter().filter(|path| listed(path));
-                let now = now.collect::<BTreeSet<_>>();
-                if before.as_ref().is_some_and(|before| *before != now) {
-                    news.refresh();
-                }
-                before = Some(now);
-            }
-        };
-        let thread = thread::Builder::new().name("navgator-apps".to_string());
-        thread.spawn(work).expect("the system starts a thread");
+    fn follow(&self, base: Base) {
+        let last = Arc::clone(&self.last);
+        self.awake.follow("navgator-apps", base, Some(BEAT), move |_| {
+            // Helpers without a window come and go all the time.
+            let now = running().into_iter().filter(|path| listed(path)).collect();
+            last.held().as_ref().is_some_and(|last| *last != now)
+        });
     }
 
-    fn scan(&self, scan: &Scan, sink: Sink<Batch>) {
-        if scan.search.is_some() {
-            return sink.done(Ok(()));
-        }
+    fn shown(&self) {
+        self.awake.shown();
+    }
+
+    fn scan(&self, _: &Scan, sink: Sink<Batch>) {
         let all = bundles();
         let (running, dock) = (running(), dock(&sink.cancel));
+        *self.last.held() = Some(running.iter().filter(|path| listed(path)).cloned().collect());
         let used = last_used(&all, &sink.cancel);
         let mut shelf = Item::new(ItemId::new(SHELF), kind::SHELF, "Apps");
         shelf.about = Some("The apps of this Mac".to_string());
@@ -335,9 +329,7 @@ impl Plugin for Launcher {
             let runs = running.contains(path);
             item_of(path, runs, used, dock.get(path).copied())
         });
-        sink.put(Batch::Put(std::iter::once(shelf).chain(apps).collect()));
-        sink.put(Batch::Complete);
-        sink.done(Ok(()));
+        sink.list(Ok(std::iter::once(shelf).chain(apps).collect()));
     }
 
     fn tabs(&self, item: &Item) -> Vec<Tab> {
@@ -345,7 +337,7 @@ impl Plugin for Launcher {
         let tab = (shelf || bundle_of(item).is_some()).then(|| Tab {
             id: ABOUT.to_string(),
             title: if shelf { "Running" } else { "App" }.to_string(),
-            icon: Some(Icon::Glyph("\u{f0e4}".to_string())),
+            icon: Icon::glyph("\u{f0e4}"),
             rank: 60,
             ..Tab::default()
         });
@@ -366,33 +358,25 @@ impl Plugin for Launcher {
             return Vec::new();
         }
         let runs = item.is(flag::RUNNING);
-        let ranked = |rank: i32, id: &str, label: &str, icon: &str| Action {
-            rank,
-            ..Action::new(id, label, icon)
-        };
         let open = if runs { "Go to" } else { "Open" };
         let mut actions = vec![Action {
             icon: item.icon.clone(),
-            ..ranked(1000, "open", &format!("{open} {}", item.name), "")
+            ..Action::new("open", &format!("{open} {}", item.name), "").rank(1000)
         }];
         if runs {
-            actions.push(ranked(900, "hide", "Hide its windows", "\u{f070}"));
+            actions.push(Action::new("hide", "Hide its windows", "\u{f070}").rank(900));
             // Such an app starts again at once, and nothing else shows files.
             if item.name != "Finder" {
-                actions.push(Action { stay: true, ..ranked(890, "quit", "Quit", "\u{f011}") });
+                actions.push(Action::new("quit", "Quit", "\u{f011}").rank(890).stay());
             }
-            actions.push(Action {
-                stay: true,
-                ..ranked(880, "restart", "Quit and open again", "\u{f021}")
-            });
-            actions.push(Action {
-                stay: true,
-                confirm: Some(format!("End {} at once? What it did not save is lost.", item.name)),
-                ..ranked(500, "kill", "Force quit", "\u{f00d}")
-            });
+            actions
+                .push(Action::new("restart", "Quit and open again", "\u{f021}").rank(880).stay());
+            let lost = format!("End {} at once? What it did not save is lost.", item.name);
+            let kill = Action::new("kill", "Force quit", "\u{f00d}").rank(500);
+            actions.push(kill.stay().confirm(lost));
         }
-        actions.push(ranked(600, "reveal", "Show in Finder", "\u{f07b}"));
-        actions.push(ranked(400, "copy", "Copy path", "\u{f0c5}"));
+        actions.push(Action::new("reveal", "Show in Finder", "\u{f07b}").rank(600));
+        actions.push(Action::new("copy", "Copy path", "\u{f0c5}").rank(400));
         actions
     }
 
@@ -400,7 +384,7 @@ impl Plugin for Launcher {
         let Some((item, path)) = item.and_then(|item| Some((item, bundle_of(item)?))) else {
             return sink.done(Err(Problem::new("This is no app")));
         };
-        sink.done(act(item, path, action).map(|outcome| sink.put(Step::Finished(outcome))));
+        sink.finish(act(item, path, action));
     }
 }
 

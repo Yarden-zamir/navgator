@@ -1,4 +1,4 @@
-//! Tells the host when something changed on the disk.
+//! Hears when something changed on the disk.
 //!
 //! Agents and builds write all the time. Only what can change an item counts:
 //! the files of git, and folders that come and go.
@@ -7,12 +7,8 @@
 
 mod status;
 
-use crate::{folders, git::dirty, paths};
-use navgator_core::{
-    catalog::Catalog,
-    host::{Change, Host},
-    item::ItemId,
-};
+use crate::{git::dirty::Flags, paths};
+use navgator_core::{catalog::Catalog, item::ItemId, plugin::Base};
 use navgator_mac::watch::{last, start, stream, Event, Stream};
 use navgator_product::{flag, kind};
 use std::{
@@ -20,7 +16,7 @@ use std::{
     ffi::OsStr,
     path::{Path, PathBuf},
     sync::{
-        mpsc::{self, RecvTimeoutError, Sender},
+        mpsc::{Receiver, RecvTimeoutError, Sender},
         Arc,
     },
     time::{Duration, Instant},
@@ -40,7 +36,7 @@ const ASKED: Duration = Duration::from_secs(1);
 /// costs nothing, and a whole home folder would have a lot to tell.
 const LATER: Duration = Duration::from_secs(5);
 
-enum News {
+pub enum News {
     Changed(Vec<Event>),
     /// Another config or another list can have other folders.
     Config,
@@ -49,48 +45,56 @@ enum News {
     End,
 }
 
-/// Ends the thread when the host goes and takes its listeners with it.
-struct Bell(Sender<News>);
+/// Wakes the threads, and ends them when the plugin goes with its host.
+pub struct Bell {
+    send: Sender<News>,
+    flags: Arc<Flags>,
+}
 
 impl Bell {
+    pub fn new(send: Sender<News>, flags: Arc<Flags>) -> Self {
+        Self { send, flags }
+    }
+
+    pub fn shown(&self) {
+        self.ring(News::Awake);
+    }
+
+    pub fn listed(&self) {
+        self.ring(News::Config);
+        // Each change of the list can bring a checkout with other files.
+        self.flags.ring();
+    }
+
     fn ring(&self, news: News) {
         // Without the thread nobody watches, and nobody needs the news.
-        let _ = self.0.send(news);
+        let _ = self.send.send(news);
     }
 }
 
 impl Drop for Bell {
     fn drop(&mut self) {
         self.ring(News::End);
+        self.flags.ring();
     }
 }
 
-pub fn follow(host: &Arc<Host>) {
-    let (send, news) = mpsc::channel();
-    let bell = Bell(send.clone());
-    host.on_change(move |change| match change {
-        Change::Config | Change::Catalog => bell.ring(News::Config),
-        Change::Awake => bell.ring(News::Awake),
-        _ => {}
-    });
-    status::follow(host);
-    let mut roots = Roots::of(host);
-    if dirty::flags().event().is_none() {
+pub fn follow(base: Base, flags: Arc<Flags>, send: Sender<News>, news: Receiver<News>) {
+    status::follow(&base, &flags);
+    if flags.event().is_none() {
         // The stream comes a little later, and the next start wants to know
         // where this one began, also when nothing happens until then.
-        dirty::flags().heard(last());
+        flags.heard(last());
     }
-    let host = Arc::downgrade(host);
     let work = move || {
         let start = Instant::now();
+        let mut roots = Roots::of(&base);
         // Also what someone edited since the app ran last.
-        let mut stream = watch(&roots.there, dirty::flags().event(), &send);
+        let mut stream = watch(&roots.there, flags.event(), &send);
         if start.elapsed() > ASKED {
             // The user answered a question of macOS. What was hidden before
             // can be there now, and nobody watched meanwhile.
-            if let Some(host) = host.upgrade() {
-                host.refresh(&[]);
-            }
+            base.refresh();
         }
         let mut waiting = BTreeSet::new();
         let mut due: Option<Instant> = None;
@@ -103,27 +107,26 @@ pub fn follow(host: &Arc<Host>) {
                 Some(until) => news.recv_timeout(until.saturating_duration_since(Instant::now())),
                 None => news.recv().map_err(|_| RecvTimeoutError::Disconnected),
             };
-            let Some(host) = host.upgrade() else { return };
             // Watch other folders, or the same ones that are new on the disk.
             let mut again = false;
             match next {
                 Ok(News::Changed(events)) => {
-                    let catalog = host.catalog();
+                    let catalog = base.catalog();
                     for event in &events {
-                        again |= roots.hear(event, &catalog, &mut waiting);
+                        again |= roots.hear(event, &catalog, &flags, &mut waiting);
                     }
                     // Only now: the next start asks for what came after it.
                     if let Some(id) = events.iter().map(|event| event.id).max() {
-                        dirty::flags().heard(id);
+                        flags.heard(id);
                     }
                     if !waiting.is_empty() && due.is_none() {
                         let soon = Instant::now() + SETTLE;
-                        let gap = if host.is_awake() { GAP } else { REST };
+                        let gap = if base.awake() { GAP } else { REST };
                         due = Some(last.map_or(soon, |last| soon.max(last + gap)));
                     }
                 }
                 Ok(News::Awake) => due = due.map(|due| due.min(Instant::now())),
-                Ok(News::Config) => again = Roots::of(&host) != roots,
+                Ok(News::Config) => again = Roots::of(&base) != roots,
                 Err(RecvTimeoutError::Timeout) => {}
                 Ok(News::End) | Err(RecvTimeoutError::Disconnected) => {
                     drop(stream);
@@ -133,7 +136,7 @@ pub fn follow(host: &Arc<Host>) {
             if due.is_some_and(|due| due <= Instant::now()) {
                 let paths = std::mem::take(&mut waiting).into_iter();
                 let paths = paths.map(|path: PathBuf| path.to_string_lossy().into_owned());
-                host.refresh(&paths.collect::<Vec<_>>());
+                base.changed(&paths.collect::<Vec<_>>());
                 (last, due) = (Some(Instant::now()), None);
             }
             let mut back = false;
@@ -142,12 +145,12 @@ pub fn follow(host: &Arc<Host>) {
                 back = roots.missing.iter().any(|path| path.exists());
             }
             if again || back {
-                roots = Roots::of(&host);
-                stream = watch(&roots.there, dirty::flags().event(), &send);
+                roots = Roots::of(&base);
+                stream = watch(&roots.there, flags.event(), &send);
             }
             if back {
                 // Only a look at everything takes back that it was not there.
-                host.refresh(&[]);
+                base.refresh();
             }
         }
     };
@@ -164,12 +167,9 @@ struct Roots {
 }
 
 impl Roots {
-    fn of(host: &Host) -> Self {
-        let config = host.config();
-        let sources = config.sources.iter();
-        let sources = sources.filter(|source| source.plugin == folders::ID && !source.off);
+    fn of(base: &Base) -> Self {
         let mut roots = Self::default();
-        for source in sources {
+        for source in base.sources() {
             let path = source.options.get("path").and_then(|path| paths::full(path.as_str()?));
             match path.map(|path| paths::real(&path)) {
                 Some(path) if path.is_dir() => roots.there.push(path),
@@ -177,7 +177,7 @@ impl Roots {
                 _ => {}
             }
         }
-        let catalog = host.catalog();
+        let catalog = base.catalog();
         let items = catalog.entries.iter().map(|entry| &entry.item);
         let trees = items.filter(|item| item.kind == kind::WORKTREE && item.is(flag::LOCAL));
         let trees = trees.filter_map(|item| item.path.as_ref()).map(PathBuf::from);
@@ -193,8 +193,14 @@ impl Roots {
 
     /// Remember an edit, and put what the host should look at into `waiting`.
     /// The result says whether the watched folders themselves are in question.
-    fn hear(&self, event: &Event, catalog: &Catalog, waiting: &mut BTreeSet<PathBuf>) -> bool {
-        let (flags, path) = (dirty::flags(), &event.path);
+    fn hear(
+        &self,
+        event: &Event,
+        catalog: &Catalog,
+        flags: &Flags,
+        waiting: &mut BTreeSet<PathBuf>,
+    ) -> bool {
+        let path = &event.path;
         if event.lost && !is_inside(path, catalog) {
             flags.edited_below(path);
             // Look at the whole source again.
@@ -225,7 +231,7 @@ fn near<'a>(path: &'a Path, catalog: &'a Catalog) -> Option<(&'a Path, &'a str)>
     })
 }
 
-fn is_checkout(kind: &str) -> bool {
+fn has_files(kind: &str) -> bool {
     kind == kind::REPO || kind == kind::WORKTREE
 }
 
@@ -239,7 +245,7 @@ fn is_git(part: &OsStr) -> bool {
 fn is_inside(path: &Path, catalog: &Catalog) -> bool {
     // The git folder of a repo knows about worktrees elsewhere.
     !path.iter().any(is_git)
-        && near(path, catalog).is_some_and(|(place, kind)| is_checkout(kind) && place != path)
+        && near(path, catalog).is_some_and(|(place, kind)| has_files(kind) && place != path)
 }
 
 /// The checkout that has other files now. What git or a build writes for
@@ -250,7 +256,7 @@ fn edited(path: &Path, catalog: &Catalog) -> Option<String> {
         return None;
     }
     let (place, kind) = near(path, catalog)?;
-    is_checkout(kind).then(|| place.to_string_lossy().into_owned())
+    has_files(kind).then(|| place.to_string_lossy().into_owned())
 }
 
 /// The path that the folders plugin should look at, when a change there can
@@ -281,7 +287,7 @@ fn relevant(path: &Path, catalog: &Catalog) -> Option<PathBuf> {
     let folder = parts[..at].iter().collect::<PathBuf>();
     match near(&folder, catalog) {
         // A repo that a test or a build made inside a project.
-        Some((place, kind)) if is_checkout(kind) && place != folder => None,
+        Some((place, kind)) if has_files(kind) && place != folder => None,
         _ => Some(folder.join(parts[at])),
     }
 }

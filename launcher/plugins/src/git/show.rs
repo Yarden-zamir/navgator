@@ -11,7 +11,7 @@ use crate::paths;
 use navgator_core::{
     doc::{Block, Doc, Fact, Link, Row, Span, Tone},
     item::ItemId,
-    plugin::{Action, Cancel, Sink},
+    plugin::{Action, Cancel, Out},
     problem::Problem,
 };
 use std::{
@@ -35,7 +35,7 @@ pub fn checkout(
     repo: &Repo,
     checkout: Option<&Checkout>,
     whole: bool,
-    sink: &Sink<Doc>,
+    out: &Out<Doc>,
 ) -> Result<Option<bool>, Problem> {
     let mut page = Page::default();
     page.facts.push(match checkout.map(|one| &one.head) {
@@ -54,10 +54,10 @@ pub fn checkout(
         page.worktrees = worktrees(&found, lost.len());
         linked = found;
     }
-    sink.put(page.doc());
+    out.put(page.doc());
 
     let folder = checkout.map_or(&repo.common, |one| &one.path);
-    let git = Git::at(folder).until(&sink.cancel);
+    let git = Git::at(folder).until(&out.cancel);
     // Each start of git takes a while on a busy Mac, so they run together.
     let (status, sizes) = thread::scope(|scope| {
         let status = scope.spawn(|| {
@@ -70,7 +70,7 @@ pub fn checkout(
             let args = ["diff", "--numstat", "-z", "--no-renames", "HEAD"];
             checkout.and_then(|_| git.read(&args).ok()).unwrap_or_default()
         });
-        let branches = scope.spawn(|| whole.then(|| branches(repo, &linked, &sink.cancel))?);
+        let branches = scope.spawn(|| whole.then(|| branches(repo, &linked, &out.cancel))?);
         page.commits = Some(commits(repo, &git, "HEAD"));
         page.branches = branches.join().expect("no look panics");
         (status.join().expect("no look panics"), sizes.join().expect("no look panics"))
@@ -84,12 +84,12 @@ pub fn checkout(
         page.facts.extend(status.facts(checkout.and_then(Checkout::branch)));
         page.changes = status.lines(&line_counts(&sizes));
     }
-    sink.put(page.doc());
+    out.put(page.doc());
     status.map(|_| dirty)
 }
 
 /// A branch without a checkout.
-pub fn branch(repo: &Repo, name: &str, remote: Option<&str>, sink: &Sink<Doc>) {
+pub fn branch(repo: &Repo, name: &str, remote: Option<&str>, out: &Out<Doc>) {
     let (full, place) = match remote {
         Some(remote) => (remote_ref(remote, name), Fact::new(REMOTE, format!("on {remote}"))),
         None => {
@@ -98,8 +98,8 @@ pub fn branch(repo: &Repo, name: &str, remote: Option<&str>, sink: &Sink<Doc>) {
         }
     };
     let mut page = Page { facts: vec![Fact::new(BRANCH, name), place], ..Page::default() };
-    sink.put(page.doc());
-    let git = Git::at(&repo.common).until(&sink.cancel);
+    out.put(page.doc());
+    let git = Git::at(&repo.common).until(&out.cancel);
     if let Some(base) = default_base(repo) {
         let range = format!("{base}...{full}");
         // Two branches without a common past have no distance.
@@ -109,7 +109,7 @@ pub fn branch(repo: &Repo, name: &str, remote: Option<&str>, sink: &Sink<Doc>) {
         }
     }
     page.commits = Some(commits(repo, &git, &full));
-    sink.put(page.doc());
+    out.put(page.doc());
 }
 
 fn two_numbers(text: &str, between: char) -> Option<(usize, usize)> {
@@ -362,14 +362,14 @@ mod tests {
     use navgator_core::memory::hear;
 
     /// Each state of a preview, as the app gets it.
-    fn docs(show: impl FnOnce(&Sink<Doc>)) -> Vec<String> {
+    fn docs(show: impl FnOnce(&Out<Doc>)) -> Vec<String> {
         let heard = hear(&Cancel::default(), |sink| show(&sink));
         heard.items.iter().map(|doc| serde_json::to_string(doc).expect("JSON")).collect()
     }
 
     fn whole(repo: &Repo) -> Vec<String> {
-        docs(|sink| {
-            checkout(repo, repo.own().as_ref(), true, sink).expect("a preview");
+        docs(|out| {
+            checkout(repo, repo.own().as_ref(), true, out).expect("a preview");
         })
     }
 
@@ -413,7 +413,7 @@ mod tests {
     #[test]
     fn a_branch_shows_how_far_it_is() {
         let at = Project::new();
-        let docs = docs(|sink| branch(&at.repo(), "feat/reef", Some("origin"), sink));
+        let docs = docs(|out| branch(&at.repo(), "feat/reef", Some("origin"), out));
         assert!(docs[1].contains("1 ahead of origin/main"), "{}", docs[1]);
         assert!(docs[1].contains("\"reef\""), "its commit");
     }

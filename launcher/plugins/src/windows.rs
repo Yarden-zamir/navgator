@@ -6,11 +6,11 @@ mod place;
 
 use crate::{
     access::{self, Pair, Value},
-    tools::{item, list, plain, unknown, COMMAND, COMMAND_SIGN},
+    tools::{item, unknown, COMMAND, COMMAND_SIGN},
 };
 use navgator_core::{
     item::{Icon, Item, Tier},
-    plugin::{Action, Batch, Info, Kind, News, Outcome, Plugin, Scan, Sink, Step, Values},
+    plugin::{self, Action, Base, Batch, Info, Kind, Outcome, Plugin, Scan, Sink, Step, Values},
     problem::Problem,
     sync::Held,
 };
@@ -102,7 +102,7 @@ struct Past {
 pub struct Windows {
     settings: Mutex<Settings>,
     past: Mutex<HashMap<u32, Past>>,
-    news: OnceLock<News>,
+    base: OnceLock<Base>,
 }
 
 fn frame_of(window: &Value) -> Option<Frame> {
@@ -246,7 +246,7 @@ impl Plugin for Windows {
             name: "Windows".to_string(),
             about: "Put the front window somewhere, or go to any other one (AXPosition and AXSize, needs Accessibility)".to_string(),
             icon: Icon::glyph("\u{f2d2}"),
-            source: plain(),
+            source: Info::no_options(),
             settings: Some(json!(schemars::schema_for!(Settings))),
             kinds: vec![
                 Kind::new(WINDOW, "Window", "\u{f2d0}"),
@@ -258,35 +258,30 @@ impl Plugin for Windows {
     }
 
     fn configure(&self, settings: &Json) -> Result<(), Problem> {
-        let settings = serde_json::from_value::<Option<Settings>>(settings.clone())
-            .map_err(|error| Problem::new("[plugins.windows] is wrong").because(error))?;
-        *self.settings.held() = settings.unwrap_or_default();
+        *self.settings.held() = plugin::settings::<Settings>(ID, settings)?;
         Ok(())
     }
 
-    fn follow(&self, news: News) {
+    fn follow(&self, base: Base) {
         // Only the app calls this, and once.
-        let _ = self.news.set(news);
+        let _ = self.base.set(base);
     }
 
     fn shown(&self) {
         // Titles change all day, and nobody sees it before now.
-        if let Some(news) = self.news.get() {
-            news.refresh();
+        if let Some(base) = self.base.get() {
+            base.refresh();
         }
     }
 
-    fn scan(&self, scan: &Scan, sink: Sink<Batch>) {
-        if scan.search.is_some() {
-            return sink.done(Ok(()));
-        }
+    fn scan(&self, _: &Scan, sink: Sink<Batch>) {
         let commands = ALL.iter().map(|(id, name, words, sign, _)| {
             let mut item = item(format!("windows:{id}"), COMMAND, name, sign);
             item.facts.insert("holds".to_string(), (*words).to_string());
             item
         });
         let windows = if access::is_allowed(false) { open_windows() } else { Vec::new() };
-        list(commands.chain(windows).collect(), &sink);
+        sink.list(Ok(commands.chain(windows).collect()));
     }
 
     fn actions(&self, item: &Item) -> Vec<Action> {
