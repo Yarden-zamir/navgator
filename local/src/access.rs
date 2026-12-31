@@ -4,8 +4,11 @@
 //! Every question goes to the other app and waits for it, so an app that hangs
 //! gets little time. Without the permission of the user all answers are empty.
 
+// spec: docs/specs/other-apps.md
+
 use navgator_core::problem::Problem;
 use objc2::rc::Retained;
+use objc2_app_kit::NSWorkspace;
 use objc2_foundation::{NSDictionary, NSNumber, NSString};
 use std::{ffi::c_void, ptr};
 
@@ -104,6 +107,33 @@ pub fn role_at(x: f64, y: f64) -> Option<String> {
         (done == DONE && !element.is_null()).then(|| Value(element))
     };
     element?.get("AXRole")?.text()
+}
+
+/// The panel takes the keyboard and not the front, so this is the app of the
+/// user also while they look at the panel.
+pub fn front() -> Option<(i32, Option<String>)> {
+    let app = NSWorkspace::sharedWorkspace().frontmostApplication()?;
+    let bundle = app.bundleURL().and_then(|url| url.path()).map(|path| path.to_string());
+    Some((app.processIdentifier(), bundle))
+}
+
+/// Choose the first entry with one of these names, right below a menu. `None`
+/// when the app has none, or it is off now.
+pub fn choose(pid: i32, names: &[&str]) -> Option<()> {
+    let bar = Value::app(pid)?.get("AXMenuBar")?;
+    for menu in bar.get("AXChildren")?.list().iter().skip(1) {
+        let inside = menu.get("AXChildren").map(|all| all.list()).unwrap_or_default();
+        let entries = inside.iter().filter_map(|menu| menu.get("AXChildren"));
+        for entry in entries.flat_map(|all| all.list()) {
+            let about = entry.all(&["AXTitle", "AXEnabled"]);
+            let title = about.first().and_then(Value::text).unwrap_or_default();
+            if names.contains(&title.trim()) && about.get(1).and_then(Value::yes) == Some(true) {
+                entry.press("AXPress");
+                return Some(());
+            }
+        }
+    }
+    None
 }
 
 /// Something that an app answered: an element of its interface, a text, a list.
@@ -281,6 +311,7 @@ impl Value {
 mod tests {
     use super::*;
 
+    // spec: docs/specs/other-apps.md#2
     /// Nobody has this number, so each question gets no answer.
     #[test]
     fn an_app_that_does_not_answer_is_no_crash() {

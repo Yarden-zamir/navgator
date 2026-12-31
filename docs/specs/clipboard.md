@@ -1,0 +1,20 @@
+---
+state: implemented
+pillars: [1, 6]
+---
+
+# Clipboard
+
+What the user copied, found like everything else.
+
+## Requirements
+
+1. What a password manager marks as secret is never kept, and nothing copied in one. (untested: it needs the clipboard of the user)
+2. Only the user can read the history. It is in the folder of their notes and not in the cache.
+3. What is forgotten is gone from every file, pictures too.
+4. A second copy of the same thing moves it to the front, and it stays one item.
+5. How many, how many pictures and for how long is up to the user. 0 is no limit. What the user keeps never goes.
+6. A copy says what it is: a link, a path, a color, code, a mail address. Each has the actions that fit.
+7. Its previews are private.
+8. The history can be paused, and says so while it is.
+9. The history of Tinycast comes over as a whole, once, and what is there already stays one item.

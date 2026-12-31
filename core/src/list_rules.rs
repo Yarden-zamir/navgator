@@ -183,6 +183,7 @@ mod tests {
         assert_eq!((owner.count, owner.names.len()), (6, 2));
     }
 
+    // spec: docs/specs/list.md#8
     #[test]
     fn the_strongest_reason_says_why_an_item_is_hidden() {
         let mut clone = Item::new(ItemId::path("/c/tide"), kind::REPO, "tide");

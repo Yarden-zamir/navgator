@@ -1,5 +1,7 @@
 //! Hands something to the app that had the keyboard before the panel.
 
+// spec: docs/specs/other-apps.md
+
 use super::panel;
 use navgator_core::{plugin::Hand, problem::Problem};
 use navgator_local::access;

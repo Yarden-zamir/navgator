@@ -204,6 +204,8 @@ mod tests {
         commands
     }
 
+    // spec: docs/specs/forms.md#7
+    // spec: docs/specs/strangers.md#7
     #[test]
     fn typed_text_stays_one_word() {
         let commands = commands();

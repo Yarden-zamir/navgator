@@ -1,6 +1,8 @@
 //! Changes to the `[keys]` of the config: give a key to something, take one
 //! away, and go back to the built-in ones.
 
+// spec: docs/specs/keys.md
+
 pub use crate::command::Bound;
 use crate::command::{Chord, Command, Keymap, Where};
 use std::collections::{BTreeMap, BTreeSet};
@@ -197,6 +199,7 @@ mod tests {
         assert!(!can_unbind(&chord("enter"), &menu) && can_unbind(&chord("ctrl+m"), &menu));
     }
 
+    // spec: docs/specs/keys.md#7
     #[test]
     fn a_key_says_who_loses_it_and_who_stays() {
         let command = Bound::Command;
@@ -225,6 +228,7 @@ mod tests {
         assert!(keys.is_empty(), "{keys:?}");
     }
 
+    // spec: docs/specs/keys.md#7
     #[test]
     fn a_keystroke_counts_under_each_of_its_names() {
         let off = Keys::from([("cmd+shift+=".to_string(), OFF.to_string())]);

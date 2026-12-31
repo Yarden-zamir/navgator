@@ -121,6 +121,7 @@ fn an_app_has_its_icon() {
     }
 }
 
+// spec: docs/specs/look.md#1
 #[test]
 fn the_next_best_waits_only_for_near_pictures() {
     let room = Room::new();
@@ -134,6 +135,7 @@ fn the_next_best_waits_only_for_near_pictures() {
     assert!(room.icons.get(&near, 32).is_some(), "there is no logo");
 }
 
+// spec: docs/specs/look.md#1
 #[test]
 fn an_item_prefers_its_own_logo_to_the_avatar_of_its_owner() {
     let avatar = "https://avatars.githubusercontent.com/u/1?v=4".to_string();
@@ -189,6 +191,7 @@ fn a_black_logo_says_so() {
     }
 }
 
+// spec: docs/specs/strangers.md#4
 #[test]
 fn a_text_shows_only_files_of_its_own_folder() {
     let room = Room::new();
@@ -209,6 +212,7 @@ fn a_text_shows_only_files_of_its_own_folder() {
     }
 }
 
+// spec: docs/specs/strangers.md#5
 #[test]
 fn a_pipe_or_a_huge_file_is_no_picture() {
     let room = Arc::new(Room::new());

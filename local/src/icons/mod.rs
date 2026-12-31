@@ -5,6 +5,8 @@
 //! slow part in the background. The cache folder keeps each picture at the size
 //! in which it shows.
 
+// spec: docs/specs/look.md
+
 mod fetch;
 mod picture;
 mod project;

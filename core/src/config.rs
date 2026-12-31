@@ -1,5 +1,7 @@
 //! The config file. Each part has a default that works without a file.
 
+// spec: docs/specs/settings.md
+
 use crate::{
     command::{Command, Keymap},
     item::{Icon, Item},
@@ -567,6 +569,7 @@ pub fn icon(text: &str) -> Icon {
 mod tests {
     use super::*;
 
+    // spec: docs/specs/previews.md#4
     #[test]
     fn previews_have_two_rows_and_an_order() {
         let list = |text: &str| text.split_whitespace().map(str::to_string).collect::<Vec<_>>();
@@ -585,6 +588,7 @@ mod tests {
         assert_eq!(["hub", "readme", "new"].map(|key| rows.place(key)), [Some(0), Some(2), None]);
     }
 
+    // spec: docs/specs/settings.md#1
     #[test]
     fn a_part_that_is_not_there_has_its_default() {
         let config = Config::default();
@@ -599,6 +603,7 @@ mod tests {
         assert_eq!(own.rules, config.rules);
     }
 
+    // spec: docs/specs/settings.md#2
     #[test]
     fn mistakes_say_where_they_are() {
         for (text, part) in [
@@ -612,6 +617,7 @@ mod tests {
         }
     }
 
+    // spec: docs/specs/settings.md#2
     #[test]
     fn a_text_size_that_nobody_can_read_keeps_the_rest() {
         for (size, used) in

@@ -1,5 +1,10 @@
 # AGENTS.md
 
+Read [the pillars](docs/pillars.md) first. They decide what a spec does not. Then read [the specs](docs/specs/README.md) of what you change, and [the architecture](docs/architecture.md) for where it goes.
+
+- Each spec is bound to its code and its tests by lines such as `// spec: docs/specs/list.md#7`. `rg 'docs/specs/list.md'` finds them all. Change what they do, and the spec changes in the same commit. If the spec is right, fix the code.
+- New behavior comes with its requirement and the test that proves it. `cargo test -p navgator-core --test specs` checks both.
+
 - `core/` holds what navgator is about, without the outside world: items in a tree, the query language, ranking, rules, commands with their keys, themes, the plugin contract and the host. It builds for wasm32: no threads, files, processes or clocks.
 - `local/` holds the plugins that touch this Mac, one module each. A plugin knows no other plugin.
 - `app/` is the app: a macOS panel, and the same app in a browser page. It talks to `core::host::Host` only and knows no plugin. Everything outside `app/src/platform/macos` builds for wasm32.
@@ -14,5 +19,5 @@
 - The website: `scripts/build-site.sh`, then `node scripts/site-check.mjs <folder with playwright-core> [folder for screenshots]`. After a change of the look, make its pictures again with `scripts/site-shots.mjs`. Every claim on it must be true, and it asks no other site for anything.
 - A `!` in the subject of any commit of a merge makes a major release. Use it only when a config, a plugin or a call of the command that worked breaks. The crates are not published, so a changed function is internal.
 - A new built-in feature shows in the demo when a plugin of `demo/src/page/` has data for it.
-- Follow `docs/design.md` and `docs/plugins.md`.
+- How to write a plugin is in `docs/plugins.md`.
 - When asked to build this repo, default to `cargo build --release` unless a debug build is explicitly requested.

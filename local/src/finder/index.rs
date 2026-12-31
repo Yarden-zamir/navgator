@@ -442,6 +442,7 @@ mod tests {
         found.map(|(path, _)| path.to_string_lossy().into_owned()).collect()
     }
 
+    // spec: docs/specs/files.md#2,4
     #[test]
     fn a_word_finds_names_and_the_newest_folder_is_first() {
         let list = list();
@@ -453,6 +454,7 @@ mod tests {
         assert!(found(view, &[], &["txt"]).is_empty());
     }
 
+    // spec: docs/specs/files.md#6
     #[test]
     fn a_word_can_be_in_a_folder_above() {
         let list = list();
@@ -460,6 +462,7 @@ mod tests {
         assert!(found(list.view(), &["docs", "txt"], &[]).is_empty());
     }
 
+    // spec: docs/specs/files.md#11
     #[test]
     fn a_saved_list_is_the_same_and_a_damaged_one_is_none() {
         let folder = tempfile::tempdir().unwrap();

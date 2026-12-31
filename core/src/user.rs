@@ -237,6 +237,7 @@ mod tests {
     use super::*;
     use crate::{memory::Memory, world::Place};
 
+    // spec: docs/specs/forms.md#7
     #[test]
     fn texts_take_the_values_of_the_item() {
         let mut item = Item::new(ItemId::path("/c/tide"), "repo", "tide");

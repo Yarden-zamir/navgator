@@ -1,11 +1,12 @@
 //! What a mouse, a trackpad and the keys above the numbers can do, for any key
 //! or gesture: the context menu, back and forward, Mission Control, the music.
 
+// spec: docs/specs/other-apps.md
+
 use crate::{
-    access, menus,
+    access,
     strike::{self, Button, Media},
     tools::{item, list, plain, unknown, COMMAND, COMMAND_SIGN},
-    windows::front,
 };
 use navgator_core::{
     item::{Icon, Item, Tier},
@@ -122,7 +123,7 @@ impl Plugin for Pointer {
             match how {
                 How::Click(button) => strike::click(*button),
                 How::Go(names, button) => {
-                    let done = front().and_then(|(pid, _)| menus::choose(pid, names));
+                    let done = access::front().and_then(|(pid, _)| access::choose(pid, names));
                     if done.is_none() {
                         strike::click(*button);
                     }

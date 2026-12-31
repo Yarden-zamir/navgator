@@ -1,5 +1,7 @@
 //! Everything there is, merged and ruled: what the front end lists.
 
+// spec: docs/specs/items.md
+
 use crate::{
     config::{self, Arrangement, Rule},
     item::{add_new, Item, ItemId, Tier},
@@ -347,6 +349,7 @@ mod tests {
         build(found.iter().map(|(source, item)| (source.as_str(), *item)), marks, rules, 0)
     }
 
+    // spec: docs/specs/items.md#2
     #[test]
     fn a_clone_and_its_page_become_one() {
         let mut page = item("web:tide", "", Tier::Mine, "git:tide");
@@ -372,6 +375,7 @@ mod tests {
         assert_eq!(get(4).item.above, ["tide"]);
     }
 
+    // spec: docs/specs/items.md#2
     #[test]
     fn the_nearest_of_two_pages_keeps_its_id() {
         let page = |id, tier| item(id, "", tier, "git:tide");
@@ -390,6 +394,7 @@ mod tests {
         assert_eq!(catalog.at(&items[1].id), catalog.at(&items[2].id));
     }
 
+    // spec: docs/specs/items.md#3
     #[test]
     fn a_circle_of_parents_ends() {
         let item = |id, parent| item(id, parent, Tier::Here, "");
@@ -397,6 +402,7 @@ mod tests {
         assert_eq!(list(&items, &Marks::new(), &[]).roots.len(), 2);
     }
 
+    // spec: docs/specs/items.md#11
     #[test]
     fn the_user_wins_over_the_rules() {
         let near = item("disk:tide", "", Tier::Here, "git:tide");

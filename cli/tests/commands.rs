@@ -116,6 +116,7 @@ const CONFIG: &str = "config/config.toml";
 const MAIN: &str = "config/plugins/acorn/main.rb";
 const MANIFEST: &str = "config/plugins/acorn/plugin.toml";
 
+// spec: docs/specs/command-line.md#5
 #[test]
 fn config_edits_preserve_comments_and_defaults() {
     let h = Home::new();
@@ -149,6 +150,7 @@ fn config_edits_preserve_comments_and_defaults() {
     assert!(text.contains("size = 12") && text.contains("# keep"), "{text}");
 }
 
+// spec: docs/specs/settings.md#12
 #[test]
 fn a_config_that_cannot_be_read_makes_way_for_a_new_one() {
     for old in [&b"[paths]\nindex_folders = [\"/code\"]\n"[..], b"\xff\xfe\x80"] {
@@ -162,6 +164,7 @@ fn a_config_that_cannot_be_read_makes_way_for_a_new_one() {
     }
 }
 
+// spec: docs/specs/command-line.md#5
 #[test]
 fn config_edits_of_two_programs_add_up() {
     let edit = |args: &str, kept: &str| {
@@ -189,6 +192,7 @@ fn config_edits_of_two_programs_add_up() {
     });
 }
 
+// spec: docs/specs/command-line.md#3
 #[test]
 fn scaffold_scan_mark_and_run() {
     let h = Home::new();
@@ -228,6 +232,7 @@ fn scaffold_scan_mark_and_run() {
     assert_eq!(h.read("user/marks.json"), "broken");
 }
 
+// spec: docs/specs/command-line.md#6
 #[test]
 fn the_app_answers_the_shell() {
     let h = Home::new();
@@ -264,6 +269,7 @@ fn the_app_answers_the_shell() {
     assert_eq!(app.join().unwrap(), asked);
 }
 
+// spec: docs/specs/command-line.md#4
 #[test]
 fn words_that_look_like_options_stay_words() {
     let h = Home::new();
@@ -327,6 +333,8 @@ fn fleet_never_uses_real_ssh() {
     assert_eq!(h.json("show ssh:lantern")["facts"]["environment"], "dev");
 }
 
+// spec: docs/specs/command-line.md#7
+// spec: docs/specs/plugins.md#7
 #[test]
 fn source_options_reach_the_program_and_a_crash_keeps_the_list() {
     let h = Home::new();
@@ -367,6 +375,7 @@ fn checking_and_listing_read_only_the_manifest() {
     assert!(plugin["problem"]["cause"].as_str().unwrap().contains("timout_ms"));
 }
 
+// spec: docs/specs/checkouts.md#1
 #[test]
 fn a_new_user_makes_a_worktree_of_a_plain_clone() {
     let h = Home::new();
@@ -418,6 +427,7 @@ STDIN.reopen(IO.popen(["printf", "%s", line]))
 
 const TARGET: &str = "fields = [{ id = \"target\", label = \"Target\" }]";
 
+// spec: docs/specs/command-line.md#3
 #[test]
 fn a_yes_answers_only_the_question_of_the_action_that_was_started() {
     let ask = |what: &str| format!("confirm = \"Do {what}?\"\n{TARGET}");
@@ -437,6 +447,7 @@ fn a_yes_answers_only_the_question_of_the_action_that_was_started() {
     assert_eq!(h.read("ones"), "1");
 }
 
+// spec: docs/specs/actions.md#6
 #[test]
 fn the_next_action_gets_only_what_was_handed_over() {
     let h = chain(TARGET, TARGET);
@@ -449,6 +460,7 @@ fn the_next_action_gets_only_what_was_handed_over() {
     }
 }
 
+// spec: docs/specs/command-line.md#1
 /// A pull request stands on the line of its worktree in the app. A script asks
 /// for it alone, by the name of a view.
 #[test]
@@ -475,6 +487,7 @@ fn a_view_lists_what_is_in_it_and_nothing_around_it() {
     assert!(ids("list view:nobody-knows --json").is_empty());
 }
 
+// spec: docs/specs/command-line.md#2
 #[test]
 fn text_never_shows_the_id_of_something_else() {
     let h = Home::new();
@@ -501,6 +514,7 @@ fn text_never_shows_the_id_of_something_else() {
     assert!(h.ok("list --tsv").contains("acorn:c\trepo\tOdd one"));
 }
 
+// spec: docs/specs/command-line.md#6
 /// The app can end while it reads the question. That is no reader that left.
 #[test]
 fn an_app_that_ends_in_the_middle_is_named() {
@@ -513,6 +527,7 @@ fn an_app_that_ends_in_the_middle_is_named() {
     assert!(!out.status.success() && !said(&out).trim().is_empty(), "{}", said(&out));
 }
 
+// spec: docs/specs/command-line.md#8
 #[test]
 fn a_reader_that_left_is_no_crash() {
     let h = Home::new();

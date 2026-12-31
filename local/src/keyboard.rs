@@ -10,6 +10,8 @@
 //! connection of a keyboard empties the table, and then navgator writes it
 //! again.
 
+// spec: docs/specs/shortcuts.md
+
 use crate::{run, tools::plain};
 use navgator_core::{
     item::Icon,
@@ -464,6 +466,7 @@ mod tests {
         assert_eq!(names.len(), NAMED.len());
     }
 
+    // spec: docs/specs/shortcuts.md#11
     #[test]
     fn two_keys_can_change_places_on_one_keyboard() {
         let tables = of("all = [\"fn > left-cmd\", \"caps-lock > escape\"]\n\
@@ -476,6 +479,7 @@ mod tests {
         assert_eq!(tables.built_in[&caps], KEYS | 0x35);
     }
 
+    // spec: docs/specs/shortcuts.md#14
     #[test]
     fn a_mistake_is_named_and_changes_nothing() {
         for (text, part) in [
@@ -493,6 +497,7 @@ mod tests {
         assert_eq!(*keyboard.wanted.held(), before);
     }
 
+    // spec: docs/specs/shortcuts.md#12
     #[test]
     fn what_other_programs_wrote_stays() {
         let (now, before) = (Table::from([(1, 2), (3, 4), (5, 6)]), Table::from([(1, 2), (5, 9)]));
@@ -502,6 +507,7 @@ mod tests {
         assert_eq!(merged(&table, &Table::from([(7, 8)]), &Table::new()).len(), 2);
     }
 
+    // spec: docs/specs/shortcuts.md#11
     #[test]
     fn the_order_names_one_keyboard() {
         let marks = BTreeMap::from([("VendorID", 7), ("ProductID", 9)]);

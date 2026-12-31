@@ -1,5 +1,7 @@
 //! Threads, clock and files of this Mac.
 
+// spec: docs/specs/user-data.md
+
 use crate::{files::paths, run};
 use navgator_core::{
     plugin::Cancel,
@@ -386,6 +388,7 @@ mod tests {
 
     const CONFIG: &str = "config/config.toml";
 
+    // spec: docs/specs/user-data.md#7
     #[test]
     fn files_come_back_and_a_link_stays() {
         let home = Home::new();
@@ -418,6 +421,7 @@ mod tests {
         assert_eq!(home.read(Place::Config, "config.toml").as_deref(), Some("mine"));
     }
 
+    // spec: docs/specs/user-data.md#1
     #[test]
     fn the_cache_goes_and_the_rest_stays() {
         let home = Home::new();
@@ -450,6 +454,7 @@ mod tests {
         assert!(Path::new(&path).is_dir());
     }
 
+    // spec: docs/specs/user-data.md#4
     #[test]
     fn changes_of_two_programs_add_up() {
         let home = Home::new();
@@ -471,6 +476,7 @@ mod tests {
         assert_eq!(home.read(Place::User, "count").as_deref(), Some("200"));
     }
 
+    // spec: docs/specs/user-data.md#6
     #[test]
     fn others_on_this_mac_cannot_look() {
         let home = Home::new();

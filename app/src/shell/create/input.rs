@@ -132,6 +132,7 @@ mod tests {
     use super::*;
     use InputKind::{Branch, Issue, Name, Pull, Repo, Url};
 
+    // spec: docs/specs/forms.md#5
     #[test]
     fn a_text_is_what_it_looks_like_and_finds_its_creator() {
         let creator = |id: &str, takes: &[InputKind]| {

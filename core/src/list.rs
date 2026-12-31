@@ -1,6 +1,8 @@
 //! The rows of the list: which items show, in which order, how deep, and what
 //! is folded. The front end keeps an [`Ask`] and draws a [`View`].
 
+// spec: docs/specs/list.md
+
 use crate::{
     catalog::Catalog,
     config::Sort,

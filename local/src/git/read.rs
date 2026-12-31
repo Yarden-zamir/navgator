@@ -625,6 +625,7 @@ mod tests {
         }
     }
 
+    // spec: docs/specs/checkouts.md#11
     #[test]
     fn worktrees_are_found_wherever_they_are() {
         let at = Project::new();

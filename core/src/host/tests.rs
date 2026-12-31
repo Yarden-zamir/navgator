@@ -177,6 +177,21 @@ fn news(host: &Host) -> Arc<Mutex<Vec<Change>>> {
     heard
 }
 
+// spec: docs/specs/freshness.md#1
+#[test]
+fn the_list_is_there_before_anyone_looks() {
+    let scene = Scene::new(ONE, [fake("fake", &["reef", "tide"])]);
+    scene.fakes[0].looks();
+    let host = scene.again();
+    let names = |host: &Host| {
+        let catalog = host.catalog();
+        catalog.entries.iter().map(|entry| entry.item.name.clone()).collect::<Vec<_>>()
+    };
+    assert_eq!(names(&host), names(&scene.host));
+    assert_eq!((names(&host).len(), scene.fakes[0].looks()), (2, 0));
+}
+
+// spec: docs/specs/freshness.md#2
 #[test]
 fn a_look_that_fails_loses_nothing() {
     let scene = Scene::new(ONE, [fake("fake", &["reef", "tide"])]);
@@ -210,6 +225,7 @@ fn a_look_that_fails_loses_nothing() {
     assert_eq!(host.catalog().version, version, "no news, no change");
 }
 
+// spec: docs/specs/freshness.md#2
 #[test]
 fn what_a_look_could_not_see_stays() {
     let scene = Scene::new(ONE, [waiting()]);
@@ -229,6 +245,7 @@ fn what_a_look_could_not_see_stays() {
     assert_eq!(look(vec![seen()]), ["a"]);
 }
 
+// spec: docs/specs/freshness.md#3
 #[test]
 fn a_stopped_look_changes_nothing_any_more() {
     let scene = Scene::new(ONE, [waiting()]);
@@ -244,6 +261,7 @@ fn a_stopped_look_changes_nothing_any_more() {
     assert!(scene.host.catalog().sources[0].loading);
 }
 
+// spec: docs/specs/user-data.md#4
 #[test]
 fn two_programs_keep_the_marks_of_each_other() {
     let scene = Scene::new(ONE, [fake("fake", &["reef", "tide"])]);
@@ -258,6 +276,7 @@ fn two_programs_keep_the_marks_of_each_other() {
     assert_eq!(Some(next.catalog().get(&id("reef")).expect("reef").item.tags.clone()), tags);
 }
 
+// spec: docs/specs/user-data.md#5
 #[test]
 fn marks_that_nobody_can_read_stay_and_someone_hears_of_it() {
     let scene = Scene::new(ONE, [fake("fake", &["reef"])]);
@@ -272,6 +291,7 @@ fn marks_that_nobody_can_read_stay_and_someone_hears_of_it() {
     assert_eq!(host.marked(&id("reef")), Mark::default(), "nothing changed");
 }
 
+// spec: docs/specs/user-data.md#2,3
 #[test]
 fn a_note_stays_when_the_clone_comes_and_goes() {
     let scene = Scene::new(ONE, [waiting()]);
@@ -295,6 +315,7 @@ fn a_note_stays_when_the_clone_comes_and_goes() {
     assert_eq!((shown(&page.id), host.marked(&page.id).opened), (note, Some(NOW)));
 }
 
+// spec: docs/specs/search.md#11
 #[test]
 fn a_live_search_joins_and_leaves() {
     let scene = Scene::new(ONE, [fake("fake", &["reef"])]);
@@ -332,6 +353,7 @@ fn a_world_may_run_each_job_at_once() {
     assert!(names(&host).is_empty());
 }
 
+// spec: docs/specs/search.md#10
 #[test]
 fn only_a_near_source_is_always_asked() {
     let mut near = fake("near", &["shell"]);
@@ -364,6 +386,8 @@ fn a_far_find_leaves_when_only_near_sources_are_asked() {
     assert_eq!(scene.names(), ["reef"]);
 }
 
+// spec: docs/specs/clipboard.md#7
+// spec: docs/specs/previews.md#9
 #[test]
 fn a_private_preview_never_reaches_the_disk() {
     let mut private = fake("private", &["shell"]);
@@ -403,6 +427,7 @@ fn an_opened_branch_does_not_outlive_its_use() {
     assert_eq!(after(), ["tide"], "its repo is gone");
 }
 
+// spec: docs/specs/previews.md#5
 #[test]
 fn the_closest_level_says_which_previews_show() {
     let scene = Scene::new(ONE, [fake("fake", &["reef", "tide"])]);
@@ -427,6 +452,7 @@ fn the_closest_level_says_which_previews_show() {
     assert_eq!((level(&tide), shown()), (Level::All, [1, 1]));
 }
 
+// spec: docs/specs/previews.md#1
 #[test]
 fn a_preview_shows_what_it_knew_first() {
     let scene = Scene::new(ONE, [fake("fake", &["reef"])]);
@@ -459,6 +485,7 @@ fn a_preview_shows_what_it_knew_first() {
     assert!(look(&[]).eq([]), "what is gone does not come back");
 }
 
+// spec: docs/specs/actions.md#5
 #[test]
 fn a_short_action_gets_its_fields() {
     let scene = Scene::new(ONE, [fake("fake", &["reef"])]);
@@ -470,6 +497,7 @@ fn a_short_action_gets_its_fields() {
     assert!(scene.host.complete(None, &short("other")).is_none());
 }
 
+// spec: docs/specs/freshness.md#12
 #[test]
 fn only_a_new_source_is_looked_at() {
     let scene = Scene::new(ONE, [fake("fake", &["reef"])]);
@@ -489,6 +517,7 @@ fn only_a_new_source_is_looked_at() {
     assert_eq!(scene.names(), ["reef"], "a bad config changes nothing");
 }
 
+// spec: docs/specs/settings.md#7
 #[test]
 fn a_source_on_trial_changes_nothing() {
     let scene = Scene::new("sources = []\n", [fake("fake", &["reef", "tide"])]);
@@ -503,6 +532,7 @@ fn a_source_on_trial_changes_nothing() {
     assert!(scene.fakes[0].looks.held()[0].trial);
 }
 
+// spec: docs/specs/plugins.md#10
 #[test]
 fn a_plugin_from_a_folder_can_change() {
     let from_folder = |name| {
@@ -531,6 +561,7 @@ fn a_cleared_cache_fills_again() {
     assert_eq!(saved(), 1);
 }
 
+// spec: docs/specs/actions.md#1
 #[test]
 fn the_user_hides_and_moves_actions() {
     let own = "[action_overrides.\"fake:first\"]\nhide = true\n\
@@ -545,6 +576,8 @@ fn the_user_hides_and_moves_actions() {
         .eq([("next", false), ("first", true)]));
 }
 
+// spec: docs/specs/actions.md#11
+// spec: docs/specs/plugins.md#12
 #[test]
 fn actions_follow_what_a_plugin_looks_up_in_a_job() {
     let scene = Scene::new("sources = []\n", [fake("fake", &["reef"])]);
@@ -590,6 +623,7 @@ fn sources_do_not_mix_when_the_config_changes_during_a_look() {
     assert_eq!(names(&scene.again()), ["c", "b"], "the cache does not mix them");
 }
 
+// spec: docs/specs/actions.md#5
 #[test]
 fn a_recipe_without_a_value_runs_nothing() {
     let config = "[[create]]\nid = \"r\"\nlabel = \"R\"\nrun = [\"tool\", \"{path}\"]\n";
@@ -662,6 +696,7 @@ fn only_those_who_live_from_files_hear_of_the_disk() {
     assert_eq!(looks(), [0, 0, 1]);
 }
 
+// spec: docs/specs/settings.md#12
 #[test]
 fn an_old_config_has_a_way_out() {
     let old = "[paths]\nindex_folders = [\"/code\"]\n[actions]\ninclude_defaults = true\n";
@@ -678,6 +713,7 @@ fn an_old_config_has_a_way_out() {
     scene.host.set_config("look.size", &json!(20)).expect("settings work again");
 }
 
+// spec: docs/specs/actions.md#7
 #[test]
 fn a_stopped_run_that_finished_says_so() {
     let scene = Scene::new("sources = []\n", [fake("fake", &["reef"])]);
@@ -760,6 +796,7 @@ fn desk() -> (Arc<Memory>, Arc<Host>) {
     (Arc::clone(&world), Host::start(world, vec![Arc::new(Desk)]))
 }
 
+// spec: docs/specs/actions.md#2
 #[test]
 fn what_opens_a_folder_opens_what_can_get_one() {
     let (_, host) = desk();
@@ -781,6 +818,7 @@ fn what_opens_a_folder_opens_what_can_get_one() {
     assert_eq!(host.actions(&nowhere).len(), 1, "it hangs on nothing");
 }
 
+// spec: docs/specs/previews.md#7
 #[test]
 fn items_of_a_preview_are_real_ones() {
     let (_, host) = desk();
@@ -797,6 +835,7 @@ fn items_of_a_preview_are_real_ones() {
     assert_eq!(host.kind("tide").name, "Tide");
 }
 
+// spec: docs/specs/plugins.md#6
 #[test]
 fn a_plugin_that_is_off_does_nothing() {
     let (_, host) = desk();

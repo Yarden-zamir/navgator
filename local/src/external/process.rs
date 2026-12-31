@@ -1,5 +1,7 @@
 //! One question to the program of a plugin. The runner keeps the time limit,
 //! also when the program reads nothing or leaves a helper behind.
+
+// spec: docs/specs/plugins.md
 use super::External;
 use crate::run::{End, Task};
 use navgator_core::{

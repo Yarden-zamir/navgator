@@ -226,6 +226,7 @@ fn shell_quote(value: &str) -> String {
 mod tests {
     use super::*;
 
+    // spec: docs/specs/strangers.md#7
     #[test]
     fn terminal_scripts_quote_every_part() {
         let text = script("claude", &["it's", "$(rm -rf x)"].map(str::to_string), Some("/tmp/a b"));

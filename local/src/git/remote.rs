@@ -77,6 +77,7 @@ fn web(branch: &str) -> String {
 mod tests {
     use super::*;
 
+    // spec: docs/specs/checkouts.md#12
     #[test]
     fn one_repo_has_one_name() {
         for url in [

@@ -176,6 +176,7 @@ mod tests {
     use super::*;
     use navgator_core::config::Config;
 
+    // spec: docs/specs/settings.md#8
     #[test]
     fn the_forms_know_every_key_of_the_config() {
         let schema = Config::json_schema();

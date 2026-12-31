@@ -409,6 +409,7 @@ mod tests {
         fault.problem.cause.as_deref().unwrap_or_default()
     }
 
+    // spec: docs/specs/freshness.md#9
     #[test]
     fn an_answer_that_did_not_change_is_not_sent_again() {
         let room = Room::new();
@@ -426,6 +427,7 @@ mod tests {
         assert!(is_young());
     }
 
+    // spec: docs/specs/freshness.md#10
     #[test]
     fn after_the_limit_nothing_is_asked_until_it_ends() {
         let room = Room::new();

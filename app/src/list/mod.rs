@@ -1,5 +1,7 @@
 //! The left pane: the search box and the tree of items below it.
 
+// spec: docs/specs/list.md
+
 mod draw;
 pub mod edit;
 

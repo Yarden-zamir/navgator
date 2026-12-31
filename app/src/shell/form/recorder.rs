@@ -179,6 +179,7 @@ pub fn waiting(ui: &Ui) -> Div {
 mod tests {
     use super::refused;
 
+    // spec: docs/specs/keys.md#8
     #[test]
     fn keys_that_text_and_menus_need_stay_free() {
         for (key, bad) in [

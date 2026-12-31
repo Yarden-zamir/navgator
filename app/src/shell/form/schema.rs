@@ -194,6 +194,7 @@ pub fn plans(schema: &Value) -> Vec<Plan> {
 mod tests {
     use super::*;
 
+    // spec: docs/specs/forms.md#6
     #[test]
     fn a_schema_becomes_fields() {
         let layout = json!({ "$ref": "#/definitions/Layout" });
@@ -265,6 +266,7 @@ mod tests {
     /// The real ones. A new kind of schema must not end as a blank text field
     /// that nobody looks at.
     #[cfg(target_os = "macos")]
+    // spec: docs/specs/forms.md#6
     #[test]
     fn every_built_in_schema_has_its_fields() {
         let world = std::sync::Arc::new(navgator_local::world::Mac::new());

@@ -238,6 +238,7 @@ mod tests {
         Repo::read(&node(about)).expect("a repo")
     }
 
+    // spec: docs/specs/items.md#1
     #[test]
     fn a_repo_becomes_an_item() {
         let item = repo("Ada/Tidepool 2026-12-20").item(&me(), false);
@@ -256,6 +257,7 @@ mod tests {
         assert!(Repo::read(&json!({"name": "no owner"})).is_none());
     }
 
+    // spec: docs/specs/strangers.md#1
     #[test]
     fn a_fork_brings_the_website_and_the_pushes_of_a_stranger() {
         let look = |about: &str, fork: bool| {
@@ -268,6 +270,7 @@ mod tests {
         assert_eq!(look("ferry/reef 2025-02-01", false), (false, false));
     }
 
+    // spec: docs/specs/items.md#2
     #[test]
     fn near_things_have_a_lower_tier() {
         for (owner, contributed, tier) in [

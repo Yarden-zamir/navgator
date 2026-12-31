@@ -1,5 +1,7 @@
 //! The frame of the panel: on which screen it is, and whether it shows.
 
+// spec: docs/specs/panel.md
+
 use super::input;
 use gpui::{App, Window};
 use objc2::{rc::Retained, MainThreadMarker};
@@ -117,6 +119,7 @@ pub fn hide(window: &Window) {
 mod tests {
     use super::*;
 
+    // spec: docs/specs/panel.md#1
     #[test]
     fn the_panel_fills_its_screen_below_a_notch() {
         let screen = NSRect::new(NSPoint::new(100., 50.), NSSize::new(1000., 600.));

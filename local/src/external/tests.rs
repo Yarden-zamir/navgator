@@ -74,6 +74,7 @@ fn until(what: &str, done: impl Fn() -> bool) {
     }
 }
 
+// spec: docs/specs/plugins.md#7
 #[test]
 fn a_scan_that_fails_brings_nothing_and_says_why() {
     for end in ["echo invalid", "exit 9", r#"echo '{"failed":{"title":"offline"}}'"#] {
@@ -93,6 +94,7 @@ fn a_scan_that_fails_brings_nothing_and_says_why() {
     assert!(size > 100 && size < 10_000, "{size} bytes");
 }
 
+// spec: docs/specs/plugins.md#8
 #[test]
 fn timeout_and_cancel_stop_descendants() {
     for cancel in [true, false] {
@@ -120,6 +122,7 @@ fn timeout_and_cancel_stop_descendants() {
     }
 }
 
+// spec: docs/specs/plugins.md#8
 #[test]
 fn a_helper_that_stays_holds_up_nobody() {
     // It keeps the output of the program open. The last line needs no end.
@@ -159,6 +162,7 @@ while ! test -f seen; do sleep 0.02; done"#,
     assert_eq!(action.plugin, "acorn");
 }
 
+// spec: docs/specs/plugins.md#1
 #[test]
 fn declarations_are_per_item_and_never_execute_the_program() {
     let acorn = Acorn::new("touch ran");
@@ -201,6 +205,7 @@ fields = [{ id = "branch", label = "Branch", required = true }]
     assert!(External::load(acorn.0.path()).err().unwrap().to_string().contains("77"));
 }
 
+// spec: docs/specs/plugins.md#9
 #[test]
 fn a_mistake_in_a_manifest_stays_visible() {
     let root = tempdir().unwrap();

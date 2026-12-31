@@ -9,6 +9,7 @@ use std::os::unix::fs::{symlink, PermissionsExt};
 const REEF: &str = "refs/heads/feat/reef";
 const PULL: &str = "refs/pull/7/head";
 
+// spec: docs/specs/checkouts.md#1
 #[test]
 fn a_clone_and_a_bare_repo_can_do_the_same() {
     let desk = Desk::new();
@@ -55,6 +56,7 @@ fn a_clone_and_a_bare_repo_can_do_the_same() {
     }
 }
 
+// spec: docs/specs/checkouts.md#9
 #[test]
 fn it_works_without_a_network_and_says_what_it_cannot_do() {
     let at = Project::new();
@@ -70,6 +72,7 @@ fn it_works_without_a_network_and_says_what_it_cannot_do() {
     assert!(wrong(&at.desk.path("empty"), "x").contains("no commit yet"));
 }
 
+// spec: docs/specs/checkouts.md#6
 #[test]
 fn a_failure_leaves_no_trace() {
     let at = Project::new();
@@ -103,6 +106,7 @@ fn a_program_can_make_the_worktrees() {
     }
 }
 
+// spec: docs/specs/checkouts.md#5
 #[test]
 fn a_switch_never_overwrites_a_change() {
     let at = Project::new();
@@ -125,6 +129,7 @@ fn a_switch_never_overwrites_a_change() {
     assert_eq!(at.desk.read(&file), "reef");
 }
 
+// spec: docs/specs/checkouts.md#2
 #[test]
 fn nothing_goes_that_is_only_here() {
     let at = Project::new();
@@ -183,6 +188,7 @@ fn nothing_goes_that_is_only_here() {
     assert!(!tree.exists() && shared.exists());
 }
 
+// spec: docs/specs/checkouts.md#2
 #[test]
 fn a_yes_counts_for_one_worktree_and_these_files() {
     let at = Project::new();
@@ -213,6 +219,7 @@ fn a_yes_counts_for_one_worktree_and_these_files() {
     assert!(!one.exists());
 }
 
+// spec: docs/specs/checkouts.md#2
 #[test]
 fn a_worktree_with_another_one_inside_stays() {
     let at = Project::new();
@@ -239,6 +246,7 @@ fn a_worktree_with_another_one_inside_stays() {
     assert!(at.path.join("README.md").exists());
 }
 
+// spec: docs/specs/checkouts.md#7
 #[test]
 fn a_pull_request_opens_in_its_last_version() {
     let at = Project::new();
@@ -284,6 +292,7 @@ fn a_pull_request_opens_in_its_last_version() {
     opens("differs", "mine");
 }
 
+// spec: docs/specs/checkouts.md#5
 #[test]
 fn a_new_version_never_overwrites_an_ignored_file() {
     let at = Project::new();
@@ -314,6 +323,7 @@ fn a_new_version_never_overwrites_an_ignored_file() {
     }
 }
 
+// spec: docs/specs/checkouts.md#6
 #[test]
 fn stop_counts_until_the_last_step() {
     let at = Project::new();
@@ -387,6 +397,7 @@ fn a_name_in_another_case_is_the_same_branch() {
     assert_eq!(at.desk.git(reef, "branch --show-current"), "feat/reef");
 }
 
+// spec: docs/specs/checkouts.md#3
 /// Agents and rebases commit without a branch.
 #[test]
 fn commits_without_a_branch_stay_after_the_worktree() {
@@ -424,6 +435,7 @@ fn commits_without_a_branch_stay_after_the_worktree() {
     assert!(gone(&other).contains(&last[2]));
 }
 
+// spec: docs/specs/checkouts.md#3
 /// Git leaves out what it cannot read of a log, and says nothing. What only that
 /// log leads to would go without a word.
 #[test]
@@ -455,6 +467,7 @@ fn a_log_that_git_cannot_read_still_counts() {
     assert!(prune(&at.repo()).expect("forgotten").say.contains(&only));
 }
 
+// spec: docs/specs/checkouts.md#3
 /// Its logs are no files, and git writes none when the config says so.
 #[test]
 fn commits_stay_in_a_repo_with_reftable() {
@@ -474,6 +487,7 @@ fn commits_stay_in_a_repo_with_reftable() {
     }
 }
 
+// spec: docs/specs/checkouts.md#4
 #[test]
 fn only_a_worktree_that_is_lost_for_sure_is_forgotten() {
     let at = Project::new();

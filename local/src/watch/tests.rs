@@ -12,6 +12,7 @@ fn list(items: &[(&str, &str)]) -> Catalog {
     catalog::build(items.iter().map(|one| ("code", one)), &Marks::new(), &[], 0)
 }
 
+// spec: docs/specs/freshness.md#6
 #[test]
 fn only_what_changes_an_item_counts() {
     let catalog = list(&[
@@ -49,6 +50,7 @@ fn only_what_changes_an_item_counts() {
     }
 }
 
+// spec: docs/specs/freshness.md#6
 /// When the system loses count inside a checkout, nothing else is in question.
 #[test]
 fn an_edit_belongs_to_its_checkout() {

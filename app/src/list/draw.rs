@@ -234,7 +234,7 @@ impl ListPane {
 
     /// What a line is about: a worktree has the title of its pull request,
     /// unless the user gave it a name.
-    pub(super) fn title<'a>(&'a self, entry: &'a Entry, parts: &[usize]) -> &'a str {
+    pub fn title<'a>(&'a self, entry: &'a Entry, parts: &[usize]) -> &'a str {
         let own = entry.item.name.as_str();
         if entry.renamed || entry.item.kind != kind::WORKTREE {
             return own;

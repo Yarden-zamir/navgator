@@ -2,6 +2,8 @@
 //! pasted, with the kinds of things to create right below it. The best guess
 //! for the selected item comes first. Another kind keeps what the user typed.
 
+// spec: docs/specs/forms.md
+
 mod draw;
 mod input;
 

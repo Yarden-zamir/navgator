@@ -113,6 +113,8 @@ fn the_page_shows_what_is_known_and_grows() {
     says(&still[1], &["No connection to GitHub: offline. This is from 1m ago.", "MIT"]);
 }
 
+// spec: docs/specs/freshness.md#10
+// spec: docs/specs/previews.md#10
 #[test]
 fn the_page_and_the_checks_have_a_second_way() {
     let room = Room::new();
@@ -148,6 +150,7 @@ fn the_page_and_the_checks_have_a_second_way() {
     assert_eq!(rows(&room.last("worktree", CHECKS)), [("", checks), ("", more)]);
 }
 
+// spec: docs/specs/previews.md#10
 #[test]
 fn with_both_ways_closed_the_page_says_so_quietly() {
     let room = Room::new();

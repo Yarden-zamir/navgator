@@ -135,6 +135,46 @@ pub fn views(ui: &mut Ui) {
     ui.fresh();
 }
 
+pub fn searches(ui: &mut Ui) {
+    let search = || Request::Search("kind:worktree".to_string());
+    ui.hide(true);
+    ui.request(search());
+    ui.settle();
+    let text =
+        |ui: &mut Ui| ui.with(|shell, _, cx| shell.list.read(cx).ask.text.trim().to_string());
+    assert_eq!((ui.visible(), text(ui).as_str()), (true, "kind:worktree"));
+    ui.request(search());
+    ui.settle();
+    assert!(!ui.visible(), "the same key again hides it");
+    // With another search in it, the panel stays and shows this one.
+    ui.show();
+    ui.text("lantern");
+    ui.request(search());
+    ui.settle();
+    assert_eq!((ui.visible(), text(ui).as_str()), (true, "kind:worktree"));
+    ui.fresh();
+}
+
+pub fn titles(ui: &mut Ui) {
+    with_work(ui, "");
+    ui.text("lantern");
+    ui.keys("down");
+    ui.settle();
+    let title = |ui: &mut Ui| {
+        ui.with(|shell, _, cx| {
+            let list = shell.list.read(cx);
+            let row = list.row_at(list.at).expect("an item").clone();
+            list.title(&list.catalog.entries[row.entry], &row.parts).to_string()
+        })
+    };
+    assert_eq!(title(ui), "paper that glows");
+    let id = ItemId::new(format!("path:{PAPER}"));
+    ui.host.mark(&id, |mark| mark.name = Some("my paper".to_string())).expect("it saves");
+    ui.settle();
+    assert_eq!(title(ui), "my paper");
+    ui.fresh();
+}
+
 pub fn shortcuts(ui: &mut Ui) {
     let doing =
         |run: &str, on: &str| Request::Do(Doing { run: run.to_string(), on: Some(on.to_string()) });
@@ -152,6 +192,7 @@ pub fn shortcuts(ui: &mut Ui) {
     ui.request(doing("hands:code", "path:/gone"));
     ui.settle();
     assert_eq!(opened(ui), Vec::<String>::new());
+    assert!(ui.toast().contains("does nothing"), "{}", ui.toast());
 
     // The menu of actions records one.
     ui.fresh();

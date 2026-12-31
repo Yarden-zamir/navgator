@@ -1,6 +1,6 @@
 //! The apps of this Mac themselves: start one, go to it, or end it.
 
-use crate::{files::paths, run};
+use crate::{files::paths, run, spotlight::last_used};
 use navgator_core::{
     doc::{Block, Doc, Fact, Link, Row, Tone},
     item::{flag, kind, Icon, Item, ItemId},
@@ -109,41 +109,6 @@ fn plist(path: &Path) -> [Option<String>; 3] {
             category,
         ]
     })
-}
-
-/// `2026-12-28 14:51:47 +0000` as Unix seconds. Spotlight always says it in UTC.
-pub(crate) fn time(text: &str) -> Option<i64> {
-    let mut parts = text
-        .split(|sign: char| !sign.is_ascii_digit())
-        .filter(|part| !part.is_empty())
-        .map(|part| part.parse::<i64>().ok());
-    let mut next = || parts.next().flatten();
-    let (year, month, day) = (next()?, next()?, next()?);
-    let (hour, minute, second) = (next()?, next()?, next()?);
-    if !(1..=12).contains(&month) {
-        return None;
-    }
-    // Days since 1970, with a year that begins in March.
-    let year = if month <= 2 { year - 1 } else { year };
-    let era = year.div_euclid(400);
-    let of_era = year.rem_euclid(400);
-    let of_year = (153 * ((month + 9) % 12) + 2) / 5 + day - 1;
-    let days = era * 146_097 + of_era * 365 + of_era / 4 - of_era / 100 + of_year - 719_468;
-    Some(days * 86_400 + hour * 3_600 + minute * 60 + second)
-}
-
-/// When the user last opened each of these, as Spotlight remembers it.
-pub(crate) fn last_used(paths: &[PathBuf], cancel: &Cancel) -> Vec<Option<i64>> {
-    let mut args = ["-name", "kMDItemLastUsedDate", "-raw"].map(str::to_string).to_vec();
-    args.extend(paths.iter().map(|path| path.to_string_lossy().into_owned()));
-    let said = match paths.is_empty() {
-        true => String::new(),
-        // Without it, the list only has a worse order.
-        false => run::output("/usr/bin/mdls", &args, None, cancel).unwrap_or_default(),
-    };
-    let mut times = said.split('\0').map(time).collect::<Vec<_>>();
-    times.resize(paths.len(), None);
-    times
 }
 
 /// The places in the Dock, from 1 for Finder as people count them.
@@ -500,14 +465,6 @@ fn listed(path: &Path) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn times_of_spotlight() {
-        assert_eq!(time("1970-01-01 00:00:00 +0000"), Some(0));
-        assert_eq!(time("2024-02-29 12:00:01 +0000"), Some(1_709_208_001));
-        assert_eq!(time("2026-12-28 14:51:47 +0000"), Some(1_798_469_507));
-        assert_eq!(time("(null)"), None);
-    }
 
     #[test]
     fn the_dock_counts_from_finder() {

@@ -1,6 +1,8 @@
 //! What a page in the preview may open. It loads without a click, so it gets
 //! less than a page in a browser.
 
+// spec: docs/specs/strangers.md
+
 use navgator_local::address;
 use url::Url;
 
@@ -60,6 +62,7 @@ mod tests {
         judge(&Ask { url, frame, click, download: false, from_private })
     }
 
+    // spec: docs/specs/strangers.md#2
     #[test]
     fn a_public_page_never_reaches_the_own_network() {
         for url in ["http://localhost:3000/", "http://192.168.1.1/reboot"] {
@@ -71,6 +74,7 @@ mod tests {
         assert_eq!(of("https://a.example/", Frame::Main, false, false), Verdict::Allow);
     }
 
+    // spec: docs/specs/strangers.md#8
     #[test]
     fn only_a_click_leaves_the_preview() {
         let url = "https://a.example/";

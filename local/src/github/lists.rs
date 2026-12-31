@@ -3,6 +3,8 @@
 //! GitHub needs seconds for a page, so every page goes out at once, every list
 //! that came to its end is kept, and one that stopped halfway goes on there.
 
+// spec: docs/specs/freshness.md
+
 use super::{
     api::{Api, Fault, Kept, Why},
     pulls,

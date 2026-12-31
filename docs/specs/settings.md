@@ -1,0 +1,23 @@
+---
+state: implemented
+pillars: [6, 3, 7]
+---
+
+# Settings
+
+The config is one file that the user, the settings page, the command and a dotfiles repo can all edit. None of them breaks the work of another.
+
+## Requirements
+
+1. Without a file, everything has a default that works. The first start finds the folders with repos by itself.
+2. A mistake in the file says where it is and changes nothing. A part that is not there has its default.
+3. An edit keeps comments, order and format, and what another program wrote meanwhile. A value that is the default is not written.
+4. An edit finds its entry by what the user saw. When that is gone or there twice, nothing is written and the reason shows.
+5. Every change can be undone, also after the page closed. Undo leaves alone what others wrote since.
+6. The settings lie beside the list and never over it, and a change shows on the real thing at once.
+7. A source shows what it finds before it is saved. A rule shows how many items it finds, and which.
+8. The page has a form for every key of the config, and its search finds each of them.
+9. The config, the themes and the plugins are followed while the app runs.
+10. A preset turns plugins on and off and gives them a start. It never takes a source, a setting or a key away, so going from one to another loses nothing.
+11. The first start offers the presets once. A file of the user is a preset too.
+12. An old config that cannot be read can go aside, and a new one starts.

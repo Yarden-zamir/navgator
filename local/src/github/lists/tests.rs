@@ -141,6 +141,7 @@ fn a_young_list_asks_nothing_and_an_old_one_forgets_what_is_gone() {
     assert_eq!(repos(&room.list(only("mine"))), ["ada/reef"]);
 }
 
+// spec: docs/specs/freshness.md#11
 #[test]
 fn a_failed_page_keeps_the_rest_and_the_next_look_goes_on_there() {
     const HALF_OF_MINE: Pages = &[ALL[0], ALL[2], ALL[3], ALL[4], ALL[5]];
@@ -309,6 +310,7 @@ fn a_wrong_setting_is_named() {
     }
 }
 
+// spec: docs/specs/freshness.md#9
 #[test]
 fn a_known_list_only_brings_its_news_until_the_next_day() {
     let ferry = json!({"show": ["organizations"], "skip": ["dull"]});

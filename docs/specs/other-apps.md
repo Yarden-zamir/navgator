@@ -1,0 +1,21 @@
+---
+state: implemented
+pillars: [2, 6, 7]
+---
+
+# Other apps
+
+The windows and menus of other apps, the pointer, and pasting. All of it needs the Accessibility permission of macOS.
+
+## Requirements
+
+1. Navgator asks for the permission when the user first does something that needs it, and never in the middle of a click. Without it, a paste stays a copy and says so. (untested: it needs the settings of macOS)
+2. An app that hangs or does not answer holds up nothing and breaks nothing.
+3. A window command is for the window that had the keyboard before the panel, on the screen that has most of it.
+4. The same half again makes it a third, then two thirds. `windows:back` puts it where it was before the first move. A window never leaves its screen.
+5. The next screen keeps the shares of the window.
+6. Every open window of every app is an item, and Enter goes to it, also when it is minimized. (untested: it needs real windows)
+7. The menus of the app in front are read when the user first searches in them, without opening any, and forgotten when the panel opens again.
+8. A window or a menu entry that is gone by now says so.
+9. Back and forward choose the entry of the app. Without one, they are the side buttons of a mouse. (untested: it needs a real app)
+10. A paste goes to the app that had the keyboard, as soon as the panel is gone. (untested: it needs a real app)

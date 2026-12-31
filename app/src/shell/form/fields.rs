@@ -1,6 +1,8 @@
 //! The fields of every form with their values: those of an action, of the
 //! create sheet and of the settings. All of them take the same keys.
 
+// spec: docs/specs/forms.md
+
 use super::{
     filled::{Did, Filled},
     plan::{is_switch, Plan, Shape},

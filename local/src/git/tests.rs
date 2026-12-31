@@ -51,6 +51,7 @@ fn each_item_offers_what_fits() {
     assert_eq!(ids(git.creators(Some(&bare))), "worktree new clone");
 }
 
+// spec: docs/specs/forms.md#1
 #[test]
 fn the_form_shows_the_path_that_it_makes() {
     let at = Project::new();
@@ -84,6 +85,7 @@ fn the_form_shows_the_path_that_it_makes() {
     }
 }
 
+// spec: docs/specs/forms.md#2
 #[test]
 fn suggestions_come_from_here_and_then_from_the_remote() {
     let at = Project::new();
@@ -164,6 +166,7 @@ fn a_worktree_that_is_gone_stands_for_no_other() {
     }
 }
 
+// spec: docs/specs/checkouts.md#5
 #[test]
 fn a_fetch_never_writes_over_commits_that_are_only_here() {
     let desk = Desk::new();

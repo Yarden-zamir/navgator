@@ -1,6 +1,8 @@
 //! How well the words of a query fit an entry, and which of two entries comes
 //! first.
 
+// spec: docs/specs/search.md
+
 use crate::{catalog::Entry, item::Tier};
 use std::{cmp::Reverse, ops::Range};
 
@@ -318,6 +320,7 @@ mod tests {
         find(word, text, fit).map(|found| found.score)
     }
 
+    // spec: docs/specs/search.md#4
     #[test]
     fn the_better_a_word_stands_the_more_it_counts() {
         let texts = ["tide", "tidepool", "my-tide-app", "app-my-tide", "t_i_d_e_x", "reef"];
@@ -337,6 +340,7 @@ mod tests {
         }
     }
 
+    // spec: docs/specs/search.md#4
     #[test]
     fn each_fit_finds_its_own() {
         for (word, text, fit, fits) in [
@@ -364,6 +368,7 @@ mod tests {
         }
     }
 
+    // spec: docs/specs/search.md#14
     #[test]
     fn a_long_text_takes_no_longer_than_its_length() {
         let (word, text) = ("a".repeat(100), format!("x{}", "ab".repeat(10_000)));
@@ -382,6 +387,7 @@ mod tests {
         assert_eq!(found.hits[0], 6..9, "bytes, not letters");
     }
 
+    // spec: docs/specs/search.md#5
     #[test]
     fn an_entry_counts_for_its_words_its_use_and_its_rules() {
         const DAY: i64 = 86_400;

@@ -12,6 +12,8 @@
 //! All terms must hold. `!` or `-` before a term turns it around. Each `key:`
 //! takes choices, such as `is:dirty|fork`.
 
+// spec: docs/specs/search.md
+
 use crate::item::Item;
 use std::{fmt, ops::Range};
 
@@ -282,6 +284,7 @@ mod tests {
         Query::parse(query).matches(&repo(), 1_000_000)
     }
 
+    // spec: docs/specs/search.md#1,2
     #[test]
     fn terms_find_what_they_say() {
         for yes in [
@@ -333,6 +336,7 @@ mod tests {
         }
     }
 
+    // spec: docs/specs/search.md#2
     #[test]
     fn a_time_has_a_unit() {
         let days = |text: &str| seconds(text).map(|seconds| seconds as f32 / 86_400.);
@@ -341,6 +345,7 @@ mod tests {
         assert!(texts.map(days).into_iter().eq(all.into_iter().chain([None, None])));
     }
 
+    // spec: docs/specs/search.md#3
     #[test]
     fn a_query_reads_back_as_it_was_written() {
         for text in [

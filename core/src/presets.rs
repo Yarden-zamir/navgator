@@ -2,6 +2,8 @@
 //! them a start. It never takes a source, a setting or a key of the user away,
 //! so going from one to another loses nothing.
 
+// spec: docs/specs/settings.md
+
 use crate::{
     config::{Config, Shortcut, View},
     edit::set_path,
@@ -147,6 +149,7 @@ mod tests {
         ]
     }
 
+    // spec: docs/specs/settings.md#10
     #[test]
     fn going_from_one_to_another_loses_nothing() {
         let presets = all(&Memory::new(|job| job())).expect("they are valid");
@@ -173,6 +176,7 @@ mod tests {
         assert_eq!(again, back, "the second time changes nothing");
     }
 
+    // spec: docs/specs/settings.md#11
     #[test]
     fn a_preset_of_the_user_joins_the_others() {
         let world = Memory::new(|job| job())

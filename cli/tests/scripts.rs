@@ -325,6 +325,7 @@ fn an_older_release_never_becomes_the_latest() {
     assert_eq!(desk.ok("cat releases/v1.2.0/state"), "draft=false pre=false latest=false");
 }
 
+// spec: docs/specs/command-line.md#9
 #[test]
 fn the_shell_goes_to_exactly_what_was_picked() {
     let desk = Desk::new();

@@ -1,3 +1,4 @@
+// spec: docs/specs/command-line.md
 /// `eprintln!`. Nobody is left to hear that this one failed.
 macro_rules! tell {
     ($($text:tt)*) => {{
@@ -286,6 +287,7 @@ fn table(rows: &[Value], exact: &[&str], keys: &[&str]) -> Result<String> {
 
 #[cfg(test)]
 mod tests {
+    // spec: docs/specs/command-line.md#1
     #[test]
     fn demo_projects_use_the_same_search() {
         let host = navgator_demo::host(|job| job());

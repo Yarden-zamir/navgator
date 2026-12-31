@@ -62,6 +62,7 @@ fn there_is_enough_to_look_at() {
     assert!(old.is_some_and(|entry| entry.hidden), "the rule of the config hides it");
 }
 
+// spec: docs/specs/plugins.md#1
 #[test]
 fn every_item_has_previews_that_come() {
     for config in [PROJECTS, SERVERS] {

@@ -6,6 +6,8 @@
 //! mouse, only of these, and only while the user wants one of them. It sees no
 //! key of the keyboard.
 
+// spec: docs/specs/shortcuts.md
+
 use navgator_local::{
     access,
     strike::{self, Point},
@@ -308,6 +310,7 @@ mod tests {
         heard.iter().map(|one| fingers.hear(*one)).collect()
     }
 
+    // spec: docs/specs/shortcuts.md#7,8,10
     #[test]
     fn a_deep_press_is_taken_and_a_click_is_not() {
         let deep = [
@@ -337,6 +340,7 @@ mod tests {
         assert_eq!(all(&["force-click"], &[Press(2), Press(0)]), [Pass, Pass]);
     }
 
+    // spec: docs/specs/shortcuts.md#8
     #[test]
     fn a_click_ends_as_its_place_needs_it() {
         assert_eq!(End::on(Some("AXButton")), End::Moved);
@@ -346,6 +350,7 @@ mod tests {
         }
     }
 
+    // spec: docs/specs/shortcuts.md#7
     #[test]
     fn an_extra_button_goes_as_a_whole() {
         let heard = [OtherDown(3), OtherUp(3), OtherDown(4), OtherUp(4), OtherUp(3), OtherDown(-1)];
