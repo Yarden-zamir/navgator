@@ -70,6 +70,14 @@ impl World for Memory {
         Ok(())
     }
 
+    fn remove(&self, place: Place, name: &str) -> Result<(), Problem> {
+        let inside = format!("{name}/");
+        let gone =
+            |at: Place, file: &str| at == place && (file == name || file.starts_with(&inside));
+        self.files.held().retain(|(at, file), _| !gone(*at, file));
+        Ok(())
+    }
+
     /// The made-up home folder is `/`.
     fn show_path(&self, path: &str) -> String {
         match path.starts_with("/code") {

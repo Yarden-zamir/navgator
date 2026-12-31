@@ -85,6 +85,7 @@ impl Host {
         // In this order, the first list already says that more is on its way.
         host.refresh(&[]);
         host.rebuild();
+        host.forget_private();
         host
     }
 
@@ -287,6 +288,11 @@ impl Host {
     pub fn plugins(&self) -> impl Iterator<Item = Info> {
         let all = self.every_plugin();
         (0..all.len()).map(move |at| all[at].0.clone())
+    }
+
+    /// Whether the plugin with this id wants nothing of its items on the disk.
+    fn is_private_plugin(&self, id: &str) -> bool {
+        self.every_plugin().iter().any(|(info, _)| info.private && info.id == id)
     }
 
     fn plugin(&self, id: &str) -> Option<Arc<dyn Plugin>> {

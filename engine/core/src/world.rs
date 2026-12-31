@@ -39,6 +39,11 @@ pub trait World: Send + Sync + 'static {
     /// All of it or nothing: a crash never leaves half a file.
     fn write(&self, place: Place, name: &str, text: &str) -> Result<(), Problem>;
 
+    /// Delete a file or a folder of ours, there or not.
+    fn remove(&self, place: Place, name: &str) -> Result<(), Problem> {
+        self.inner().map_or(Ok(()), |inner| inner.remove(place, name))
+    }
+
     /// Read a file, change it and write it, while no other program does the
     /// same. When `change` fails, the file stays as it is.
     fn change(

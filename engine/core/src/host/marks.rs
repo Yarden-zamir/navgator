@@ -21,6 +21,18 @@ pub const KEPT: &str = "kept.json";
 /// Items of a live search that the user cared for, with their source.
 pub type Kept = BTreeMap<ItemId, (String, Item)>;
 
+/// The user said nothing about it, and only used it.
+fn is_only_use(mark: &Mark) -> bool {
+    *mark == Mark { opened: mark.opened, ..Mark::default() }
+}
+
+/// The part of an id before the first `:`, which is of one plugin. That of a
+/// path is of many.
+pub(super) fn space(id: &ItemId) -> Option<&str> {
+    let (space, _) = id.as_str().split_once(':')?;
+    (space != "path").then_some(space)
+}
+
 impl State {
     /// What is brief ([`crate::plugin::Kind::brief`]) stays in the list only for
     /// what the user said about it, and only while its parent is there. A
@@ -29,10 +41,7 @@ impl State {
         let Some((_, item)) = self.kept.get(id) else {
             return false;
         };
-        let said = self.marks.get(id).is_some_and(|mark| {
-            let only_opened = Mark { opened: mark.opened, ..Mark::default() };
-            *mark != only_opened
-        });
+        let said = self.marks.get(id).is_some_and(|mark| !is_only_use(mark));
         !self.brief.contains(&item.kind)
             || said && item.parent.as_ref().is_some_and(|parent| self.is_listed(parent))
     }
@@ -92,6 +101,48 @@ impl Host {
         Ok(())
     }
 
+    /// When something private is gone, no note says when it was used. What the
+    /// user said about it stays: only they take that back.
+    pub(super) fn forget_uses(&self, number: u64) -> Result<(), Problem> {
+        let mut state = self.state.held();
+        let Some(found) = state.found.iter().find(|found| found.number == number) else {
+            return Ok(());
+        };
+        let is_gone = |id: &ItemId, mark: &Mark| {
+            is_only_use(mark)
+                && space(id).is_some_and(|space| found.spaces.contains(space))
+                && !found.items.contains_key(id)
+        };
+        if state.marks.iter().any(|(id, mark)| is_gone(id, mark)) {
+            state.marks = self.change_user(MARKS, |marks: &mut Marks| {
+                marks.retain(|id, mark| !is_gone(id, mark));
+            })?;
+        }
+        Ok(())
+    }
+
+    /// Older versions kept a copy of each private item that the user opened
+    /// from a search, such as a command of the shell history.
+    pub(super) fn let_go_of_private(&self) -> Result<(), Problem> {
+        let (kept, marks) = {
+            let state = self.state.held();
+            (state.kept.clone(), state.marks.clone())
+        };
+        let goes = |id: &ItemId, (source, item): &(String, Item)| {
+            let item = Item { sources: vec![source.clone()], ..item.clone() };
+            marks.get(id).is_none_or(is_only_use) && self.is_private(&item)
+        };
+        let gone = kept.iter().filter(|(id, one)| goes(id, one)).map(|(id, _)| id.clone());
+        let gone = gone.collect::<Vec<_>>();
+        if !gone.is_empty() {
+            let mut state = self.state.held();
+            state.kept = self.change_user(KEPT, |kept: &mut Kept| {
+                kept.retain(|id, _| !gone.contains(id));
+            })?;
+        }
+        Ok(())
+    }
+
     /// Change what the user said about an item. Nothing changes when it cannot
     /// be saved.
     pub fn mark(
@@ -99,11 +150,21 @@ impl Host {
         id: &ItemId,
         change: impl FnOnce(&mut Mark),
     ) -> Result<(), Problem> {
+        self.mark_as(id, true, change)
+    }
+
+    /// With `keep`, an item of the live search stays from now on.
+    fn mark_as(
+        self: &Arc<Self>,
+        id: &ItemId,
+        keep: bool,
+        change: impl FnOnce(&mut Mark),
+    ) -> Result<(), Problem> {
         let names = self.catalog().names(id);
         let mut state = self.state.held();
         for id in &names {
             // An item of the live search that the user cared for stays.
-            if let Some(found) = state.found_live(id) {
+            if let Some(found) = state.found_live(id).filter(|_| keep) {
                 state.kept = self.change_user(KEPT, |kept: &mut Kept| {
                     kept.insert(id.clone(), found);
                 })?;
@@ -134,6 +195,10 @@ impl Host {
     /// The user opened the item now.
     pub fn opened(self: &Arc<Self>, id: &ItemId) -> Result<(), Problem> {
         let now = self.world.now();
-        self.mark(id, |mark| mark.opened = Some(now))
+        // To run a command of the shell history says nothing about it, and
+        // would copy it into a file for ever.
+        let item = self.catalog().get(id).map(|entry| entry.item.clone());
+        let keep = !item.is_some_and(|item| self.is_private(&item));
+        self.mark_as(id, keep, |mark| mark.opened = Some(now))
     }
 }

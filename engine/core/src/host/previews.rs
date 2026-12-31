@@ -33,7 +33,7 @@ impl TabOf {
 
     /// Its place in the cache.
     fn name(&self, item: &ItemId) -> String {
-        cache_name("previews", &format!("{} {} {item}", self.plugin, self.tab.id))
+        cache_name(TABS, &format!("{} {} {item}", self.plugin, self.tab.id))
     }
 }
 
@@ -45,6 +45,12 @@ pub enum Preview {
     },
     Done(Result<(), Problem>),
 }
+
+/// The folder in the cache.
+const TABS: &str = "tabs";
+/// The one of older versions. It also had previews of what is private, under
+/// names that do not tell which.
+pub(super) const OLD_TABS: &str = "previews";
 
 /// So many previews stay in memory. The rest is only in the cache.
 const WARM: usize = 300;
@@ -121,8 +127,8 @@ impl Host {
             self.saw(&name, &tab.plugin, &doc);
             answer(Preview::Doc { doc, fresh: false });
         }
-        let private =
-            self.all_plugins().iter().any(|(info, _)| info.private && info.id == tab.plugin);
+        // A plugin can also show what another one keeps for itself.
+        let private = self.is_private_plugin(&tab.plugin) || self.is_private(item);
         let (host, from) = (Arc::clone(self), tab.plugin.clone());
         let last = Mutex::new(None);
         let answer = move |event| match event {
