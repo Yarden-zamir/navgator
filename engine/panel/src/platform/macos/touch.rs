@@ -52,6 +52,8 @@ enum Heard {
     LeftDragged,
     OtherDown(i64),
     OtherUp(i64),
+    /// Nobody knows what came meanwhile.
+    Gap,
 }
 
 /// Knows what is going on. Each press of the user goes through it once.
@@ -69,6 +71,11 @@ impl Fingers {
     fn hear(&mut self, what: Heard) -> Verdict {
         let button = |number: i64| u16::try_from(number).ok().map(|number| DEEP + number);
         match what {
+            Heard::Gap => {
+                let wanted = std::mem::take(&mut self.wanted);
+                *self = Self { wanted, ..Self::default() };
+                Verdict::Pass
+            }
             Heard::LeftDown => {
                 // The rest of an old press never came.
                 (self.down, self.taken) = (true, false);
@@ -115,7 +122,9 @@ struct Hands {
 }
 
 static HANDS: OnceLock<Hands> = OnceLock::new();
-static TAP: OnceLock<Tap> = OnceLock::new();
+/// Whoever turns it on or off holds the lock, also while they look at what is
+/// wanted. The thread of the tap never asks for it.
+static TAP: Mutex<Option<Tap>> = Mutex::new(None);
 
 /// Everything of the trackpad. Apple does not document what is in it.
 const GESTURE: CGEventType = CGEventType(29);
@@ -188,16 +197,17 @@ fn heard(event: &Event) -> Option<Heard> {
 }
 
 fn hear(what: tap::Heard) -> tap::Verdict {
-    let tap::Heard::Event(event) = what else { return tap::Verdict::Pass };
-    let (Some(heard), Some(hands)) = (heard(&event), HANDS.get()) else {
-        return tap::Verdict::Pass;
+    let (heard, event) = match &what {
+        tap::Heard::Gap => (Some(Heard::Gap), None),
+        tap::Heard::Event(event) => (heard(event), Some(event)),
     };
+    let (Some(heard), Some(hands)) = (heard, HANDS.get()) else { return tap::Verdict::Pass };
     let verdict = hands.fingers.held().hear(heard);
     match verdict {
         Verdict::Pass => return tap::Verdict::Pass,
         Verdict::Drop => {}
         Verdict::Take(code) => {
-            forget_click(&event);
+            event.map(forget_click);
             (hands.tell)(code);
         }
         Verdict::Run(code) => (hands.tell)(code),
@@ -216,14 +226,17 @@ pub fn want(codes: BTreeSet<u16>) {
     static LISTENS: OnceLock<()> = OnceLock::new();
     let Some(hands) = HANDS.get() else { return };
     let some = !codes.is_empty();
+    let tap = TAP.held();
     hands.fingers.held().wanted = codes;
-    if let Some(tap) = TAP.get() {
+    if let Some(tap) = &*tap {
         // Out of the way again when nobody wants anything.
         tap.enable(some);
     } else if some && LISTENS.set(()).is_ok() {
         Tap::listen_once_allowed(At::InTheWay, KINDS.to_vec(), hear, |tap| {
-            // It stays until the app ends. The user can want nothing by now.
-            TAP.get_or_init(|| tap).enable(!hands.fingers.held().wanted.is_empty());
+            // The user can want nothing by now.
+            let mut ours = TAP.held();
+            tap.enable(!hands.fingers.held().wanted.is_empty());
+            *ours = Some(tap);
         });
     }
 }
@@ -285,5 +298,14 @@ mod tests {
     fn an_extra_button_goes_as_a_whole() {
         let heard = [OtherDown(3), OtherUp(3), OtherDown(4), OtherUp(4), OtherUp(3), OtherDown(-1)];
         assert_eq!(all(&["mouse-4"], &heard), [Run(203), Drop, Pass, Pass, Pass, Pass]);
+    }
+
+    // spec: docs/specs/shortcuts.md#7
+    #[test]
+    fn what_was_held_before_a_gap_belongs_to_the_app() {
+        let heard = [OtherDown(3), Gap, OtherUp(3), LeftDown, Press(2), Gap, LeftDragged, LeftUp];
+        let verdicts = [Run(203), Pass, Pass, Pass, Take(200), Pass, Pass, Pass];
+        assert_eq!(all(&["mouse-4", "force-click"], &heard), verdicts);
+        assert_eq!(all(&["mouse-4"], &[Gap, OtherDown(3)]), [Pass, Run(203)], "still wanted");
     }
 }
