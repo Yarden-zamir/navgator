@@ -6,6 +6,8 @@
 //! they run on a worker thread and may block; in the browser they must return
 //! at once and can send later. A call ends with [`Sink::done`].
 
+// spec: docs/specs/plugins.md
+
 use crate::{
     command::Command,
     doc::Doc,

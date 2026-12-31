@@ -306,6 +306,7 @@ fn split(text: &str) -> (Vec<String>, String) {
 mod tests {
     use super::split;
 
+    // spec: docs/specs/search.md#7
     #[test]
     fn finished_filters_become_chips() {
         let parts = |text: &str| {

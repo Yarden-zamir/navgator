@@ -175,6 +175,7 @@ mod tests {
         })
     }
 
+    // spec: docs/specs/items.md#8
     #[test]
     fn a_pull_request_knows_its_branch_and_how_it_goes() {
         let item = pull(&node("OPEN", "FAILURE", "APPROVED", false), "").expect("an item");

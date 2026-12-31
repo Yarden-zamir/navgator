@@ -297,6 +297,7 @@ mod tests {
         Some(Block::Site(Site { url, trusted: true }))
     }
 
+    // spec: docs/specs/previews.md#2
     #[test]
     fn a_ready_site_comes_to_the_front_once() {
         let mut strip = strip(&["readme", "git", "site", "site2"]);
@@ -311,6 +312,7 @@ mod tests {
         assert_eq!(show(&strip), "site *site2 readme git");
     }
 
+    // spec: docs/specs/previews.md#2
     #[test]
     fn nothing_moves_once_the_user_chose() {
         let mut strip = strip(&["readme", "git", "site"]);
@@ -340,6 +342,7 @@ mod tests {
         assert_eq!(show(&strip), "readme *git maybe-site", "they read by now");
     }
 
+    // spec: docs/specs/previews.md#4
     #[test]
     fn the_order_of_the_user_holds() {
         let mut first = strip(&["maybe-site-fixed", "readme"]);
@@ -362,6 +365,7 @@ mod tests {
         assert_eq!(show(&moved), "readme *site git");
     }
 
+    // spec: docs/specs/previews.md#3
     #[test]
     fn a_tab_with_nothing_comes_and_goes_without_moving_the_user() {
         let mut strip = strip(&["maybe", "readme", "maybe2"]);
@@ -379,6 +383,7 @@ mod tests {
         assert_eq!(show(&strip), "*readme", "the neighbor of a tab that is gone");
     }
 
+    // spec: docs/specs/previews.md#3
     #[test]
     fn a_known_tab_does_not_take_the_place_of_the_first_one() {
         let mut strip = Strip::new(["maybe", "maybe2", "readme"].map(tab).into());

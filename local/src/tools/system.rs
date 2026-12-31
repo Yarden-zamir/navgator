@@ -266,6 +266,7 @@ mod tests {
     use super::*;
     use navgator_core::memory::hear;
 
+    // spec: docs/specs/actions.md#3
     #[test]
     fn what_cannot_be_undone_asks_first() {
         let heard = hear(&Cancel::default(), |sink| System.scan(&Scan::default(), sink));

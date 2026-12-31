@@ -4,6 +4,8 @@
 //! listens: it cannot hold up, change or lose a key, and it keeps no key that
 //! it hears.
 
+// spec: docs/specs/shortcuts.md
+
 use navgator_local::access;
 use std::{
     collections::BTreeSet,
@@ -208,6 +210,7 @@ mod tests {
         events.iter().filter_map(one).collect()
     }
 
+    // spec: docs/specs/shortcuts.md#6
     #[test]
     fn a_modifier_alone_is_a_tap() {
         assert_eq!(tapped(&[Some(LEFT), Some((55, 0))], 50), [55]);
@@ -218,6 +221,7 @@ mod tests {
         assert_eq!(tapped(&twice, 50), [55, 55]);
     }
 
+    // spec: docs/specs/shortcuts.md#6
     #[test]
     fn a_shortcut_is_no_tap() {
         assert!(tapped(&[Some(LEFT), None, Some((55, 0))], 50).is_empty(), "cmd+c, cmd+click");

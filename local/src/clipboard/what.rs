@@ -298,6 +298,7 @@ mod tests {
         What::of(text).word()
     }
 
+    // spec: docs/specs/clipboard.md#6
     #[test]
     fn a_text_says_what_it_is() {
         for (text, what) in [

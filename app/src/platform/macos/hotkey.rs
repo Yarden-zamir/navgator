@@ -1,5 +1,7 @@
 //! The key that shows the panel from every app.
 
+// spec: docs/specs/shortcuts.md
+
 use super::{lone, panel, touch};
 use crate::shell::Request;
 use global_hotkey::{hotkey::HotKey, GlobalHotKeyEvent, GlobalHotKeyManager, HotKeyState};
@@ -276,6 +278,7 @@ mod tests {
         assert!(hotkey("cmd+menu").is_err());
     }
 
+    // spec: docs/specs/shortcuts.md#5
     #[test]
     fn a_plain_key_stays_with_the_other_apps() {
         assert!(hotkey("j").is_err());

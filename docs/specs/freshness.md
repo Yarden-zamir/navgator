@@ -1,0 +1,23 @@
+---
+state: implemented
+pillars: [4, 7]
+---
+
+# Freshness
+
+The user sees what navgator knew last at once, and trusts that it is or soon will be true. Behind that, it works as little as it can.
+
+## Requirements
+
+1. The list is there from the last time when the app starts. No source is asked before it shows.
+2. A look that fails, is stopped or sees only a part never empties a list. What it could not see stays, and the footer says what is wrong.
+3. A look that was stopped changes nothing any more, whatever it still brings.
+4. Showing the panel starts no scan.
+5. While the panel is hidden, nothing is searched or loaded for it, and changes on the disk wait up to two minutes. What waited is looked at when the panel shows.
+6. Only changes that can change an item count: the files of git, and folders that come and go. An edit marks its checkout.
+7. A start where nothing changed runs no git.
+8. Whether a checkout has changes is looked up behind the list: recent ones first, old ones one by one. Asking for `is:dirty` looks at them now.
+9. An answer from GitHub that did not change is not sent again. A list asks only for its news, and for all of it once a day.
+10. After the limit of GitHub nothing is asked until it ends. What has a second way takes it.
+11. A failed page of a list keeps the others, and the next look goes on there.
+12. A source that a config change does not touch is not asked again.

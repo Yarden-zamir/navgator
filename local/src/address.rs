@@ -1,6 +1,8 @@
 //! Which web addresses lead into this Mac or its network. A page or a README
 //! of a stranger must never make us ask something there.
 
+// spec: docs/specs/strangers.md
+
 use std::net::IpAddr;
 use url::{Host, Url};
 
@@ -88,6 +90,7 @@ pub fn private_patterns() -> Vec<String> {
 mod tests {
     use super::*;
 
+    // spec: docs/specs/strangers.md#9
     #[test]
     fn private_places_are_known_in_any_spelling() {
         for private in [

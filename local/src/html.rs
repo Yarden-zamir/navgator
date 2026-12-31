@@ -63,6 +63,7 @@ mod tests {
     use super::*;
     use std::{sync::mpsc, thread, time::Duration};
 
+    // spec: docs/specs/strangers.md#6
     #[test]
     fn odd_tags_come_to_an_end() {
         let read = |html: &str| {
@@ -75,6 +76,7 @@ mod tests {
         assert_eq!(read("< a <"), ["a:", "<:"]);
     }
 
+    // spec: docs/specs/strangers.md#6
     #[test]
     fn a_page_full_of_tags_holds_up_nobody() {
         let (send, done) = mpsc::channel();

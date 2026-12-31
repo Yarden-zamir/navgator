@@ -308,6 +308,7 @@ mod tests {
 
     const NOW: i64 = 100 * 86_400;
 
+    // spec: docs/specs/freshness.md#7,8
     #[test]
     fn only_what_can_be_new_is_worth_a_look() {
         let items = [

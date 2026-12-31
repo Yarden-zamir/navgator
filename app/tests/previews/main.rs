@@ -847,19 +847,26 @@ fn a_server_waits_until_the_user_looks(ui: &mut Ui) {
 type Check = (&'static str, fn(&mut Ui));
 
 const CHECKS: &[Check] = &[
+    // spec: docs/specs/previews.md#8
     ("rows lead somewhere", rows_lead_somewhere),
     ("a tree folds with the arrows", a_tree_folds_with_the_arrows),
     ("a long text scrolls to its end", a_long_text_scrolls_to_its_end),
     ("a failure offers another try", a_failure_offers_another_try),
+    // spec: docs/specs/previews.md#2
     ("a site comes to the front", a_site_comes_to_the_front_when_it_is_there),
     ("a site leaves a choice alone", a_site_does_not_take_the_place_of_a_choice),
+    // spec: docs/specs/strangers.md#1
     ("a stranger waits for a yes", a_stranger_waits_for_a_yes),
     ("the settings ask before they clear websites", the_settings_ask_before_they_clear_websites),
     ("a server waits until the user looks", a_server_waits_until_the_user_looks),
+    // spec: docs/specs/previews.md#4
     ("previews have two rows", previews_have_two_rows),
+    // spec: docs/specs/previews.md#5
     ("a change holds for one, for some or for all", a_change_holds_for_one_for_some_or_for_all),
+    // spec: docs/specs/previews.md#6
     ("a pinned preview stays", a_pinned_preview_stays),
     ("numbers go to tabs", numbers_go_to_tabs),
+    // spec: docs/specs/previews.md#13
     ("an item comes back with its tab", an_item_comes_back_with_its_tab),
     ("a tab can be hidden from its menu", a_tab_can_be_hidden_from_its_menu),
     ("a refresh leaves the user in a site", a_refresh_leaves_the_user_in_a_site),

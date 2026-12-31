@@ -23,6 +23,7 @@ pub mod launcher;
 pub mod menus;
 pub mod pointer;
 pub mod run;
+mod spotlight;
 pub mod strike;
 pub mod tools;
 pub mod watch;

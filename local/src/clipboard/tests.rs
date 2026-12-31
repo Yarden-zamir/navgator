@@ -80,6 +80,7 @@ fn the_newest_copy_is_found_by_what_it_holds() {
     assert_eq!(clone.values[git::ADDRESS], "https://github.com/ferry/tide");
 }
 
+// spec: docs/specs/clipboard.md#3
 #[test]
 fn what_is_forgotten_is_gone_from_the_disk() {
     let desk = desk();
@@ -96,6 +97,7 @@ fn what_is_forgotten_is_gone_from_the_disk() {
     assert!(desk.clipboard.act(&items[1], "paste").is_err());
 }
 
+// spec: docs/specs/clipboard.md#2
 #[test]
 fn only_the_user_can_read_it() {
     use std::os::unix::fs::PermissionsExt;
@@ -111,10 +113,26 @@ fn only_the_user_can_read_it() {
     assert_eq!(mode(&name), 0);
 }
 
+// spec: docs/specs/clipboard.md#6
 #[test]
 fn a_text_stays_a_text() {
     let Block::Markdown { text, .. } = fence("text", "a\n````\nb") else {
         panic!("Markdown");
     };
     assert!(text.starts_with("`````text\n"), "{text}");
+}
+
+// spec: docs/specs/clipboard.md#8
+#[test]
+fn a_pause_says_so_and_ends() {
+    let desk = desk();
+    desk.copy("high tide", 1);
+    let shelf = |desk: &Desk| desk.items()[0].clone();
+    let before = shelf(&desk);
+    assert_eq!(desk.act(&before, "pause").say, "Nothing new is kept");
+    let paused = shelf(&desk);
+    assert!(paused.is("paused") && paused.about.unwrap().starts_with("Paused"));
+    assert_eq!(desk.items().len(), 2, "what is there stays");
+    desk.act(&before, "resume");
+    assert_eq!(shelf(&desk), before);
 }

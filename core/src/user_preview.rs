@@ -238,6 +238,7 @@ mod tests {
         item
     }
 
+    // spec: docs/specs/previews.md#11
     #[test]
     fn a_new_preview_goes_into_the_config_and_shows() {
         let start = "# mine\nsources = []\n";
@@ -296,6 +297,7 @@ mod tests {
         assert!(places(&item).iter().all(finds));
     }
 
+    // spec: docs/specs/previews.md#11
     #[test]
     fn output_keeps_its_shape() {
         assert!(matches!(show("a  b\nc"), Block::Lines { ref lines } if lines.len() == 2));

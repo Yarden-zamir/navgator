@@ -2,6 +2,8 @@
 //! the footer, the key hints and the `>` search all read it, so a control can
 //! never show a wrong key.
 
+// spec: docs/specs/keys.md
+
 use serde::{Deserialize, Serialize};
 use std::{collections::BTreeMap, fmt, str::FromStr};
 
@@ -362,6 +364,7 @@ mod tests {
         }
     }
 
+    // spec: docs/specs/keys.md#2
     #[test]
     fn no_two_commands_share_a_key_in_one_place() {
         let mut count = 0;
@@ -371,6 +374,7 @@ mod tests {
         assert_eq!(Keymap::default().bound.len(), count);
     }
 
+    // spec: docs/specs/keys.md#1
     #[test]
     fn the_config_changes_keys() {
         let keys = [("cmd+j", "actions"), ("cmd+t", "off"), ("enter", "open-t3")];

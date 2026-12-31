@@ -1,5 +1,7 @@
 //! What can be done with an item, and doing it.
 
+// spec: docs/specs/actions.md
+
 use super::{Change, Host};
 use crate::{
     item::Item,

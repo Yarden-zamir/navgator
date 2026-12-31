@@ -148,6 +148,7 @@ mod tests {
         place(what, window, &SCREENS, 0., step).unwrap()
     }
 
+    // spec: docs/specs/other-apps.md#4
     #[test]
     fn halves_change_their_size_with_each_press() {
         let left = |step| put(Move::Half(Side::Left), WINDOW, step);
@@ -159,6 +160,7 @@ mod tests {
         assert_eq!(bottom, Frame::new(0., 475., 1200., 450.));
     }
 
+    // spec: docs/specs/other-apps.md#3
     #[test]
     fn a_window_stays_on_the_screen_that_has_most_of_it() {
         let between = Frame::new(1100., 100., 600., 450.);
@@ -179,6 +181,7 @@ mod tests {
         assert_eq!(put(Move::Reasonable, small, 0), small, "again changes nothing");
     }
 
+    // spec: docs/specs/other-apps.md#5
     #[test]
     fn the_next_screen_keeps_the_shares() {
         let half = Frame::new(600., 25., 600., 900.);
@@ -188,6 +191,7 @@ mod tests {
         assert_eq!(place(Move::Screen(1), WINDOW, &SCREENS[..1], 0., 0), None);
     }
 
+    // spec: docs/specs/other-apps.md#4
     #[test]
     fn a_window_never_leaves_its_screen_or_gets_lost() {
         let all = [

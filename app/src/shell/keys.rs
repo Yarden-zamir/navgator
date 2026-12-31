@@ -1,5 +1,7 @@
 //! Where a keystroke goes.
 
+// spec: docs/specs/keys.md
+
 use super::{settings::Took, Overlay, PaneId, Shell};
 use crate::{keys, ui::Ui};
 use gpui::{Context, Keystroke, Subscription, WeakEntity, Window};

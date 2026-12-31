@@ -59,6 +59,7 @@ mod tests {
     use super::*;
     use crate::git::fixture::Desk;
 
+    // spec: docs/specs/settings.md#1
     #[test]
     fn the_first_config_has_the_folders_with_repos() {
         let desk = Desk::new();

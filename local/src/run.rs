@@ -458,6 +458,7 @@ mod tests {
         output_for("/bin/sh", &args, folder, &Cancel::default(), patience)
     }
 
+    // spec: docs/specs/clipboard.md#9
     #[test]
     fn the_whole_output_or_none() {
         let print = |bytes: usize, most: usize| {
@@ -488,6 +489,7 @@ mod tests {
         assert!(found(&Command::new("sh"), OsStr::new("/nowhere")).is_none());
     }
 
+    // spec: docs/specs/checkouts.md#10
     /// In a terminal of the command line, ssh must not wait for a password.
     #[test]
     fn nothing_asks_for_a_password() {

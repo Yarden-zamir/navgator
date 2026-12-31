@@ -1,5 +1,7 @@
 //! One app process, and the socket on which the shell talks to it.
 
+// spec: docs/specs/panel.md
+
 use crate::shell::Request;
 use navgator_core::{
     problem::Problem,
@@ -123,6 +125,7 @@ mod tests {
         std::env::temp_dir().join(format!("navgator-{name}-{}", std::process::id()))
     }
 
+    // spec: docs/specs/panel.md#7
     #[test]
     fn requests_arrive_and_get_their_answer() {
         let path = file("socket");
@@ -179,6 +182,7 @@ mod tests {
         fs::remove_file(&path).expect("clean up");
     }
 
+    // spec: docs/specs/panel.md#6
     #[test]
     fn only_one_process_owns_the_app() {
         let path = file("lock");

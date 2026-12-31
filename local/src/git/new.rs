@@ -1,5 +1,7 @@
 //! Repos that are new on this disk.
 
+// spec: docs/specs/checkouts.md
+
 use super::{
     place::{NewLayout, Settings},
     read::{branch_ref, Repo},
@@ -390,6 +392,7 @@ mod tests {
         }
     }
 
+    // spec: docs/specs/checkouts.md#8
     #[test]
     fn a_connection_that_breaks_after_the_download_makes_no_empty_clone() {
         let desk = Desk::new();
@@ -427,6 +430,7 @@ mod tests {
         assert!(desk.path("code/tidepool/feat-reef/README.md").exists());
     }
 
+    // spec: docs/specs/checkouts.md#8
     #[test]
     fn a_failed_clone_leaves_nothing_and_takes_what_an_earlier_one_left() {
         let desk = Desk::new();

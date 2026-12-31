@@ -1,6 +1,6 @@
 # navgator
 
-🐊 Everything you can open, one key away: folders, repos, worktrees, GitHub repos you never cloned, servers, and whatever a plugin brings. For macOS.
+🐊 One key to find anything that you work with on your Mac, see how it goes and do the next thing: repos and worktrees, pull requests, apps, files, what you copied, open windows, and whatever a plugin brings.
 
 ![The app with a list of repos and the live website of one of them](site/shots/neo-brutalism-light.webp)
 
@@ -182,4 +182,4 @@ cargo build --release
 scripts/build-site.sh   # the website with the demo
 ```
 
-[AGENTS.md](AGENTS.md) has the layout and the checks, [design](docs/design.md) the ideas behind it. MIT license.
+[AGENTS.md](AGENTS.md) has the layout and the checks, [the pillars](docs/pillars.md) why navgator is as it is, and [the specs](docs/specs/README.md) what it does. MIT license.

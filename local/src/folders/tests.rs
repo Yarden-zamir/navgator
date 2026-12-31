@@ -78,6 +78,8 @@ impl Host {
     }
 }
 
+// spec: docs/specs/checkouts.md#11
+// spec: docs/specs/items.md#3
 #[test]
 fn owners_are_groups_and_worktrees_belong_to_their_repo() {
     let desk = Desk::new();
@@ -176,6 +178,7 @@ fn a_source_can_be_one_thing() {
     }
 }
 
+// spec: docs/specs/checkouts.md#11
 #[test]
 fn links_lead_there_once_and_never_around() {
     let desk = Desk::new();

@@ -67,6 +67,7 @@ impl Saved {
 mod tests {
     use super::*;
 
+    // spec: docs/specs/look.md#5
     #[test]
     fn zoom_goes_in_steps_and_ends() {
         let mut saved = Saved::default();

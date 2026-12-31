@@ -1,6 +1,8 @@
 //! Where the items of the list come from: the sources of the config, what they
 //! brought last time, and the live search.
 
+// spec: docs/specs/freshness.md
+
 use super::{cache_name, marks::Kept, Change, Host};
 use crate::{
     catalog::{self, Marks, Status},

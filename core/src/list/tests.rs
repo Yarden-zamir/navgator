@@ -58,6 +58,7 @@ fn catalog(items: &[Item], marks: &Marks) -> Catalog {
     build(items.iter().map(|item| ("code", item)), marks, &[], 10_000)
 }
 
+// spec: docs/specs/items.md#1
 #[test]
 fn search_a_repo_fold_it_and_go_to_the_next_one() {
     let catalog = catalog(&acorn(), &Marks::new());
@@ -77,6 +78,7 @@ fn search_a_repo_fold_it_and_go_to_the_next_one() {
     assert_eq!(draw(&catalog, &ask), ["tidepool < moon-phase", "tidepool-docs"]);
 }
 
+// spec: docs/specs/list.md#4
 #[test]
 fn a_parent_shows_what_fits_and_offers_the_rest() {
     let catalog = catalog(&acorn(), &Marks::new());
@@ -87,6 +89,7 @@ fn a_parent_shows_what_fits_and_offers_the_rest() {
     assert_eq!(draw(&catalog, &ask), all);
 }
 
+// spec: docs/specs/search.md#6
 #[test]
 fn a_typo_finds_what_it_is_close_to() {
     let catalog = catalog(&acorn(), &Marks::new());
@@ -111,6 +114,7 @@ fn rules_and_groups_change_the_order() {
     assert_eq!(draw(&catalog, &ask), ["acorn < tidepool", "barnacle"]);
 }
 
+// spec: docs/specs/list.md#11
 #[test]
 fn without_groups_every_repo_is_on_the_first_level() {
     let group = |name, parent| item(kind::GROUP, name, parent, 0);
@@ -118,6 +122,7 @@ fn without_groups_every_repo_is_on_the_first_level() {
     assert_eq!(draw(&catalog(&items, &Marks::new()), &asking("")), ["reef"]);
 }
 
+// spec: docs/specs/list.md#5
 #[test]
 fn a_repo_does_not_bury_the_list_below_its_worktrees() {
     let mut repo = item("repo", "kitchen", "", 0);
@@ -141,6 +146,7 @@ fn a_repo_does_not_bury_the_list_below_its_worktrees() {
     }
 }
 
+// spec: docs/specs/list.md#8
 #[test]
 fn what_is_below_something_hidden_goes_with_it() {
     let items = acorn();
@@ -158,6 +164,7 @@ fn what_is_below_something_hidden_goes_with_it() {
     assert!(!rows.contains(&"  moon-phase".to_string()));
 }
 
+// spec: docs/specs/list.md#3
 #[test]
 fn a_hidden_child_never_stands_for_its_repo() {
     let items = &acorn()[1..5];
@@ -218,6 +225,7 @@ fn shown(catalog: &Catalog, ask: &Ask) -> Vec<(usize, String)> {
     rows.collect()
 }
 
+// spec: docs/specs/list.md#10
 #[test]
 fn a_shelf_waits_at_the_top_and_steps_aside_for_a_search() {
     let catalog = shelves();
@@ -299,6 +307,7 @@ fn lines(catalog: &Catalog, ask: &Ask) -> Vec<String> {
     rows.collect()
 }
 
+// spec: docs/specs/items.md#4,5,6,7
 #[test]
 fn one_line_for_each_piece_of_work() {
     let catalog = works();
@@ -333,6 +342,8 @@ fn one_line_for_each_piece_of_work() {
     assert_eq!(lines(&catalog, &ask).last().map(String::as_str), Some("1 Moon is upside down []"));
 }
 
+// spec: docs/specs/items.md#4
+// spec: docs/specs/list.md#9
 #[test]
 fn inside_of_an_item_is_all_that_belongs_to_it() {
     let catalog = works();
@@ -350,6 +361,7 @@ fn inside_of_an_item_is_all_that_belongs_to_it() {
     assert_eq!(linked, ["0 Moon is upside down []"], "a link goes both ways");
 }
 
+// spec: docs/specs/search.md#9
 #[test]
 fn a_view_finds_what_one_of_its_searches_finds() {
     let catalog = works();

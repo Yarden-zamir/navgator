@@ -1,5 +1,7 @@
 //! What the user said about items, in files that outlive every scan.
 
+// spec: docs/specs/user-data.md
+
 use super::{items::State, Host};
 use crate::{
     catalog::{Mark, Marks},

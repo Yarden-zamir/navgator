@@ -1,6 +1,8 @@
 //! Edit a TOML config file in place while preserving comments, formatting and
 //! key order. Pure string/JSON transforms so it works on native and wasm32.
 
+// spec: docs/specs/settings.md
+
 use crate::problem::Problem;
 use serde_json::{json, Map, Value};
 use std::fmt::Display;
@@ -308,6 +310,7 @@ name = "b"
         values["actions"].as_array_mut().expect("a list")
     }
 
+    // spec: docs/specs/settings.md#3
     #[test]
     fn an_edit_keeps_the_rest_of_the_text() {
         assert_eq!(edit(|_| {}), CONFIG);
@@ -318,6 +321,7 @@ name = "b"
         assert!(!own.contains("[plugins]\n"), "a table of tables needs no header");
     }
 
+    // spec: docs/specs/settings.md#3
     #[test]
     fn comments_move_with_their_entry() {
         let places = |text: &str| {
@@ -360,6 +364,7 @@ name = "b"
         }
     }
 
+    // spec: docs/specs/settings.md#3
     #[test]
     fn an_edit_keeps_what_another_program_wrote_meanwhile() {
         let base = json!({ "list": { "sort": "name" }, "look": { "mode": "dark" } });
@@ -372,6 +377,7 @@ name = "b"
         assert!(error.title.starts_with("look.mode changed on disk"), "{error}");
     }
 
+    // spec: docs/specs/settings.md#5
     #[test]
     fn undo_leaves_the_work_of_others_alone() {
         let values = |text: &str| toml_to_json(text).expect("valid");

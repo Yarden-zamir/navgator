@@ -1,13 +1,15 @@
 //! Every file of the user, found while they type. Spotlight knows the names
 //! already. Where it is off, navgator keeps a list of its own.
 
+// spec: docs/specs/files.md
+
 mod crawl;
 mod index;
 mod keep;
 #[cfg(test)]
 mod speed;
 
-use crate::{files::paths, launcher::last_used, run};
+use crate::{files::paths, run, spotlight::last_used};
 use navgator_core::{
     doc::{Block, Doc, Span, Tone},
     item::{kind, Icon, Item, ItemId, Tier},
@@ -689,6 +691,7 @@ impl Plugin for Finder {
 mod tests {
     use super::*;
 
+    // spec: docs/specs/files.md#4
     #[test]
     fn a_search_becomes_a_question_for_spotlight() {
         let wanted = Wanted::of("tide \"at noon\" ext:pdf kind:file !moon");
@@ -702,11 +705,13 @@ mod tests {
         assert!(Wanted::of("in:apps kind:file").is_empty());
     }
 
+    // spec: docs/specs/files.md#5
     #[test]
     fn a_name_cannot_leave_its_quotes() {
         assert_eq!(quoted("a\" || x == \"*"), "a\\\" || x == \\\"\\*");
     }
 
+    // spec: docs/specs/files.md#1
     #[test]
     fn what_tools_make_is_no_answer() {
         let at = |text: &str| paths::home().join(text);
@@ -719,6 +724,7 @@ mod tests {
         }
     }
 
+    // spec: docs/specs/files.md#2
     #[test]
     fn a_better_name_comes_first() {
         let fit = |name: &str| super::fit(name, &["tide".to_string()]);
@@ -728,6 +734,7 @@ mod tests {
         assert_eq!(fit("moon.pdf"), 0);
     }
 
+    // spec: docs/specs/files.md#13
     #[test]
     fn enter_does_what_the_user_wants() {
         let folder = tempfile::tempdir().expect("a folder");

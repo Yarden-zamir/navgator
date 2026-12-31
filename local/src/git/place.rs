@@ -148,6 +148,7 @@ mod tests {
     use super::{super::fixture::*, *};
     use serde_json::json;
 
+    // spec: docs/specs/checkouts.md#1
     #[test]
     fn a_worktree_goes_where_its_repo_has_the_others() {
         let desk = Desk::new();

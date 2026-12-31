@@ -52,6 +52,7 @@ fn a_star_is_set_and_the_list_looks_again() {
     assert_eq!(problem.to_string(), "acorn/tidepool got no star: No");
 }
 
+// spec: docs/specs/checkouts.md#7
 #[test]
 fn a_pull_request_or_an_issue_becomes_a_worktree() {
     let room = Room::new();
@@ -173,6 +174,7 @@ fn the_form_knows_the_accounts_and_what_is_wrong() {
     }
 }
 
+// spec: docs/specs/actions.md#12
 #[test]
 fn a_problem_offers_a_way_out_that_runs() {
     let room = Room::new();

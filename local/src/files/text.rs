@@ -90,6 +90,7 @@ mod tests {
         assert!(of(&folder.path().join("missing")).is_err());
     }
 
+    // spec: docs/specs/strangers.md#5
     #[test]
     fn a_pipe_with_the_name_of_a_readme_holds_up_nobody() {
         let folder = tempfile::tempdir().expect("a folder");

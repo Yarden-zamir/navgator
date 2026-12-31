@@ -2,6 +2,8 @@
 //! levels, and the closest one that says anything counts: the item itself, the
 //! items like it, and all items.
 
+// spec: docs/specs/previews.md
+
 use super::Host;
 use crate::{
     catalog::Mark,

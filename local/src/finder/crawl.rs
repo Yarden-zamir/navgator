@@ -341,6 +341,7 @@ mod tests {
         grow(top, None, 0, 0, &AtomicBool::new(false)).unwrap()
     }
 
+    // spec: docs/specs/files.md#1
     #[test]
     fn tools_and_hidden_files_are_not_in_the_list() {
         let folder = tempfile::tempdir().unwrap();
@@ -353,6 +354,7 @@ mod tests {
         assert_eq!(paths(list.view(), top), ["", "Moon.app", "a", "a/node_modules", "a/tide.md"]);
     }
 
+    // spec: docs/specs/files.md#7
     #[test]
     fn an_old_list_and_what_changed_make_the_same_as_a_new_look() {
         let folder = tempfile::tempdir().unwrap();

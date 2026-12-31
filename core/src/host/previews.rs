@@ -1,5 +1,7 @@
 //! The tabs of an item and what is in them, now and the last time.
 
+// spec: docs/specs/previews.md
+
 use super::{cache_name, Host};
 use crate::{
     doc::Doc,

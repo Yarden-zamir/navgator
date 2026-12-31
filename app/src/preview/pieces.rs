@@ -226,6 +226,7 @@ mod tests {
         );
     }
 
+    // spec: docs/specs/strangers.md#4
     #[test]
     fn a_picture_of_a_local_text_is_a_file() {
         assert_eq!(picture("./a.png", Some("/x/")), "/x/a.png");

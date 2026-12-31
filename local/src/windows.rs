@@ -1,5 +1,7 @@
 //! The windows of all apps: put the front one somewhere, or go to another one.
 
+// spec: docs/specs/other-apps.md
+
 mod place;
 
 use crate::{
@@ -126,16 +128,8 @@ fn screens() -> Vec<Frame> {
     frames
 }
 
-/// The panel takes the keyboard and not the front, so this is the app of the
-/// user also while they look at the panel.
-pub(crate) fn front() -> Option<(i32, Option<String>)> {
-    let app = NSWorkspace::sharedWorkspace().frontmostApplication()?;
-    let bundle = app.bundleURL().and_then(|url| url.path()).map(|path| path.to_string());
-    Some((app.processIdentifier(), bundle))
-}
-
 fn front_window() -> Option<Value> {
-    let app = Value::app(front()?.0)?;
+    let app = Value::app(access::front()?.0)?;
     app.get("AXFocusedWindow").or_else(|| app.get("AXMainWindow"))
 }
 
@@ -372,6 +366,7 @@ mod tests {
         assert!(frame_of(&window).expect("a place").is_near(&start));
     }
 
+    // spec: docs/specs/other-apps.md#8
     #[test]
     fn a_window_that_is_gone_is_found_nowhere() {
         for id in ["window:", "window:x:1", "window:-1:7", "app:/Tide.app"] {

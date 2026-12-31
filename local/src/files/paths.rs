@@ -198,6 +198,7 @@ mod tests {
     use super::*;
     use std::os::unix::fs::symlink;
 
+    // spec: docs/specs/strangers.md#5
     #[test]
     fn only_a_normal_file_of_a_sensible_size_is_read() {
         let folder = tempfile::tempdir().expect("a folder");

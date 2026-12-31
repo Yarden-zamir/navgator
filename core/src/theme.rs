@@ -3,6 +3,8 @@
 //! Built-in themes are bundled TOML files; a user can drop another `.toml` file
 //! into the themes folder and select it by its `id`.
 
+// spec: docs/specs/look.md
+
 use crate::problem::Problem;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use std::fmt;
@@ -302,6 +304,7 @@ pub fn tag_hue(tag: &str) -> f32 {
 mod tests {
     use super::*;
 
+    // spec: docs/specs/look.md#3
     #[test]
     fn the_built_in_themes_are_whole_and_easy_to_read() {
         let themes = builtin();
@@ -333,6 +336,7 @@ mod tests {
         assert!(faint(&copy).iter().any(|(name, dark, _)| *name == "muted/surface" && *dark));
     }
 
+    // spec: docs/specs/look.md#9
     #[test]
     fn a_tag_keeps_its_color() {
         assert_eq!((tag_hue("maps") * 360.0).round(), 126.0);

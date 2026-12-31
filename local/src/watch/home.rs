@@ -158,6 +158,7 @@ mod tests {
     use navgator_core::{item::ItemId, starter, sync::Held};
     use std::sync::Mutex;
 
+    // spec: docs/specs/settings.md#9
     #[test]
     fn what_an_editor_saves_shows() {
         let desk = Desk::new();

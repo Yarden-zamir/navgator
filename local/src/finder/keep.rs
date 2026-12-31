@@ -6,6 +6,8 @@
 //! A disk with many builds and agents makes macOS lose some changes when one
 //! listens all day, and a full look at a home folder can take a minute.
 
+// spec: docs/specs/files.md
+
 use super::{
     crawl::{self, Doubt},
     index::{Ask, List, Saved},
@@ -335,6 +337,7 @@ mod tests {
         found.map(|(path, _)| path).filter(|path| path.exists()).collect()
     }
 
+    // spec: docs/specs/files.md#7,8,10
     #[test]
     fn a_new_file_is_found_without_a_new_list() {
         let home = Home::new();
@@ -376,6 +379,7 @@ mod tests {
         assert_eq!(found(&home.keeper, "tide").len(), 1);
     }
 
+    // spec: docs/specs/files.md#9
     #[test]
     fn what_macos_lost_is_found_by_the_dates_of_folders() {
         let home = Home::new();
@@ -387,6 +391,7 @@ mod tests {
         assert_eq!(found(&home.keeper, "moon").len(), 1);
     }
 
+    // spec: docs/specs/files.md#9
     #[test]
     fn many_new_files_do_not_bring_a_look_at_every_date() {
         let home = Home::new();

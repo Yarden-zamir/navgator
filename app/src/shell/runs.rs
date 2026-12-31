@@ -1,5 +1,7 @@
 //! Actions that run, for one item or for several, and what comes out of them.
 
+// spec: docs/specs/actions.md
+
 use super::{Failure, Form, Lead, News, Overlay, Request, Shell};
 use crate::platform;
 use gpui::{Context, Window};

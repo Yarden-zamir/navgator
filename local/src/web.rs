@@ -100,6 +100,7 @@ mod tests {
         })
     }
 
+    // spec: docs/specs/strangers.md#1
     #[test]
     fn a_strangers_site_waits_for_the_user() {
         let mut item = item(kind::REPO);

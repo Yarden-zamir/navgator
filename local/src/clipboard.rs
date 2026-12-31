@@ -1,6 +1,8 @@
 //! What the user copied: find it again, see what it is, and paste it, also in
 //! another form.
 
+// spec: docs/specs/clipboard.md
+
 mod board;
 mod store;
 mod swatch;

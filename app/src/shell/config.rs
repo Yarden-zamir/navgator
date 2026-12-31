@@ -1,6 +1,8 @@
 //! Changes to the config file and what they were before. The rest of the file
 //! stays as the user wrote it.
 
+// spec: docs/specs/settings.md
+
 use super::Shell;
 use gpui::Context;
 use navgator_core::{

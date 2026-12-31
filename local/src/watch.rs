@@ -3,6 +3,8 @@
 //! Agents and builds write all the time. Only what can change an item counts:
 //! the files of git, and folders that come and go.
 
+// spec: docs/specs/freshness.md
+
 pub(crate) mod events;
 mod home;
 mod status;

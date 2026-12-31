@@ -3,8 +3,8 @@
 
 use crate::{
     files::paths,
-    launcher::time,
     run::{End, Task},
+    spotlight::time,
 };
 use navgator_core::{
     doc::{Block, Doc, Tone},
@@ -398,6 +398,7 @@ mod tests {
         serde_json::from_str(text).expect("a thread")
     }
 
+    // spec: docs/specs/items.md#4
     #[test]
     fn a_thread_belongs_to_its_folder() {
         let now = time("2026-12-30T11:04:00Z").expect("a time");

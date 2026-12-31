@@ -1,5 +1,7 @@
 //! One thing that the user can find and open.
 
+// spec: docs/specs/items.md
+
 use crate::doc::Tone;
 use serde::{Deserialize, Serialize};
 use std::{
@@ -298,6 +300,7 @@ pub(crate) fn add_new(all: &mut Vec<String>, more: &[String]) {
 mod tests {
     use super::*;
 
+    // spec: docs/specs/items.md#10
     #[test]
     fn a_folder_that_hides_its_branch_says_so() {
         for (name, branch, other) in [

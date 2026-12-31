@@ -272,6 +272,7 @@ mod tests {
     use super::*;
     use std::fs;
 
+    // spec: docs/specs/files.md#8
     #[test]
     fn the_past_has_an_end() {
         let folder = tempfile::tempdir().expect("a folder");

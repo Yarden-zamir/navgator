@@ -294,6 +294,7 @@ mod tests {
         }
     }
 
+    // spec: docs/specs/strangers.md#4
     #[test]
     fn a_picture_can_come_from_this_disk() {
         let readme = readme("README.md", "![a](a/x.png) ![b](https://example.com/b.png)");

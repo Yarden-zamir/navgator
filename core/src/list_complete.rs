@@ -1,5 +1,7 @@
 //! What can follow in the search box, and which of its filters are finished.
 
+// spec: docs/specs/search.md
+
 use crate::{
     catalog::Catalog,
     query::{self, places, quoted, says, split_key, Test},
@@ -93,6 +95,7 @@ mod tests {
         query::Query,
     };
 
+    // spec: docs/specs/search.md#2,8
     #[test]
     fn each_key_completes_with_counts() {
         let repo = |name: &str, owner: &str, tags: &[&str], lang: &str| {
@@ -135,6 +138,7 @@ mod tests {
         assert!(complete(&catalog, "tide", 4).is_empty());
     }
 
+    // spec: docs/specs/search.md#8
     #[test]
     fn a_whole_text_is_no_suggestion() {
         let clip = |id: &str, holds: &str| {
@@ -151,6 +155,7 @@ mod tests {
         assert_eq!(texts, ["holds:moon"]);
     }
 
+    // spec: docs/specs/search.md#7
     #[test]
     fn a_filter_is_finished_with_a_space() {
         let text = "@acorn !#old lang:rust tide in: \"two w\" #wip";

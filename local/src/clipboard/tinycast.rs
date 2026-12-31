@@ -84,6 +84,7 @@ fn size(png: &[u8]) -> Option<(u32, u32)> {
 mod tests {
     use super::*;
 
+    // spec: docs/specs/clipboard.md#9
     #[test]
     fn lines_become_clips() {
         let folder = tempfile::tempdir().expect("a folder");

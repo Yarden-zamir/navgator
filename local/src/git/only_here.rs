@@ -4,6 +4,8 @@
 //! first. Git protects what it knows of; this also knows what git was told to
 //! ignore, and the repos of others inside.
 
+// spec: docs/specs/checkouts.md
+
 use super::{
     read::{Checkout, Repo},
     run::{go_on, Failed, Git},

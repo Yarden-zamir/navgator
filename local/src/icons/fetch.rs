@@ -1,5 +1,7 @@
 //! Downloads pictures and finds the favicon of a site.
 
+// spec: docs/specs/strangers.md
+
 use crate::{address, html};
 use objc2_foundation::{NSData, NSString, NSURL};
 use std::{
@@ -283,6 +285,7 @@ pub(super) mod tests {
         assert_eq!(links(html, 32), best);
     }
 
+    // spec: docs/specs/strangers.md#2
     #[test]
     fn a_public_page_names_no_icon_in_the_own_network() {
         let html = "<link rel=icon href=http://192.168.1.1/x.svg><link rel=icon href=data:,x>";
@@ -322,6 +325,7 @@ pub(super) mod tests {
         }
     }
 
+    // spec: docs/specs/strangers.md#2
     #[test]
     fn a_redirect_never_leads_into_the_own_network() {
         let (inside, asked) = inside();
@@ -336,6 +340,7 @@ pub(super) mod tests {
         assert_eq!(get(&url(&inside)).map(|got| got.bytes), Ok(b"hi".to_vec()));
     }
 
+    // spec: docs/specs/strangers.md#2
     #[test]
     fn a_public_name_never_leads_into_the_own_network() {
         let (inside, asked) = inside();

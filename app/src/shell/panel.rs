@@ -1,6 +1,8 @@
 //! The panel comes and goes, says things, and answers what the rest of the
 //! system asks.
 
+// spec: docs/specs/panel.md
+
 use super::{Answer, Caller, Failure, Job, News, Overlay, PaneId, Request, Shell};
 use crate::{
     platform,

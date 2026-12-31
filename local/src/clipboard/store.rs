@@ -195,6 +195,7 @@ mod tests {
         Body::Text(text.to_string())
     }
 
+    // spec: docs/specs/clipboard.md#4
     #[test]
     fn a_second_copy_moves_to_the_front() {
         let mut store = Store::default();
@@ -207,6 +208,7 @@ mod tests {
         assert_ne!(store.clips[0].id, store.clips[1].id);
     }
 
+    // spec: docs/specs/clipboard.md#5
     #[test]
     fn what_the_user_keeps_never_goes() {
         let mut store = Store::default();
@@ -226,6 +228,7 @@ mod tests {
         assert_eq!(store.clips.last().map(|clip| &clip.body), Some(&text("old and kept")));
     }
 
+    // spec: docs/specs/clipboard.md#9
     #[test]
     fn old_ones_come_in_once() {
         let mut store = Store::default();

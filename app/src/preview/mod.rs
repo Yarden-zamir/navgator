@@ -5,6 +5,8 @@
 //! or the lower row and `offers` is the page where the user does it. Each row is
 //! a pane of its own. This file loads documents and takes the keys.
 
+// spec: docs/specs/previews.md
+
 mod draw;
 mod live;
 mod offers;

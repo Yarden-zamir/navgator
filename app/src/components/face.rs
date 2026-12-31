@@ -1,6 +1,8 @@
 //! The face of an item: its picture says which one it is, a small sign in the
 //! corner what kind of thing, and a ring how it goes.
 
+// spec: docs/specs/look.md
+
 use super::{icon::has_picture, item_icon};
 use crate::{
     theme::{Palette, Shapes},

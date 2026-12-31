@@ -1,6 +1,8 @@
 //! Makes, switches and removes checkouts. Nothing here loses work: git runs
 //! without force, and a removal first proves that all of it is elsewhere.
 
+// spec: docs/specs/checkouts.md
+
 use super::{
     fetch, kept, only_here,
     place::Settings,

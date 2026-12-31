@@ -230,6 +230,7 @@ mod tests {
         Ok(String::from_utf8_lossy(&out).into_owned())
     }
 
+    // spec: docs/specs/checkouts.md#10
     #[test]
     fn a_program_cannot_hang_the_app() {
         let start = Instant::now();
