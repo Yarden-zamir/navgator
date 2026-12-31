@@ -1,9 +1,10 @@
 //! The things that the user copied, on the disk of this Mac and nowhere else.
 
 use super::{swatch, what::What};
-use crate::paths;
+use crate::{paths, world::Mac};
 use navgator_core::{
     problem::Problem,
+    sync::Held,
     world::{Place, World},
 };
 use schemars::JsonSchema;
@@ -11,11 +12,17 @@ use serde::{Deserialize, Serialize};
 use std::{
     collections::HashSet,
     fs,
+    os::unix::fs::MetadataExt,
     path::{Path, PathBuf},
+    sync::{Arc, Mutex, Weak},
+    time::Duration,
 };
 
 const FILE: &str = "clipboard/clips.json";
 const FOLDER: &str = "clipboard";
+const DAY: i64 = 86_400;
+/// So long, a picture without a clip can still get one.
+const NEW: Duration = Duration::from_secs(60);
 /// The pictures of copied colors.
 pub const SWATCHES: &str = "swatches";
 /// The oldest ones go first, but never one that the user keeps.
@@ -69,7 +76,7 @@ pub struct Clip {
     pub body: Body,
 }
 
-#[derive(Default, Serialize, Deserialize)]
+#[derive(Clone, Default, Serialize, Deserialize)]
 pub struct Store {
     /// The newest first.
     pub clips: Vec<Clip>,
@@ -78,21 +85,19 @@ pub struct Store {
     pub paused: bool,
     #[serde(default)]
     next: u64,
+    /// When someone looked at the clock last.
+    #[serde(default)]
+    seen: i64,
+    /// The times that nobody saw go by, from and to. The Mac was off, or its
+    /// clock jumped.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    gaps: Vec<(i64, i64)>,
 }
 
 impl Store {
-    pub fn read(world: &dyn World) -> Result<Self, Problem> {
-        let Some(text) = world.read(Place::User, FILE)? else {
-            return Ok(Self::default());
-        };
-        serde_json::from_str(&text)
-            .map_err(|error| Problem::new("Cannot read what you copied").because(error))
-    }
-
-    pub fn write(&self, world: &dyn World) -> Result<(), Problem> {
-        let text = serde_json::to_string(self)
-            .map_err(|error| Problem::new("Cannot save what you copied").because(error))?;
-        world.write(Place::User, FILE, &text)
+    fn parse(text: Option<String>) -> Result<Self, Problem> {
+        let store = text.map_or_else(|| Ok(Self::default()), |text| serde_json::from_str(&text));
+        store.map_err(|error| Problem::new("Cannot read what you copied").because(error))
     }
 
     pub fn get(&self, id: &str) -> Option<&Clip> {
@@ -131,10 +136,31 @@ impl Store {
         self.clips.len() - before
     }
 
+    /// The clock says this now. After more than a day without a look, nobody can
+    /// tell a holiday from a wrong clock, so that time makes nothing older.
+    fn tick(&mut self, now: i64) {
+        let newest = self.clips.first().map_or(now, |clip| clip.at);
+        let seen = if self.seen == 0 { newest } else { self.seen };
+        // When the clock goes back, it was wrong before.
+        self.gaps.retain(|(_, to)| *to <= now);
+        if now.saturating_sub(seen) > DAY {
+            self.gaps.push((seen, now));
+        }
+        let oldest = self.clips.iter().map(|clip| clip.at).min().unwrap_or(now);
+        self.gaps.retain(|(_, to)| *to > oldest);
+        self.seen = now;
+    }
+
+    /// Seconds that someone saw go by since then.
+    fn age(&self, at: i64, now: i64) -> i64 {
+        let away = self.gaps.iter().map(|(from, to)| to.saturating_sub(*from.max(&at)).max(0));
+        away.fold(now.saturating_sub(at), i64::saturating_sub)
+    }
+
     /// Whether each clip is within the limits.
     fn stay(&self, now: i64, limits: Limits) -> Vec<bool> {
         let within = |count: usize, limit: usize| limit == 0 || count <= limit;
-        let long = i64::from(limits.days) * 86_400;
+        let long = i64::from(limits.days) * DAY;
         let (mut all, mut pictures) = (0, 0);
         let stays = self.clips.iter().map(|clip| {
             all += 1;
@@ -142,34 +168,43 @@ impl Store {
             pictures += usize::from(picture);
             clip.kept
                 || within(all, limits.most)
-                    && (long == 0 || now - clip.at < long)
+                    && (long == 0 || self.age(clip.at, now) < long)
                     && (!picture || within(pictures, limits.pictures))
         });
         stays.collect()
     }
 
-    /// Something is too old or too much by now.
-    pub fn is_due(&self, now: i64, limits: Limits) -> bool {
-        self.stay(now, limits).contains(&false)
+    /// Something is too old or too much by now, or it is time to note the clock.
+    fn is_due(&self, now: i64, limits: Limits) -> bool {
+        let looked = (0..DAY / 4).contains(&now.saturating_sub(self.seen));
+        !self.clips.is_empty() && !looked || self.stay(now, limits).contains(&false)
     }
 
     /// Let go of what is too old or too much.
-    pub fn trim(&mut self, now: i64, limits: Limits) {
+    fn trim(&mut self, now: i64, limits: Limits) {
         let mut stay = self.stay(now, limits).into_iter();
         self.clips.retain(|_| stay.next().unwrap_or(true));
     }
 
-    /// The files of pictures that no clip has any more, and their texts.
-    pub fn sweep(&self, folder: &Path) {
-        let used = |name: &str| {
-            self.clips
-                .iter()
-                .any(|clip| matches!(&clip.body, Body::Picture { name: own, .. } if own == name))
-        };
+    fn pictures(&self) -> HashSet<String> {
+        let names = self.clips.iter().filter_map(|clip| match &clip.body {
+            Body::Picture { name, .. } => Some(name.clone()),
+            _ => None,
+        });
+        names.collect()
+    }
+
+    /// The files of pictures that no clip has any more, and their texts. `had` is
+    /// what there was before. Another new one can be of a program that is about to
+    /// put it into the store.
+    fn sweep(&self, folder: &Path, had: &HashSet<String>) {
+        let used = self.pictures();
         for entry in fs::read_dir(folder).into_iter().flatten().flatten() {
             let name = entry.file_name().to_string_lossy().into_owned();
             let own = [".png", ".txt", ".missed"].iter().find_map(|end| name.strip_suffix(end));
-            if own.is_some_and(|own| !used(&format!("{own}.png"))) {
+            let Some(own) = own.map(|own| format!("{own}.png")) else { continue };
+            let age = || entry.metadata().and_then(|about| about.modified()).ok()?.elapsed().ok();
+            if !used.contains(&own) && (had.contains(&own) || age() > Some(NEW)) {
                 // It tries again after the next copy.
                 let _ = fs::remove_file(entry.path());
             }
@@ -196,8 +231,80 @@ impl Store {
     }
 }
 
-pub fn folder(user: &Path) -> PathBuf {
-    user.join(FOLDER)
+/// Which file it was: each write makes another one.
+type Stamp = Option<(u64, i64, i64)>;
+
+/// The only way to the store on the disk, for all who have it: the app and each
+/// `navgator run`. What is in memory is only to read.
+pub struct Shelf {
+    world: Weak<Mac>,
+    pub folder: PathBuf,
+    pub limits: Mutex<Limits>,
+    known: Mutex<Option<(Stamp, Arc<Store>)>>,
+}
+
+impl Shelf {
+    pub fn new(world: &Arc<Mac>) -> Self {
+        let folder = world.folder(Place::User).join(FOLDER);
+        Self {
+            world: Arc::downgrade(world),
+            folder,
+            limits: Mutex::default(),
+            known: Mutex::default(),
+        }
+    }
+
+    pub fn world(&self) -> Result<Arc<Mac>, Problem> {
+        self.world.upgrade().ok_or_else(|| Problem::new("navgator ends"))
+    }
+
+    /// What is there now, also when another program changed it.
+    pub fn now(&self) -> Result<Arc<Store>, Problem> {
+        let world = self.world()?;
+        let about = fs::metadata(world.folder(Place::User).join(FILE)).ok();
+        // Before the file is read, so a change meanwhile is seen the next time.
+        let stamp = about.map(|about| (about.ino(), about.mtime(), about.mtime_nsec()));
+        let mut known = self.known.held();
+        if let Some((_, store)) = known.as_ref().filter(|(have, _)| *have == stamp) {
+            return Ok(Arc::clone(store));
+        }
+        let store = Arc::new(Store::parse(world.read(Place::User, FILE)?)?);
+        *known = Some((stamp, Arc::clone(&store)));
+        Ok(store)
+    }
+
+    /// Change what is there now, while no other program does. What cannot be
+    /// saved did not happen.
+    pub fn change<T>(
+        &self,
+        work: impl FnOnce(&mut Store) -> Result<T, Problem>,
+    ) -> Result<T, Problem> {
+        let failed = || Problem::new("Cannot save what you copied");
+        let (world, limits) = (self.world()?, *self.limits.held());
+        let (mut work, mut done) = (Some(work), None);
+        world.change(Place::User, FILE, &mut |text| {
+            let mut store = Store::parse(text)?;
+            let (had, now) = (store.pictures(), world.now());
+            store.tick(now);
+            let result = work.take().ok_or_else(failed)?(&mut store)?;
+            store.trim(now, limits);
+            let text = serde_json::to_string(&store).map_err(|error| failed().because(error));
+            done = Some((store, had, result));
+            text
+        })?;
+        let (store, had, result) = done.ok_or_else(failed)?;
+        store.sweep(&self.folder, &had);
+        Ok(result)
+    }
+
+    /// Let go of what is too old by now, also when nobody copies anything.
+    pub fn tidy(&self) -> Result<(), Problem> {
+        let limits = *self.limits.held();
+        match self.now()?.is_due(self.world()?.now(), limits) {
+            true => self.change(|_| Ok(())),
+            false => Ok(()),
+        }
+    }
 }
 
 /// Save a picture under a name that is the same for the same picture.
@@ -264,5 +371,41 @@ mod tests {
         assert_eq!(store.take_in([old(9, "tide"), old(60, "moon"), old(3, "moon")]), 1);
         assert_eq!(store.clips[0].body, text("moon"));
         assert!(!store.clips[0].id.is_empty());
+    }
+
+    // spec: docs/specs/clipboard.md#5
+    #[test]
+    fn a_jump_of_the_clock_takes_nothing() {
+        const START: i64 = 1_798_300_000;
+        let limits = Limits { days: 90, ..Limits::default() };
+        let mut store = Store::default();
+        let look = |store: &mut Store, now: i64| {
+            store.tick(now);
+            store.trim(now, limits);
+            store.clips.len()
+        };
+        store.tick(START);
+        store.put(text("tide"), None, START);
+        // Years ahead, with looks and a copy there, and back again.
+        for jump in [START + 4_000 * DAY, START + 4_000 * DAY + 60, START + 4_001 * DAY, START + 60]
+        {
+            assert_eq!(look(&mut store, jump), 1, "{jump}");
+        }
+        // A hundred years back, and then right.
+        assert_eq!(look(&mut store, START - 36_500 * DAY), 1);
+        assert_eq!(look(&mut store, START + DAY), 1);
+        // With a look each day, it goes when its time is over.
+        let days = (2..200).find(|day| look(&mut store, START + day * DAY) == 0);
+        assert!(days.is_some_and(|days| (90..=92).contains(&days)), "{days:?}");
+    }
+
+    // spec: docs/specs/clipboard.md#5
+    #[test]
+    fn a_store_of_an_older_version_loses_nothing_at_a_jump() {
+        let old = r#"{"clips":[{"id":"a","at":1798300000,"body":{"text":"tide"}}]}"#;
+        let mut store = Store::parse(Some(old.to_string())).expect("it reads");
+        store.tick(1_798_300_000 + 4_000 * DAY);
+        store.trim(1_798_300_000 + 4_000 * DAY, Limits { days: 90, ..Limits::default() });
+        assert_eq!(store.clips.len(), 1);
     }
 }

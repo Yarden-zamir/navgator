@@ -17,14 +17,11 @@ use super::{
 };
 use crate::{
     later::Later,
-    shell::{
-        config::{entries, Edits},
-        form::{
-            fields::Fields,
-            filled::Filled,
-            plan::Shape,
-            recorder::{self, Ask, Heard},
-        },
+    shell::form::{
+        fields::Fields,
+        filled::Filled,
+        plan::Shape,
+        recorder::{self, Ask, Heard},
     },
 };
 use gpui::{App, Context, Entity, EventEmitter, ScrollHandle, Task, Window};
@@ -32,7 +29,7 @@ use gpui_component::input::InputState;
 use navgator_core::{
     catalog::Catalog,
     command::{Bound, Chord, Command},
-    config::{Config, UserAction},
+    config::{change::entries, Config, UserAction},
     host::Host,
     item::{Item, ItemId},
     list::{self, Matches},
@@ -115,7 +112,6 @@ pub enum EditorEvent {
 
 pub struct Editor {
     pub(super) host: Arc<Host>,
-    edits: Edits,
     pub edit: Edit,
     pub fields: Fields,
     /// The keys that the action had.
@@ -149,7 +145,6 @@ impl EventEmitter<EditorEvent> for Editor {}
 impl Editor {
     pub fn new(
         host: Arc<Host>,
-        edits: Edits,
         edit: Edit,
         item: Option<Arc<Item>>,
         scroll: ScrollHandle,
@@ -161,7 +156,6 @@ impl Editor {
         let keys = fields.all.iter().find(|field| field.plan.shape == Shape::Keys);
         let mut editor = Self {
             host,
-            edits,
             edit,
             had: keys.map(|field| field.value.clone()).unwrap_or_default(),
             fields,
@@ -372,7 +366,7 @@ impl Filled for Editor {
             None => cx.emit(EditorEvent::Sources),
             Some(entry) if entry.hidden.is_some() => {
                 // The word of the user is stronger than every rule.
-                match self.edits.hide(&format!("Always show {name}"), &id, Some(false)) {
+                match self.host.hide(&format!("Always show {name}"), &id, Some(false)) {
                     Ok(()) => self.say(format!("{name} shows from now on"), cx),
                     Err(problem) => self.problem = Some(problem),
                 }

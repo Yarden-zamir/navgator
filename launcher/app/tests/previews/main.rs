@@ -664,7 +664,7 @@ fn the_menu_of_a_tab_is_for_that_tab(ui: &mut Ui) {
     // With another item selected, its row is still about the pinned one.
     let item = ui.item();
     let own = ui.host.layout(&item).1;
-    ui.host.set_layout(&item, &Level::Item, Some(own)).expect("it saves");
+    ui.host.set_layout("Rows", &item, &Level::Item, Some(&own)).expect("it saves");
     ui.to("lantern");
     ui.menu_of(true, "looks/readme");
     ui.text("hide");

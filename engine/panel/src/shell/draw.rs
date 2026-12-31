@@ -465,7 +465,7 @@ impl Shell {
             }
             Overlay::Settings(page) => return Some(self.beside(page.clone(), ui)),
             Overlay::Menu(menu) => self.menu_card(menu, ui, cx),
-            Overlay::Themes(at) => self.themes_card(*at, ui, cx),
+            Overlay::Themes(id) => self.themes_card(id, ui, cx),
             Overlay::Form(form) => self.form_card(form, ui, cx),
             Overlay::Confirm(question) => self.confirm_card(question, cx),
             Overlay::Progress(id) => self.progress_card(*id, ui, cx)?,

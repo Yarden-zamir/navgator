@@ -6,12 +6,16 @@ use super::{
     parts::{act, edit, Act, Control, Group, Key, Parts, Row},
     Page, Section,
 };
-use crate::shell::{
-    config::{entries, lost},
-    form::words::{count, join_words},
+use crate::{
+    setting,
+    shell::form::words::{count, join_words},
 };
 use navgator_core::{
-    config::{self, Config},
+    config::{
+        self,
+        change::{entries, lost},
+        Config,
+    },
     problem::Problem,
     user,
 };
@@ -33,7 +37,7 @@ fn adjust(
     value: impl Fn(&Config) -> Result<Value, Problem> + 'static,
 ) -> Act {
     act(move |page, cx| {
-        let result = page.edits.adjust(&what, path, &value);
+        let result = page.host.adjust(&what, path, &value);
         page.did(result, cx);
     })
 }
@@ -102,22 +106,7 @@ impl Page {
                 .words("new preview tab website")
                 .button("Add…", edit(Edit::New("previews", json!({})))),
         );
-        let mut times =
-            vec![("Never", "off"), ("An hour", "1h"), ("A day", "1d"), ("A week", "7d")];
-        let now = config.preview.remember.as_str();
-        let on = times.iter().position(|(_, time)| *time == now).unwrap_or_else(|| {
-            // Another time of the config has a place of its own.
-            times.push((now, now));
-            times.len() - 1
-        });
-        let times = times.into_iter().map(|(name, time)| (name.to_string().into(), json!(time)));
-        parts.row(
-            Row::new("preview.remember", "Come back to the same tab")
-                .sign("\u{f1da}")
-                .about("For how long an item shows the preview that you chose last")
-                .words("remember preview tab time")
-                .choice(times.collect(), on),
-        );
+        parts.row(Row::setting(&setting::REMEMBER, &config).sign("\u{f1da}"));
         for (at, layout) in config.preview.layouts.iter().enumerate() {
             let (what, was) = (format!("Rows for {}", layout.when), layout.clone());
             let rows = layout.rows();

@@ -71,10 +71,12 @@ pub fn open(path: &Path) -> io::Result<File> {
         // Without it, the system waits at a pipe before we can look at it.
         .custom_flags(libc::O_NONBLOCK)
         .open(path)?;
-    if file.metadata()?.is_file() {
-        return Ok(file);
+    let kind = file.metadata()?.file_type();
+    match kind.is_dir() {
+        _ if kind.is_file() => Ok(file),
+        true => Err(ErrorKind::IsADirectory.into()),
+        false => Err(io::Error::new(ErrorKind::InvalidInput, "It is not a normal file")),
     }
-    Err(io::Error::new(ErrorKind::InvalidInput, "It is not a normal file"))
 }
 
 /// All of a normal file with at most this many bytes.
@@ -86,6 +88,13 @@ pub fn read(path: &Path, most: u64) -> io::Result<Vec<u8>> {
         return Err(io::Error::new(ErrorKind::FileTooLarge, "It is too large"));
     }
     Ok(bytes)
+}
+
+/// The same for a text. Every file that is not ours is read with one of these
+/// two, or from the start of what [`open`] gives.
+pub fn text(path: &Path, most: u64) -> io::Result<String> {
+    String::from_utf8(read(path, most)?)
+        .map_err(|error| io::Error::new(ErrorKind::InvalidData, error))
 }
 
 /// A folder of ours that no other account of this Mac can look into.
@@ -225,6 +234,12 @@ mod tests {
         fs::write(&file, "tide").expect("writable");
         assert_eq!(read(&file, 4).expect("it is small"), b"tide");
         assert!(read(&file, 3).is_err());
+        assert_eq!(text(&file, 4).expect("it is a text"), "tide");
+        fs::write(&file, [0xff]).expect("writable");
+        let wrong = |path: &Path| text(path, 4).expect_err("no text").kind();
+        assert_eq!(wrong(&file), ErrorKind::InvalidData);
+        assert_eq!(wrong(folder.path()), ErrorKind::IsADirectory);
+        assert_eq!(wrong(&folder.path().join("gone")), ErrorKind::NotFound);
         let fifo = folder.path().join("pipe");
         pipe(&fifo);
         for odd in [&fifo, folder.path(), Path::new("/dev/zero")] {

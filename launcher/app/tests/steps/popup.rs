@@ -121,8 +121,8 @@ pub fn comes_and_goes(ui: &mut Ui) {
         (None, "catppuccin", "dark"),
     ] {
         let name = look.map_or(format!("{theme}-{mode}"), |look| format!("{look:?}"));
-        ui.host.set_config("look.theme", &theme.into()).expect("valid");
-        ui.host.set_config("look.mode", &mode.into()).expect("valid");
+        ui.host.set("look.theme", "look.theme", &theme.into()).expect("valid");
+        ui.host.set("look.mode", "look.mode", &mode.into()).expect("valid");
         ui.settle();
         let row = [("", "F1"), ("⌃⇧", "V"), ("⌘", "Tab"), ("⌘", "Tab"), ("⌃⌥⇧⌘", "Backspace")];
         for (signs, text) in row {

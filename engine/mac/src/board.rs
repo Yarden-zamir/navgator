@@ -2,6 +2,7 @@
 
 // spec: docs/specs/clipboard.md
 
+use crate::paths;
 use navgator_core::{plugin::Hand, problem::Problem};
 use objc2::{rc::autoreleasepool, runtime::ProtocolObject};
 use objc2_app_kit::{
@@ -12,6 +13,8 @@ use std::path::Path;
 
 /// Every clipboard history leaves out what has this type, see
 /// https://nspasteboard.org.
+/// A picture of a large screen has some 30 MB.
+const LARGEST: u64 = 256 << 20;
 const CONCEALED: &str = "org.nspasteboard.ConcealedType";
 
 /// The types of a text and what each one says. None for files and pictures.
@@ -50,7 +53,7 @@ pub fn write(what: &Hand) -> Result<(), Problem> {
                 board.writeObjects(&NSArray::from_retained_slice(&urls))
             }
             Hand::Picture(path) => {
-                let bytes = std::fs::read(path)
+                let bytes = paths::read(path.as_ref(), LARGEST)
                     .map_err(|error| Problem::new("The picture is gone").because(error))?;
                 board.clearContents();
                 // SAFETY: the type is a constant of AppKit.

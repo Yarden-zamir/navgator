@@ -35,6 +35,8 @@ pub enum To {
 /// The user changed the rows at one level. The same can be said for another one.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Moved {
+    /// What the user did, such as "Readme moved".
+    pub what: String,
     pub level: Level,
     pub before: Arrangement,
     pub now: Arrangement,
@@ -81,14 +83,15 @@ impl Rows {
 
 fn change(
     host: &Arc<Host>,
+    what: &str,
     item: &Item,
     change: impl FnOnce(&mut Arrangement),
 ) -> Result<Moved, Problem> {
     let (level, before) = host.layout(item);
     let mut now = before.clone();
     change(&mut now);
-    host.set_layout(item, &level, Some(now.clone()))?;
-    Ok(Moved { level, before, now })
+    host.set_layout(what, item, &level, Some(&now))?;
+    Ok(Moved { what: what.to_string(), level, before, now })
 }
 
 /// Put those that the user sees in the order in which they see them. A website
@@ -106,6 +109,7 @@ fn as_seen(row: &mut [String], seen: &[String]) {
 /// a row as they are on the screen.
 pub fn shift(
     host: &Arc<Host>,
+    what: &str,
     item: &Item,
     key: &str,
     to: &To,
@@ -134,15 +138,21 @@ pub fn shift(
             }
         }
     }
-    change(host, item, |rows| {
+    change(host, what, item, |rows| {
         // Without a choice of the user, the plugins say what comes first.
         rows.arrange(&top, &bottom, top != rest);
     })
 }
 
 /// Show a preview, or leave it out.
-pub fn switch(host: &Arc<Host>, item: &Item, key: &str, on: bool) -> Result<Moved, Problem> {
-    change(host, item, |rows| {
+pub fn switch(
+    host: &Arc<Host>,
+    what: &str,
+    item: &Item,
+    key: &str,
+    on: bool,
+) -> Result<Moved, Problem> {
+    change(host, what, item, |rows| {
         rows.off.retain(|have| have != key);
         if !on {
             rows.off.push(key.to_string());
@@ -156,9 +166,5 @@ pub fn instead(host: &Arc<Host>, item: &Item, moved: &Moved, level: &Level) -> R
         return Err(Problem::new("The rows are others by now")
             .because("Something changed them after the move, and that stays."));
     }
-    if *level < moved.level {
-        // The others go back to what they had.
-        host.set_layout(item, &moved.level, Some(moved.before.clone()))?;
-    }
-    host.use_level(item, level, Some(moved.now.clone()))
+    host.move_level(&moved.what, item, (&moved.level, &moved.before), (level, &moved.now))
 }

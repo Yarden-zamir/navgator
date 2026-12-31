@@ -60,9 +60,13 @@ impl Shell {
                     self.focus(*next, window, cx);
                 }
             }
-            PreviewEvent::Moved(moved, said) => {
+            PreviewEvent::Moved(moved) => {
                 if let Some(item) = from.read(cx).item.clone() {
-                    self.set_toast(format!("{said} for"), Lead::Moved(moved.clone(), item), cx);
+                    self.set_toast(
+                        format!("{} for", moved.what),
+                        Lead::Moved(moved.clone(), item),
+                        cx,
+                    );
                 }
             }
             PreviewEvent::Rows => {

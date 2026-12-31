@@ -2,11 +2,11 @@
 
 use super::{EditKind, Line, ListEvent, ListPane};
 use crate::{
-    choice,
     components::{
         calls, face, glyph, icon, keycap, row, spinner, tag, tip, Button, Kind, Pane, Sight,
     },
     context::Spot,
+    setting,
     theme::{hue_of, Presses, Shapes},
     time::age,
     ui::Ui,
@@ -88,7 +88,7 @@ impl ListPane {
         let tools = div()
             .flex_none()
             .flex()
-            .child(Button::of(Command::Sort, Kind::Tool).icon(choice::sort_icon(self.ask.sort)))
+            .child(Button::of(Command::Sort, Kind::Tool).icon(setting::sort_icon(self.ask.sort)))
             .child(Button::of(Command::Group, Kind::Tool).on(self.ask.group))
             .child(Button::of(Command::Create, Kind::Tool));
         div()

@@ -2,6 +2,9 @@
 
 // spec: docs/specs/settings.md
 
+pub mod change;
+pub mod check;
+
 use crate::{
     command::{Command, Keymap},
     item::{Icon, Item},

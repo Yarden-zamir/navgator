@@ -222,7 +222,7 @@ fn base(entry: &Entry, now: i64) -> i32 {
     let item = &entry.item;
     // Half as much after so many days.
     let recent = |time: Option<i64>, most: f32, half: f32| {
-        let days = time.map(|time| (now - time).max(0) as f32 / 86_400.0);
+        let days = time.map(|time| now.saturating_sub(time).max(0) as f32 / 86_400.0);
         days.map_or(0, |days| (most * 0.5_f32.powf(days / half)).round() as i32)
     };
     // To open an item here counts more for a while than a change of its files.
@@ -602,17 +602,28 @@ mod tests {
         assert!(find(&of("reef", Some("la")), "la").is_none(), "two letters are everywhere");
     }
 
+    /// How long this thread worked, in nanoseconds. The wait for a busy Mac is
+    /// not in it.
+    fn worked() -> u64 {
+        extern "C" {
+            fn clock_gettime_nsec_np(clock: u32) -> u64;
+        }
+        const THREAD: u32 = 16;
+        // SAFETY: it only reads a clock.
+        unsafe { clock_gettime_nsec_np(THREAD) }
+    }
+
     // spec: docs/specs/search.md#14
     #[test]
     fn a_long_text_takes_no_longer_than_its_length() {
         let word = "a".repeat(100);
-        // The best of a few tries, as a busy Mac stops some of them halfway.
+        // The best of a few tries: a busy Mac is slower, also while it works.
         let time = |pairs: usize| {
             let text = format!("x{}", "ab".repeat(pairs));
             let tries = (0..7).map(|_| {
-                let start = std::time::Instant::now();
+                let start = worked();
                 assert!(worth(&word, &text, Fit::Loose).is_some());
-                start.elapsed()
+                worked() - start
             });
             tries.min().expect("a few tries")
         };
@@ -629,6 +640,18 @@ mod tests {
         }
         let found = find("bul", "\u{130}stanbul", Fit::Run).expect("the end of it");
         assert_eq!(found.hits[0], 6..9, "bytes, not letters");
+    }
+
+    /// A plugin can send any number.
+    #[test]
+    fn a_time_at_the_end_of_all_numbers_is_very_old_or_new() {
+        let score = |changed| {
+            let mut item = Item::new(ItemId::new("x:reef"), "repo", "tidepool");
+            item.changed = changed;
+            base(&Entry { item, ..Entry::default() }, 1_000_000)
+        };
+        assert_eq!(score(Some(i64::MIN)), score(None));
+        assert_eq!(score(Some(i64::MAX)), score(Some(1_000_000)));
     }
 
     // spec: docs/specs/search.md#5

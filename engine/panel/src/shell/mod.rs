@@ -2,7 +2,6 @@
 
 mod cards;
 mod commands;
-mod config;
 mod context;
 mod create;
 mod draw;
@@ -35,7 +34,6 @@ use crate::{
     theme::{self, Palette},
     ui::{Metrics, Ui},
 };
-use config::Edits;
 use gpui::{
     prelude::*, Context, Entity, FocusHandle, Pixels, ScrollHandle, Subscription, Task, Window,
 };
@@ -47,8 +45,7 @@ use navgator_core::{
     plugin::{Action, Event, Step, Suggestion},
     problem::Problem,
     remote::{self, Reply},
-    theme as core_theme, user,
-    world::Place,
+    user,
 };
 use runs::TaskId;
 use settings::SettingsEvent;
@@ -181,11 +178,9 @@ pub struct Shell {
     /// From then on, new ones go to the end.
     settle: Option<Task<()>>,
     pub saved: Saved,
-    pub themes: settings::Themes,
     /// The chosen theme that is not there, as the user knows by now.
     lost_theme: Option<String>,
     /// Every change of a setting, to take it back.
-    edits: Edits,
     /// What the settings page knew last.
     known: settings::Shared,
     /// The settings, while a dialog that they opened is above them.
@@ -286,9 +281,7 @@ impl Shell {
             common: Vec::new(),
             settle: None,
             saved,
-            themes: settings::Themes::default(),
             lost_theme: None,
-            edits: Edits::new(Arc::clone(&host)),
             known: settings::Shared::default(),
             behind: None,
             root: cx.focus_handle(),
@@ -397,8 +390,7 @@ impl Shell {
             self.list.update(cx, |list, cx| list.refresh(cx));
         }
         if let Some(page) = self.settings() {
-            let themes = self.themes.clone();
-            page.update(cx, |page, cx| page.news(themes, plugins || has(Change::Actions), cx));
+            page.update(cx, |page, cx| page.news(plugins || has(Change::Actions), cx));
         }
     }
 
@@ -438,7 +430,7 @@ impl Shell {
 
     fn use_config(&mut self, cx: &mut Context<Self>) {
         self.config = self.host.config();
-        self.read_themes(cx);
+        self.check_theme(cx);
         let list = self.config.list;
         let views = self.config.searches();
         self.list.update(cx, |view, _| {
@@ -452,42 +444,16 @@ impl Shell {
         self.apply_look(cx);
     }
 
-    /// The built-in themes and those of the user, which are files in the config
-    /// folder. The name of the file is the id.
-    fn read_themes(&mut self, cx: &mut Context<Self>) {
-        let mut themes = settings::Themes { all: core_theme::builtin(), broken: Vec::new() };
-        let world = self.host.world();
-        let names = world.list(Place::Config, "themes").unwrap_or_else(|problem| {
-            themes.broken.push(("themes".to_string(), problem));
-            Vec::new()
-        });
-        for id in names.iter().filter_map(|name| name.strip_suffix(".toml")) {
-            let read = world.read(Place::Config, &format!("themes/{id}.toml"));
-            match read.and_then(|text| core_theme::parse(&text.unwrap_or_default())) {
-                Ok(mut theme) => {
-                    theme.id = id.to_string();
-                    // A file with the name of a built-in theme replaces it.
-                    themes.all.retain(|have| have.id != theme.id);
-                    themes.all.push(theme);
-                }
-                Err(problem) => themes.broken.push((id.to_string(), problem)),
-            }
-        }
-        self.list.update(cx, |list, _| list.themes.clone_from(&themes.all));
+    /// Say it once when the chosen theme is not there, and not with each change of
+    /// another setting.
+    fn check_theme(&mut self, cx: &mut Context<Self>) {
         let id = &self.config.look.theme;
-        let there = themes.all.iter().any(|theme| theme.id.eq_ignore_ascii_case(id));
-        let lost = (!there).then(|| id.clone());
-        // Say it once, not with each change of another setting.
+        let problem = self.host.themes().lacks(id);
+        let lost = problem.is_some().then(|| id.clone());
         let known = std::mem::replace(&mut self.lost_theme, lost.clone()) == lost;
-        if let Some(id) = lost.filter(|_| !known) {
-            let broken = themes.broken.iter().find(|(broken, _)| *broken == id);
-            let why =
-                format!("It is not built in, and themes/{id}.toml is not in the config folder.");
-            let none = || Problem::new(format!("There is no theme {id:?}")).because(why);
-            let problem = broken.map_or_else(none, |(_, problem)| problem.clone());
+        if let Some(problem) = problem.filter(|_| !known) {
             self.trouble(problem, cx);
         }
-        self.themes = themes;
     }
 
     /// The open settings, also behind a dialog.
@@ -511,10 +477,10 @@ impl Shell {
 
     pub fn open_settings(&mut self, section: Section, window: &mut Window, cx: &mut Context<Self>) {
         let page = self.settings().unwrap_or_else(|| {
-            let (host, edits) = (Arc::clone(&self.host), self.edits.clone());
-            let (themes, zoom) = (self.themes.clone(), self.saved.zoom);
+            let host = Arc::clone(&self.host);
+            let zoom = self.saved.zoom;
             let known = settings::Shared::clone(&self.known);
-            let page = cx.new(|cx| Page::new(host, edits, known, themes, zoom, window, cx));
+            let page = cx.new(|cx| Page::new(host, known, zoom, window, cx));
             cx.subscribe_in(&page, window, |this, _, event, window, cx| match event {
                 SettingsEvent::Do(effect) => this.perform(effect.clone(), cx),
                 SettingsEvent::Say(text) => this.say(text.clone(), cx),
@@ -539,11 +505,11 @@ impl Shell {
     pub fn apply_look(&mut self, cx: &mut Context<Self>) {
         let look = &self.config.look;
         let name = match &self.overlay {
-            Some(Overlay::Themes(at)) => &self.themes.all[*at].id,
+            Some(Overlay::Themes(id)) => id,
             _ => &look.theme,
         };
         let dark = theme::is_dark(look.mode, cx);
-        let palette = Palette::new(&core_theme::resolve(name, &self.themes.all), dark);
+        let palette = Palette::new(self.host.themes().get(name), dark);
         let size = Metrics::new(look.density);
         let rem = look.size * self.saved.zoom;
         let ui = Ui::get(cx);

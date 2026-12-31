@@ -2,20 +2,21 @@
 
 use super::{super::parts::entry_key, Edit, Editor, EditorEvent, SettingsEvent};
 use crate::shell::{
-    config::{Edits, Now},
     form::{plan::Shape, recorder::name_of, words::slug},
     settings::open_folder,
 };
 use gpui::{App, Context};
 use navgator_core::{
     command::{Bound, Chord},
-    config::Config,
+    config::{change::Now, Config},
+    host::Host,
     name::ActionName,
     problem::Problem,
     rebind, starter, user,
     world::Place,
 };
 use serde_json::{json, Map, Value};
+use std::sync::Arc;
 
 impl Editor {
     /// The entry with the changes of the user and nothing else changed.
@@ -34,7 +35,7 @@ impl Editor {
             Edit::Lookup => {}
             Edit::Terminal => {
                 let program = self.fields.all[0].now(cx);
-                self.edits.set("Terminal", "app.terminal", &program)?;
+                self.host.set("Terminal", "app.terminal", &program)?;
             }
         }
         Ok(String::new())
@@ -63,7 +64,7 @@ impl Editor {
                 .because("Give it a program to run or an address."));
         }
         let word = if self.edit.is_new() { "Add" } else { "Change" };
-        let (id, place) = self.edits.change(&format!("{word} {name}"), |now| {
+        let (id, place) = self.host.change(&format!("{word} {name}"), |now| {
             let id = match self.edit.text("id").unwrap_or_default() {
                 "" if address.is_some() => free_id(&now.config, name),
                 id => id.to_string(),
@@ -91,7 +92,7 @@ impl Editor {
     }
 
     fn save_plugin(&self, id: &str, cx: &App) -> Result<(), Problem> {
-        self.edits.change(&format!("Settings of {id}"), |now| {
+        self.host.change(&format!("Settings of {id}"), |now| {
             let plugins = now.part("plugins")?;
             let mut entry = plugins.get(id).and_then(Value::as_object).cloned().unwrap_or_default();
             self.fields.patch(&mut entry, cx);
@@ -122,7 +123,7 @@ impl Editor {
         };
         let name = ["label", "title", "when", "name", "plugin"];
         let name = name.iter().find_map(|key| was[*key].as_str()).unwrap_or_default();
-        match remove(&self.edits, &format!("Remove {name}"), list, was) {
+        match remove(&self.host, &format!("Remove {name}"), list, was) {
             Ok(()) => cx.emit(EditorEvent::Removed),
             Err(problem) => self.problem = Some(problem),
         }
@@ -157,12 +158,12 @@ impl Editor {
 
 /// Take an entry out of its list. The keys of an action go with it.
 pub(in crate::shell::settings) fn remove(
-    edits: &Edits,
+    host: &Arc<Host>,
     what: &str,
     list: &str,
     was: &Value,
 ) -> Result<(), Problem> {
-    edits.change(what, |now| {
+    host.change(what, |now| {
         let place = now.find(list, was)?;
         now.list(list)?.remove(place);
         let id = was["id"].as_str().filter(|id| !id.is_empty() && list == "actions");

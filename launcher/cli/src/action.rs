@@ -154,7 +154,7 @@ fn go(session: &Session, mut job: Job, mut yes: bool) -> Said {
             }
             Next::Action(next) => Some(next),
             Next::Set { path, value } => {
-                host.set_config(&path, &value)?;
+                host.set(&flow.job().action.label, &path, &value)?;
                 flow.performed(Ok(String::new()));
                 None
             }
@@ -164,7 +164,7 @@ fn go(session: &Session, mut job: Job, mut yes: bool) -> Said {
                 None
             }
         };
-        let said = flow.outcome().say.clone();
+        let said = crate::shown::lines(&flow.outcome().say);
         let next = match handed {
             Some(next) => Some(flow.hand_over(host, &next)),
             None => flow.then(host).map(Ok),

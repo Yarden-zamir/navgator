@@ -41,11 +41,12 @@ pub const PRODUCT: Product = Product {
 mod tests {
     use super::*;
     use navgator_core::{
-        config::{Config, Shortcut},
+        config::{change, Config, Shortcut, FILE},
         memory::Memory,
         plugin::Info,
         presets,
         query::Query,
+        world::{Place, World},
     };
     use serde_json::{json, Value};
 
@@ -80,9 +81,16 @@ mod tests {
     fn going_from_one_to_another_loses_nothing() {
         let presets = presets::all(&Memory::new(|job| job()).of(&PRODUCT)).expect("they are valid");
         let get = |id: &str| presets.iter().find(|preset| preset.id == id).expect(id);
-        let own = "# mine\n[[sources]]\nplugin = \"folders\"\npath = \"~/tide\"\n\
+        let own =
+            "# mine\n[[sources]]\nplugin = \"folders\"\noff = false # on\npath = \"~/tide\"\n\
                    [plugins.finder]\nenter = \"open\"\n[shortcuts]\n\"ctrl+alt+v\" = \"moon\"\n";
-        let text = get("launcher").apply(own, &plugins(), &PRODUCT).expect("it fits");
+        let world = Memory::new(|job| job()).of(&PRODUCT).with(Place::Config, FILE, own);
+        let apply = |id: &str| {
+            change::edit(&world, |now| get(id).apply(now, &plugins())).expect("it fits");
+            world.read(Place::Config, FILE).expect("it reads").unwrap_or_default()
+        };
+        let text = apply("launcher");
+        assert!(text.contains("off = false # on"), "{text}");
         let config = Config::parse(&text, &PRODUCT).expect("valid");
         assert!(text.starts_with("# mine") || text.contains("# mine"), "{text}");
         assert_eq!(config.off, ["folders", "web"]);
@@ -93,12 +101,12 @@ mod tests {
         assert_eq!(config.shortcuts["ctrl+alt+f"], Shortcut::Search("in:finder".to_string()));
         assert!(get("launcher").is_used(&config, &plugins()));
 
-        let back = get("projects").apply(&text, &plugins(), &PRODUCT).expect("it fits");
+        let back = apply("projects");
         let config = Config::parse(&back, &PRODUCT).expect("valid");
         assert_eq!(config.off, ["clipboard", "finder"]);
         assert_eq!(config.sources[0].options["path"], "~/tide");
         assert_eq!(config.views[0].word(), "needs-me");
-        let again = get("projects").apply(&back, &plugins(), &PRODUCT).expect("it fits");
+        let again = apply("projects");
         assert_eq!(again, back, "the second time changes nothing");
     }
 }

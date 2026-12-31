@@ -5,12 +5,23 @@
 
 // spec: docs/specs/look.md
 
-use crate::problem::Problem;
+use crate::{
+    problem::Problem,
+    world::{Place, World},
+};
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use std::fmt;
 
 pub const SANS: &str = "Bricolage Grotesque";
 pub const MONO: &str = "JetBrainsMono Nerd Font Mono";
+
+/// The folder of the user's own themes inside that of the config.
+pub const FOLDER: &str = "themes";
+
+/// `themes/reef.toml`
+pub fn file(id: &str) -> String {
+    format!("{FOLDER}/{id}.toml")
+}
 
 const BUILTIN_TOML: &[&str] = &[
     include_str!("themes/quiet.toml"),
@@ -281,15 +292,81 @@ pub fn builtin() -> Vec<Theme> {
     BUILTIN_TOML.iter().map(|text| parse(text).expect("built-in theme TOML is valid")).collect()
 }
 
-/// Find a built-in theme by id (case-insensitive).
-pub fn find(id: &str) -> Option<Theme> {
-    builtin().into_iter().find(|theme| theme.id.eq_ignore_ascii_case(id))
+/// Whether a built-in theme has this id, also when a file took its place.
+pub fn is_builtin(id: &str) -> bool {
+    builtin().iter().any(|theme| theme.id.eq_ignore_ascii_case(id))
 }
 
-/// Find a theme by id in `custom` first, then built-ins, falling back to Quiet.
-pub fn resolve(id: &str, custom: &[Theme]) -> Theme {
-    let own = custom.iter().find(|theme| theme.id.eq_ignore_ascii_case(id));
-    own.cloned().or_else(|| find(id)).unwrap_or_else(|| builtin().remove(0))
+/// The themes that there are, built in and in the folder of the user, and the
+/// files that are none. An id counts with small and capital letters alike.
+#[derive(Clone, Debug)]
+pub struct Themes {
+    /// Never empty.
+    all: Vec<Theme>,
+    /// The id of each file with a mistake.
+    pub broken: Vec<(String, Problem)>,
+}
+
+impl Default for Themes {
+    fn default() -> Self {
+        Self { all: builtin(), broken: Vec::new() }
+    }
+}
+
+impl Themes {
+    /// The name of a file is the id of its theme.
+    pub fn read(world: &dyn World) -> Self {
+        let mut themes = Self::default();
+        let names = world.list(Place::Config, FOLDER).unwrap_or_else(|problem| {
+            themes.broken.push((FOLDER.to_string(), problem));
+            Vec::new()
+        });
+        for id in names.iter().filter_map(|name| name.strip_suffix(".toml")) {
+            let read = world.read(Place::Config, &file(id));
+            match read.and_then(|text| parse(&text.unwrap_or_default())) {
+                Ok(theme) => themes.add(Theme { id: id.to_string(), ..theme }),
+                Err(problem) => themes.broken.push((id.to_string(), problem)),
+            }
+        }
+        themes
+    }
+
+    /// A file with the name of a built-in theme replaces it.
+    fn add(&mut self, theme: Theme) {
+        self.all.retain(|have| !have.id.eq_ignore_ascii_case(&theme.id));
+        self.all.push(theme);
+    }
+
+    pub fn all(&self) -> &[Theme] {
+        &self.all
+    }
+
+    pub fn at(&self, id: &str) -> Option<usize> {
+        self.all.iter().position(|theme| theme.id.eq_ignore_ascii_case(id))
+    }
+
+    /// Without the one with this id, the first one.
+    pub fn get(&self, id: &str) -> &Theme {
+        &self.all[self.at(id).unwrap_or(0)]
+    }
+
+    /// The one so many places further on. After the last comes the first.
+    pub fn beside(&self, id: &str, by: isize) -> &Theme {
+        let at = self.at(id).unwrap_or(0) as isize + by;
+        &self.all[at.rem_euclid(self.all.len() as isize) as usize]
+    }
+
+    /// Why there is no theme with this id.
+    pub fn lacks(&self, id: &str) -> Option<Problem> {
+        if self.at(id).is_some() {
+            return None;
+        }
+        let broken = self.broken.iter().find(|(broken, _)| broken.eq_ignore_ascii_case(id));
+        Some(broken.map(|(_, problem)| problem.clone()).unwrap_or_else(|| {
+            let why = format!("It is not built in, and {} is not in the config folder.", file(id));
+            Problem::new(format!("There is no theme {id:?}")).because(why)
+        }))
+    }
 }
 
 /// The hue of a tag (0.0..1.0): FNV-1a over its bytes, matching the other front ends.
@@ -303,6 +380,7 @@ pub fn tag_hue(tag: &str) -> f32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::memory::Memory;
 
     // spec: docs/specs/look.md#3
     #[test]
@@ -318,7 +396,7 @@ mod tests {
 
     #[test]
     fn a_copy_is_a_theme_of_its_own() {
-        let quiet = find("Quiet").expect("it is built in");
+        let quiet = Themes::default().get("Quiet").clone();
         assert_eq!(copy_id("quiet", |id| id == "quiet-copy"), "quiet-copy-2");
         let text = copy(&quiet, "mine", "Mine").expect("it writes");
         let mut copy = parse(&text).expect("it reads");
@@ -327,13 +405,27 @@ mod tests {
             (&copy.light, &copy.dark, &copy.shape),
             (&quiet.light, &quiet.dark, &quiet.shape)
         );
-        for (id, found) in [("mine", "mine"), ("TOKYO-NIGHT", "tokyo-night"), ("gone", "quiet")] {
-            assert_eq!(resolve(id, std::slice::from_ref(&copy)).id, found);
-        }
         // A contrast of 4.
         copy.dark.surface = Color(0xFFFFFF);
         copy.dark.muted = Color(0x808080);
         assert!(faint(&copy).iter().any(|(name, dark, _)| *name == "muted/surface" && *dark));
+    }
+
+    #[test]
+    fn a_theme_is_found_whatever_the_case_of_its_id() {
+        let own = copy(Themes::default().get("quiet"), "x", "Mine").expect("it writes");
+        let world = Memory::new(|job| job())
+            .with(Place::Config, "themes/mine.toml", &own)
+            .with(Place::Config, "themes/Console.toml", &own)
+            .with(Place::Config, "themes/bad.toml", "id = 1");
+        let themes = Themes::read(&world);
+        let ids = ["Mine", "TOKYO-NIGHT", "console", "gone"].map(|id| themes.get(id).id.as_str());
+        assert_eq!(ids, ["mine", "tokyo-night", "Console", "quiet"]);
+        assert_eq!(themes.all().len(), 6, "a file takes the place of a built-in one");
+        assert_eq!(themes.beside("quiet", -1).id, themes.all()[5].id);
+        assert!(themes.lacks("Quiet").is_none());
+        assert!(themes.lacks("bad").expect("broken").title.contains("mistake"));
+        assert!(themes.lacks("gone").expect("nowhere").title.contains("gone"));
     }
 
     // spec: docs/specs/look.md#9

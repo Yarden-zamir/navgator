@@ -1,11 +1,9 @@
 // spec: docs/specs/command-line.md
-/// `eprintln!`. Nobody is left to hear that this one failed.
+/// `eprintln!` for a person. Nobody is left to hear that this one failed.
 macro_rules! tell {
     ($($text:tt)*) => {{
-        let _ = std::io::Write::write_fmt(
-            &mut std::io::stderr(),
-            format_args!("{}\n", format_args!($($text)*)),
-        );
+        let text = $crate::shown::lines(&format!($($text)*));
+        let _ = std::io::Write::write_fmt(&mut std::io::stderr(), format_args!("{text}\n"));
     }};
 }
 
@@ -14,6 +12,7 @@ mod config;
 mod plugins;
 mod remote;
 mod session;
+mod shown;
 
 use navgator_core::{
     host::Host,
@@ -31,7 +30,8 @@ use std::{
 
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 
-/// What a command prints at its end.
+/// What a command prints at its end, letter by letter: what comes from others and
+/// is for a person went through [`shown`].
 type Said = Result<Option<String>>;
 
 /// The program that reads the output ended, as `head` does. It is an error for
@@ -128,7 +128,7 @@ fn command(args: &[String], fresh: bool) -> Said {
         ("plugin", [op]) if op == "list" => {
             let session = Session::start(mac, false)?;
             let plugins = session.host.plugins().collect::<Vec<_>>();
-            Ok(Some(serde_json::to_string(&plugins)?))
+            Ok(Some(shown::json(&serde_json::to_string(&plugins)?)))
         }
         ("plugin", _) => plugins::command(&mac, args),
         ("list", _) => list(mac, args, fresh),
@@ -164,7 +164,9 @@ fn of_item(mac: Mac, cmd: &str, args: &[String], fresh: bool) -> Said {
     let (session, _) = look(mac, fresh || found.contains(&"--fresh"))?;
     let host = &session.host;
     match (name.as_str(), cmd, args) {
-        ("-", "actions", []) => return Ok(Some(serde_json::to_string(&host.creators(None))?)),
+        ("-", "actions", []) => {
+            return Ok(Some(shown::json(&serde_json::to_string(&host.creators(None))?)))
+        }
         ("-", "run", [action, rest @ ..]) => return action::run(&session, None, action, rest, yes),
         _ => (),
     }
@@ -179,11 +181,13 @@ fn of_item(mac: Mac, cmd: &str, args: &[String], fresh: bool) -> Said {
             let mut data = json!(item);
             data["note"] = json!(entry.note);
             data["hidden"] = json!(entry.hidden.is_some());
-            Some(data.to_string())
+            Some(shown::json(&data.to_string()))
         }
-        ("actions", []) => Some(serde_json::to_string(&action::all(host, Some(item)))?),
+        ("actions", []) => {
+            Some(shown::json(&serde_json::to_string(&action::all(host, Some(item)))?))
+        }
         ("run", [action, rest @ ..]) => action::run(&session, Some(item), action, rest, yes)?,
-        ("tag", []) => Some(json!(item.tags).to_string()),
+        ("tag", []) => Some(shown::json(&json!(item.tags).to_string())),
         ("tag", changes) => {
             let name = |change: &str| change.trim_start_matches(['+', '-', '#']).to_string();
             if changes.iter().any(|change| name(change).is_empty()) {
@@ -256,7 +260,7 @@ fn list(mac: Mac, args: &[String], fresh: bool) -> Said {
     let rows = rows(&session.host, words.join(" "));
     // What a command or a script goes on with has to be exact.
     let text = match formats[..] {
-        [&"--json"] => Value::Array(rows).to_string(),
+        [&"--json"] => shown::json(&Value::Array(rows).to_string()),
         [_] => table(&rows, &["id", "path"], &["id", "kind", "name", "path"])?,
         _ => table(&rows, &["id"], &["id", "name"])?,
     };
@@ -270,19 +274,18 @@ fn list(mac: Mac, args: &[String], fresh: bool) -> Said {
 
 /// One line for each row, with these keys of it.
 fn table(rows: &[Value], exact: &[&str], keys: &[&str]) -> Result<String> {
-    let breaks = ['\t', '\r', '\n'];
     let mut lines = Vec::new();
     for row in rows {
         let text = |key: &str| row[key].as_str().unwrap_or_default();
         // With a space instead, it would name something else.
-        if let Some(key) = exact.iter().find(|key| text(key).contains(breaks)) {
+        if let Some(key) = exact.iter().find(|key| text(key).contains(char::is_control)) {
             return Err(format!(
-                "the {key} {:?} has a tab or a line break, which this list cannot show. Use --json.",
+                "the {key} {:?} has a tab, a line break or another control character, which this list cannot show. Use --json.",
                 text(key)
             )
             .into());
         }
-        let cells = keys.iter().map(|key| text(key).replace(breaks, " "));
+        let cells = keys.iter().map(|key| shown::line(text(key)));
         lines.push(cells.collect::<Vec<_>>().join("\t"));
     }
     Ok(lines.join("\n"))

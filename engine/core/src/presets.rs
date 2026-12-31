@@ -5,11 +5,9 @@
 // spec: docs/specs/settings.md
 
 use crate::{
-    config::{Config, Shortcut, View},
-    edit::set_path,
+    config::{change::Now, Config, Shortcut, View},
     plugin::Info,
     problem::Problem,
-    product::Product,
     user,
     world::{Place, World},
 };
@@ -64,58 +62,45 @@ pub fn all(world: &dyn World) -> Result<Vec<Preset>, Problem> {
 }
 
 impl Preset {
-    /// The text of the config with this preset. `plugins` are all that there
-    /// are.
-    pub fn apply(
-        &self,
-        text: &str,
-        plugins: &[Info],
-        product: &Product,
-    ) -> Result<String, Problem> {
-        let config = Config::parse(text, product)?;
+    /// Put this preset into the config. `plugins` are all that there are.
+    pub fn apply(&self, now: &mut Now, plugins: &[Info]) -> Result<(), Problem> {
+        let config = now.config.clone();
         let is_on = |info: &&Info| self.plugins.contains(&info.id);
         let off = plugins.iter().filter(|info| info.id != user::ID && !is_on(info));
         // One from a folder is the user's own choice.
         let off = off.filter(|info| info.folder.is_none()).map(|info| &info.id);
-        let mut text = set_path(text, "off", &json!(off.collect::<Vec<_>>()))?;
+        let off = off.collect::<Vec<_>>();
+        if !off.iter().copied().eq(&config.off) {
+            now.put("off", json!(off));
+        }
 
-        let mut sources = config.sources.clone();
         let mut on = plugins.iter().filter(is_on).collect::<Vec<_>>();
         on.sort_by_key(|info| self.plugins.iter().position(|id| *id == info.id));
         for info in on {
             // One that needs to know more, such as a path, waits for the user.
             let needs = info.source.as_ref().map(|schema| &schema["required"]);
             let ready = needs.is_some_and(|needs| needs.as_array().is_none_or(Vec::is_empty));
-            if ready && !sources.iter().any(|source| source.plugin == info.id) {
-                let source = json!({ "plugin": info.id });
-                sources.push(serde_json::from_value(source).expect("a plugin is enough"));
+            if ready && !config.sources.iter().any(|source| source.plugin == info.id) {
+                now.list("sources")?.push(json!({ "plugin": info.id }));
             }
         }
-        if sources != config.sources {
-            text = set_path(&text, "sources", &json!(sources))?;
-        }
-        let mut shortcuts = config.shortcuts.clone();
         for (key, shortcut) in &self.shortcuts {
-            if !shortcuts.values().any(|have| have == shortcut) {
-                shortcuts.entry(key.clone()).or_insert_with(|| shortcut.clone());
+            let has = config.shortcuts.values().any(|have| have == shortcut);
+            if !has && !config.shortcuts.contains_key(key) {
+                now.part("shortcuts")?.insert(key.clone(), json!(shortcut));
             }
         }
-        if shortcuts != config.shortcuts {
-            text = set_path(&text, "shortcuts", &json!(shortcuts))?;
-        }
-        let new =
-            self.views.iter().filter(|view| !config.views.iter().any(|v| v.name == view.name));
-        let views = config.views.iter().chain(new).collect::<Vec<_>>();
-        if views.len() != config.views.len() {
-            text = set_path(&text, "views", &json!(views))?;
+        for view in &self.views {
+            if !config.views.iter().any(|have| have.name == view.name) {
+                now.list("views")?.push(json!(view));
+            }
         }
         for (id, settings) in &self.settings {
             if !config.plugins.contains_key(id) {
-                text = set_path(&text, &format!("plugins.{id}"), settings)?;
+                now.part("plugins")?.insert(id.clone(), settings.clone());
             }
         }
-        Config::parse(&text, product)?;
-        Ok(text)
+        Ok(())
     }
 
     /// The preset that the config has now, whatever else is in it.
@@ -131,6 +116,7 @@ impl Preset {
 mod tests {
     use super::*;
     use crate::memory::Memory;
+    use crate::product::Product;
 
     // spec: docs/specs/settings.md#11
     #[test]

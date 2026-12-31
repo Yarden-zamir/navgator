@@ -4,13 +4,20 @@
 
 // spec: docs/specs/previews.md
 
-use super::Host;
+use super::{
+    past::{Change, Turn},
+    Host,
+};
 use crate::{
-    catalog::Mark,
-    config::{Arrangement, Config, Layout, PreviewSettings},
+    config::{
+        change::{rewrite, with_value},
+        Arrangement, Config, Layout, PreviewSettings,
+    },
+    edit::toml_to_json,
     item::{flag, Item},
     plugin::Kind,
     problem::Problem,
+    product::Product,
 };
 use serde_json::{json, Value};
 use std::sync::Arc;
@@ -37,21 +44,80 @@ fn alike(item: &Item, kind: &Kind) -> (String, String) {
     }
 }
 
-/// Write these rows down for a level of the config, or say nothing there.
-fn say(preview: &mut PreviewSettings, level: &Level, rows: Option<Arrangement>) {
-    let Level::Like(when) = level else {
-        return preview.set(rows.unwrap_or_default());
-    };
-    let at = preview.layouts.iter().position(|one| **one.when.text() == **when);
-    let Some(rows) = rows else {
-        preview.layouts.extract_if(.., |one| **one.when.text() == **when).next();
-        return;
-    };
-    let at = at.unwrap_or_else(|| {
-        preview.layouts.push(Layout { when: when.into(), ..Layout::default() });
-        preview.layouts.len() - 1
-    });
-    preview.layouts[at].set(rows);
+/// What the config and the item itself say about the rows.
+#[derive(Clone, PartialEq)]
+struct Levels {
+    own: Option<Arrangement>,
+    all: PreviewSettings,
+}
+
+impl Levels {
+    /// Write these rows down for a level, or say nothing there.
+    fn set(&mut self, level: &Level, rows: Option<Arrangement>) {
+        let when = match level {
+            Level::Item => return self.own = rows,
+            Level::All => return self.all.set(rows.unwrap_or_default()),
+            Level::Like(when) => when,
+        };
+        let layouts = &mut self.all.layouts;
+        let at = layouts.iter().position(|one| **one.when.text() == **when);
+        match (at, rows) {
+            (Some(at), Some(rows)) => layouts[at].set(rows),
+            (Some(at), None) => drop(layouts.remove(at)),
+            (None, Some(rows)) => {
+                let mut new = Layout { when: when.into(), ..Layout::default() };
+                new.set(rows);
+                layouts.push(new);
+            }
+            (None, None) => {}
+        }
+    }
+
+    /// Let a level decide for this item. What is closer to the item goes away,
+    /// or nobody would see the change.
+    fn give(&mut self, item: &Item, level: &Level, rows: Option<Arrangement>, now: i64) {
+        if *level > Level::Item {
+            self.own = None;
+        }
+        if *level == Level::All {
+            // Several can fit, and each of them would hide the change.
+            self.all.layouts.retain(|layout| !layout.when.matches(item, now));
+        }
+        if rows.is_some() {
+            self.set(level, rows);
+        }
+    }
+}
+
+/// The text of the config with these previews. What stays the same stays as the
+/// user wrote it.
+fn write_down(
+    text: &str,
+    before: &PreviewSettings,
+    after: &PreviewSettings,
+    product: &Product,
+) -> Result<String, Problem> {
+    let mut text = text.to_string();
+    let rows = [
+        ("preview.off", &before.off, &after.off),
+        ("preview.top", &before.top, &after.top),
+        ("preview.bottom", &before.bottom, &after.bottom),
+    ];
+    for (path, before, after) in rows {
+        if before != after {
+            text = with_value(&text, path, &json!(after), product)?;
+        }
+    }
+    if before.layouts != after.layouts {
+        let written = &toml_to_json(&text)?["preview"]["layouts"];
+        let layouts = after.layouts.iter().map(|layout| {
+            let at = before.layouts.iter().position(|have| have == layout);
+            at.map_or_else(|| json!(layout), |at| written[at].clone())
+        });
+        let layouts = Value::Array(layouts.collect());
+        text = with_value(&text, "preview.layouts", &layouts, product)?;
+    }
+    Ok(text)
 }
 
 impl Host {
@@ -85,48 +151,81 @@ impl Host {
         }
     }
 
-    /// Say it for a level, or say nothing there any more.
+    /// Say it for a level, or say nothing there any more. `what` is for the undo.
     pub fn set_layout(
         self: &Arc<Self>,
+        what: &str,
         item: &Item,
         level: &Level,
-        rows: Option<Arrangement>,
+        rows: Option<&Arrangement>,
     ) -> Result<(), Problem> {
-        if *level == Level::Item {
-            return self.mark(&item.id, |mark: &mut Mark| mark.previews = rows);
-        }
-        // From the file: the user or another program can have changed it.
-        self.edit_config(&mut |text| {
-            let mut preview = Config::parse(text, self.world.product())?.preview;
-            say(&mut preview, level, rows.clone());
-            let mut value = json!(preview);
-            if let (true, Value::Object(value)) = (preview.off.is_empty(), &mut value) {
-                value.remove("off");
-            }
-            crate::edit::set_path(text, "preview", &value)
-        })
+        self.arrange(what, item, |levels| levels.set(level, rows.cloned()))
     }
 
     /// Let a level decide for this item, with these rows. What is closer to the
     /// item goes away, or nobody would see the change.
     pub fn use_level(
         self: &Arc<Self>,
+        what: &str,
         item: &Item,
         level: &Level,
-        rows: Option<Arrangement>,
+        rows: Option<&Arrangement>,
     ) -> Result<(), Problem> {
-        if *level > Level::Item && self.marked(&item.id).previews.is_some() {
-            self.set_layout(item, &Level::Item, None)?;
+        let now = self.world.now();
+        self.arrange(what, item, |levels| levels.give(item, level, rows.cloned(), now))
+    }
+
+    /// Say for another level what was said for `from`, which goes back to the
+    /// rows that it had `before`.
+    pub fn move_level(
+        self: &Arc<Self>,
+        what: &str,
+        item: &Item,
+        (from, before): (&Level, &Arrangement),
+        (to, rows): (&Level, &Arrangement),
+    ) -> Result<(), Problem> {
+        let now = self.world.now();
+        self.arrange(what, item, |levels| {
+            // A wider level clears the closer ones by itself.
+            if to < from {
+                levels.set(from, Some(before.clone()));
+            }
+            levels.give(item, to, Some(rows.clone()), now);
+        })
+    }
+
+    /// Change the rows at all levels in one step.
+    fn arrange(
+        self: &Arc<Self>,
+        what: &str,
+        item: &Item,
+        edit: impl Fn(&mut Levels),
+    ) -> Result<(), Problem> {
+        let own = self.marked(&item.id).previews;
+        let before = Levels { own, all: self.config().preview.clone() };
+        let mut after = before.clone();
+        edit(&mut after);
+        let mut changes = Vec::new();
+        if after.all != before.all {
+            let product = self.world.product();
+            let texts = rewrite(&*self.world, |text| {
+                // From the file: the user or another program can have changed it.
+                let all = Config::parse(text, product)?.preview;
+                let mut levels = Levels { own: None, all: all.clone() };
+                edit(&mut levels);
+                write_down(text, &all, &levels.all, product)
+            })?;
+            changes.extend(texts.map(Change::Config));
         }
-        if *level == Level::All {
-            // Several can fit, and each of them would hide the change.
-            while let Some(layout) = self.config().preview.layout(item, self.world.now()) {
-                self.set_layout(item, &Level::Like(layout.when.to_string()), None)?;
+        let mut marked = Ok(());
+        if after.own != before.own {
+            marked = self.mark(&item.id, |mark| mark.previews.clone_from(&after.own));
+            if marked.is_ok() {
+                let turn = Turn { before: before.own, after: after.own };
+                changes.push(Change::Rows(item.id.clone(), turn));
             }
         }
-        match rows {
-            Some(rows) => self.set_layout(item, level, Some(rows)),
-            None => Ok(()),
-        }
+        self.did(what, changes)?;
+        marked
     }
 }

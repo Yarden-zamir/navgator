@@ -130,12 +130,33 @@ fn config_edits_preserve_comments_and_defaults() {
     h.ok("config set look.size 14");
     let before = h.read(CONFIG);
     assert!(before.contains("14 # keep"), "{before}");
+    // A default needs no words.
+    for (set, has) in [
+        ("look.density roomy", true),
+        ("look.density normal", false),
+        ("list.group true", true),
+        ("list.group false", false),
+    ] {
+        h.ok(&format!("config set {set}"));
+        let (path, value) = set.split_once(' ').unwrap();
+        assert_eq!(h.json(&format!("config get {path}")).to_string().trim_matches('"'), value);
+        let name = path.split_once('.').unwrap().1;
+        assert_eq!(h.read(CONFIG).contains(name), has, "{set}");
+    }
+    assert_eq!(before, h.read(CONFIG));
     h.fails("config set look.density unknown");
     h.fails("source remove 0");
     assert_eq!(before, h.read(CONFIG));
     assert_eq!(h.json("config get look.size"), 14.0);
     assert!(h.json("config schema").is_object());
     h.ok("config check");
+    // What loads and does nothing is only a warning.
+    let quiet = h.exec("config check");
+    assert!(quiet.stderr.is_empty(), "{}", said(&quiet));
+    h.write(CONFIG, "[app]\nhotkey = \"banana\"\n[[sources]]\nplugin = \"gone\"\n");
+    let warned = h.exec("config check");
+    assert!(warned.status.success() && warned.stdout == b"OK\n", "{}", said(&warned));
+    assert!(said(&warned).contains("banana") && said(&warned).contains("gone"));
     h.write(CONFIG, "");
     let count = h.json("rule list").as_array().unwrap().len();
     h.ok("rule add kind:host boost=4");
@@ -144,6 +165,30 @@ fn config_edits_preserve_comments_and_defaults() {
         h.ok("rule remove 1");
     }
     assert_eq!(h.json("rule list"), json!([]));
+    // Each comment stays with its row, whichever way the rows are written.
+    let tables = "[[rules]] # one\nwhen = \"#a\"\nhide = true # why\n\n# two\n[[rules]]\nwhen = \"#b\"\nhide = true\n";
+    let inline = "rules = [\n  { when = \"#a\", hide = true }, # why\n  # two\n  { when = \"#b\", hide = true },\n]\n";
+    for text in [tables, inline] {
+        h.write(CONFIG, text);
+        h.ok("rule add '#c' boost=2 tags='[\"x\"]'");
+        let more = h.read(CONFIG);
+        assert!(more.contains("# why") && more.contains("# two"), "{more}");
+        assert_eq!(h.json("rule list")[2]["tags"], json!(["x"]));
+        h.ok("rule remove 1");
+        let less = h.read(CONFIG);
+        assert!(!less.contains("# why") && less.contains("# two"), "{less}");
+        h.ok("rule remove 2");
+        assert_eq!(h.json("rule list").as_array().unwrap().len(), 1);
+    }
+    for (args, says) in [
+        ("config set look.size.x 1", "expected a table in key path"),
+        ("config set look..size 1", "empty key"),
+        ("config set rules 1", ""),
+    ] {
+        h.write(CONFIG, "[look]\nsize = 12\n");
+        assert!(h.fails(args).contains(says), "{args}");
+    }
+    assert!(h.fails("config set look 1").contains("cannot replace a whole table"));
     // Tables in one line, too.
     h.write(CONFIG, "sources = []\nplugins = {}\nlook = { theme = \"quiet\", size = 12 } # keep\n");
     h.ok("config set look.theme console");
@@ -644,6 +689,35 @@ fn a_program_of_its_own_reads_a_picture() {
     assert!(out.status.success() && text.contains("TIDE"), "{text:?} {}", said(&out));
     let out = read(b"no picture");
     assert!(!out.status.success() && out.stdout.is_empty() && !said(&out).is_empty());
+}
+
+// spec: docs/specs/command-line.md#11
+#[test]
+fn a_name_of_a_stranger_cannot_control_the_terminal() {
+    let home = Home::new();
+    home.acorn();
+    let name = r"\u001b]0;owned\u0007re\u009b2Jef";
+    let item = format!(r#"{{"id":"acorn:acorn","kind":"x","name":"{name}"}}"#);
+    let script = format!("echo '{{\"put\":[{item}]}}'\necho '\"complete\"'\n");
+    home.write("config/plugins/acorn/say.sh", script);
+    let manifest = home.read("config/plugins/acorn/plugin.toml");
+    let run = manifest.lines().find(|line| line.starts_with("run")).unwrap();
+    let ours = manifest.replace(run, "run = [\"sh\", \"say.sh\"]");
+    home.write("config/plugins/acorn/plugin.toml", &ours);
+    let controls = |text: &str| text.contains(|sign: char| sign.is_control() && sign != '\t');
+    let list = home.ok("list");
+    assert!(list.contains("ef") && !controls(&list), "{list:?}");
+    assert!(!controls(&home.ok("list --tsv")));
+    // For a program each letter counts, and JSON can say it without the sign.
+    let all = home.ok("list --json");
+    assert!(!controls(&all), "{all:?}");
+    let exact = serde_json::from_str::<String>(&format!("\"{name}\"")).unwrap();
+    assert_eq!(serde_json::from_str::<Value>(&all).unwrap()[0]["name"], exact.as_str());
+    // A message on the error output, from a source that fails.
+    let bad = format!(r#"{{"failed":{{"title":"{name}"}}}}"#);
+    home.write("config/plugins/acorn/say.sh", format!("echo '{bad}'\n"));
+    let said = home.fails("list --fresh");
+    assert!(said.contains("ef") && !controls(&said.replace('\n', "")), "{said:?}");
 }
 
 // spec: docs/specs/clipboard.md#14

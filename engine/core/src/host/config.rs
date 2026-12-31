@@ -26,29 +26,18 @@ impl Host {
         Ok(())
     }
 
-    /// Change one value of the config, such as `look.theme`. The rest of the
-    /// file stays as the user wrote it.
-    pub fn set_config(self: &Arc<Self>, path: &str, value: &Value) -> Result<(), Problem> {
-        self.edit_config(&mut |text| crate::edit::set_path(text, path, value))
-    }
-
-    /// Change the config from what is in the file now, while no other program
-    /// does the same. When `change` fails, or its result is no config, the file
-    /// stays as it is.
-    pub fn edit_config(
-        self: &Arc<Self>,
-        change: &mut dyn FnMut(&str) -> Result<String, Problem>,
-    ) -> Result<(), Problem> {
-        let mut config = None;
+    /// Make the config file when there is none yet, with a word on what it is for.
+    pub fn ensure_config(self: &Arc<Self>) -> Result<(), Problem> {
+        let id = self.world.product().id;
         self.world.change(Place::Config, FILE, &mut |text| {
-            let text = change(&text.unwrap_or_default())?;
-            config = Some(Config::parse(&text, self.world.product())?);
-            Ok(text)
+            Ok(text.unwrap_or_else(|| {
+                format!(
+                    "# The config of {id}. What you leave out has its default, and what you\n\
+                     # save here shows at once. `{id} config schema` lists every setting.\n"
+                )
+            }))
         })?;
-        if let Some(config) = config {
-            self.change_config(config);
-        }
-        Ok(())
+        self.reload_config()
     }
 
     /// Put the config aside and start with a new one. Gives the name of the old
