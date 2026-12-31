@@ -65,27 +65,33 @@ if [ "$mode" = checks ]; then
     esac
 fi
 
-# Everything else ends sooner or later, so it waits: for the work of the owner, and for another build. One build goes at
-# a time on this Mac, also of the Homebrew tap. The kernel drops a lock with its process. While a check of main or a
-# release waits, it holds `first`, and pull requests let it go ahead.
+# Another build ends, so it waits for that. Busy processors can stay busy all day, so it gives them only a few minutes,
+# and then builds with fewer jobs and more time. One build goes at a time on this Mac, also of the Homebrew tap. The
+# kernel drops a lock with its process. While a check of main or a release waits, it holds `first`, and pull requests let
+# it go ahead.
 # kitshn has a line of its own before this one (`perMachine` and `startTimeout` in kitshn.recipe.ts).
 longest_wait="${NAVGATOR_LONGEST_WAIT:-7200}"
-longest_build=2700
+longest_build=2700 # 5400 on a busy Mac
+busy_wait=300
 processors="$(sysctl -n hw.logicalcpu)"
+jobs="$((processors / 2))"
 # How many processors other programs keep busy. A load counts background work too. This build has nice 10 and gives way
 # by itself, and so does all that has the same or more.
 used_by_owner() { LC_ALL=C ps -Ao ni=,pcpu= | LC_ALL=C awk '$1 < 10 { sum += $2 } END { print int(sum / 100) }'; }
 if [ "$mode" = checks ] && [ -n "${KITSHN_PR:-}" ]; then pull_request=1; else pull_request=; fi
 exec 8>"$shared/first" 9>"$shared/lock"
 waited=0
+busy=0
 said=
 while :; do
     on_power
     [ -n "$pull_request" ] || lockf -s -t 0 8 || true
     used="$(used_by_owner)"
-    if [ "$((used * 4))" -ge "$((processors * 3))" ]; then
-        why="Its owner needs it"
-        more=" ($used of $processors processors are busy)"
+    much="$((used * 4 >= processors * 3))"
+    if [ "$much" = 1 ] && [ "$busy" -lt "$busy_wait" ]; then
+        busy=$((busy + 30))
+        why="Its processors are busy"
+        more=" ($used of $processors)"
     elif [ -n "$pull_request" ] && ! (lockf -s -t 0 7) 7>"$shared/first"; then
         why="A check of main or a release goes first"
         more=
@@ -102,7 +108,11 @@ while :; do
     waited=$((waited + 30))
 done
 exec 8>&-
-echo "It starts after $((waited / 60)) minutes in line."
+if [ "$much" = 1 ]; then
+    jobs="$(((processors + 3) / 4))"
+    longest_build=5400
+fi
+echo "It starts after $((waited / 60)) minutes in line, with $jobs jobs ($used of $processors processors are busy)."
 
 work=
 secret=
@@ -223,7 +233,7 @@ fenced() {
         -D CHECKOUT="$checkout" -D WORK="$work" -D GIT="$git" -D OBJECTS="$objects" \
         env -i HOME="$work/home" TMPDIR="$work/tmp" LANG=en_US.UTF-8 \
         PATH="$tools/launcher/bin:$developer:/usr/bin:/bin:/usr/sbin:/sbin" RUSTUP_HOME="$tools" \
-        CARGO_HOME="$cache/cargo" CARGO_TARGET_DIR="$cache/target" CARGO_BUILD_JOBS="$((processors / 2))" \
+        CARGO_HOME="$cache/cargo" CARGO_TARGET_DIR="$cache/target" CARGO_BUILD_JOBS="$jobs" \
         CARGO_NET_OFFLINE="$([ "$fence" = "$profile" ] && echo false || echo true)" \
         CARGO_TERM_COLOR=never GIT_CONFIG_NOSYSTEM=1 SDKROOT="$sdk" \
         "$@" 9>&-

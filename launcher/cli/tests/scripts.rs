@@ -454,13 +454,13 @@ const MAIN: &str = "KITSHN_BRANCH=main";
 const LOW: &str = "printf \"Now drawing from 'Battery Power'\\n -InternalBattery-0 (id=1)\\t29%%; discharging\\n\" >\"$HOME/power\"";
 
 #[test]
-fn a_busy_mac_is_waited_for() {
-    // The work of the owner ends.
+fn busy_processors_get_a_moment() {
+    // The other work ends.
     let desk = mac("echo ' 0 100.0' >\"$HOME/ps\"");
     desk.ok("printf ' 0 500.0\\n-5 300.0\\n' >ps");
     let (code, _, said) = mac_build(&desk, PULL_REQUEST);
     assert_eq!(code, 9, "{said}");
-    assert_eq!(said.matches("Its owner needs it (8 of 10").count(), 1, "{said}");
+    assert_eq!(said.matches("Its processors are busy (8 of 10").count(), 1, "{said}");
     assert_eq!(desk.ok("cat slept"), "30\n30\n30");
     assert_eq!(desk.ok("cat awake"), "-i -t 2700");
     assert!(!said.contains("Terminated"), "{said}");
@@ -473,13 +473,23 @@ fn a_busy_mac_is_waited_for() {
 }
 
 #[test]
-fn a_mac_that_stays_busy_gives_the_build_away() {
+fn a_mac_that_stays_busy_builds_with_fewer_jobs() {
     let desk = mac("true");
     desk.ok("echo ' 0 900.0' >ps");
-    let (code, why, said) = mac_build(&desk, "NAVGATOR_LONGEST_WAIT=120 KITSHN_BRANCH=main");
-    assert_eq!(code, 75, "{said}");
-    assert!(why.starts_with("Its owner needs it") && why.ends_with("waited 2 minutes."), "{why}");
-    assert_eq!(desk.ok("grep -c . slept"), "4");
+    let (code, _, said) = mac_build(&desk, MAIN);
+    assert_eq!((code, desk.ok("grep -c . slept").as_str()), (9, "10"), "{said}");
+    assert!(said.contains("It starts after 5 minutes in line, with 3 jobs"), "{said}");
+    assert_eq!(desk.ok("cat awake"), "-i -t 5400");
+}
+
+#[test]
+fn a_line_that_does_not_move_ends_at_github() {
+    let desk = mac("true");
+    let before = format!("{} NAVGATOR_LONGEST_WAIT=120 {MAIN}", hold("lock"));
+    let (code, why, said) = mac_build(&desk, &before);
+    desk.ok("touch gone");
+    assert_eq!((code, desk.ok("grep -c . slept").as_str()), (75, "4"), "{said}");
+    assert_eq!(why, "It builds another commit, and it waited 2 minutes.");
     assert!(!desk.path("awake").exists(), "it keeps no Mac awake while it waits");
 }
 
@@ -501,14 +511,16 @@ fn what_does_not_change_soon_goes_to_github_at_once() {
     assert!(why.contains("at 29%"), "{why}");
 }
 
+/// Somebody else has this lock until there is a file `gone`.
+fn hold(name: &str) -> String {
+    format!(
+        "exec 5>Library/Caches/navgator-build/{name}; lockf -s -t 0 5 || exit 8; \
+         (while [ -d \"$HOME\" ] && [ ! -e gone ]; do /bin/sleep 0.05; done) >/dev/null 2>&1 & exec 5>&-;"
+    )
+}
+
 #[test]
 fn one_build_goes_at_a_time_and_main_before_pull_requests() {
-    let hold = |name: &str| {
-        format!(
-            "exec 5>Library/Caches/navgator-build/{name}; lockf -s -t 0 5 || exit 8; \
-             (while [ -d \"$HOME\" ] && [ ! -e gone ]; do /bin/sleep 0.05; done) >/dev/null 2>&1 & exec 5>&-;"
-        )
-    };
     // The third sleep lets the other one go, and waits until its lock is free.
     let end = "touch \"$HOME/gone\"; /bin/sleep 0.5";
     for (held, who, says, sleeps) in [

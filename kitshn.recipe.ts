@@ -8,10 +8,10 @@ const MAC = "16df8b55-565f-4078-b55a-fc626dbade30";
 
 /**
  * A busy Mac is no reason for GitHub. A run first waits in the line of kitshn, where it holds nothing (`startTimeout`).
- * Then the script waits up to 2 hours for the owner and for other builds, and gives the build itself 45 minutes. So
- * `timeout` only ends a script that is stuck. A Mac that is offline when the event comes gives the run to GitHub at once.
+ * Then the script waits up to 2 hours for other builds, but only 5 minutes for busy processors, and gives the build
+ * itself 45 minutes, or 90 on a busy Mac. So `timeout` only ends a script that is stuck. A Mac that is offline when the event comes gives the run to GitHub at once.
  */
-const PATIENT = { startTimeout: "2h", timeout: "3h" } as const;
+const PATIENT = { startTimeout: "2h", timeout: "4h" } as const;
 
 // The website with the demo. .github/workflows/site.yml builds site/dist and
 // deploys it, so the recipe names no build. A change of `subscriptions` also
