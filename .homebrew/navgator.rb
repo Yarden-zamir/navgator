@@ -14,7 +14,7 @@ class Navgator < Formula
   depends_on :macos
 
   def install
-    system "cargo", "install", *std_cargo_args(path: "cli")
+    system "cargo", "install", *std_cargo_args(path: "launcher/cli")
     pkgshare.install "scripts/navgator.zsh"
   end
 

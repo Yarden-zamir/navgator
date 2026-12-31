@@ -399,3 +399,16 @@ fn the_app_starts_at_login_from_any_folder() {
     let why = desk.fails("NAVGATOR_APP_DIR=\"$HOME/Apps\" \"$ROOT/scripts/install-app.sh\"");
     assert!(why.contains("still runs"), "{why}");
 }
+
+/// Homebrew builds from a copy of these files, and nobody sees it fail here.
+#[test]
+fn homebrew_finds_what_it_builds() {
+    let formula = fs::read_to_string(root().join(".homebrew/navgator.rb")).unwrap();
+    let part = |before: &str| {
+        let (_, rest) = formula.split_once(before).unwrap_or_else(|| panic!("no {before}"));
+        root().join(rest.split('"').next().unwrap())
+    };
+    let package = fs::read_to_string(part("path: \"").join("Cargo.toml")).unwrap();
+    assert!(package.contains("name = \"navgator\""), "it makes the command");
+    assert!(part("pkgshare.install \"").is_file());
+}
