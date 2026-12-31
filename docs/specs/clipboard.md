@@ -14,7 +14,7 @@ What the user copied, found like everything else.
 2. Only the user can read the history. It is in the folder of their notes and not in the cache.
 3. What is forgotten is gone from every file, pictures too. The app and the command line each start from what is there now, so none of them brings it back.
 4. A second copy of the same thing moves it to the front, and it stays one item.
-5. How many, how many pictures and for how long is up to the user. 0 is no limit. What the user keeps never goes. Only time that someone saw go by makes a clip older: a jump of the clock, or more than a day with the Mac off, takes nothing.
+5. How many, how many pictures and for how long is up to the user. 0 is no limit. What the user keeps never goes. The age is by the clock, also for a Mac that sleeps. When the clock is more than a day away from the last look, nothing is too old until a day later, so a clock that is wrong for less than a day takes nothing.
 6. A copy says what it is: a link, a path, a color, code, a mail address. Each has the actions that fit.
 7. Its previews are private.
 8. The history can be paused, and says so while it is.

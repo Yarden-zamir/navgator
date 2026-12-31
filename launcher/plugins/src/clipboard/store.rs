@@ -88,10 +88,9 @@ pub struct Store {
     /// When someone looked at the clock last.
     #[serde(default)]
     seen: i64,
-    /// The times that nobody saw go by, from and to. The Mac was off, or its
-    /// clock jumped.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    gaps: Vec<(i64, i64)>,
+    /// When the clock jumped last. Nothing is too old until a day later.
+    #[serde(default)]
+    jumped: i64,
 }
 
 impl Store {
@@ -136,31 +135,23 @@ impl Store {
         self.clips.len() - before
     }
 
-    /// The clock says this now. After more than a day without a look, nobody can
-    /// tell a holiday from a wrong clock, so that time makes nothing older.
+    /// The clock says this now. More than a day since the last look is a jump: the
+    /// Mac was off, or its clock is wrong.
     fn tick(&mut self, now: i64) {
-        let newest = self.clips.first().map_or(now, |clip| clip.at);
-        let seen = if self.seen == 0 { newest } else { self.seen };
-        // When the clock goes back, it was wrong before.
-        self.gaps.retain(|(_, to)| *to <= now);
-        if now.saturating_sub(seen) > DAY {
-            self.gaps.push((seen, now));
+        // Two looks that agree, on a Mac that is on for an hour now and then.
+        let agrees = self.seen < self.jumped + DAY
+            && (self.jumped + DAY..self.jumped + 30 * DAY).contains(&now);
+        if now.abs_diff(self.seen) > DAY as u64 && !agrees {
+            self.jumped = now;
         }
-        let oldest = self.clips.iter().map(|clip| clip.at).min().unwrap_or(now);
-        self.gaps.retain(|(_, to)| *to > oldest);
         self.seen = now;
-    }
-
-    /// Seconds that someone saw go by since then.
-    fn age(&self, at: i64, now: i64) -> i64 {
-        let away = self.gaps.iter().map(|(from, to)| to.saturating_sub(*from.max(&at)).max(0));
-        away.fold(now.saturating_sub(at), i64::saturating_sub)
     }
 
     /// Whether each clip is within the limits.
     fn stay(&self, now: i64, limits: Limits) -> Vec<bool> {
         let within = |count: usize, limit: usize| limit == 0 || count <= limit;
         let long = i64::from(limits.days) * DAY;
+        let ages = long > 0 && now >= self.jumped + DAY;
         let (mut all, mut pictures) = (0, 0);
         let stays = self.clips.iter().map(|clip| {
             all += 1;
@@ -168,7 +159,7 @@ impl Store {
             pictures += usize::from(picture);
             clip.kept
                 || within(all, limits.most)
-                    && (long == 0 || self.age(clip.at, now) < long)
+                    && (!ages || now - clip.at < long)
                     && (!picture || within(pictures, limits.pictures))
         });
         stays.collect()
@@ -373,39 +364,49 @@ mod tests {
         assert!(!store.clips[0].id.is_empty());
     }
 
-    // spec: docs/specs/clipboard.md#5
-    #[test]
-    fn a_jump_of_the_clock_takes_nothing() {
+    /// The day on which a clip goes, with looks at these hours of the days.
+    fn goes(looks: impl Fn(i64) -> bool) -> Option<i64> {
         const START: i64 = 1_798_300_000;
         let limits = Limits { days: 90, ..Limits::default() };
         let mut store = Store::default();
-        let look = |store: &mut Store, now: i64| {
-            store.tick(now);
-            store.trim(now, limits);
-            store.clips.len()
-        };
         store.tick(START);
         store.put(text("tide"), None, START);
-        // Years ahead, with looks and a copy there, and back again.
-        for jump in [START + 4_000 * DAY, START + 4_000 * DAY + 60, START + 4_001 * DAY, START + 60]
-        {
-            assert_eq!(look(&mut store, jump), 1, "{jump}");
-        }
-        // A hundred years back, and then right.
-        assert_eq!(look(&mut store, START - 36_500 * DAY), 1);
-        assert_eq!(look(&mut store, START + DAY), 1);
-        // With a look each day, it goes when its time is over.
-        let days = (2..200).find(|day| look(&mut store, START + day * DAY) == 0);
-        assert!(days.is_some_and(|days| (90..=92).contains(&days)), "{days:?}");
+        let gone = (1..400 * 24).filter(|hour| looks(*hour)).find(|hour| {
+            let now = START + hour * 3_600;
+            store.tick(now);
+            store.trim(now, limits);
+            store.clips.is_empty()
+        });
+        gone.map(|hour| hour / 24)
     }
 
     // spec: docs/specs/clipboard.md#5
     #[test]
-    fn a_store_of_an_older_version_loses_nothing_at_a_jump() {
+    fn ninety_days_are_ninety_days_also_for_a_mac_that_sleeps() {
+        let weekday = |hour: i64| hour / 24 % 7 < 5;
+        assert_eq!(goes(|_| true), Some(90));
+        assert!(goes(weekday).is_some_and(|day| (90..=93).contains(&day)));
+        assert!(goes(|hour| hour % 48 < 2).is_some_and(|day| (90..=94).contains(&day)));
+        assert!(goes(|hour| hour % (7 * 24) < 2).is_some_and(|day| day < 90 + 3 * 7));
+    }
+
+    // spec: docs/specs/clipboard.md#5
+    #[test]
+    fn a_jump_of_the_clock_takes_nothing_for_a_day() {
         let old = r#"{"clips":[{"id":"a","at":1798300000,"body":{"text":"tide"}}]}"#;
         let mut store = Store::parse(Some(old.to_string())).expect("it reads");
-        store.tick(1_798_300_000 + 4_000 * DAY);
-        store.trim(1_798_300_000 + 4_000 * DAY, Limits { days: 90, ..Limits::default() });
-        assert_eq!(store.clips.len(), 1);
+        let (start, limits) = (1_798_300_000, Limits { days: 90, ..Limits::default() });
+        let mut look = |now: i64| {
+            store.tick(now);
+            store.trim(now, limits);
+            store.clips.len()
+        };
+        let wrong = start + 4_000 * DAY;
+        // The first look of this version, years ahead, back, again, and far back.
+        let looks = [start, wrong, wrong + DAY - 1, start + 60, wrong, start - wrong, start + 90];
+        for now in looks {
+            assert_eq!(look(now), 1, "{now}");
+        }
+        assert_eq!([look(wrong), look(wrong + DAY)], [1, 0], "then the clock is right");
     }
 }

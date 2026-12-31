@@ -177,6 +177,9 @@ fn a_copied_picture_is_found_by_its_text_only_if_the_user_wants() {
 #[test]
 fn an_old_clip_goes_without_a_new_copy() {
     let desk = desk();
+    // The clock did not jump.
+    let seen = json!({ "clips": [], "seen": desk.world.now() }).to_string();
+    desk.world.write(Place::User, "clipboard/clips.json", &seen).expect("written");
     desk.copy("a lantern", -100 * 86_400);
     desk.copy("#ff8800", 1);
     let swatch = desk.clipboard.shelf.folder.join("swatches/ff8800ff.png");
