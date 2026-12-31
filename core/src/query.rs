@@ -148,7 +148,10 @@ pub(crate) fn says<'a>(item: &'a Item, key: &str) -> Vec<&'a str> {
         "is:" => item.flags.iter().map(String::as_str).collect(),
         "in:" => item.sources.iter().map(String::as_str).collect(),
         "kind:" => vec![&item.kind],
-        "has:" => item.fact("files").map_or(Vec::new(), |files| files.split('\n').collect()),
+        // The fact itself is all names in one text.
+        "has:" | "files:" => {
+            item.fact("files").map_or(Vec::new(), |files| files.split('\n').collect())
+        }
         fact => item.fact(fact.trim_end_matches(':')).into_iter().collect(),
     }
 }
@@ -295,6 +298,7 @@ mod tests {
             "kind:repo|folder",
             "in:code",
             "has:cargo.toml",
+            "files:cargo.toml",
             "lang:go|rust",
             "stars:>100",
             "stars:<121",
