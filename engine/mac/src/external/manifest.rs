@@ -3,7 +3,7 @@ use navgator_core::{
     config,
     item::{Icon, Item},
     plugin::{Action, Info, Kind, Outlook, Tab, Values, PROTOCOL},
-    query::Query,
+    query::Filter,
     starter::{is_reserved, valid_id},
     user::fill,
 };
@@ -52,15 +52,11 @@ fn icon<'de, D: Deserializer<'de>>(d: D) -> Result<Option<Icon>, D::Error> {
     }
 }
 
-fn query<'de, D: Deserializer<'de>>(d: D) -> Result<Query, D::Error> {
-    String::deserialize(d).map(|s| Query::parse(&s))
-}
-
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct Entry<T> {
-    #[serde(default, deserialize_with = "query")]
-    when: Query,
+    #[serde(default)]
+    when: Filter,
     /// Only for something to create: what comes of it.
     result: Option<String>,
     #[serde(flatten)]
@@ -72,7 +68,9 @@ pub(super) fn fitting<'a, T: Clone + 'a>(
     entries: impl IntoIterator<Item = &'a Entry<T>>,
     item: Option<&Item>,
 ) -> Vec<T> {
-    let fits = |when: &Query| when.is_empty() || item.is_some_and(|item| when.matches(item, now()));
+    let fits = |when: &Filter| {
+        when.query().is_empty() || item.is_some_and(|item| when.matches(item, now()))
+    };
     let entries = entries.into_iter().filter(|entry| fits(&entry.when));
     entries.map(|entry| entry.value.clone()).collect()
 }

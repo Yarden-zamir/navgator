@@ -13,7 +13,7 @@ use navgator_core::{
     item::{Icon, Item, ItemId, Tier},
     plugin::{Action, Effect, Hand, Outcome},
     problem::Problem,
-    query::{Key, Query, Test},
+    query::{Key, Query},
 };
 
 /// Something that Enter runs.
@@ -35,10 +35,7 @@ pub(crate) fn item(id: String, kind: &str, name: &str, sign: &str) -> Item {
 pub(crate) fn asked(text: &str, plugin: &str) -> (Vec<String>, bool) {
     let query = Query::parse(text);
     let only = query.terms.iter().any(|term| !term.not && term.test.asks(&Key::In, plugin));
-    let words = query.terms.into_iter().filter_map(|term| match term.test {
-        Test::Text { text, .. } if !term.not => Some(text),
-        _ => None,
-    });
+    let words = query.words().map(str::to_string);
     (words.collect(), only)
 }
 
