@@ -6,10 +6,11 @@ mod options;
 mod places;
 mod summary;
 mod walk;
+mod watch;
 
 use crate::{
     git::{
-        dirty,
+        dirty::Flags,
         read::{self, Found, Repo},
     },
     paths,
@@ -20,8 +21,8 @@ use navgator_core::{
     doc::Doc,
     item::{Icon, Item, ItemId},
     plugin::{
-        Action, Batch, Cancel, Effect, Info, Out, Outcome, Plugin, Scan, Sink, Step, Suggestion,
-        Tab, Values, SOURCE,
+        Action, Base, Batch, Cancel, Effect, Info, Out, Outcome, Plugin, Scan, Sink, Step,
+        Suggestion, Tab, Values, SOURCE,
     },
     problem::Problem,
     query::Query,
@@ -35,7 +36,7 @@ use std::{
     io::ErrorKind,
     iter::successors,
     path::{Path, PathBuf},
-    sync::{Arc, Mutex},
+    sync::{mpsc, Arc, Mutex, OnceLock},
 };
 use walk::Walk;
 
@@ -60,9 +61,17 @@ pub struct Folders {
     /// By the options of the source. Two looks at one source wait for each
     /// other, so a small one never works with half of a list.
     known: Mutex<HashMap<String, Shelf>>,
+    /// Which checkouts have changes. The watcher looks for them.
+    flags: Arc<Flags>,
+    /// Only the app has it: the command line never watches.
+    bell: OnceLock<watch::Bell>,
 }
 
 impl Folders {
+    pub fn new(flags: Arc<Flags>) -> Self {
+        Self { flags, ..Self::default() }
+    }
+
     fn shelf(&self, scan: &Scan) -> Shelf {
         let key = format!("{} {}", scan.source, scan.options);
         Arc::clone(self.known.held().entry(key).or_default())
@@ -71,19 +80,35 @@ impl Folders {
     fn look(&self, scan: &Scan, out: &Out<Batch>) -> Result<(), Problem> {
         let options = Options::read(&scan.options)?;
         if scan.trial {
-            return Known::default().look_at_all(&options, out);
+            return Known::default().look_at_all(&options, &self.flags, out);
         }
         let shelf = self.shelf(scan);
         let mut known = shelf.held();
         if scan.changed.is_empty() || !known.looked {
-            return known.look_at_all(&options, out);
+            return known.look_at_all(&options, &self.flags, out);
         }
         let changed = scan.changed.iter().map(|path| paths::real(Path::new(path)));
         let repos = known.touched(&options, changed);
-        if repos.is_some_and(|repos| repos.iter().all(|id| known.look_at_repo(id, out))) {
+        if repos
+            .is_some_and(|repos| repos.iter().all(|id| known.look_at_repo(id, &self.flags, out)))
+        {
             return Ok(());
         }
-        known.look_at_all(&options, out)
+        known.look_at_all(&options, &self.flags, out)
+    }
+}
+
+fn is_checkout(item: &Item) -> bool {
+    let clone = || item.facts.get("layout").is_some_and(|layout| layout == "clone");
+    item.is(flag::LOCAL) && (item.kind == kind::WORKTREE || item.kind == kind::REPO && clone())
+}
+
+/// `git status` takes long, so its last answer counts.
+fn say_what_is_dirty(items: &mut [Item], flags: &Flags) {
+    for item in items.iter_mut().filter(|item| is_checkout(item)) {
+        if item.path.as_ref().is_some_and(|path| flags.is_dirty(path)) {
+            item.flags.insert(flag::DIRTY.to_string());
+        }
     }
 }
 
@@ -95,9 +120,15 @@ fn asks_for_changes(text: &str) -> bool {
 }
 
 impl Known {
-    fn look_at_all(&mut self, options: &Options, out: &Out<Batch>) -> Result<(), Problem> {
+    fn look_at_all(
+        &mut self,
+        options: &Options,
+        flags: &Flags,
+        out: &Out<Batch>,
+    ) -> Result<(), Problem> {
         let walk = Walk::of(options, &out.cancel).map_err(|error| cannot_read(options, &error))?;
-        let found = items::all(&walk, &out.cancel);
+        let mut found = items::all(&walk, &out.cancel);
+        say_what_is_dirty(&mut found, flags);
         if out.cancel.is_cancelled() {
             return Ok(());
         }
@@ -182,7 +213,7 @@ impl Known {
     }
 
     /// `false` when the repo is no repo any more.
-    fn look_at_repo(&mut self, id: &ItemId, out: &Out<Batch>) -> bool {
+    fn look_at_repo(&mut self, id: &ItemId, flags: &Flags, out: &Out<Batch>) -> bool {
         let Some(old) = self.items.get(id) else {
             return false;
         };
@@ -195,7 +226,8 @@ impl Known {
         let Ok(Found::Repo(repo)) = read::look(&folder) else {
             return false;
         };
-        let fresh = items::of_repo(&repo, &place);
+        let mut fresh = items::of_repo(&repo, &place);
+        say_what_is_dirty(&mut fresh, flags);
         let gone = self.items.values().filter(|item| {
             item.parent.as_ref() == Some(id) && !fresh.iter().any(|new| new.id == item.id)
         });
@@ -280,12 +312,29 @@ impl Plugin for Folders {
 
     fn search(&self, scan: &Scan, text: &str, sink: Sink<Batch>) {
         if asks_for_changes(text) {
-            dirty::flags().want_all();
+            self.flags.want_all();
         }
         let shelf = self.shelf(scan);
         let Known { items, repos, .. } = &*shelf.held();
         let found = branches::search(items, repos, text, &scan.source, &sink.cancel);
         sink.end(Ok(Batch::Put(found)));
+    }
+
+    /// Hear from the disk what changed.
+    fn follow(&self, base: Base) {
+        let (send, news) = mpsc::channel();
+        let bell = watch::Bell::new(send.clone(), Arc::clone(&self.flags));
+        if self.bell.set(bell).is_ok() {
+            watch::follow(base, Arc::clone(&self.flags), send, news);
+        }
+    }
+
+    fn shown(&self) {
+        self.bell.get().into_iter().for_each(watch::Bell::shown);
+    }
+
+    fn listed(&self) {
+        self.bell.get().into_iter().for_each(watch::Bell::listed);
     }
 
     fn tabs(&self, item: &Item) -> Vec<Tab> {
@@ -303,7 +352,7 @@ impl Plugin for Folders {
             Some(known.items.values().filter(below).cloned().collect::<Vec<_>>())
         });
         // Right after the start nobody looked yet.
-        let below = below.map_or_else(|| look_below(item, &sink.cancel), Ok);
+        let below = below.map_or_else(|| look_below(item, &self.flags, &sink.cancel), Ok);
         sink.end(below.map(|below| summary::of(item, &below)));
     }
 
@@ -338,10 +387,11 @@ impl Plugin for Folders {
     }
 }
 
-fn look_below(group: &Item, cancel: &Cancel) -> Result<Vec<Item>, Problem> {
+fn look_below(group: &Item, flags: &Flags, cancel: &Cancel) -> Result<Vec<Item>, Problem> {
     let options = Options::read(&serde_json::json!({ "path": group.path }))?;
     let walk = Walk::of(&options, cancel).map_err(|error| cannot_read(&options, &error))?;
     let mut items = items::all(&walk, cancel);
+    say_what_is_dirty(&mut items, flags);
     for item in &mut items {
         // The group is the folder of this look, so it is no item of it.
         item.parent.get_or_insert_with(|| group.id.clone());

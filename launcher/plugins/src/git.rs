@@ -17,6 +17,7 @@ mod want;
 mod worktree;
 
 use crate::paths;
+use dirty::Flags;
 use navgator_core::{
     doc::Doc,
     item::{Icon, Item},
@@ -47,6 +48,7 @@ const MOST: usize = 50;
 #[derive(Default)]
 pub struct Git {
     settings: RwLock<Arc<Settings>>,
+    flags: Arc<Flags>,
 }
 
 /// A repo with the checkout that an item stands for.
@@ -120,6 +122,10 @@ fn branch_action(item: &Item) -> Action {
 }
 
 impl Git {
+    pub fn new(flags: Arc<Flags>) -> Self {
+        Self { flags, settings: RwLock::default() }
+    }
+
     fn settings(&self) -> Arc<Settings> {
         Arc::clone(&self.settings.seen())
     }
@@ -195,7 +201,7 @@ impl Git {
             show::branch(&repo, &item.name, item.fact("remote"), out);
             return Ok(());
         }
-        let (flags, began) = (dirty::flags(), paths::now());
+        let (flags, began) = (&self.flags, paths::now());
         let path = checkout.as_ref().map(|one| one.path.to_string_lossy());
         // Of a bare repo it shows another checkout, whose time nobody gave.
         let same = path.filter(|path| item.path.as_deref() == Some(path));

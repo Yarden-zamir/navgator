@@ -17,7 +17,7 @@ use crate::{
 use navgator_core::{
     doc::Tone,
     item::{Icon, Item, State},
-    plugin::{Action, Batch, Effect, Info, Kind, News, Outcome, Plugin, Scan, Sink, Step, Values},
+    plugin::{Action, Base, Batch, Effect, Info, Kind, Outcome, Plugin, Scan, Sink, Step, Values},
     popup::{Ask, Popup, Style},
     problem::Problem,
     sync::Held,
@@ -258,7 +258,7 @@ impl<W: World> Show<W> {
 }
 
 /// Listens while it is wanted. It returns when the app is gone.
-fn work(wanted: &Mutex<Wanted>, news: &News, bell: &Receiver<Bell>, send: &Sender<Bell>) {
+fn work(wanted: &Mutex<Wanted>, base: &Base, bell: &Receiver<Bell>, send: &Sender<Bell>) {
     let mut ear = None;
     let mut show = Show::<Mac>::default();
     let mut now = Wanted::default();
@@ -274,7 +274,7 @@ fn work(wanted: &Mutex<Wanted>, news: &News, bell: &Receiver<Bell>, send: &Sende
         if let Ok(Bell::Heard(heard)) = rung {
             if ear.is_some() {
                 if let Some(popup) = show.hear(heard, &now) {
-                    news.popup(Ask::Show(popup));
+                    base.popup(Ask::Show(popup));
                 }
                 wait = Some(SETTLE);
             }
@@ -285,19 +285,19 @@ fn work(wanted: &Mutex<Wanted>, news: &News, bell: &Receiver<Bell>, send: &Sende
         }
         // The config counts a moment after it rang, and the news know by then.
         wait = matches!(rung, Ok(Bell::Settings)).then_some(SETTLE);
-        let Some(has) = news.wanted() else { return };
+        let Some(has) = base.wanted() else { return };
         now = wanted.held().clone();
         if !(has && now.on) {
             if ear.take().is_some() {
                 show = Show::default();
-                news.popup(Ask::Done);
+                base.popup(Ask::Done);
             }
             (was_off, asked) = (true, false);
             continue;
         }
         if ear.is_some() {
             if let Some(popup) = show.look(&now) {
-                news.popup(Ask::Show(popup));
+                base.popup(Ask::Show(popup));
             }
             continue;
         }
@@ -312,13 +312,13 @@ fn work(wanted: &Mutex<Wanted>, news: &News, bell: &Receiver<Bell>, send: &Sende
         });
         ear = ready.flatten();
         if ear.is_some() {
-            news.popup(Ask::Ready);
+            base.popup(Ask::Ready);
             if was_off {
-                news.popup(Ask::Show(now.note("Your keys show here")));
+                base.popup(Ask::Show(now.note("Your keys show here")));
             }
         } else {
             if !asked {
-                news.trouble(not_allowed());
+                base.trouble(not_allowed());
             }
             asked = true;
             wait = Some(LATER);
@@ -375,14 +375,14 @@ impl Plugin for Keys {
         Wanted::read(settings).map(|wanted| wanted.sample()).unwrap_or_default()
     }
 
-    fn follow(&self, news: News) {
+    fn follow(&self, base: Base) {
         let (send, bell) = mpsc::channel();
         if self.bell.set(send.clone()).is_err() {
             return;
         }
         let wanted = Arc::clone(&self.wanted);
         let thread = thread::Builder::new().name("navgator-keys".to_string());
-        let work = move || work(&wanted, &news, &bell, &send);
+        let work = move || work(&wanted, &base, &bell, &send);
         thread.spawn(work).expect("the system starts a thread");
     }
 

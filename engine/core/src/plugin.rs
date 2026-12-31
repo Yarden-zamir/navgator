@@ -8,6 +8,7 @@
 
 // spec: docs/specs/plugins.md
 
+pub use crate::base::Base;
 use crate::{
     command::Command,
     doc::Doc,
@@ -115,61 +116,6 @@ impl Kind {
     /// See [`Self::brief`].
     pub fn brief(self) -> Self {
         Self { brief: true, ..self }
-    }
-}
-
-/// How a plugin that watches something tells of it. It works from any thread.
-#[derive(Clone)]
-pub struct News {
-    refresh: Arc<dyn Fn() + Send + Sync>,
-    trouble: Arc<dyn Fn(Problem) + Send + Sync>,
-    wanted: Arc<dyn Fn() -> Option<bool> + Send + Sync>,
-    awake: Arc<dyn Fn() -> bool + Send + Sync>,
-    popup: Arc<dyn Fn(popup::Ask) + Send + Sync>,
-}
-
-impl News {
-    pub fn new(
-        refresh: impl Fn() + Send + Sync + 'static,
-        trouble: impl Fn(Problem) + Send + Sync + 'static,
-        wanted: impl Fn() -> Option<bool> + Send + Sync + 'static,
-        awake: impl Fn() -> bool + Send + Sync + 'static,
-    ) -> Self {
-        let (refresh, trouble) = (Arc::new(refresh), Arc::new(trouble));
-        let (wanted, awake) = (Arc::new(wanted), Arc::new(awake));
-        Self { refresh, trouble, wanted, awake, popup: Arc::new(|_| {}) }
-    }
-
-    /// Who shows what [`Self::popup`] says. Without it, nobody does.
-    pub fn on_popup(self, popup: impl Fn(popup::Ask) + Send + Sync + 'static) -> Self {
-        Self { popup: Arc::new(popup), ..self }
-    }
-
-    /// Show a few words over all apps, or be ready for that. It returns at once,
-    /// and what a plugin says that is off does not show.
-    pub fn popup(&self, ask: popup::Ask) {
-        (self.popup)(ask);
-    }
-
-    /// Someone looks at the list. Without that, only what would be lost, such
-    /// as a copied text, is worth a look.
-    pub fn awake(&self) -> bool {
-        (self.awake)()
-    }
-
-    /// The items of this plugin are others now.
-    pub fn refresh(&self) {
-        (self.refresh)();
-    }
-
-    pub fn trouble(&self, problem: Problem) {
-        (self.trouble)(problem);
-    }
-
-    /// Whether the user has a source of this plugin and did not turn it off. Do
-    /// no work without it. `None` once the app is gone.
-    pub fn wanted(&self) -> Option<bool> {
-        (self.wanted)()
     }
 }
 
@@ -796,11 +742,16 @@ pub trait Plugin: Send + Sync + 'static {
         Vec::new()
     }
 
-    /// Watch what it brings, on a thread of its own. The app calls it once.
-    fn follow(&self, _news: News) {}
+    /// Watch what it brings, on a thread of its own. The app calls it once, and
+    /// the command line never.
+    fn follow(&self, _base: Base) {}
 
     /// The user opened the panel. Return at once: they wait for it.
     fn shown(&self) {}
+
+    /// The config or the list is another one now, which can have other things to
+    /// watch. Return at once.
+    fn listed(&self) {}
 
     /// Bring the items of one source.
     fn scan(&self, _scan: &Scan, sink: Sink<Batch>) {

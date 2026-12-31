@@ -4,12 +4,12 @@
 mod scripts;
 mod servers;
 
-use crate::paths;
+use crate::{awake::Awake, paths};
 use navgator_core::{
     doc::{Block, Doc, Link, Row, Tone},
     item::{Icon, Item, ItemId, Site, State},
     plugin::{
-        Action, Batch, Effect, Info, Kind, Look, News, Outcome, Plugin, Scan, Sink, Step, Tab,
+        Action, Base, Batch, Effect, Info, Kind, Look, Outcome, Plugin, Scan, Sink, Step, Tab,
         Values,
     },
     problem::Problem,
@@ -21,7 +21,6 @@ use std::{
     collections::{HashMap, HashSet},
     path::{Path, PathBuf},
     sync::{Arc, Mutex},
-    thread,
     time::Duration,
 };
 
@@ -52,6 +51,7 @@ pub struct Dev {
     /// many that are gone in a moment. `None` while nobody follows them.
     steady: Arc<Mutex<Option<Vec<Server>>>>,
     known: Arc<Mutex<Known>>,
+    awake: Awake,
 }
 
 fn item_of(port: u16, folder: &Path) -> Item {
@@ -115,29 +115,21 @@ impl Plugin for Dev {
     }
 
     /// Servers come and go with the work.
-    fn follow(&self, news: News) {
+    fn follow(&self, base: Base) {
         let (servers, steady) = (Arc::clone(&self.servers), Arc::clone(&self.steady));
-        let work = move || {
-            let home = paths::real(&paths::home());
-            let mut before = Vec::new();
-            while let Some(wanted) = news.wanted() {
-                thread::sleep(BEAT);
-                let Some(now) =
-                    (wanted && news.awake()).then(|| servers.running(&home).ok()).flatten()
-                else {
-                    continue;
-                };
-                let both = now.iter().filter(|server| before.contains(*server)).cloned();
-                let both = both.collect::<Vec<_>>();
-                before = now;
-                let had = steady.held().replace(both.clone());
-                if had.as_ref() != Some(&both) {
-                    news.refresh();
-                }
-            }
-        };
-        let thread = thread::Builder::new().name("navgator-servers".to_string());
-        thread.spawn(work).expect("the system starts a thread");
+        let home = paths::real(&paths::home());
+        let mut before = None::<Vec<Server>>;
+        self.awake.follow("navgator-servers", base, Some(BEAT), move |_| {
+            let Ok(now) = servers.running(&home) else { return false };
+            let before = before.replace(now.clone()).unwrap_or_else(|| now.clone());
+            let both = now.into_iter().filter(|server| before.contains(server));
+            let both = both.collect::<Vec<_>>();
+            steady.held().replace(both.clone()).as_ref() != Some(&both)
+        });
+    }
+
+    fn shown(&self) {
+        self.awake.shown();
     }
 
     fn tabs(&self, item: &Item) -> Vec<Tab> {

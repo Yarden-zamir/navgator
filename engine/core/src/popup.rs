@@ -1,5 +1,5 @@
 //! A few words over all apps that go away by themselves, such as what a key
-//! just did. A plugin says them with [`crate::plugin::News::popup`].
+//! just did. A plugin says them with [`crate::plugin::Base::popup`].
 
 // spec: docs/specs/popup.md
 

@@ -13,7 +13,7 @@ use crate::{
 };
 use navgator_core::{
     item::{Icon, Item},
-    plugin::{Action, Batch, Effect, Info, Kind, News, Outcome, Plugin, Scan, Sink, Step, Values},
+    plugin::{Action, Base, Batch, Effect, Info, Kind, Outcome, Plugin, Scan, Sink, Step, Values},
     problem::Problem,
     sync::Held,
 };
@@ -242,9 +242,9 @@ impl Plugin for Dock {
         settings.map(|_| ())
     }
 
-    fn follow(&self, news: News) {
+    fn follow(&self, base: Base) {
         let last = Arc::clone(&self.last);
-        self.awake.follow("navgator-dock", news, None, move |_| {
+        self.awake.follow("navgator-dock", base, None, move |_| {
             let now = places();
             now.is_some() && *last.held() != now
         });

@@ -10,7 +10,7 @@ use crate::{
 };
 use navgator_core::{
     item::{Icon, Item, Tier},
-    plugin::{Action, Batch, Info, Kind, News, Outcome, Plugin, Scan, Sink, Step, Values},
+    plugin::{Action, Base, Batch, Info, Kind, Outcome, Plugin, Scan, Sink, Step, Values},
     problem::Problem,
     sync::Held,
 };
@@ -102,7 +102,7 @@ struct Past {
 pub struct Windows {
     settings: Mutex<Settings>,
     past: Mutex<HashMap<u32, Past>>,
-    news: OnceLock<News>,
+    base: OnceLock<Base>,
 }
 
 fn frame_of(window: &Value) -> Option<Frame> {
@@ -264,15 +264,15 @@ impl Plugin for Windows {
         Ok(())
     }
 
-    fn follow(&self, news: News) {
+    fn follow(&self, base: Base) {
         // Only the app calls this, and once.
-        let _ = self.news.set(news);
+        let _ = self.base.set(base);
     }
 
     fn shown(&self) {
         // Titles change all day, and nobody sees it before now.
-        if let Some(news) = self.news.get() {
-            news.refresh();
+        if let Some(base) = self.base.get() {
+            base.refresh();
         }
     }
 

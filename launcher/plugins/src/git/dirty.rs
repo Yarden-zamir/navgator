@@ -1,18 +1,19 @@
 //! Which checkouts have changes that no commit has.
 //!
 //! Only `git status` knows, and it takes far longer than reading the files of
-//! git. So a scan uses the last known answer from here, and `watch` looks for
-//! a new one behind it. The answers live in the cache folder, because the app
+//! git. So a scan uses the last known answer from here, and the watcher of the
+//! folders looks for a new one behind it. The answers live in the cache folder, because the app
 //! finds them and the command line shows them too.
 
 use super::run::{Failed, Git};
+use crate::paths;
 use navgator_core::{plugin::Cancel, sync::Held};
 use serde::{Deserialize, Serialize};
 use std::{
     collections::{BTreeMap, HashSet},
-    env, fs,
+    fs,
     path::{Path, PathBuf},
-    sync::{Condvar, Mutex, MutexGuard, OnceLock, PoisonError},
+    sync::{Condvar, Mutex, MutexGuard, PoisonError},
     time::Duration,
 };
 
@@ -44,31 +45,14 @@ struct State {
     rings: u64,
 }
 
+/// They are facts about the disk, so there is one set, which `git` and `folders`
+/// share.
 #[derive(Default)]
 pub struct Flags {
     /// `None` keeps them in memory only.
     file: Option<PathBuf>,
     state: Mutex<State>,
     bell: Condvar,
-}
-
-/// The flags of this Mac. They are facts about the disk, so there is one set.
-pub fn flags() -> &'static Flags {
-    static FLAGS: OnceLock<Flags> = OnceLock::new();
-    // A test must not touch the files of the user.
-    FLAGS.get_or_init(|| Flags::at((!cfg!(test)).then(|| cache().join("dirty.json"))))
-}
-
-/// The cache folder of `world::Mac::new`. Nobody hands the world to a source.
-fn cache() -> PathBuf {
-    if let Some(all) = env::var_os("NAVGATOR_HOME") {
-        return PathBuf::from(all).join("cache");
-    }
-    env::var_os("XDG_CACHE_HOME")
-        .map(PathBuf::from)
-        .filter(|path| path.is_absolute())
-        .unwrap_or_else(|| crate::paths::home().join(".cache"))
-        .join("navgator")
 }
 
 /// Ask git. It stops at the first change, and it runs with a low priority.
@@ -79,12 +63,12 @@ pub fn look(checkout: &Path, cancel: &Cancel) -> Result<bool, Failed> {
 }
 
 impl Flags {
-    pub fn at(file: Option<PathBuf>) -> Self {
+    pub fn at(file: PathBuf) -> Self {
         // A cache that cannot be read is no cache.
-        let text = file.as_ref().and_then(|file| fs::read(file).ok());
+        let text = fs::read(&file).ok();
         let kept = text.and_then(|text| serde_json::from_slice(&text).ok()).unwrap_or_default();
         let state = Mutex::new(State { kept, ..State::default() });
-        Self { file, state, bell: Condvar::new() }
+        Self { file: Some(file), state, bell: Condvar::new() }
     }
 
     fn lock(&self) -> MutexGuard<'_, State> {
@@ -206,10 +190,7 @@ impl Flags {
         state.unsaved = false;
         let text = serde_json::to_vec(&state.kept).expect("it is JSON");
         drop(state);
-        let new = file.with_extension(format!("{}.new", std::process::id()));
-        let saved = fs::create_dir_all(file.parent().unwrap_or(Path::new("/")))
-            .and_then(|()| fs::write(&new, text))
-            .and_then(|()| fs::rename(&new, file));
+        let saved = paths::replace(file, &text);
         if let Err(error) = saved {
             // Only the next start is slower. The app has the answers.
             eprintln!("navgator: cannot keep what changed: {error}");
@@ -243,13 +224,13 @@ mod tests {
         let folder = tempfile::tempdir().expect("a folder");
         let there = folder.path().to_str().expect("text");
         let file = folder.path().join("cache/dirty.json");
-        let flags = Flags::at(Some(file.clone()));
+        let flags = Flags::at(file.clone());
         let changed = || flags.get(there).expect("known").changed;
         flags.learn(there, true, Some(10), 100);
         flags.learn("/nowhere", true, Some(10), 100);
         flags.heard(7);
         flags.save(false);
-        let again = Flags::at(Some(file));
+        let again = Flags::at(file);
         assert!(again.is_dirty(there) && again.event() == Some(7));
         assert_eq!(again.get("/nowhere"), None, "it is gone");
 

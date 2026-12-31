@@ -5,7 +5,13 @@ use crate::{
     hear::{Board, Heard, What},
     layout::{Layout, Writes},
 };
-use navgator_core::plugin::{Cancel, Event};
+use navgator_core::{
+    config::FILE,
+    host::{Change, Host},
+    memory::Memory,
+    plugin::{Cancel, Event},
+    world::Place,
+};
 use std::cell::Cell;
 
 const SHIFT: u64 = 0x2;
@@ -276,13 +282,18 @@ fn the_command_changes_the_setting_and_says_how_it_is() {
 // spec: docs/specs/keys-on-screen.md#11
 #[test]
 fn what_is_off_does_not_listen() {
-    let keys = Keys::default();
+    // The source is there, and `on` is not.
+    let config = "[[sources]]\nplugin = \"keys\"\n";
+    let world = Memory::new(|job| job()).with(Place::Config, FILE, config);
+    let host = Host::start(Arc::new(world), vec![Arc::new(Keys::default())]);
     let (send, asks) = mpsc::channel();
     let send = Mutex::new(send);
-    // The source is there, and `on` is not.
-    let news = News::new(|| {}, |_| panic!("no trouble"), || Some(true), || true);
-    keys.follow(news.on_popup(move |ask| send.held().send(ask).expect("the test waits")));
-    keys.configure(&Value::Null).expect("valid");
+    host.on_change(move |change| match change {
+        Change::Popup(_, ask) => send.held().send(ask.clone()).expect("the test waits"),
+        Change::Trouble(problem) => panic!("{problem}"),
+        _ => {}
+    });
+    host.follow();
     // Longer than the thread waits for the config.
     assert!(asks.recv_timeout(SETTLE * 3).is_err(), "no window, and nothing in it");
 }

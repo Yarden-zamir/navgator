@@ -5,10 +5,7 @@ use super::{
     walk::{Kind, Node, Walk},
 };
 use crate::{
-    git::{
-        dirty,
-        read::{modified, name, Checkout, Head, Layout, Repo},
-    },
+    git::read::{modified, name, Checkout, Head, Layout, Repo},
     paths,
 };
 use navgator_core::{
@@ -181,9 +178,6 @@ fn branch_name(repo: &Repo, checkout: &Checkout) -> Option<String> {
 
 fn on_checkout(item: &mut Item, checkout: &Checkout) {
     item.changed = checkout.changed();
-    if dirty::flags().is_dirty(&checkout.path.to_string_lossy()) {
-        item.flags.insert(flag::DIRTY.to_string());
-    }
     match &checkout.head {
         Head::Branch(branch) => fact(item, "branch", branch),
         Head::Detached(_) => {

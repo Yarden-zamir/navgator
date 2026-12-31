@@ -1,14 +1,15 @@
 //! The apps of this Mac themselves: start one, go to it, or end it.
 
-use crate::{paths, run, spotlight::last_used};
+use crate::{awake::Awake, paths, run, spotlight::last_used};
 use navgator_core::{
     doc::{Block, Doc, Fact, Link, Row, Tone},
     item::{Icon, Item, ItemId},
     plugin::{
-        Action, Batch, Cancel, Effect, Info, Kind, News, Outcome, Plugin, Scan, Sink, Step, Tab,
+        Action, Base, Batch, Cancel, Effect, Info, Kind, Outcome, Plugin, Scan, Sink, Step, Tab,
         Values,
     },
     problem::Problem,
+    sync::Held,
 };
 use navgator_product::{flag, kind};
 use objc2::rc::{autoreleasepool, Retained};
@@ -19,6 +20,7 @@ use std::{
     collections::{BTreeMap, BTreeSet},
     fs,
     path::{Path, PathBuf},
+    sync::{Arc, Mutex},
     thread,
     time::{Duration, Instant},
 };
@@ -42,7 +44,11 @@ const FOLDERS: &[&str] = &[
 ];
 
 #[derive(Default)]
-pub struct Launcher {}
+pub struct Launcher {
+    awake: Awake,
+    /// What ran when the list was made.
+    last: Arc<Mutex<Option<BTreeSet<PathBuf>>>>,
+}
 
 fn is_app(path: &Path) -> bool {
     path.extension().is_some_and(|end| end == "app")
@@ -300,30 +306,23 @@ impl Plugin for Launcher {
     }
 
     /// Look again when an app starts or ends.
-    fn follow(&self, news: News) {
-        let work = move || {
-            let mut before = None;
-            while let Some(wanted) = news.wanted() {
-                thread::sleep(BEAT);
-                if !wanted || !news.awake() {
-                    continue;
-                }
-                // Helpers without a window come and go all the time.
-                let now = running().into_iter().filter(|path| listed(path));
-                let now = now.collect::<BTreeSet<_>>();
-                if before.as_ref().is_some_and(|before| *before != now) {
-                    news.refresh();
-                }
-                before = Some(now);
-            }
-        };
-        let thread = thread::Builder::new().name("navgator-apps".to_string());
-        thread.spawn(work).expect("the system starts a thread");
+    fn follow(&self, base: Base) {
+        let last = Arc::clone(&self.last);
+        self.awake.follow("navgator-apps", base, Some(BEAT), move |_| {
+            // Helpers without a window come and go all the time.
+            let now = running().into_iter().filter(|path| listed(path)).collect();
+            last.held().as_ref().is_some_and(|last| *last != now)
+        });
+    }
+
+    fn shown(&self) {
+        self.awake.shown();
     }
 
     fn scan(&self, _: &Scan, sink: Sink<Batch>) {
         let all = bundles();
         let (running, dock) = (running(), dock(&sink.cancel));
+        *self.last.held() = Some(running.iter().filter(|path| listed(path)).cloned().collect());
         let used = last_used(&all, &sink.cancel);
         let mut shelf = Item::new(ItemId::new(SHELF), kind::SHELF, "Apps");
         shelf.about = Some("The apps of this Mac".to_string());

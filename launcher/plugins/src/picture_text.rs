@@ -9,7 +9,7 @@
 use crate::run::{End, Task};
 use navgator_core::{
     item::Inside,
-    plugin::{Action, Cancel, Effect, Hand, News, Outcome},
+    plugin::{Action, Base, Cancel, Effect, Hand, Outcome},
     problem::Problem,
     sync::Held,
 };
@@ -316,7 +316,7 @@ impl Texts {
     }
 
     /// Read what is wanted, in a thread of its own.
-    pub fn follow(self: &Arc<Self>, name: &str, news: News) {
+    pub fn follow(self: &Arc<Self>, name: &str, base: Base) {
         let (send, bell) = channel();
         // Only the app calls this, and once.
         let _ = self.bell.set(send);
@@ -324,19 +324,19 @@ impl Texts {
         start(name, move || {
             while bell.recv().is_ok() {
                 let (mut new, mut told) = (false, Instant::now());
-                while news.wanted() == Some(true) && !rests() {
+                while base.wanted() == Some(true) && !rests() {
                     let Some(texts) = texts.upgrade() else { return };
                     let one = ONE.held();
                     let Some(read) = texts.next() else { break };
                     drop(one);
                     new |= read;
                     if new && told.elapsed() > TELL {
-                        news.refresh();
+                        base.refresh();
                         (new, told) = (false, Instant::now());
                     }
                 }
                 if new {
-                    news.refresh();
+                    base.refresh();
                 }
             }
         });

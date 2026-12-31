@@ -1071,14 +1071,14 @@ fn an_older_list_never_replaces_a_newer_one() {
 }
 
 /// It says something as soon as someone listens.
-struct Buoy(Mutex<Option<News>>);
+struct Buoy(Mutex<Option<Base>>);
 
 impl Plugin for Buoy {
     fn info(&self) -> Info {
         Info { id: "buoy".to_string(), ..Info::default() }
     }
-    fn follow(&self, news: News) {
-        *self.0.held() = Some(news);
+    fn follow(&self, base: Base) {
+        *self.0.held() = Some(base);
     }
     fn sample(&self, settings: &serde_json::Value) -> Vec<crate::popup::Popup> {
         let text = settings["text"].as_str().map(str::to_string);
@@ -1095,7 +1095,7 @@ fn a_plugin_that_is_off_shows_no_popup() {
     let buoy = Arc::new(Buoy(Mutex::default()));
     let host = Host::start(Arc::new(world), vec![Arc::clone(&buoy) as Arc<dyn Plugin>]);
     host.follow();
-    let news = buoy.0.held().clone().expect("the host told it");
+    let base = buoy.0.held().clone().expect("the host told it");
     let heard = Arc::new(Mutex::new(Vec::new()));
     let hears = Arc::clone(&heard);
     host.on_change(move |change| {
@@ -1105,7 +1105,7 @@ fn a_plugin_that_is_off_shows_no_popup() {
     });
     let show = Ask::Show(Popup { text: "tide".to_string(), ..Popup::default() });
     let said = |ask: &Ask| {
-        news.popup(ask.clone());
+        base.popup(ask.clone());
         std::mem::take(&mut *heard.held())
     };
     assert_eq!(said(&show), [("buoy".to_string(), show.clone())]);

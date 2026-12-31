@@ -14,7 +14,7 @@ use crate::{
 use navgator_core::{
     item::{Icon, Item, ItemId, Tier},
     plugin::{
-        Action, Batch, Effect, Hand, Info, Kind, News, Outcome, Plugin, Scan, Sink, Step, Values,
+        Action, Base, Batch, Effect, Hand, Info, Kind, Outcome, Plugin, Scan, Sink, Step, Values,
     },
     problem::Problem,
     sync::Held,
@@ -241,11 +241,11 @@ impl Plugin for Screenshots {
         Ok(())
     }
 
-    fn follow(&self, news: News) {
-        self.texts.follow("navgator-text", news.clone());
+    fn follow(&self, base: Base) {
+        self.texts.follow("navgator-text", base.clone());
         let (last, mut eye) = (Arc::clone(&self.last), Eye::default());
         let differs = move |first| eye.differs(place(), first, &last);
-        self.awake.follow("navgator-screenshots", news, Some(BEAT), differs);
+        self.awake.follow("navgator-screenshots", base, Some(BEAT), differs);
     }
 
     fn shown(&self) {

@@ -18,8 +18,8 @@ pub use trial::Brings;
 
 use crate::{
     catalog::Catalog,
-    config::Config,
-    plugin::{Cancel, Event, Info, Kind, News, Plugin, Reading, Sink},
+    config::{Config, Source},
+    plugin::{Base, Cancel, Event, Info, Kind, Plugin, Reading, Scan, Sink},
     popup::Ask,
     presets::{self, Preset},
     problem::Problem,
@@ -151,6 +151,9 @@ impl Host {
         for listener in listeners.iter() {
             listener(change);
         }
+        if matches!(change, Change::Config | Change::Catalog) {
+            self.every_plugin().iter().for_each(|(_, plugin)| plugin.listed());
+        }
     }
 
     /// Nobody waits for this result, so tell when it is a problem.
@@ -252,37 +255,21 @@ impl Host {
     /// Let the plugins watch what they bring, for as long as the app runs.
     pub fn follow(self: &Arc<Self>) {
         for (info, plugin) in self.every_plugin().iter() {
-            let [refresh, trouble, wanted, awake, popup] = [(); 5].map(|()| Arc::downgrade(self));
-            let ids = [(); 3].map(|()| info.id.clone());
-            let [one, two, three] = ids;
-            let news = News::new(
-                move || {
-                    if let Some(host) = refresh.upgrade() {
-                        host.refresh_plugin(&one);
-                    }
-                },
-                move |problem| {
-                    if let Some(host) = trouble.upgrade() {
-                        host.tell(&Change::Trouble(problem));
-                    }
-                },
-                move || Some(wanted.upgrade()?.wants(&two)),
-                move || awake.upgrade().is_some_and(|host| host.is_awake()),
-            );
-            plugin.follow(news.on_popup(move |ask| {
-                let host = popup.upgrade().filter(|host| ask == Ask::Done || host.wants(&three));
-                if let Some(host) = host {
-                    host.tell(&Change::Popup(three.clone(), ask));
-                }
-            }));
+            plugin.follow(Base::new(self, &info.id));
         }
     }
 
     /// The user has a source of this plugin, and neither is off.
-    fn wants(&self, plugin: &str) -> bool {
+    pub(crate) fn wants(&self, plugin: &str) -> bool {
+        !self.sources_of(plugin).is_empty()
+    }
+
+    pub(crate) fn sources_of(&self, plugin: &str) -> Vec<Scan> {
         let config = self.config();
-        let has = config.sources.iter().any(|source| !source.off && source.plugin == plugin);
-        has && !config.off.iter().any(|off| off == plugin)
+        let is_on = |source: &&Source| {
+            source.plugin == plugin && !source.off && !config.off.contains(&source.plugin)
+        };
+        config.sources.iter().filter(is_on).map(Source::scan).collect()
     }
 
     pub fn plugins(&self) -> impl Iterator<Item = Info> {

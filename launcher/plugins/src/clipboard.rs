@@ -19,7 +19,7 @@ use navgator_core::{
     doc::{Block, Doc, Fact, Link, Row, Tone},
     item::{Icon, Item, ItemId, Site},
     plugin::{
-        Action, Batch, Effect, Hand, Info, Kind, News, Outcome, Plugin, Scan, Sink, Step, Tab,
+        Action, Base, Batch, Effect, Hand, Info, Kind, Outcome, Plugin, Scan, Sink, Step, Tab,
         Values,
     },
     problem::Problem,
@@ -58,7 +58,7 @@ pub struct Clipboard {
     store: Shared,
     limits: Arc<Mutex<Limits>>,
     /// Tells the list of a change, once the app runs.
-    news: OnceLock<News>,
+    base: OnceLock<Base>,
     names: Mutex<HashMap<String, Option<String>>>,
     texts: Arc<Texts>,
 }
@@ -167,7 +167,7 @@ impl Clipboard {
             folder,
             store: Shared::default(),
             limits: Arc::default(),
-            news: OnceLock::new(),
+            base: OnceLock::new(),
             names: Mutex::default(),
         }
     }
@@ -444,15 +444,15 @@ impl Plugin for Clipboard {
     }
 
     /// Keep what the user copies.
-    fn follow(&self, news: News) {
+    fn follow(&self, base: Base) {
         // Only the app calls this, and once.
-        let _ = self.news.set(news.clone());
-        self.texts.follow("navgator-copied-text", news.clone());
+        let _ = self.base.set(base.clone());
+        self.texts.follow("navgator-copied-text", base.clone());
         let (store, limits) = (Arc::clone(&self.store), Arc::clone(&self.limits));
         let (folder, world) = (self.folder.clone(), Weak::clone(&self.world));
         let work = move || {
             let mut before = None;
-            while let Some(wanted) = news.wanted() {
+            while let Some(wanted) = base.wanted() {
                 thread::sleep(BEAT);
                 let Some(world) = world.upgrade() else { return };
                 if !wanted {
@@ -477,8 +477,8 @@ impl Plugin for Clipboard {
                     Ok(())
                 });
                 match kept {
-                    Ok(()) => news.refresh(),
-                    Err(problem) => news.trouble(problem),
+                    Ok(()) => base.refresh(),
+                    Err(problem) => base.trouble(problem),
                 }
             }
         };
@@ -623,8 +623,8 @@ impl Clipboard {
     fn act(&self, item: &Item, action: &str) -> Result<Outcome, Problem> {
         let then = |effect| Ok(Outcome { then: Some(effect), ..Outcome::default() });
         let said = |text: String| {
-            if let Some(news) = self.news.get() {
-                news.refresh();
+            if let Some(base) = self.base.get() {
+                base.refresh();
             }
             Ok(Outcome { say: text, ..Outcome::default() })
         };

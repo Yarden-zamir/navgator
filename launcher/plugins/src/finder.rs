@@ -14,7 +14,7 @@ use navgator_core::{
     doc::{Block, Doc, Span, Tone},
     item::{Icon, Item, ItemId, Tier},
     plugin::{
-        Action, Batch, Cancel, Effect, Hand, Info, News, Outcome, Plugin, Scan, Sink, Step, Tab,
+        Action, Base, Batch, Cancel, Effect, Hand, Info, Outcome, Plugin, Scan, Sink, Step, Tab,
         Values,
     },
     problem::Problem,
@@ -571,13 +571,13 @@ impl Plugin for Finder {
     }
 
     /// Without Spotlight, keep a list of the names.
-    fn follow(&self, news: News) {
+    fn follow(&self, base: Base) {
         let (list, spotlight) = (Arc::clone(&self.list), Arc::clone(&self.spotlight));
         let work = move || {
             let mut last: Option<Instant> = None;
             let mut before = false;
-            while let Some(wanted) = news.wanted() {
-                let awake = wanted && news.awake();
+            while let Some(wanted) = base.wanted() {
+                let awake = wanted && base.awake();
                 let came = awake && !std::mem::replace(&mut before, awake);
                 before = awake;
                 let due = last.is_none_or(|last| came || last.elapsed() > REST);
@@ -585,7 +585,7 @@ impl Plugin for Finder {
                     let first = !list.is_ready();
                     list.refresh();
                     if first {
-                        news.refresh();
+                        base.refresh();
                     }
                     last = Some(Instant::now());
                 }

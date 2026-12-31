@@ -23,7 +23,6 @@ pub mod pointer;
 pub mod screenshots;
 mod spotlight;
 pub mod tools;
-pub mod watch;
 pub mod web;
 pub mod windows;
 
@@ -36,9 +35,10 @@ use std::sync::Arc;
 
 /// The built-in plugins.
 pub fn plugins(world: &Arc<world::Mac>) -> Vec<Arc<dyn Plugin>> {
+    let flags = Arc::new(git::dirty::Flags::at(world.folder(Place::Cache).join("dirty.json")));
     vec![
-        Arc::new(folders::Folders::default()),
-        Arc::new(git::Git::default()),
+        Arc::new(folders::Folders::new(Arc::clone(&flags))),
+        Arc::new(git::Git::new(flags)),
         Arc::new(github::Github::new(
             Arc::clone(world) as _,
             world.folder(Place::Cache).join("github/pictures"),
@@ -77,9 +77,7 @@ pub fn mac() -> world::Mac {
 /// The host with everything that this Mac has.
 pub fn start(world: Arc<world::Mac>) -> Arc<Host> {
     let plugins = plugins(&world);
-    let host = navgator_mac::start(world, plugins);
-    watch::follow(&host);
-    host
+    navgator_mac::start(world, plugins)
 }
 
 #[cfg(test)]

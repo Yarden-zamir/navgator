@@ -15,7 +15,7 @@
 use crate::{run, tools::plain};
 use navgator_core::{
     item::Icon,
-    plugin::{Cancel, Info, News, Plugin},
+    plugin::{Base, Cancel, Info, Plugin},
     problem::Problem,
     sync::Held,
 };
@@ -402,7 +402,7 @@ impl Plugin for Keyboard {
         Ok(())
     }
 
-    fn follow(&self, news: News) {
+    fn follow(&self, base: Base) {
         let (send, bell) = mpsc::channel();
         if self.bell.set(send.clone()).is_err() {
             return;
@@ -412,13 +412,13 @@ impl Plugin for Keyboard {
             on_new_board(send);
             let mut before = Tables::default();
             loop {
-                let Some(is_on) = news.wanted() else { return };
+                let Some(is_on) = base.wanted() else { return };
                 let now = if is_on { wanted.held().clone() } else { Tables::default() };
                 // Someone without swaps has a table that is none of our business.
                 if now != Tables::default() || before != Tables::default() {
                     match write(&now, &before) {
                         Ok(()) => before = now,
-                        Err(problem) => news.trouble(problem),
+                        Err(problem) => base.trouble(problem),
                     }
                 }
                 if bell.recv().is_err() {
