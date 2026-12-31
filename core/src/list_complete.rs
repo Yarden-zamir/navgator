@@ -32,6 +32,9 @@ pub fn chips(text: &str) -> Vec<Range<usize>> {
     finished.map(|(range, _)| range).filter(is_filter).collect()
 }
 
+/// A longer value is a text, such as something copied, and nobody types it.
+const LONGEST: usize = 80;
+
 /// What can follow at `cursor`: tags after `#`, places after `@`, and values
 /// after `is:`, `in:`, `kind:`, `has:`, `lang:` and any fact. The best match
 /// comes first.
@@ -57,7 +60,9 @@ pub fn complete(catalog: &Catalog, text: &str, cursor: usize) -> Vec<Completion>
     for entry in &catalog.entries {
         let mut seen = HashSet::new();
         for value in says(&entry.item, key) {
-            if !value.is_empty() && seen.insert(value.to_lowercase()) {
+            let fits =
+                !value.is_empty() && value.len() <= LONGEST && !value.contains(char::is_control);
+            if fits && seen.insert(value.to_lowercase()) {
                 *counts.entry(value).or_default() += 1;
             }
         }
@@ -114,6 +119,7 @@ mod tests {
             ("!is:d", "!is:dirty", "1 item"),
             ("kind:", "kind:repo", "3 items"),
             ("has:c", "has:Cargo.toml", "3 items"),
+            ("files:c", "files:Cargo.toml", "3 items"),
             ("lang:ru", "lang:Rust", "1 item"),
             ("lang:Rust|t", "lang:Rust|TypeScript", "1 item"),
             // A value with spaces stays one filter.
@@ -127,6 +133,22 @@ mod tests {
             assert_eq!(Query::parse(text).to_string(), text);
         }
         assert!(complete(&catalog, "tide", 4).is_empty());
+    }
+
+    #[test]
+    fn a_whole_text_is_no_suggestion() {
+        let clip = |id: &str, holds: &str| {
+            let mut item = Item::new(ItemId::new(id), kind::CLIP, id);
+            item.facts.insert("holds".to_string(), holds.to_string());
+            item
+        };
+        let long = "tide ".repeat(40);
+        let items = [clip("a", "low\ntide"), clip("b", &long), clip("c", "moon")];
+        let catalog =
+            build(items.iter().map(|item| ("clipboard", item)), &Marks::default(), &[], 0);
+        let found = complete(&catalog, "holds:", 6);
+        let texts = found.iter().map(|one| one.text.as_str()).collect::<Vec<_>>();
+        assert_eq!(texts, ["holds:moon"]);
     }
 
     #[test]
