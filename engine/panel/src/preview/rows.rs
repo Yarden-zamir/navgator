@@ -90,7 +90,7 @@ fn change(
     let (level, before) = host.layout(item);
     let mut now = before.clone();
     change(&mut now);
-    host.set_layout(what, item, &level, Some(&now))?;
+    host.use_level(what, item, &level, Some(&now))?;
     Ok(Moved { what: what.to_string(), level, before, now })
 }
 
