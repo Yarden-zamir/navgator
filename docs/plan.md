@@ -12,3 +12,4 @@ Smaller, without a draft: a key that does one thing when tapped and another one 
 A gap in a spec counts as work too: `cargo test -p navgator-core --test specs -- --nocapture` says how many requirements have no test.
 
 <!-- A try of the checks. -->
+<!-- Again. -->
