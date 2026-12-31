@@ -14,7 +14,7 @@ use std::{
     collections::VecDeque,
     env, fs,
     io::{self, ErrorKind, Write},
-    os::unix::fs::{DirBuilderExt, PermissionsExt},
+    os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt},
     path::{Path, PathBuf},
     sync::{
         atomic::{AtomicU64, Ordering},
@@ -109,6 +109,22 @@ impl Mac {
     }
 }
 
+impl Mac {
+    /// Older versions left some folders open, and not each of them gets a new
+    /// file soon.
+    pub fn close_folders(&self) {
+        for place in [&self.cache, &self.user] {
+            for entry in fs::read_dir(place).into_iter().flatten().flatten() {
+                // A link leads to a folder that is not ours.
+                if entry.file_type().is_ok_and(|kind| kind.is_dir()) {
+                    // The next write into it says what is wrong.
+                    let _ = private(&entry.path());
+                }
+            }
+        }
+    }
+}
+
 impl Drop for Mac {
     fn drop(&mut self) {
         let (queue, news) = &*self.queue;
@@ -195,11 +211,13 @@ impl World for Mac {
     fn write(&self, place: Place, name: &str, text: &str) -> Result<(), Problem> {
         let path = self.folder(place).join(name);
         // Notes, lists and previews tell about private projects.
-        let ready = match place {
-            Place::Config => Ok(()),
-            Place::User | Place::Cache => private(self.folder(place)),
+        let closed = place != Place::Config;
+        let ready = match path.parent().filter(|_| closed) {
+            // Each by itself, so that an open one above gives nothing away.
+            Some(folder) => private(self.folder(place)).and_then(|()| private(folder)),
+            None => Ok(()),
         };
-        let done = ready.and_then(|()| write(&path, text));
+        let done = ready.and_then(|()| write(&path, text, closed));
         done.map_err(cannot("write", &path))
     }
 
@@ -338,8 +356,9 @@ fn private(folder: &Path) -> io::Result<()> {
 }
 
 /// Write next to the file, then move it into place. A link, such as a config
-/// that lives in a dotfiles repo, stays a link.
-fn write(path: &Path, text: &str) -> io::Result<()> {
+/// that lives in a dotfiles repo, stays a link. With `closed`, only the user can
+/// read it.
+fn write(path: &Path, text: &str, closed: bool) -> io::Result<()> {
     static NEXT: AtomicU64 = AtomicU64::new(0);
     if let Some(error) = lost(path) {
         return Err(error);
@@ -355,10 +374,13 @@ fn write(path: &Path, text: &str) -> io::Result<()> {
     fs::create_dir_all(folder)?;
     let number = NEXT.fetch_add(1, Ordering::Relaxed);
     let new = folder.join(format!(".new-{}-{number}", std::process::id()));
-    let result = fs::File::create(&new)
+    let mut options = fs::OpenOptions::new();
+    options.write(true).create(true).truncate(true).mode(if closed { 0o600 } else { 0o666 });
+    let result = options
+        .open(&new)
         .and_then(|mut file| {
             // A file that only its owner may read stays like that.
-            if let Some(old) = old {
+            if let Some(old) = old.filter(|_| !closed) {
                 file.set_permissions(old)?;
             }
             file.write_all(text.as_bytes())
@@ -540,6 +562,19 @@ mod tests {
         home.write(Place::User, "a/b.json", "1");
         home.write(Place::Cache, "a/b.json", "1");
         assert_eq!((mode("user"), mode("cache")), (0o700, 0o700));
+        // Each folder and file is closed, also when someone opens the one above.
+        assert_eq!((mode("user/a"), mode("user/a/b.json")), (0o700, 0o600));
+        assert_eq!((mode("cache/a"), mode("cache/a/b.json")), (0o700, 0o600));
+        let open = |name: &str, mode| {
+            fs::set_permissions(home.path(name), fs::Permissions::from_mode(mode))
+                .expect("changed");
+        };
+        open("cache/a", 0o755);
+        open("cache/a/b.json", 0o644);
+        home.mac.close_folders();
+        assert_eq!(mode("cache/a"), 0o700, "one of an older version");
+        home.write(Place::Cache, "a/b.json", "2");
+        assert_eq!(mode("cache/a/b.json"), 0o600);
         home.write(Place::Config, "config.toml", "1");
         fs::set_permissions(home.path(CONFIG), fs::Permissions::from_mode(0o600)).expect("changed");
         home.write(Place::Config, "config.toml", "2");
