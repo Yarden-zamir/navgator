@@ -866,3 +866,67 @@ fn a_look_that_finds_the_same_builds_no_new_list() {
     assert!(version() > before);
     assert_eq!(names(&scene.host), ["reef", "whale"]);
 }
+
+// spec: docs/specs/freshness.md#13
+#[test]
+fn a_look_that_finds_the_same_still_ends_the_loading_and_the_problem() {
+    let scene = Scene::new(ONE, [fake("fake", &["reef"])]);
+    let source = || scene.host.catalog().sources[0].clone();
+    // The list says that it loads, and then the look finds nothing new.
+    scene.host.renew();
+    scene.host.rebuild();
+    assert!(source().loading);
+    scene.work();
+    assert!(!source().loading);
+    // The items stay the same, but not what is wrong with them.
+    scene.fakes[0].bring(&[]);
+    scene.host.refresh_plugin("fake");
+    scene.work();
+    assert!(source().problem.is_some());
+    scene.fakes[0].bring(&["reef", "half"]);
+    scene.host.refresh_plugin("fake");
+    scene.work();
+    assert!(source().problem.is_none());
+}
+
+// spec: docs/specs/freshness.md#15
+#[test]
+fn a_rule_with_a_time_counts_from_now() {
+    let rule = |when: &str| format!("{ONE}[[rules]]\nwhen = \"{when}\"\nhide = true\n");
+    for (when, again) in [("!opened:<1d", true), ("is:archived", false)] {
+        let scene = Scene::new(&rule(when), [fake("fake", &["reef"])]);
+        scene.host.opened(&id("reef")).expect("it saves");
+        scene.work();
+        let list = || {
+            scene.host.refresh_plugin("fake");
+            scene.work();
+            let list = scene.host.catalog();
+            (list.version, list.entries[0].hidden)
+        };
+        let (before, hidden) = list();
+        assert!(!hidden);
+        assert_eq!(list(), (before, false), "it was built just now");
+        scene.clock.fetch_add(2 * 86_400, SeqCst);
+        let (after, hidden) = list();
+        assert_eq!((after > before, hidden), (again, again), "{when}");
+    }
+}
+
+/// What comes while a list is built is in the next one, and that one stays.
+#[test]
+fn an_older_list_never_replaces_a_newer_one() {
+    let scene = Scene::new(ONE, [fake("fake", &["reef"])]);
+    std::thread::scope(|threads| {
+        for _ in 0..4 {
+            threads.spawn(|| (0..200).for_each(|_| scene.host.rebuild()));
+        }
+        for bring in [&["tide"][..], &["whale", "tide"]].repeat(100) {
+            scene.fakes[0].bring(bring);
+            scene.host.refresh_plugin("fake");
+            scene.work();
+            assert_eq!(names(&scene.host).len(), bring.len());
+        }
+    });
+    let state = scene.host.state.held().version;
+    assert_eq!(scene.host.catalog().version, state);
+}

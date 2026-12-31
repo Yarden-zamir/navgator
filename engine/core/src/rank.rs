@@ -48,7 +48,8 @@ pub fn score<'a>(
 ) -> Option<Match> {
     let mut all = Match { own: words.is_empty(), ..Match::default() };
     for word in words {
-        let letters = word.text.chars().collect::<Vec<_>>();
+        // Few texts need them, and this runs for thousands of entries.
+        let mut letters = None;
         let mut best = None;
         for (at, place) in places.clone().enumerate() {
             let fit = if word.exact { Fit::Run } else { place.fit };
@@ -56,11 +57,15 @@ pub fn score<'a>(
             let ways = [Some((fit, place.worth)), typo.map(|worth| (Fit::Typo, worth))];
             for (fit, worth) in ways.into_iter().flatten() {
                 let found = match place.letters {
-                    Some(text) => find_letters(&letters, text, fit).map(|found| match at {
-                        0 => in_bytes(found, place.text),
-                        // Nobody shows where the others are.
-                        _ => found,
-                    }),
+                    Some(text) => {
+                        let letters =
+                            letters.get_or_insert_with(|| word.text.chars().collect::<Vec<_>>());
+                        find_letters(letters, text, fit).map(|found| match at {
+                            0 => in_bytes(found, place.text),
+                            // Nobody shows where the others are.
+                            _ => found,
+                        })
+                    }
                     None => find(word.text, place.text, fit),
                 };
                 let Some(found) = found else {
@@ -273,6 +278,10 @@ fn find_letters<L: Letter>(word: &[L], text: &[L], fit: Fit) -> Option<Match> {
         (Some((start, score)), Fit::Run) | (Some((start @ 0, score)), _) => {
             (score, std::iter::once(start..start + word.len()).collect())
         }
+        // One letter alone has no gaps, so `align` would say the same.
+        (Some((start, score)), _) if word.len() == 1 => {
+            (score, std::iter::once(start..start + 1).collect())
+        }
         (None, Fit::Run) => return None,
         _ => align(word, text)?,
     };
@@ -476,6 +485,11 @@ mod tests {
             assert_eq!(run(word, text), plain(word, text), "{word:?} in {text:?}");
             let chars = |text: &[u8]| text.iter().map(|b| char::from(*b)).collect::<Vec<_>>();
             assert_eq!(run(&chars(word), &chars(text)), plain(word, text));
+            // At the start of the text, `run` is the one that counts.
+            if let Some((start @ 1.., score)) = run(&word[..1], text) {
+                let hits = std::iter::once(start..start + 1).collect::<Vec<_>>();
+                assert_eq!(align(&word[..1], text), Some((score, hits)), "{word:?} in {text:?}");
+            }
         }
     }
 

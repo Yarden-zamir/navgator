@@ -40,7 +40,9 @@ pub struct State {
     /// Items that a preview showed, by the name of the preview, with the plugin
     /// that brought them. The last ones come last.
     seen: Vec<(String, String, Vec<Item>)>,
-    version: u64,
+    pub(super) version: u64,
+    /// When the last catalog was built.
+    built: i64,
 }
 
 /// So many previews keep their items in the catalog.
@@ -273,6 +275,8 @@ impl Host {
         event: Event<Batch>,
     ) {
         let mut state = self.state.held();
+        // Rules such as `changed:>30d` hide and show with the time alone.
+        let aged = self.world.now() - state.built >= PATIENCE && self.config().asks_time();
         // Only now nobody else can stop it. What a stopped look says late must
         // not count for the one that took its place.
         if stopped.is_cancelled() {
@@ -301,7 +305,7 @@ impl Host {
             Event::Done(result) => {
                 found.loading = false;
                 let problem = result.err();
-                news = found.says_so || found.problem != problem;
+                news = found.says_so || found.problem != problem || aged;
                 found.problem = problem;
                 if found.problem.is_some() {
                     found.looked = self.world.now() - PATIENCE + RETRY;
@@ -443,10 +447,13 @@ impl Host {
     }
 
     pub(super) fn rebuild(&self) {
+        // One after the other. What changes from here on asks for the next one.
+        let turn = self.builds.held();
         self.building.store(false, Ordering::SeqCst);
-        let config = self.config();
+        let (config, now) = (self.config(), self.world.now());
         let mut state = self.state.held();
         state.version += 1;
+        state.built = now;
         let version = state.version;
         // Only what a look at the state needs. To build takes long, and each
         // letter that the user types asks for the state too.
@@ -482,21 +489,17 @@ impl Host {
         drop(state);
 
         let all = all.iter().map(|(name, item)| (names[*name].as_str(), &**item));
-        let mut catalog = catalog::build(all, &marks, &config.rules, self.world.now());
+        let mut catalog = catalog::build(all, &marks, &config.rules, now);
         (catalog.version, catalog.sources) = (version, sources);
         let plugins = self.every_plugin();
         let facts = plugins.iter().flat_map(|(info, _)| &info.names);
         catalog.names_in = facts.cloned().collect::<BTreeSet<_>>().into_iter().collect();
         // Now, and not while the user types the first letter.
         catalog.index();
-        let mut now = self.catalog.changed();
-        if now.version > version {
-            // One that began later was faster.
-            return;
-        }
-        let old = std::mem::replace(&mut *now, Arc::new(catalog));
-        drop(now);
+        let old = std::mem::replace(&mut *self.catalog.changed(), Arc::new(catalog));
         drop(old);
+        // Who hears of it can ask for more at once.
+        drop(turn);
         self.tell(&Change::Catalog);
     }
 }

@@ -6,7 +6,7 @@
 
 use super::process::{cache_folder, product};
 use objc2::MainThreadMarker;
-use objc2_app_kit::NSApplication;
+use objc2_app_kit::{NSApplication, NSEventType};
 use objc2_foundation::NSProcessInfo;
 use std::{cell::Cell, fs, io::Write, os::unix::fs::OpenOptionsExt};
 
@@ -17,6 +17,8 @@ const MOST: u64 = 64 << 10;
 
 thread_local! {
     static OPENED: Cell<f64> = const { Cell::new(0.) };
+    /// When the last letter was pressed, so that each counts once.
+    static LAST: Cell<f64> = const { Cell::new(0.) };
 }
 
 fn now() -> f64 {
@@ -32,9 +34,13 @@ pub fn typed() {
     // Only the app of the user has a file for it.
     let (Some(product), Some(main)) = (product(), MainThreadMarker::new()) else { return };
     let Some(event) = NSApplication::sharedApplication(main).currentEvent() else { return };
-    let (now, pressed) = (now(), event.timestamp());
-    // Other events end here too, such as one that empties the search.
-    let waited = now - pressed;
+    // A click can change the search too, and what comes without any event finds
+    // the last key again.
+    let pressed = event.timestamp();
+    if event.r#type() != NSEventType::KeyDown || LAST.replace(pressed) == pressed {
+        return;
+    }
+    let waited = now() - pressed;
     if !(FELT..5.).contains(&waited) {
         return;
     }

@@ -664,8 +664,12 @@ impl ListPane {
     /// item to the top, and that is where a new session starts.
     pub fn resume(&mut self, cx: &mut Context<Self>) {
         self.eyes.update(cx, Eyes::wake);
+        // The ages count from now, also when no item changed since.
+        self.ask.now = self.host.world().now();
         if !self.touched {
             self.to_top(cx);
+        } else if self.choice().is_none() {
+            self.rebuild(cx);
         }
     }
 

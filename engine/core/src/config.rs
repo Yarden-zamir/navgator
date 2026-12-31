@@ -460,6 +460,11 @@ impl Source {
 }
 
 impl Config {
+    /// A rule hides or shows with the time alone.
+    pub fn asks_time(&self) -> bool {
+        self.rules.iter().any(|rule| Query::parse(&rule.when).asks_time())
+    }
+
     /// The searches behind each `view:`, by its word.
     pub fn searches(&self) -> HashMap<String, Vec<Query>> {
         let parse = |view: &View| view.show.iter().map(|text| Query::parse(text)).collect();

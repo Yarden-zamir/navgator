@@ -65,6 +65,8 @@ pub struct Host {
     listeners: RwLock<Vec<Listener>>,
     /// A rebuild is on its way, so more news needs no other one.
     building: AtomicBool,
+    /// Held while a catalog is built, so that the last one is the newest.
+    builds: Mutex<()>,
     /// What went wrong before anyone listened.
     early: Mutex<Vec<Change>>,
     /// The config was made just now, so nobody said yet what they want.
@@ -106,6 +108,7 @@ impl Host {
                 docs: Mutex::default(),
                 listeners: RwLock::default(),
                 building: AtomicBool::default(),
+                builds: Mutex::default(),
                 early: Mutex::default(),
                 new: AtomicBool::default(),
                 rests: AtomicBool::default(),
