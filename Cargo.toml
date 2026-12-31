@@ -18,6 +18,11 @@ resolver = "2"
 [workspace.package]
 version = "2.7.0"
 
+# Nobody steps through a dependency here, and every scanner of the Mac reads what a build writes: this takes a quarter
+# off it. A panic still names file and line. Tests and Clippy inherit it, and it holds for build scripts and macros too.
+[profile.dev.package."*"]
+debug = 0
+
 # The page with the demo. Every byte is a download.
 [profile.web]
 inherits = "release"
