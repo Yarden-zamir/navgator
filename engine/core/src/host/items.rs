@@ -361,9 +361,12 @@ impl Host {
     pub(super) fn is_private(&self, item: &Item) -> bool {
         let state = self.state.held();
         item.sources.iter().any(|name| {
-            let found = state.found.iter().find(|found| found.source.name() == name);
-            // A preview brings items under the name of its plugin.
-            self.is_private_plugin(found.map_or(name, |found| &found.source.plugin))
+            // The user can give one name to two sources, and that of a plugin
+            // to a source. When one of them is private, so is the item.
+            let mut named = state.found.iter().filter(|found| found.source.name() == name);
+            named.any(|found| self.is_private_plugin(&found.source.plugin))
+                // A preview brings items under the name of its plugin.
+                || self.is_private_plugin(name)
         })
     }
 

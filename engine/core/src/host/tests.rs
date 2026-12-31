@@ -429,6 +429,38 @@ fn nothing_of_a_private_plugin_is_kept_on_the_disk() {
     assert_eq!(next.names(), ["reef", "whale"], "the plugin brings its own again");
 }
 
+/// The user gives the names, so what is private cannot hang on them.
+// spec: docs/specs/user-data.md#9,10
+#[test]
+fn a_name_that_two_sources_have_opens_nothing_private() {
+    let source = |plugin: &str, name: &str| {
+        format!("[[sources]]\nplugin = \"{plugin}\"\nname = \"{name}\"\n")
+    };
+    for (one, two) in [("mine", "mine"), ("shell", "other")] {
+        let mut shell = fake("shell", &["whale"]);
+        shell.info.private = true;
+        let config = format!("{}{}", source("fake", one), source("shell", two));
+        let scene = Scene::new(&config, [fake("fake", &["reef"]), shell]);
+        let whale = match one == two {
+            true => scene.host.catalog().get(&id("whale")).expect("listed").item.clone(),
+            // As a preview of the plugin brings it.
+            false => Item { sources: vec!["shell".to_string()], ..item("whale") },
+        };
+        let tab = scene.host.all_tabs(&whale).into_iter().find(|tab| tab.plugin == "fake");
+        scene.host.preview(&whale, &tab.expect("the other one shows it too"), |_| {});
+        scene.work();
+        let tabs = scene.world.list(Place::Cache, "tabs").expect("it lists");
+        assert!(tabs.is_empty(), "{one} and {two}: {tabs:?}");
+        scene.host.search("shark");
+        scene.work();
+        if one == two {
+            scene.host.opened(&id("shark")).expect("it saves");
+            let kept = scene.world.read(Place::User, KEPT).expect("it reads");
+            assert!(!kept.unwrap_or_default().contains("shark"));
+        }
+    }
+}
+
 // spec: docs/specs/user-data.md#10
 #[test]
 fn what_is_private_and_gone_leaves_only_what_the_user_said() {
