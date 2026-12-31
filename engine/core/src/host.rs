@@ -20,7 +20,7 @@ use crate::{
     catalog::{Catalog, Marks},
     config::{Config, Source},
     plugin::{Base, Cancel, Event, Info, Kind, Plugin, Reading, Scan, Sink},
-    popup::Ask,
+    popup::{Ask, Style},
     presets::{self, Preset},
     problem::Problem,
     sync::{Held, Shared},
@@ -31,9 +31,12 @@ use items::State;
 use marks::{Kept, Said};
 use previews::Docs;
 use serde::Serialize;
-use std::sync::{
-    atomic::{AtomicBool, Ordering},
-    Arc, Mutex, RwLock, Weak,
+use std::{
+    collections::BTreeMap,
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        Arc, Mutex, RwLock, Weak,
+    },
 };
 
 #[derive(Clone, Debug, PartialEq)]
@@ -52,11 +55,11 @@ pub enum Change {
     Awake,
     /// Something in the background failed that no other place shows.
     Trouble(Problem),
-    /// A plugin has something for the popup.
-    Popup(String, Ask),
 }
 
 type Listener = Box<dyn Fn(&Change) + Send + Sync>;
+/// Hears which plugin says what, and how that should look.
+type Shower = Box<dyn Fn(&str, Ask, Style) + Send + Sync>;
 type Plugins = Vec<(Info, Arc<dyn Plugin>)>;
 
 pub struct Host {
@@ -70,6 +73,9 @@ pub struct Host {
     catalog: RwLock<Arc<Catalog>>,
     docs: Mutex<Docs>,
     listeners: RwLock<Vec<Listener>>,
+    shower: RwLock<Option<Shower>>,
+    /// How the popup of each plugin looks.
+    styles: RwLock<BTreeMap<String, Style>>,
     /// A rebuild is on its way, so more news needs no other one.
     building: AtomicBool,
     /// Held while a catalog is built, so that the last one is the newest.
@@ -106,7 +112,7 @@ impl Host {
         let host = Arc::new_cyclic(|host| {
             let yours = Arc::new(Yours(Weak::clone(host))) as Arc<dyn Plugin>;
             let all = std::iter::once(yours).chain(plugins);
-            let all = all.map(|plugin| (plugin.info(), plugin)).collect();
+            let all = all.map(known).collect();
             Self {
                 world,
                 plugins: RwLock::new(Arc::new(all)),
@@ -117,6 +123,8 @@ impl Host {
                 catalog: RwLock::default(),
                 docs: Mutex::default(),
                 listeners: RwLock::default(),
+                shower: RwLock::default(),
+                styles: RwLock::default(),
                 building: AtomicBool::default(),
                 builds: Mutex::default(),
                 early: Mutex::default(),
@@ -142,6 +150,25 @@ impl Host {
             listener(&change);
         }
         listeners.push(Box::new(listener));
+    }
+
+    /// Who shows the popup. It has a way of its own: it must not wait for the
+    /// list, and the list does not draw for it.
+    pub fn on_popup(&self, show: impl Fn(&str, Ask, Style) + Send + Sync + 'static) {
+        *self.shower.changed() = Some(Box::new(show));
+    }
+
+    pub(crate) fn popup(&self, plugin: &str, ask: Ask) {
+        if ask == Ask::Done || self.wants(plugin) {
+            let style = self.styles.seen().get(plugin).cloned().unwrap_or_default();
+            self.show_popup(plugin, ask, style);
+        }
+    }
+
+    fn show_popup(&self, plugin: &str, ask: Ask, style: Style) {
+        if let Some(show) = &*self.shower.seen() {
+            show(plugin, ask, style);
+        }
     }
 
     /// Pass on what the place where the host runs noticed.
@@ -329,6 +356,15 @@ impl Host {
             .map_err(|error| Problem::new("Cannot fill the cache").because(error));
         self.or_tell(text.and_then(|text| self.world.write(Place::Cache, name, &text)));
     }
+}
+
+/// A plugin with what it says about itself, and what the host adds to that.
+fn known(plugin: Arc<dyn Plugin>) -> (Info, Arc<dyn Plugin>) {
+    let mut info = plugin.info();
+    if info.popup {
+        info.settings = Some(Style::join(info.settings.unwrap_or_default()));
+    }
+    (info, plugin)
 }
 
 /// A short name for a file in the cache, different for different texts.

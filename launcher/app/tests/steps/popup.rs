@@ -8,7 +8,7 @@ use gpui::{
 use navgator_core::{
     command::Command,
     config::FILE,
-    host::{Change, Host},
+    host::Host,
     item::ItemId,
     plugin::Plugin,
     popup::{Ask, Named, Place as At, Popup, Style},
@@ -63,11 +63,10 @@ fn open_on(ui: &mut Ui, page: Size<Pixels>, colors: [u32; 2]) -> Opened {
     (window.into(), view.expect("it is open"), gone, drawn)
 }
 
-fn popup(signs: &str, text: &str, theme: Option<Named>) -> Popup {
+fn popup(signs: &str, text: &str) -> Popup {
     Popup {
         signs: signs.chars().map(String::from).collect(),
         text: text.to_string(),
-        style: Style { theme, ..Style::default() },
         ..Popup::default()
     }
 }
@@ -75,10 +74,17 @@ fn popup(signs: &str, text: &str, theme: Option<Named>) -> Popup {
 /// A screen of 13 inches or so, with a Dock.
 const AREA: Area = Area { wide: 1280., high: 730., dock: 70. };
 
-fn add(ui: &mut Ui, window: AnyWindowHandle, view: &Entity<PopupView>, one: Popup) {
-    let band = Band::new(&one.style, Area { wide: 900., ..AREA });
+fn add(
+    ui: &mut Ui,
+    window: AnyWindowHandle,
+    view: &Entity<PopupView>,
+    one: Popup,
+    theme: Option<Named>,
+) {
+    let style = Style { theme, ..Style::default() };
+    let band = Band::new(&style, Area { wide: 900., ..AREA });
     let update = |_, window: &mut Window, cx: &mut gpui::App| {
-        view.update(cx, |view, cx| view.add(vec![one], false, band, window, cx));
+        view.update(cx, |view, cx| view.add(vec![one], &style, false, band, window, cx));
     };
     ui.cx.update_window(window, update).expect("the window is open");
 }
@@ -100,7 +106,7 @@ pub fn comes_and_goes(ui: &mut Ui) {
         })
     };
     for text in ["TAB", "TAB", "F1"] {
-        add(ui, window, &view, popup("⌘", text, None));
+        add(ui, window, &view, popup("⌘", text), None);
         ui.wait(Duration::from_millis(1000));
     }
     assert_eq!((on(ui).as_str(), gone.get()), ("TAB2 F11", 0), "each one starts the time anew");
@@ -121,15 +127,14 @@ pub fn comes_and_goes(ui: &mut Ui) {
         ui.settle();
         let row = [("", "F1"), ("⌃⇧", "V"), ("⌘", "Tab"), ("⌘", "Tab"), ("⌃⌥⇧⌘", "Backspace")];
         for (signs, text) in row {
-            add(ui, window, &view, popup(signs, text, look));
+            add(ui, window, &view, popup(signs, text), look);
         }
         picture(ui, window, &name);
-        let note =
-            Popup { note: true, ..popup("", "Keys are hidden while you type a password", look) };
-        add(ui, window, &view, note);
+        let note = Popup { note: true, ..popup("", "Keys are hidden while you type a password") };
+        add(ui, window, &view, note, look);
         picture(ui, window, &format!("{name}-note"));
         for (signs, text) in [("⌘", ""), ("⇧", "Space")] {
-            add(ui, window, &view, popup(signs, text, look));
+            add(ui, window, &view, popup(signs, text), look);
         }
         picture(ui, window, &format!("{name}-short"));
     }
@@ -172,10 +177,10 @@ pub fn speed() {
     let (window, view, _, drawn) = open(&mut ui);
     let mut times = Vec::new();
     for at in 0..300 {
-        let one = popup("⌃⌥⇧⌘", &format!("F{}", at % 12 + 1), Some(Named::NeoBrutalist));
+        let one = popup("⌃⌥⇧⌘", &format!("F{}", at % 12 + 1));
         let before = drawn.get();
         let start = Instant::now();
-        add(&mut ui, window, &view, one);
+        add(&mut ui, window, &view, one, Some(Named::NeoBrutalist));
         times.push(start.elapsed().as_secs_f32() * 1e3);
         assert!(drawn.get() > before, "it is on the screen by now");
     }
@@ -193,11 +198,9 @@ pub fn tries(ui: &mut Ui) {
     let mut own = Ui::on(Arc::clone(&host), demo::Handle::default(), PAGE);
     let (send, heard) = std::sync::mpsc::channel();
     let send = std::sync::Mutex::new(send);
-    host.on_change(move |change| {
-        if let Change::Popup(_, Ask::Sample(all)) = change {
-            let style = all.last().expect("some").style.clone();
-            send.lock().unwrap().send(style).expect("the check waits");
-        }
+    host.on_popup(move |_, ask, style| {
+        assert!(matches!(ask, Ask::Sample(all) if !all.is_empty()));
+        send.lock().unwrap().send(style).expect("the check waits");
     });
     let tried = || heard.try_iter().last().expect("a sample");
     own.command(Command::Settings);
@@ -225,10 +228,9 @@ fn alone(ui: &mut Ui, style: &Style, band: Band, color: u32) -> image::RgbaImage
     let page = size(px(AREA.wide), px(band.high));
     let (window, view, ..) = open_on(ui, page, [color; 2]);
     let row = [("⌃⇧", "V"), ("⌘", "Tab"), ("⌃⌥⇧⌘", "F1"), ("⇧", "Space"), ("⇧", "Space")];
-    let one = |(signs, text)| Popup { style: style.clone(), ..popup(signs, text, None) };
-    let all = row.map(one).to_vec();
+    let all = row.map(|(signs, text)| popup(signs, text)).to_vec();
     let update = |_, window: &mut Window, cx: &mut gpui::App| {
-        view.update(cx, |view, cx| view.add(all, true, band, window, cx));
+        view.update(cx, |view, cx| view.add(all, style, true, band, window, cx));
     };
     ui.cx.update_window(window, update).expect("the window is open");
     let image = ui.cx.capture_screenshot(window).expect("it draws");

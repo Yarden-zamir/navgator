@@ -157,6 +157,10 @@ pub struct Info {
     /// others look again from time to time.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub paths: bool,
+    /// It shows a few words over all apps. The keys of [`popup::Style`] join its
+    /// settings, and the host reads them.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub popup: bool,
     /// What it calls the things that it brings.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub kinds: Vec<Kind>,

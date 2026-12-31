@@ -1131,12 +1131,14 @@ struct Buoy(Mutex<Option<Base>>);
 
 impl Plugin for Buoy {
     fn info(&self) -> Info {
-        Info { id: "buoy".to_string(), ..Info::default() }
+        let settings = json!({ "properties": { "on": {}, "text": {} }, "order": ["on", "text"] });
+        Info { id: "buoy".to_string(), popup: true, settings: Some(settings), ..Info::default() }
     }
     fn follow(&self, base: Base) {
         *self.0.held() = Some(base);
     }
     fn sample(&self, settings: &serde_json::Value) -> Vec<crate::popup::Popup> {
+        assert!(settings.get("size").is_none(), "that is of the host");
         let text = settings["text"].as_str().map(str::to_string);
         text.map(|text| crate::popup::Popup { text, ..Default::default() }).into_iter().collect()
     }
@@ -1152,19 +1154,16 @@ fn a_plugin_that_is_off_shows_no_popup() {
     let host = Host::start(Arc::new(world), vec![Arc::clone(&buoy) as Arc<dyn Plugin>]);
     host.follow();
     let base = buoy.0.held().clone().expect("the host told it");
-    let heard = Arc::new(Mutex::new(Vec::new()));
-    let hears = Arc::clone(&heard);
-    host.on_change(move |change| {
-        if let Change::Popup(plugin, ask) = change {
-            hears.held().push((plugin.clone(), ask.clone()));
-        }
-    });
+    let (heard, hear) = ear();
+    host.on_popup(move |plugin, ask, style| hear((plugin.to_string(), ask, style.size)));
     let show = Ask::Show(Popup { text: "tide".to_string(), ..Popup::default() });
     let said = |ask: &Ask| {
         base.popup(ask.clone());
         std::mem::take(&mut *heard.held())
     };
-    assert_eq!(said(&show), [("buoy".to_string(), show.clone())]);
+    assert_eq!(said(&show), [("buoy".to_string(), show.clone(), 100)]);
+    host.write_config(&format!("{config}[plugins.buoy]\nsize = 150\n")).expect("valid");
+    assert_eq!(said(&show)[0].2, 150);
     assert_eq!(said(&Ask::Ready).len(), 1);
     host.write_config(&format!("off = [\"buoy\"]\n{config}")).expect("valid");
     assert!(said(&show).is_empty() && said(&Ask::Ready).is_empty());
@@ -1172,7 +1171,37 @@ fn a_plugin_that_is_off_shows_no_popup() {
     // The user can also try what is off.
     host.sample("buoy", &json!({ "text": "reef" }));
     host.sample("buoy", &json!({}));
+    host.sample("buoy", &json!({ "text": "reef", "size": 5 }));
     let tried = std::mem::take(&mut *heard.held());
-    let [(_, Ask::Sample(all))] = &tried[..] else { panic!("one sample") };
+    let [(_, Ask::Sample(all), _)] = &tried[..] else { panic!("one sample") };
     assert_eq!(all[0].text, "reef");
+}
+
+// spec: docs/specs/popup.md#12
+#[test]
+fn each_popup_has_the_same_settings() {
+    let host = |own: &str| {
+        let world = Memory::new(|job| job()).with(Place::Config, FILE, own);
+        Host::start(Arc::new(world), vec![Arc::new(Buoy(Mutex::default()))])
+    };
+    let info = host("").plugins().find(|info| info.id == "buoy").expect("it is there");
+    let order = info.settings.expect("settings")["order"].clone();
+    assert_eq!((&order[0], &order[1], &order[9]), (&json!("on"), &json!("place"), &json!("text")));
+    for (own, why) in [
+        ("size = 5", Some("size is 5, and can be from 50 to 400")),
+        ("sise = 50", Some("There is no setting \"sise\"")),
+        ("place = \"moon\"", Some("moon")),
+        ("size = 50\ntext = \"reef\"", None),
+    ] {
+        let heard = news(&host(&format!("[plugins.buoy]\n{own}\n")));
+        let heard = heard.held();
+        match (&heard[..], why) {
+            ([Change::Trouble(problem)], Some(why)) => {
+                let text = problem.to_string();
+                assert!(text.contains("[plugins.buoy]") && text.contains(why), "{text}");
+            }
+            ([], None) => {}
+            _ => panic!("{own}: {heard:?}"),
+        }
+    }
 }

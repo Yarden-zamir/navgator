@@ -50,9 +50,8 @@ impl Base {
     /// Show a few words over all apps, or be ready for that. It returns at once,
     /// and what a plugin says that is off does not show.
     pub fn popup(&self, ask: Ask) {
-        let host = self.host.upgrade();
-        if let Some(host) = host.filter(|host| ask == Ask::Done || host.wants(&self.plugin)) {
-            host.tell(&Change::Popup(self.plugin.clone(), ask));
+        if let Some(host) = self.host.upgrade() {
+            host.popup(&self.plugin, ask);
         }
     }
 

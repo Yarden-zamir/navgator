@@ -218,7 +218,6 @@ fn a_rule_is_a_search_and_the_last_one_wins() {
 // spec: docs/specs/keys-on-screen.md#7
 #[test]
 fn with_a_mistake_nothing_shows() {
-    let keys = Keys::default();
     for (wrong, word) in [
         (json!({ "on": true, "rules": ["is:letter"] }), "show or hide"),
         (json!({ "on": true, "rules": ["show", "hide is:"] }), "no search"),
@@ -226,12 +225,19 @@ fn with_a_mistake_nothing_shows() {
         (json!({ "on": true, "theme": "tide" }), "tide"),
         (json!({ "on": true, "colour": "red" }), "colour"),
     ] {
-        let problem = keys.configure(&wrong).expect_err("a mistake");
+        // As in the app: the host reads what is about the popup.
+        let config = toml::to_string(&json!({ "plugins": { "keys": wrong } })).expect("TOML");
+        let world = Memory::new(|job| job()).with(Place::Config, FILE, &config);
+        let keys = Arc::new(Keys::default());
+        let host = Host::start(Arc::new(world), vec![Arc::clone(&keys) as _]);
+        let (send, told) = mpsc::channel();
+        let send = Mutex::new(send);
+        host.on_change(move |change| drop(send.held().send(change.clone())));
+        let Ok(Change::Trouble(problem)) = told.try_recv() else { panic!("no word of {word}") };
         assert!(problem.to_string().contains(word), "{problem}");
-        let now = keys.wanted.held().clone();
-        assert!(!now.on);
-        assert_eq!(seen(&now, &[press(F1, 0)]), "-");
+        assert!(!keys.wanted.held().on, "what is off does not listen: {word}");
     }
+    let keys = Keys::default();
     keys.configure(&Value::Null).expect("nothing is fine");
     assert!(!keys.wanted.held().on, "it is off until the user wants it");
 }
@@ -244,13 +250,13 @@ fn a_password_shows_nothing_and_is_told_once() {
     show.mac.secret.set(true);
     let said = show_all(&mut show, &first(), &password);
     assert_eq!(said, format!("{HIDDEN}, -, -, -"));
-    assert!(show.look(&first()).is_none());
+    assert!(show.look().is_none());
     show.mac.secret.set(false);
-    assert!(show.look(&first()).is_none(), "the end says nothing");
+    assert!(show.look().is_none(), "the end says nothing");
     assert_eq!(show_all(&mut show, &first(), &[press(F1, 0)]), "F1");
     // The next one is told again, also when no key arrives.
     show.mac.secret.set(true);
-    assert!(show.look(&first()).is_some_and(|popup| popup.note && popup.text == HIDDEN));
+    assert!(show.look().is_some_and(|popup| popup.note && popup.text == HIDDEN));
 }
 
 // spec: docs/specs/keys-on-screen.md#10
@@ -288,11 +294,8 @@ fn what_is_off_does_not_listen() {
     let host = Host::start(Arc::new(world), vec![Arc::new(Keys::default())]);
     let (send, asks) = mpsc::channel();
     let send = Mutex::new(send);
-    host.on_change(move |change| match change {
-        Change::Popup(_, ask) => send.held().send(ask.clone()).expect("the test waits"),
-        Change::Trouble(problem) => panic!("{problem}"),
-        _ => {}
-    });
+    host.on_popup(move |_, ask, _| send.held().send(ask).expect("the test waits"));
+    host.on_change(|change| assert!(!matches!(change, Change::Trouble(_)), "{change:?}"));
     host.follow();
     // Longer than the thread waits for the config.
     assert!(asks.recv_timeout(SETTLE * 3).is_err(), "no window, and nothing in it");
@@ -317,20 +320,21 @@ fn speed_of_a_key() {
 // spec: docs/specs/keys-on-screen.md#13
 #[test]
 fn the_settings_of_the_popup_are_those_of_the_keys() {
-    let schema = schema();
+    let world = Memory::new(|job| job());
+    let host = Host::start(Arc::new(world), vec![Arc::new(Keys::default())]);
+    let schema = host.plugins().find_map(|info| info.settings).expect("settings");
     let known = schema["properties"].as_object().expect("properties");
-    assert!(known.keys().all(|key| ORDER.contains(&key.as_str())), "each one has its place");
-    assert_eq!(known.len(), ORDER.len());
+    let order = schema["order"].as_array().expect("an order");
+    let order = order.iter().map(|key| key.as_str().expect("a key")).collect::<Vec<_>>();
+    assert_eq!(
+        order.join(" "),
+        "on place size offset theme duration most stack repeats modifiers rules screen fade unshared",
+        "what people change most comes first in the form"
+    );
+    assert!(known.keys().all(|key| order.contains(&key.as_str())) && known.len() == order.len());
     // Without one, the form would have a "not set" that means nothing.
     let open = known.iter().filter(|(_, one)| one.get("default").is_none_or(Value::is_null));
     assert_eq!(open.map(|(key, _)| key.as_str()).collect::<Vec<_>>(), ["offset", "theme"]);
-    let wanted = wanted(json!({
-        "size": 150, "place": "top-right", "offset": 40, "theme": "neo-brutalist",
-        "screen": "all", "stack": true, "most": 6, "repeats": "once", "fade": true
-    }));
-    let popup = Show::<Reef>::default().hear(press(F1, 0), &wanted).expect("it shows");
-    assert_eq!(popup.style, wanted.style);
-    assert_eq!((popup.style.size, popup.style.offset), (150, Some(40)));
 }
 
 // spec: docs/specs/keys-on-screen.md#14
@@ -344,13 +348,14 @@ fn modifiers_can_be_words() {
 
 // spec: docs/specs/keys-on-screen.md#13
 #[test]
-fn a_sample_has_as_many_keys_as_there_is_room_for() {
+fn a_sample_has_more_keys_than_there_is_room_for() {
     let keys = Keys::default();
-    for most in [1, 4, 12] {
-        let sample = keys.sample(&json!({ "most": most, "size": 200 }));
-        assert_eq!(sample.len(), most + 1, "the last one comes twice");
-        assert_eq!(sample[most].style.size, 200);
-    }
-    assert!(keys.sample(&json!({ "size": 5 })).is_empty(), "a mistake shows nothing");
+    let mut board = navgator_core::popup::Board::default();
+    let sample = keys.sample(&json!({ "modifiers": "words" }));
+    let style = navgator_core::popup::Style { most: 12, ..Default::default() };
+    sample.into_iter().for_each(|one| board.add(one, &style, usize::MAX));
+    let shown = board.shown();
+    assert_eq!((shown.len(), shown[11].1), (12, 2), "the last one comes twice");
+    assert_eq!(shown[11].0.signs, ["Shift"]);
     assert!(!keys.wanted.held().on, "nothing of it counts");
 }
