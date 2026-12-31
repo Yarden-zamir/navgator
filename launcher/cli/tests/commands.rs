@@ -646,6 +646,35 @@ fn a_program_of_its_own_reads_a_picture() {
     assert!(!out.status.success() && out.stdout.is_empty() && !said(&out).is_empty());
 }
 
+// spec: docs/specs/command-line.md#11
+#[test]
+fn a_name_of_a_stranger_cannot_control_the_terminal() {
+    let home = Home::new();
+    home.acorn();
+    let name = r"\u001b]0;owned\u0007re\u009b2Jef";
+    let item = format!(r#"{{"id":"acorn:acorn","kind":"x","name":"{name}"}}"#);
+    let script = format!("echo '{{\"put\":[{item}]}}'\necho '\"complete\"'\n");
+    home.write("config/plugins/acorn/say.sh", script);
+    let manifest = home.read("config/plugins/acorn/plugin.toml");
+    let run = manifest.lines().find(|line| line.starts_with("run")).unwrap();
+    let ours = manifest.replace(run, "run = [\"sh\", \"say.sh\"]");
+    home.write("config/plugins/acorn/plugin.toml", &ours);
+    let controls = |text: &str| text.contains(|sign: char| sign.is_control() && sign != '\t');
+    let list = home.ok("list");
+    assert!(list.contains("ef") && !controls(&list), "{list:?}");
+    assert!(!controls(&home.ok("list --tsv")));
+    // For a program each letter counts, and JSON can say it without the sign.
+    let all = home.ok("list --json");
+    assert!(!controls(&all), "{all:?}");
+    let exact = serde_json::from_str::<String>(&format!("\"{name}\"")).unwrap();
+    assert_eq!(serde_json::from_str::<Value>(&all).unwrap()[0]["name"], exact.as_str());
+    // A message on the error output, from a source that fails.
+    let bad = format!(r#"{{"failed":{{"title":"{name}"}}}}"#);
+    home.write("config/plugins/acorn/say.sh", format!("echo '{bad}'\n"));
+    let said = home.fails("list --fresh");
+    assert!(said.contains("ef") && !controls(&said.replace('\n', "")), "{said:?}");
+}
+
 // spec: docs/specs/clipboard.md#14
 #[test]
 fn a_new_password_is_copied_with_the_mark_of_a_secret() {

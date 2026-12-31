@@ -163,7 +163,7 @@ fn go(session: &Session, mut job: Job, mut yes: bool) -> Said {
                 None
             }
         };
-        let said = flow.outcome().say.clone();
+        let said = crate::shown::lines(&flow.outcome().say);
         let next = match handed {
             Some(next) => Some(flow.hand_over(host, &next)),
             None => flow.then(host).map(Ok),

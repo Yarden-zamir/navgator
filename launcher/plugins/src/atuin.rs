@@ -155,7 +155,7 @@ impl Thread {
                 item.facts.insert(key.to_string(), value);
             }
         }
-        let quiet = item.changed.map_or(i64::MAX, |changed| now - changed);
+        let quiet = item.changed.map_or(i64::MAX, |changed| now.saturating_sub(changed));
         item.part = quiet < DAY;
         item.aside = !item.part;
         if quiet < ACTIVE {
