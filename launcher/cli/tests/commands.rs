@@ -150,6 +150,13 @@ fn config_edits_preserve_comments_and_defaults() {
     assert_eq!(h.json("config get look.size"), 14.0);
     assert!(h.json("config schema").is_object());
     h.ok("config check");
+    // What loads and does nothing is only a warning.
+    let quiet = h.exec("config check");
+    assert!(quiet.stderr.is_empty(), "{}", said(&quiet));
+    h.write(CONFIG, "[app]\nhotkey = \"banana\"\n[[sources]]\nplugin = \"gone\"\n");
+    let warned = h.exec("config check");
+    assert!(warned.status.success() && warned.stdout == b"OK\n", "{}", said(&warned));
+    assert!(said(&warned).contains("banana") && said(&warned).contains("gone"));
     h.write(CONFIG, "");
     let count = h.json("rule list").as_array().unwrap().len();
     h.ok("rule add kind:host boost=4");

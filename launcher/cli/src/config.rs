@@ -7,11 +7,13 @@ use navgator_core::{
     edit::{is_section, toml_to_json},
     host::start_over,
     problem::Problem,
+    theme::Themes,
     world::{Place, World},
 };
 use navgator_mac::world::Mac;
 use navgator_product::PRODUCT;
 use serde_json::{json, Map, Value};
+use std::sync::Arc;
 
 /// What TOML makes of a word, or the word itself.
 fn value(word: &str) -> Value {
@@ -78,6 +80,17 @@ fn edit(now: &mut Now, key: &str, op: &str, args: &[String]) -> Result<()> {
     Ok(())
 }
 
+/// It loads, so what is wrong is only a warning.
+fn check(config: &Config) {
+    let mac = Arc::new(navgator_plugins::mac());
+    let mut plugins = navgator_plugins::plugins(&mac);
+    plugins.extend(navgator_mac::external::find(&mac, &plugins));
+    let ids = plugins.iter().map(|plugin| plugin.info().id).collect::<Vec<_>>();
+    for doubt in config.doubts(&ids, &Themes::read(&*mac)) {
+        tell!("warning: {doubt}");
+    }
+}
+
 pub fn command(mac: &Mac, cmd: &str, args: &[String]) -> Said {
     let (op, args) = args.split_first().ok_or("missing subcommand")?;
     // These work also when the old config cannot be read.
@@ -91,10 +104,13 @@ pub fn command(mac: &Mac, cmd: &str, args: &[String]) -> Said {
     }
     navgator_mac::first_config(mac)?;
     let config = Config::parse(&mac.read(Place::Config, FILE)?.unwrap_or_default(), &PRODUCT)?;
+    if let ("config", "check", []) = (cmd, op.as_str(), args) {
+        check(&config);
+        return Ok(Some("OK".into()));
+    }
     let data = serde_json::to_value(config)?;
     let key = format!("{cmd}s");
     match (cmd, op.as_str(), args) {
-        ("config", "check", []) => return Ok(Some("OK".into())),
         ("config", "get", []) => return Ok(Some(data.to_string())),
         ("config", "get", [path]) => return Ok(Some(at(&data, path)?.to_string())),
         ("config", "set", [_, _]) => (),
