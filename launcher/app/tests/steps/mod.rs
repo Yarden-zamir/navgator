@@ -216,7 +216,7 @@ pub const STEPS: &[Step] = &[
     ("settings lie beside the list", settings::beside),
     // spec: docs/specs/settings.md#5,6
     ("a change shows at once and can be undone", settings::undo),
-    // spec: docs/specs/settings.md#8
+    // spec: docs/specs/settings.md#8,15
     ("the search finds settings of every section", settings::search),
     ("sources turn off, change and go", settings::sources),
     // spec: docs/specs/settings.md#7
@@ -234,6 +234,8 @@ pub const STEPS: &[Step] = &[
     ("a long section folds", settings::folds),
     // spec: docs/specs/keys.md#12
     ("a key is found, changed and reset by keyboard", settings::keys_by_keyboard),
+    // spec: docs/specs/settings.md#16,17
+    ("every button of a row has a way by keyboard", settings::by_keyboard),
     // spec: docs/specs/keys.md#12
     ("the shortcuts are on the keys page", settings::shortcuts),
     // spec: docs/specs/settings.md#14

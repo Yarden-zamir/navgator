@@ -5,7 +5,7 @@ use super::{
     parts::{edit, show_folder, Group, Parts, Row},
     Page, Section,
 };
-use crate::shell::form::words::count;
+use crate::shell::form::{schema::plans, words::count};
 use gpui::{Context, Window};
 use navgator_core::{plugin::Info, starter::FOLDER, user, world::Place};
 use std::rc::Rc;
@@ -17,7 +17,7 @@ impl Page {
         let (yours, ours): (Vec<_>, Vec<_>) = all.partition(|info| info.folder.is_some());
         let mut new = Row::new("add:plugin", "New plugin")
             .sign("\u{f067}")
-            .about("A folder with a manifest and a small program that works")
+            .about("A folder with plugin.toml and a small Ruby program (one process for each question, JSON on stdin and stdout)")
             .words("make write external program")
             .button("Make…", edit(Edit::NewPlugin));
         let world = self.host.world();
@@ -64,11 +64,10 @@ impl Page {
             .words(format!("plugin {} {}", info.id, names.join(" ")));
         if let Some(folder) = info.folder {
             let open = show_folder(folder);
-            row = row.more("Open its folder", open.clone()).enter(open);
+            row = row.more("Open its folder", open);
         }
-        if info.settings.is_some() {
-            row = row.button("Change", edit(Edit::Plugin(info.id.clone())));
-        }
+        // Without settings, the form says so and what the plugin brings.
+        row = row.button("Configure", edit(Edit::Plugin(info.id.clone())));
         let off = config.off.contains(&info.id);
         let id = info.id.clone();
         let turn = Rc::new(move |page: &mut Self, _: &mut Window, cx: &mut Context<Self>| {
@@ -86,10 +85,7 @@ impl Page {
         if off {
             row = row.value("off".to_string());
         }
-        row = match off {
-            true => row.button("Turn on", turn),
-            false => row.more("Turn off", turn),
-        };
+        row = row.more(if off { "Turn on" } else { "Turn off" }, turn);
         if lacks_source && info.problem.is_none() {
             let id = info.id;
             let add =
@@ -100,14 +96,23 @@ impl Page {
                 });
             row = row.more("Add a source", add);
         }
-        Row { problem: info.problem, ..row }
+        // To turn it on stays one click.
+        Row { problem: info.problem, always: off, off, ..row }
     }
 
     /// The names of all that a plugin brings, for the open form.
     pub(super) fn brought(&self, edit: &Edit) -> Vec<(&'static str, String)> {
         let Edit::Plugin(id) = edit else { return Vec::new() };
         let brings = self.brings();
-        let Some(brings) = brings.get(id) else { return Vec::new() };
+        let brings = brings.get(id).cloned().unwrap_or_default();
+        let info = self.host.plugins().find(|info| info.id == *id).unwrap_or_default();
+        let has_form = !plans(&info.settings.unwrap_or_default()).is_empty();
+        let none = match self.host.config().plugins.contains_key(id) {
+            _ if has_form => None,
+            true => Some(format!("It has no form. The config has them in [plugins.{id}]")),
+            false => Some("This plugin has none".to_string()),
+        };
+        let none = none.map(|text| ("Settings", text));
         let names = [
             ("Previews", &brings.previews),
             ("Actions", &brings.actions),
@@ -117,6 +122,6 @@ impl Page {
             let all = all.values().filter(|name| !name.is_empty()).cloned();
             (what, all.collect::<Vec<_>>().join(", "))
         });
-        names.into_iter().filter(|(_, all)| !all.is_empty()).collect()
+        none.into_iter().chain(names.into_iter().filter(|(_, all)| !all.is_empty())).collect()
     }
 }

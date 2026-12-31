@@ -292,6 +292,11 @@ impl Settings {
         self.update(|page, _, cx| read(page.editor.as_ref().expect("a form is open").read(cx)))
     }
 
+    /// The button that Enter presses, when the user went to one.
+    fn picked(&mut self) -> String {
+        self.update(|page, _, _| page.picked.clone().unwrap_or_default().to_string())
+    }
+
     fn edits(&mut self) -> bool {
         self.update(|page, _, _| page.editor.is_some())
     }
@@ -432,7 +437,11 @@ pub fn defaults_go(_: &mut Ui) {
 
 pub fn search(_: &mut Ui) {
     let mut page = at(Section::Look);
-    for (text, key) in [("row height", "look.density"), ("key everywhere", "app.hotkey")] {
+    for (text, key) in [
+        ("row height", "look.density"),
+        ("key everywhere", "app.hotkey"),
+        ("launchagent", "app.login"),
+    ] {
         page.keys("cmd-a backspace");
         page.text(text);
         assert_eq!(page.selected(), key, "also in another section");
@@ -1084,6 +1093,69 @@ pub fn keys_by_keyboard(_: &mut Ui) {
     page.go("yours:key:themes", "cmd-shift-backspace");
     assert_eq!(page.bound(), ["cmd+j tests"]);
     assert!(page.row("yours:key:actions").is_none(), "its key came back by itself");
+}
+
+/// Each button of each row, without the mouse.
+pub fn by_keyboard(_: &mut Ui) {
+    let mut page = at(Section::Plugins);
+    page.keys("cmd-shift-right");
+    page.go("plugin:harbor", "enter");
+    assert!(page.edits(), "Enter configures it");
+    page.shot("settings-configure");
+    page.keys("escape");
+    page.go("plugin:harbor", "cmd-k");
+    assert_eq!(page.picked(), "Turn off");
+    page.shot("settings-pick");
+    page.keys("escape");
+    assert_eq!((page.above(), &*page.picked()), ("settings", ""), "one step back");
+    page.keys("cmd-k enter");
+    assert_eq!(page.config().off, ["harbor"]);
+    page.keys("cmd-k enter");
+    assert!(page.config().off.is_empty(), "and on again");
+    // A plugin without settings says so, and Enter leaves it.
+    page.go("plugin:raft", "enter");
+    let about = page.form(|form| form.about.clone());
+    assert_eq!(about[0], ("Settings", "This plugin has none".to_string()));
+    let hints = page.update(|page, _, cx| page.hinted(cx));
+    assert_eq!(hints, [(Command::Back, "Done".into())], "there is nothing to save");
+    page.shot("settings-configure-nothing");
+    page.keys("enter");
+    assert!(!page.edits());
+    // The arrows go around, and a letter goes on with the search.
+    page.open(Section::Look);
+    page.go("look.theme", "cmd-k");
+    assert_eq!(page.picked(), "Copy as a new theme");
+    page.keys("right");
+    assert_eq!(page.picked(), "Copy as a new theme", "there is only one");
+    page.keys("d");
+    assert!(page.picked().is_empty() && page.update(|page, _, _| page.searches()));
+
+    // Every row of every section: whatever has a button can be picked.
+    page.keys("escape");
+    for section in Section::ALL {
+        page.open(section);
+        page.keys("cmd-shift-right");
+        for key in page.rows() {
+            let row = page.row(&key).expect("it is there");
+            let wanted = row.more.iter().map(|(name, _)| name.to_string());
+            let wanted = wanted.collect::<Vec<_>>();
+            let offers = page.update(|page, _, _| {
+                let at =
+                    page.parts.iter().position(|part| part.row().is_some_and(|row| row.key == key));
+                page.at = at.expect("it is there");
+                page.offers().into_iter().map(|(name, _)| name.to_string()).collect::<Vec<_>>()
+            });
+            assert!(wanted.iter().all(|name| offers.contains(name)), "{key}: {offers:?}");
+            let mut names = offers.clone();
+            names.sort();
+            names.dedup();
+            assert_eq!(names.len(), offers.len(), "{key}: two with one name");
+            // What only a control shows has a key of its own.
+            if let Control::Button(_) = row.control {
+                assert!(row.main().is_some(), "{key}: Enter does nothing");
+            }
+        }
+    }
 }
 
 /// The keys that work in every app stand on the same page.

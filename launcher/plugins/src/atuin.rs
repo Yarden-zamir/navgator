@@ -297,7 +297,7 @@ impl Plugin for Atuin {
         Info {
             id: ID.to_string(),
             name: "Atuin".to_string(),
-            about: "Your shell history and the threads of coding agents, each with its project"
+            about: "Your shell history and the threads of coding agents, each with its project (atuin search and atuin threads)"
                 .to_string(),
             icon: Icon::glyph("\u{f1da}"),
             source: Some(json!(schemars::schema_for!(Options))),

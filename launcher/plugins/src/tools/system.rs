@@ -174,7 +174,7 @@ impl Plugin for System {
         Info {
             id: ID.to_string(),
             name: "System".to_string(),
-            about: "Lock, sleep, sound, dark mode, and the pages of the System Settings"
+            about: "Lock, sleep (pmset), sound and dark mode (osascript), and the pages of the System Settings (x-apple.systempreferences)"
                 .to_string(),
             icon: Icon::glyph("\u{f013}"),
             source: plain(),

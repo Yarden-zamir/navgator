@@ -217,7 +217,7 @@ impl Plugin for Git {
         Info {
             id: ID.to_string(),
             name: "Git".to_string(),
-            about: "Changes, commits, branches and worktrees".to_string(),
+            about: "Changes, commits, branches and worktrees (the git of your PATH)".to_string(),
             icon: Icon::glyph(BRANCH),
             settings: Some(Settings::schema()),
             ..Info::default()

@@ -112,6 +112,8 @@ pub struct Finder {
     pictures: PathBuf,
     /// The names of all files, for a Mac without Spotlight.
     list: Arc<Keeper>,
+    /// Where they are.
+    index: PathBuf,
 }
 
 /// A text inside a Spotlight query.
@@ -494,11 +496,13 @@ fn has_look(item: &Item) -> bool {
 impl Finder {
     /// `cache` gets the list of names and the pictures of documents.
     pub fn new(cache: &Path) -> Self {
+        let index = cache.join("files.list");
         Self {
             settings: Mutex::default(),
             spotlight: Arc::default(),
             pictures: std::env::temp_dir().join("navgator-looks"),
-            list: Arc::new(Keeper::new(cache.join("files.list"), &paths::home())),
+            list: Arc::new(Keeper::new(index.clone(), &paths::home())),
+            index,
         }
     }
 
@@ -533,8 +537,10 @@ impl Plugin for Finder {
         Info {
             id: ID.to_string(),
             name: "Files on this Mac".to_string(),
-            about: "Every file, found while you type. With Spotlight on, quotes also look inside."
-                .to_string(),
+            about: format!(
+                "Every file, found while you type (mdfind). With Spotlight on, quotes also look inside. Without it, navgator keeps its own index of the names ({})",
+                paths::show(&self.index)
+            ),
             icon: Some(Icon::App("com.apple.finder".to_string())),
             source: Some(json!({ "type": "object", "properties": {} })),
             settings: Some(json!({
@@ -544,7 +550,7 @@ impl Plugin for Finder {
                         "type": "string",
                         "enum": ["open", "paste"],
                         "default": "open",
-                        "description": "What Enter does with a file: open it, or paste it into the app behind the panel.",
+                        "description": "What Enter does with a file: open it, or paste it into the app behind the panel (⌘V, needs Accessibility).",
                     },
                 },
             })),

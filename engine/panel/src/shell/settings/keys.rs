@@ -73,6 +73,9 @@ impl Page {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Took {
+        if self.picked_key(command, window, cx).is_some() {
+            return Took::Yes;
+        }
         let Some(command) = command else {
             return Took::Text;
         };
@@ -91,6 +94,7 @@ impl Page {
             Command::FoldAll => self.fold_all(false, cx),
             Command::UnfoldAll => self.fold_all(true, cx),
             Command::MenuPick => self.run(row.main(), window, cx),
+            Command::Actions => self.show_offers(cx),
             Command::Undo => self.step(false, cx),
             Command::Redo => self.step(true, cx),
             // In a search the key belongs to the text.

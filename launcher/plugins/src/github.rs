@@ -40,7 +40,7 @@ const ID: &str = "github";
 #[derive(Default, Deserialize, JsonSchema)]
 #[serde(default, deny_unknown_fields)]
 struct Settings {
-    /// The path of the GitHub CLI, when it is not found by itself
+    /// The path of the GitHub CLI (gh), when it is not found by itself
     program: Option<String>,
 }
 
@@ -82,7 +82,7 @@ impl Plugin for Github {
         Info {
             id: ID.to_string(),
             name: "GitHub".to_string(),
-            about: "Your repos, those of your organizations, and your stars".to_string(),
+            about: "Your repos, those of your organizations, and your stars (gh api, GraphQL and REST, with the sign-in of the GitHub CLI)".to_string(),
             icon: Icon::glyph("\u{f408}"),
             source: Some(Options::schema()),
             slow: true,

@@ -23,11 +23,11 @@ const LETTERS: &str = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ01234
 #[derive(Clone, Debug, PartialEq, Deserialize, JsonSchema)]
 #[serde(default, deny_unknown_fields)]
 struct Settings {
-    /// How long a password is
+    /// How long a password is (4 to 512 signs)
     length: usize,
     /// Signs of a password beside letters and digits
     signs: String,
-    /// How many words
+    /// How many words (1 to 24, from /usr/share/dict/words)
     words: usize,
 }
 
@@ -114,7 +114,7 @@ impl Plugin for Generator {
             id: ID.to_string(),
             name: "Random texts".to_string(),
             about:
-                "A password, a UUID, a key or some words. The clipboard history never keeps them"
+                "A password, a UUID, a key or some words (/dev/urandom). The clipboard history never keeps them"
                     .to_string(),
             icon: Icon::glyph("\u{f074}"),
             source: plain(),

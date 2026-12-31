@@ -24,3 +24,6 @@ The config is one file that the user, the settings page, the command and a dotfi
 12. An old config that cannot be read can go aside, and a new one starts.
 13. A long section folds, with the keys and the signs of the list, and a heading says what it holds. It stays as the user left it while the app runs. A search sees through folds and shows the open section first. When it finds more than a frame can draw, the last row shows the rest.
 14. The page never waits for a plugin or a count. It shows what it knew last, and the news comes behind it.
+15. A name or a description says in plain words what it does, and in brackets how: the API, the program, the file, the limit or the permission. Every plugin that comes with the product does, and the search finds these words.
+16. Everything that a row offers can be done with the keyboard alone. Enter does the main thing and the button shows that key. `actions` goes to the other buttons, the arrows from one to the next, and Enter presses one.
+17. Enter on a plugin configures it, whoever made it. One without settings says so, and what it brings.

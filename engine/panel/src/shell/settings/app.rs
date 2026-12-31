@@ -3,13 +3,13 @@
 use super::{
     editor::Edit,
     keymap::{record, Recording},
+    offers::run,
     parts::{act, edit, set, Control, Key, Parts, Row},
     Page, SettingsEvent,
 };
 use crate::{
     platform,
     shell::form::words::{bytes, join_words},
-    ui::Ui,
 };
 use gpui::{Context, Window};
 use navgator_core::{
@@ -20,11 +20,6 @@ use navgator_core::{
 use std::{rc::Rc, sync::Arc};
 
 const NEVER: [&str; 3] = ["off", "none", ""];
-
-/// Leave it to the shell, once the page is done with its own work.
-fn run(command: Command, window: &mut Window, cx: &mut Context<Page>) {
-    window.defer(cx, move |window, cx| Ui::run(&command.into(), window, cx));
-}
 
 impl Page {
     pub(super) fn app(&mut self, parts: &mut Parts) {
@@ -38,7 +33,7 @@ impl Page {
         parts.title("Window", "");
         parts.row(
             Row::new("app.hotkey", "Key from everywhere")
-                .about("Shows and hides the panel, whatever app you are in")
+                .about("Shows and hides the panel in every app (RegisterEventHotKey; a modifier alone needs Accessibility)")
                 .words("hotkey global shortcut")
                 .value(if hotkey.is_none() { "none" } else { "" })
                 .enter(record(Recording::Hotkey))
@@ -51,6 +46,7 @@ impl Page {
         );
         parts.row(
             Row::new("app.hide_on_blur", "Hide when another window takes the keyboard")
+                .about("The panel is not the key window any more (app.hide_on_blur)")
                 .words("blur focus")
                 .toggle(app.hide_on_blur),
         );
@@ -61,8 +57,11 @@ impl Page {
                 page.did(result, cx);
             });
             parts.row(
-                Row::new("app.login", "Start at login")
-                    .about("The key works right after you sign in")
+                Row::new("app.login", "Start at login (LaunchAgent)")
+                    .about(format!(
+                        "The key works right after you sign in (~/Library/LaunchAgents/{}.plist)",
+                        product.bundle
+                    ))
                     .words("launch autostart")
                     .switch(on, turn),
             );
@@ -70,24 +69,30 @@ impl Page {
         let terminal = app.terminal.as_deref();
         parts.row(
             Row::new("app.terminal", "Terminal")
-                .about(terminal.map_or_else(|| "Found by itself".to_string(), join_words))
+                .about(terminal.map_or_else(
+                    || "Found by itself (Ghostty in /Applications, else Terminal)".to_string(),
+                    join_words,
+                ))
                 .words("ghostty iterm program shell")
-                .button("Change", edit(Edit::Terminal)),
+                .button("Configure", edit(Edit::Terminal)),
         );
         parts.title("Files", "");
         let world = self.host.world();
         let path = world.path(Place::Config, FILE).map(|path| world.show_path(&path));
         parts.row(
-            Row::new("app.config", "Config file")
+            Row::new("app.config", "Config file (TOML)")
                 .sign(Command::OpenConfig.icon())
                 .about(path.unwrap_or_default())
                 .words("toml dotfiles")
                 .button("Open", Rc::new(|_, window, cx| run(Command::OpenConfig, window, cx))),
         );
+        let cache = world.path(Place::Cache, "").map(|path| world.show_path(&path));
+        let cache = cache.map(|path| format!(" ({})", path.trim_end_matches('/')));
+        let cache = cache.unwrap_or_default();
         parts.row(
             Row::new("app.cache", "Cache")
                 .sign("\u{f0a0}")
-                .about("Lists, previews and pictures. It fills again by itself.")
+                .about(format!("Lists, previews and pictures{cache}. It fills again by itself."))
                 .value(self.cache.clone().unwrap_or_default())
                 .words("storage size disk")
                 .button("Clear", act(Self::clear_cache)),
@@ -97,7 +102,7 @@ impl Page {
             false => ("Cookies and sign-ins of the websites in the preview", "Clear"),
         };
         parts.row(
-            Row::new("app.sites", "Website data")
+            Row::new("app.sites", "Website data (WKWebsiteDataStore)")
                 .sign("\u{f0ac}")
                 .about(about)
                 .words("cookies privacy webkit login")

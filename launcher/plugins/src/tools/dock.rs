@@ -226,7 +226,7 @@ impl Plugin for Dock {
         Info {
             id: ID.to_string(),
             name: "Dock".to_string(),
-            about: "Goes to the apps of the Dock by their place, with dockctl".to_string(),
+            about: "Goes to the apps of the Dock by their place (dockctl switch)".to_string(),
             icon: Some(Icon::App("com.apple.dock".to_string())),
             source: plain(),
             settings: Some(json!(schemars::schema_for!(Settings))),

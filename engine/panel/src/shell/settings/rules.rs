@@ -79,7 +79,7 @@ impl Page {
         parts.row(
             Row::new("add:rule", "Add a rule")
                 .sign("\u{f067}")
-                .about("A search, and what happens to the items that it finds")
+                .about("A search, and what happens to the items that it finds (same language as the search box)")
                 .words("new rule filter hide")
                 .button("Add…", edit(new)),
         );

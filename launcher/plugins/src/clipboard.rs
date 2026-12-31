@@ -418,8 +418,11 @@ impl Plugin for Clipboard {
         Info {
             id: ID.to_string(),
             name: "Clipboard".to_string(),
-            about: "What you copied, on this Mac only. What a password manager marks as secret is never kept."
-                .to_string(),
+            about: format!(
+                "What you copied, on this Mac only (NSPasteboard, asked every {} ms, kept in {}). What a password manager marks as secret (org.nspasteboard.ConcealedType) is never kept.",
+                BEAT.as_millis(),
+                crate::paths::show(&self.folder)
+            ),
             icon: Some(glyph("\u{f0ea}")),
             source: Some(json!({ "type": "object", "properties": {} })),
             settings: Some(settings),

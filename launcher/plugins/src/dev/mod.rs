@@ -80,7 +80,7 @@ impl Plugin for Dev {
         Info {
             id: "dev".to_string(),
             name: "Development".to_string(),
-            about: "Runs the scripts of a project and shows its local server".to_string(),
+            about: "Runs the scripts of a project (package.json, Cargo.toml, justfile, Makefile, mise.toml) and shows its local server (listening TCP ports, from libproc)".to_string(),
             icon: Icon::glyph("\u{f120}"),
             source: Some(serde_json::json!({ "type": "object", "properties": {} })),
             kinds: vec![Kind::new(SERVER, "Running server", "\u{f04b}")],

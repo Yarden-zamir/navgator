@@ -15,14 +15,14 @@ pub enum NewLayout {
     /// A folder with files and .git.
     #[default]
     Clone,
-    /// A folder with .bare and a folder for each worktree.
+    /// A folder with .bare (git clone --bare) and a folder for each worktree.
     Bare,
 }
 
 #[derive(Clone, Debug, Default, Deserialize, JsonSchema)]
 #[serde(default, deny_unknown_fields)]
 pub struct Settings {
-    /// Where a worktree goes, such as "~/trees/{name}/{branch}". {repo} is the
+    /// Where a worktree goes (git worktree add), such as "~/trees/{name}/{branch}". {repo} is the
     /// folder of the repo and {name} its name. The default is beside a plain
     /// clone as name.branch, and inside the folder of a bare repo.
     pub worktrees: Option<String>,

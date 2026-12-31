@@ -31,7 +31,7 @@ impl Plugin for Web {
         Info {
             id: "web".to_string(),
             name: "Websites".to_string(),
-            about: "The website of a project, live".to_string(),
+            about: "The website of a project, live (WKWebView; the address is that of the repo, or from CNAME, package.json or Cargo.toml)".to_string(),
             icon: Icon::glyph(GLOBE),
             ..Info::default()
         }

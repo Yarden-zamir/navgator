@@ -55,7 +55,9 @@ fn action_plans(tries: bool) -> Vec<Plan> {
             .only(DOES, "open")
             .inserts()
             .hint("Such as {url}/issues. A { offers the values of the item."),
-        Plan::new("terminal", "In a new terminal window", on_off()).only(DOES, "run"),
+        Plan::new("terminal", "In a new terminal window", on_off())
+            .only(DOES, "run")
+            .hint("With the program of app.terminal"),
         when(),
         Plan::new(KEYS, "Keys", Shape::Keys),
         icon("Zed.app"),
@@ -104,12 +106,14 @@ fn rule_plans(boost: &Value) -> Vec<Plan> {
             .required(),
         Plan::new("hide", "In the list", yes_or_no("Hide", "Show"))
             .hint("A search for the name still finds what is hidden"),
-        Plan::new("boost", "Place", Shape::One(places)),
+        Plan::new("boost", "Place", Shape::One(places))
+            .hint(format!("Earlier adds {FAR} to the rank, Later takes {FAR} away (boost)")),
         Plan::new("nest", "Below what they belong to", yes_or_no("In the list", "Only inside of it"))
             .hint("What belongs to something shows on its line. A search always finds it"),
         Plan::new("tags", "Add tags", Shape::List),
         icon("Xcode.app"),
-        Plan::new("trust_site", "Website in the preview", yes_or_no("Load at once", "Ask first")),
+        Plan::new("trust_site", "Website in the preview", yes_or_no("Load at once", "Ask first"))
+            .hint("Loading runs its JavaScript and tells its server your address (WKWebView)"),
     ]
 }
 

@@ -291,7 +291,7 @@ impl Plugin for Launcher {
         Info {
             id: ID.to_string(),
             name: "Applications".to_string(),
-            about: "The apps of this Mac: open, hide, quit".to_string(),
+            about: "The apps of this Mac: open, hide, quit (*.app in /Applications, ~/Applications and /System/Applications; NSWorkspace knows which run)".to_string(),
             icon: Some(Icon::App("/System/Applications/Apps.app".to_string())),
             source: Some(json!({ "type": "object", "properties": {} })),
             kinds: vec![Kind::new(kind::APP, "App", "")],

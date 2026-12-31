@@ -10,6 +10,7 @@ mod keys;
 mod known;
 mod later;
 mod look;
+mod offers;
 mod own;
 mod parts;
 mod plugins;
@@ -138,6 +139,9 @@ pub struct Page {
     /// What the user can try an action on.
     pub item: Option<Arc<Item>>,
     pub recording: Option<Recording>,
+    /// The button of the selected row that Enter presses, once the user went
+    /// there. By its name, as news can bring others.
+    pub picked: Option<SharedString>,
     /// Show only what this key does.
     pressed: Option<Chord>,
     /// What went wrong, and at which row.
@@ -201,6 +205,7 @@ impl Page {
             edited: Row::default(),
             item: None,
             recording: None,
+            picked: None,
             pressed: None,
             problem: None,
             known,
@@ -260,6 +265,7 @@ impl Page {
         self.problem = None;
         self.sure = false;
         self.finds_all = false;
+        self.picked = None;
         self.at = 0;
         self.refresh(cx);
         self.scroll.scroll_to_item(0);
@@ -390,6 +396,7 @@ impl Page {
             self.refresh(cx);
         }
         if let Some(at) = self.find(key) {
+            self.picked = None;
             self.at = at;
             self.scroll.scroll_to_item(at);
             cx.notify();
@@ -513,6 +520,7 @@ impl Page {
     /// Open a form below the selected row.
     fn edit(&mut self, edit: Edit, window: &mut Window, cx: &mut Context<Self>) {
         self.stop_recording(cx);
+        self.picked = None;
         self.problem = None;
         self.sure = false;
         self.edited = self.row().cloned().unwrap_or_default();

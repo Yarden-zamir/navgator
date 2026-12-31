@@ -176,7 +176,7 @@ impl Plugin for Search {
         Info {
             id: ID.to_string(),
             name: "Menus".to_string(),
-            about: "Everything in the menus of the app in front, by its name".to_string(),
+            about: "Everything in the menus of the app in front, by its name (AXMenuBar, needs Accessibility)".to_string(),
             icon: Icon::glyph("\u{f0c9}"),
             source: plain(),
             kinds: vec![

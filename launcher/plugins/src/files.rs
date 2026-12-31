@@ -44,7 +44,8 @@ impl Plugin for Files {
         Info {
             id: "files".to_string(),
             name: "Files".to_string(),
-            about: "README, files and folders".to_string(),
+            about: "README, files and folders (read from the disk for each preview, no index)"
+                .to_string(),
             icon: Icon::glyph("\u{f016}"),
             ..Info::default()
         }
