@@ -69,11 +69,23 @@ impl Query {
             .all(|term| term.holds(item, now))
     }
 
+    /// Its answer changes with the time, also when no item does.
+    pub fn asks_time(&self) -> bool {
+        let keys = self.terms.iter().filter_map(|term| match &term.test {
+            Test::Says { key, .. } => Some(key.as_str()),
+            Test::Text { .. } => None,
+        });
+        keys.into_iter().any(|key| TIMES.contains(&key))
+    }
+
     /// The whole query, for rules. Words are looked up as they are.
     pub fn matches(&self, item: &Item, now: i64) -> bool {
         self.terms.iter().all(|term| term.holds(item, now))
     }
 }
+
+/// The keys that compare a time of an item with now.
+const TIMES: [&str; 4] = ["changed:", "created:", "opened:", "recent:"];
 
 impl Term {
     fn holds(&self, item: &Item, now: i64) -> bool {

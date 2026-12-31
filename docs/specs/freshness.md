@@ -22,4 +22,7 @@ The user sees what navgator knew last at once, and trusts that it is or soon wil
 10. After the limit of GitHub nothing is asked until it ends. What has a second way takes it.
 11. A failed page of a list keeps the others, and the next look goes on there.
 12. A source that a config change does not touch is not asked again.
-13. What nobody tells of, such as a new screenshot or the apps in the Dock, is looked at when the panel shows, and only what is different makes a new list. While the panel is hidden, nobody looks.
+13. A look that finds what was there already changes nothing: no new list is built for it. The user opened the panel and types.
+14. No letter waits for a list that is being built. What a search needs of the items is ready before the list shows. (untested: `NAVGATOR_WAKE=1` measures it on real lists. The app writes each letter that waited over 33 ms into `slow` in its cache, without the letter)
+15. What counts from now is right each time the panel shows, also when no item changed: ages, and the order of the list. A rule that asks for a time is applied again after a look, when the list is older than ten minutes.
+16. What nobody tells of, such as a new screenshot or the apps in the Dock, is looked at when the panel shows, and only what is different makes a new list. While the panel is hidden, nobody looks.

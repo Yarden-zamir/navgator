@@ -65,7 +65,7 @@ mod tests {
         Arc,
     };
 
-    // spec: docs/specs/freshness.md#13
+    // spec: docs/specs/freshness.md#16
     #[test]
     fn nobody_looks_while_the_panel_is_hidden() {
         let panel = Arc::new(AtomicBool::new(false));

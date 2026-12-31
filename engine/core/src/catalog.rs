@@ -7,9 +7,13 @@ use crate::{
     item::{add_new, Item, ItemId, Tier},
     problem::Problem,
     query::Query,
+    rank::Index,
 };
 use serde::{Deserialize, Serialize};
-use std::collections::{BTreeMap, HashMap};
+use std::{
+    collections::{BTreeMap, HashMap},
+    sync::OnceLock,
+};
 
 /// An item with its place in the list.
 #[derive(Clone, Debug, Default)]
@@ -49,12 +53,20 @@ pub struct Catalog {
     pub sources: Vec<Status>,
     /// Facts that are names too, as the plugins say.
     pub names_in: Vec<String>,
+    /// Made by the first search, or before it.
+    texts: OnceLock<Index>,
     index: HashMap<ItemId, usize>,
     /// By the names of `Item::same_as`.
     names: HashMap<String, usize>,
 }
 
 impl Catalog {
+    /// Everything that a word is looked for in. To make it takes as long as a
+    /// few letters, so whoever builds a catalog for the user asks for it then.
+    pub fn index(&self) -> &Index {
+        self.texts.get_or_init(|| Index::of(&self.entries, &self.names_in))
+    }
+
     /// Also finds an item by an id that merged into it.
     pub fn at(&self, id: &ItemId) -> Option<usize> {
         self.index.get(id).copied()
