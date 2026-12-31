@@ -22,3 +22,4 @@ The user sees what navgator knew last at once, and trusts that it is or soon wil
 10. After the limit of GitHub nothing is asked until it ends. What has a second way takes it.
 11. A failed page of a list keeps the others, and the next look goes on there.
 12. A source that a config change does not touch is not asked again.
+13. What nobody tells of, such as a new screenshot or the apps in the Dock, is looked at when the panel shows, and only what is different makes a new list. While the panel is hidden, nobody looks.
