@@ -2,7 +2,7 @@ name = "Launcher"
 about = "Apps, files, what you copied, and small tools. In place of Spotlight or Raycast"
 sign = "\uf135"
 asks = "Accessibility, once you paste into another app or move its windows"
-plugins = ["launcher", "finder", "clipboard", "screenshots", "system", "commands", "snippets", "emoji", "calculator", "generator", "shortcuts", "dock", "windows", "menus", "pointer", "keyboard", "apps", "files"]
+plugins = ["launcher", "finder", "clipboard", "screenshots", "system", "commands", "snippets", "emoji", "calculator", "generator", "shortcuts", "dock", "windows", "menus", "pointer", "keyboard", "keys", "apps", "files"]
 
 [shortcuts]
 "ctrl+alt+v" = "in:clipboard"

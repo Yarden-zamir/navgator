@@ -38,6 +38,8 @@ fn perform(effect: Effect) -> Result<()> {
             (program.map_or_else(shell, OsString::from), args, folder)
         }
         Effect::Search(text) => return Err(format!("only the app can show {text}").into()),
+        // `go` did it.
+        Effect::Set { .. } => return Ok(()),
         Effect::Action(action) => return Err(format!("{} cannot follow here", action.label).into()),
     };
     let mut command = Command::new(program);
@@ -164,6 +166,9 @@ fn go(
             let whole = whole
                 .ok_or_else(|| format!("no plugin offers {}:{} here", next.plugin, next.id))?;
             return go(session, item, &whole, &next.values, false, turns + 1);
+        }
+        Some(Effect::Set { name, value }) => {
+            host.set_config(&format!("plugins.{}.{name}", action.plugin), &value)?;
         }
         Some(effect) => perform(effect)?,
         None => (),

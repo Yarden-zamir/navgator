@@ -15,6 +15,7 @@ pub mod folders;
 pub mod git;
 pub mod github;
 pub mod keyboard;
+pub mod keys;
 pub mod launcher;
 pub mod menus;
 pub mod picture_text;
@@ -27,7 +28,9 @@ pub mod web;
 pub mod windows;
 
 use navgator_core::{host::Host, plugin::Plugin, world::Place};
-pub(crate) use navgator_mac::{access, address, bundles, html, paths, run, strike, world};
+pub(crate) use navgator_mac::{
+    access, address, bundles, hear, html, layout, paths, run, strike, world,
+};
 use navgator_product::PRODUCT;
 use std::sync::Arc;
 
@@ -62,6 +65,7 @@ pub fn plugins(world: &Arc<world::Mac>) -> Vec<Arc<dyn Plugin>> {
         Arc::new(menus::Search::default()),
         Arc::new(pointer::Pointer),
         Arc::new(keyboard::Keyboard::default()),
+        Arc::new(keys::Keys::default()),
     ]
 }
 

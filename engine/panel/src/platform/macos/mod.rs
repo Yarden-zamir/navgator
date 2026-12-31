@@ -8,6 +8,7 @@ mod lone;
 mod panel;
 mod paste;
 pub mod pictures;
+mod popup;
 mod process;
 pub mod site;
 mod slow;

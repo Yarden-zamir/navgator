@@ -296,6 +296,7 @@ const PLUGINS: &[&str] = &[
     "git",
     "github",
     "keyboard",
+    "keys",
     "launcher",
     "menus",
     "pointer",

@@ -1,0 +1,35 @@
+# The looks of a popup beside the themes. They are the ones that dockctl has for
+# its own (MIT, by the same author), so that two popups fit together. They are
+# the same in light and dark: a popup lies on any window.
+
+[glass-pill]
+fill = "#1F222B"
+ink = "#F4F7FB"
+line = "#3F6F92"
+cap = "#343A47"
+cap_ink = "#D7F1FF"
+cap_line = "#5D7F96"
+shadow = "#38B6FF"
+edge = 1.0
+radius = 999.0
+cap_radius = 999.0
+offset = 0.0
+blur = 22.0
+upper = false
+weight = 600
+
+[neo-brutalist]
+fill = "#FACC15"
+ink = "#09090B"
+line = "#09090B"
+cap = "#09090B"
+cap_ink = "#FACC15"
+cap_line = "#09090B"
+shadow = "#09090B"
+edge = 2.0
+radius = 6.0
+cap_radius = 3.0
+offset = 3.0
+blur = 0.0
+upper = true
+weight = 800

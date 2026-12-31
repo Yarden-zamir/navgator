@@ -10,7 +10,10 @@
 
 // spec: docs/specs/shortcuts.md
 
-use navgator_mac::access;
+use navgator_mac::{
+    access,
+    hear::{HELD, MODIFIERS},
+};
 use std::{
     collections::BTreeSet,
     ffi::c_void,
@@ -25,22 +28,8 @@ const LONGEST: Duration = Duration::from_millis(400);
 /// Until the user allows it.
 const LATER: Duration = Duration::from_secs(2);
 
-/// The name in the config, the number of the key, and its bit while it is down.
-const KEYS: &[(&str, u16, u64)] = &[
-    ("left-ctrl", 59, 0x0001),
-    ("left-shift", 56, 0x0002),
-    ("right-shift", 60, 0x0004),
-    ("left-cmd", 55, 0x0008),
-    ("right-cmd", 54, 0x0010),
-    ("left-alt", 58, 0x0020),
-    ("right-alt", 61, 0x0040),
-    ("right-ctrl", 62, 0x2000),
-];
-/// All bits above, and the one of the key with the globe.
-const HELD: u64 = 0x207f | 0x0080_0000;
-
 pub fn code(name: &str) -> Option<u16> {
-    KEYS.iter().find(|key| key.0 == name).map(|key| key.1)
+    MODIFIERS.iter().find(|key| key.0 == name).map(|key| key.1)
 }
 
 /// How often each of `PRESSES` happened, also those that nobody lets us hear.
@@ -57,7 +46,7 @@ impl Taps {
     /// A modifier went down or up. The answer is the key that was tapped.
     fn change(&mut self, code: u16, held: u64, now: Instant, count: Count) -> Option<u16> {
         let held = held & HELD;
-        let own = KEYS.iter().find(|key| key.1 == code).map(|key| key.2);
+        let own = MODIFIERS.iter().find(|key| key.1 == code).map(|key| key.2);
         let before = self.down.take();
         match own {
             Some(own) if held == own && before.is_none() => {
