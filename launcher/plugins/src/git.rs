@@ -97,13 +97,13 @@ fn folder_field(id: &str, label: &str) -> Field {
     Field::new(id, label, FieldKind::Folder).hint("Leave it empty for the usual place")
 }
 
-fn worktree_action(base: &str) -> Action {
+fn worktree_action() -> Action {
     let hint = "A new name, a branch that exists, or #12 for a pull request";
     let branch = Field::new("branch", "Branch", FieldKind::Pick).hint(hint).required();
-    let from = Field::new("base", "From", FieldKind::Pick).hint("What a new branch starts from");
+    let start = "What a new branch starts from. Empty for the default branch";
     Action::new("worktree", "New worktree", BRANCH).rank(40).fields([
         branch.takes([takes::BRANCH, takes::PULL]),
-        from.value(base),
+        Field::new("base", "From", FieldKind::Pick).hint(start),
         folder_field("folder", "Folder"),
     ])
 }
@@ -262,7 +262,7 @@ impl Plugin for Git {
             return vec![branch_action(item)];
         }
         let mut actions =
-            vec![worktree_action(""), Action::new("fetch", "Fetch", "\u{f0ed}").rank(20).stay()];
+            vec![worktree_action(), Action::new("fetch", "Fetch", "\u{f0ed}").rank(20).stay()];
         let is_worktree = item.kind == kind::WORKTREE;
         if item.facts.contains_key("branch") || is_worktree {
             let hint = "A branch, a new name, or #12 for a pull request";
@@ -284,8 +284,7 @@ impl Plugin for Git {
     fn creators(&self, near: Option<&Item>) -> Vec<Action> {
         let mut creators = Vec::new();
         if near.is_some_and(is_git) {
-            let base = At::of(near).ok().and_then(|at| worktree::default_base(&at.repo));
-            creators.push(worktree_action(&base.unwrap_or_default()).rank(60));
+            creators.push(worktree_action().rank(60));
         }
         let name = Field::new("name", "Name", FieldKind::Text).takes([Reading::NAME]);
         creators.push(self.new_repo(Action::new("new", "New repo", "\u{f067}"), name).rank(50));
