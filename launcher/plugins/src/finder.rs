@@ -240,24 +240,19 @@ fn spotlight(query: &str, cancel: &Cancel) -> Result<Vec<PathBuf>, Problem> {
     Ok(found)
 }
 
-/// How well a name fits: whole, at its start, at the start of a word, inside.
+/// How well a name fits, with all of it in small letters.
 fn fit(name: &str, words: &[String]) -> u32 {
-    let name = name.to_lowercase();
-    let stem = name.rsplit_once('.').map_or(name.as_str(), |(stem, _)| stem);
-    let fits = words.iter().map(|word| {
-        let word = word.to_lowercase();
-        let Some(at) = name.find(&word) else {
-            return 0;
-        };
-        let before = name[..at].chars().next_back();
-        match before {
-            _ if stem == word => 40,
-            None => 30,
-            Some(sign) if !sign.is_alphanumeric() => 20,
-            Some(_) => 10,
-        }
-    });
-    fits.sum()
+    words.iter().filter_map(|word| Some(fit_at(name, word, name.find(word)?))).sum()
+}
+
+/// The word is the whole name, its start, the start of a word in it, or inside.
+fn fit_at(name: &str, word: &str, at: usize) -> u32 {
+    match name[..at].chars().next_back() {
+        _ if name.rsplit_once('.').map_or(name, |(stem, _)| stem) == word => 40,
+        None => 30,
+        Some(sign) if !sign.is_alphanumeric() => 20,
+        Some(_) => 10,
+    }
 }
 
 /// The checkout that a file belongs to, as the list knows it.
@@ -341,9 +336,8 @@ fn by_spotlight(
 /// their own files in a few places.
 fn by_list(wanted: Wanted, list: &Keeper) -> (Vec<PathBuf>, HashSet<PathBuf>) {
     let words = [wanted.words, wanted.inside].concat();
-    let ask = Ask { words: &words, ends: &wanted.ends, fit: &|name| fit(name, &words) };
+    let ask = Ask { words: &words, ends: &wanted.ends, fit: fit_at, dull: is_dull, most: LOOKED };
     let mut found = list.search(&ask).unwrap_or_default();
-    found.retain(|(path, _)| !is_dull(path));
     found.sort_by_key(|(_, fit)| std::cmp::Reverse(*fit));
     let found = found.into_iter().map(|(path, _)| path).take(LOOKED).collect::<Vec<_>>();
     let mine = found.iter().filter(|path| is_own(path)).cloned().collect();
@@ -366,11 +360,12 @@ fn search(text: &str, list: Option<&Keeper>, cancel: &Cancel) -> Result<Vec<Item
         Some(list) => by_list(wanted.clone().small(), list),
     };
     let words = [&wanted.words[..], &wanted.inside[..]].concat();
+    let words = words.iter().map(|word| word.to_lowercase()).collect::<Vec<_>>();
     let mut ranked = found
         .into_iter()
         .filter_map(|path| {
             let about = fs::metadata(&path).ok()?;
-            let name = path.file_name()?.to_string_lossy().into_owned();
+            let name = path.file_name()?.to_string_lossy().to_lowercase();
             let fit = fit(&name, &words) + if mine.contains(&path) { 15 } else { 0 };
             Some((std::cmp::Reverse((fit, about.mtime())), path, about))
         })
@@ -731,7 +726,7 @@ mod tests {
     // spec: docs/specs/files.md#2
     #[test]
     fn a_better_name_comes_first() {
-        let fit = |name: &str| super::fit(name, &["tide".to_string()]);
+        let fit = |name: &str| super::fit(&name.to_lowercase(), &["tide".to_string()]);
         assert!(fit("Tide.pdf") > fit("tides.pdf"));
         assert!(fit("tides.pdf") > fit("high-tide.pdf"));
         assert!(fit("high-tide.pdf") > fit("untidested.pdf"));

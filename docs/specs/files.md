@@ -21,5 +21,5 @@ Every file of the user by its name, among everything else. Spotlight knows them.
 9. Where macOS lost count, the dates of the folders say what to read, at most once a day.
 10. A new file is found without a new list, and one that is gone is not shown.
 11. A damaged list, or one of another version, is no list, and a new one is made.
-12. On 3 million files in 830,000 folders, a search takes less than 10 ms, news less than 50 ms of a processor, and the list less than 40 MB. (untested: `speed_of_the_real_home` measures it by hand)
+12. On 3 million files in 830,000 folders, a search takes less than 10 ms, news less than 50 ms of a processor, and the list less than 40 MB. (untested: `speed_of_a_search` and `speed_of_the_real_home` measure it by hand)
 13. Enter opens a file or pastes it into the app behind the panel, as the user wants.

@@ -6,6 +6,7 @@
 //! can fit.
 
 use crate::paths;
+use memchr::memmem;
 use std::{
     cmp::Reverse,
     collections::HashMap,
@@ -19,7 +20,7 @@ use std::{
 const MAGIC: u64 = u64::from_le_bytes(*b"navfile1");
 /// Numbers of 8 bytes at the start.
 const HEAD: usize = 8;
-/// Of the files that fit, these many get a path.
+/// Of the files that fit, these many are worth a comparison.
 const TRIED: usize = 4_000;
 /// Of all that fit, the best of these many can still be copies.
 const BEST: usize = TRIED * 8;
@@ -147,17 +148,16 @@ pub struct View<'a> {
 pub struct Ask<'a> {
     pub words: &'a [String],
     pub ends: &'a [String],
-    /// How well a name fits, more is better.
-    pub fit: &'a (dyn Fn(&str) -> u32 + Sync),
+    /// How well a name in small letters fits that has this word there. More is
+    /// better.
+    pub fit: fn(name: &str, word: &str, at: usize) -> u32,
+    /// Nobody wants to see it, however well it fits.
+    pub dull: fn(&Path) -> bool,
+    /// So many are enough.
+    pub most: usize,
 }
 
 impl Ask<'_> {
-    /// Which of the words a name has.
-    fn held(&self, small: &str) -> u8 {
-        let words = self.words.iter().take(WORDS).enumerate();
-        words.fold(0, |held, (at, word)| held | u8::from(small.contains(word.as_str())) << at)
-    }
-
     fn ends_well(&self, small: &str) -> bool {
         let end = small.rsplit_once('.').map(|(_, end)| end);
         self.ends.is_empty() || self.ends.iter().any(|one| Some(one.as_str()) == end)
@@ -167,15 +167,21 @@ impl Ask<'_> {
         (1_u16 << self.words.len().min(WORDS)).wrapping_sub(1) as u8
     }
 
-    /// The words that a name has, and how well it fits. It can only stand in
-    /// the way of others when it does not fit.
-    pub fn look(&self, name: &str) -> (u8, u8) {
+    /// The words that a name has, of those that `can` be in it, and how well it
+    /// fits. It can only stand in the way of others when it does not fit.
+    pub fn look(&self, name: &str, can: impl Fn(usize) -> bool) -> (u8, u8) {
         let small = name.to_lowercase();
-        let held = self.held(&small);
+        let (mut held, mut fit) = (0, 0);
+        for (word, text) in self.words.iter().enumerate().filter(|(word, _)| can(*word)) {
+            if let Some(at) = memmem::find(small.as_bytes(), text.as_bytes()) {
+                held |= 1_u8.checked_shl(word as u32).unwrap_or_default();
+                fit += (self.fit)(&small, text, at);
+            }
+        }
         if held == 0 || !self.ends_well(&small) {
             return (held, 0);
         }
-        (held, ((self.fit)(name) / 10).clamp(1, 255) as u8)
+        (held, (fit / 10).clamp(1, 255) as u8)
     }
 }
 
@@ -200,7 +206,7 @@ impl<'a> View<'a> {
     }
 
     pub fn path(&self, folder: usize) -> Option<PathBuf> {
-        let (mut names, mut at) = (Vec::new(), folder);
+        let (mut names, mut at) = (Vec::with_capacity(16), folder);
         loop {
             names.push(self.name(*self.folders.get(at)?)?);
             let above = *self.above.get(at)?;
@@ -224,7 +230,7 @@ impl<'a> View<'a> {
 
     /// Look at each name once, on some processors.
     fn looks(&self, ask: &Ask) -> Vec<(u8, u8)> {
-        let masks = ask.words.iter().take(WORDS).map(|word| mask(word)).collect::<Vec<_>>();
+        let masks = ask.words.iter().map(|word| mask(word)).collect::<Vec<_>>();
         let mut looks = vec![(0, 0); self.masks.len()];
         let part = self.masks.len().div_ceil(threads()).max(4_096);
         thread::scope(|scope| {
@@ -233,8 +239,9 @@ impl<'a> View<'a> {
                 scope.spawn(move || {
                     for (id, look) in (at * part..).zip(looks) {
                         let own = self.masks[id];
-                        if masks.iter().any(|mask| own & mask == *mask) {
-                            *look = self.name(id as u32).map_or((0, 0), |name| ask.look(name));
+                        let can = |word: usize| own & masks[word] == masks[word];
+                        if (0..masks.len()).any(can) {
+                            *look = self.name(id as u32).map_or((0, 0), |name| ask.look(name, can));
                         }
                     }
                 });
@@ -243,8 +250,8 @@ impl<'a> View<'a> {
         looks
     }
 
-    /// The files and folders that fit best. With several words, some can be in
-    /// the folders above: those come after all names that have every word.
+    /// The files and folders that fit best, the best first. With several words,
+    /// some can be in the folders above: a name that has every word is tried first.
     pub fn search(&self, ask: &Ask) -> Vec<(PathBuf, u8)> {
         if ask.words.is_empty() || self.first.len() != self.folders.len() {
             return Vec::new();
@@ -285,6 +292,7 @@ impl<'a> View<'a> {
                             best(&mut found);
                         }
                     }
+                    best(&mut found);
                     found
                 })
             });
@@ -292,22 +300,35 @@ impl<'a> View<'a> {
             parts.flat_map(|part| part.join().unwrap_or_default()).collect::<Vec<_>>()
         });
         best(&mut found);
-        found.sort_unstable_by_key(order);
-        let mut same = HashMap::<u32, usize>::new();
-        found.retain(|(.., name, _, _)| {
-            let count = same.entry(*name).or_default();
-            *count += 1;
-            *count <= SAME
-        });
-        found.truncate(TRIED);
-        let paths = found.into_iter().filter_map(|(_, fit, _, _, folder, file)| {
+        let (mut same, mut tried) = (HashMap::<u32, usize>::new(), Vec::new());
+        let mut rest = &mut found[..];
+        // The first ones are mostly enough, and to put all in order takes long.
+        // With many copies of one file they are not.
+        for count in [TRIED, BEST] {
+            let count = count.min(rest.len());
+            if count == 0 || tried.len() >= TRIED {
+                break;
+            }
+            rest.select_nth_unstable_by_key(count - 1, order);
+            let (first, others) = rest.split_at_mut(count);
+            first.sort_unstable_by_key(order);
+            tried.extend(first.iter().copied().filter(|(.., name, _, _)| {
+                let count = same.entry(*name).or_default();
+                *count += 1;
+                *count <= SAME
+            }));
+            rest = others;
+        }
+        tried.truncate(TRIED);
+        tried.sort_by_key(|hit| Reverse(hit.1));
+        let paths = tried.into_iter().filter_map(|(_, fit, _, _, folder, file)| {
             let mut path = self.path(folder as usize)?;
             if let Some(file) = file {
                 path.push(self.name(file)?);
             }
             Some((path, fit))
         });
-        paths.collect()
+        paths.filter(|(path, _)| !(ask.dull)(path)).take(ask.most).collect()
     }
 }
 
@@ -315,8 +336,9 @@ impl<'a> View<'a> {
 /// name, the folder, and the file when it is one.
 type Hit = (bool, u8, i64, u32, u32, Option<u32>);
 
-fn order(hit: &Hit) -> Reverse<(bool, u8, i64)> {
-    Reverse((hit.0, hit.1, hit.2))
+/// The best first. Equal ones keep their places, whatever is searched.
+fn order(hit: &Hit) -> (Reverse<(bool, u8, i64)>, u32, Option<u32>) {
+    (Reverse((hit.0, hit.1, hit.2)), hit.4, hit.5)
 }
 
 /// Let go of all but the best.
@@ -433,7 +455,7 @@ mod tests {
     fn found(view: View, words: &[&str], ends: &[&str]) -> Vec<String> {
         let own = |all: &[&str]| all.iter().map(|one| (*one).to_string()).collect::<Vec<_>>();
         let (words, ends) = (own(words), own(ends));
-        let ask = Ask { words: &words, ends: &ends, fit: &|_| 10 };
+        let ask = Ask { words: &words, ends: &ends, fit: |_, _, _| 10, dull: |_| false, most: 9 };
         let found = view.search(&ask).into_iter();
         found.map(|(path, _)| path.to_string_lossy().into_owned()).collect()
     }
@@ -456,6 +478,52 @@ mod tests {
         let list = list();
         assert_eq!(found(list.view(), &["docs", "moon"], &[]), ["/h/docs/moon.md"]);
         assert!(found(list.view(), &["docs", "txt"], &[]).is_empty());
+    }
+
+    /// Beside the plain way: put all in order, then leave out the copies.
+    // spec: docs/specs/files.md#2
+    #[test]
+    fn a_search_that_stops_early_finds_the_same() {
+        let mut list = List::default();
+        let names = (0..260).map(|at| {
+            let start = ["tide", "low-tide", "Tide", "ebbtide"][at % 4];
+            list.name(&format!("{start}{at}.md"))
+        });
+        let names = names.collect::<Vec<_>>();
+        let top = list.name("/h");
+        list.folder(top, None, 0);
+        for at in 0..40 {
+            let name = list.name(&format!("reef{at}"));
+            // Some folders have one date.
+            list.folder(name, Some(0), at / 3);
+            list.files.extend(&names);
+        }
+        let fit = |name: &str, _: &str, at: usize| 10 + 10 * u32::from(at == 0 && name.len() > 4);
+        let words = ["tide".to_string()];
+        let dull = |path: &Path| path.ends_with("tide0.md");
+        let ask = Ask { words: &words, ends: &[], fit, dull, most: 3_000 };
+        let mut all = Vec::<Hit>::new();
+        for folder in 1..list.folders.len() {
+            for name in &names {
+                let (_, fit) = ask.look(list.view().name(*name).unwrap(), |_| true);
+                let new = list.changed[folder];
+                all.push((true, fit, new, *name, folder as u32, Some(*name)));
+            }
+        }
+        all.sort_by_key(order);
+        let mut same = HashMap::<u32, usize>::new();
+        all.retain(|hit| {
+            *same.entry(hit.3).or_default() += 1;
+            same[&hit.3] <= SAME
+        });
+        assert!(all.len() > TRIED, "it has to go on after the first ones");
+        let path = |hit: &Hit| {
+            let folder = list.view().path(hit.4 as usize).unwrap();
+            folder.join(list.view().name(hit.3).unwrap())
+        };
+        let all = all[..TRIED].iter().map(path).filter(|path| !dull(path)).take(3_000);
+        let found = list.view().search(&ask).into_iter().map(|(path, _)| path);
+        assert!(found.eq(all));
     }
 
     // spec: docs/specs/files.md#11

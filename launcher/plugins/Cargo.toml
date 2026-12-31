@@ -12,6 +12,7 @@ base64 = "0.23.1"
 emojis = "0.9"
 fend-core = "1.5"
 libc = "0.2"
+memchr = "2"
 navgator-core = { path = "../../engine/core" }
 navgator-mac = { path = "../../engine/mac" }
 navgator-product = { path = "../product" }
