@@ -237,7 +237,7 @@ impl Row {
         let row = Self::new(entry_key(list, at), label)
             .enter(edit(Edit::Entry(list, was.clone())))
             .remove(act(move |page, cx| {
-                let result = remove(&page.edits, &what, list, &gone);
+                let result = remove(&page.host, &what, list, &gone);
                 page.did(result, cx);
             }));
         Self { entry: Some(Entry { list, at, was: was.clone() }), ..row }

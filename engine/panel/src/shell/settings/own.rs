@@ -6,13 +6,14 @@ use super::{
     parts::{act, edit, Act, Control, Group, Key, Parts, Row},
     Page, Section,
 };
-use crate::shell::{
-    config::{entries, lost},
-    form::words::{count, join_words},
-};
+use crate::shell::form::words::{count, join_words};
 use navgator_core::{
     command::Bound,
-    config::{self, Config},
+    config::{
+        self,
+        change::{entries, lost},
+        Config,
+    },
     problem::Problem,
     user,
 };
@@ -34,7 +35,7 @@ fn adjust(
     value: impl Fn(&Config) -> Result<Value, Problem> + 'static,
 ) -> Act {
     act(move |page, cx| {
-        let result = page.edits.adjust(&what, path, &value);
+        let result = page.host.adjust(&what, path, &value);
         page.did(result, cx);
     })
 }

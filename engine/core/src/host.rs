@@ -8,6 +8,7 @@ mod config;
 mod items;
 pub mod layout;
 mod marks;
+mod past;
 mod previews;
 mod trial;
 
@@ -28,6 +29,7 @@ use crate::{
     world::{Place, World},
 };
 use items::State;
+use past::Past;
 use previews::Docs;
 use serde::Serialize;
 use std::sync::{
@@ -65,6 +67,7 @@ pub struct Host {
     state: Mutex<State>,
     catalog: RwLock<Arc<Catalog>>,
     docs: Mutex<Docs>,
+    past: Mutex<Past>,
     listeners: RwLock<Vec<Listener>>,
     /// A rebuild is on its way, so more news needs no other one.
     building: AtomicBool,
@@ -110,6 +113,7 @@ impl Host {
                 state: Mutex::default(),
                 catalog: RwLock::default(),
                 docs: Mutex::default(),
+                past: Mutex::default(),
                 listeners: RwLock::default(),
                 building: AtomicBool::default(),
                 builds: Mutex::default(),

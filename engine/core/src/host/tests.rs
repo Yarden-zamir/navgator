@@ -507,19 +507,72 @@ fn the_closest_level_says_which_previews_show() {
     let level = |item: &Item| host.layout(item).0;
     let shown = || [&reef, &tide].map(|item| host.tabs(item).len());
     assert_eq!((level(&reef), shown()), (Level::All, [1, 1]));
-    host.set_layout(&reef, &Level::Item, off()).expect("it saves");
+    host.set_layout("Rows", &reef, &Level::Item, off().as_ref()).expect("it saves");
     assert_eq!((level(&reef), shown()), (Level::Item, [0, 1]));
     assert_eq!(host.all_tabs(&reef).len(), 1, "it is only turned off");
     // A wider level takes over: the item says nothing any more.
     let [_, (like, name), _] = host.levels(&reef);
     assert_eq!(name, "Repos elsewhere");
-    host.use_level(&reef, &like, off()).expect("it saves");
+    host.use_level("Rows", &reef, &like, off().as_ref()).expect("it saves");
     assert_eq!((level(&reef), level(&tide), shown()), (like.clone(), like, [0, 0]));
     assert!(scene.file(Place::Config, FILE).contains("[[preview.layouts]]"));
     let folder = Item { kind: "folder".to_string(), ..tide.clone() };
     assert_eq!(level(&folder), Level::All);
-    host.use_level(&reef, &Level::All, None).expect("it saves");
+    host.use_level("Rows", &reef, &Level::All, None).expect("it saves");
     assert_eq!((level(&tide), shown()), (Level::All, [1, 1]));
+}
+
+// spec: docs/specs/settings.md#5
+#[test]
+fn moved_rows_and_a_new_preview_can_be_undone() {
+    let config = format!(
+        "[preview]\nremember = \"1h\" # mine\noff = [\n  \"fake/x\", # slow\n]\n\n\
+         [[preview.layouts]]\nwhen = \"kind:folder\"\ntop = [] # none\n\n{ONE}"
+    );
+    let scene = Scene::new(&config, [fake("fake", &["reef"])]);
+    let (host, reef) = (&scene.host, item("reef"));
+    let [_, (like, _), _] = host.levels(&reef);
+    let rows = |text: &str| Arrangement { bottom: vec![text.to_string()], ..Default::default() };
+    let (one, two) = (rows("fake/about"), rows("fake/x"));
+    host.set_layout("Wide", &reef, &Level::All, Some(&one)).expect("it saves");
+    host.set_layout("Narrow", &reef, &Level::Item, Some(&two)).expect("it saves");
+    // The item lets go and the config takes over, in one step.
+    host.use_level("Alike", &reef, &like, Some(&two)).expect("it saves");
+    let text = scene.file(Place::Config, FILE);
+    for kept in ["remember = \"1h\" # mine", "when = \"kind:folder\"\ntop = [] # none"] {
+        assert!(text.contains(kept), "{text}");
+    }
+    for (what, then) in [
+        ("Alike", (Level::Item, two.clone())),
+        ("Narrow", (Level::All, one)),
+        ("Wide", (Level::All, rows_of(&config))),
+    ] {
+        assert_eq!(host.undo(false).expect("undo").as_deref(), Some(what));
+        assert_eq!(host.layout(&reef), then);
+    }
+    assert_eq!(scene.file(Place::Config, FILE), config);
+    for _ in 0..3 {
+        host.undo(true).expect("again");
+    }
+    assert_eq!(host.layout(&reef), (like, two));
+    // What somebody else said about the item since then stays.
+    host.set_layout("Mine", &reef, &Level::Item, Some(&rows("a"))).expect("it saves");
+    host.mark(&reef.id, |mark| mark.previews = Some(rows("b"))).expect("it saves");
+    assert!(host.undo(false).is_err());
+    assert_eq!(host.layout(&reef), (Level::Item, rows("b")));
+    assert_eq!(host.last_change().as_deref(), Some("Mine"));
+
+    let before = scene.file(Place::Config, FILE);
+    let values =
+        crate::plugin::values([("kind", "site"), ("title", "Logs"), ("site", "https://x.example")]);
+    crate::user_preview::add(host, &values).expect("it saves");
+    assert_eq!(host.config().previews.len(), 1);
+    assert_eq!(host.undo(false).expect("undo").as_deref(), Some("Add Logs"));
+    assert_eq!(scene.file(Place::Config, FILE), before);
+}
+
+fn rows_of(config: &str) -> Arrangement {
+    Config::parse(config, &crate::product::Product::BARE).expect("valid").preview.rows()
 }
 
 // spec: docs/specs/previews.md#1
@@ -780,7 +833,7 @@ fn an_old_config_has_a_way_out() {
     let name = scene.host.fresh_config().expect("it works");
     assert_eq!(name.as_deref(), Some("config.old-2.toml"));
     assert_eq!(scene.file(Place::Config, "config.old-2.toml"), old);
-    scene.host.set_config("look.size", &json!(20)).expect("settings work again");
+    scene.host.set("look.size", "look.size", &json!(20)).expect("settings work again");
 }
 
 // spec: docs/specs/actions.md#7
@@ -910,11 +963,11 @@ fn items_of_a_preview_are_real_ones() {
 fn a_plugin_that_is_off_does_nothing() {
     let (_, host) = desk();
     let tree = host.catalog().entries[0].item.clone();
-    host.set_config("off", &json!(["desk"])).expect("valid");
+    host.set("off", "off", &json!(["desk"])).expect("valid");
     assert!(host.catalog().entries.is_empty());
     assert!(host.actions(&tree).is_empty() && host.all_tabs(&tree).is_empty());
     assert!(host.plugins().any(|info| info.id == "desk"), "the settings still show it");
-    host.set_config("off", &json!([])).expect("valid");
+    host.set("off", "off", &json!([])).expect("valid");
     assert_eq!(names(&host), ["moon"]);
 }
 

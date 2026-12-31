@@ -72,7 +72,7 @@ impl Page {
         let id = info.id.clone();
         let turn = Rc::new(move |page: &mut Self, _: &mut Window, cx: &mut Context<Self>| {
             let what = format!("{id}: {}", if off { "on" } else { "off" });
-            let result = page.edits.adjust(&what, "off", |config| {
+            let result = page.host.adjust(&what, "off", |config| {
                 let mut all = config.off.clone();
                 all.retain(|have| *have != id);
                 if !off {

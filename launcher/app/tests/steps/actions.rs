@@ -90,7 +90,7 @@ rank = 7
         assert_eq!(action.confirm.as_deref(), Some("Really?"));
 
         // Without the action, its key does nothing.
-        ui.host.set_config("keys.f5", &"deploy".into()).expect("valid");
+        ui.host.set("keys.f5", "keys.f5", &"deploy".into()).expect("valid");
         ui.settle();
         if in_settings {
             ui.keys("cmd-backspace");

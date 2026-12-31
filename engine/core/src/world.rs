@@ -45,7 +45,7 @@ pub trait World: Send + Sync + 'static {
     }
 
     /// Read a file, change it and write it, while no other program does the
-    /// same. When `change` fails, the file stays as it is.
+    /// same. When `change` fails or changes nothing, nobody writes.
     fn change(
         &self,
         place: Place,
@@ -55,8 +55,12 @@ pub trait World: Send + Sync + 'static {
         if let Some(inner) = self.inner() {
             return inner.change(place, name, change);
         }
-        let text = change(self.read(place, name)?)?;
-        self.write(place, name, &text)
+        let old = self.read(place, name)?;
+        let text = change(old.clone())?;
+        match old.is_some_and(|old| old == text) {
+            true => Ok(()),
+            false => self.write(place, name, &text),
+        }
     }
 
     /// Copy a file as it is, also one that is no text. `false` when `to` is

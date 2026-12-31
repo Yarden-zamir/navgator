@@ -1,6 +1,6 @@
 //! What each command does.
 
-use super::{config, menu::is_about_items, settings, Job, Menu, Overlay, PaneId, Section, Shell};
+use super::{menu::is_about_items, settings, Job, Menu, Overlay, PaneId, Section, Shell};
 use crate::{
     choice::{self, Pick},
     list::{EditKind, Line},
@@ -10,6 +10,7 @@ use gpui::{Context, Window};
 use navgator_core::{
     command::Command, config::FILE, item::kind, plugin::Effect, problem::Problem, remote::Reply,
 };
+use serde_json::Value;
 
 impl Shell {
     pub fn run(&mut self, does: &Does, window: &mut Window, cx: &mut Context<Self>) {
@@ -270,10 +271,14 @@ impl Shell {
         }
     }
 
+    pub(super) fn set(&mut self, what: &str, path: &str, value: &Value, cx: &mut Context<Self>) {
+        self.check(self.host.set(what, path, value), cx);
+    }
+
     /// Open the config in the editor of the user. What they save there shows at
     /// once.
     fn open_config(&mut self, cx: &mut Context<Self>) {
-        if self.check(config::ensure(&self.host), cx) {
+        if self.check(self.host.ensure_config(), cx) {
             match settings::open_effect(&self.host, FILE) {
                 Some(effect) => self.perform(effect, cx),
                 None => self.say("There are no files here", cx),

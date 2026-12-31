@@ -56,13 +56,24 @@ pub fn set_path(text: &str, path: &str, value: &Value) -> Result<String, Problem
     apply_values(text, &values)
 }
 
+fn find<'a>(document: &'a DocumentMut, path: &[&str]) -> Option<&'a Item> {
+    path.iter().try_fold(document.as_item(), |table, key| table.get(*key))
+}
+
+/// It has a `[header]` of its own and is no value behind a `=`.
+pub fn is_section(text: &str, path: &str) -> Result<bool, Problem> {
+    let document = text.parse::<DocumentMut>().map_err(not_toml)?;
+    let found = find(&document, &path.split('.').collect::<Vec<_>>());
+    Ok(found.is_some_and(|item| item.is_table() || item.is_array_of_tables()))
+}
+
 /// The user wrote a comment at this value or table, which goes when it goes.
 pub fn has_comment(text: &str, path: &[&str]) -> Result<bool, Problem> {
     let document = text.parse::<DocumentMut>().map_err(not_toml)?;
     let Some((leaf, parents)) = path.split_last() else {
         return Ok(false);
     };
-    let parent = parents.iter().try_fold(document.as_item(), |table, key| table.get(*key));
+    let parent = find(&document, parents);
     let found = parent.and_then(Item::as_table_like).and_then(|table| table.get_key_value(leaf));
     let around = found.into_iter().flat_map(|(key, item)| {
         let value = item.as_value().map(toml_edit::Value::decor);

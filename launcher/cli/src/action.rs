@@ -168,7 +168,7 @@ fn go(
             return go(session, item, &whole, &next.values, false, turns + 1);
         }
         Some(Effect::Set { name, value }) => {
-            host.set_config(&format!("plugins.{}.{name}", action.plugin), &value)?;
+            host.set(&action.label, &format!("plugins.{}.{name}", action.plugin), &value)?;
         }
         Some(effect) => perform(effect)?,
         None => (),

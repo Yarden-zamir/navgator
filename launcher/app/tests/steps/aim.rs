@@ -118,7 +118,7 @@ pub fn changed_action_asks(ui: &mut Ui) {
     assert!(ui.toast().contains("changed"), "{}", ui.toast());
     // Other changes of the config leave a question alone.
     ui.keys("cmd-k enter");
-    ui.host.set_config("look.size", &15.into()).expect("it saves");
+    ui.host.set("look.size", "look.size", &15.into()).expect("it saves");
     ui.settle();
     assert_eq!(ui.above(), "confirm");
     ui.keys("enter");

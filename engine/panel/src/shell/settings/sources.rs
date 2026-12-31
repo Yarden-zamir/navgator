@@ -5,17 +5,17 @@ use super::{
     parts::{act, edit, entry_key, Group, Parts, Row},
     Page,
 };
-use crate::shell::{
-    config::{entries, Now},
-    form::{
-        schema::plans,
-        words::{count, join_list},
-    },
+use crate::shell::form::{
+    schema::plans,
+    words::{count, join_list},
 };
 use gpui::Context;
 use navgator_core::{
     catalog::Status,
-    config::Source,
+    config::{
+        change::{entries, Now},
+        Source,
+    },
     plugin::{Event, Suggestion, Values},
 };
 use serde_json::{json, Map, Value};

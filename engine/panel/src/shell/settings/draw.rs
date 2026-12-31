@@ -434,7 +434,7 @@ impl Page {
             let places = if command.place() == Where::List { WITH_THE_LIST } else { places };
             Button::of(command, Kind::Hint).within(places).label(label)
         });
-        let last = self.edits.last().map(|last| {
+        let last = self.host.last_change().map(|last| {
             let undo = Button::of(Command::Undo, Kind::Plain).within(places);
             h_flex()
                 .max_w(rems(20.))

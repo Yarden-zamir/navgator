@@ -166,11 +166,11 @@ impl PreviewPane {
         let said = format!("{} moved", self.title_of(key));
         // The page shows the order of the config, the tabs that of the screen.
         let seen = if ask { self.shown() } else { Vec::new() };
-        let moved = rows::shift(&self.host, item, key, to, &seen);
+        let moved = rows::shift(&self.host, &said, item, key, to, &seen);
         self.rows_changed(cx);
         if let Some(moved) = self.tried(moved, cx) {
             if ask && moved.now != moved.before {
-                cx.emit(PreviewEvent::Moved(moved, said));
+                cx.emit(PreviewEvent::Moved(moved));
             }
         }
     }
@@ -179,10 +179,10 @@ impl PreviewPane {
     pub fn hide_tab(&mut self, key: &str, cx: &mut Context<Self>) {
         let Some(item) = &self.item else { return };
         let said = format!("{} is off", self.title_of(key));
-        let moved = rows::switch(&self.host, item, key, false);
+        let moved = rows::switch(&self.host, &said, item, key, false);
         self.rows_changed(cx);
         if let Some(moved) = self.tried(moved, cx) {
-            cx.emit(PreviewEvent::Moved(moved, said));
+            cx.emit(PreviewEvent::Moved(moved));
         }
     }
 
@@ -209,7 +209,8 @@ impl PreviewPane {
             }
             Does::Switch(key) => {
                 let on = offer.place == Place::Off;
-                self.tried(rows::switch(&self.host, item, key, on), cx);
+                let what = format!("{} is {}", offer.title, if on { "on" } else { "off" });
+                self.tried(rows::switch(&self.host, &what, item, key, on), cx);
                 self.stay_on(key);
                 self.rows_changed(cx);
             }
@@ -217,8 +218,9 @@ impl PreviewPane {
             Does::Level(level, _) => {
                 let (now, rows) = self.host.layout(item);
                 // A closer level starts with what shows now.
-                let rows = (*level < now).then_some(rows);
-                self.tried(self.host.use_level(item, level, rows), cx);
+                let rows = (*level < now).then_some(&rows);
+                let what = format!("Rows of previews for: {}", offer.title);
+                self.tried(self.host.use_level(&what, item, level, rows), cx);
                 self.rows_changed(cx);
             }
         }

@@ -124,6 +124,20 @@ fn config_edits_preserve_comments_and_defaults() {
     h.ok("config set look.size 14");
     let before = h.read(CONFIG);
     assert!(before.contains("14 # keep"), "{before}");
+    // A default needs no words.
+    for (set, has) in [
+        ("look.density roomy", true),
+        ("look.density normal", false),
+        ("list.group true", true),
+        ("list.group false", false),
+    ] {
+        h.ok(&format!("config set {set}"));
+        let (path, value) = set.split_once(' ').unwrap();
+        assert_eq!(h.json(&format!("config get {path}")).to_string().trim_matches('"'), value);
+        let name = path.split_once('.').unwrap().1;
+        assert_eq!(h.read(CONFIG).contains(name), has, "{set}");
+    }
+    assert_eq!(before, h.read(CONFIG));
     h.fails("config set look.density unknown");
     h.fails("source remove 0");
     assert_eq!(before, h.read(CONFIG));
@@ -138,6 +152,30 @@ fn config_edits_preserve_comments_and_defaults() {
         h.ok("rule remove 1");
     }
     assert_eq!(h.json("rule list"), json!([]));
+    // Each comment stays with its row, whichever way the rows are written.
+    let tables = "[[rules]] # one\nwhen = \"#a\"\nhide = true # why\n\n# two\n[[rules]]\nwhen = \"#b\"\nhide = true\n";
+    let inline = "rules = [\n  { when = \"#a\", hide = true }, # why\n  # two\n  { when = \"#b\", hide = true },\n]\n";
+    for text in [tables, inline] {
+        h.write(CONFIG, text);
+        h.ok("rule add '#c' boost=2 tags='[\"x\"]'");
+        let more = h.read(CONFIG);
+        assert!(more.contains("# why") && more.contains("# two"), "{more}");
+        assert_eq!(h.json("rule list")[2]["tags"], json!(["x"]));
+        h.ok("rule remove 1");
+        let less = h.read(CONFIG);
+        assert!(!less.contains("# why") && less.contains("# two"), "{less}");
+        h.ok("rule remove 2");
+        assert_eq!(h.json("rule list").as_array().unwrap().len(), 1);
+    }
+    for (args, says) in [
+        ("config set look.size.x 1", "expected a table in key path"),
+        ("config set look..size 1", "empty key"),
+        ("config set rules 1", ""),
+    ] {
+        h.write(CONFIG, "[look]\nsize = 12\n");
+        assert!(h.fails(args).contains(says), "{args}");
+    }
+    assert!(h.fails("config set look 1").contains("cannot replace a whole table"));
     // Tables in one line, too.
     h.write(CONFIG, "sources = []\nplugins = {}\nlook = { theme = \"quiet\", size = 12 } # keep\n");
     h.ok("config set look.theme console");

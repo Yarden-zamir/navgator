@@ -2,7 +2,6 @@
 
 mod cards;
 mod commands;
-mod config;
 mod context;
 mod create;
 mod draw;
@@ -34,7 +33,6 @@ use crate::{
     theme::{self, Palette},
     ui::{Metrics, Ui},
 };
-use config::Edits;
 use gpui::{
     prelude::*, Context, Entity, FocusHandle, Pixels, ScrollHandle, Subscription, Task, Window,
 };
@@ -177,7 +175,6 @@ pub struct Shell {
     /// The chosen theme that is not there, as the user knows by now.
     lost_theme: Option<String>,
     /// Every change of a setting, to take it back.
-    edits: Edits,
     /// What the settings page knew last.
     known: settings::Shared,
     /// The settings, while a dialog that they opened is above them.
@@ -284,7 +281,6 @@ impl Shell {
             saved,
             themes: settings::Themes::default(),
             lost_theme: None,
-            edits: Edits::new(Arc::clone(&host)),
             known: settings::Shared::default(),
             behind: None,
             root: cx.focus_handle(),
@@ -505,10 +501,10 @@ impl Shell {
 
     pub fn open_settings(&mut self, section: Section, window: &mut Window, cx: &mut Context<Self>) {
         let page = self.settings().unwrap_or_else(|| {
-            let (host, edits) = (Arc::clone(&self.host), self.edits.clone());
+            let host = Arc::clone(&self.host);
             let (themes, zoom) = (self.themes.clone(), self.saved.zoom);
             let known = settings::Shared::clone(&self.known);
-            let page = cx.new(|cx| Page::new(host, edits, known, themes, zoom, window, cx));
+            let page = cx.new(|cx| Page::new(host, known, themes, zoom, window, cx));
             cx.subscribe_in(&page, window, |this, _, event, window, cx| match event {
                 SettingsEvent::Do(effect) => this.perform(effect.clone(), cx),
                 SettingsEvent::Say(text) => this.say(text.clone(), cx),

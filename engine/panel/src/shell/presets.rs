@@ -38,7 +38,7 @@ impl Shell {
         let infos = self.host.plugins().collect::<Vec<_>>();
         let what = format!("Preset: {}", preset.name);
         let product = self.host.world().product();
-        let result = self.edits.rewrite(&what, |text| preset.apply(text, &infos, product));
+        let result = self.host.rewrite(&what, |text| preset.apply(text, &infos, product));
         if self.check(result, cx) {
             self.close(window, cx);
             self.say(format!("{} · change it any time with >preset", preset.name), cx);
@@ -80,7 +80,7 @@ impl Shell {
         self.close(window, cx);
         let key = chord.to_string();
         let what = format!("{} in every app", chord.signs());
-        let result = self.edits.adjust(&what, "shortcuts", |config| {
+        let result = self.host.adjust(&what, "shortcuts", |config| {
             let mut all = config.shortcuts.clone();
             all.insert(key.clone(), Shortcut::Run(doing.clone()));
             Ok(json!(all))

@@ -1,83 +1,77 @@
 use crate::{Result, Said};
 use navgator_core::{
-    config::{Config, FILE},
+    config::{
+        change::{self, with_value, Now},
+        Config, FILE,
+    },
+    edit::{is_section, toml_to_json},
     host::start_over,
     problem::Problem,
     world::{Place, World},
 };
 use navgator_mac::world::Mac;
 use navgator_product::PRODUCT;
-use serde_json::Value as Json;
-use toml_edit::{Array, ArrayOfTables, DocumentMut, Item, Table, TableLike, Value};
+use serde_json::{json, Map, Value};
 
-fn value(s: &str) -> Value {
-    s.parse::<Value>().unwrap_or_else(|_| Value::from(s))
+/// What TOML makes of a word, or the word itself.
+fn value(word: &str) -> Value {
+    let list = toml_to_json(&format!("list = [{word}]")).ok();
+    let list = list.and_then(|mut all| all["list"].as_array_mut().map(std::mem::take));
+    match list.as_deref() {
+        // JSON has no word for a date.
+        Some([one]) if one.get("$__toml_private_datetime").is_none() && !one.is_null() => {
+            one.clone()
+        }
+        _ => json!(word),
+    }
 }
 
-fn set(doc: &mut DocumentMut, key: &str, mut v: Value) -> Result<()> {
+fn set(text: &str, key: &str, word: &str) -> Result<String> {
     if key.split('.').any(str::is_empty) {
         return Err("empty key".into());
     }
-    let mut table: &mut dyn TableLike = doc.as_table_mut();
-    let (parents, last) = key.rsplit_once('.').map_or(("", key), |(parents, last)| (parents, last));
-    for part in parents.split('.').filter(|part| !part.is_empty()) {
-        let entry = table.entry(part).or_insert(Item::Table(Table::new()));
-        table = entry.as_table_like_mut().ok_or("expected a table in key path")?;
+    let values = toml_to_json(text)?;
+    let mut table = Some(&values);
+    for part in key.split('.') {
+        if table.is_some_and(|table| !table.is_object()) {
+            return Err("expected a table in key path".into());
+        }
+        table = table.and_then(|table| table.get(part));
     }
-    if let Some(old) = table.get(last) {
-        let old = old.as_value().ok_or("cannot replace a whole table")?;
-        *v.decor_mut() = old.decor().clone();
+    if is_section(text, key)? {
+        return Err("cannot replace a whole table".into());
     }
-    table.insert(last, Item::Value(v));
-    Ok(())
+    Ok(with_value(text, key, &value(word), &PRODUCT)?)
 }
 
-fn edit(doc: &mut DocumentMut, key: &str, op: &str, args: &[String]) -> Result<()> {
-    if !doc.contains_key(key) {
-        let mut defaults = PRODUCT.defaults.parse::<DocumentMut>()?;
-        doc[key] =
-            defaults.remove(key).unwrap_or_else(|| Item::ArrayOfTables(ArrayOfTables::new()));
-    }
-    let section = &mut doc[key];
+fn edit(now: &mut Now, key: &str, op: &str, args: &[String]) -> Result<()> {
+    let rows = now.list(key)?;
     match (op, args) {
         ("add", [first, rest @ ..]) => {
-            let mut row = Table::new();
             let name = match key {
                 "sources" => "plugin",
                 "rules" => "when",
                 _ => "id",
             };
-            row.insert(name, toml_edit::value(first.as_str()));
+            let mut row = Map::from_iter([(name.to_string(), json!(first))]);
             for arg in rest {
                 let (k, v) = arg.split_once('=').ok_or("expected key=value")?;
                 if k.is_empty() || row.contains_key(k) {
                     return Err(format!("invalid or duplicate key {k}").into());
                 }
-                row.insert(k, Item::Value(value(v)));
+                row.insert(k.to_string(), value(v));
             }
             if key == "rules" && rest.is_empty() {
                 return Err("specify a rule effect such as hide=true".into());
             }
-            match section.as_array_of_tables_mut() {
-                Some(rows) => rows.push(row),
-                None => {
-                    let rows = section.as_array_mut().ok_or("expected an array")?;
-                    rows.push(row.into_inline_table())
-                }
-            }
+            rows.push(row.into());
         }
         ("remove", [index]) => {
             let i = index.parse::<usize>()?.checked_sub(1).ok_or("positions start at 1")?;
-            let array = section.as_array().map(Array::len);
-            let count = section.as_array_of_tables().map(ArrayOfTables::len).or(array);
-            if i >= count.ok_or("expected an array")? {
+            if i >= rows.len() {
                 return Err("position out of range".into());
             }
-            match section.as_array_of_tables_mut() {
-                Some(rows) if rows.len() == 1 => *section = toml_edit::value(Array::new()),
-                Some(rows) => drop(rows.remove(i)),
-                None => drop(section.as_array_mut().map(|rows| rows.remove(i))),
-            }
+            rows.remove(i);
         }
         _ => return Err("use list, add NAME [key=value ...], or remove POSITION (from 1)".into()),
     }
@@ -109,34 +103,25 @@ pub fn command(mac: &Mac, cmd: &str, args: &[String]) -> Said {
         _ => (),
     }
     // From what is saved now: another program can change the config too.
-    mac.change(Place::Config, FILE, &mut |text| {
-        let text = text.unwrap_or_default();
-        Config::parse(&text, &PRODUCT)?;
-        changed(&text, cmd, &key, op, args).map_err(|e| Problem::new(e.to_string()))
-    })?;
+    let said = |error: Box<dyn std::error::Error>| Problem::new(error.to_string());
+    match (cmd, args) {
+        ("config", [path, word]) => {
+            change::rewrite(mac, |text| set(text, path, word).map_err(said))?;
+        }
+        _ => drop(change::edit(mac, |now| edit(now, &key, op, args).map_err(said))?),
+    }
     Ok(None)
 }
 
 /// The value at a path such as `sources.0.path`.
-fn at<'a>(data: &'a Json, path: &str) -> Result<&'a Json> {
+fn at<'a>(data: &'a Value, path: &str) -> Result<&'a Value> {
     let mut node = data;
     for part in path.split('.') {
         let next = match node {
-            Json::Array(rows) => rows.get(part.parse::<usize>()?),
+            Value::Array(rows) => rows.get(part.parse::<usize>()?),
             _ => node.get(part),
         };
         node = next.ok_or_else(|| format!("no config key {path}"))?;
     }
     Ok(node)
-}
-
-fn changed(text: &str, cmd: &str, key: &str, op: &str, args: &[String]) -> Result<String> {
-    let mut doc = text.parse::<DocumentMut>()?;
-    match (cmd, args) {
-        ("config", [path, v]) => set(&mut doc, path, value(v))?,
-        _ => edit(&mut doc, key, op, args)?,
-    }
-    let text = doc.to_string();
-    Config::parse(&text, &PRODUCT)?;
-    Ok(text)
 }
