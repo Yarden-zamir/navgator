@@ -8,7 +8,7 @@ use super::{
     said::Said,
 };
 use navgator_core::{
-    item::{Icon, Item, ItemId},
+    item::{Icon, Item},
     plugin::{Action, Cancel, Effect, Field, FieldKind, Outcome, Sink, Step, Suggestion, Values},
     problem::Problem,
 };
@@ -115,7 +115,7 @@ pub fn run(
             Ok(Outcome::default().then(match hand_over(git::WORKTREE, git::BRANCH, branch) {
                 // The worktree is for the repo, whatever this began with.
                 Effect::Action(action) => {
-                    let on = ItemId::new(format!("git:github.com/{}", full.to_lowercase()));
+                    let on = format!("git:github.com/{}", full.to_lowercase()).into();
                     Effect::Action(Box::new(Action { on: Some(on), ..*action }))
                 }
                 effect => effect,

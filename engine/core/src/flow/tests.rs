@@ -34,7 +34,7 @@ impl Plugin for Desk {
     fn scan(&self, _: &Scan, sink: Sink<Batch>) {
         let moon = Item {
             path: Some("/c/moon".to_string()),
-            same_as: vec!["git:x/moon".to_string()],
+            same_as: vec!["git:x/moon".into()],
             ..Item::new(ItemId::path("/c/moon"), "worktree", "moon")
         };
         sink.put(Batch::Put(vec![moon]));
@@ -75,7 +75,7 @@ struct Scene {
 
 /// It hangs on something that is not here, so it can only get a folder.
 fn pull(name: &str) -> Item {
-    Item { on: vec!["branch:gone".to_string()], ..Item::new(ItemId::new("pull:1"), "pull", name) }
+    Item { on: vec!["branch:gone".into()], ..Item::new(ItemId::new("pull:1"), "pull", name) }
 }
 
 impl Scene {
@@ -334,7 +334,7 @@ fn one_action_hands_over_to_another() {
     let mut flow = run(scene.job(pull("moon tide"), "plain"));
     let mut short = next(&mut flow, hands_over("plain"));
     assert_eq!(flow.hand_over(&scene.host, &short).expect("offered").name(), "moon tide");
-    short.on = Some(ItemId::new("git:x/moon"));
+    short.on = Some(ItemId::new("git:x/moon").into());
     assert_eq!(flow.hand_over(&scene.host, &short).expect("offered").name(), "moon");
     let odd = Action::new("odd", "Odd", "").of("desk");
     let problem = flow.hand_over(&scene.host, &odd).expect_err("nobody offers it");

@@ -48,6 +48,53 @@ impl fmt::Display for ItemId {
     }
 }
 
+/// What a thing is called wherever it comes from: its id, a name that its
+/// sources share, such as `git:github.com/owner/name`, or a `path:`. Only
+/// [`crate::catalog::Catalog::named`] tells which item it is, so a name is
+/// never an id.
+#[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(transparent)]
+pub struct Name(Arc<str>);
+
+impl Name {
+    /// Something in this folder, or in the nearest one above that is an item.
+    pub fn path(path: &str) -> Self {
+        ItemId::path(path).into()
+    }
+}
+
+impl std::ops::Deref for Name {
+    type Target = str;
+
+    fn deref(&self) -> &str {
+        &self.0
+    }
+}
+
+impl From<ItemId> for Name {
+    fn from(id: ItemId) -> Self {
+        Self(id.0)
+    }
+}
+
+impl From<String> for Name {
+    fn from(text: String) -> Self {
+        Self(text.into())
+    }
+}
+
+impl From<&str> for Name {
+    fn from(text: &str) -> Self {
+        Self(text.into())
+    }
+}
+
+impl PartialEq<&str> for Name {
+    fn eq(&self, text: &&str) -> bool {
+        *self.0 == **text
+    }
+}
+
 /// The kinds that the engine treats in a way of their own. Every plugin brings
 /// more, and says what they are with a [`crate::plugin::Kind`].
 pub mod kind {
@@ -212,15 +259,16 @@ pub struct Item {
     /// `git:github.com/owner/name`. Items that share one become one item; the
     /// one with the lowest tier keeps its id and the others fill its gaps.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub same_as: Vec<String>,
+    pub same_as: Vec<Name>,
     /// What it hangs on when `parent` is not there, the best first: an id or
     /// one of the names of `same_as`. A `path:` also means the nearest item
-    /// above that place. So a plugin needs to know no other one.
+    /// above that place. So a plugin needs to know no other one. The first is
+    /// its home, see [`Self::home`]; it is empty for what has none.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub on: Vec<String>,
+    pub on: Vec<Name>,
     /// Other things that it is about, named the same way. Both show each other.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub links: Vec<String>,
+    pub links: Vec<Name>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub state: Option<State>,
     /// One side of what it hangs on, such as the pull request of a worktree. It
@@ -250,6 +298,12 @@ impl Item {
 
     pub fn new(id: ItemId, kind: &str, name: impl Into<String>) -> Self {
         Self { id, kind: kind.to_string(), name: name.into(), ..Self::default() }
+    }
+
+    /// What it lives in, such as the worktree of a pull request. An issue only
+    /// hangs on its repo and has none.
+    pub fn home(&self) -> Option<&Name> {
+        self.on.first().filter(|name| !name.is_empty())
     }
 
     pub fn fact(&self, key: &str) -> Option<&str> {
@@ -314,7 +368,7 @@ impl Item {
 }
 
 /// Add what is not there yet.
-pub(crate) fn add_new(all: &mut Vec<String>, more: &[String]) {
+pub(crate) fn add_new<T: Clone + PartialEq>(all: &mut Vec<T>, more: &[T]) {
     for one in more {
         if !all.contains(one) {
             all.push(one.clone());

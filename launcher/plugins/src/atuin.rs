@@ -140,7 +140,7 @@ impl Thread {
         item.created = self.started_at.as_deref().and_then(time);
         item.tier = Tier::Mine;
         if let Some(folder) = &self.cwd {
-            item.on = vec![format!("path:{folder}")];
+            item.on = vec![format!("path:{folder}").into()];
             item.facts.insert("folder".to_string(), folder.clone());
         }
         let count = self.message_count.map(|count| count.to_string());
@@ -175,7 +175,7 @@ impl Line {
         item.changed = time(&self.timestamp);
         item.aside = true;
         item.tier = Tier::Ours;
-        item.on = vec![format!("path:{}", self.cwd)];
+        item.on = vec![format!("path:{}", self.cwd).into()];
         item.about = Some(format!("in {}", paths::show(self.cwd.as_ref())));
         let seconds = self.duration_ns / 1_000_000_000;
         for (key, value) in [

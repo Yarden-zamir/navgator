@@ -277,13 +277,10 @@ impl Flow {
         if self.job.turn == TURNS {
             return Err(cannot("These actions hand over to each other without an end."));
         }
-        let catalog = host.catalog();
-        let on = next.on.as_ref().and_then(|on| catalog.named(on.as_str()));
-        let on = on.map(|on| Arc::new(catalog.entries[on].item.clone()));
-        let item = on.or_else(|| self.job.item.clone());
-        let action = host.complete(item.as_deref(), next);
+        let whole = host.complete(self.job.item.clone(), next);
+        let (action, item) = whole.ok_or_else(|| cannot("No plugin offers it for this item."))?;
         Ok(Job {
-            action: action.ok_or_else(|| cannot("No plugin offers it for this item."))?,
+            action,
             item,
             values: next.values.clone(),
             caller: self.job.caller,

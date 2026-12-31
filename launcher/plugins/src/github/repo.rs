@@ -178,7 +178,7 @@ impl Repo {
 fn item(full: &str, kind: &str, name: &str) -> Item {
     Item {
         url: Some(page(full)),
-        same_as: vec![format!("git:github.com/{full}").to_lowercase()],
+        same_as: vec![format!("git:github.com/{full}").to_lowercase().into()],
         ..Item::new(id(full), kind, name)
     }
 }
@@ -299,7 +299,7 @@ mod tests {
         ] {
             let mut item = Item::new(ItemId::path("/x"), kind, "x");
             item.url = Some(url.to_string());
-            item.same_as = vec![same.to_string()];
+            item.same_as = vec![same.into()];
             assert_eq!(&Spot::of(&item), spot, "{kind} {url}{same}");
         }
     }

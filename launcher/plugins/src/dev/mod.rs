@@ -61,7 +61,7 @@ fn item_of(port: u16, folder: &Path) -> Item {
     item.url = Some(url.clone());
     // It runs on this Mac, in a folder of the user.
     item.site = Some(Site { url, trusted: true });
-    item.on = vec![format!("path:{}", folder.display())];
+    item.on = vec![format!("path:{}", folder.display()).into()];
     item.about = Some(format!("Runs in {}", paths::show(folder)));
     item.facts.insert("port".to_string(), port.to_string());
     item.state = Some(State { tone: Tone::Good, text: "running".to_string() });

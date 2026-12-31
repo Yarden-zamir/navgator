@@ -11,7 +11,7 @@
 use crate::{
     command::Command,
     doc::Doc,
-    item::{Icon, Item, ItemId},
+    item::{Icon, Item, ItemId, Name},
     name::ActionName,
     popup,
     problem::Problem,
@@ -355,7 +355,7 @@ pub struct Action {
     pub hint: String,
     /// Run it for this item instead. The host fills it in.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub on: Option<ItemId>,
+    pub on: Option<Name>,
     /// Run this one first, for what it needs. The host fills it in.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub via: Option<Box<Action>>,
