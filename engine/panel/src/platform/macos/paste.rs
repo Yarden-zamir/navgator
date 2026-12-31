@@ -4,12 +4,7 @@
 
 use super::panel;
 use navgator_core::{plugin::Hand, problem::Problem};
-use navgator_mac::access;
-use objc2::{rc::autoreleasepool, runtime::ProtocolObject};
-use objc2_app_kit::{
-    NSPasteboard, NSPasteboardTypePNG, NSPasteboardTypeString, NSPasteboardWriting,
-};
-use objc2_foundation::{NSArray, NSData, NSString, NSURL};
+use navgator_mac::{access, board};
 use std::{
     ffi::c_void,
     ptr, thread,
@@ -36,7 +31,7 @@ extern "C" {
 /// Put it on the clipboard. With `paste`, press Cmd+V for the user as soon as
 /// the panel is gone. Without the permission it stays a copy, and says so.
 pub fn hand(what: &Hand, paste: bool) -> Result<String, Problem> {
-    write(what)?;
+    board::write(what)?;
     if !paste {
         return Ok("Copied".to_string());
     }
@@ -63,54 +58,6 @@ pub fn hand(what: &Hand, paste: bool) -> Result<String, Problem> {
         press_paste();
     });
     Ok(String::new())
-}
-
-fn write(what: &Hand) -> Result<(), Problem> {
-    let refused = || Problem::new("macOS did not take it for the clipboard").try_again();
-    autoreleasepool(|_| {
-        let board = NSPasteboard::generalPasteboard();
-        let done = match what {
-            Hand::Text(text) => {
-                board.clearContents();
-                // SAFETY: the type is a constant of AppKit.
-                board
-                    .setString_forType(&NSString::from_str(text), unsafe { NSPasteboardTypeString })
-            }
-            Hand::Secret(text) => {
-                board.clearContents();
-                let mark = NSString::from_str("org.nspasteboard.ConcealedType");
-                board.setString_forType(&NSString::from_str(""), &mark);
-                // SAFETY: the type is a constant of AppKit.
-                board
-                    .setString_forType(&NSString::from_str(text), unsafe { NSPasteboardTypeString })
-            }
-            Hand::Files(paths) => {
-                let gone = paths.iter().find(|path| !std::path::Path::new(path).exists());
-                if let Some(gone) = gone {
-                    return Err(Problem::new("The file is gone").because(gone));
-                }
-                let urls = paths
-                    .iter()
-                    .map(|path| {
-                        let url = NSURL::fileURLWithPath(&NSString::from_str(path));
-                        ProtocolObject::<dyn NSPasteboardWriting>::from_retained(url)
-                    })
-                    .collect::<Vec<_>>();
-                board.clearContents();
-                board.writeObjects(&NSArray::from_retained_slice(&urls))
-            }
-            Hand::Picture(path) => {
-                let bytes = std::fs::read(path)
-                    .map_err(|error| Problem::new("The picture is gone").because(error))?;
-                board.clearContents();
-                // SAFETY: the type is a constant of AppKit.
-                board.setData_forType(Some(&NSData::with_bytes(&bytes)), unsafe {
-                    NSPasteboardTypePNG
-                })
-            }
-        };
-        done.then_some(()).ok_or_else(refused)
-    })
 }
 
 fn press_paste() {

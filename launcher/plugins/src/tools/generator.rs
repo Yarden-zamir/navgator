@@ -8,6 +8,7 @@ use navgator_core::{
         Action, Batch, Effect, Hand, Info, Kind, Outcome, Plugin, Scan, Sink, Step, Tab, Values,
     },
     problem::Problem,
+    secret::Secret,
     sync::Held,
 };
 use schemars::JsonSchema;
@@ -177,7 +178,7 @@ impl Plugin for Generator {
         let settings = self.settings.held().clone();
         let text = make(item.and_then(what).unwrap_or_default(), &settings);
         sink.finish(text.map(|text| {
-            let what = Hand::Secret(text);
+            let what = Hand::Secret(Secret::new(text));
             Outcome::default().then(Effect::Hand { what, paste: action == "paste" })
         }));
     }

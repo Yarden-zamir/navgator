@@ -3,6 +3,7 @@
 
 pub mod access;
 pub mod address;
+pub mod board;
 pub mod bundles;
 pub mod external;
 pub mod hear;

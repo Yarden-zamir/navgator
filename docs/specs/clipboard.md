@@ -23,3 +23,4 @@ What the user copied, found like everything else.
 11. To turn it off deletes what was kept.
 12. Nothing of a clip is in the cache: no text, name, address, color or picture, also not in what another plugin shows of it. What an older version left there goes at the start.
 13. A clip that is forgotten or too old is gone from the store too, with its picture, its text and its color, and nothing says that it was used. An old one goes also when nobody copies anything new.
+14. A new password, and every other secret that navgator makes, goes to the clipboard with the mark that keeps it out of clipboard histories (`org.nspasteboard.ConcealedType`), from the app and from the command line. No log can have it.

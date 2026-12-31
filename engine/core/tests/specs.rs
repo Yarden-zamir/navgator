@@ -229,8 +229,7 @@ const FINE: &[(&str, &str)] = &[
     ("engine/mac/src/icons/project.rs", "github"),
     ("engine/mac/src/icons/project.rs", "checkouts"),
     ("engine/mac/src/icons/fetch.rs", "github"),
-    // The clipboard of macOS, for a paste.
-    ("engine/panel/src/platform/macos/paste.rs", "clipboard"),
+    ("engine/mac/src/board.rs", "clipboard"),
     // A path is short from the top of its project on.
     ("engine/mac/src/paths.rs", "git"),
 ];

@@ -4,33 +4,31 @@ use navgator_core::{
     item::Item,
     plugin::{Action, Effect, Event, Hand, Outcome, Step, Values},
 };
-use std::{
-    ffi::OsString,
-    io::Write,
-    process::{Command, Stdio},
-    sync::mpsc,
-};
+use navgator_mac::board;
+use std::{collections::BTreeMap, ffi::OsString, process::Command, sync::mpsc};
 
-/// Give the text to the clipboard.
-fn copy(text: &str) -> Result<()> {
-    let mut child = Command::new("pbcopy").stdin(Stdio::piped()).spawn()?;
-    let sent = child.stdin.take().unwrap().write_all(text.as_bytes());
-    let status = child.wait()?;
-    sent?;
-    if !status.success() {
-        return Err(format!("pbcopy failed ({status})").into());
-    }
-    Ok(())
+/// Give it to the clipboard. A test has a file for it, because nobody may touch
+/// the clipboard of the user.
+fn copy(what: &Hand) -> Result<()> {
+    let Some(file) = std::env::var_os("NAVGATOR_CLIPBOARD") else {
+        return Ok(board::write(what)?);
+    };
+    let texts = board::texts(what).into_iter().collect::<BTreeMap<_, _>>();
+    Ok(std::fs::write(file, serde_json::to_string(&texts)?)?)
 }
 
 fn perform(effect: Effect) -> Result<()> {
     let (program, args, folder) = match effect {
-        Effect::Copy(text) => return copy(&text),
-        // There is no app behind a terminal, so nothing is pasted.
-        Effect::Hand {
-            what: Hand::Text(text) | Hand::Secret(text) | Hand::Picture(text), ..
-        } => return copy(&text),
-        Effect::Hand { what: Hand::Files(paths), .. } => return copy(&paths.join("\n")),
+        Effect::Copy(text) => return copy(&Hand::Text(text)),
+        // There is no app behind a terminal, so nothing is pasted, and a file
+        // is its path.
+        Effect::Hand { what, .. } => {
+            return copy(&match what {
+                Hand::Files(paths) => Hand::Text(paths.join("\n")),
+                Hand::Picture(path) => Hand::Text(path),
+                text => text,
+            })
+        }
         Effect::OpenUrl(url) => ("open".into(), vec!["--".to_string(), url], None),
         Effect::Launch { program, args, folder } => (program.into(), args, folder),
         Effect::Terminal { program, args, folder } => {

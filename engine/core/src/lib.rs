@@ -26,6 +26,7 @@ pub mod query;
 mod rank;
 pub mod rebind;
 pub mod remote;
+pub mod secret;
 pub mod starter;
 pub mod sync;
 pub mod theme;

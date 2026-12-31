@@ -14,6 +14,7 @@ use crate::{
     item::{Icon, Item, ItemId},
     popup,
     problem::Problem,
+    secret::Secret,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -658,7 +659,7 @@ pub enum Effect {
 pub enum Hand {
     Text(String),
     /// A text that no clipboard history may keep.
-    Secret(String),
+    Secret(Secret),
     /// These files themselves, by their paths.
     Files(Vec<String>),
     /// The picture in this PNG file, not the file.
