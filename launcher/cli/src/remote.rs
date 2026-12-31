@@ -1,4 +1,4 @@
-use crate::Said;
+use crate::{shown, Said};
 use navgator_core::{
     remote::{Reply, Request, SOCKET},
     world::Place,
@@ -18,7 +18,7 @@ pub fn send(mac: &Mac, request: Request) -> Said {
     let reply = ask(stream, &path, &request, None)?;
     match (request, reply) {
         (Request::Pick { .. }, Reply::Picked(path)) | (Request::Make { .. }, Reply::Made(path)) => {
-            Ok(Some(path))
+            Ok(Some(shown::exact(path)))
         }
         (Request::Open { .. }, Reply::Opened) => Ok(None),
         (_, Reply::Cancelled) => std::process::exit(130),
