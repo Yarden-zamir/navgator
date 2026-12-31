@@ -162,9 +162,9 @@ impl Clipboard {
         let folder = store::folder(world.folder(Place::User));
         Self {
             texts: Texts::new(folder.clone()),
+            swatches: folder.join(store::SWATCHES),
             world: Arc::downgrade(world),
             folder,
-            swatches: world.folder(Place::Cache).join("swatches"),
             store: Shared::default(),
             limits: Arc::default(),
             news: OnceLock::new(),
@@ -492,6 +492,13 @@ impl Plugin for Clipboard {
             return sink.done(Ok(()));
         }
         let result = self.world().and_then(|world| {
+            // Older versions had the colors in the cache.
+            let _ = std::fs::remove_dir_all(world.folder(Place::Cache).join(store::SWATCHES));
+            let limits = *lock(&self.limits);
+            // Also when nobody copies anything, an old one goes in time.
+            if with(&self.store, &*world, |store| Ok(store.is_due(world.now(), limits)))? {
+                change(&self.store, &*world, &self.folder, limits, |_| Ok(()))?;
+            }
             with(&self.store, &*world, |store| Ok((store.clips.clone(), store.paused)))
         });
         sink.done(result.map(|(clips, paused)| {

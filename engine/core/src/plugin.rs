@@ -195,8 +195,10 @@ pub struct Info {
     /// and not only when the lists hold little.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub near: bool,
-    /// Its previews show what the user may want to forget again, such as
-    /// something copied. They are never kept on the disk.
+    /// Its items are what the user may want to forget again, such as something
+    /// copied. The host writes nothing of them to the disk: no list, and no
+    /// preview, also not one that another plugin has of them. So each start
+    /// asks the plugin again, which has to answer fast.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub private: bool,
     /// Its items are files, so it wants to hear when some of them change. All

@@ -193,9 +193,16 @@ impl Icons {
         cache: &Path,
         news: impl Fn() + Send + Sync + 'static,
     ) -> Arc<Self> {
-        let folder = cache.join("icons");
-        let old = folder.clone();
-        world.spawn(false, Box::new(move || forget_old(&old)));
+        let folder = cache.join("drawn");
+        // Older versions also kept small copies of the files of the user, under
+        // names that do not tell which.
+        let (own, before) = (folder.clone(), cache.join("icons"));
+        let work = move || {
+            // Without it, there is nothing to forget.
+            let _ = fs::remove_dir_all(before);
+            forget_old(&own);
+        };
+        world.spawn(false, Box::new(work));
         Arc::new(Self { world, folder, known: Mutex::default(), news: Box::new(news) })
     }
 
@@ -282,43 +289,29 @@ impl Icons {
     fn make(&self, want: &Want, px: u32) -> Option<Picture> {
         match want {
             Want::File(path) => match is_picture(path.extension()?) {
-                true => self.kept(path, LARGEST, px, picture::from_bytes),
-                false => self.system_icon(path, px),
+                true => shown(path, px, picture::from_bytes),
+                false => system_icon(path, px).map(|drawn| drawn.picture),
             },
             Want::Project(path) => {
                 let logo = project::find(path)?;
-                self.kept(&logo, project::LARGEST, px, |bytes, px| {
-                    picture::from_bytes(bytes, px).filter(|drawn| !drawn.is_banner)
+                self.once(&logo, px, || {
+                    let bytes = paths::read(&logo, project::LARGEST).ok()?;
+                    picture::from_bytes(&bytes, px).filter(|drawn| !drawn.is_banner)
                 })
             }
-            Want::App(app) => self.system_icon(&bundles::find(app)?, px),
+            Want::App(app) => {
+                let app = bundles::find(app)?;
+                self.once(&app, px, || system_icon(&app, px))
+            }
             Want::Url(_) | Want::Favicon(_) => self.web(want, px),
             Want::Photo(address) | Want::InText(address, _) => {
                 let Some(mut path) = photo_file(address) else { return self.web(want, px) };
                 if let Want::InText(_, folder) = want {
                     path = paths::inside(folder.as_ref()?, &path)?;
                 }
-                self.kept(&path, LARGEST, px, picture::photo)
+                shown(&path, px, picture::photo)
             }
         }
-    }
-
-    fn system_icon(&self, path: &Path, px: u32) -> Option<Picture> {
-        self.once(path, px, || {
-            let name = NSString::from_str(path.to_str()?);
-            picture::draw(&NSWorkspace::sharedWorkspace().iconForFile(&name), px)
-        })
-    }
-
-    /// The picture in a file of at most `most` bytes.
-    fn kept(
-        &self,
-        path: &Path,
-        most: u64,
-        px: u32,
-        draw: impl Fn(&[u8], u32) -> Option<Drawn>,
-    ) -> Option<Picture> {
-        self.once(path, px, || draw(&paths::read(path, most).ok()?, px))
     }
 
     /// Make the picture of a file once, and again when the file changes.
@@ -370,6 +363,17 @@ impl Icons {
         key.hash(&mut hash);
         self.folder.join(format!("{:016x}@{px}.png", hash.finish()))
     }
+}
+
+fn system_icon(path: &Path, px: u32) -> Option<Drawn> {
+    let name = NSString::from_str(path.to_str()?);
+    picture::draw(&NSWorkspace::sharedWorkspace().iconForFile(&name), px)
+}
+
+/// A file of the user. It can be private, such as a copied picture, and it can
+/// go. So no copy of it is kept, and the file itself is read again.
+fn shown(path: &Path, px: u32, draw: impl Fn(&[u8], u32) -> Option<Drawn>) -> Option<Picture> {
+    draw(&paths::read(path, LARGEST).ok()?, px).map(|drawn| drawn.picture)
 }
 
 /// The file has the size already, so nothing is too wide.

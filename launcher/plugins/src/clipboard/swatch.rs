@@ -8,9 +8,13 @@ use std::{
 const WIDTH: u32 = 160;
 const HEIGHT: u32 = 160;
 
+/// The color is in its name, so it is as private as the clip.
+pub fn name([r, g, b, a]: [u8; 4]) -> String {
+    format!("{r:02x}{g:02x}{b:02x}{a:02x}.png")
+}
+
 pub fn save(folder: &Path, color: [u8; 4]) -> io::Result<PathBuf> {
-    let [r, g, b, a] = color;
-    let path = folder.join(format!("{r:02x}{g:02x}{b:02x}{a:02x}.png"));
+    let path = folder.join(name(color));
     if !path.exists() {
         fs::create_dir_all(folder)?;
         fs::write(&path, png(color))?;

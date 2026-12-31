@@ -3,7 +3,11 @@
 
 // spec: docs/specs/freshness.md
 
-use super::{cache_name, marks::Kept, Change, Host};
+use super::{
+    cache_name,
+    marks::{space, Kept},
+    Change, Host,
+};
 use crate::{
     catalog::{self, Marks, Status},
     config::Source,
@@ -45,6 +49,9 @@ pub struct State {
     built: i64,
 }
 
+/// The folder of the lists in the cache.
+const ITEMS: &str = "items";
+
 /// So many previews keep their items in the catalog.
 const SEEN: usize = 40;
 
@@ -62,7 +69,9 @@ pub struct Found {
     /// When the last full look began.
     looked: i64,
     /// Shared, so that a new catalog can take them all in a moment.
-    items: BTreeMap<ItemId, Arc<Item>>,
+    pub(super) items: BTreeMap<ItemId, Arc<Item>>,
+    /// The spaces of the ids that it brought since the start.
+    pub(super) spaces: BTreeSet<String>,
     /// What that look has found so far.
     seen: HashSet<ItemId>,
     /// What it could not look into.
@@ -89,6 +98,12 @@ struct Live {
     items: BTreeMap<ItemId, (String, u64, Arc<Item>)>,
 }
 
+/// The start of a [`Snapshot`], to see whose it is.
+#[derive(Deserialize)]
+struct Whose {
+    source: Source,
+}
+
 /// The items of a source from the last time, in the cache.
 #[derive(Serialize, Deserialize)]
 struct Snapshot {
@@ -100,7 +115,7 @@ struct Snapshot {
 /// By what the entry says, so that it stays when others come and go.
 fn snapshot_name(source: &Source) -> String {
     let options = Value::Object(source.options.clone());
-    cache_name("items", &format!("{} {options} {}", source.plugin, source.name()))
+    cache_name(ITEMS, &format!("{} {options} {}", source.plugin, source.name()))
 }
 
 impl State {
@@ -138,6 +153,9 @@ impl Found {
             Batch::Put(items) => {
                 let mut changed = false;
                 for item in items {
+                    if let Some(space) = space(&item.id).filter(|one| !self.spaces.contains(*one)) {
+                        self.spaces.insert(space.to_string());
+                    }
                     if !partial {
                         self.seen.insert(item.id.clone());
                     }
@@ -168,6 +186,9 @@ impl Found {
 impl Host {
     /// A source with the items of the last time.
     pub(super) fn last_known(&self, number: u64, source: &Source) -> Found {
+        if self.is_private_plugin(&source.plugin) {
+            return Found { number, source: source.clone(), ..Found::default() };
+        }
         // A cache that cannot be read is no cache.
         let text = self.world.read(Place::Cache, &snapshot_name(source)).ok().flatten();
         let snapshot = text.and_then(|text| serde_json::from_str::<Snapshot>(&text).ok());
@@ -317,7 +338,9 @@ impl Host {
             }
         }
         // What a failed look did find is true all the same.
-        let save = done && std::mem::take(&mut found.unsaved);
+        let private = self.is_private_plugin(&found.source.plugin);
+        let complete = done && !partial && found.problem.is_none();
+        let save = done && std::mem::take(&mut found.unsaved) && !private;
         let snapshot = save.then(|| Snapshot {
             source: found.source.clone(),
             items: found.items.values().cloned().collect(),
@@ -329,6 +352,39 @@ impl Host {
         if let Some(snapshot) = snapshot {
             self.cache(&snapshot_name(&snapshot.source), &snapshot);
         }
+        if private && complete {
+            self.or_tell(self.forget_uses(number));
+        }
+    }
+
+    /// Whether a private plugin brought this item.
+    pub(super) fn is_private(&self, item: &Item) -> bool {
+        let state = self.state.held();
+        item.sources.iter().any(|name| {
+            let found = state.found.iter().find(|found| found.source.name() == name);
+            // A preview brings items under the name of its plugin.
+            self.is_private_plugin(found.map_or(name, |found| &found.source.plugin))
+        })
+    }
+
+    /// Clean up what older versions wrote, and what is of a plugin that is
+    /// private now.
+    pub(super) fn forget_private(self: &Arc<Self>) {
+        let host = Arc::clone(self);
+        let work = move || {
+            let world = &host.world;
+            host.or_tell(world.remove(Place::Cache, super::previews::OLD_TABS));
+            for file in host.or_tell(world.list(Place::Cache, ITEMS)).unwrap_or_default() {
+                let name = format!("{ITEMS}/{file}");
+                let text = world.read(Place::Cache, &name).ok().flatten().unwrap_or_default();
+                let whose = serde_json::from_str::<Whose>(&text);
+                if whose.is_ok_and(|whose| host.is_private_plugin(&whose.source.plugin)) {
+                    host.or_tell(world.remove(Place::Cache, &name));
+                }
+            }
+            host.or_tell(host.let_go_of_private());
+        };
+        self.world.spawn(false, Box::new(work));
     }
 
     /// Search beyond the lists, for example on GitHub. What it finds joins the

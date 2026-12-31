@@ -175,3 +175,132 @@ fn a_copied_picture_is_found_by_its_text_only_if_the_user_wants() {
     desk.act(&clip, "forget");
     assert!(!text.exists() && !own.join(&name).exists(), "both are gone");
 }
+
+// spec: docs/specs/clipboard.md#13
+#[test]
+fn an_old_clip_goes_without_a_new_copy() {
+    let desk = desk();
+    desk.copy("a lantern", -100 * 86_400);
+    desk.copy("#ff8800", 1);
+    let swatch = desk.clipboard.folder.join("swatches/ff8800ff.png");
+    // Kept longer than the start allows.
+    let long = Limits { days: 0, ..Limits::default() };
+    let old = Body::Text("an old anchor".to_string());
+    change(&desk.clipboard.store, &*desk.world, &desk.clipboard.folder, long, |store| {
+        store.take_in([Clip { id: "old".to_string(), at: 5, from: None, kept: false, body: old }]);
+        Ok(())
+    })
+    .expect("saved");
+    let file = desk.clipboard.folder.join("clips.json");
+    let read = || std::fs::read_to_string(&file).expect("the file");
+    assert!(read().contains("anchor") && !read().contains("lantern"));
+    let items = desk.items();
+    assert_eq!(items.len(), 2, "the shelf and the color: {items:?}");
+    assert!(!read().contains("anchor"));
+    assert!(swatch.exists());
+    desk.act(&items[1], "forget");
+    assert!(!swatch.exists(), "its name says the color");
+}
+
+/// Every file below a folder whose name or content has one of these.
+fn traces(folder: &Path, words: &[&str]) -> Vec<String> {
+    let mut found = Vec::new();
+    for entry in std::fs::read_dir(folder).into_iter().flatten().flatten() {
+        let path = entry.path();
+        let name = entry.file_name().to_string_lossy().into_owned();
+        let content = std::fs::read(&path).unwrap_or_default();
+        let text = String::from_utf8_lossy(&content);
+        if words.iter().any(|word| name.contains(word) || text.contains(word)) {
+            found.push(path.to_string_lossy().into_owned());
+        }
+        if path.is_dir() {
+            found.extend(traces(&path, words));
+        }
+    }
+    found
+}
+
+// spec: docs/specs/clipboard.md#12,13
+#[test]
+fn a_secret_that_was_copied_is_nowhere_but_in_the_store() {
+    use navgator_core::{host::Host, plugin::Plugin};
+    use navgator_mac::icons::{Icons, Want};
+
+    const WORDS: &[&str] = &["hunter2lantern", "12ab34", "p1c7ure"];
+    let desk = desk();
+    let picture = desk.clipboard.folder.join("p1c7ure.png");
+    store::prepare(&desk.clipboard.folder).expect("a folder");
+    desk.copy("password hunter2lantern", 1);
+    desk.copy("https://tides.example.com/?key=hunter2lantern", 2);
+    desk.copy("#12ab34", 3);
+    // A copy sweeps out the pictures that no clip has.
+    crate::picture_text::tests::draw(&picture, "Lantern");
+    let body = Body::Picture { name: "p1c7ure.png".to_string(), width: 9, height: 9 };
+    change(&desk.clipboard.store, &*desk.world, &desk.clipboard.folder, Limits::default(), |all| {
+        all.put(body, None, desk.world.now());
+        Ok(())
+    })
+    .expect("saved");
+    let config = "[[sources]]\nplugin = \"clipboard\"\n";
+    desk.world.write(Place::Config, "config.toml", config).expect("written");
+    let cache = desk.world.folder(Place::Cache).to_path_buf();
+    // What older versions left.
+    let old = json!({ "source": { "plugin": "clipboard" }, "items": [], "x": "hunter2lantern" });
+    desk.world.write(Place::Cache, "items/old.json", &old.to_string()).expect("written");
+    desk.world.write(Place::Cache, "swatches/12ab34ff.png", "x").expect("written");
+    desk.world.write(Place::Cache, "previews/x.json", "hunter2lantern").expect("written");
+
+    // Everything that shows something of an item, not only the clipboard.
+    let plugins = crate::plugins(&desk.world).into_iter();
+    let shows = ["clipboard", "files", "web", "finder", "git", "dev", "apps"];
+    let plugins = plugins.filter(|one| shows.contains(&one.info().id.as_str()));
+    let host = Host::start(Arc::clone(&desk.world) as _, plugins.collect::<Vec<Arc<dyn Plugin>>>());
+    let wait = |what: &str, done: &dyn Fn() -> bool| {
+        let end = std::time::Instant::now() + Duration::from_secs(20);
+        while !done() {
+            assert!(std::time::Instant::now() < end, "{what}: {:?}", traces(&cache, WORDS));
+            thread::sleep(Duration::from_millis(20));
+        }
+    };
+    let clips = || {
+        let catalog = host.catalog();
+        let items = catalog.entries.iter().map(|entry| Item::clone(&entry.item));
+        items.filter(|item| item.kind == kind::CLIP).collect::<Vec<_>>()
+    };
+    wait("the clips are there", &|| clips().len() == 4);
+    let icons = Icons::new(Arc::clone(&desk.world) as _, &cache, || {});
+    let photo = Want::Photo(picture.to_string_lossy().into_owned());
+    wait("a picture", &|| icons.get(std::slice::from_ref(&photo), 200).is_some());
+    let ended = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let mut asked = 0;
+    for item in clips() {
+        let wants = Want::item(&item);
+        wait("an icon", &|| wants.is_empty() || icons.get(&wants, 32).is_some());
+        for tab in host.all_tabs(&item) {
+            asked += 1;
+            let ended = Arc::clone(&ended);
+            host.preview(&item, &tab, move |said| {
+                if let navgator_core::host::Preview::Done(_) = said {
+                    ended.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                }
+            });
+        }
+        host.opened(&item.id).expect("it saves");
+    }
+    assert!(asked > 4, "the link has a website too");
+    wait("the previews", &|| ended.load(std::sync::atomic::Ordering::SeqCst) == asked);
+    wait("nothing in the cache", &|| traces(&cache, WORDS).is_empty());
+    assert!(!traces(&desk.clipboard.folder, WORDS).is_empty(), "the store has them");
+
+    // Forgotten, and nowhere at all, also not that it was used.
+    let ids = clips().into_iter().map(|clip| clip.id.to_string()).collect::<Vec<_>>();
+    for clip in clips() {
+        let action = host.actions(&clip).into_iter().find(|one| one.id == "forget");
+        host.run(Some(&clip), &action.expect("it can go"), &Values::new(), |_| {});
+    }
+    let all = desk._folder.path();
+    wait("they are gone", &|| traces(all, WORDS).is_empty());
+    host.refresh_plugin(ID);
+    let ids = ids.iter().map(String::as_str).collect::<Vec<_>>();
+    wait("no note of them", &|| clips().is_empty() && traces(all, &ids).is_empty());
+}

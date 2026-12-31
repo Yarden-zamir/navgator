@@ -21,3 +21,5 @@ What the user copied, found like everything else.
 9. The history of Tinycast comes over as a whole, once, and what is there already stays one item.
 10. Words in a copied picture find it only if the user turns that on. The text is beside the picture, and is forgotten with it.
 11. To turn it off deletes what was kept.
+12. Nothing of a clip is in the cache: no text, name, address, color or picture, also not in what another plugin shows of it. What an older version left there goes at the start.
+13. A clip that is forgotten or too old is gone from the store too, with its picture, its text and its color, and nothing says that it was used. An old one goes also when nobody copies anything new.
