@@ -13,13 +13,14 @@ use super::{
         plan::{Plan, Shape},
         Fields,
     },
-    Form, Job, Overlay, Shell,
+    Form, Overlay, Shell,
 };
 use gpui::{Context, Entity, ScrollHandle, Window};
 use gpui_component::input::InputState;
 use input::{best_kind, first_field};
 use navgator_core::{
     command::Command,
+    flow::Job,
     item::Item,
     plugin::{Action, Reading, Values},
     problem::Problem,

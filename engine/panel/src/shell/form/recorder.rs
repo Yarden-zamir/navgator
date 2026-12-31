@@ -13,6 +13,7 @@ use navgator_core::{
     host::{Brings, Host},
     problem::Problem,
     rebind::{self, Owner},
+    user,
 };
 use std::collections::BTreeMap;
 
@@ -75,12 +76,18 @@ pub fn name_of(host: &Host, brings: &BTreeMap<String, Brings>, bound: &Bound) ->
     match bound {
         Bound::Command(command) => command.title().to_string(),
         Bound::Off => "Nothing".to_string(),
-        Bound::Action(id) => {
+        Bound::Action(name) => {
             let config = host.config();
-            let own = config.actions.iter().find(|action| action.id == *id);
-            let brought = || brings.values().find_map(|one| one.actions.get(id).cloned());
-            let name = own.map(|action| action.label.clone()).or_else(brought);
-            name.unwrap_or_else(|| id.clone())
+            let own = config.actions.iter().find(|action| name.fits(user::ID, &action.id));
+            let brought = || {
+                let all = brings.iter().flat_map(|(plugin, one)| {
+                    one.actions.iter().map(move |(id, label)| (plugin, id, label))
+                });
+                let mut all = all.filter(|(plugin, id, _)| name.fits(plugin, id));
+                all.next().map(|(_, _, label)| label.clone())
+            };
+            let label = own.map(|action| action.label.clone()).or_else(brought);
+            label.unwrap_or_else(|| name.to_string())
         }
     }
 }
@@ -137,7 +144,7 @@ pub fn hear(
     if owners.is_empty() {
         return Heard::Free(chord);
     }
-    let mine = rebind::place(wanted);
+    let mine = wanted.place();
     let by = owners.iter().map(|owner| (name_of(host, brings, &owner.bound), becomes(owner, mine)));
     Heard::Taken(Taken { by: by.collect(), chord, wanted: name.to_string(), owners })
 }

@@ -2,8 +2,9 @@ use crate::Ui;
 use navgator_core::{
     command::Command,
     config::FILE,
+    flow::Job,
     item::ItemId,
-    plugin::{Action, Effect},
+    plugin::{Action, Effect, Field, FieldKind, Outcome},
     problem::Problem,
     remote::Reply,
     world::Place,
@@ -228,6 +229,77 @@ pub fn confirm(ui: &mut Ui) {
     ui.start("remove");
     ui.keys("enter");
     assert_eq!(ui.ran(), ["remove moon-phase"]);
+}
+
+/// What the user typed is no yes, and a no loses nothing of it.
+pub fn form_and_question(ui: &mut Ui) {
+    let start = |ui: &mut Ui, id: &str, branch: &str| {
+        let field = Field::new("branch", "Branch", FieldKind::Text).required();
+        let action = Action::new(id, "Take it away", "").of("hands").fields([field]);
+        let action = action.confirm("Really?");
+        ui.with(|shell, window, cx| {
+            let item = shell.target.clone();
+            shell.start(Job::new(action, item), window, cx);
+        });
+        ui.settle();
+        assert_eq!(ui.above(), "form");
+        ui.text(branch);
+        ui.keys("enter");
+        assert_eq!(ui.above(), "confirm");
+        assert!(ui.ran().is_empty(), "nobody said yes");
+    };
+    start(ui, "remove", "tide");
+    ui.shot("form-confirm");
+    ui.keys("escape");
+    assert_eq!(ui.above(), "form");
+    assert_eq!(ui.form(|form, cx| form.fields.all[0].text(cx)), "tide");
+    ui.keys("enter enter");
+    assert_eq!(ui.ran(), ["remove moon-phase branch=tide"]);
+    // A failure brings the form back too, and the next try asks again.
+    ui.fresh();
+    start(ui, "worktree", "taken");
+    ui.keys("enter");
+    assert_eq!(ui.ran().len(), 1);
+    assert_eq!(ui.above(), "form");
+    assert!(ui.form(|form, _| form.problem.is_some() && form.running.is_none()));
+    ui.keys("enter");
+    assert_eq!(ui.above(), "confirm");
+    ui.keys("escape escape");
+    assert!(ui.above() == "nothing" && ui.ran().is_empty());
+}
+
+/// A question that comes while the user types must not take their Enter.
+pub fn late_question(ui: &mut Ui) {
+    for goes_on in [false, true] {
+        ui.fresh();
+        let action = Action {
+            via: Some(Box::new(Action::new("slow", "Fetch", "").of("hands"))),
+            ..Action::new("remove", "Take it away", "").of("hands").confirm("Really?")
+        };
+        ui.with(|shell, window, cx| {
+            let item = shell.target.clone();
+            shell.start(Job::new(action, item), window, cx);
+        });
+        ui.settle();
+        assert_eq!(ui.ran(), ["slow moon-phase"], "first what it needs");
+        if goes_on {
+            ui.keys("escape");
+            ui.text("kettle");
+        }
+        let sink = crate::take(&ui.plugin.waiting).pop().expect("it runs");
+        ui.end(sink, Outcome::default().select(id("acorn/lantern/dark-paper")));
+        if goes_on {
+            assert_eq!(
+                (ui.above(), ui.toast().as_str()),
+                ("nothing", "Fetch can go on: Take it away")
+            );
+            ui.read_toast();
+        }
+        assert_eq!(ui.above(), "confirm");
+        assert!(ui.ran().is_empty());
+        ui.keys("enter");
+        assert_eq!(ui.ran(), ["remove dark-paper"]);
+    }
 }
 
 pub fn copy_and_page(ui: &mut Ui) {

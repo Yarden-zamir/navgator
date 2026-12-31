@@ -363,7 +363,7 @@ fn a_note_stays_when_the_clone_comes_and_goes() {
         sink.put(batch);
         scene.work();
     };
-    let same = |name: &str, tier| Item { tier, same_as: vec!["git:x".to_string()], ..item(name) };
+    let same = |name: &str, tier| Item { tier, same_as: vec!["git:x".into()], ..item(name) };
     let (page, clone) = (same("page", Tier::Mine), same("clone", Tier::Here));
     put(Batch::Put(vec![page.clone()]));
     let note = Some("precious".to_string());
@@ -720,7 +720,7 @@ fn a_short_action_gets_its_fields() {
     let scene = Scene::new(ONE, [fake("fake", &["reef"])]);
     let short = |id: &str| Action::new(id, "", "").of("fake").value("address", "x/y");
     let whole = scene.host.complete(None, &short("clone").value("more", "1"));
-    let whole = whole.expect("the plugin offers it");
+    let (whole, _) = whole.expect("the plugin offers it");
     assert_eq!((whole.label.as_str(), whole.fields[0].value.as_str()), ("Clone", "x/y"));
     assert!(whole.values.keys().eq(["more"]), "a field is no fixed value");
     assert!(scene.host.complete(None, &short("other")).is_none());
@@ -977,7 +977,7 @@ struct Desk;
 
 impl Desk {
     fn pull(on: &str) -> Item {
-        let on = vec![on.to_string(), "git:tide".to_string()];
+        let on = vec![on.into(), "git:tide".into()];
         Item { on, ..Item::new(ItemId::new("pull:1"), "pull", "Show the moon") }
     }
 }
@@ -993,7 +993,7 @@ impl Plugin for Desk {
     fn scan(&self, _: &Scan, sink: Sink<Batch>) {
         let tree = Item {
             path: Some("/c/moon".to_string()),
-            same_as: vec!["branch:moon".to_string()],
+            same_as: vec!["branch:moon".into()],
             ..Item::new(ItemId::path("/c/moon"), "worktree", "moon")
         };
         sink.put(Batch::Put(vec![tree]));
@@ -1045,6 +1045,14 @@ fn what_opens_a_folder_opens_what_can_get_one() {
     assert_eq!(away.via.expect("one comes before it").id, "make");
     let nowhere = Item { on: Vec::new(), ..Desk::pull("") };
     assert_eq!(host.actions(&nowhere).len(), 1, "it hangs on nothing");
+
+    // The worktree went meanwhile. The pull request does not take its place.
+    for name in ["branch:gone", "path:/c/moon/gone"] {
+        let gone = Action { on: Some(name.into()), ..here.clone() };
+        let (heard, hear) = ear();
+        host.run(Some(&Desk::pull("branch:moon")), &gone, &Values::new(), hear);
+        assert!(matches!(&heard.held()[..], [Event::Done(Err(_))]), "the plugin heard nothing");
+    }
 }
 
 // spec: docs/specs/previews.md#7

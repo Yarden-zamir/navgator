@@ -67,7 +67,10 @@ struct Work;
 
 pub fn pull(number: u32, name: &str, branch: &str) -> Item {
     Item {
-        on: vec![format!("path:/code/acorn/lantern/{branch}"), "path:/code/acorn/lantern".into()],
+        on: vec![
+            format!("path:/code/acorn/lantern/{branch}").into(),
+            "path:/code/acorn/lantern".into(),
+        ],
         prefix: Some(format!("#{number} ")),
         part: true,
         state: Some(State { tone: Tone::Bad, text: "checks fail".to_string() }),
@@ -88,7 +91,7 @@ impl Plugin for Work {
 
     fn scan(&self, _: &Scan, sink: Sink<Batch>) {
         let on = |id: &str, kind: &str, name: &str| Item {
-            on: vec!["path:/code/acorn/lantern/dark-paper".to_string()],
+            on: vec!["path:/code/acorn/lantern/dark-paper".into()],
             ..Item::new(ItemId::new(id), kind, name)
         };
         let agent = Item { part: true, ..on("agent:1", "agent", "Fold the paper") };
@@ -105,7 +108,7 @@ impl Plugin for Work {
     fn preview(&self, _: &Item, _: &str, sink: Sink<Doc>) {
         // `named` finds the nearest place above a path, so this one is by itself.
         let mut away = pull(5, "A second wick", "wick");
-        away.on[0] = "branch:wick".to_string();
+        away.on[0] = "branch:wick".into();
         let all = [pull(4, "feat: paper that glows", "dark-paper"), away];
         sink.end(Ok(Doc::of([Block::items("Open", all)])));
     }

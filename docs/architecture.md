@@ -45,7 +45,7 @@ When a feature needs something that these cannot say, make one of them more gene
 
 ## Rules for the code
 
-- One question, one place. Every form is `shell::form::Fields`. In the app, every change of the config goes through `shell::config::Edits`. A program that a plugin starts goes through `run`, which ends it in time; only `mdfind` and the `curl` for icons have their own way to end. Every question to another app goes through `access`. Everything that removes or changes a checkout asks `git::only_here` first.
+- One question, one place. Every form is `shell::form::Fields`. In the app, every change of the config goes through `shell::config::Edits`. A program that a plugin starts goes through `run`, which ends it in time; only `mdfind` and the `curl` for icons have their own way to end. Every question to another app goes through `access`. What an action asks and what comes after it is `core::flow`: only a `Flow` can run one, once, and only when nothing is left to ask. Everything that removes or changes a checkout asks `git::only_here` first.
 - `Plugin::actions` says what is known, and `Plugin::look` finds out the rest on a worker. Nothing on the main thread waits for the disk, macOS or a program.
 - A call of a plugin ends with its `Sink`, once, also when the plugin breaks. Helpers get an `Out`, which can only put. A plugin that watches something does it in `Plugin::follow`, with the `Base` that it gets there.
 - Views ask the `Ui` global for colors and sizes and never for the name of a theme. They say how parts stand and look with the words of `theme::Shapes`, and draw with `components/`.

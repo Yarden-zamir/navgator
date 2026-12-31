@@ -156,6 +156,10 @@ pub const STEPS: &[Step] = &[
     ("a failure says why and offers a fix", actions::failure),
     // spec: docs/specs/actions.md#3
     ("what cannot be undone asks first", actions::confirm),
+    // spec: docs/specs/actions.md#3
+    ("a form asks its question too, and keeps its values", actions::form_and_question),
+    // spec: docs/specs/actions.md#3,9
+    ("a late question waits for the user", actions::late_question),
     // spec: docs/specs/keys.md#5
     ("copy and open page", actions::copy_and_page),
     // spec: docs/specs/panel.md#7

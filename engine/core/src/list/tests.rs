@@ -253,29 +253,29 @@ fn a_shelf_waits_at_the_top_and_steps_aside_for_a_search() {
 /// A repo with worktrees, and what else there is about the work in them.
 fn works() -> Catalog {
     let repo = |name: &str| Item {
-        same_as: vec![format!("git:{name}")],
+        same_as: vec![format!("git:{name}").into()],
         path: Some(format!("/c/{name}")),
         ..Item::new(ItemId::path(&format!("/c/{name}")), "repo", name)
     };
     let tree = |name: &str| Item {
         parent: Some(ItemId::path("/c/tide")),
-        same_as: vec![format!("branch:tide#{name}")],
+        same_as: vec![format!("branch:tide#{name}").into()],
         path: Some(format!("/c/tide/{name}")),
         ..Item::new(ItemId::path(&format!("/c/tide/{name}")), "worktree", name)
     };
     let pull = |number: u32, name: &str, branch: &str| Item {
-        on: vec![format!("branch:tide#{branch}"), "git:tide".to_string()],
+        on: vec![format!("branch:tide#{branch}").into(), "git:tide".into()],
         part: true,
         ..Item::new(ItemId::new(format!("pull:{number}")), "pull", name)
     };
     let agent = Item {
-        on: vec!["path:/c/tide/moon/src/deep".to_string()],
+        on: vec!["path:/c/tide/moon/src/deep".into()],
         part: true,
         ..Item::new(ItemId::new("agent:1"), "agent", "Fix the tests")
     };
     let issue = Item {
-        on: vec!["git:tide".to_string()],
-        links: vec!["pull:1".to_string()],
+        on: vec!["git:tide".into()],
+        links: vec!["pull:1".into()],
         aside: true,
         ..Item::new(ItemId::new("issue:9"), "issue", "Moon is upside down")
     };
@@ -289,7 +289,7 @@ fn works() -> Catalog {
         pull(4, "From elsewhere", "gone"),
         agent,
         issue,
-        Item { on: vec!["git:far".to_string()], ..pull(5, "Of a repo that is not here", "x") },
+        Item { on: vec!["git:far".into()], ..pull(5, "Of a repo that is not here", "x") },
     ];
     build(items.iter().map(|item| ("all", item)), &Marks::new(), &[], NOW)
 }

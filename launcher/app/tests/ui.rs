@@ -99,7 +99,7 @@ impl Ui {
 
     /// Start the action with this id, as its key would.
     pub fn start(&mut self, id: &str) {
-        self.with(|shell, window, cx| shell.start_named(id, window, cx));
+        self.with(|shell, window, cx| shell.start_named(&id.into(), window, cx));
         self.settle();
     }
 
@@ -248,7 +248,7 @@ impl Ui {
             Some(Overlay::Form(form)) if form.kinds.is_some() => "create",
             Some(Overlay::Themes(_)) => "themes",
             Some(Overlay::Form(_)) => "form",
-            Some(Overlay::Confirm(jobs)) if jobs.len() > 1 => "many",
+            Some(Overlay::Confirm(question)) if question.flows.len() > 1 => "many",
             Some(Overlay::Confirm(_)) => "confirm",
             Some(Overlay::Progress(_)) => "progress",
             Some(Overlay::Problem(..)) => "problem",

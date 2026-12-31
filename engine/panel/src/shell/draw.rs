@@ -1,6 +1,6 @@
 //! Draw the page, the footer and what lies above them.
 
-use super::{Failure, Job, Lead, Overlay, PaneId, Shell};
+use super::{Failure, Lead, Overlay, PaneId, Shell};
 use crate::{
     choice::sign,
     components::{scrim, spinner, toast, Button, Kind, TabDrag},
@@ -15,6 +15,7 @@ use gpui::{
 };
 use navgator_core::{
     command::{Bound, Command, Where},
+    flow::Job,
     item::kind,
     plugin::Action,
     problem::Problem,
@@ -403,7 +404,7 @@ impl Shell {
                 // The tabs show these themselves.
                 Bound::Command(command) if Command::TABS.contains(command) => continue,
                 Bound::Command(command) => (*command as usize, Does::Command(*command)),
-                Bound::Action(id) => match self.actions.iter().find(|action| action.id == *id) {
+                Bound::Action(name) => match name.find(&self.actions) {
                     Some(one) => (usize::MAX, Does::action(one.clone(), self.target.clone())),
                     None => continue,
                 },
@@ -466,7 +467,7 @@ impl Shell {
             Overlay::Menu(menu) => self.menu_card(menu, ui, cx),
             Overlay::Themes(at) => self.themes_card(*at, ui, cx),
             Overlay::Form(form) => self.form_card(form, ui, cx),
-            Overlay::Confirm(jobs) => self.confirm_card(jobs, cx),
+            Overlay::Confirm(question) => self.confirm_card(question, cx),
             Overlay::Progress(id) => self.progress_card(*id, ui, cx)?,
             Overlay::Problem(failure) => self.failure_card(failure, ui, cx),
             Overlay::Keys => self.keys_card(ui, cx),

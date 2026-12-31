@@ -11,7 +11,6 @@ use crate::shell::{
     form::words::{count, join_words},
 };
 use navgator_core::{
-    command::Bound,
     config::{self, Config},
     problem::Problem,
     user,
@@ -46,7 +45,8 @@ impl Page {
         parts.title("Your actions", "they come before those of the plugins");
         let all = config.actions.iter().zip(entries(&config, "actions"));
         for (at, (action, entry)) in all.enumerate() {
-            let chords = keymap.chords(&Bound::Action(action.id.clone())).into_iter().cloned();
+            let chords = keymap.chords_that(|bound| bound.fits(user::ID, &action.id));
+            let chords = chords.into_iter().cloned();
             let keys = chords.map(|chord| Key { chord, remove: None });
             parts.row(
                 Row::entry("actions", at, &entry, action.label.clone())
