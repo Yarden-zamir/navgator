@@ -8,8 +8,9 @@ use objc2_app_kit::NSWorkspace;
 use objc2_foundation::{NSString, NSURL};
 use std::{
     fs::{self, File},
+    io::Write,
     os::unix::{
-        fs::{FileExt, PermissionsExt},
+        fs::{DirBuilderExt, FileExt, OpenOptionsExt},
         process::CommandExt,
     },
     path::{Path, PathBuf},
@@ -18,6 +19,7 @@ use std::{
         atomic::{AtomicBool, AtomicU64, Ordering},
         Mutex,
     },
+    time::Duration,
 };
 
 static PERFORMED: Mutex<Vec<Effect>> = Mutex::new(Vec::new());
@@ -186,21 +188,61 @@ fn default_terminal() -> Vec<String> {
     parts.iter().map(ToString::to_string).collect()
 }
 
+/// A terminal can need long to open its script: macOS asks the user, or the app
+/// starts for the first time. After this, nobody opens it any more.
+const OPENS: Duration = Duration::from_secs(10 * 60);
+
+fn scripts() -> PathBuf {
+    cache_folder().join("terminal")
+}
+
 /// A script that removes itself, then runs the command in a login shell, so
 /// tools from the user's PATH work.
 fn write_script(text: &str) -> Result<PathBuf, Problem> {
+    let path = write_script_in(&scripts(), text)?;
+    // The terminal may never open it.
+    std::thread::spawn(|| {
+        std::thread::sleep(OPENS + Duration::from_secs(1));
+        forget_scripts();
+    });
+    Ok(path)
+}
+
+/// It can hold what is private, such as a command of the shell history.
+fn write_script_in(folder: &Path, text: &str) -> Result<PathBuf, Problem> {
     static NEXT: AtomicU64 = AtomicU64::new(0);
-    let folder = cache_folder().join("terminal");
     let number = NEXT.fetch_add(1, Ordering::Relaxed);
     let path = folder.join(format!("{}-{number}.command", process::id()));
-    fs::create_dir_all(&folder)
-        .and_then(|()| fs::write(&path, text))
-        .and_then(|()| fs::set_permissions(&path, fs::Permissions::from_mode(0o700)))
+    let mut options = File::options();
+    options.write(true).create(true).truncate(true).mode(0o700);
+    fs::DirBuilder::new()
+        .recursive(true)
+        .mode(0o700)
+        .create(folder)
+        .and_then(|()| options.open(&path)?.write_all(text.as_bytes()))
         .map_err(|error| {
             Problem::new("Cannot prepare the terminal")
                 .because(format!("{}: {error}", path.display()))
         })?;
     Ok(path)
+}
+
+/// Remove the scripts that no terminal opened.
+pub(super) fn forget_scripts() {
+    forget_scripts_in(&scripts());
+}
+
+fn forget_scripts_in(folder: &Path) {
+    for entry in fs::read_dir(folder).into_iter().flatten().flatten() {
+        let path = entry.path();
+        let made = entry.metadata().and_then(|about| about.modified());
+        // One from the future is new.
+        let old = made.is_ok_and(|made| made.elapsed().is_ok_and(|age| age > OPENS));
+        if old && path.extension().is_some_and(|end| end == "command") {
+            // It can have removed itself just now.
+            let _ = fs::remove_file(path);
+        }
+    }
 }
 
 fn shell_script(folder: &str) -> String {
@@ -229,6 +271,31 @@ fn shell_quote(value: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::{os::unix::fs::PermissionsExt, time::SystemTime};
+
+    // spec: docs/specs/user-data.md#11
+    #[test]
+    fn a_script_that_no_terminal_opened_goes_in_time() {
+        let folder = std::env::temp_dir().join(format!("engine scripts {}", process::id()));
+        let write = |text: &str| write_script_in(&folder, text).expect("written");
+        let (old, new) = (write("echo lantern"), write("echo tide"));
+        let other = folder.join("notes.txt");
+        fs::write(&other, "not ours").expect("written");
+        let mode = |path: &Path| fs::metadata(path).expect("there").permissions().mode() & 0o777;
+        assert_eq!((mode(&folder), mode(&old)), (0o700, 0o700));
+        let age = |path: &Path, age: Duration| {
+            let file = File::options().write(true).open(path).expect("a file");
+            file.set_modified(SystemTime::now() - age).expect("a date");
+        };
+        let minute = Duration::from_secs(60);
+        age(&old, OPENS + minute);
+        age(&other, OPENS + minute);
+        age(&new, OPENS - minute);
+        forget_scripts_in(&folder);
+        assert!(!old.exists() && new.exists() && other.exists());
+        fs::remove_dir_all(&folder).expect("clean up");
+        forget_scripts_in(&folder);
+    }
 
     // spec: docs/specs/strangers.md#7
     #[test]

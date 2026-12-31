@@ -198,6 +198,8 @@ fn begin(
         crate::init(&host.config(), cx);
         super::popup::listen(&host, cx);
         super::pictures::install(Arc::clone(host.world()), &cache_folder(), cx);
+        // Those that the app could not remove before it ended.
+        std::thread::spawn(super::effects::forget_scripts);
         if let Err(problem) = hotkey::listen(requests) {
             // It starts a program, which can take its time.
             std::thread::spawn(move || alert(product, &problem));
