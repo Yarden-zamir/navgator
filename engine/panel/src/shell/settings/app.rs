@@ -39,8 +39,8 @@ fn layout_row(all: &[(String, String)], now: Option<&str>) -> Option<Row> {
         ),
     };
     Some(
-        Row::new("app.input", "Keyboard layout while the panel is open (TISSelectInputSource)")
-            .about("Yours comes back when it hides. More are in System Settings, Keyboard, Input Sources")
+        Row::new("app.input", "Keyboard layout while the panel is open")
+            .about("Yours comes back when it hides (TISSelectInputSource). System Settings, Keyboard, Input Sources has more")
             .words("language input source keylayout")
             .choice(choices, on),
     )

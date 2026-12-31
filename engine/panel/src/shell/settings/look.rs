@@ -110,9 +110,9 @@ impl Page {
                 .toggle(list.group),
         );
         parts.row(
-            Row::new("list.split", "Own lines for what belongs to a worktree")
-                .about("Its pull request, server and agent stand below it and not on its line (list.split)")
-                .words("split nest join pull request server agent")
+            Row::new("list.split", "Own lines for what belongs to an item")
+                .about("It stands below the item and not as a sign on its line (list.split)")
+                .words("split nest join line below")
                 .toggle(list.split),
         );
         parts.title("What is in it", "");
