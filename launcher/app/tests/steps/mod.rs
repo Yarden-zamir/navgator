@@ -7,6 +7,7 @@ mod keys;
 mod late;
 mod look;
 mod many;
+pub mod popup;
 pub mod settings;
 mod walk;
 mod work;
@@ -200,6 +201,11 @@ pub const STEPS: &[Step] = &[
     ("the width of the list can be dragged", look::drag),
     // spec: docs/specs/look.md#6
     ("the wide preview and the narrow window", look::one_pane),
+    // spec: docs/specs/popup.md#2,9
+    ("a popup counts, waits and goes", popup::comes_and_goes),
+    // spec: docs/specs/actions.md#15
+    // spec: docs/specs/keys-on-screen.md#10
+    ("a command turns the keys on the screen on, and undo takes it back", popup::turns_on),
     // spec: docs/specs/settings.md#6
     ("settings lie beside the list", settings::beside),
     // spec: docs/specs/settings.md#5,6

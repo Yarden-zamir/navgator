@@ -8,6 +8,7 @@ pub mod keys;
 pub mod list;
 pub mod pictures;
 pub mod platform;
+pub mod popup;
 pub mod preview;
 pub mod search;
 pub mod shell;

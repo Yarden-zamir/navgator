@@ -19,7 +19,7 @@ Keys and gestures that work in every app: to open the panel, to search something
 7. `force-click` and `mouse-3` to `mouse-5` are keys. The app in front gets nothing of what became a shortcut.
 8. A deep press begins as a click. That click ends without effect: a link is not followed, a button is not pressed and no text gets selected.
 9. `{ press = "cmd+[" }` presses another key in the app in front. (untested: it would type into the app of the user)
-10. Navgator listens to the keyboard only for a modifier alone, and only listens. It is in the way of the mouse only for a gesture that the config has, and never of a key.
+10. A shortcut listens to the keyboard only for a modifier alone, and only listens. It is in the way of the mouse only for a gesture that the config has, and never of a key.
 11. Swapped keys are the table that macOS has for each keyboard. They work without navgator, for every password, and never slow down a key.
 12. What other programs put into the table stays.
 13. Navgator checks what the keyboard uses and not what macOS stored. When they differ, it says so. (untested: only `the_real_table_takes_a_swap_and_gives_it_back` does, by hand)

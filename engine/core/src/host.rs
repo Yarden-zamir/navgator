@@ -20,6 +20,7 @@ use crate::{
     catalog::Catalog,
     config::Config,
     plugin::{Cancel, Event, Info, Kind, News, Plugin, Reading, Sink},
+    popup::Ask,
     presets::{self, Preset},
     problem::Problem,
     sync::{Held, Shared},
@@ -50,6 +51,8 @@ pub enum Change {
     Awake,
     /// Something in the background failed that no other place shows.
     Trouble(Problem),
+    /// A plugin has something for the popup.
+    Popup(String, Ask),
 }
 
 type Listener = Box<dyn Fn(&Change) + Send + Sync>;
@@ -248,10 +251,10 @@ impl Host {
     /// Let the plugins watch what they bring, for as long as the app runs.
     pub fn follow(self: &Arc<Self>) {
         for (info, plugin) in self.every_plugin().iter() {
-            let [refresh, trouble, wanted, awake] = [(); 4].map(|()| Arc::downgrade(self));
-            let ids = [(); 2].map(|()| info.id.clone());
-            let [one, two] = ids;
-            plugin.follow(News::new(
+            let [refresh, trouble, wanted, awake, popup] = [(); 5].map(|()| Arc::downgrade(self));
+            let ids = [(); 3].map(|()| info.id.clone());
+            let [one, two, three] = ids;
+            let news = News::new(
                 move || {
                     if let Some(host) = refresh.upgrade() {
                         host.refresh_plugin(&one);
@@ -262,16 +265,23 @@ impl Host {
                         host.tell(&Change::Trouble(problem));
                     }
                 },
-                move || {
-                    let host = wanted.upgrade()?;
-                    let config = host.config();
-                    let mut sources = config.sources.iter();
-                    let has = sources.any(|source| !source.off && source.plugin == two);
-                    Some(has && !config.off.contains(&two))
-                },
+                move || Some(wanted.upgrade()?.wants(&two)),
                 move || awake.upgrade().is_some_and(|host| host.is_awake()),
-            ));
+            );
+            plugin.follow(news.on_popup(move |ask| {
+                let host = popup.upgrade().filter(|host| ask == Ask::Done || host.wants(&three));
+                if let Some(host) = host {
+                    host.tell(&Change::Popup(three.clone(), ask));
+                }
+            }));
         }
+    }
+
+    /// The user has a source of this plugin, and neither is off.
+    fn wants(&self, plugin: &str) -> bool {
+        let config = self.config();
+        let has = config.sources.iter().any(|source| !source.off && source.plugin == plugin);
+        has && !config.off.iter().any(|off| off == plugin)
     }
 
     pub fn plugins(&self) -> impl Iterator<Item = Info> {

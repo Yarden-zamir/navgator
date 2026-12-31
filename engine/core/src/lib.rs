@@ -18,6 +18,7 @@ mod list_complete;
 mod list_rules;
 pub mod memory;
 pub mod plugin;
+pub mod popup;
 pub mod presets;
 pub mod problem;
 pub mod product;

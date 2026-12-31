@@ -930,3 +930,44 @@ fn an_older_list_never_replaces_a_newer_one() {
     let state = scene.host.state.held().version;
     assert_eq!(scene.host.catalog().version, state);
 }
+
+/// It says something as soon as someone listens.
+struct Buoy(Mutex<Option<News>>);
+
+impl Plugin for Buoy {
+    fn info(&self) -> Info {
+        Info { id: "buoy".to_string(), ..Info::default() }
+    }
+    fn follow(&self, news: News) {
+        *self.0.held() = Some(news);
+    }
+}
+
+// spec: docs/specs/popup.md#1
+#[test]
+fn a_plugin_that_is_off_shows_no_popup() {
+    use crate::popup::{Ask, Popup};
+    let config = "[[sources]]\nplugin = \"buoy\"\n";
+    let world = Memory::new(|job| job()).with(Place::Config, crate::config::FILE, config);
+    let buoy = Arc::new(Buoy(Mutex::default()));
+    let host = Host::start(Arc::new(world), vec![Arc::clone(&buoy) as Arc<dyn Plugin>]);
+    host.follow();
+    let news = buoy.0.held().clone().expect("the host told it");
+    let heard = Arc::new(Mutex::new(Vec::new()));
+    let hears = Arc::clone(&heard);
+    host.on_change(move |change| {
+        if let Change::Popup(plugin, ask) = change {
+            hears.held().push((plugin.clone(), ask.clone()));
+        }
+    });
+    let show = Ask::Show(Popup { text: "tide".to_string(), ..Popup::default() });
+    let said = |ask: &Ask| {
+        news.popup(ask.clone());
+        std::mem::take(&mut *heard.held())
+    };
+    assert_eq!(said(&show), [("buoy".to_string(), show.clone())]);
+    assert_eq!(said(&Ask::Ready).len(), 1);
+    host.write_config(&format!("off = [\"buoy\"]\n{config}")).expect("valid");
+    assert!(said(&show).is_empty() && said(&Ask::Ready).is_empty());
+    assert_eq!(said(&Ask::Done).len(), 1, "it can always take back what it has");
+}

@@ -113,6 +113,12 @@ built_in = ["left-ctrl > left-cmd", "left-cmd > left-ctrl"]
 name = "Needs me"
 show = ["kind:pull checks:fail", "kind:pull review:changes"]
 
+[plugins.keys]                      # show the keys that you press, over all apps
+on = true                           # or "Keys on screen" in the list
+theme = "neo-brutalist"             # or glass-pill; without it, like the panel
+duration = 1500                     # in milliseconds
+rules = ["show", "hide is:letter is:alone", "hide is:digit|punctuation is:plain", "off hide is:letter is:plain"]
+
 [plugins.clipboard]                 # 0 is no limit
 most = 0
 days = 0

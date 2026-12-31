@@ -106,7 +106,7 @@ pub fn perform(
             format!("{} in a terminal", would(&program, &args))
         }
         // The shell goes on with these.
-        Effect::Action(_) | Effect::Search(_) => String::new(),
+        Effect::Action(_) | Effect::Search(_) | Effect::Set { .. } => String::new(),
         Effect::Terminal { folder, .. } => {
             format!("Demo: this would open a terminal in {}", folder.unwrap_or_default())
         }

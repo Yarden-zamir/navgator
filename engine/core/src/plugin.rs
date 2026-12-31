@@ -12,6 +12,7 @@ use crate::{
     command::Command,
     doc::Doc,
     item::{Icon, Item, ItemId},
+    popup,
     problem::Problem,
 };
 use serde::{Deserialize, Serialize};
@@ -123,6 +124,7 @@ pub struct News {
     trouble: Arc<dyn Fn(Problem) + Send + Sync>,
     wanted: Arc<dyn Fn() -> Option<bool> + Send + Sync>,
     awake: Arc<dyn Fn() -> bool + Send + Sync>,
+    popup: Arc<dyn Fn(popup::Ask) + Send + Sync>,
 }
 
 impl News {
@@ -133,7 +135,19 @@ impl News {
         awake: impl Fn() -> bool + Send + Sync + 'static,
     ) -> Self {
         let (refresh, trouble) = (Arc::new(refresh), Arc::new(trouble));
-        Self { refresh, trouble, wanted: Arc::new(wanted), awake: Arc::new(awake) }
+        let (wanted, awake) = (Arc::new(wanted), Arc::new(awake));
+        Self { refresh, trouble, wanted, awake, popup: Arc::new(|_| {}) }
+    }
+
+    /// Who shows what [`Self::popup`] says. Without it, nobody does.
+    pub fn on_popup(self, popup: impl Fn(popup::Ask) + Send + Sync + 'static) -> Self {
+        Self { popup: Arc::new(popup), ..self }
+    }
+
+    /// Show a few words over all apps, or be ready for that. It returns at once,
+    /// and what a plugin says that is off does not show.
+    pub fn popup(&self, ask: popup::Ask) {
+        (self.popup)(ask);
     }
 
     /// Someone looks at the list. Without that, only what would be lost, such
@@ -624,6 +638,12 @@ pub enum Effect {
     },
     /// Show the list with this search.
     Search(String),
+    /// Change one setting of the plugin itself, in `[plugins.<id>]` of the
+    /// config. The user can take it back like any other change.
+    Set {
+        name: String,
+        value: Value,
+    },
     /// Go on with an action, often of another plugin, such as the clone of git.
     /// It has a plugin, an id and values; [`crate::host::Host::complete`] adds
     /// the fields, so the user sees the form with these values in it.
