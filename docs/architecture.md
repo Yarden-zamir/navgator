@@ -55,5 +55,7 @@ When a feature needs something that these cannot say, make one of them more gene
 ## Measuring
 
 - `NAVGATOR_SPEED=1 cargo test --release -p navgator-app --test ui`: keys and frames, with 5,000 items.
+- `NAVGATOR_REAL=1 NAVGATOR_WAKE=1 NAVGATOR_HOME=<copy of the real files> cargo test --release -p navgator-app --test ui`: the first letters after the panel opens, while the sources look again.
+- `~/.cache/navgator/slow`: each letter that the user had to wait for.
 - `cargo test --release -p navgator-plugins speed -- --ignored --nocapture`: the list of file names, made up and on the real home.
 - `NAVGATOR_MONKEY=<seed> cargo test --release -p navgator-app --test ui`: thousands of random keys and clicks.

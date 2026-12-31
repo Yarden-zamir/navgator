@@ -39,23 +39,31 @@ pub struct Match {
 
 /// Score an entry. `None` when a word is nowhere in it. With `typos`, a word
 /// may also be close to one of its names.
-/// `names` are the facts that are names too.
-pub fn score(
+pub fn score<'a>(
     entry: &Entry,
-    names: &[String],
+    places: impl Iterator<Item = Place<'a>> + Clone,
     words: &[Word<'_>],
     typos: bool,
     now: i64,
 ) -> Option<Match> {
     let mut all = Match { own: words.is_empty(), ..Match::default() };
     for word in words {
+        let letters = word.text.chars().collect::<Vec<_>>();
         let mut best = None;
-        for (at, place) in places(entry, names).enumerate() {
+        for (at, place) in places.clone().enumerate() {
             let fit = if word.exact { Fit::Run } else { place.fit };
             let typo = place.typo.filter(|_| typos && !word.exact);
             let ways = [Some((fit, place.worth)), typo.map(|worth| (Fit::Typo, worth))];
             for (fit, worth) in ways.into_iter().flatten() {
-                let Some(found) = find(word.text, place.text, fit) else {
+                let found = match place.letters {
+                    Some(text) => find_letters(&letters, text, fit).map(|found| match at {
+                        0 => in_bytes(found, place.text),
+                        // Nobody shows where the others are.
+                        _ => found,
+                    }),
+                    None => find(word.text, place.text, fit),
+                };
+                let Some(found) = found else {
                     continue;
                 };
                 best = best.max(Some(found.score + worth));
@@ -72,9 +80,68 @@ pub fn score(
     Some(all)
 }
 
+/// Everything that a word is looked for in, side by side in memory. The texts of
+/// an item lie all over the place, and to collect those of thousands of them
+/// took most of the time of a letter.
+#[derive(Clone, Debug, Default)]
+pub struct Index {
+    text: String,
+    /// The letters of the texts that are not only ASCII. One quote like ’ is
+    /// enough, and to take a long text apart for each key is slow.
+    letters: Vec<char>,
+    spots: Vec<Spot>,
+    /// Where the spots of each entry end.
+    ends: Vec<usize>,
+}
+
+#[derive(Clone, Debug)]
+struct Spot {
+    text: Range<usize>,
+    letters: Option<Range<usize>>,
+    fit: Fit,
+    worth: i32,
+    typo: Option<i32>,
+    own: bool,
+}
+
+impl Index {
+    /// `names` are the facts that are names too.
+    pub fn of(entries: &[Entry], names: &[String]) -> Self {
+        let mut index = Self::default();
+        for entry in entries {
+            for Place { text, fit, worth, typo, own, .. } in places(entry, names) {
+                let letters = (!text.is_ascii()).then(|| {
+                    let start = index.letters.len();
+                    index.letters.extend(text.chars());
+                    start..index.letters.len()
+                });
+                let start = index.text.len();
+                index.text.push_str(text);
+                let text = start..index.text.len();
+                index.spots.push(Spot { text, letters, fit, worth, typo, own });
+            }
+            index.ends.push(index.spots.len());
+        }
+        index
+    }
+
+    /// Those of one entry, its name first.
+    pub fn places(&self, at: usize) -> impl Iterator<Item = Place<'_>> + Clone {
+        let start = at.checked_sub(1).map_or(0, |before| self.ends[before]);
+        self.spots[start..self.ends[at]].iter().map(|spot| {
+            let Spot { fit, worth, typo, own, .. } = *spot;
+            let letters = spot.letters.clone().map(|range| &self.letters[range]);
+            Place { text: &self.text[spot.text.clone()], letters, fit, worth, typo, own }
+        })
+    }
+}
+
 /// A text of an entry where a word can be.
-struct Place<'a> {
+#[derive(Clone, Copy, Debug)]
+pub struct Place<'a> {
     text: &'a str,
+    /// Its letters, when someone has them already and it is not all ASCII.
+    letters: Option<&'a [char]>,
     fit: Fit,
     /// What a word in it counts, and what one with a typo does.
     worth: i32,
@@ -84,10 +151,12 @@ struct Place<'a> {
 
 /// The name comes first. Names take letters in order. Prose and paths hold every
 /// letter in any order, so they must have the word.
-fn places<'a>(entry: &'a Entry, names: &'a [String]) -> impl Iterator<Item = Place<'a>> {
+fn places<'a>(entry: &'a Entry, names: &'a [String]) -> impl Iterator<Item = Place<'a>> + Clone {
     let item = &entry.item;
-    let name = |text, worth, typo| Place { text, fit: Fit::Close, worth, typo, own: true };
-    let prose = |text, worth, typo, own| Place { text, fit: Fit::Run, worth, typo, own };
+    let name =
+        |text, worth, typo| Place { text, letters: None, fit: Fit::Close, worth, typo, own: true };
+    let prose =
+        |text, worth, typo, own| Place { text, letters: None, fit: Fit::Run, worth, typo, own };
     let owner = item.prefix.iter().map(|prefix| prefix.trim_end_matches('/'));
     let about = item.about.iter().chain(&entry.note);
     // What is in it, such as the whole of a copied text.
@@ -132,17 +201,26 @@ pub fn find(word: &str, text: &str, fit: Fit) -> Option<Match> {
         return find_letters(word.as_bytes(), text.as_bytes(), fit);
     }
     let letters = |text: &str| text.chars().collect::<Vec<_>>();
-    let mut found = find_letters(&letters(word), &letters(text), fit)?;
+    Some(in_bytes(find_letters(&letters(word), &letters(text), fit)?, text))
+}
+
+/// The same with hits that count bytes and not letters.
+fn in_bytes(mut found: Match, text: &str) -> Match {
     let bytes = text.char_indices().map(|(at, _)| at).chain([text.len()]).collect::<Vec<_>>();
     for hit in &mut found.hits {
         *hit = bytes[hit.start]..bytes[hit.end];
     }
-    Some(found)
+    found
 }
 
 /// Most texts are ASCII, and their bytes need no copy.
 trait Letter: Copy + PartialEq + Into<char> {
     fn low(self) -> Self;
+
+    /// The next place with this letter, whatever the case.
+    fn next(text: &[Self], letter: Self) -> Option<usize> {
+        text.iter().position(|here| here.is(letter))
+    }
 
     fn is(self, other: Self) -> bool {
         self.low() == other.low()
@@ -157,13 +235,25 @@ impl Letter for u8 {
     fn low(self) -> Self {
         self.to_ascii_lowercase()
     }
+
+    fn next(text: &[Self], letter: Self) -> Option<usize> {
+        memchr::memchr2(letter.to_ascii_lowercase(), letter.to_ascii_uppercase(), text)
+    }
 }
 
 impl Letter for char {
     /// One letter for each letter, so that places in the text stay right. Only
     /// the dot of `İ` gets lost, and `istanbul` finds it too.
     fn low(self) -> Self {
-        self.to_lowercase().next().unwrap_or(self)
+        match self.is_ascii() {
+            true => self.to_ascii_lowercase(),
+            false => self.to_lowercase().next().unwrap_or(self),
+        }
+    }
+
+    fn next(text: &[Self], letter: Self) -> Option<usize> {
+        let letter = letter.low();
+        text.iter().position(|here| here.low() == letter)
     }
 }
 
@@ -195,26 +285,44 @@ fn find_letters<L: Letter>(word: &[L], text: &[L], fit: Fit) -> Option<Match> {
 }
 
 /// The best place with all letters side by side, and its score.
+///
+/// Every letter that the user types looks through all copied texts and all
+/// paths. So this jumps from one first letter to the next, and stops as soon as
+/// nothing better can come.
 fn run<L: Letter>(word: &[L], text: &[L]) -> Option<(usize, i32)> {
     let size = word.len() as i32;
     let spare = text.len().checked_sub(word.len())?;
-    let first = word.first()?.low();
-    let runs = text.windows(word.len()).enumerate().filter(|(_, here)| {
-        // Most places end at the first letter, and that has to be fast.
-        here[0].low() == first && here.iter().zip(word).all(|(here, letter)| here.is(*letter))
-    });
-    let scores = runs.map(|(start, here)| {
-        let same_case = here.iter().zip(word).filter(|(here, letter)| here == letter).count();
-        let place = match start {
-            0 if spare == 0 => 204,
-            0 => 84,
-            _ if starts_word(text, start) => 36,
-            _ => 0,
-        };
-        let away = start.min(20) + spare.min(40);
-        (start, 36 * size - 20 + 2 * same_case as i32 + place - away as i32)
-    });
-    scores.min_by_key(|(_, score)| Reverse(*score))
+    let first = *word.first()?;
+    let basis = 36 * size - 20 - spare.min(40) as i32;
+    let mut best = None::<(usize, i32)>;
+    let mut start = 0;
+    while let Some(more) = L::next(&text[start..=spare], first) {
+        start += more;
+        // The start of a word, in the same case, as far on as this or further.
+        let most = basis + 2 * size + if start == 0 { 204 } else { 36 } - start.min(20) as i32;
+        if best.is_some_and(|(_, score)| score >= most) {
+            break;
+        }
+        let here = &text[start..start + word.len()];
+        if here.iter().zip(word).all(|(here, letter)| here.is(*letter)) {
+            let same_case = here.iter().zip(word).filter(|(here, letter)| here == letter).count();
+            let place = match start {
+                0 if spare == 0 => 204,
+                0 => 84,
+                _ if starts_word(text, start) => 36,
+                _ => 0,
+            };
+            let score = basis + 2 * same_case as i32 + place - start.min(20) as i32;
+            if best.is_none_or(|(_, best)| score > best) {
+                best = Some((start, score));
+            }
+        }
+        start += 1;
+        if start > spare {
+            break;
+        }
+    }
+    best
 }
 
 /// The best places for the letters in order, and their score. Letters side by
@@ -329,6 +437,48 @@ mod tests {
         find(word, text, fit).map(|found| found.score)
     }
 
+    /// The same, one place after the other.
+    fn plain<L: Letter>(word: &[L], text: &[L]) -> Option<(usize, i32)> {
+        let size = word.len() as i32;
+        let spare = text.len().checked_sub(word.len())?;
+        let first = word.first()?.low();
+        let runs = text.windows(word.len()).enumerate().filter(|(_, here)| {
+            // Most places end at the first letter, and that has to be fast.
+            here[0].low() == first && here.iter().zip(word).all(|(here, letter)| here.is(*letter))
+        });
+        let scores = runs.map(|(start, here)| {
+            let same_case = here.iter().zip(word).filter(|(here, letter)| here == letter).count();
+            let place = match start {
+                0 if spare == 0 => 204,
+                0 => 84,
+                _ if starts_word(text, start) => 36,
+                _ => 0,
+            };
+            let away = start.min(20) + spare.min(40);
+            (start, 36 * size - 20 + 2 * same_case as i32 + place - away as i32)
+        });
+        scores.min_by_key(|(_, score)| Reverse(*score))
+    }
+
+    #[test]
+    fn the_fast_way_finds_the_same_place() {
+        let mut seed = 7_u32;
+        let mut next = |most: usize| {
+            seed = seed.wrapping_mul(1_103_515_245).wrapping_add(12_345);
+            (seed >> 16) as usize % most
+        };
+        for _ in 0..60_000 {
+            let mut text =
+                |size: usize| (0..size).map(|_| b"aAbBt- /."[next(9)]).collect::<Vec<_>>();
+            let word = text(3);
+            let (word, text) = (&word[..1 + text(1)[0] as usize % 3], text(70));
+            let text = &text[..text.len() - usize::from(text[0]) % 68];
+            assert_eq!(run(word, text), plain(word, text), "{word:?} in {text:?}");
+            let chars = |text: &[u8]| text.iter().map(|b| char::from(*b)).collect::<Vec<_>>();
+            assert_eq!(run(&chars(word), &chars(text)), plain(word, text));
+        }
+    }
+
     // spec: docs/specs/search.md#4
     #[test]
     fn the_better_a_word_stands_the_more_it_counts() {
@@ -407,8 +557,14 @@ mod tests {
             let mut entry = build([("x", &item)], &Default::default(), &[], 0).entries.remove(0);
             change(&mut entry);
             let words = ["acorn", "tide", "pool"].map(|text| Word { text, exact: false });
-            let found = score(&entry, &["branch".to_string()], &words, false, 90 * DAY)
-                .expect("all words fit");
+            let found = score(
+                &entry,
+                super::places(&entry, &["branch".to_string()]),
+                &words,
+                false,
+                90 * DAY,
+            )
+            .expect("all words fit");
             assert_eq!(
                 found.hits[..],
                 *std::slice::from_ref(&(0..8)),
@@ -433,6 +589,40 @@ mod tests {
         let word = [Word { text: "tides", exact: false }];
         let entry = Item::new(ItemId::new("x:reef"), "repo", "reef");
         let catalog = build([("x", &entry)], &Default::default(), &[], 0);
-        assert_eq!(super::score(&catalog.entries[0], &[], &word, false, 0), None);
+        assert_eq!(
+            super::score(
+                &catalog.entries[0],
+                super::places(&catalog.entries[0], &[]),
+                &word,
+                false,
+                0
+            ),
+            None
+        );
+    }
+
+    /// The texts side by side give what the texts of the items give.
+    #[test]
+    fn the_index_changes_no_match() {
+        let texts = ["reef’s tide", "Tide pool", "שלום tide", "İstanbul", "tide", "t-i-d-e’"];
+        let items = texts.iter().enumerate().map(|(at, text)| {
+            let mut item = Item::new(ItemId::new(format!("x:{at}")), "clip", *text);
+            item.about = Some(texts[(at + 1) % texts.len()].to_string());
+            item.path = Some(format!("/c/{}", texts[(at + 2) % texts.len()]));
+            item.facts.insert("holds".to_string(), texts.join(" ’ "));
+            item
+        });
+        let items = items.collect::<Vec<_>>();
+        let catalog = build(items.iter().map(|item| ("x", item)), &Default::default(), &[], 0);
+        let index = catalog.index();
+        for word in ["tide", "TIDE", "t", "ist", "reef", "שלום", "tdie", "’", "td", "none"] {
+            for (typos, exact) in [(false, false), (true, false), (false, true)] {
+                let words = [Word { text: word, exact }];
+                for (at, entry) in catalog.entries.iter().enumerate() {
+                    let plain = score(entry, places(entry, &[]), &words, typos, 0);
+                    assert_eq!(score(entry, index.places(at), &words, typos, 0), plain, "{word}");
+                }
+            }
+        }
     }
 }

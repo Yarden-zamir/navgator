@@ -198,6 +198,7 @@ impl ListPane {
         // This comes after a reset too, which empties the search.
         self.touched = !self.search.read(cx).is_empty();
         self.rebuild(cx);
+        crate::platform::typed();
         cx.emit(ListEvent::Searched);
     }
 
@@ -223,10 +224,12 @@ impl ListPane {
 
     /// Read the catalog and the config again.
     pub fn refresh(&mut self, cx: &mut Context<Self>) {
-        self.catalog = self.host.catalog();
+        let old = std::mem::replace(&mut self.catalog, self.host.catalog());
         self.ask.now = self.host.world().now();
         let catalog = Arc::clone(&self.catalog);
         self.search.update(cx, |search, _| search.set_catalog(&catalog));
+        // To give back thousands of items takes as long as a letter.
+        cx.background_executor().spawn(async move { drop(old) }).detach();
         for entry in &self.catalog.entries {
             let kind = &entry.item.kind;
             if !self.kinds.contains_key(kind) {

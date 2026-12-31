@@ -59,12 +59,15 @@ pub struct Found {
     pub(super) known: bool,
     /// When the last full look began.
     looked: i64,
-    items: BTreeMap<ItemId, Item>,
+    /// Shared, so that a new catalog can take them all in a moment.
+    items: BTreeMap<ItemId, Arc<Item>>,
     /// What that look has found so far.
     seen: HashSet<ItemId>,
     /// What it could not look into.
     unsure: HashSet<ItemId>,
     loading: bool,
+    /// The list says that it loads.
+    says_so: bool,
     /// The last look failed. The items are those of the last good one.
     problem: Option<Problem>,
     /// The snapshot does not have the last changes.
@@ -81,7 +84,7 @@ struct Live {
     /// Sources that still look.
     open: usize,
     /// With the source and the search that brought them.
-    items: BTreeMap<ItemId, (String, u64, Item)>,
+    items: BTreeMap<ItemId, (String, u64, Arc<Item>)>,
 }
 
 /// The items of a source from the last time, in the cache.
@@ -89,7 +92,7 @@ struct Live {
 struct Snapshot {
     /// The entry that brought them. Another entry must not use them.
     source: Source,
-    items: Vec<Item>,
+    items: Vec<Arc<Item>>,
 }
 
 /// By what the entry says, so that it stays when others come and go.
@@ -106,7 +109,7 @@ impl State {
     /// An item that only the live search found, with its source.
     pub(super) fn found_live(&self, id: &ItemId) -> Option<(String, Item)> {
         if let Some((source, _, item)) = self.live.items.get(id) {
-            return Some((source.clone(), item.clone()));
+            return Some((source.clone(), Item::clone(item)));
         }
         let mut seen = self.seen.iter().rev();
         seen.find_map(|(_, plugin, items)| {
@@ -136,8 +139,10 @@ impl Found {
                     if !partial {
                         self.seen.insert(item.id.clone());
                     }
-                    changed |= self.items.get(&item.id) != Some(&item);
-                    self.items.insert(item.id.clone(), item);
+                    if self.items.get(&item.id).is_none_or(|have| **have != item) {
+                        self.items.insert(item.id.clone(), Arc::new(item));
+                        changed = true;
+                    }
                 }
                 changed
             }
@@ -276,8 +281,9 @@ impl Host {
         let Some(found) = state.found.iter_mut().find(|found| found.number == number) else {
             return;
         };
-        // Something to show, or to take away.
-        let mut news = !partial;
+        // Something to show, or to take away. A look that finds what was there
+        // builds no new list: the user opened the panel and types already.
+        let mut news = false;
         let done = matches!(event, Event::Done(_));
         match event {
             Event::Item(batch) => {
@@ -294,7 +300,9 @@ impl Host {
             Event::Done(_) if partial => {}
             Event::Done(result) => {
                 found.loading = false;
-                found.problem = result.err();
+                let problem = result.err();
+                news = found.says_so || found.problem != problem;
+                found.problem = problem;
                 if found.problem.is_some() {
                     found.looked = self.world.now() - PATIENCE + RETRY;
                 } else {
@@ -368,7 +376,8 @@ impl Host {
         let result = match event {
             Event::Item(Batch::Put(items)) => {
                 let items = items.into_iter();
-                let items = items.map(|item| (item.id.clone(), (source.to_string(), turn, item)));
+                let items =
+                    items.map(|item| (item.id.clone(), (source.to_string(), turn, Arc::new(item))));
                 live.items.extend(items);
                 Ok(())
             }
@@ -438,23 +447,29 @@ impl Host {
         let config = self.config();
         let mut state = self.state.held();
         state.version += 1;
-        let listed = state.found.iter().flat_map(|found| {
-            let name = found.source.name();
-            found.items.values().map(move |item| (name, item))
-        });
-        let live = state.live.items.values().map(|(source, _, item)| (source.as_str(), item));
-        let kept = state.kept.iter().filter(|(id, _)| state.stays(id));
-        let kept = kept.map(|(_, (source, item))| (source.as_str(), item));
-        let seen = state
-            .seen
-            .iter()
-            .flat_map(|(_, plugin, items)| items.iter().map(move |item| (plugin.as_str(), item)));
-        let all = listed.chain(live).chain(kept).chain(seen);
-        let mut catalog = catalog::build(all, &state.marks, &config.rules, self.world.now());
-        catalog.version = state.version;
-        let plugins = self.every_plugin();
-        let names = plugins.iter().flat_map(|(info, _)| &info.names);
-        catalog.names_in = names.cloned().collect::<BTreeSet<_>>().into_iter().collect();
+        let version = state.version;
+        // Only what a look at the state needs. To build takes long, and each
+        // letter that the user types asks for the state too.
+        let mut names = Vec::new();
+        let mut all = Vec::<(usize, Arc<Item>)>::new();
+        for found in &mut state.found {
+            found.says_so = found.loading;
+            let items = found.items.values().map(|item| (names.len(), Arc::clone(item)));
+            all.extend(items);
+            names.push(found.source.name().to_string());
+        }
+        for (source, _, item) in state.live.items.values() {
+            all.push((names.len(), Arc::clone(item)));
+            names.push(source.clone());
+        }
+        for (_, (source, item)) in state.kept.iter().filter(|(id, _)| state.stays(id)) {
+            all.push((names.len(), Arc::new(item.clone())));
+            names.push(source.clone());
+        }
+        for (_, plugin, items) in &state.seen {
+            all.extend(items.iter().map(|item| (names.len(), Arc::new(item.clone()))));
+            names.push(plugin.clone());
+        }
         let sources = state.found.iter().map(|found| Status {
             source: found.source.name().to_string(),
             plugin: found.source.plugin.clone(),
@@ -462,10 +477,26 @@ impl Host {
             loading: found.loading,
             problem: found.problem.clone(),
         });
-        catalog.sources = sources.collect();
-        // Inside the lock, so an older build never replaces a newer one.
-        *self.catalog.changed() = Arc::new(catalog);
+        let sources = sources.collect();
+        let marks = state.marks.clone();
         drop(state);
+
+        let all = all.iter().map(|(name, item)| (names[*name].as_str(), &**item));
+        let mut catalog = catalog::build(all, &marks, &config.rules, self.world.now());
+        (catalog.version, catalog.sources) = (version, sources);
+        let plugins = self.every_plugin();
+        let facts = plugins.iter().flat_map(|(info, _)| &info.names);
+        catalog.names_in = facts.cloned().collect::<BTreeSet<_>>().into_iter().collect();
+        // Now, and not while the user types the first letter.
+        catalog.index();
+        let mut now = self.catalog.changed();
+        if now.version > version {
+            // One that began later was faster.
+            return;
+        }
+        let old = std::mem::replace(&mut *now, Arc::new(catalog));
+        drop(now);
+        drop(old);
         self.tell(&Change::Catalog);
     }
 }

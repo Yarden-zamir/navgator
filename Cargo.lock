@@ -3534,6 +3534,7 @@ dependencies = [
 name = "navgator-core"
 version = "0.0.0"
 dependencies = [
+ "memchr",
  "schemars 0.8.22",
  "serde",
  "serde_json",

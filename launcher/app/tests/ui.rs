@@ -379,7 +379,10 @@ fn main() {
     // repo. `NAVGATOR_HOME` keeps the files of the app apart.
     if std::env::var_os("NAVGATOR_REAL").is_some() {
         assert!(std::env::var_os("NAVGATOR_HOME").is_some(), "set NAVGATOR_HOME to a temp folder");
-        speed::real();
+        match std::env::var_os("NAVGATOR_WAKE") {
+            Some(_) => speed::wake(),
+            None => speed::real(),
+        }
         std::process::exit(0);
     }
     if std::env::var_os("NAVGATOR_SPEED").is_some() {

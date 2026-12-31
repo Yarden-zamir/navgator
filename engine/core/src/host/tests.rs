@@ -849,3 +849,20 @@ fn a_plugin_that_is_off_does_nothing() {
     host.set_config("off", &json!([])).expect("valid");
     assert_eq!(names(&host), ["moon"]);
 }
+
+// spec: docs/specs/freshness.md#13
+#[test]
+fn a_look_that_finds_the_same_builds_no_new_list() {
+    let scene = Scene::new(ONE, [fake("fake", &["reef", "tide"])]);
+    scene.work();
+    let version = || scene.host.catalog().version;
+    let before = version();
+    scene.host.refresh_plugin("fake");
+    scene.work();
+    assert_eq!(version(), before);
+    scene.fakes[0].bring(&["reef", "whale"]);
+    scene.host.refresh_plugin("fake");
+    scene.work();
+    assert!(version() > before);
+    assert_eq!(names(&scene.host), ["reef", "whale"]);
+}
