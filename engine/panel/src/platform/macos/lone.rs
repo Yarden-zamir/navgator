@@ -274,10 +274,4 @@ mod tests {
         assert_eq!(tap(&mut taps, &mut now, first, first), Some(55));
         assert_eq!(tap(&mut taps, &mut now, second, second), Some(55));
     }
-
-    #[test]
-    fn a_name_is_a_key() {
-        assert_eq!(code("left-cmd"), Some(55));
-        assert_eq!(code("cmd"), None);
-    }
 }

@@ -5,11 +5,7 @@
 use super::{lone, panel, touch};
 use crate::shell::Request;
 use global_hotkey::{hotkey::HotKey, GlobalHotKeyEvent, GlobalHotKeyManager, HotKeyState};
-use navgator_core::{
-    command::{Chord, Mods},
-    config::Shortcut,
-    problem::Problem,
-};
+use navgator_core::{command::Chord, config::Shortcut, problem::Problem};
 use navgator_mac::{access, strike};
 use std::{
     cell::RefCell,
@@ -34,12 +30,13 @@ enum Key {
 
 impl Key {
     fn of(chord: &Chord) -> Result<Self, String> {
-        let alone = chord.mods == Mods::default();
+        if let Some(why) = chord.deaf() {
+            return Err(why.to_string());
+        }
         match (lone::code(&chord.key), touch::code(&chord.key)) {
-            (Some(code), _) if alone => Ok(Self::Lone(code)),
-            (_, Some(code)) if alone => Ok(Self::Touch(code)),
+            (Some(code), _) => Ok(Self::Lone(code)),
+            (_, Some(code)) => Ok(Self::Touch(code)),
             (None, None) => system_hotkey(chord).map(Self::System),
-            _ => Err("it takes no other key with it".to_string()),
         }
     }
 
@@ -219,7 +216,6 @@ pub fn press(keys: &str) -> Result<(), Problem> {
 
 fn system_hotkey(chord: &Chord) -> Result<HotKey, String> {
     let name = chord.key.as_str();
-    let function = name.strip_prefix('f').is_some_and(|number| number.parse::<u8>().is_ok());
     let key = match name {
         "space" => "Space",
         "`" => "Backquote",
@@ -241,16 +237,12 @@ fn system_hotkey(chord: &Chord) -> Result<HotKey, String> {
         "left" => "ArrowLeft",
         "right" => "ArrowRight",
         _ => &match name.as_bytes() {
-            _ if function => name.to_uppercase(),
             [b'a'..=b'z' | b'A'..=b'Z'] => format!("Key{}", name.to_uppercase()),
             [b'0'..=b'9'] => format!("Digit{name}"),
-            _ => return Err("it cannot be used in every app".to_string()),
+            _ => name.to_uppercase(),
         },
     };
     let mods = chord.mods;
-    if !(mods.cmd || mods.ctrl || mods.alt || function) {
-        return Err("it needs cmd, ctrl or alt, or no other app gets the key".to_string());
-    }
     [(mods.ctrl, "control"), (mods.alt, "alt"), (mods.shift, "shift"), (mods.cmd, "super")]
         .into_iter()
         .filter_map(|(held, name)| held.then_some(name))
@@ -264,10 +256,12 @@ fn system_hotkey(chord: &Chord) -> Result<HotKey, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use navgator_core::config::check::deaf;
 
     fn hotkey(text: &str) -> Result<HotKey, String> {
-        system_hotkey(&text.parse().expect("a key"))
+        match Key::of(&text.parse().expect("a key"))? {
+            Key::System(key) => Ok(key),
+            Key::Lone(_) | Key::Touch(_) => Err("no key of the system".to_string()),
+        }
     }
 
     #[test]
@@ -279,15 +273,15 @@ mod tests {
         assert!(hotkey("cmd+menu").is_err());
     }
 
-    /// `config check` has no Mac to ask, so it has names of its own.
+    /// `config check` has no Mac to ask, so it must know what this Mac takes.
     #[test]
-    fn the_check_of_the_config_knows_the_same_keys() {
+    fn each_key_that_the_check_takes_is_one() {
         let names = "space ` - = [ ] \\ ; ' , . / enter tab escape up down left right f1 f13 f24 \
                      a z 0 9 banana menu home pageup f99 left-cmd right-shift force-click mouse-4";
         for key in names.split_whitespace() {
             for text in [key.to_string(), format!("cmd+{key}"), format!("shift+{key}")] {
                 let chord = text.parse::<Chord>().expect("a key");
-                assert_eq!(Key::of(&chord).is_ok(), deaf(&text).is_none(), "{text}");
+                assert_eq!(Key::of(&chord).is_ok(), chord.deaf().is_none(), "{text}");
             }
         }
     }

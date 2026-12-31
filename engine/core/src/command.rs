@@ -75,7 +75,54 @@ impl fmt::Display for Chord {
     }
 }
 
+/// The keys with a sign that can work in every app together with others.
+const NAMED: [(&str, &str); 8] = [
+    ("enter", "↵"),
+    ("escape", "esc"),
+    ("tab", "⇥"),
+    ("space", "space"),
+    ("up", "↑"),
+    ("down", "↓"),
+    ("left", "←"),
+    ("right", "→"),
+];
+/// Those that work only in the app.
+const INSIDE: [(&str, &str); 4] =
+    [("backspace", "⌫"), ("delete", "⌦"), ("pageup", "⇞"), ("pagedown", "⇟")];
+/// Those that work in every app, and alone.
+const ALONE: [(&str, &str); 12] = [
+    ("force-click", "force click"),
+    ("mouse-3", "mouse 3"),
+    ("mouse-4", "mouse 4"),
+    ("mouse-5", "mouse 5"),
+    ("left-cmd", "left ⌘"),
+    ("right-cmd", "right ⌘"),
+    ("left-alt", "left ⌥"),
+    ("right-alt", "right ⌥"),
+    ("left-ctrl", "left ⌃"),
+    ("right-ctrl", "right ⌃"),
+    ("left-shift", "left ⇧"),
+    ("right-shift", "right ⇧"),
+];
+
 impl Chord {
+    /// Why this key cannot work in every app.
+    pub fn deaf(&self) -> Option<&'static str> {
+        let Self { key, mods } = self;
+        let named = |all: &[(&str, &str)]| all.iter().any(|(name, _)| name == key);
+        if named(&ALONE) {
+            return (*mods != Mods::default()).then_some("it takes no other key with it");
+        }
+        let number = key.strip_prefix('f').and_then(|number| number.parse::<u8>().ok());
+        let function = number.is_some_and(|number| (1..=24).contains(&number));
+        let sign = |ch: char| ch.is_ascii_alphanumeric() || "`-=[]\\;',./".contains(ch);
+        if !(function || named(&NAMED) || key.len() == 1 && key.chars().all(sign)) {
+            return Some("it cannot be used in every app");
+        }
+        let alone = !(function || mods.cmd || mods.ctrl || mods.alt);
+        alone.then_some("it needs cmd, ctrl or alt, or no other app gets the key")
+    }
+
     /// The signs that macOS menus use: `⇧⌘K`.
     pub fn signs(&self) -> String {
         let mut signs = [
@@ -87,34 +134,11 @@ impl Chord {
         .into_iter()
         .filter_map(|(held, sign)| held.then_some(sign))
         .collect::<String>();
-        let key = match self.key.as_str() {
-            "enter" => "↵",
-            "escape" => "esc",
-            "tab" => "⇥",
-            "space" => "space",
-            "backspace" => "⌫",
-            "delete" => "⌦",
-            "up" => "↑",
-            "down" => "↓",
-            "left" => "←",
-            "right" => "→",
-            "pageup" => "⇞",
-            "pagedown" => "⇟",
-            "force-click" => "force click",
-            "mouse-3" => "mouse 3",
-            "mouse-4" => "mouse 4",
-            "mouse-5" => "mouse 5",
-            "left-cmd" => "left ⌘",
-            "right-cmd" => "right ⌘",
-            "left-alt" => "left ⌥",
-            "right-alt" => "right ⌥",
-            "left-ctrl" => "left ⌃",
-            "right-ctrl" => "right ⌃",
-            "left-shift" => "left ⇧",
-            "right-shift" => "right ⇧",
-            key => return signs + &key.to_uppercase(),
-        };
-        signs.push_str(key);
+        let mut named = NAMED.iter().chain(&INSIDE).chain(&ALONE);
+        match named.find(|(name, _)| *name == self.key) {
+            Some((_, sign)) => signs.push_str(sign),
+            None => signs.push_str(&self.key.to_uppercase()),
+        }
         signs
     }
 }
