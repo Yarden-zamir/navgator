@@ -412,3 +412,136 @@ fn homebrew_finds_what_it_builds() {
     assert!(package.contains("name = \"navgator\""), "it makes the command");
     assert!(part("pkgshare.install \"").is_file());
 }
+
+/// A Mac for `mac-build.sh`, up to the moment when the build starts: `mktemp`
+/// then ends it with 9. Each `sleep` counts, and `later` runs in the third one.
+fn mac(later: &str) -> Desk {
+    let desk = Desk::new();
+    let fake = |name: &str, script: &str| {
+        program(&desk.path("bin").join(name), &format!("#!/bin/bash\n{script}\n"));
+    };
+    fake("uname", "echo arm64");
+    fake("sysctl", "echo 10");
+    fake("ps", "cat \"$HOME/ps\"");
+    fake("pmset", "cat \"$HOME/power\"");
+    fake("ioreg", "echo \"\\\"AppleClamshellState\\\" = $(cat \"$HOME/lid\")\"");
+    fake("caffeinate", "echo \"$*\" >\"$HOME/awake\"; exec /bin/sleep 60");
+    fake("git", "[ \"$1\" != log ] || cat \"$HOME/subject\"");
+    fake("mktemp", "exit 9");
+    fake(
+        "sleep",
+        &format!(
+            "echo \"$1\" >>\"$HOME/slept\"\n[ \"$(grep -c . \"$HOME/slept\")\" != 3 ] || {{ {later}; }}"
+        ),
+    );
+    desk.ok("echo ' 0 100.0' >ps; echo \"Now drawing from 'AC Power'\" >power; echo No >lid; echo 'fix: tide' >subject; : >slept");
+    desk.ok("mkdir -p Library/Caches/navgator-build");
+    desk
+}
+
+/// The exit code, what kitshn shows, and what it printed.
+fn mac_build(desk: &Desk, before: &str) -> (i32, String, String) {
+    let out = desk.run(&format!(
+        ": >why; export KITSHN_WHY=\"$HOME/why\"; {} \"$ROOT/scripts/mac-build.sh\" checks",
+        before
+    ));
+    let said = format!("{}\n{}", text(&out.stdout), text(&out.stderr));
+    (out.status.code().unwrap_or(-1), desk.ok("cat why"), said)
+}
+
+const PULL_REQUEST: &str = "KITSHN_PR=7";
+const MAIN: &str = "KITSHN_BRANCH=main";
+const LOW: &str = "printf \"Now drawing from 'Battery Power'\\n -InternalBattery-0 (id=1)\\t29%%; discharging\\n\" >\"$HOME/power\"";
+
+#[test]
+fn a_busy_mac_is_waited_for() {
+    // The work of the owner ends.
+    let desk = mac("echo ' 0 100.0' >\"$HOME/ps\"");
+    desk.ok("printf ' 0 500.0\\n-5 300.0\\n' >ps");
+    let (code, _, said) = mac_build(&desk, PULL_REQUEST);
+    assert_eq!(code, 9, "{said}");
+    assert_eq!(said.matches("Its owner needs it (8 of 10").count(), 1, "{said}");
+    assert_eq!(desk.ok("cat slept"), "30\n30\n30");
+    assert_eq!(desk.ok("cat awake"), "-i -t 2700");
+
+    // Builds that give way are no work of the owner.
+    let desk = mac("true");
+    desk.ok("printf '10 900.0\\n19 900.0\\n 0 100.0\\n' >ps");
+    let (code, _, said) = mac_build(&desk, PULL_REQUEST);
+    assert_eq!((code, desk.ok("cat slept").as_str()), (9, ""), "{said}");
+}
+
+#[test]
+fn a_mac_that_stays_busy_gives_the_build_away() {
+    let desk = mac("true");
+    desk.ok("echo ' 0 900.0' >ps");
+    let (code, why, said) = mac_build(&desk, "NAVGATOR_LONGEST_WAIT=120 KITSHN_BRANCH=main");
+    assert_eq!(code, 75, "{said}");
+    assert!(why.starts_with("Its owner needs it") && why.ends_with("waited 2 minutes."), "{why}");
+    assert_eq!(desk.ok("grep -c . slept"), "4");
+    assert!(!desk.path("awake").exists(), "it keeps no Mac awake while it waits");
+}
+
+#[test]
+fn what_does_not_change_soon_goes_to_github_at_once() {
+    let closed = "echo Yes >lid; echo \"Now drawing from 'Battery Power' 90%\" >power";
+    for (state, says) in [(closed, "lid is closed"), (LOW, "at 29%")] {
+        let desk = mac("true");
+        desk.ok(state);
+        let (code, why, said) = mac_build(&desk, PULL_REQUEST);
+        assert_eq!((code, desk.ok("cat slept").as_str()), (75, ""), "{said}");
+        assert!(why.contains(says), "{why}");
+    }
+    // Also when it begins during the wait.
+    let desk = mac(LOW);
+    desk.ok("echo ' 0 900.0' >ps");
+    let (code, why, _) = mac_build(&desk, PULL_REQUEST);
+    assert_eq!((code, desk.ok("grep -c . slept").as_str()), (75, "3"), "{why}");
+    assert!(why.contains("at 29%"), "{why}");
+}
+
+#[test]
+fn one_build_goes_at_a_time_and_main_before_pull_requests() {
+    let hold = |name: &str| {
+        format!(
+            "exec 5>Library/Caches/navgator-build/{name}; lockf -s -t 0 5 || exit 8; \
+             (while [ -d \"$HOME\" ] && [ ! -e gone ]; do /bin/sleep 0.05; done) >/dev/null 2>&1 & exec 5>&-;"
+        )
+    };
+    // The third sleep lets the other one go, and waits until its lock is free.
+    let end = "touch \"$HOME/gone\"; /bin/sleep 0.5";
+    for (held, who, says, sleeps) in [
+        ("lock", PULL_REQUEST, "It builds another commit", 3),
+        ("lock", MAIN, "It builds another commit", 3),
+        ("first", PULL_REQUEST, "A check of main or a release goes first", 3),
+        ("first", MAIN, "It starts after 0 minutes", 0),
+    ] {
+        let desk = mac(end);
+        let (code, _, said) = mac_build(&desk, &format!("{} {who}", hold(held)));
+        desk.ok("touch gone");
+        assert_eq!(code, 9, "{held} {who}: {said}");
+        assert!(said.contains(says), "{held} {who}: {said}");
+        assert_eq!(desk.ok("cat slept").lines().count(), sleeps, "{held} {who}: {said}");
+    }
+}
+
+#[test]
+fn a_build_that_hangs_ends_as_failed() {
+    let desk = mac("true");
+    program(&desk.path("bin/mktemp"), "#!/bin/bash\ntouch \"$HOME/hangs\"\n/bin/sleep 300\n");
+    let clock = "#!/bin/bash\nuntil [ -e \"$HOME/hangs\" ]; do /bin/sleep 0.05; done\n";
+    program(&desk.path("bin/caffeinate"), clock);
+    let start = std::time::Instant::now();
+    let (code, why, said) = mac_build(&desk, PULL_REQUEST);
+    assert!(start.elapsed().as_secs() < 60, "{said}");
+    assert!(![0, 75].contains(&code), "{code}: {said}");
+    assert_eq!(why, "The build took more than 45 minutes.");
+}
+
+#[test]
+fn a_new_version_waits_for_nothing() {
+    let desk = mac("true");
+    desk.ok("echo 'chore: release navgator 1.2.0' >subject; echo ' 0 900.0' >ps");
+    let (code, _, said) = mac_build(&desk, MAIN);
+    assert_eq!((code, desk.ok("cat slept").as_str()), (0, ""), "{said}");
+}
