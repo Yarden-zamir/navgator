@@ -20,7 +20,10 @@ impl Host {
     pub fn all_actions(&self, item: &Item) -> Vec<(Action, bool)> {
         let config = self.config();
         let mut all = self.gather(|plugin| plugin.actions(item));
-        all.extend(self.borrowed(item, &all));
+        // Without a folder, the same action of the item itself has nothing to open.
+        let borrowed = self.borrowed(item, &all);
+        all.retain(|own| !borrowed.iter().any(|one| one.is(own)));
+        all.extend(borrowed);
         let actions = all.into_iter().map(|mut action| {
             let own = config.action_override(&action.plugin, &action.id);
             action.rank = own.and_then(|own| own.rank).unwrap_or(action.rank);
@@ -126,8 +129,9 @@ impl Host {
         }
     }
 
-    /// Run an action. The front end performs the effect of its outcome.
-    pub fn run(
+    /// Run an action. Only a [`crate::flow::Flow`] does, which knows what it has
+    /// to ask before.
+    pub(crate) fn run(
         self: &Arc<Self>,
         item: Option<&Item>,
         action: &Action,

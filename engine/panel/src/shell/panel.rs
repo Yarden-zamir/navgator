@@ -3,7 +3,7 @@
 
 // spec: docs/specs/panel.md
 
-use super::{Answer, Caller, Failure, Job, News, Overlay, PaneId, Request, Shell};
+use super::{Answer, Caller, Failure, News, Opens, Overlay, PaneId, Request, Shell};
 use crate::{
     platform,
     preview::rows::{instead, Moved},
@@ -12,6 +12,7 @@ use gpui::{Context, Task, Window};
 use navgator_core::{
     command::{Bound, Command},
     config::Doing,
+    flow::Job,
     host::layout::Level,
     item::{Item, ItemId},
     plugin::{Action, Outcome, APP},
@@ -34,6 +35,10 @@ pub enum Lead {
     Moved(Moved, Arc<Item>),
     /// To the next step of an action that ended while the user was busy.
     Start(Job),
+}
+
+fn no_shortcut(why: &str) -> Problem {
+    Problem::new("The shortcut does nothing").because(why)
 }
 
 impl Lead {
@@ -277,25 +282,47 @@ impl Shell {
         let catalog = self.host.catalog();
         let id = doing.on.as_deref().map(ItemId::new);
         let item = id.as_ref().and_then(|id| catalog.get(id)).map(|entry| entry.item.clone());
-        let gone = |what: &str| Problem::new("The shortcut does nothing").because(what);
         if id.is_some() && item.is_none() {
             let what = format!("{} is not there now", doing.on.clone().unwrap_or_default());
-            return self.trouble(gone(&what), cx);
+            return self.trouble(no_shortcut(&what), cx);
         }
-        let mut all = item.as_ref().map(|item| self.host.actions(item)).unwrap_or_default();
-        all.extend(self.host.creators(item.as_ref()));
+        self.do_known(doing, item.map(Arc::new), false, window, cx);
+    }
+
+    /// `looked` says that the plugins know all there is.
+    fn do_known(
+        &mut self,
+        doing: &Doing,
+        item: Option<Arc<Item>>,
+        looked: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let action = match Bound::from(doing.run.as_str()) {
             Bound::Command(command) => Some(Action::command(command)),
-            Bound::Action(name) => name.find(&all).cloned(),
+            Bound::Action(name) => {
+                let near = item.as_deref();
+                let mut all = near.map(|item| self.host.actions(item)).unwrap_or_default();
+                all.extend(self.host.creators(near));
+                name.find(&all).cloned()
+            }
             Bound::Off => None,
         };
-        let Some(action) = action else {
-            return self.trouble(gone(&format!("Nothing offers {} for it", doing.run)), cx);
+        let job = match (action, item) {
+            (Some(action), item) => Job::new(action, item),
+            // Such as the script of a project that nobody looked at yet.
+            (None, Some(item)) if !looked => {
+                return self.look_first(item, Opens::Named(doing.clone()), window, cx);
+            }
+            (None, _) => {
+                let why = format!("Nothing offers {} for it", doing.run);
+                return self.trouble(no_shortcut(&why), cx);
+            }
         };
-        if action.confirm.is_some() || !action.fields.is_empty() || action.plugin == APP {
+        if job.action.plugin == APP || self.asks(&job) {
             self.show(window, cx);
         }
-        self.start(Job::new(action, item.map(Arc::new)), window, cx);
+        self.start(job, window, cx);
     }
 
     /// Show the panel with this search. The same key again hides it.
@@ -330,10 +357,22 @@ impl Shell {
         let Some(entry) = catalog.get(id) else {
             return answer(Reply::Failed(Problem::new(format!("There is no item {id}"))));
         };
+        let item = Arc::new(entry.item.clone());
+        self.look_first(item, Opens::First(answer), window, cx);
+    }
+
+    /// Let the plugins look at an item, then go on with it.
+    fn look_first(
+        &mut self,
+        item: Arc<Item>,
+        opens: Opens,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let id = self.next_id();
-        self.opening.insert(id, (Arc::new(entry.item.clone()), answer));
+        self.opening.insert(id, (Arc::clone(&item), opens));
         let send = self.news.clone();
-        self.host.learn_then(&entry.item, move || {
+        self.host.learn_then(&item, move || {
             // Nobody waits when the window is gone.
             let _ = send.send(News::Learned(id));
         });
@@ -343,21 +382,25 @@ impl Shell {
     }
 
     pub(super) fn open_learned(&mut self, id: u64, window: &mut Window, cx: &mut Context<Self>) {
-        let Some((item, answer)) = self.opening.remove(&id) else { return };
+        let Some((item, opens)) = self.opening.remove(&id) else { return };
+        let answer = match opens {
+            Opens::First(answer) => answer,
+            Opens::Named(doing) => return self.do_known(&doing, Some(item), true, window, cx),
+        };
         let Some(action) = self.host.actions(&item).into_iter().next() else {
             let problem = Problem::new(format!("Nothing can open {}", item.name));
             return answer(Reply::Failed(problem));
         };
-        // It has something to ask, so the user must see it.
-        if action.confirm.is_some() || !action.fields.is_empty() {
+        let job = Job::new(action, Some(item));
+        if self.asks(&job) {
             if self.form().is_some() {
-                let problem = Problem::new(format!("Cannot open {}", item.name))
+                let problem = Problem::new(format!("Cannot open {}", job.name()))
                     .because("Another form is open.");
                 return answer(Reply::Failed(problem));
             }
             self.show(window, cx);
         }
-        self.start(Job::new(action, Some(item)), window, cx);
+        self.start(job, window, cx);
         answer(Reply::Opened);
     }
 

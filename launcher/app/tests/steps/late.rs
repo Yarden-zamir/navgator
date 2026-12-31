@@ -134,6 +134,20 @@ pub fn stopped(ui: &mut Ui) {
     let sink = stopped(ui);
     ui.end(&sink, Outcome::default().then(Effect::OpenUrl("https://example.com".to_string())));
     assert!(ui.effects().is_empty() && ui.visible());
+    let search = || Outcome::default().then(Effect::Search("kettle".to_string()));
+    let sink = stopped(ui);
+    ui.end(&sink, search());
+    assert_eq!(ui.query(), "", "nor does a search");
+    ui.fresh();
+    let sink = ui.slow();
+    ui.keys("escape");
+    ui.text("lamp");
+    ui.end(&sink, search());
+    assert_eq!(ui.query(), "lamp", "and none takes the place of what the user types");
+    ui.fresh();
+    let sink = ui.slow();
+    ui.end(&sink, search());
+    assert_eq!((ui.visible(), ui.query().trim()), (true, "kettle"), "it does for who waits");
     // It really stopped, and the user knows.
     for end in [Ok(()), Err(Problem::new("Stopped"))] {
         stopped(ui).done(end);

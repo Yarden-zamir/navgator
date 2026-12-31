@@ -1,5 +1,8 @@
 use super::*;
-use navgator_core::plugin::{Cancel, Event};
+use navgator_core::{
+    flow::{Flow, Job},
+    plugin::{Cancel, Event},
+};
 use navgator_product::PRODUCT;
 
 struct Desk {
@@ -296,7 +299,8 @@ fn a_secret_that_was_copied_is_nowhere_but_in_the_store() {
     let ids = clips().into_iter().map(|clip| clip.id.to_string()).collect::<Vec<_>>();
     for clip in clips() {
         let action = host.actions(&clip).into_iter().find(|one| one.id == "forget");
-        host.run(Some(&clip), &action.expect("it can go"), &Values::new(), |_| {});
+        let job = Job::new(action.expect("it can go"), Some(Arc::new(clip)));
+        Flow::new(job, &host.config()).run(&host, |_| {});
     }
     let all = desk._folder.path();
     wait("they are gone", &|| traces(all, WORDS).is_empty());

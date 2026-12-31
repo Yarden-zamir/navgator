@@ -293,7 +293,7 @@ impl Ui {
             Some(Overlay::Form(form)) if form.kinds.is_some() => "create",
             Some(Overlay::Themes(_)) => "themes",
             Some(Overlay::Form(_)) => "form",
-            Some(Overlay::Confirm(jobs)) if jobs.len() > 1 => "many",
+            Some(Overlay::Confirm(question)) if question.flows.len() > 1 => "many",
             Some(Overlay::Confirm(_)) => "confirm",
             Some(Overlay::Progress(_)) => "progress",
             Some(Overlay::Problem(..)) => "problem",

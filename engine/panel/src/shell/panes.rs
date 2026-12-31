@@ -1,13 +1,14 @@
 //! The panes: the list and the two rows of previews. What is selected, who has
 //! the keyboard, and the search that goes beyond the lists.
 
-use super::{Job, Lead, Overlay, PaneId, Shell};
+use super::{Lead, Overlay, PaneId, Shell};
 use crate::{
     list::{ListEvent, ListPane},
     preview::{PreviewEvent, PreviewPane},
 };
 use gpui::{App, Context, Entity, Focusable, Task, Window};
 use navgator_core::{
+    flow::Job,
     item::{Item, ItemId},
     plugin::{Action, Effect},
     query::{Query, Term, Test},

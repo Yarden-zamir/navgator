@@ -11,6 +11,7 @@ pub mod command;
 pub mod config;
 pub mod doc;
 pub mod edit;
+pub mod flow;
 pub mod host;
 pub mod item;
 pub mod list;

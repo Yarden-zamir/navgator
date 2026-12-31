@@ -2,11 +2,12 @@ use super::{data::Made, *};
 use crate::id;
 use navgator_core::{
     config::Config,
+    flow::{Flow, Job},
     host::Preview,
     item::{Icon, ItemId},
     list::{Ask, Row, View},
     memory::hear,
-    plugin::{Cancel, Effect, Event, Outcome, Sink, Step, Values},
+    plugin::{Cancel, Effect, Event, Outcome, Sink, Step},
     query::Query,
 };
 use navgator_product::flag;
@@ -41,7 +42,10 @@ fn run(
     let action = all.find(|action| action.id == name).expect("the action");
     let values = values.iter().map(|(key, value)| ((*key).to_string(), (*value).to_string()));
     let heard = hear(&Cancel::default(), |sink: Sink<Step>| {
-        host.run(Some(&item), &action, &values.collect::<Values>(), move |event| match event {
+        let mut flow = Flow::new(Job::new(action, Some(Arc::new(item))), &host.config());
+        flow.fill(values.collect()).expect("it lacks nothing");
+        flow.agree();
+        flow.run(host, move |event| match event {
             Event::Item(step) => sink.put(step),
             Event::Done(end) => sink.done(end),
         });

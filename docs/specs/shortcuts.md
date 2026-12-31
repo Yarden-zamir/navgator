@@ -12,7 +12,7 @@ Keys and gestures that work in every app: to open the panel, to search something
 
 1. `app.hotkey` shows and hides the panel. `off` turns it off. When macOS refuses a key, the old one stays and navgator says so. (untested: it needs the real keyboard)
 2. A shortcut with a text shows the panel with this search, and hides it when it shows that already. One with an empty text is a second hotkey.
-3. A shortcut can run any action of any item without the panel. When the action asks something, the panel shows.
+3. A shortcut can run any action of any item without the panel, also one that a plugin has to look up first, such as a script. When the action asks something, the panel shows.
 4. A shortcut whose item or action is not there says so.
 5. A key that other apps need, such as a plain letter, is no shortcut.
 6. A modifier that is pressed and let go alone is a key, such as `left-cmd`. With another key, a click, another modifier or for more than 400 ms, it is not.

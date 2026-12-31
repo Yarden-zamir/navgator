@@ -1,6 +1,6 @@
 //! What each command does.
 
-use super::{config, menu::is_about_items, settings, Job, Menu, Overlay, PaneId, Section, Shell};
+use super::{config, menu::is_about_items, settings, Menu, Overlay, PaneId, Section, Shell};
 use crate::{
     choice::{self, Pick},
     list::{EditKind, Line},
@@ -8,7 +8,8 @@ use crate::{
 };
 use gpui::{Context, Window};
 use navgator_core::{
-    command::Command, config::FILE, item::kind, plugin::Effect, problem::Problem, remote::Reply,
+    command::Command, config::FILE, flow::Job, item::kind, plugin::Effect, problem::Problem,
+    remote::Reply,
 };
 
 impl Shell {

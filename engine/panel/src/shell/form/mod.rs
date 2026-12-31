@@ -14,10 +14,11 @@ pub use draw::{all as draw_fields, VALUES};
 pub use fields::Fields;
 pub use filled::{Did, Filled};
 
-use super::{create::Kinds, Job, News, Overlay, Shell};
+use super::{create::Kinds, News, Overlay, Shell};
 use gpui::{Context, ScrollHandle, SharedString, Window};
 use navgator_core::{
     command::{Chord, Command},
+    flow::Job,
     plugin::{Event, Field, FieldKind, Outlook},
     problem::Problem,
 };
@@ -139,12 +140,7 @@ impl Filled for Shell {
             self.apply_focus(window, cx);
             return cx.notify();
         }
-        let job = Job { values: form.fields.values(cx), ..form.job.clone() };
-        let id = self.run_jobs(vec![job], window, cx);
-        if let Some(form) = self.form() {
-            form.running = Some(id);
-            form.problem = None;
-        }
+        self.send_form(window, cx);
     }
 
     fn refocus(&mut self, window: &mut Window, cx: &mut Context<Self>) {

@@ -2,7 +2,7 @@
 
 use super::{
     form::recorder,
-    runs::{told, Job},
+    runs::{told, Question},
     Failure, Menu, Shell,
 };
 use crate::{
@@ -204,11 +204,12 @@ impl Shell {
     }
 
     /// What cannot be undone, for one item or for several.
-    pub(super) fn confirm_card(&self, jobs: &[Job], cx: &mut Context<Self>) -> AnyElement {
-        let label = jobs[0].action.label.clone();
-        let (width, note, yes) = match jobs {
-            [job] => (30., job.name(), label.clone()),
-            _ => (34., format!("{} items", jobs.len()), format!("{label}: all {}", jobs.len())),
+    pub(super) fn confirm_card(&self, question: &Question, cx: &mut Context<Self>) -> AnyElement {
+        let flows = &question.flows[..];
+        let label = flows[0].job().action.label.clone();
+        let (width, note, yes) = match flows {
+            [flow] => (30., flow.job().name(), label.clone()),
+            _ => (34., format!("{} items", flows.len()), format!("{label}: all {}", flows.len())),
         };
         Dialog::new(label, width)
             .note(note)
@@ -219,7 +220,7 @@ impl Shell {
                     .overflow_y_scroll()
                     .track_scroll(&self.overlay_scroll)
                     .down(0.25)
-                    .children(told(jobs)),
+                    .children(told(flows)),
             )
             .footer(div().flex_1())
             .footer(leave("Cancel"))
@@ -250,12 +251,15 @@ impl Shell {
             let said = &first.messages[first.messages.len().saturating_sub(LINES)..];
             let lines = div().rest().code().small(ui);
             let lines = lines.when(said.is_empty(), |lines| lines.child("Working"));
-            (first.job.name(), lines.children(said.iter().map(|line| div().child(line.clone()))))
+            (
+                first.flow.job().name(),
+                lines.children(said.iter().map(|line| div().child(line.clone()))),
+            )
         };
         let stop = Button::new("stop", "Stop", Kind::Plain)
             .on_click(cx.listener(|this, _, window, cx| this.stop_shown(window, cx)));
         let body = div().p(rems(0.9)).flex().gap(rems(0.6)).child(spinner("progress", cx));
-        let card = Dialog::new(first.job.action.label.clone(), 34.)
+        let card = Dialog::new(first.flow.job().action.label.clone(), 34.)
             .note(note)
             .child(body.child(says))
             .footer(div().flex_1())
