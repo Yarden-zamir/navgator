@@ -32,7 +32,6 @@ function fail(text) {
   again.onclick = () => location.reload();
   wait.append(again);
   wait.hidden = false;
-  tell("failed", text);
 }
 
 // The app cannot draw without one of these, and would only say so in words
@@ -63,8 +62,8 @@ try {
   const [app, wasm] = await Promise.all([import("./assets/NAVGATOR.js"), unpacked("assets/NAVGATOR.wasm.gz")]);
   await app.default({ module_or_path: wasm });
   const changed = () => {
-    const [theme, mode, density] = app.looks();
-    tell("changed", { theme, mode, density, config: app.config() });
+    const [theme, mode] = app.looks();
+    tell("changed", { theme, mode, config: app.config() });
   };
   addEventListener("engine:hide", () => tell("hide"));
   window.navgator = {
