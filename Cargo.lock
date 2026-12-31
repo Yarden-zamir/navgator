@@ -3499,30 +3499,21 @@ dependencies = [
 name = "navgator-app"
 version = "2.3.1"
 dependencies = [
- "block2 0.6.2",
  "futures",
- "global-hotkey",
  "gpui",
- "gpui-base",
  "gpui-component",
  "gpui_platform",
  "image",
  "navgator-core",
  "navgator-demo",
- "navgator-local",
- "objc2 0.6.5",
- "objc2-app-kit 0.3.2",
+ "navgator-panel",
+ "navgator-plugins",
+ "navgator-product",
  "objc2-foundation 0.3.2",
- "objc2-web-kit",
- "raw-window-handle",
- "serde",
  "serde_json",
  "tempfile",
- "tokio",
+ "toml 0.9.12+spec-1.1.0",
  "url",
- "wasm-bindgen",
- "web-sys",
- "web-time",
 ]
 
 [[package]]
@@ -3531,7 +3522,9 @@ version = "2.3.1"
 dependencies = [
  "navgator-core",
  "navgator-demo",
- "navgator-local",
+ "navgator-mac",
+ "navgator-plugins",
+ "navgator-product",
  "serde_json",
  "tempfile",
  "toml_edit 0.25.17+spec-1.1.0",
@@ -3553,13 +3546,78 @@ name = "navgator-demo"
 version = "0.0.0"
 dependencies = [
  "navgator-core",
+ "navgator-product",
  "serde",
  "serde_json",
  "toml 0.9.12+spec-1.1.0",
 ]
 
 [[package]]
-name = "navgator-local"
+name = "navgator-mac"
+version = "0.0.0"
+dependencies = [
+ "libc",
+ "navgator-core",
+ "objc2 0.6.5",
+ "objc2-app-kit 0.3.2",
+ "objc2-core-graphics",
+ "objc2-foundation 0.3.2",
+ "percent-encoding",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "toml 0.9.12+spec-1.1.0",
+ "url",
+]
+
+[[package]]
+name = "navgator-page"
+version = "0.0.0"
+dependencies = [
+ "gpui",
+ "gpui-component",
+ "js-sys",
+ "navgator-core",
+ "navgator-demo",
+ "navgator-panel",
+ "navgator-product",
+ "serde_json",
+ "tokio",
+ "wasm-bindgen",
+ "web-sys",
+]
+
+[[package]]
+name = "navgator-panel"
+version = "0.0.0"
+dependencies = [
+ "block2 0.6.2",
+ "futures",
+ "global-hotkey",
+ "gpui",
+ "gpui-base",
+ "gpui-component",
+ "gpui_platform",
+ "image",
+ "navgator-core",
+ "navgator-mac",
+ "objc2 0.6.5",
+ "objc2-app-kit 0.3.2",
+ "objc2-foundation 0.3.2",
+ "objc2-web-kit",
+ "raw-window-handle",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "tokio",
+ "url",
+ "wasm-bindgen",
+ "web-sys",
+ "web-time",
+]
+
+[[package]]
+name = "navgator-plugins"
 version = "0.0.0"
 dependencies = [
  "base64",
@@ -3568,6 +3626,8 @@ dependencies = [
  "jiff 1.1.1",
  "libc",
  "navgator-core",
+ "navgator-mac",
+ "navgator-product",
  "objc2 0.6.5",
  "objc2-app-kit 0.3.2",
  "objc2-core-graphics",
@@ -3584,19 +3644,11 @@ dependencies = [
 ]
 
 [[package]]
-name = "navgator-page"
-version = "0.0.0"
+name = "navgator-product"
+version = "2.3.1"
 dependencies = [
- "gpui",
- "gpui-component",
- "js-sys",
- "navgator-app",
  "navgator-core",
- "navgator-demo",
  "serde_json",
- "tokio",
- "wasm-bindgen",
- "web-sys",
 ]
 
 [[package]]

@@ -44,10 +44,10 @@ jobs:
           components: clippy, rustfmt
       - run: cargo fmt --all -- --check
       - run: cargo clippy --locked --workspace --all-targets -- -D warnings
-      - run: cargo test --locked --workspace --exclude navgator-app
+      - run: cargo test --locked --workspace --exclude navgator-app --exclude navgator-panel
       # The UI checks need a window server and a GPU, which hosted runners do
       # not promise. They run on our own Mac.
-      - run: cargo test --locked -p navgator-app --lib
+      - run: cargo test --locked -p navgator-panel --lib
 
   # The website with the demo. Nothing else notices when the app stops to build
   # for the browser.

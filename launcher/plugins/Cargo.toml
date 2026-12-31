@@ -1,0 +1,37 @@
+[package]
+name = "navgator-plugins"
+version = "0.0.0"
+edition = "2021"
+description = "The plugins of navgator: folders, git, GitHub, apps, files, the clipboard"
+license = "MIT"
+repository = "https://github.com/Yarden-zamir/navgator"
+publish = false
+
+[dependencies]
+base64 = "0.23.1"
+jiff = { version = "1.1.1", default-features = false, features = ["std"] }
+emojis = "0.9"
+fend-core = "1.5"
+libc = "0.2"
+navgator-core = { path = "../../engine/core" }
+navgator-mac = { path = "../../engine/mac" }
+navgator-product = { path = "../product" }
+objc2 = "0.6"
+objc2-core-graphics = "0.3"
+objc2-foundation = "0.3"
+objc2-uniform-type-identifiers = "0.3"
+percent-encoding = "2.3.2"
+pulldown-cmark = { version = "0.13.4", default-features = false }
+schemars = "0.8"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+toml = "0.9"
+url = "2"
+
+[dependencies.objc2-app-kit]
+version = "0.3"
+default-features = false
+features = ["std", "libc", "objc2-core-graphics", "objc2-uniform-type-identifiers", "NSBitmapImageRep", "NSEvent", "NSGraphics", "NSGraphicsContext", "NSImage", "NSImageRep", "NSPasteboard", "NSPasteboardItem", "NSRunningApplication", "NSScreen", "NSWorkspace"]
+
+[dev-dependencies]
+tempfile = "3"

@@ -2,10 +2,11 @@
 
 use crate::{Demo, NOW};
 use navgator_core::{
-    item::{flag, kind, Icon, Item, ItemId, Site, Tier},
+    item::{Icon, Item, ItemId, Site, Tier},
     plugin::values,
     sync::Held,
 };
+use navgator_product::{flag, kind};
 use serde::Deserialize;
 use std::{collections::BTreeMap, sync::Mutex};
 
@@ -197,6 +198,7 @@ impl Repo {
             item.tier = if self.tier == Tier::Here { Tier::Mine } else { self.tier };
         } else if !self.worktrees.is_empty() {
             item.facts = values([("layout", "bare")]);
+            item.flags.insert(flag::HOLLOW.to_string());
         }
         match self.tier {
             Tier::Here => drop(item.flags.insert(flag::MINE.to_string())),

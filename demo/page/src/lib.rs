@@ -6,7 +6,6 @@ mod pictures;
 
 use gpui::{App, AsyncApp, WindowHandle};
 use gpui_component::Root;
-use navgator_app::{shell::PaneId, ui::Ui};
 use navgator_core::{
     config::FILE,
     edit,
@@ -15,6 +14,7 @@ use navgator_core::{
     world::{Job, Place},
 };
 use navgator_demo::{page, Memory, NOW};
+use navgator_panel::{shell::PaneId, ui::Ui};
 use serde_json::json;
 use std::{cell::RefCell, sync::Arc};
 use wasm_bindgen::prelude::*;
@@ -63,7 +63,7 @@ pub fn start(theme: String, mode: String, changed: js_sys::Function, ready: js_s
     std::panic::set_hook(Box::new(|panic| {
         web_sys::console::error_1(&panic.to_string().into());
     }));
-    let memory = Memory::new(|job| after(0, job)).clock(now);
+    let memory = Memory::new(|job| after(0, job)).of(&navgator_product::PRODUCT).clock(now);
     let host = page::host(memory, Arc::new(after));
     // The first frame has the look of the page around it.
     let _ = set_look(&host, &theme, &mode);
@@ -74,11 +74,11 @@ pub fn start(theme: String, mode: String, changed: js_sys::Function, ready: js_s
             let _ = send.send(());
         }
     });
-    navgator_app::platform::frames::offer(|url| {
+    navgator_panel::platform::frames::offer(|url| {
         let name = page::site_name(url)?;
         Some(format!("sites/{name}/"))
     });
-    navgator_app::run_in_page(Arc::clone(&host), move |window, cx: &mut App| {
+    navgator_panel::run_in_page(Arc::clone(&host), move |window, cx: &mut App| {
         let pictures = Arc::new(pictures::Logos::new(cx.svg_renderer()));
         Ui::change(cx, |ui| ui.pictures = pictures);
         let cx = cx.to_async();
@@ -169,7 +169,7 @@ pub fn search(text: &str) {
     with(|page| {
         let window = page.window;
         let shown = window.update(&mut page.cx, |root, window, cx| {
-            navgator_app::shell(root).update(cx, |shell, cx| {
+            navgator_panel::shell(root).update(cx, |shell, cx| {
                 shell.focus(PaneId::List, window, cx);
                 shell.set_search(text, window, cx);
             });

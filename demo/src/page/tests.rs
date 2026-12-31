@@ -3,16 +3,17 @@ use crate::id;
 use navgator_core::{
     config::Config,
     host::Preview,
-    item::{flag, Icon, ItemId},
+    item::{Icon, ItemId},
     list::{Ask, Row, View},
     memory::hear,
     plugin::{Cancel, Effect, Event, Outcome, Sink, Step, Values},
     query::Query,
 };
+use navgator_product::flag;
 use std::sync::Mutex;
 
 fn start() -> Arc<Host> {
-    super::host(Memory::new(|job| job()), Arc::new(|_, job| job()))
+    super::host(Memory::new(|job| job()).of(&navgator_product::PRODUCT), Arc::new(|_, job| job()))
 }
 
 fn rows(host: &Arc<Host>, text: &str) -> Vec<String> {
@@ -166,7 +167,7 @@ fn changes_stay_when_the_config_goes_and_comes() {
 #[test]
 fn the_configs_say_what_they_mean() {
     for text in [PROJECTS, SERVERS] {
-        let config = Config::parse(text).expect("a valid config");
+        let config = Config::parse(text, &navgator_product::PRODUCT).expect("a valid config");
         config.keymap().expect("valid keys");
         for rule in &config.rules {
             assert_ne!(Query::parse(&rule.when), Query::default(), "{}", rule.when);

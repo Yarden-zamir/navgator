@@ -7,10 +7,11 @@ use super::{
 };
 use navgator_core::{
     doc::{Block, Doc, Fact, Link, Row, Tone},
-    item::{flag, Item},
+    item::Item,
     plugin::{Batch, Effect, Load, Outcome, Scan, Tab, Values},
     problem::Problem,
 };
+use navgator_product::flag;
 use std::sync::Arc;
 
 pub struct GitHub(pub Arc<Made>);

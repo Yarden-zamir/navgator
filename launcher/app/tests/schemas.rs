@@ -1,0 +1,56 @@
+//! The settings of the real plugins, as the form of the engine shows them.
+
+use navgator_panel::shell::schema_in_words;
+use serde_json::Map;
+use std::sync::Arc;
+
+// spec: docs/specs/forms.md#6
+#[test]
+fn every_built_in_schema_has_its_fields() {
+    let world = Arc::new(navgator_plugins::mac());
+    let mut told = Vec::new();
+    for info in navgator_plugins::plugins(&world).iter().map(|plugin| plugin.info()) {
+        for (part, schema) in [("source", info.source), ("settings", info.settings)] {
+            let schema = schema.unwrap_or_default();
+            let fields = schema_in_words(&schema);
+            let keys = schema["properties"].as_object().map_or(0, Map::len);
+            assert_eq!(fields.len(), keys, "{} {part}: {schema}", info.id);
+            told.extend(fields.into_iter().map(|field| format!("{} {field}", info.id)));
+        }
+    }
+    told.sort();
+    assert_eq!(
+        told,
+        [
+            "apps first: list",
+            "apps hide: list",
+            "clipboard days: number",
+            "clipboard most: number",
+            "clipboard pictures: number",
+            "finder enter: one of 2",
+            "folders depth: number",
+            "folders hide: list",
+            "folders path: text",
+            "generator length: number",
+            "generator signs: text",
+            "generator words: number",
+            "git layout: one of 2",
+            "git repos: text",
+            "git run: words",
+            "git worktrees: text",
+            "github active: text",
+            "github every: text",
+            "github owners: list",
+            "github program: text",
+            "github pulls: one of 2",
+            "github show: any of 4",
+            "github skip: list",
+            "keyboard all: list",
+            "keyboard built_in: list",
+            "keyboard external: list",
+            "notes folder: text",
+            "snippets folder: text",
+            "windows gap: number",
+        ]
+    );
+}

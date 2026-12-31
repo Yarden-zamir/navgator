@@ -34,6 +34,9 @@ impl Plugin for Demo {
             paths: true,
             name: "Demo".to_string(),
             about: "Made-up projects".to_string(),
+            kinds: navgator_product::kinds(),
+            names: vec!["branch".to_string()],
+            on_request: vec!["is:dirty".to_string()],
             source: Some(serde_json::json!({ "type": "object" })),
             ..Info::default()
         }
@@ -67,7 +70,11 @@ impl Plugin for Demo {
 
 /// A host with the demo projects.
 pub fn host(run: impl Fn(Job) + Send + Sync + 'static) -> Arc<Host> {
-    let world = Memory::new(run).with(Place::Config, navgator_core::config::FILE, CONFIG);
+    let world = Memory::new(run).of(&navgator_product::PRODUCT).with(
+        Place::Config,
+        navgator_core::config::FILE,
+        CONFIG,
+    );
     Host::start(Arc::new(world), vec![Arc::new(Demo::default())])
 }
 
