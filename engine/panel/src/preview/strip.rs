@@ -3,21 +3,36 @@
 
 use navgator_core::{
     doc::{Block, Doc},
-    host::TabOf,
+    host::{Preview, TabOf},
     item::Site,
     plugin::Cancel,
     problem::Problem,
 };
 use std::sync::Arc;
 
-#[derive(Clone, Debug, Default, PartialEq)]
+#[derive(Default)]
 pub enum Phase {
-    /// Nobody asked for it yet.
+    /// Nobody asked for it yet, or the panel went away meanwhile.
     #[default]
     Waiting,
-    Loading,
+    Loading(Look),
     Done,
     Failed(Problem),
+}
+
+/// A load that runs. It stops when nobody has it any more.
+pub struct Look {
+    /// Late answers of an old one have another number.
+    turn: u64,
+    cancel: Cancel,
+    /// It brought something.
+    came: bool,
+}
+
+impl Drop for Look {
+    fn drop(&mut self) {
+        self.cancel.cancel();
+    }
 }
 
 #[derive(Default)]
@@ -27,8 +42,6 @@ pub struct Slot {
     pub doc: Option<Arc<Doc>>,
     /// The document is of this load and not from the last time.
     pub fresh: bool,
-    /// The load that runs now, or ran last, brought something.
-    pub came: bool,
     pub phase: Phase,
     /// The user looked at it since the item was selected.
     pub opened: bool,
@@ -36,14 +49,55 @@ pub struct Slot {
     pub news: bool,
     /// Its place among those that moved to the front.
     front: Option<usize>,
-    /// Late answers of an old load have another number.
-    pub turn: u64,
-    pub cancel: Cancel,
 }
 
 impl Slot {
     fn new(of: TabOf) -> Self {
         Self { key: of.key(), of, ..Self::default() }
+    }
+
+    pub fn is_waiting(&self) -> bool {
+        matches!(self.phase, Phase::Waiting)
+    }
+
+    pub fn is_loading(&self) -> bool {
+        matches!(self.phase, Phase::Loading(_))
+    }
+
+    pub fn is_done(&self) -> bool {
+        matches!(self.phase, Phase::Done)
+    }
+
+    pub fn load(&mut self, turn: u64, cancel: Cancel) {
+        self.phase = Phase::Loading(Look { turn, cancel, came: false });
+        self.opened = true;
+    }
+
+    /// Take what the load with this number says. `false` when it is an old one.
+    pub fn take(&mut self, turn: u64, answer: Preview) -> bool {
+        let Phase::Loading(look) = &mut self.phase else { return false };
+        if look.turn != turn {
+            return false;
+        }
+        match answer {
+            // What is on the screen is as new as what is known.
+            Preview::Doc { fresh: false, .. } if self.fresh => {}
+            Preview::Doc { doc, fresh } => {
+                self.doc = Some(doc);
+                self.fresh = fresh;
+                look.came |= fresh;
+            }
+            Preview::Done(Ok(())) => {
+                // Nothing came, so what was known is not true any more.
+                if !look.came {
+                    self.doc = None;
+                }
+                self.fresh = true;
+                self.phase = Phase::Done;
+            }
+            Preview::Done(Err(problem)) => self.phase = Phase::Failed(problem),
+        }
+        true
     }
 
     pub fn site(&self) -> Option<&Site> {
@@ -75,20 +129,9 @@ pub struct Strip {
     pub touched: bool,
 }
 
-/// The old one stops its loads when it goes.
-impl Drop for Strip {
-    fn drop(&mut self) {
-        for slot in &self.slots {
-            slot.cancel.cancel();
-        }
-    }
-}
-
 impl Strip {
     pub fn new(tabs: Vec<TabOf>) -> Self {
-        let mut strip = Self::default();
-        strip.slots = tabs.into_iter().map(Slot::new).collect();
-        strip
+        Self { slots: tabs.into_iter().map(Slot::new).collect(), ..Self::default() }
     }
 
     /// The same item has other tabs now. What is known about a tab stays.
@@ -107,9 +150,6 @@ impl Strip {
                     None => Slot::new(of),
                 })
                 .collect();
-            for gone in old {
-                gone.cancel.cancel();
-            }
         });
     }
 
@@ -389,6 +429,36 @@ mod tests {
         let mut strip = Strip::new(["maybe", "maybe2", "readme"].map(tab).into());
         strip.know(|of| Some(Arc::new(Doc::of(note().filter(|_| of.tab.id == "maybe2")))));
         assert_eq!(show(&strip), "maybe2 *readme");
+    }
+
+    #[test]
+    fn a_load_that_nobody_has_any_more_stops_and_says_nothing() {
+        let doc = |fresh| Preview::Doc { doc: Arc::new(Doc::of(note())), fresh };
+        let looks = [(); 4].map(|()| Cancel::default());
+        let mut strip = strip(&["readme", "git"]);
+        let mut take = |turn, answer| {
+            let mut took = false;
+            strip.change_slot("p/git", |slot| {
+                slot.load(turn, looks[turn as usize].clone());
+                slot.take(turn, doc(false));
+                // The one before it.
+                took = turn > 0 && slot.take(turn - 1, doc(true));
+                slot.take(turn, answer);
+            });
+            let git = strip.slot("p/git").expect("it is there");
+            (
+                took,
+                git.is_done(),
+                git.is_empty(),
+                looks.iter().filter(|one| one.is_cancelled()).count(),
+            )
+        };
+        assert_eq!(take(0, doc(true)), (false, false, false, 0));
+        assert_eq!(take(1, Preview::Done(Ok(()))), (false, true, true, 2), "nothing came");
+        assert_eq!(take(2, doc(true)), (false, false, false, 2));
+        strip.update(vec![tab("readme")]);
+        assert!(looks[2].is_cancelled(), "its tab is gone");
+        assert!(!looks[3].is_cancelled());
     }
 
     #[test]
