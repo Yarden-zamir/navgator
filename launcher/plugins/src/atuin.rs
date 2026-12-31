@@ -17,9 +17,8 @@ use navgator_core::{
     problem::Problem,
 };
 use navgator_product::kind;
-use schemars::JsonSchema;
 use serde::{de::DeserializeOwned, Deserialize};
-use serde_json::{json, Value};
+use serde_json::Value;
 use std::{collections::HashSet, process::Command, time::Duration};
 
 const ID: &str = "atuin";
@@ -39,10 +38,6 @@ const LONGEST: usize = 100;
 /// The last messages of a thread.
 const MESSAGES: usize = 24;
 const PATIENCE: Duration = Duration::from_secs(15);
-
-#[derive(Default, Deserialize, JsonSchema)]
-#[serde(default, deny_unknown_fields)]
-struct Options {}
 
 #[derive(Default)]
 pub struct Atuin;
@@ -295,7 +290,7 @@ impl Plugin for Atuin {
             about: "Your shell history and the threads of coding agents, each with its project (atuin search and atuin threads)"
                 .to_string(),
             icon: Icon::glyph("\u{f1da}"),
-            source: Some(json!(schemars::schema_for!(Options))),
+            source: Info::no_options(),
             kinds: vec![Kind::new(AGENT, "Agent", ""), Kind::new(SHELL, "Shell command", "")],
             near: true,
             // Commands can hold secrets, so no preview of them is kept.

@@ -1,4 +1,4 @@
-use crate::{Result, Said};
+use crate::{shown, Result, Said};
 use navgator_core::{
     config::{
         change::{self, with_value, Now},
@@ -95,27 +95,29 @@ pub fn command(mac: &Mac, cmd: &str, args: &[String]) -> Said {
     let (op, args) = args.split_first().ok_or("missing subcommand")?;
     // These work also when the old config cannot be read.
     match (cmd, op.as_str(), args) {
-        ("config", "path", []) => return Ok(mac.path(Place::Config, FILE)),
+        ("config", "path", []) => return Ok(mac.path(Place::Config, FILE).map(shown::exact)),
         ("config", "fresh", []) => {
-            return Ok(start_over(mac)?.map(|name| format!("The old config is in {name}")))
+            return Ok(
+                start_over(mac)?.map(|name| shown::lines(&format!("The old config is in {name}")))
+            )
         }
-        ("config", "schema", []) => return Ok(Some(Config::json_schema().to_string())),
+        ("config", "schema", []) => return shown::json(&Config::json_schema()),
         _ => (),
     }
     navgator_mac::first_config(mac)?;
     let config = Config::parse(&mac.read(Place::Config, FILE)?.unwrap_or_default(), &PRODUCT)?;
     if let ("config", "check", []) = (cmd, op.as_str(), args) {
         check(&config);
-        return Ok(Some("OK".into()));
+        return Ok(Some(shown::exact("OK")));
     }
     let data = serde_json::to_value(config)?;
     let key = format!("{cmd}s");
     match (cmd, op.as_str(), args) {
-        ("config", "get", []) => return Ok(Some(data.to_string())),
-        ("config", "get", [path]) => return Ok(Some(at(&data, path)?.to_string())),
+        ("config", "get", []) => return shown::json(&data),
+        ("config", "get", [path]) => return shown::json(at(&data, path)?),
         ("config", "set", [_, _]) => (),
         ("config", ..) => return Err("use config path|check|schema|get [KEY]|set KEY VALUE".into()),
-        (_, "list", []) => return Ok(Some(data[&key].to_string())),
+        (_, "list", []) => return shown::json(&data[&key]),
         _ => (),
     }
     // From what is saved now: another program can change the config too.

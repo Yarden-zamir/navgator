@@ -171,7 +171,7 @@ fn go(session: &Session, mut job: Job, mut yes: bool) -> Said {
         };
         let Some(next) = next else { return Ok(Some(said).filter(|said| !said.is_empty())) };
         // The next one can stop with a question or fail.
-        match said.as_str() {
+        match &*said {
             "" => tell!("{}: done", flow.job().action.label),
             said => tell!("{said}"),
         }

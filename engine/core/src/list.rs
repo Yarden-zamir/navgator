@@ -175,7 +175,7 @@ fn in_views(query: Query, views: &HashMap<String, Vec<Query>>) -> (Vec<(bool, &[
     for term in query.terms {
         match &term.test {
             Test::Says { key: Key::View, values, .. } => {
-                let known = views.get(&values.first.to_lowercase());
+                let known = views.get(&values[0].to_lowercase());
                 asked.push((term.not, known.map_or(&[][..], Vec::as_slice)));
             }
             _ => rest.terms.push(term),

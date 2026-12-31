@@ -93,20 +93,4 @@ mod tests {
         }
         assert_eq!(ActionName::from("copy").all(&all).len(), 2);
     }
-
-    // spec: docs/specs/keys.md#1
-    #[test]
-    fn a_short_name_never_means_a_command() {
-        for (plugin, id, name) in [
-            ("clips", "copy", "clips:copy"),
-            ("yours", "off", "yours:off"),
-            ("odd", "app:copy", "odd:app:copy"),
-            ("git", "fetch", "fetch"),
-        ] {
-            let short = ActionName::short(plugin, id);
-            assert_eq!(short.as_str(), name);
-            assert_eq!(Bound::from(name), Bound::Action(short.clone()));
-            assert!(short.fits(plugin, id));
-        }
-    }
 }

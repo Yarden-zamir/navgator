@@ -708,6 +708,15 @@ fn a_name_of_a_stranger_cannot_control_the_terminal() {
     let list = home.ok("list");
     assert!(list.contains("ef") && !controls(&list), "{list:?}");
     assert!(!controls(&home.ok("list --tsv")));
+    // What a folder and the config say of themselves is JSON too.
+    let named = ours.replace("name = \"acorn\"", &format!("name = \"{}\"", "re\u{9b}2Jef"));
+    assert_ne!(named, ours);
+    home.write("config/plugins/acorn/plugin.toml", &named);
+    home.ok("rule add acorn 'tags=[\"re\u{9b}2Jef\"]'");
+    for args in ["plugin check acorn", "plugin list", "config get", "rule list"] {
+        let said = home.ok(args);
+        assert!(said.contains(r"\u009b") && !controls(&said), "{args}: {said:?}");
+    }
     // For a program each letter counts, and JSON can say it without the sign.
     let all = home.ok("list --json");
     assert!(!controls(&all), "{all:?}");

@@ -151,17 +151,6 @@ impl Host {
         }
     }
 
-    /// Say it for a level, or say nothing there any more. `what` is for the undo.
-    pub fn set_layout(
-        self: &Arc<Self>,
-        what: &str,
-        item: &Item,
-        level: &Level,
-        rows: Option<&Arrangement>,
-    ) -> Result<(), Problem> {
-        self.arrange(what, item, |levels| levels.set(level, rows.cloned()))
-    }
-
     /// Let a level decide for this item, with these rows. What is closer to the
     /// item goes away, or nobody would see the change.
     pub fn use_level(

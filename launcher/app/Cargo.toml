@@ -12,9 +12,7 @@ navgator-panel = { path = "../../engine/panel" }
 navgator-plugins = { path = "../plugins" }
 
 [dev-dependencies]
-futures = "0.3"
 gpui = { version = "=0.3.0", features = ["test-support"] }
-gpui-component = "=1.1.0"
 gpui_platform = { version = "=0.3.0", features = ["runtime_shaders", "font-kit", "test-support"] }
 image = "0.25"
 objc2-foundation = "0.3"

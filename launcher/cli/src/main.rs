@@ -3,7 +3,7 @@
 macro_rules! tell {
     ($($text:tt)*) => {{
         let text = $crate::shown::lines(&format!($($text)*));
-        let _ = std::io::Write::write_fmt(&mut std::io::stderr(), format_args!("{text}\n"));
+        let _ = std::io::Write::write_fmt(&mut std::io::stderr(), format_args!("{}\n", &*text));
     }};
 }
 
@@ -30,9 +30,8 @@ use std::{
 
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 
-/// What a command prints at its end, letter by letter: what comes from others and
-/// is for a person went through [`shown`].
-type Said = Result<Option<String>>;
+/// What a command prints at its end.
+type Said = Result<Option<shown::Shown>>;
 
 /// The program that reads the output ended, as `head` does. It is an error for
 /// a script, and nobody has to read about it.
@@ -111,11 +110,11 @@ fn main() -> ExitCode {
 
 fn command(args: &[String], fresh: bool) -> Said {
     let Some((cmd, args)) = args.split_first() else {
-        return Ok(Some(HELP.into()));
+        return Ok(Some(shown::exact(HELP)));
     };
     let mac = navgator_plugins::mac();
     match (cmd.as_str(), args) {
-        ("--help" | "-h" | "help", _) => Ok(Some(HELP.into())),
+        ("--help" | "-h" | "help", _) => Ok(Some(shown::exact(HELP))),
         ("config" | "source" | "rule" | "action", _) => config::command(&mac, cmd, args),
         ("pick", _) => remote::send(&mac, Request::Pick { query: text(args) }),
         ("create", _) => {
@@ -128,7 +127,7 @@ fn command(args: &[String], fresh: bool) -> Said {
         ("plugin", [op]) if op == "list" => {
             let session = Session::start(mac, false)?;
             let plugins = session.host.plugins().collect::<Vec<_>>();
-            Ok(Some(shown::json(&serde_json::to_string(&plugins)?)))
+            shown::json(&plugins)
         }
         ("plugin", _) => plugins::command(&mac, args),
         ("list", _) => list(mac, args, fresh),
@@ -164,9 +163,7 @@ fn of_item(mac: Mac, cmd: &str, args: &[String], fresh: bool) -> Said {
     let (session, _) = look(mac, fresh || found.contains(&"--fresh"))?;
     let host = &session.host;
     match (name.as_str(), cmd, args) {
-        ("-", "actions", []) => {
-            return Ok(Some(shown::json(&serde_json::to_string(&host.creators(None))?)))
-        }
+        ("-", "actions", []) => return shown::json(&host.creators(None)),
         ("-", "run", [action, rest @ ..]) => return action::run(&session, None, action, rest, yes),
         _ => (),
     }
@@ -181,13 +178,11 @@ fn of_item(mac: Mac, cmd: &str, args: &[String], fresh: bool) -> Said {
             let mut data = json!(item);
             data["note"] = json!(entry.note);
             data["hidden"] = json!(entry.hidden.is_some());
-            Some(shown::json(&data.to_string()))
+            shown::json(&data)?
         }
-        ("actions", []) => {
-            Some(shown::json(&serde_json::to_string(&action::all(host, Some(item)))?))
-        }
+        ("actions", []) => shown::json(&action::all(host, Some(item)))?,
         ("run", [action, rest @ ..]) => action::run(&session, Some(item), action, rest, yes)?,
-        ("tag", []) => Some(shown::json(&json!(item.tags).to_string())),
+        ("tag", []) => shown::json(&item.tags)?,
         ("tag", changes) => {
             let name = |change: &str| change.trim_start_matches(['+', '-', '#']).to_string();
             if changes.iter().any(|change| name(change).is_empty()) {
@@ -207,7 +202,7 @@ fn of_item(mac: Mac, cmd: &str, args: &[String], fresh: bool) -> Said {
             })?;
             None
         }
-        ("note", []) => Some(entry.note.clone().unwrap_or_default()),
+        ("note", []) => Some(shown::exact(entry.note.clone().unwrap_or_default())),
         ("note", words) => {
             let text = Some(text(words)).filter(|text| !text.is_empty());
             host.mark(&item.id, |mark| mark.note = text)?;
@@ -260,11 +255,11 @@ fn list(mac: Mac, args: &[String], fresh: bool) -> Said {
     let rows = rows(&session.host, words.join(" "));
     // What a command or a script goes on with has to be exact.
     let text = match formats[..] {
-        [&"--json"] => shown::json(&Value::Array(rows).to_string()),
+        [&"--json"] => shown::json(&rows)?,
         [_] => table(&rows, &["id", "path"], &["id", "kind", "name", "path"])?,
         _ => table(&rows, &["id"], &["id", "name"])?,
     };
-    let text = Some(text).filter(|text| !text.is_empty());
+    let text = text.filter(|text| !text.is_empty());
     if failed {
         text.map_or(Ok(()), |text| say(&text))?;
         return Err("some sources failed, results may be stale".into());
@@ -273,7 +268,7 @@ fn list(mac: Mac, args: &[String], fresh: bool) -> Said {
 }
 
 /// One line for each row, with these keys of it.
-fn table(rows: &[Value], exact: &[&str], keys: &[&str]) -> Result<String> {
+fn table(rows: &[Value], exact: &[&str], keys: &[&str]) -> Said {
     let mut lines = Vec::new();
     for row in rows {
         let text = |key: &str| row[key].as_str().unwrap_or_default();
@@ -288,7 +283,7 @@ fn table(rows: &[Value], exact: &[&str], keys: &[&str]) -> Result<String> {
         let cells = keys.iter().map(|key| shown::line(text(key)));
         lines.push(cells.collect::<Vec<_>>().join("\t"));
     }
-    Ok(lines.join("\n"))
+    Ok(Some(shown::exact(lines.join("\n"))))
 }
 
 #[cfg(test)]

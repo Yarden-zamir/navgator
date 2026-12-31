@@ -666,7 +666,7 @@ fn the_closest_level_says_which_previews_show() {
     let level = |item: &Item| host.layout(item).0;
     let shown = || [&reef, &tide].map(|item| host.tabs(item).len());
     assert_eq!((level(&reef), shown()), (Level::All, [1, 1]));
-    host.set_layout("Rows", &reef, &Level::Item, off().as_ref()).expect("it saves");
+    host.use_level("Rows", &reef, &Level::Item, off().as_ref()).expect("it saves");
     assert_eq!((level(&reef), shown()), (Level::Item, [0, 1]));
     assert_eq!(host.all_tabs(&reef).len(), 1, "it is only turned off");
     // A wider level takes over: the item says nothing any more.
@@ -693,8 +693,8 @@ fn moved_rows_and_a_new_preview_can_be_undone() {
     let [_, (like, _), _] = host.levels(&reef);
     let rows = |text: &str| Arrangement { bottom: vec![text.to_string()], ..Default::default() };
     let (one, two) = (rows("fake/about"), rows("fake/x"));
-    host.set_layout("Wide", &reef, &Level::All, Some(&one)).expect("it saves");
-    host.set_layout("Narrow", &reef, &Level::Item, Some(&two)).expect("it saves");
+    host.use_level("Wide", &reef, &Level::All, Some(&one)).expect("it saves");
+    host.use_level("Narrow", &reef, &Level::Item, Some(&two)).expect("it saves");
     // The item lets go and the config takes over, in one step.
     host.use_level("Alike", &reef, &like, Some(&two)).expect("it saves");
     let text = scene.file(Place::Config, FILE);
@@ -715,7 +715,7 @@ fn moved_rows_and_a_new_preview_can_be_undone() {
     }
     assert_eq!(host.layout(&reef), (like, two));
     // What somebody else said about the item since then stays.
-    host.set_layout("Mine", &reef, &Level::Item, Some(&rows("a"))).expect("it saves");
+    host.use_level("Mine", &reef, &Level::Item, Some(&rows("a"))).expect("it saves");
     host.mark(&reef.id, |mark| mark.previews = Some(rows("b"))).expect("it saves");
     assert!(host.undo(false).is_err());
     assert_eq!(host.layout(&reef), (Level::Item, rows("b")));

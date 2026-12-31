@@ -113,13 +113,12 @@ pub fn refused(chord: &Chord) -> Option<Problem> {
 
 /// Why a key cannot work in every app.
 pub fn refused_everywhere(config: &Config, chord: &Chord) -> Option<Problem> {
-    let Mods { cmd, ctrl, alt, .. } = chord.mods;
-    let function = chord.key.len() > 1 && chord.key.starts_with('f');
-    let key = chord.to_string();
-    if !(cmd || ctrl || alt || function) {
-        return Some(Problem::new("It needs Command, Control or Option"));
+    if let Some(why) = chord.deaf() {
+        return Some(Problem::new("This key cannot work in every app").because(why));
     }
-    let taken = config.shortcuts.contains_key(&key) || config.app.hotkey == key;
+    // The config can write a key in several ways.
+    let mut keys = config.shortcuts.keys().chain([&config.app.hotkey]);
+    let taken = keys.any(|key| key.parse().as_ref() == Ok(chord));
     taken.then(|| Problem::new(format!("{} is taken already", chord.signs())))
 }
 
@@ -205,7 +204,7 @@ pub fn waiting(ui: &Ui) -> Div {
 
 #[cfg(test)]
 mod tests {
-    use super::refused;
+    use super::*;
 
     // spec: docs/specs/keys.md#8
     #[test]
@@ -226,6 +225,27 @@ mod tests {
         ] {
             let chord = key.parse().expect("a key");
             assert_eq!(refused(&chord).is_some(), bad, "{key}");
+        }
+    }
+
+    // spec: docs/specs/shortcuts.md#5
+    #[test]
+    fn a_key_for_every_app_is_free_and_works() {
+        let text = "[app]\nhotkey = \"option+space\"\n[shortcuts]\n\"shift+cmd+k\" = \"reef\"\n";
+        let config = Config::parse(text, &navgator_core::product::Product::BARE).expect("a config");
+        for (key, bad) in [
+            ("alt+space", true),
+            ("cmd+shift+k", true),
+            ("cmd+pageup", true),
+            ("cmd+home", true),
+            ("ctrl+backspace", true),
+            ("force", true),
+            ("cmd+k", false),
+            ("f5", false),
+            ("mouse-4", false),
+        ] {
+            let chord = key.parse().expect("a key");
+            assert_eq!(refused_everywhere(&config, &chord).is_some(), bad, "{key}");
         }
     }
 }

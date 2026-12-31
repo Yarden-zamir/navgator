@@ -26,7 +26,6 @@ pub struct Dialog {
     title: SharedString,
     note: SharedString,
     width: f32,
-    bad: bool,
     body: Vec<AnyElement>,
     footer: Vec<AnyElement>,
 }
@@ -39,12 +38,6 @@ impl Dialog {
     /// Quiet text beside the title, such as a path.
     pub fn note(mut self, note: impl Into<SharedString>) -> Self {
         self.note = note.into();
-        self
-    }
-
-    /// Something went wrong.
-    pub fn bad(mut self, bad: bool) -> Self {
-        self.bad = bad;
         self
     }
 
@@ -63,10 +56,6 @@ impl RenderOnce for Dialog {
     fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
         let ui = Ui::get(cx);
         let palette = ui.palette;
-        let (fill, ink, quiet) = match self.bad {
-            true => (palette.error, palette.error_ink, palette.error_ink),
-            false => (palette.bar, palette.bar_ink, palette.muted),
-        };
         let header = div()
             .flex_none()
             .h(rems(2.3))
@@ -74,12 +63,12 @@ impl RenderOnce for Dialog {
             .pr(rems(0.4))
             .across(0.6)
             .rounded_t(palette.card_corner() - palette.edge())
-            .bg(fill)
-            .text_color(ink)
+            .bg(palette.bar)
+            .text_color(palette.bar_ink)
             .border_b_1()
             .border_color(palette.hairline)
             .child(div().flex_none().font_weight(palette.strong()).child(self.title))
-            .child(div().rest().truncate().code().small(ui).text_color(quiet).child(self.note))
+            .child(div().rest().truncate().code().quiet(ui).child(self.note))
             .child(
                 Button::of(Command::Back, Kind::Tool).icon(Icon::glyph("\u{f00d}")).title("Close"),
             );

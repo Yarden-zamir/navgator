@@ -16,7 +16,6 @@ navgator-core = { path = "../../engine/core" }
 navgator-mac = { path = "../../engine/mac" }
 navgator-product = { path = "../product" }
 objc2 = "0.6"
-objc2-core-graphics = "0.3"
 objc2-foundation = "0.3"
 objc2-uniform-type-identifiers = "0.3"
 percent-encoding = "2.3.2"

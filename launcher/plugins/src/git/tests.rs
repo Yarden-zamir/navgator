@@ -47,7 +47,7 @@ fn each_item_offers_what_fits() {
     assert_eq!((form.len(), &clone.fields[1..]), (3, &form[1..]), "the same form");
 
     assert_eq!(ids(git.creators(None)), "new clone");
-    assert_eq!(git.creators(Some(&bare))[0].fields[1].value, "origin/main");
+    assert_eq!(git.creators(Some(&bare))[0].fields, git.actions(&bare)[0].fields);
     assert_eq!(ids(git.creators(Some(&bare))), "worktree new clone");
 }
 

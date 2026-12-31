@@ -286,7 +286,7 @@ impl Ui {
         take(&self.plugin.waiting).into_iter().for_each(|sink| end(sink, Outcome::default()));
         self.hold(Modifiers::default());
         self.with(|shell, window, cx| {
-            shell.overlay = None;
+            (shell.overlay, shell.toast) = (None, None);
             shell.list.update(cx, |list, cx| list.cancel_edit(window, cx));
         });
         self.hide(true);
