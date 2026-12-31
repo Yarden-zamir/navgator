@@ -2,10 +2,11 @@ use super::{data::Made, *};
 use crate::id;
 use navgator_core::{
     config::Config,
+    flow::{Flow, Job},
     host::Preview,
     item::{Icon, ItemId},
     list::{Ask, Row, View},
-    plugin::{Effect, Event, Outcome, Step, Values},
+    plugin::{Effect, Event, Outcome, Step},
     query::Query,
     sync::Held,
 };
@@ -42,7 +43,10 @@ fn run(
     let values = values.iter().map(|(key, value)| ((*key).to_string(), (*value).to_string()));
     let last = Arc::new(Mutex::new(Err("it said nothing".to_string())));
     let heard = Arc::clone(&last);
-    host.run(Some(&item), &action, &values.collect::<Values>(), move |event| match event {
+    let mut flow = Flow::new(Job::new(action, Some(Arc::new(item))), &host.config());
+    flow.fill(values.collect()).expect("it lacks nothing");
+    flow.agree();
+    flow.run(host, move |event| match event {
         Event::Item(Step::Finished(outcome)) => *heard.held() = Ok(outcome),
         Event::Item(_) | Event::Done(Ok(())) => {}
         Event::Done(Err(problem)) => *heard.held() = Err(problem.to_string()),

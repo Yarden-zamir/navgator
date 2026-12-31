@@ -1,11 +1,18 @@
 use crate::{session::Session, Result, Said};
 use navgator_core::{
+    flow::{Flow, Job, Next},
     host::Host,
     item::Item,
-    plugin::{Action, Effect, Event, Hand, Outcome, Step, Values},
+    name::ActionName,
+    plugin::{Action, Effect, Event, Hand, Step, Values},
 };
 use navgator_mac::board;
-use std::{collections::BTreeMap, ffi::OsString, process::Command, sync::mpsc};
+use std::{
+    collections::BTreeMap,
+    ffi::OsString,
+    process::Command,
+    sync::{mpsc, Arc},
+};
 
 /// Give it to the clipboard. A test has a file for it, because nobody may touch
 /// the clipboard of the user.
@@ -36,9 +43,8 @@ fn perform(effect: Effect) -> Result<()> {
             (program.map_or_else(shell, OsString::from), args, folder)
         }
         Effect::Search(text) => return Err(format!("only the app can show {text}").into()),
-        // `go` did it.
-        Effect::Set { .. } => return Ok(()),
-        Effect::Action(action) => return Err(format!("{} cannot follow here", action.label).into()),
+        // The flow has steps of their own for these.
+        Effect::Set { .. } | Effect::Action(_) => return Ok(()),
     };
     let mut command = Command::new(program);
     command.args(args);
@@ -57,20 +63,16 @@ fn perform(effect: Effect) -> Result<()> {
 pub fn all(host: &Host, item: Option<&Item>) -> Vec<Action> {
     let creators = host.creators(item);
     let mut all = item.map(|item| host.actions(item)).unwrap_or_default();
-    all.retain(|action| {
-        !creators.iter().any(|one| one.plugin == action.plugin && one.id == action.id)
-    });
+    all.retain(|action| !creators.iter().any(|one| one.is(action)));
     all.extend(creators);
     all
 }
 
 pub fn run(session: &Session, item: Option<&Item>, id: &str, args: &[String], yes: bool) -> Said {
     let actions = all(&session.host, item);
-    let mut found =
-        actions.iter().filter(|one| one.id == id || format!("{}:{}", one.plugin, one.id) == id);
-    let action = match (found.next(), found.next()) {
-        (Some(action), None) => action,
-        (None, _) => return Err("unknown action, use actions ID".into()),
+    let action = match ActionName::from(id).all(&actions)[..] {
+        [action] => action,
+        [] => return Err("unknown action, use actions ID".into()),
         _ => return Err("ambiguous action, use PLUGIN:ACTION".into()),
     };
     let mut given = Values::new();
@@ -78,15 +80,17 @@ pub fn run(session: &Session, item: Option<&Item>, id: &str, args: &[String], ye
         let (key, value) = arg.split_once('=').ok_or("expected key=value")?;
         given.insert(key.into(), value.into());
     }
-    go(session, item, action, &given, yes, 0)
+    let item = item.cloned().map(Arc::new);
+    let mut job = Job::new(action.clone(), item);
+    job.values = given;
+    go(session, job, yes)
 }
 
-/// The command that starts an action with these values, for a shell.
-fn command_for(item: Option<&Item>, action: &Action, given: &Values) -> String {
-    let id = item.map_or("-", |item| item.id.as_str());
-    let name = format!("{}:{}", action.plugin, action.id);
-    let mut words = vec![quoted(id), quoted(&name)];
-    words.extend(given.iter().map(|(k, v)| quoted(&format!("{k}={v}"))));
+/// The command that starts this, for a shell.
+fn command_for(job: &Job) -> String {
+    let id = job.item.as_ref().map_or("-", |item| item.id.as_str());
+    let mut words = vec![quoted(id), quoted(job.action.name().as_str())];
+    words.extend(job.values.iter().map(|(k, v)| quoted(&format!("{k}={v}"))));
     // Only what looks like an option needs the marker.
     let end = if id.starts_with("--") { "-- " } else { "" };
     format!("{end}{}", words.join(" "))
@@ -100,76 +104,76 @@ fn quoted(word: &str) -> String {
     format!("'{}'", word.replace('\'', r"'\''"))
 }
 
-/// Run an action with the values that were given for it, and the one it hands
-/// over to. That one gets what the action before it handed over and nothing
-/// else, and `yes` is no answer to a question that nobody saw yet.
-fn go(
-    session: &Session,
-    item: Option<&Item>,
-    action: &Action,
-    given: &Values,
-    yes: bool,
-    turns: usize,
-) -> Said {
+/// Run an action with the values that were given for it, and what follows it.
+/// That gets what the action before it handed over and nothing else, and `yes`
+/// is no answer to a question that nobody saw yet.
+fn go(session: &Session, mut job: Job, mut yes: bool) -> Said {
     let host = &session.host;
-    let values = action.with(given);
-    if let Some(field) = action.lacks(&values).next() {
-        let mut text = format!("missing {}=... ({})", field.id, field.label);
-        if turns > 0 {
-            let mut given = given.clone();
-            given.remove(&field.id);
-            let command = command_for(item, action, &given);
-            text += &format!("\nGo on with: navgator run {command} {}=...", field.id);
-        }
-        return Err(text.into());
-    }
-    if let Some(question) = action.confirm.as_ref().filter(|_| !yes) {
-        let command = command_for(item, action, given);
-        return Err(match turns {
-            0 => format!("{question} Pass --yes to confirm."),
-            _ => format!("{question}\nTo confirm: navgator run --yes {command}"),
-        }
-        .into());
-    }
-    let (tx, rx) = mpsc::channel();
-    host.run(item, action, &values, move |e| {
-        if let Event::Item(Step::Say(text)) = &e {
-            tell!("{text}");
-        }
-        let _ = tx.send(e);
-    });
-    session.drain();
-    let mut outcome = Outcome::default();
     loop {
-        match rx.recv()? {
-            Event::Item(Step::Say(_)) => (),
-            Event::Item(Step::Finished(end)) => outcome = end,
-            Event::Done(done) => {
-                done?;
-                break;
+        let mut flow = Flow::new(job, &host.config());
+        // With what a shell needs to start it once more.
+        let given = flow.job().clone();
+        if let Err((id, label)) = flow.fill(given.action.with(&given.values)) {
+            let mut text = format!("missing {id}=... ({label})");
+            if given.follows() {
+                let mut given = given;
+                given.values.remove(&id);
+                text += &format!("\nGo on with: navgator run {} {id}=...", command_for(&given));
             }
+            return Err(text.into());
         }
-    }
-    match outcome.then {
-        Some(Effect::Action(_)) if turns == 4 => {
-            return Err("these actions hand over to each other without an end".into())
-        }
-        Some(Effect::Action(next)) => {
-            // The next one can stop with a question or fail.
-            match outcome.say.as_str() {
-                "" => tell!("{}: done", action.label),
-                say => tell!("{say}"),
+        if let Some(question) = flow.question().filter(|_| !yes) {
+            return Err(match given.follows() {
+                false => format!("{question} Pass --yes to confirm."),
+                true => {
+                    let command = command_for(&given);
+                    format!("{question}\nTo confirm: navgator run --yes {command}")
+                }
             }
-            let whole = host.complete(item, &next);
-            let whole = whole
-                .ok_or_else(|| format!("no plugin offers {}:{} here", next.plugin, next.id))?;
-            return go(session, item, &whole, &next.values, false, turns + 1);
+            .into());
         }
-        Some(Effect::Set { name, value }) => {
-            host.set_config(&format!("plugins.{}.{name}", action.plugin), &value)?;
+        flow.agree();
+        let (tx, rx) = mpsc::channel();
+        flow.run(host, move |event| {
+            if let Event::Item(Step::Say(text)) = &event {
+                tell!("{text}");
+            }
+            let _ = tx.send(event);
+        });
+        session.drain();
+        let next = loop {
+            if let Some(next) = flow.heard(rx.recv()?) {
+                break next;
+            }
+        };
+        let handed = match next {
+            Next::End(result) => {
+                result?;
+                None
+            }
+            Next::Action(next) => Some(next),
+            Next::Set { path, value } => {
+                host.set_config(&path, &value)?;
+                flow.performed(Ok(String::new()));
+                None
+            }
+            Next::Perform(effect) => {
+                perform(effect)?;
+                flow.performed(Ok(String::new()));
+                None
+            }
+        };
+        let said = flow.outcome().say.clone();
+        let next = match handed {
+            Some(next) => Some(flow.hand_over(host, &next)),
+            None => flow.then(host).map(Ok),
+        };
+        let Some(next) = next else { return Ok(Some(said).filter(|said| !said.is_empty())) };
+        // The next one can stop with a question or fail.
+        match said.as_str() {
+            "" => tell!("{}: done", flow.job().action.label),
+            said => tell!("{said}"),
         }
-        Some(effect) => perform(effect)?,
-        None => (),
+        (job, yes) = (next?, false);
     }
-    Ok(Some(outcome.say).filter(|say| !say.is_empty()))
 }

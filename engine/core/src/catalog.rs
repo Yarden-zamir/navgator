@@ -4,7 +4,7 @@
 
 use crate::{
     config::{self, Arrangement, Rule},
-    item::{add_new, Item, ItemId, Tier},
+    item::{add_new, Item, ItemId, Name, Tier},
     problem::Problem,
     query::Query,
     rank::Index,
@@ -59,7 +59,7 @@ pub struct Catalog {
     texts: OnceLock<Index>,
     index: HashMap<ItemId, usize>,
     /// By the names of `Item::same_as`.
-    names: HashMap<String, usize>,
+    names: HashMap<Name, usize>,
 }
 
 impl Catalog {
@@ -79,20 +79,21 @@ impl Catalog {
     }
 
     /// What a name of [`Item::on`] means here.
-    pub fn named(&self, name: &str) -> Option<usize> {
-        let known = |name: &str| {
-            let by_id = self.index.get(&ItemId::new(name));
-            by_id.or_else(|| self.names.get(name)).copied()
-        };
-        known(name).or_else(|| {
+    pub fn named(&self, name: &Name) -> Option<usize> {
+        self.exactly(name).or_else(|| {
             let mut path = name.strip_prefix("path:")?;
             loop {
                 path = path.rsplit_once('/')?.0;
-                if let Some(at) = known(&format!("path:{path}")) {
+                if let Some(at) = self.exactly(&Name::path(path)) {
                     return Some(at);
                 }
             }
         })
+    }
+
+    /// The item with this id or name, and not one above that place.
+    pub(crate) fn exactly(&self, name: &Name) -> Option<usize> {
+        self.at(&ItemId::new(&**name)).or_else(|| self.names.get(name).copied())
     }
 
     /// Everything above an entry, the nearest first.
@@ -211,11 +212,11 @@ impl Catalog {
         let mut order = (0..old.len()).collect::<Vec<_>>();
         order.sort_by_key(|at| old[*at].item.tier);
         // Who has a name, and into whom each entry goes.
-        let mut owners = HashMap::<&str, Vec<usize>>::new();
+        let mut owners = HashMap::<&Name, Vec<usize>>::new();
         let mut into = vec![Vec::new(); old.len()];
         for at in order {
             let names = &old[at].item.same_as;
-            let known = names.iter().filter_map(|name| owners.get(name.as_str()));
+            let known = names.iter().filter_map(|name| owners.get(name));
             match known.min_by_key(|owners| !is_here(owners[0])) {
                 Some(owners) if !is_here(at) => into[at].clone_from(owners),
                 _ => names.iter().for_each(|name| owners.entry(name).or_default().push(at)),
@@ -264,9 +265,7 @@ impl Catalog {
         }
         for at in 0..self.entries.len() {
             let links = &self.entries[at].item.links;
-            let links = links.iter().filter_map(|name| {
-                self.at(&ItemId::new(name)).or_else(|| self.names.get(name).copied())
-            });
+            let links = links.iter().filter_map(|name| self.exactly(name));
             for to in links.filter(|to| *to != at).collect::<Vec<_>>() {
                 for (from, to) in [(at, to), (to, at)] {
                     let links = &mut self.entries[from].links;
@@ -370,7 +369,7 @@ mod tests {
         let mut item = Item::new(ItemId::new(id), "repo", id.rsplit(':').next().expect("a name"));
         item.parent = Some(ItemId::new(parent));
         item.tier = tier;
-        item.same_as.extend((!same.is_empty()).then(|| same.to_string()));
+        item.same_as.extend((!same.is_empty()).then(|| same.into()));
         item
     }
 
@@ -419,7 +418,7 @@ mod tests {
         // A clone is nearer than any page, whichever name comes first.
         let other = item("d:x", "", Tier::Mine, "moon:tide");
         let mut both = item("e:x", "", Tier::Mine, "moon:tide");
-        both.same_as.push("git:tide".to_string());
+        both.same_as.push("git:tide".into());
         let clone = item("f:x", "", Tier::Here, "git:tide");
         let items = [other, both, clone];
         let catalog = list(&items, &Marks::new(), &[]);

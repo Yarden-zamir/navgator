@@ -59,7 +59,7 @@ fn numbered(node: &Value, full: &str, kind: &str) -> Option<Item> {
         item.facts.insert("author".to_string(), author.to_string());
         item.about = Some(format!("by {author} in {full}"));
     }
-    item.on = vec![format!("git:github.com/{small}")];
+    item.on = vec![format!("git:github.com/{small}").into()];
     Some(item)
 }
 
@@ -71,7 +71,7 @@ pub fn pull(node: &Value, full: &str) -> Option<Item> {
     let branch = node["headRefName"].text().filter(|_| node["isCrossRepository"] != true);
     let number = node["number"].count();
     let place = branch.map_or_else(|| format!("pr-{number}"), str::to_string);
-    item.on.insert(0, format!("branch:github.com/{repo}#{place}"));
+    item.on.insert(0, format!("branch:github.com/{repo}#{place}").into());
     if let Some(branch) = branch {
         item.facts.insert("branch".to_string(), branch.to_string());
     }
@@ -114,7 +114,7 @@ pub fn issue(node: &Value, full: &str) -> Option<Item> {
     let mut item = numbered(node, full, ISSUE)?;
     item.aside = true;
     // It is about the repo, and does not live in its folder.
-    item.on.insert(0, String::new());
+    item.on.insert(0, "".into());
     let labels = node["labels"]["nodes"].list().iter();
     item.tags = labels.filter_map(|label| Some(label["name"].text()?.to_string())).collect();
     Some(item)

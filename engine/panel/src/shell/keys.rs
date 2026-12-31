@@ -66,8 +66,8 @@ impl Shell {
                 self.command(command, window, cx);
                 true
             }
-            Some(Bound::Action(id)) => {
-                self.start_named(&id, window, cx);
+            Some(Bound::Action(name)) => {
+                self.start_named(&name, window, cx);
                 true
             }
             Some(Bound::Off) => false,

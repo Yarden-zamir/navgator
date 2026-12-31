@@ -452,6 +452,46 @@ fn a_yes_answers_only_the_question_of_the_action_that_was_started() {
     assert_eq!(h.read("ones"), "1");
 }
 
+// spec: docs/specs/actions.md#2
+// spec: docs/specs/command-line.md#3
+#[test]
+fn what_needs_a_folder_gets_one_first() {
+    let script = r#"require "json"
+request = JSON.parse(STDIN.readline)
+if request["ask"] == "scan"
+  puts JSON.generate(put: [{id: "acorn:pull", kind: "pull", name: "Moon", on: ["branch:gone"]}])
+  puts JSON.generate("complete")
+else
+  action = request["action"]
+  File.write(File.join(ENV["HOME"], "ran"), [action, request["item"]["path"]].join(" ") + "\n", mode: "a")
+  made = {say: "Made it", select: "path:/c/moon"}
+  puts JSON.generate(finished: action == "make" ? made : {say: "Opened it"})
+end
+"#;
+    for asks in [false, true] {
+        let h = Home::new();
+        h.acorn();
+        let confirm = if asks { "confirm = \"Open it?\"\n" } else { "" };
+        let make = "[[actions]]\nid = \"make\"\nlabel = \"New worktree\"\ngives = true\n";
+        let edit =
+            format!("[[actions]]\nid = \"edit\"\nlabel = \"Edit\"\nfolder = true\n{confirm}");
+        h.write(MANIFEST, format!("{}\n{make}{edit}", h.read(MANIFEST)));
+        h.write(MAIN, script);
+        let out = h.exec("run acorn:pull edit --yes");
+        let text = said(&out);
+        if asks {
+            // The yes came before there was a folder to open.
+            assert!(!out.status.success() && text.contains("Open it?"), "{text}");
+            assert!(text.contains("navgator run --yes path:/c/moon acorn:edit"), "{text}");
+            assert_eq!(h.read("ran"), "make \n");
+        } else {
+            assert!(out.status.success() && text.contains("Made it"), "{text}");
+            assert_eq!(String::from_utf8_lossy(&out.stdout), "Opened it\n");
+            assert_eq!(h.read("ran"), "make \nedit /c/moon\n");
+        }
+    }
+}
+
 // spec: docs/specs/actions.md#6
 #[test]
 fn the_next_action_gets_only_what_was_handed_over() {

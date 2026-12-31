@@ -34,8 +34,10 @@ use navgator_core::{
     host::Host,
     item::{Item, ItemId},
     list::{self, Matches},
+    name::ActionName,
     problem::Problem,
     rebind::Owner,
+    user,
 };
 use serde_json::{json, Map, Value};
 use std::{collections::BTreeMap, sync::Arc};
@@ -249,7 +251,8 @@ impl Editor {
             name => name,
         };
         // A new action has no id yet, and so no keys.
-        let action = Bound::Action(self.edit.text("id").unwrap_or_default().to_string());
+        let action =
+            Bound::Action(ActionName::short(user::ID, self.edit.text("id").unwrap_or_default()));
         match recorder::hear(&self.host, &self.brings, chords, &action, &name) {
             Heard::Stop => {}
             Heard::Refused(problem) => self.problem = Some(problem),
