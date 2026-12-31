@@ -88,8 +88,6 @@ fn change<T>(
     work: impl FnOnce(&mut Store) -> Result<T, Problem>,
 ) -> Result<T, Problem> {
     let result = with(store, world, |store| {
-        store::prepare(folder)
-            .map_err(|error| Problem::new("Cannot save what you copied").because(error))?;
         let result = work(store)?;
         store.trim(world.now(), limits);
         store.write(world)?;

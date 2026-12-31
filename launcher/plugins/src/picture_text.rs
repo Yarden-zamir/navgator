@@ -6,7 +6,10 @@
 
 // spec: docs/specs/picture-text.md
 
-use crate::run::{End, Task};
+use crate::{
+    paths,
+    run::{End, Task},
+};
 use navgator_core::{
     item::Inside,
     plugin::{Action, Base, Cancel, Effect, Hand, Outcome},
@@ -20,7 +23,6 @@ use std::{
     collections::{HashMap, HashSet, VecDeque},
     env, fs,
     io::{self, Read, Write},
-    os::unix::fs::{DirBuilderExt, OpenOptionsExt},
     path::{Path, PathBuf},
     process::{Command, ExitCode},
     sync::{
@@ -81,7 +83,7 @@ pub fn explain(schema: &mut serde_json::Value, folder: &Path, which: &str) {
         "Apple's Vision (VNRecognizeTextRequest) reads {which} once on this Mac, in the background \
          and at low priority (nice). The text is in {}, one .txt file for each picture, mode 0600, \
          at most {MOST} letters. Vision has no Hebrew. Off deletes the text.",
-        crate::paths::show(folder)
+        paths::show(folder)
     )
     .into();
 }
@@ -355,7 +357,7 @@ impl Texts {
         let missed = self.file(&one.key, MISSED);
         let tried = tries(&missed) + 1;
         // Before it starts: what ends the whole app must not do it again.
-        let text = match save(&missed, &tried.to_string()) {
+        let text = match paths::replace(&missed, tried.to_string().as_bytes()) {
             Ok(()) => (self.reader)(&one.path, &cancel, true),
             Err(_) => Err(Miss::Stopped),
         };
@@ -370,7 +372,7 @@ impl Texts {
         let known = match text {
             Ok(text) => {
                 let text = text.chars().take(MOST).collect::<String>();
-                let kept = save(&self.file(&one.key, TEXT), &text);
+                let kept = paths::replace(&self.file(&one.key, TEXT), text.as_bytes());
                 let _ = fs::remove_file(missed);
                 kept.map_or(Known::Missed, |()| Known::Text(inside(&text)))
             }
@@ -406,18 +408,6 @@ fn files(folder: &Path) -> Vec<(String, &'static str, PathBuf)> {
 
 fn tries(path: &Path) -> usize {
     fs::read_to_string(path).ok().and_then(|text| text.parse().ok()).unwrap_or(0)
-}
-
-/// For the user alone, and all of it or nothing.
-fn save(path: &Path, text: &str) -> io::Result<()> {
-    if let Some(folder) = path.parent() {
-        fs::DirBuilder::new().recursive(true).mode(0o700).create(folder)?;
-    }
-    let new = path.with_extension("part");
-    let mut options = fs::OpenOptions::new();
-    let mut file = options.write(true).create(true).truncate(true).mode(0o600).open(&new)?;
-    file.write_all(text.as_bytes())?;
-    fs::rename(new, path)
 }
 
 /// The Mac saves power or is hot. The next picture or the next look at the list

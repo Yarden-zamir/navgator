@@ -201,6 +201,7 @@ impl Flags {
 #[cfg(test)]
 mod tests {
     use super::{super::fixture::Project, *};
+    use std::os::unix::fs::PermissionsExt;
 
     #[test]
     fn git_says_what_no_commit_has() {
@@ -219,6 +220,7 @@ mod tests {
         assert!(super::look(&at.desk.path("nowhere"), &Cancel::default()).is_err());
     }
 
+    // spec: docs/specs/user-data.md#6
     #[test]
     fn an_answer_is_old_after_an_edit() {
         let folder = tempfile::tempdir().expect("a folder");
@@ -230,6 +232,8 @@ mod tests {
         flags.learn("/nowhere", true, Some(10), 100);
         flags.heard(7);
         flags.save(false);
+        let mode = fs::metadata(&file).expect("saved").permissions().mode();
+        assert_eq!(mode & 0o777, 0o600, "it names the projects");
         let again = Flags::at(file);
         assert!(again.is_dirty(there) && again.event() == Some(7));
         assert_eq!(again.get("/nowhere"), None, "it is gone");

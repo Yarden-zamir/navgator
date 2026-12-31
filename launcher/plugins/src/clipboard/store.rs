@@ -1,6 +1,7 @@
 //! The things that the user copied, on the disk of this Mac and nowhere else.
 
 use super::{swatch, what::What};
+use crate::paths;
 use navgator_core::{
     problem::Problem,
     world::{Place, World},
@@ -9,9 +10,7 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use std::{
     collections::HashSet,
-    fs::{self, OpenOptions},
-    io::Write,
-    os::unix::fs::{DirBuilderExt, OpenOptionsExt},
+    fs,
     path::{Path, PathBuf},
 };
 
@@ -201,12 +200,6 @@ pub fn folder(user: &Path) -> PathBuf {
     user.join(FOLDER)
 }
 
-/// Make the folder, for the user alone.
-pub fn prepare(folder: &Path) -> std::io::Result<()> {
-    let mut options = fs::DirBuilder::new();
-    options.recursive(true).mode(0o700).create(folder)
-}
-
 /// Save a picture under a name that is the same for the same picture.
 pub fn save_picture(folder: &Path, png: &[u8]) -> std::io::Result<String> {
     use std::hash::{DefaultHasher, Hash, Hasher};
@@ -215,12 +208,7 @@ pub fn save_picture(folder: &Path, png: &[u8]) -> std::io::Result<String> {
     let name = format!("{:016x}-{:x}.png", hash.finish(), png.len());
     let path = folder.join(&name);
     if !path.exists() {
-        prepare(folder)?;
-        let part = path.with_extension("part");
-        let mut options = OpenOptions::new();
-        let mut file = options.write(true).create(true).truncate(true).mode(0o600).open(&part)?;
-        file.write_all(png)?;
-        fs::rename(part, path)?;
+        paths::replace(&path, png)?;
     }
     Ok(name)
 }

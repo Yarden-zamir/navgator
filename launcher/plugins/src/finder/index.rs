@@ -5,13 +5,13 @@
 //! search looks at a few hundred thousand masks, and reads only the names that
 //! can fit.
 
+use crate::paths;
 use std::{
     cmp::Reverse,
     collections::HashMap,
-    fs,
-    io::{self, Write},
+    fs, io,
     mem::size_of,
-    os::{fd::AsRawFd, unix::fs::OpenOptionsExt},
+    os::fd::AsRawFd,
     path::{Path, PathBuf},
     slice, thread,
 };
@@ -122,12 +122,8 @@ impl List {
             part.iter().for_each(|number| bytes.extend(number.to_le_bytes()));
         }
         bytes.extend(&self.text);
-        let new = path.with_extension("new");
         // It says where the files of the user are, so it is for them alone.
-        let mut options = fs::OpenOptions::new();
-        options.write(true).create(true).truncate(true).mode(0o600);
-        options.open(&new)?.write_all(&bytes)?;
-        fs::rename(new, path)
+        paths::replace(path, &bytes)
     }
 }
 
