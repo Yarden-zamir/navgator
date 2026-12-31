@@ -12,17 +12,19 @@ pub(super) use save::remove;
 use super::{
     keys::{command_at, Took},
     known::AllBrings,
-    later::Later,
     trial::Trial,
     SettingsEvent,
 };
-use crate::shell::{
-    config::{entries, Edits},
-    form::{
-        fields::Fields,
-        filled::Filled,
-        plan::Shape,
-        recorder::{self, Ask, Heard},
+use crate::{
+    later::Later,
+    shell::{
+        config::{entries, Edits},
+        form::{
+            fields::Fields,
+            filled::Filled,
+            plan::Shape,
+            recorder::{self, Ask, Heard},
+        },
     },
 };
 use gpui::{App, Context, Entity, EventEmitter, ScrollHandle, Task, Window};

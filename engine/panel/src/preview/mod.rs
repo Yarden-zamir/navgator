@@ -16,7 +16,7 @@ mod strip;
 #[cfg(target_family = "wasm")]
 mod web;
 
-use crate::{components::TabState, context::Spot, ui::Ui};
+use crate::{components::TabState, context::Spot, later::Later, ui::Ui};
 use gpui::{
     prelude::*, px, size, App, Context, EventEmitter, FocusHandle, Focusable, KeyDownEvent,
     ListOffset, ListState, Pixels, Point, ScrollHandle, Size, Subscription, Task, Window,
@@ -40,7 +40,6 @@ use std::{
     time::Duration,
 };
 use strip::{Phase, Slot, Strip};
-use tokio::sync::mpsc::{unbounded_channel, UnboundedReceiver, UnboundedSender};
 
 /// A held arrow key passes many items. Load when the selection rests.
 const REST: Duration = Duration::from_millis(120);
@@ -89,13 +88,6 @@ pub enum PreviewEvent {
     Trouble(Problem, Option<Arc<Item>>),
 }
 
-enum News {
-    /// The key of the tab and the turn of its load.
-    Answer(String, u64, Preview),
-    /// The user turned previews on or off, or wrote one.
-    Config,
-}
-
 pub struct PreviewPane {
     host: Arc<Host>,
     /// The lower row.
@@ -140,7 +132,7 @@ pub struct PreviewPane {
     /// What had the keyboard when it was drawn last.
     held: Option<FocusHandle>,
     turn: u64,
-    news: UnboundedSender<News>,
+    later: Later<Self>,
     _rest: Option<Task<()>>,
     _subscriptions: Vec<Subscription>,
 }
@@ -165,15 +157,17 @@ impl PreviewPane {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        let (news, incoming) = unbounded_channel();
-        let send = news.clone();
+        let later = Later::new(cx);
+        let news = later.clone();
         host.on_change(move |change| {
             if *change == Change::Config {
-                // A closed channel means that the window is gone.
-                let _ = send.send(News::Config);
+                // The user turned previews on or off, or wrote one.
+                news.run(|this: &mut Self, cx| {
+                    this.refresh_tabs(cx);
+                    cx.notify();
+                });
             }
         });
-        Self::listen(incoming, cx);
         let sites = cx.new(live::open);
         let keymap = Arc::clone(&Ui::get(cx).keymap);
         let focus = cx.focus_handle();
@@ -220,28 +214,10 @@ impl PreviewPane {
             room: Rc::new(Cell::new(size(px(700.), px(600.)))),
             held: None,
             turn: 0,
-            news,
+            later,
             _rest: None,
             _subscriptions: subscriptions,
         }
-    }
-
-    fn listen(mut incoming: UnboundedReceiver<News>, cx: &mut Context<Self>) {
-        cx.spawn(async move |this, cx| {
-            while let Some(news) = incoming.recv().await {
-                let known = this.update(cx, |this, cx| {
-                    match news {
-                        News::Answer(key, turn, answer) => this.answer(&key, turn, answer, cx),
-                        News::Config => this.refresh_tabs(cx),
-                    }
-                    cx.notify();
-                });
-                if known.is_err() {
-                    return;
-                }
-            }
-        })
-        .detach();
     }
 
     /// The pages must not see keys that got a meaning just now.
@@ -656,10 +632,13 @@ impl PreviewPane {
             slot.turn = turn;
             slot.opened = true;
         });
-        let (send, name) = (self.news.clone(), key.to_string());
+        let (later, name) = (self.later.clone(), key.to_string());
         let cancel = self.host.preview(&item, &of, move |answer| {
-            // Nobody waits for it when the window is gone.
-            let _ = send.send(News::Answer(name.clone(), turn, answer));
+            let key = name.clone();
+            later.run(move |this, cx| {
+                this.answer(&key, turn, answer, cx);
+                cx.notify();
+            });
         });
         self.strip.change_slot(key, |slot| slot.cancel = cancel);
         self.layout();

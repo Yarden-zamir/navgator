@@ -2,7 +2,7 @@
 
 use super::{panel::is_offscreen, paste, process::cache_folder};
 use gpui::{App, ClipboardItem};
-use navgator_core::{plugin::Effect, problem::Problem};
+use navgator_core::{plugin::Effect, problem::Problem, words::for_shell};
 use objc2::rc::autoreleasepool;
 use objc2_app_kit::NSWorkspace;
 use objc2_foundation::{NSString, NSURL};
@@ -248,24 +248,20 @@ fn forget_scripts_in(folder: &Path) {
 fn shell_script(folder: &str) -> String {
     format!(
         "#!/bin/zsh -l\nrm -f -- \"$0\"\ncd -- {} || {{ read -r; exit 1; }}\nexec \"${{SHELL:-/bin/zsh}}\" -l\n",
-        shell_quote(folder)
+        for_shell(folder)
     )
 }
 
 fn script(command: &str, args: &[String], dir: Option<&str>) -> String {
     let parts = std::iter::once(command).chain(args.iter().map(String::as_str));
-    let line = parts.map(shell_quote).collect::<Vec<_>>().join(" ");
+    let line = parts.map(for_shell).collect::<Vec<_>>().join(" ");
     let cd = dir.map_or_else(String::new, |dir| {
-        format!("cd -- {} || {{ read -r; exit 1; }}\n", shell_quote(dir))
+        format!("cd -- {} || {{ read -r; exit 1; }}\n", for_shell(dir))
     });
     // Keep the window open after an error, so its text can be read.
     format!(
         "#!/bin/zsh -li\nrm -f -- \"$0\"\n{cd}{line}\ncode=$?\nif (( code )); then\n  print \"\\nExited with $code. Press Return to close.\"\n  read -r\nfi\nexit $code\n"
     )
-}
-
-fn shell_quote(value: &str) -> String {
-    format!("'{}'", value.replace('\'', r"'\''"))
 }
 
 #[cfg(test)]

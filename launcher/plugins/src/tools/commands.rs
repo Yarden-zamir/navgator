@@ -8,6 +8,7 @@ use navgator_core::{
     plugin::{Action, Batch, Effect, Info, Kind, Outcome, Plugin, Scan, Sink, Step, Values},
     problem::Problem,
     sync::Held,
+    words::for_shell,
 };
 use serde::Deserialize;
 use serde_json::Value;
@@ -88,7 +89,7 @@ impl Own {
                 .because("Give it an `open` or a `run` in [plugins.commands]")
         })?;
         // Typed text is one word for the shell, whatever is in it.
-        let word = format!("'{}'", query.replace('\'', r"'\''"));
+        let word = for_shell(query);
         let args = vec!["-lc".to_string(), line.replace(QUERY, &word)];
         let program = "/bin/zsh".to_string();
         Ok(match self.terminal {

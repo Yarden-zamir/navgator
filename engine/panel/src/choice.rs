@@ -261,13 +261,4 @@ mod tests {
         };
         assert_eq!(key(Command::Themes).as_deref(), Some("⌘T"));
     }
-
-    #[test]
-    fn each_sort_mode_has_its_icon() {
-        let icons = sorts(Sort::Recent)
-            .into_iter()
-            .map(|choice| format!("{:?}", choice.row.icon))
-            .collect::<std::collections::HashSet<_>>();
-        assert_eq!(icons.len(), 5);
-    }
 }

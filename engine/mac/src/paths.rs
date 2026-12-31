@@ -1,5 +1,7 @@
 //! Paths as people write and read them.
 
+pub use navgator_core::words::count;
+
 use navgator_core::plugin::Suggestion;
 use std::{
     env,
@@ -127,16 +129,6 @@ pub fn project(file: &Path) -> Option<PathBuf> {
     let mut above = folder.ancestors().take_while(|at| *at != home);
     let top = above.find(|at| at.join(".git").exists());
     Some(top.unwrap_or(folder).to_path_buf())
-}
-
-/// "3 repos", "1 repo".
-pub fn count(number: usize, one: &str) -> String {
-    let end = match (number, one) {
-        (1, _) => "",
-        (_, "branch") => "es",
-        _ => "s",
-    };
-    format!("{number} {one}{end}")
 }
 
 pub fn now() -> i64 {

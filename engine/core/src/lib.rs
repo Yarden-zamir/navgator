@@ -31,6 +31,7 @@ pub mod sync;
 pub mod theme;
 pub mod user;
 mod user_preview;
+pub mod words;
 pub mod world;
 
 /// This name, or the first of `name-2`, `name-3` and so on that is not taken.

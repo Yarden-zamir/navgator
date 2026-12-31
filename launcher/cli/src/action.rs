@@ -3,6 +3,7 @@ use navgator_core::{
     host::Host,
     item::Item,
     plugin::{Action, Effect, Event, Hand, Outcome, Step, Values},
+    words::for_shell,
 };
 use std::{
     ffi::OsString,
@@ -99,7 +100,7 @@ fn quoted(word: &str) -> String {
     if !word.is_empty() && word.chars().all(plain) {
         return word.to_owned();
     }
-    format!("'{}'", word.replace('\'', r"'\''"))
+    for_shell(word)
 }
 
 /// Run an action with the values that were given for it, and the one it hands

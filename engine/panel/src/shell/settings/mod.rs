@@ -8,7 +8,6 @@ mod editor;
 mod keymap;
 mod keys;
 mod known;
-mod later;
 mod look;
 mod offers;
 mod own;
@@ -26,12 +25,12 @@ pub use parts::{Control, Part, Row};
 
 pub use super::config::ensure as ensure_config;
 use super::config::{entries, is_same, Edits, Now};
+use crate::later::Later;
 use gpui::{
     prelude::*, Context, Entity, EventEmitter, FocusHandle, ScrollHandle, SharedString, Window,
 };
 use gpui_component::input::{InputEvent, InputState};
 use keymap::Recording;
-use later::Later;
 use navgator_core::{
     command::Chord,
     config::Config,
