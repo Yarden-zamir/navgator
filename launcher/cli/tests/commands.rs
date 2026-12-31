@@ -600,3 +600,28 @@ fn a_program_of_its_own_reads_a_picture() {
     let out = read(b"no picture");
     assert!(!out.status.success() && out.stdout.is_empty() && !said(&out).is_empty());
 }
+
+// spec: docs/specs/picture-text.md#3,7
+#[test]
+fn the_command_copies_the_text_of_a_picture_and_never_lists_it() {
+    let home = Home::new();
+    home.fake("pbcopy");
+    home.write(
+        CONFIG,
+        "[[sources]]\nplugin = \"screenshots\"\n[plugins.screenshots]\ntext = false\n",
+    );
+    home.write("Desktop/tide.bmp", picture("TIDELINE"));
+    let mark = "xattr -w com.apple.metadata:kMDItemScreenCaptureType x \"$HOME/Desktop/tide.bmp\"";
+    assert!(home.shell(mark).status().unwrap().success());
+    let id = format!("path:{}", home.path("Desktop/tide.bmp").display());
+    home.ok(&format!("run '{id}' copy-text"));
+    assert!(home.read("input").to_uppercase().contains("TIDE"), "{}", home.read("input"));
+    assert!(!home.path("user/screenshots").exists(), "it kept nothing");
+
+    // Kept by the app, and still not for others.
+    home.write(CONFIG, "[[sources]]\nplugin = \"screenshots\"\n");
+    home.ok("list");
+    let all = ["list --json", "list --tsv", &format!("show '{id}'")].map(|args| home.ok(args));
+    assert!(all.iter().all(|text| text.contains("tide.bmp")));
+    assert!(all.iter().all(|text| !text.contains("inside")), "{all:?}");
+}
