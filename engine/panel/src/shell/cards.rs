@@ -11,7 +11,7 @@ use crate::{
         glyph, keycap, menu, problem_card, segments, spinner, theme_tile, tip, Button, Dialog,
         Kind, MenuRow, ROW,
     },
-    preview,
+    preview, setting,
     theme::Shapes,
     ui::{Does, Ui},
 };
@@ -333,7 +333,7 @@ impl Shell {
 
     /// Light or dark, for the dialog of the themes.
     fn modes(&self, ui: &Ui, cx: &mut Context<Self>) -> AnyElement {
-        let all = choice::modes(self.config.look.mode);
+        let all = setting::MODE.choices(&self.config);
         let on = all.iter().position(|choice| choice.row.on).unwrap_or(0);
         let labels = all.iter().map(|choice| choice.row.label.clone()).collect::<Vec<_>>();
         let this = cx.weak_entity();

@@ -11,6 +11,7 @@ pub mod platform;
 pub mod popup;
 pub mod preview;
 pub mod search;
+pub mod setting;
 pub mod shell;
 pub mod theme;
 pub mod time;

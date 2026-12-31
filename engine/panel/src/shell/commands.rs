@@ -2,15 +2,15 @@
 
 use super::{menu::is_about_items, settings, Job, Menu, Overlay, PaneId, Section, Shell};
 use crate::{
-    choice::{self, Pick},
+    choice::Pick,
     list::{EditKind, Line},
+    setting,
     ui::Does,
 };
 use gpui::{Context, Window};
 use navgator_core::{
     command::Command, config::FILE, item::kind, plugin::Effect, problem::Problem, remote::Reply,
 };
-use serde_json::Value;
 
 impl Shell {
     pub fn run(&mut self, does: &Does, window: &mut Window, cx: &mut Context<Self>) {
@@ -82,17 +82,17 @@ impl Shell {
                 self.wide = wide;
             }
             Command::Sort => {
-                let menu = Menu::new("Sort", choice::sorts(self.config.list.sort));
+                let menu = Menu::new("Sort", setting::SORT.choices(&self.config));
                 self.show_menu(menu, window, cx);
             }
             Command::Density => {
-                let menu = Menu::new("Row height", choice::densities(self.config.look.density));
+                let menu = Menu::new("Row height", setting::DENSITY.choices(&self.config));
                 self.show_menu(menu, window, cx);
             }
             Command::Group => {
-                let group = !self.config.list.group;
-                let what = format!("Group by folder: {}", if group { "on" } else { "off" });
-                self.set(&what, "list.group", &group.into(), cx);
+                for choice in setting::GROUP.choices(&self.config) {
+                    self.pick(choice.pick, window, cx);
+                }
             }
             Command::Commands => {
                 self.focus(PaneId::List, window, cx);
@@ -240,10 +240,11 @@ impl Shell {
     pub(super) fn pick(&mut self, pick: Pick, window: &mut Window, cx: &mut Context<Self>) {
         match pick {
             Pick::Does(does) => self.run(&does, window, cx),
-            Pick::Set(key, value) => {
-                let name = key.rsplit('.').next().unwrap_or(key).replace('_', " ");
-                let text = value.as_str().map_or_else(|| value.to_string(), str::to_string);
-                self.set(&format!("{name}: {text}"), key, &value, cx);
+            Pick::Set { path, value, what } => {
+                self.check(self.host.set(&what, path, &value), cx);
+            }
+            Pick::Theme(id) => {
+                self.check(self.host.use_theme(self.host.themes().get(&id)), cx);
             }
             Pick::Settings(section) => self.open_settings(section, window, cx),
             Pick::Copy(text) => self.copy_text(text.clone(), &text, cx),
@@ -269,10 +270,6 @@ impl Shell {
                 self.do_tab(pane, &key, &what, window, cx);
             }
         }
-    }
-
-    pub(super) fn set(&mut self, what: &str, path: &str, value: &Value, cx: &mut Context<Self>) {
-        self.check(self.host.set(what, path, value), cx);
     }
 
     /// Open the config in the editor of the user. What they save there shows at
