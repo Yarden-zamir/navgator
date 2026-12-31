@@ -5,6 +5,7 @@
 
 pub mod apps;
 pub mod atuin;
+mod awake;
 pub mod clipboard;
 pub mod dev;
 pub mod files;
@@ -18,6 +19,7 @@ pub mod keys;
 pub mod launcher;
 pub mod menus;
 pub mod pointer;
+pub mod screenshots;
 mod spotlight;
 pub mod tools;
 pub mod watch;
@@ -46,6 +48,7 @@ pub fn plugins(world: &Arc<world::Mac>) -> Vec<Arc<dyn Plugin>> {
         Arc::new(apps::Apps::new(Arc::clone(world) as _)),
         Arc::new(launcher::Launcher::default()),
         Arc::new(clipboard::Clipboard::open(world)),
+        Arc::new(screenshots::Screenshots::default()),
         Arc::new(finder::Finder::new(world.folder(Place::Cache))),
         Arc::new(atuin::Atuin),
         Arc::new(tools::texts::Texts::notes(world.folder(Place::Config))),
@@ -56,7 +59,7 @@ pub fn plugins(world: &Arc<world::Mac>) -> Vec<Arc<dyn Plugin>> {
         Arc::new(tools::calculator::Calculator::default()),
         Arc::new(tools::generator::Generator::default()),
         Arc::new(tools::shortcuts::Shortcuts),
-        Arc::new(tools::dock::Dock),
+        Arc::new(tools::dock::Dock::default()),
         Arc::new(windows::Windows::default()),
         Arc::new(menus::Search::default()),
         Arc::new(pointer::Pointer),

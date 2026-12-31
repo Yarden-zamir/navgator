@@ -185,6 +185,8 @@ pub const STEPS: &[Step] = &[
     ("escape steps back, then hides", keys::escape),
     // spec: docs/specs/keys.md#3
     ("holding a modifier shows its keys, but not that of the hotkey", keys::hold),
+    // spec: docs/specs/panel.md#13,14
+    ("the panel hides at once, and a second key in a hurry counts", keys::at_once),
     // spec: docs/specs/panel.md#3
     ("another window hides the panel, but no work", keys::blur),
     // spec: docs/specs/keys.md#1

@@ -55,6 +55,8 @@ pub enum What {
     Media { key: u8, again: bool },
     /// The left button is 1, the right one 2, the wheel 3.
     Button(u8),
+    /// While a modifier is down.
+    Scroll,
 }
 
 type Ref = *mut c_void;
@@ -65,6 +67,7 @@ const RIGHT_DOWN: u32 = 3;
 const KEY_DOWN: u32 = 10;
 const FLAGS_CHANGED: u32 = 12;
 const SPECIAL: u32 = 14;
+const SCROLL: u32 = 22;
 const OTHER_DOWN: u32 = 25;
 /// macOS turned it off, because it was slow or by itself.
 const OFF: [u32; 2] = [0xffff_fffe, 0xffff_ffff];
@@ -152,7 +155,7 @@ pub fn listen(tell: impl Fn(Heard) + Send + 'static) -> Option<Ear> {
         const HARDWARE: u32 = 0;
         const LAST: u32 = 1;
         const ONLY_LISTEN: u32 = 1;
-        let kinds = [LEFT_DOWN, RIGHT_DOWN, KEY_DOWN, FLAGS_CHANGED, SPECIAL, OTHER_DOWN];
+        let kinds = [LEFT_DOWN, RIGHT_DOWN, KEY_DOWN, FLAGS_CHANGED, SPECIAL, SCROLL, OTHER_DOWN];
         let mask = kinds.iter().fold(0, |mask, kind| mask | 1_u64 << kind);
         let info = Info { tell: Box::new(tell), tap: Cell::new(ptr::null_mut()) };
         let at = ptr::from_ref(&info).cast_mut().cast();
@@ -198,20 +201,22 @@ extern "C" fn hear(_: Ref, kind: u32, event: Ref, info: Ref) -> Ref {
         return event;
     }
     let again = || number(AGAIN) != 0;
+    // SAFETY: as above.
+    let held = unsafe { CGEventGetFlags(event) };
     let what = match kind {
         KEY_DOWN => What::Key { code: number(CODE) as u16, again: again() },
         FLAGS_CHANGED => What::Modifier { code: number(CODE) as u16 },
         LEFT_DOWN => What::Button(1),
         RIGHT_DOWN => What::Button(2),
         OTHER_DOWN => What::Button((number(BUTTON) + 1).clamp(3, 99) as u8),
+        // Most of them come alone, and nobody needs those.
+        SCROLL if held & HELD != 0 => What::Scroll,
         SPECIAL => match special(event) {
             Some(what) => what,
             None => return event,
         },
         _ => return event,
     };
-    // SAFETY: as above.
-    let held = unsafe { CGEventGetFlags(event) };
     (info.tell)(Heard { what, held, from: sender(event) });
     event
 }

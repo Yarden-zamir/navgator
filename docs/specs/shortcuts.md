@@ -25,3 +25,4 @@ Keys and gestures that work in every app: to open the panel, to search something
 13. Navgator checks what the keyboard uses and not what macOS stored. When they differ, it says so. (untested: only `the_real_table_takes_a_swap_and_gives_it_back` does, by hand)
 14. A mistake in the swaps is named, and the keys stay as they are.
 15. The table is written again after the Mac slept, a keyboard came or another program emptied it. (untested: tried by hand with a real keyboard)
+16. A key, a click or a scroll that macOS or another app takes before navgator hears it makes a shortcut of the modifier too: Cmd+Tab and Cmd+Space are no tap of `left-cmd`. What was pressed before the modifier went down does not count.

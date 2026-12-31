@@ -1,7 +1,11 @@
 use crate::Ui;
 use gpui::Modifiers;
 use navgator_core::{command::Command, config::Density};
-use navgator_panel::{shell::PaneId, ui::Ui as Look};
+use navgator_panel::{
+    platform,
+    shell::{PaneId, Request},
+    ui::Ui as Look,
+};
 use std::time::Duration;
 
 pub fn panes(ui: &mut Ui) {
@@ -59,6 +63,33 @@ pub fn hold(ui: &mut Ui) {
     ui.hold(rest);
     ui.hold(Modifiers::alt());
     assert!(held(ui), "after its release it counts");
+}
+
+/// No clock moves in here, so nothing can wait for a timer.
+pub fn at_once(ui: &mut Ui) {
+    let toggle = |ui: &mut Ui, times: usize| {
+        for _ in 0..times {
+            ui.with(|shell, window, cx| shell.request(Request::Toggle, window, cx));
+        }
+        ui.cx.run_until_parked();
+        assert_eq!(ui.visible(), platform::is_up());
+        ui.visible()
+    };
+    ui.fresh();
+    ui.text("lantern");
+    ui.with(|shell, window, cx| {
+        assert!(platform::is_up());
+        shell.dismiss(true, window, cx);
+        assert!(!platform::is_up(), "in the same turn");
+    });
+    assert_eq!(ui.query(), "", "nothing of it is left for the next time");
+    assert!(toggle(ui, 1));
+    ui.text("lantern");
+    assert!(toggle(ui, 2), "away and back");
+    assert!(!toggle(ui, 3), "away, back and away");
+    assert!(!toggle(ui, 2), "back and away");
+    assert!(toggle(ui, 1));
+    assert_eq!(ui.query(), "lantern", "the hotkey keeps the search");
 }
 
 /// Another window takes the keyboard. Work stays in sight.

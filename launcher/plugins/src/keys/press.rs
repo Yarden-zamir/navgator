@@ -134,7 +134,7 @@ impl Hands {
                 let (name, text) = (format!("mouse-{number}"), format!("Mouse {number}"));
                 Some(Press::new(&name, &text, held).is("mouse", true))
             }
-            What::Button(_) | What::Modifier { .. } => None,
+            What::Button(_) | What::Scroll | What::Modifier { .. } => None,
         }
     }
 

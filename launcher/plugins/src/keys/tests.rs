@@ -135,6 +135,9 @@ fn a_modifier_alone_shows_when_it_goes() {
     assert_eq!(seen(&first(), &used), "-, ⌘ Tab, -");
     let click = [modifier(55, CMD), button(1, CMD), modifier(55, 0), one[0], one[1]];
     assert_eq!(seen(&first(), &click), "-, -, -, -, ⌘");
+    let scroll = Heard { what: What::Scroll, held: CTRL, from: 0 };
+    let zoom = [modifier(59, CTRL), scroll, modifier(59, 0)];
+    assert_eq!(seen(&first(), &zoom), "-, -, -");
     // The light of Caps Lock has a bit of its own.
     let caps = [modifier(57, 0x1_0000), modifier(55, CMD | 0x1_0000), modifier(55, 0x1_0000)];
     assert_eq!(seen(&first(), &caps), "Caps Lock, -, ⌘");

@@ -2,10 +2,11 @@ name = "All together"
 about = "Projects, apps, files, clipboard, notes and every small tool in one search"
 sign = "\uf0e7"
 asks = "Accessibility, once you paste into another app or move its windows"
-plugins = ["folders", "git", "github", "files", "web", "dev", "apps", "atuin", "launcher", "finder", "clipboard", "notes", "system", "commands", "snippets", "emoji", "calculator", "generator", "shortcuts", "dock", "windows", "menus", "pointer", "keyboard", "keys"]
+plugins = ["folders", "git", "github", "files", "web", "dev", "apps", "atuin", "launcher", "finder", "clipboard", "screenshots", "notes", "system", "commands", "snippets", "emoji", "calculator", "generator", "shortcuts", "dock", "windows", "menus", "pointer", "keyboard", "keys"]
 
 [shortcuts]
 "ctrl+alt+v" = "in:clipboard"
+"ctrl+alt+s" = "in:screenshots"
 "ctrl+alt+f" = "in:finder"
 "ctrl+alt+n" = "in:notes"
 "ctrl+alt+e" = "in:emoji"

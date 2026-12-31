@@ -16,10 +16,11 @@ use std::{
 };
 
 /// Something bright and something dark below the popup.
-struct Page(Entity<PopupView>);
+struct Page(Entity<PopupView>, Rc<Cell<usize>>);
 
 impl Render for Page {
     fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        self.1.set(self.1.get() + 1);
         let half = |color| div().h_full().flex_1().bg(rgb(color));
         div()
             .size_full()
@@ -30,8 +31,13 @@ impl Render for Page {
     }
 }
 
-fn open(ui: &mut Ui) -> (AnyWindowHandle, Entity<PopupView>, Rc<Cell<usize>>) {
+/// Its window, what is in it, how often it went and how often it was drawn.
+type Opened = (AnyWindowHandle, Entity<PopupView>, Rc<Cell<usize>>, Rc<Cell<usize>>);
+
+fn open(ui: &mut Ui) -> Opened {
     let gone = Rc::new(Cell::new(0));
+    let drawn = Rc::new(Cell::new(0));
+    let draws = Rc::clone(&drawn);
     let count = Rc::clone(&gone);
     let mut view = None;
     let window = ui
@@ -39,10 +45,10 @@ fn open(ui: &mut Ui) -> (AnyWindowHandle, Entity<PopupView>, Rc<Cell<usize>>) {
         .open_offscreen_window(size(px(900.), px(100.)), |_, cx| {
             let popup = cx.new(|_| PopupView::new(move |_| count.set(count.get() + 1)));
             view = Some(popup.clone());
-            cx.new(|_| Page(popup))
+            cx.new(|_| Page(popup, draws))
         })
         .expect("the offscreen window opens");
-    (window.into(), view.expect("it is open"), gone)
+    (window.into(), view.expect("it is open"), gone, drawn)
 }
 
 fn popup(signs: &str, text: &str, look: &str) -> Popup {
@@ -72,7 +78,7 @@ fn picture(ui: &mut Ui, window: AnyWindowHandle, name: &str) {
 }
 
 pub fn comes_and_goes(ui: &mut Ui) {
-    let (window, view, gone) = open(ui);
+    let (window, view, gone, _) = open(ui);
     let on = |ui: &mut Ui| {
         ui.cx.read(|cx| {
             let shown = view.read(cx).board().shown().iter();
@@ -137,6 +143,7 @@ pub fn turns_on(ui: &mut Ui) {
     own.text("keys on");
     own.shot("keys-on");
     own.command(Command::Settings);
+    own.text("hid level");
     own.shot("keys-settings");
     own.command(Command::Undo);
     assert!(!is_on(), "undo takes it back");
@@ -147,13 +154,15 @@ pub fn turns_on(ui: &mut Ui) {
 /// How long it takes from the word of a plugin to a frame for the GPU.
 pub fn speed() {
     let mut ui = Ui::open(demo::CONFIG, PAGE);
-    let (window, view, _) = open(&mut ui);
+    let (window, view, _, drawn) = open(&mut ui);
     let mut times = Vec::new();
     for at in 0..300 {
         let one = popup("⌃⌥⇧⌘", &format!("F{}", at % 12 + 1), "neo-brutalist");
+        let before = drawn.get();
         let start = Instant::now();
         add(&mut ui, window, &view, one);
         times.push(start.elapsed().as_secs_f32() * 1e3);
+        assert!(drawn.get() > before, "it is on the screen by now");
     }
     times.sort_by(f32::total_cmp);
     println!("a popup: median {:.2} ms, p95 {:.2} ms", times[150], times[285]);

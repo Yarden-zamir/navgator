@@ -3,11 +3,11 @@
 
 // spec: docs/specs/popup.md
 
-use super::panel::{is_offscreen, native_window};
+use super::panel::{is_offscreen, native_view, native_window};
 use crate::popup::{PopupView, HEIGHT};
 use gpui::{
-    prelude::*, px, size, App, AsyncApp, Bounds, Task, Window, WindowBackgroundAppearance,
-    WindowBounds, WindowHandle, WindowKind, WindowOptions,
+    prelude::*, px, size, App, AsyncApp, Bounds, Task, WindowBackgroundAppearance, WindowBounds,
+    WindowHandle, WindowKind, WindowOptions,
 };
 use navgator_core::{
     host::{Change, Host},
@@ -15,7 +15,7 @@ use navgator_core::{
 };
 use objc2::MainThreadMarker;
 use objc2_app_kit::{
-    NSApplication, NSScreen, NSWindowAnimationBehavior, NSWindowCollectionBehavior,
+    NSApplication, NSScreen, NSView, NSWindowAnimationBehavior, NSWindowCollectionBehavior,
     NSWindowSharingType,
 };
 use objc2_foundation::{NSPoint, NSRect, NSSize};
@@ -60,11 +60,15 @@ pub fn listen(host: &Host, cx: &mut App) {
                 window = cx.update(open).await;
             }
             let (Some(window), Some(popup)) = (window, popup) else { continue };
-            // It only fails when the app quits.
-            let _ = window.update(cx, |view, window, cx| {
-                show(window, popup.unshared);
+            let unshared = popup.unshared;
+            let view = window.update(cx, |view, window, cx| {
                 view.add(popup, window, cx);
+                native_view(window)
             });
+            // It only fails when the app quits.
+            if let Ok(Some(view)) = view {
+                show(&view, unshared);
+            }
         }
     })
     .detach();
@@ -118,9 +122,11 @@ fn open(cx: &mut App) -> Task<Option<WindowHandle<PopupView>>> {
     cx.spawn(async move |_| opened.await.ok())
 }
 
-/// Put it on the screen that has the keyboard, unless it is there.
-fn show(window: &mut Window, unshared: bool) {
-    let (Some(native), Some(marker)) = (native_window(window), MainThreadMarker::new()) else {
+/// Put it on the screen that has the keyboard, unless it is there. gpui must not
+/// be busy with an update: macOS asks it for the first frame at once, so that
+/// nothing of the last time shows.
+fn show(view: &NSView, unshared: bool) {
+    let (Some(native), Some(marker)) = (view.window(), MainThreadMarker::new()) else {
         return;
     };
     let sharing = if unshared { NSWindowSharingType::None } else { NSWindowSharingType::ReadOnly };
@@ -138,6 +144,7 @@ fn show(window: &mut Window, unshared: bool) {
         // The panel can have hidden the whole app.
         app.unhideWithoutActivation();
     }
+    view.setNeedsDisplay(true);
     native.orderFrontRegardless();
 }
 

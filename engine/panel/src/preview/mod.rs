@@ -406,8 +406,7 @@ impl PreviewPane {
         cx.notify();
     }
 
-    /// The panel is on the screen, or not. gpui cannot fade a website, so it
-    /// goes before the panel does.
+    /// The panel is on the screen, or not.
     pub fn visible(&mut self, visible: bool, cx: &mut Context<Self>) {
         let was = std::mem::replace(&mut self.visible, visible);
         if visible {

@@ -26,6 +26,11 @@ pub const fn is_offscreen() -> bool {
     false
 }
 
+/// It is there already.
+pub const fn is_coming() -> bool {
+    false
+}
+
 pub fn bring_up(_: Option<&str>, _: &mut Window, _: &mut App) {}
 
 /// Nothing hides, but the page around the app may take the keyboard back.

@@ -11,7 +11,7 @@ An item is one thing that the user can find: a repo, an app, a pull request, a c
 ## Requirements
 
 1. An item has an id that stays the same over scans and restarts, a kind, a name, and whatever else the plugin says: flags, facts, times, a picture, a page, a website.
-2. Items that share a name in `same_as` are one item. The nearest one (`tier`) keeps its id, and the others fill its gaps. So a clone wins over its page on GitHub.
+2. Items with one id, or that share a name in `same_as`, are one item. The nearest one (`tier`) keeps its id, and the others fill its gaps. So a clone wins over its page on GitHub.
 3. An item has at most one parent, at any depth. A parent that is not there makes it a root, and a circle of parents ends.
 4. An item says by name what it hangs on (`on`), the best first, and what it is about (`links`). The engine finds these. A `path:` also means the nearest item above that place. Linked items show each other.
 5. A part (`part`) is one side of a piece of work, such as the pull request of a worktree. It stands on the line of what it hangs on, as long as it is the only one of its kind there. Of two, each has a line of its own below.
