@@ -258,13 +258,6 @@ impl Icons {
         self.known.held().remove(want, px);
     }
 
-    /// Look again for everything that had no picture.
-    pub fn retry(&self) {
-        for sizes in self.known.held().all.values_mut() {
-            sizes.retain(|_, known| !matches!(known, Known::Missing(_)));
-        }
-    }
-
     fn load(&self, want: Want, px: u32) {
         // A panic in a decoder must not leave the entry busy for ever.
         let made = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {

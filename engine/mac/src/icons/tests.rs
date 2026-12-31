@@ -178,8 +178,7 @@ fn a_banner_is_no_logo() {
     assert_eq!(room.get(&want, 32), None);
     room.put("logo.svg", &RED.replace("40", "20"));
     assert_eq!(room.get(&want, 32), None, "it was looked for a moment ago");
-    room.icons.retry();
-    assert!(room.get(&want, 32).is_some());
+    assert!(room.again().get(&want, 32).is_some(), "a new start looks again");
 }
 
 #[test]
