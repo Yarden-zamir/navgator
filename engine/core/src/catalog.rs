@@ -493,22 +493,15 @@ mod tests {
 
     // spec: docs/specs/items.md#3
     #[test]
-    fn a_circle_of_parents_ends() {
-        let item = |id, parent| item(id, parent, Tier::Here, "");
-        let items = [item("a:1", "a:2"), item("a:2", "a:1"), item("a:3", "a:3")];
-        assert_eq!(list(&items, &Marks::new(), &[]).roots.len(), 2);
-    }
-
-    // spec: docs/specs/items.md#3
-    #[test]
     fn a_circle_is_cut_once_and_all_the_others_hang_on() {
         let item = |id, parent| item(id, parent, Tier::Here, "");
         let items =
-            [item("a:0", "a:1"), item("a:1", "a:2"), item("a:2", "a:3"), item("a:3", "a:1")];
+            [("a:0", "a:1"), ("a:1", "a:2"), ("a:2", "a:3"), ("a:3", "a:1"), ("a:4", "a:4")];
+        let items = items.map(|(id, parent)| item(id, parent));
         let catalog = list(&items, &Marks::new(), &[]);
-        assert_eq!(catalog.roots, [3]);
+        assert_eq!(catalog.roots, [3, 4]);
         let parents = catalog.entries.iter().map(|entry| entry.parent).collect::<Vec<_>>();
-        assert_eq!(parents, [Some(1), Some(2), Some(3), None]);
+        assert_eq!(parents, [Some(1), Some(2), Some(3), None, None]);
     }
 
     // spec: docs/specs/items.md#3
