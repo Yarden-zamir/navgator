@@ -5,28 +5,41 @@
 use super::input;
 use gpui::{App, Window};
 use objc2::{rc::Retained, MainThreadMarker};
-use objc2_app_kit::{NSApplication, NSEvent, NSScreen, NSView, NSWindow, NSWorkspace};
+use objc2_app_kit::{
+    NSApplication, NSEvent, NSScreen, NSView, NSWindow, NSWindowAnimationBehavior, NSWorkspace,
+};
 use objc2_foundation::{NSPoint, NSRect, NSSize};
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 use std::sync::atomic::{AtomicBool, Ordering};
 
-fn native_window(window: &Window) -> Option<Retained<NSWindow>> {
+fn native_view(window: &Window) -> Option<Retained<NSView>> {
     let handle = HasWindowHandle::window_handle(window).ok()?;
     let RawWindowHandle::AppKit(handle) = handle.as_raw() else {
         return None;
     };
     // SAFETY: gpui owns this view for as long as `window` lives, and gpui
     // windows exist only on the main thread.
-    let view = unsafe { handle.ns_view.cast::<NSView>().as_ref() };
-    view.window()
+    unsafe { Retained::retain(handle.ns_view.cast::<NSView>().as_ptr()) }
+}
+
+fn native_window(window: &Window) -> Option<Retained<NSWindow>> {
+    native_view(window)?.window()
 }
 
 static OFFSCREEN: AtomicBool = AtomicBool::new(false);
 static UP: AtomicBool = AtomicBool::new(false);
+static COMING: AtomicBool = AtomicBool::new(false);
 
-/// The panel is on the screen, from any thread.
-pub(super) fn is_up() -> bool {
+/// The panel is on the screen or about to be, from any thread. Offscreen it is
+/// what would be.
+pub fn is_up() -> bool {
     UP.load(Ordering::SeqCst)
+}
+
+/// The panel has not got the keyboard yet. News that it lost it is about the
+/// time before.
+pub fn is_coming() -> bool {
+    COMING.load(Ordering::SeqCst)
 }
 
 /// Tests call this first: from then on nothing here moves, shows or hides a
@@ -42,16 +55,39 @@ pub fn is_offscreen() -> bool {
 
 /// Put the panel on the screen and give it the keyboard, with this layout.
 pub fn bring_up(input: Option<&str>, window: &mut Window, cx: &mut App) {
+    UP.store(true, Ordering::SeqCst);
     if is_offscreen() {
         return;
     }
-    UP.store(true, Ordering::SeqCst);
     super::slow::opened();
     place(window, cx);
-    window.activate_window();
+    come(window, cx);
     if let Some(input) = input {
         input::take(input);
     }
+}
+
+/// Order the window in as soon as gpui is done with this update: macOS asks it
+/// for the first frame meanwhile, so that nothing of the last time shows. The
+/// `activate_window` of gpui does the same, but also after a `hide` that came
+/// in between.
+fn come(window: &Window, cx: &App) {
+    let Some(view) = native_view(window) else { return };
+    let Some(native) = view.window() else { return };
+    // gpui wants the slow one of macOS for a panel.
+    native.setAnimationBehavior(NSWindowAnimationBehavior::None);
+    COMING.store(true, Ordering::SeqCst);
+    cx.spawn(async move |_| {
+        if !is_up() {
+            return;
+        }
+        if !native.isVisible() {
+            view.setNeedsDisplay(true);
+        }
+        native.makeKeyAndOrderFront(None);
+        COMING.store(false, Ordering::SeqCst);
+    })
+    .detach();
 }
 
 /// Fill the screen that has the pointer.
@@ -99,8 +135,10 @@ pub fn reduce_motion() -> bool {
 /// that had the keyboard before gets it back.
 pub fn hide(window: &Window) {
     if is_offscreen() {
+        UP.store(false, Ordering::SeqCst);
         return;
     }
+    COMING.store(false, Ordering::SeqCst);
     if let Some(native) = native_window(window) {
         native.orderOut(None);
     }

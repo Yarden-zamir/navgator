@@ -159,7 +159,7 @@ impl PreviewPane {
         }
         let slot = self.strip.active().filter(|slot| !self.waits_for_look(slot))?;
         let url = slot.site()?.url.clone();
-        // It fades with the panel, but the page cannot.
+        // Nobody sees it.
         if !self.visible {
             return Some(div().size_full().into_any_element());
         }
