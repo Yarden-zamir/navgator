@@ -17,12 +17,13 @@ mod want;
 mod worktree;
 
 use crate::paths;
+use dirty::Flags;
 use navgator_core::{
     doc::Doc,
     item::{Icon, Item},
     plugin::{
-        Action, Field, FieldKind, Info, Outcome, Outlook, Plugin, Reading, Sink, Step, Suggestion,
-        Tab, Values,
+        typed, Action, Field, FieldKind, Info, Out, Outcome, Outlook, Plugin, Reading, Sink, Step,
+        Suggestion, Tab, Values,
     },
     problem::Problem,
     sync::Shared,
@@ -47,6 +48,7 @@ const MOST: usize = 50;
 #[derive(Default)]
 pub struct Git {
     settings: RwLock<Arc<Settings>>,
+    flags: Arc<Flags>,
 }
 
 /// A repo with the checkout that an item stands for.
@@ -91,11 +93,6 @@ fn is_git(item: &Item) -> bool {
     }
 }
 
-/// What the user wrote into a field.
-fn text<'a>(values: &'a Values, key: &str) -> &'a str {
-    values.get(key).map_or("", |value| value.trim())
-}
-
 fn folder_field(id: &str, label: &str) -> Field {
     Field::new(id, label, FieldKind::Folder).hint("Leave it empty for the usual place")
 }
@@ -120,6 +117,10 @@ fn branch_action(item: &Item) -> Action {
 }
 
 impl Git {
+    pub fn new(flags: Arc<Flags>) -> Self {
+        Self { flags, settings: RwLock::default() }
+    }
+
     fn settings(&self) -> Arc<Settings> {
         Arc::clone(&self.settings.seen())
     }
@@ -155,10 +156,10 @@ impl Git {
         item: Option<&Item>,
         action: &str,
         values: &Values,
-        sink: &Sink<Step>,
+        out: &Out<Step>,
     ) -> Result<Outcome, Problem> {
         let settings = self.settings();
-        let (cancel, say) = (&sink.cancel, &|text: &str| sink.put(Step::Say(text.to_string())));
+        let (cancel, say) = (&out.cancel, &|text: &str| out.put(Step::Say(text.to_string())));
         match action {
             "clone" => return new::clone(&settings, item, values, cancel, say),
             "new" => return new::create(&settings, item, values, say),
@@ -173,7 +174,7 @@ impl Git {
                     Problem::new("No branch to switch")
                         .because("This repo has no checkout yet. Make a worktree instead.")
                 })?;
-                work.switch(&checkout, text(values, "branch"))
+                work.switch(&checkout, typed(values, "branch"))
             }
             "fetch" => {
                 fetch::all(&repo, cancel, say)?;
@@ -189,20 +190,20 @@ impl Git {
         }
     }
 
-    fn show(&self, item: &Item, sink: &Sink<Doc>) -> Result<(), Problem> {
+    fn show(&self, item: &Item, out: &Out<Doc>) -> Result<(), Problem> {
         let At { repo, checkout } = At::of(Some(item))?;
         if item.kind == kind::BRANCH {
-            show::branch(&repo, &item.name, item.fact("remote"), sink);
+            show::branch(&repo, &item.name, item.fact("remote"), out);
             return Ok(());
         }
-        let (flags, began) = (dirty::flags(), paths::now());
+        let (flags, began) = (&self.flags, paths::now());
         let path = checkout.as_ref().map(|one| one.path.to_string_lossy());
         // Of a bare repo it shows another checkout, whose time nobody gave.
         let same = path.filter(|path| item.path.as_deref() == Some(path));
         if let Some(path) = &same {
             flags.begin(path);
         }
-        let dirty = show::checkout(&repo, checkout.as_ref(), item.kind == kind::REPO, sink);
+        let dirty = show::checkout(&repo, checkout.as_ref(), item.kind == kind::REPO, out);
         match (&same, &dirty) {
             (Some(path), Ok(Some(dirty))) => flags.learn(path, *dirty, item.changed, began),
             (Some(path), _) => flags.still_old(path),
@@ -241,7 +242,7 @@ impl Plugin for Git {
     }
 
     fn preview(&self, item: &Item, _tab: &str, sink: Sink<Doc>) {
-        sink.done(self.show(item, &sink));
+        sink.end_with(|out| self.show(item, out));
     }
 
     fn actions(&self, item: &Item) -> Vec<Action> {
@@ -297,7 +298,8 @@ impl Plugin for Git {
     }
 
     fn run(&self, item: Option<&Item>, action: &str, values: &Values, sink: Sink<Step>) {
-        sink.finish(self.act(item, action, values, &sink));
+        let result = self.act(item, action, values, &sink);
+        sink.finish(result);
     }
 
     fn suggest(
@@ -308,14 +310,14 @@ impl Plugin for Git {
         values: &Values,
         sink: Sink<Vec<Suggestion>>,
     ) {
-        let text = text(values, name);
-        sink.done(match name {
+        let text = typed(values, name);
+        sink.end_with(|out| match name {
             "folder" | "inside" => {
-                sink.put(paths::suggest(text));
+                out.put(paths::suggest(text));
                 Ok(())
             }
             "branch" | "base" => {
-                At::of(item).map(|at| branches(&at.repo, text, name == "branch", &sink))
+                At::of(item).map(|at| branches(&at.repo, text, name == "branch", out))
             }
             _ => Ok(()),
         });
@@ -329,7 +331,7 @@ impl Plugin for Git {
                 // The action itself says why there is no repo.
                 Err(_) => return Outlook::default(),
                 Ok(At { repo, .. }) if action == "switch" => {
-                    let want = want::Want::read(&repo, text(values, "branch"));
+                    let want = want::Want::read(&repo, typed(values, "branch"));
                     want.map(|_| PathBuf::new()).map_err(|wrong| ("branch", wrong))
                 }
                 Ok(At { repo, .. }) => worktree::Plan::new(&repo, &settings, values)
@@ -348,7 +350,7 @@ impl Plugin for Git {
 
 /// Branches that contain the text: first those that this disk knows, then
 /// also those that only the remote has.
-fn branches(repo: &Repo, text: &str, new: bool, sink: &Sink<Vec<Suggestion>>) {
+fn branches(repo: &Repo, text: &str, new: bool, out: &Out<Vec<Suggestion>>) {
     let checkouts = repo.checkouts().unwrap_or_default();
     let open = |branch: &str| checkouts.iter().find(|one| one.branch() == Some(branch));
     let text = text.to_lowercase();
@@ -375,11 +377,11 @@ fn branches(repo: &Repo, text: &str, new: bool, sink: &Sink<Vec<Suggestion>>) {
         }
     });
     let mut found = known.collect::<Vec<_>>();
-    sink.put(found.clone());
+    out.put(found.clone());
     let Some(remote) = repo.remote_name() else {
         return;
     };
-    let git = run::Git::at(&repo.common).until(&sink.cancel);
+    let git = run::Git::at(&repo.common).until(&out.cancel);
     // Without a network the first answer stays.
     let more = git.read(&["ls-remote", "--heads", remote]).unwrap_or_default();
     let more = more.lines().filter_map(|line| Some(line.split_once("refs/heads/")?.1));
@@ -390,7 +392,7 @@ fn branches(repo: &Repo, text: &str, new: bool, sink: &Sink<Vec<Suggestion>>) {
         suggest(&format!("{remote}/{branch}"), branch, about)
     }));
     if found.len() > known {
-        sink.put(found);
+        out.put(found);
     }
 }
 

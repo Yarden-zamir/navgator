@@ -7,11 +7,14 @@ use crate::{
     catalog::{Mark, Marks},
     item::{Item, ItemId},
     problem::Problem,
-    sync::Held,
-    world::Place,
+    sync::{Held, Shared},
+    world::{Place, World},
 };
 use serde::{de::DeserializeOwned, Serialize};
-use std::{collections::BTreeMap, sync::Arc};
+use std::{
+    collections::BTreeMap,
+    sync::{Arc, Mutex, RwLock},
+};
 
 /// Files of the user in [`Place::User`]. After another program changed one,
 /// call [`Host::reload_user`].
@@ -33,69 +36,81 @@ pub(super) fn space(id: &ItemId) -> Option<&str> {
     (space != "path").then_some(space)
 }
 
+/// A file of the user and what it says. A change goes to the disk first and
+/// counts then. That can wait for another program, and whoever only asks what
+/// it says does not wait with it.
+pub(super) struct Said<T> {
+    name: &'static str,
+    now: RwLock<Arc<T>>,
+    /// Held by the one that changes it.
+    turn: Mutex<()>,
+}
+
+impl<T: Default + PartialEq + Serialize + DeserializeOwned> Said<T> {
+    pub(super) fn new(name: &'static str) -> Self {
+        Self { name, now: RwLock::default(), turn: Mutex::default() }
+    }
+
+    pub(super) fn now(&self) -> Arc<T> {
+        Arc::clone(&self.now.seen())
+    }
+
+    /// Gives whether it says something else now.
+    pub(super) fn read(&self, world: &dyn World) -> Result<bool, Problem> {
+        let _turn = self.turn.held();
+        let new = self.parse(world, world.read(Place::User, self.name)?)?;
+        let old = std::mem::replace(&mut *self.now.changed(), Arc::new(new));
+        Ok(old != self.now())
+    }
+
+    fn parse(&self, world: &dyn World, text: Option<String>) -> Result<T, Problem> {
+        let all = text.map_or_else(|| Ok(T::default()), |text| serde_json::from_str(&text));
+        all.map_err(|error| {
+            let path = world.path(Place::User, self.name);
+            let path = path.map_or_else(|| self.name.to_string(), |path| world.show_path(&path));
+            Problem::new("Cannot read your tags and notes")
+                .because(format!("{path}: {error}. Nothing changes until it is right."))
+        })
+    }
+
+    /// Another program, such as the command line, may have changed it since we
+    /// read it, so this starts from what is there.
+    fn change(&self, world: &dyn World, change: impl FnOnce(&mut T)) -> Result<(), Problem> {
+        let failed = || Problem::new("Cannot save your change");
+        let _turn = self.turn.held();
+        let mut change = Some(change);
+        let mut result = None;
+        world.change(Place::User, self.name, &mut |text| {
+            let mut all = self.parse(world, text)?;
+            change.take().ok_or_else(failed)?(&mut all);
+            let text = serde_json::to_string_pretty(&all);
+            result = Some(all);
+            text.map_err(|error| failed().because(error))
+        })?;
+        *self.now.changed() = Arc::new(result.ok_or_else(failed)?);
+        Ok(())
+    }
+}
+
 impl State {
     /// What is brief ([`crate::plugin::Kind::brief`]) stays in the list only for
     /// what the user said about it, and only while its parent is there. A
     /// search finds it for as long as it exists.
-    pub(super) fn stays(&self, id: &ItemId) -> bool {
-        let Some((_, item)) = self.kept.get(id) else {
+    pub(super) fn stays(&self, id: &ItemId, kept: &Kept, marks: &Marks) -> bool {
+        let Some((_, item)) = kept.get(id) else {
             return false;
         };
-        let said = self.marks.get(id).is_some_and(|mark| !is_only_use(mark));
+        let said = marks.get(id).is_some_and(|mark| !is_only_use(mark));
         !self.brief.contains(&item.kind)
             || said && item.parent.as_ref().is_some_and(|parent| self.is_listed(parent))
     }
 }
 
 impl Host {
-    pub(super) fn read_user<T: Default + DeserializeOwned>(
-        &self,
-        name: &str,
-    ) -> Result<T, Problem> {
-        self.parse_user(name, self.world.read(Place::User, name)?)
-    }
-
-    fn parse_user<T: Default + DeserializeOwned>(
-        &self,
-        name: &str,
-        text: Option<String>,
-    ) -> Result<T, Problem> {
-        let all = text.map_or_else(|| Ok(T::default()), |text| serde_json::from_str(&text));
-        all.map_err(|error| {
-            let path = self.world.path(Place::User, name);
-            let path = path.map_or_else(|| name.to_string(), |path| self.world.show_path(&path));
-            Problem::new("Cannot read your tags and notes")
-                .because(format!("{path}: {error}. Nothing changes until it is right."))
-        })
-    }
-
-    /// Change a file of the user. Another program, such as the command line,
-    /// may have changed it since we read it, so this starts from what is there.
-    fn change_user<T: Default + DeserializeOwned + Serialize>(
-        &self,
-        name: &str,
-        change: impl FnOnce(&mut T),
-    ) -> Result<T, Problem> {
-        let failed = || Problem::new("Cannot save your change");
-        let mut change = Some(change);
-        let mut result = None;
-        self.world.change(Place::User, name, &mut |text| {
-            let mut all = self.parse_user::<T>(name, text)?;
-            change.take().ok_or_else(failed)?(&mut all);
-            let text = serde_json::to_string_pretty(&all);
-            result = Some(all);
-            text.map_err(|error| failed().because(error))
-        })?;
-        result.ok_or_else(failed)
-    }
-
     /// Another program changed the tags and notes.
     pub fn reload_user(self: &Arc<Self>) -> Result<(), Problem> {
-        let (marks, kept) = (self.read_user(MARKS)?, self.read_user(KEPT)?);
-        let mut state = self.state.held();
-        if (&state.marks, &state.kept) != (&marks, &kept) {
-            (state.marks, state.kept) = (marks, kept);
-            drop(state);
+        let news = [self.marks.read(&*self.world)?, self.kept.read(&*self.world)?];
+        if news.contains(&true) {
             self.later();
         }
         Ok(())
@@ -104,43 +119,40 @@ impl Host {
     /// When something private is gone, no note says when it was used. What the
     /// user said about it stays: only they take that back.
     pub(super) fn forget_uses(&self, number: u64) -> Result<(), Problem> {
-        let mut state = self.state.held();
+        let marks = self.marks.now();
+        let used = marks.iter().filter(|(_, mark)| is_only_use(mark)).map(|(id, _)| id);
+        let state = self.state.held();
         let Some(found) = state.found.iter().find(|found| found.number == number) else {
             return Ok(());
         };
-        let is_gone = |id: &ItemId, mark: &Mark| {
-            is_only_use(mark)
-                && space(id).is_some_and(|space| found.spaces.contains(space))
-                && !found.items.contains_key(id)
-        };
-        if state.marks.iter().any(|(id, mark)| is_gone(id, mark)) {
-            state.marks = self.change_user(MARKS, |marks: &mut Marks| {
-                marks.retain(|id, mark| !is_gone(id, mark));
-            })?;
+        let gone = used.filter(|id| {
+            space(id).is_some_and(|space| found.spaces.contains(space))
+                && !found.items.contains_key(*id)
+        });
+        let gone = gone.collect::<Vec<_>>();
+        drop(state);
+        if gone.is_empty() {
+            return Ok(());
         }
-        Ok(())
+        self.marks.change(&*self.world, |marks| {
+            marks.retain(|id, mark| !(is_only_use(mark) && gone.contains(&id)));
+        })
     }
 
     /// Older versions kept a copy of each private item that the user opened
     /// from a search, such as a command of the shell history.
     pub(super) fn let_go_of_private(&self) -> Result<(), Problem> {
-        let (kept, marks) = {
-            let state = self.state.held();
-            (state.kept.clone(), state.marks.clone())
+        let (kept, marks) = (self.kept.now(), self.marks.now());
+        let state = self.state.held();
+        let goes = |(id, (source, _)): &(&ItemId, &(String, Item))| {
+            marks.get(id).is_none_or(is_only_use) && self.can_be_private(&state, source)
         };
-        let goes = |id: &ItemId, (source, item): &(String, Item)| {
-            let item = Item { sources: vec![source.clone()], ..item.clone() };
-            marks.get(id).is_none_or(is_only_use) && self.is_private(&item)
-        };
-        let gone = kept.iter().filter(|(id, one)| goes(id, one)).map(|(id, _)| id.clone());
-        let gone = gone.collect::<Vec<_>>();
-        if !gone.is_empty() {
-            let mut state = self.state.held();
-            state.kept = self.change_user(KEPT, |kept: &mut Kept| {
-                kept.retain(|id, _| !gone.contains(id));
-            })?;
+        let gone = kept.iter().filter(goes).map(|(id, _)| id).collect::<Vec<_>>();
+        drop(state);
+        if gone.is_empty() {
+            return Ok(());
         }
-        Ok(())
+        self.kept.change(&*self.world, |kept| kept.retain(|id, _| !gone.contains(&id)))
     }
 
     /// Change what the user said about an item. Nothing changes when it cannot
@@ -161,16 +173,16 @@ impl Host {
         change: impl FnOnce(&mut Mark),
     ) -> Result<(), Problem> {
         let names = self.catalog().names(id);
-        let mut state = self.state.held();
-        for id in &names {
+        for id in names.iter().filter(|_| keep) {
             // An item of the live search that the user cared for stays.
-            if let Some(found) = state.found_live(id).filter(|_| keep) {
-                state.kept = self.change_user(KEPT, |kept: &mut Kept| {
+            let found = self.state.held().found_live(id);
+            if let Some(found) = found {
+                self.kept.change(&*self.world, |kept| {
                     kept.insert(id.clone(), found);
                 })?;
             }
         }
-        state.marks = self.change_user(MARKS, |marks: &mut Marks| {
+        self.marks.change(&*self.world, |marks| {
             let mut mark = Mark::of(&names, marks);
             change(&mut mark);
             // Every name that has a mark says the same, so that a note on a
@@ -183,13 +195,12 @@ impl Host {
                 }
             }
         })?;
-        drop(state);
         self.later();
         Ok(())
     }
 
     pub fn marked(&self, id: &ItemId) -> Mark {
-        Mark::of(&self.catalog().names(id), &self.state.held().marks)
+        Mark::of(&self.catalog().names(id), &self.marks.now())
     }
 
     /// The user opened the item now.
@@ -197,8 +208,7 @@ impl Host {
         let now = self.world.now();
         // To run a command of the shell history says nothing about it, and
         // would copy it into a file for ever.
-        let item = self.catalog().get(id).map(|entry| entry.item.clone());
-        let keep = !item.is_some_and(|item| self.is_private(&item));
+        let keep = !self.is_private(id);
         self.mark_as(id, keep, |mark| mark.opened = Some(now))
     }
 }

@@ -7,13 +7,12 @@
 
 use crate::{
     access::{self, Value},
-    tools::{found, item, list, plain, unknown, COMMAND, COMMAND_SIGN},
+    tools::{asked, item, unknown, COMMAND, COMMAND_SIGN},
 };
 use navgator_core::{
     item::{Icon, Item},
     plugin::{Action, Batch, Effect, Info, Kind, Outcome, Plugin, Scan, Sink, Step, Values},
     problem::Problem,
-    query::{Key, Query, Test},
     sync::Held,
 };
 use std::{
@@ -178,7 +177,7 @@ impl Plugin for Search {
             name: "Menus".to_string(),
             about: "Everything in the menus of the app in front, by its name (AXMenuBar, needs Accessibility)".to_string(),
             icon: Icon::glyph("\u{f0c9}"),
-            source: plain(),
+            source: Info::no_options(),
             kinds: vec![
                 Kind::new(ENTRY, "Menu", "\u{f0c9}"),
                 Kind::new(COMMAND, "Command", COMMAND_SIGN),
@@ -193,27 +192,24 @@ impl Plugin for Search {
         *self.known.held() = None;
     }
 
-    fn scan(&self, scan: &Scan, sink: Sink<Batch>) {
-        let Some(text) = &scan.search else {
-            let mut search =
-                item(SEARCH.to_string(), COMMAND, "Search the menus of the app", "\u{f0c9}");
-            search.facts.insert("holds".to_string(), "menu bar items command".to_string());
-            return list(vec![search], &sink);
-        };
-        let query = Query::parse(text);
-        let only = query.terms.iter().any(|term| !term.not && term.test.asks(&Key::In, ID));
+    fn scan(&self, _: &Scan, sink: Sink<Batch>) {
+        let mut search =
+            item(SEARCH.to_string(), COMMAND, "Search the menus of the app", "\u{f0c9}");
+        search.facts.insert("holds".to_string(), "menu bar items command".to_string());
+        sink.list(Ok(vec![search]));
+    }
+
+    fn search(&self, _: &Scan, text: &str, sink: Sink<Batch>) {
+        let (words, only) = asked(text, ID);
         if !only {
             return sink.done(Ok(()));
         }
         if !access::is_allowed(false) {
             return sink.done(access::need());
         }
-        let words = query.terms.iter().filter_map(|term| match &term.test {
-            Test::Text { text, .. } if !term.not => Some(text.to_lowercase()),
-            _ => None,
-        });
-        let words = words.collect::<Vec<_>>();
-        found(self.menus().map(|menus| items(&menus, &words)).unwrap_or_default(), &sink);
+        let words = words.iter().map(|word| word.to_lowercase()).collect::<Vec<_>>();
+        let found = self.menus().map(|menus| items(&menus, &words)).unwrap_or_default();
+        sink.end(Ok(Batch::Put(found)));
     }
 
     fn actions(&self, item: &Item) -> Vec<Action> {
@@ -271,6 +267,9 @@ mod tests {
         };
         assert_eq!(find(&["export"]), ["As PDF", "Export the tide"]);
         assert_eq!(find(&["file", "pdf"]), ["As PDF"]);
+        let (words, only) = asked("in:menus \"as pdf\" export", ID);
+        assert_eq!((&words[..], only), (&["as pdf".to_string(), "export".to_string()][..], true));
+        assert_eq!(find(&["pdf as"]).len(), 0, "words in quotes stay together");
         assert_eq!(find(&[]).len(), 3);
         let print = &items(&menus(), &["print".to_string()])[0];
         assert_eq!(print.about.as_deref(), Some("File \u{b7} \u{2318}P"));

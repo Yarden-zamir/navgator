@@ -7,13 +7,12 @@ use super::{
     read::{branch_ref, Repo},
     remote::Remote,
     run::{Failed, Git},
-    text,
     worktree::done,
 };
 use crate::paths;
 use navgator_core::{
     item::Item,
-    plugin::{Cancel, Outcome, Values},
+    plugin::{typed, Cancel, Outcome, Values},
     problem::Problem,
 };
 use std::{
@@ -84,10 +83,10 @@ pub fn target(
     let field = if action == "clone" { "url" } else { "name" };
     let wrong = |text: &str| (field, text.to_string());
     let (owner, name) = if action == "clone" {
-        let address = Address::read(text(values, "url")).map_err(|text| wrong(&text))?;
+        let address = Address::read(typed(values, "url")).map_err(|text| wrong(&text))?;
         (address.owner, address.name)
     } else {
-        let name = text(values, "name");
+        let name = typed(values, "name");
         if name.is_empty() {
             return Err(wrong("Give it a name"));
         }
@@ -96,7 +95,7 @@ pub fn target(
         }
         (None, name.to_string())
     };
-    let path = match text(values, "inside") {
+    let path = match typed(values, "inside") {
         "" => settings.repo(near, owner.as_deref(), &name).ok_or("Say which folder it goes into"),
         inside => paths::full(inside).map(|path| path.join(name)).ok_or("Start with / or ~/"),
     };
@@ -112,7 +111,7 @@ fn already(path: &Path) -> String {
 }
 
 fn layout(settings: &Settings, values: &Values) -> NewLayout {
-    match text(values, "layout") {
+    match typed(values, "layout") {
         "bare" => NewLayout::Bare,
         "clone" => NewLayout::Clone,
         _ => settings.layout,
@@ -212,7 +211,7 @@ pub fn clone(
 ) -> Result<Outcome, Problem> {
     let no = |wrong: String| Problem::new("Nothing cloned").because(wrong);
     let path = target(settings, near, "clone", values).map_err(|(_, wrong)| no(wrong))?;
-    let Address { url, name, .. } = Address::read(text(values, "url")).map_err(no)?;
+    let Address { url, name, .. } = Address::read(typed(values, "url")).map_err(no)?;
     say(&format!("Cloning into {}", paths::show(&path)));
     let made = fill(&path, |path| {
         let git = Git::at(path).until(cancel);

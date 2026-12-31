@@ -209,11 +209,7 @@ impl Shell {
         let send = news.clone();
         // A closed channel means that the window is gone.
         host.on_change(move |change| {
-            // The popup has a way of its own: it must not wait for the list, nor
-            // draw it.
-            if !matches!(change, Change::Popup(..)) {
-                let _ = send.send(News::Changed(change.clone()));
-            }
+            let _ = send.send(News::Changed(change.clone()));
         });
         let list = cx.new(|cx| ListPane::new(Arc::clone(&host), window, cx));
         let agreed = Agreed::default();

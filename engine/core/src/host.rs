@@ -18,22 +18,26 @@ pub use previews::{Preview, TabOf};
 pub use trial::Brings;
 
 use crate::{
-    catalog::Catalog,
-    config::Config,
-    plugin::{Cancel, Event, Info, Kind, News, Plugin, Reading, Sink},
-    popup::Ask,
+    catalog::{Catalog, Marks},
+    config::{Config, Source},
+    plugin::{Base, Cancel, Event, Info, Kind, Plugin, Reading, Scan, Sink},
+    popup::{Ask, Style},
     presets::{self, Preset},
     problem::Problem,
     sync::{Held, Shared},
     user::Yours,
-    world::{Place, World},
+    world::{hash, Place, World},
 };
 use items::State;
+use marks::{Kept, Said};
 use previews::Docs;
 use serde::Serialize;
-use std::sync::{
-    atomic::{AtomicBool, Ordering},
-    Arc, Mutex, RwLock, Weak,
+use std::{
+    collections::BTreeMap,
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        Arc, Mutex, RwLock, Weak,
+    },
 };
 
 #[derive(Clone, Debug, PartialEq)]
@@ -52,11 +56,11 @@ pub enum Change {
     Awake,
     /// Something in the background failed that no other place shows.
     Trouble(Problem),
-    /// A plugin has something for the popup.
-    Popup(String, Ask),
 }
 
 type Listener = Box<dyn Fn(&Change) + Send + Sync>;
+/// Hears which plugin says what, and how that should look.
+type Shower = Box<dyn Fn(&str, Ask, Style) + Send + Sync>;
 type Plugins = Vec<(Info, Arc<dyn Plugin>)>;
 
 pub struct Host {
@@ -64,9 +68,15 @@ pub struct Host {
     plugins: RwLock<Arc<Plugins>>,
     config: RwLock<Arc<Config>>,
     state: Mutex<State>,
+    marks: Said<Marks>,
+    /// Items of a live search that the user opened or marked.
+    kept: Said<Kept>,
     catalog: RwLock<Arc<Catalog>>,
     docs: Mutex<Docs>,
     listeners: RwLock<Vec<Listener>>,
+    shower: RwLock<Option<Shower>>,
+    /// How the popup of each plugin looks.
+    styles: RwLock<BTreeMap<String, Style>>,
     /// A rebuild is on its way, so more news needs no other one.
     building: AtomicBool,
     /// Held while a catalog is built, so that the last one is the newest.
@@ -103,15 +113,19 @@ impl Host {
         let host = Arc::new_cyclic(|host| {
             let yours = Arc::new(Yours(Weak::clone(host))) as Arc<dyn Plugin>;
             let all = std::iter::once(yours).chain(plugins);
-            let all = all.map(|plugin| (plugin.info(), plugin)).collect();
+            let all = all.map(known).collect();
             Self {
                 world,
                 plugins: RwLock::new(Arc::new(all)),
                 config: RwLock::default(),
                 state: Mutex::default(),
+                marks: Said::new(MARKS),
+                kept: Said::new(KEPT),
                 catalog: RwLock::default(),
                 docs: Mutex::default(),
                 listeners: RwLock::default(),
+                shower: RwLock::default(),
+                styles: RwLock::default(),
                 building: AtomicBool::default(),
                 builds: Mutex::default(),
                 early: Mutex::default(),
@@ -123,12 +137,8 @@ impl Host {
         let kinds = plugins.iter().flat_map(|(info, _)| &info.kinds);
         let brief = kinds.filter(|kind| kind.brief).map(|kind| kind.id.clone());
         host.state.held().brief = brief.collect();
-        if let Some(marks) = host.or_tell(host.read_user(MARKS)) {
-            host.state.held().marks = marks;
-        }
-        if let Some(kept) = host.or_tell(host.read_user(KEPT)) {
-            host.state.held().kept = kept;
-        }
+        host.or_tell(host.marks.read(&*host.world));
+        host.or_tell(host.kept.read(&*host.world));
         // Work with the defaults when it has a mistake, but say so: the user
         // wrote something else.
         host.use_config(host.or_tell(host.read_config()).unwrap_or_default());
@@ -143,6 +153,25 @@ impl Host {
         listeners.push(Box::new(listener));
     }
 
+    /// Who shows the popup. It has a way of its own: it must not wait for the
+    /// list, and the list does not draw for it.
+    pub fn on_popup(&self, show: impl Fn(&str, Ask, Style) + Send + Sync + 'static) {
+        *self.shower.changed() = Some(Box::new(show));
+    }
+
+    pub(crate) fn popup(&self, plugin: &str, ask: Ask) {
+        if ask == Ask::Done || self.wants(plugin) {
+            let style = self.styles.seen().get(plugin).cloned().unwrap_or_default();
+            self.show_popup(plugin, ask, style);
+        }
+    }
+
+    fn show_popup(&self, plugin: &str, ask: Ask, style: Style) {
+        if let Some(show) = &*self.shower.seen() {
+            show(plugin, ask, style);
+        }
+    }
+
     /// Pass on what the place where the host runs noticed.
     pub fn tell(&self, change: &Change) {
         let listeners = self.listeners.seen();
@@ -151,6 +180,9 @@ impl Host {
         }
         for listener in listeners.iter() {
             listener(change);
+        }
+        if matches!(change, Change::Config | Change::Catalog) {
+            self.every_plugin().iter().for_each(|(_, plugin)| plugin.listed());
         }
     }
 
@@ -246,37 +278,21 @@ impl Host {
     /// Let the plugins watch what they bring, for as long as the app runs.
     pub fn follow(self: &Arc<Self>) {
         for (info, plugin) in self.every_plugin().iter() {
-            let [refresh, trouble, wanted, awake, popup] = [(); 5].map(|()| Arc::downgrade(self));
-            let ids = [(); 3].map(|()| info.id.clone());
-            let [one, two, three] = ids;
-            let news = News::new(
-                move || {
-                    if let Some(host) = refresh.upgrade() {
-                        host.refresh_plugin(&one);
-                    }
-                },
-                move |problem| {
-                    if let Some(host) = trouble.upgrade() {
-                        host.tell(&Change::Trouble(problem));
-                    }
-                },
-                move || Some(wanted.upgrade()?.wants(&two)),
-                move || awake.upgrade().is_some_and(|host| host.is_awake()),
-            );
-            plugin.follow(news.on_popup(move |ask| {
-                let host = popup.upgrade().filter(|host| ask == Ask::Done || host.wants(&three));
-                if let Some(host) = host {
-                    host.tell(&Change::Popup(three.clone(), ask));
-                }
-            }));
+            plugin.follow(Base::new(self, &info.id));
         }
     }
 
     /// The user has a source of this plugin, and neither is off.
-    fn wants(&self, plugin: &str) -> bool {
+    pub(crate) fn wants(&self, plugin: &str) -> bool {
+        !self.sources_of(plugin).is_empty()
+    }
+
+    pub(crate) fn sources_of(&self, plugin: &str) -> Vec<Scan> {
         let config = self.config();
-        let has = config.sources.iter().any(|source| !source.off && source.plugin == plugin);
-        has && !config.off.iter().any(|off| off == plugin)
+        let is_on = |source: &&Source| {
+            source.plugin == plugin && !source.off && !config.off.contains(&source.plugin)
+        };
+        config.sources.iter().filter(is_on).map(Source::scan).collect()
     }
 
     pub fn plugins(&self) -> impl Iterator<Item = Info> {
@@ -336,16 +352,21 @@ impl Host {
     }
 }
 
+/// A plugin with what it says about itself, and what the host adds to that.
+fn known(plugin: Arc<dyn Plugin>) -> (Info, Arc<dyn Plugin>) {
+    let mut info = plugin.info();
+    if info.popup {
+        info.settings = Some(Style::join(info.settings.unwrap_or_default()));
+    }
+    (info, plugin)
+}
+
 /// A short name for a file in the cache, different for different texts.
 fn cache_name(folder: &str, text: &str) -> String {
-    let mut hash = 0xcbf2_9ce4_8422_2325_u64;
-    for byte in text.bytes() {
-        hash = (hash ^ u64::from(byte)).wrapping_mul(0x0100_0000_01b3);
-    }
     let safe = text.chars().map(|ch| if ch.is_ascii_alphanumeric() { ch } else { '-' });
     let safe = safe.collect::<String>();
     let end = &safe[safe.len().saturating_sub(40)..];
-    format!("{folder}/{end}-{hash:016x}.json")
+    format!("{folder}/{end}-{:016x}.json", hash(text))
 }
 
 #[cfg(test)]

@@ -72,7 +72,23 @@ impl External {
             let values = answers.into_iter().map(decode).collect::<Option<Vec<_>>>();
             values.ok_or_else(|| self.unexpected())
         });
-        sink.done(values.map(|values| values.into_iter().for_each(|value| sink.put(value))));
+        sink.end_with(|out| {
+            values.map(|values| values.into_iter().for_each(|value| out.put(value)))
+        });
+    }
+
+    fn look(&self, scan: &Scan, text: Option<&str>, sink: Sink<Batch>) {
+        if self.manifest.source.is_none() {
+            return sink.done(Err(self.unexpected()));
+        }
+        let scan = Question { scan: scan.clone(), search: text.map(str::to_string) };
+        self.send(Ask::Scan { scan }, sink, |answer| match answer {
+            Answer::Put(items) => Some(Batch::Put(items)),
+            Answer::Gone(ids) => Some(Batch::Gone(ids)),
+            Answer::Unsure(ids) => Some(Batch::Unsure(ids)),
+            Answer::Complete => Some(Batch::Complete),
+            _ => None,
+        })
     }
 }
 
@@ -85,17 +101,12 @@ impl Plugin for External {
         Ok(())
     }
     fn scan(&self, scan: &Scan, sink: Sink<Batch>) {
-        if self.manifest.source.is_none() {
-            return sink.done(Err(self.unexpected()));
-        }
-        self.send(Ask::Scan { scan: scan.clone() }, sink, |answer| match answer {
-            Answer::Put(items) => Some(Batch::Put(items)),
-            Answer::Gone(ids) => Some(Batch::Gone(ids)),
-            Answer::Unsure(ids) => Some(Batch::Unsure(ids)),
-            Answer::Complete => Some(Batch::Complete),
-            _ => None,
-        })
+        self.look(scan, None, sink);
     }
+    fn search(&self, scan: &Scan, text: &str, sink: Sink<Batch>) {
+        self.look(scan, Some(text), sink);
+    }
+
     fn tabs(&self, item: &Item) -> Vec<Tab> {
         fitting(&self.manifest.previews, Some(item))
     }

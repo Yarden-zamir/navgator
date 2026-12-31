@@ -25,10 +25,6 @@ fn finds(item: &Item, text: &str) -> bool {
 
 impl Play for GitHub {
     fn scan(&self, scan: &Scan) -> Result<(u32, Vec<Batch>), Problem> {
-        if let Some(text) = &scan.search {
-            let found = self.0.far.iter().filter(|item| finds(item, text)).cloned().collect();
-            return Ok((650, vec![Batch::Put(found)]));
-        }
         let wanted = scan.options["show"].as_array();
         let mut items = self.0.github.items();
         items.retain(|item| {
@@ -40,6 +36,10 @@ impl Play for GitHub {
         // The list is there at once and grows, as over a network.
         let wait = if scan.changed.is_empty() { 900 } else { 0 };
         Ok((wait, vec![Batch::Put(items), Batch::Complete]))
+    }
+
+    fn search(&self, text: &str) -> (u32, Vec<Item>) {
+        (650, self.0.far.iter().filter(|item| finds(item, text)).cloned().collect())
     }
 
     fn preview(&self, item: &Item, tab: &str) -> Doc {

@@ -7,8 +7,8 @@ use navgator_core::{
     doc::Doc,
     item::Item,
     plugin::{
-        Action, Batch, Info, Outcome, Outlook, Plugin, Reading, Scan, Sink, Step, Suggestion, Tab,
-        Values,
+        Action, Batch, Info, Out, Outcome, Outlook, Plugin, Reading, Scan, Sink, Step, Suggestion,
+        Tab, Values,
     },
     problem::Problem,
     query::Filter,
@@ -88,6 +88,11 @@ pub trait Play: Send + Sync + 'static {
         Ok((0, Vec::new()))
     }
 
+    /// The same for a live search.
+    fn search(&self, _: &str) -> (u32, Vec<Item>) {
+        (0, Vec::new())
+    }
+
     /// The last word on a tab and on an action of the sheet.
     fn tab(&self, _: &Item, tab: Tab) -> Option<Tab> {
         Some(tab)
@@ -154,6 +159,11 @@ impl Plugin for Player {
         }
     }
 
+    fn search(&self, _: &Scan, text: &str, sink: Sink<Batch>) {
+        let (wait, found) = self.play.search(text);
+        self.after(wait, move || sink.end(Ok(Batch::Put(found))));
+    }
+
     fn tabs(&self, item: &Item) -> Vec<Tab> {
         let fit = self.sheet.previews.iter().filter(|entry| entry.fits(item));
         fit.filter_map(|entry| self.play.tab(item, entry.what.clone())).collect()
@@ -187,8 +197,8 @@ impl Plugin for Player {
         };
         let mut wait = 0;
         for text in self.sheet.says.get(action).into_iter().flatten() {
-            let (sink, text) = (sink.clone(), text.clone());
-            self.after(wait, move || sink.put(Step::Say(text)));
+            let (out, text) = (Out::clone(&sink), text.clone());
+            self.after(wait, move || out.put(Step::Say(text)));
             wait += BEAT;
         }
         self.after(wait, move || match sink.cancel.is_cancelled() {
@@ -211,9 +221,4 @@ impl Plugin for Player {
     fn outlook(&self, item: Option<&Item>, action: &str, values: &Values) -> Outlook {
         self.play.outlook(item, action, values)
     }
-}
-
-/// What the user typed into a field.
-pub fn typed<'a>(values: &'a Values, key: &str) -> &'a str {
-    values.get(key).map_or("", |value| value.trim())
 }

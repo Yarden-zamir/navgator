@@ -4,7 +4,7 @@ use navgator_core::{
     item::{Icon, Item},
     plugin::{Action, Info, Kind, Outlook, Tab, Values, PROTOCOL},
     query::Query,
-    starter::valid_id,
+    starter::{is_reserved, valid_id},
     user::fill,
 };
 use serde::{Deserialize, Deserializer};
@@ -97,6 +97,9 @@ impl Manifest {
             || m.timeout_ms == 0
         {
             return Err("provide an id, name, command and positive timeout_ms".into());
+        }
+        if is_reserved(&m.id) {
+            return Err(format!("the app has the id {:?} for itself", m.id));
         }
         let mut results = m.previews.iter().map(|tab| &tab.result);
         if results.any(Option::is_some) || m.actions.iter().any(|action| action.result.is_some()) {

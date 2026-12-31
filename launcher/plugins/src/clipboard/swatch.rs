@@ -1,7 +1,8 @@
 //! A picture of one color.
 
+use crate::paths;
 use std::{
-    fs, io,
+    io,
     path::{Path, PathBuf},
 };
 
@@ -16,8 +17,7 @@ pub fn name([r, g, b, a]: [u8; 4]) -> String {
 pub fn save(folder: &Path, color: [u8; 4]) -> io::Result<PathBuf> {
     let path = folder.join(name(color));
     if !path.exists() {
-        fs::create_dir_all(folder)?;
-        fs::write(&path, png(color))?;
+        paths::replace(&path, &png(color))?;
     }
     Ok(path)
 }

@@ -58,9 +58,7 @@ impl Plugin for Boats {
         };
         let boats =
             [boat("Kittiwake", "maren", ""), boat("Dunlin", "olav", ""), boat("Auk", "", "sunk")];
-        sink.put(Batch::Put(boats.to_vec()));
-        sink.put(Batch::Complete);
-        sink.done(Ok(()));
+        sink.list(Ok(boats.to_vec()));
     }
 
     fn tabs(&self, _: &Item) -> Vec<Tab> {
@@ -69,8 +67,7 @@ impl Plugin for Boats {
 
     fn preview(&self, item: &Item, _: &str, sink: Sink<Doc>) {
         self.0.lock().unwrap().push(format!("preview {}", item.name));
-        sink.put(Doc::of([Block::Title { text: item.name.clone() }]));
-        sink.done(Ok(()));
+        sink.end(Ok(Doc::of([Block::Title { text: item.name.clone() }])));
     }
 
     fn actions(&self, _: &Item) -> Vec<Action> {

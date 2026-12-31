@@ -1,14 +1,21 @@
 //! The settings of the real plugins, as the form of the engine shows them.
 
+use navgator_core::{host::Host, memory::Memory, plugin::Info, user};
 use navgator_panel::shell::schema_in_words;
 use serde_json::Map;
 use std::sync::Arc;
 
+/// What each plugin says about itself, with what the host adds to that.
+fn infos() -> impl Iterator<Item = Info> {
+    let plugins = navgator_plugins::plugins(&Arc::new(navgator_plugins::mac()));
+    let host = Host::start(Arc::new(Memory::new(|job| job())), plugins);
+    host.plugins().filter(|info| info.id != user::ID)
+}
+
 // spec: docs/specs/settings.md#15
 #[test]
 fn every_built_in_plugin_says_how_it_works() {
-    let world = Arc::new(navgator_plugins::mac());
-    for info in navgator_plugins::plugins(&world).iter().map(|plugin| plugin.info()) {
+    for info in infos() {
         let (plain, how) = info.about.split_once(" (").expect(&info.id);
         assert!(!plain.is_empty() && how.contains(')'), "{}: {}", info.id, info.about);
         let how = how.split(')').next().unwrap_or_default().to_lowercase();
@@ -22,9 +29,8 @@ fn every_built_in_plugin_says_how_it_works() {
 // spec: docs/specs/forms.md#6
 #[test]
 fn every_built_in_schema_has_its_fields() {
-    let world = Arc::new(navgator_plugins::mac());
     let mut told = Vec::new();
-    for info in navgator_plugins::plugins(&world).iter().map(|plugin| plugin.info()) {
+    for info in infos() {
         for (part, schema) in [("source", info.source), ("settings", info.settings)] {
             let schema = schema.unwrap_or_default();
             let fields = schema_in_words(&schema);

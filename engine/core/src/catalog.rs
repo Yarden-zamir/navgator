@@ -23,6 +23,8 @@ pub struct Entry {
     pub hidden: Option<Hidden>,
     pub boost: i32,
     pub note: Option<String>,
+    /// A private plugin brought it, so nothing of it goes to the disk.
+    pub private: bool,
     /// The user gave it its name.
     pub renamed: bool,
     pub parent: Option<usize>,
@@ -182,6 +184,15 @@ pub fn build<'a>(
 }
 
 impl Catalog {
+    /// A private plugin brought these, also when another one has them too.
+    pub(crate) fn keep_private<'a>(&mut self, ids: impl Iterator<Item = &'a ItemId>) {
+        for id in ids {
+            if let Some(at) = self.at(id) {
+                self.entries[at].private = true;
+            }
+        }
+    }
+
     fn add(&mut self, source: &str, item: &Item) {
         let sources = vec![source.to_string()];
         let item = Item { sources, above: Vec::new(), ..item.clone() };

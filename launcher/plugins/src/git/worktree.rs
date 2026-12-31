@@ -8,13 +8,12 @@ use super::{
     place::Settings,
     read::{branch_ref, look, remote_ref, Checkout, Found, Repo},
     run::{self, go_on, Failed, Git},
-    text,
     want::Want,
 };
 use crate::paths;
 use navgator_core::{
     item::ItemId,
-    plugin::{Action, Cancel, Outcome, Values},
+    plugin::{typed, Action, Cancel, Outcome, Values},
     problem::Problem,
 };
 use std::{
@@ -45,17 +44,17 @@ impl Plan {
         settings: &Settings,
         values: &Values,
     ) -> Result<Self, (&'static str, String)> {
-        let want = Want::read(repo, text(values, "branch")).map_err(|wrong| ("branch", wrong))?;
+        let want = Want::read(repo, typed(values, "branch")).map_err(|wrong| ("branch", wrong))?;
         let branch = want.branch();
         let open = open(repo, &branch).map_err(|failed| ("branch", failed.cause))?;
-        let path = match text(values, "folder") {
+        let path = match typed(values, "folder") {
             "" => settings.worktree(repo, &branch),
             text => paths::full(text).ok_or(("folder", "Start with / or ~/".to_string()))?,
         };
         if open.is_none() && path.symlink_metadata().is_ok() {
             return Err(("folder", format!("{} is already there", paths::show(&path))));
         }
-        let base = match text(values, "base") {
+        let base = match typed(values, "base") {
             "" => default_base(repo).unwrap_or_else(|| "HEAD".to_string()),
             base => base.to_string(),
         };

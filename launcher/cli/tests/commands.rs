@@ -63,7 +63,9 @@ impl Home {
             .env("HOME", self.0.path())
             .env("PATH", format!("{home}:{}:/usr/bin:/bin", bin.display()))
             .env("GIT_CONFIG_GLOBAL", "/dev/null")
-            .env("GIT_CONFIG_NOSYSTEM", "1");
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            // Never the clipboard of the user.
+            .env("NAVGATOR_CLIPBOARD", self.path("clipboard"));
         command
     }
     fn exec(&self, args: &str) -> Output {
@@ -94,6 +96,10 @@ impl Home {
     fn fake(&self, program: &str) {
         self.write(program, "#!/bin/sh\nprintf '%s\\n' \"$@\" > \"$HOME/args\"\n/bin/cat > \"$HOME/input\"\necho active\n");
         fs::set_permissions(self.path(program), fs::Permissions::from_mode(0o755)).unwrap()
+    }
+    /// What went to the clipboard: each type with its text.
+    fn clipboard(&self) -> Value {
+        serde_json::from_str(&self.read("clipboard")).unwrap()
     }
     /// The app, which gives these answers and tells what it was asked.
     fn app(&self, answers: Vec<Value>) -> thread::JoinHandle<Vec<Value>> {
@@ -293,7 +299,6 @@ fn words_that_look_like_options_stay_words() {
 fn fleet_never_uses_real_ssh() {
     let h = Home::new();
     h.fake("ssh");
-    h.fake("pbcopy");
     let fleet = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins/ssh-fleet");
     // A plugin can be a link to its folder.
     fs::create_dir_all(h.path("config/plugins")).unwrap();
@@ -326,7 +331,7 @@ fn fleet_never_uses_real_ssh() {
     assert!(h.read("args").contains("127.0.0.1:9000:localhost:80"));
     h.fails("run ssh:acorn tunnel remote=65536");
     h.ok("run ssh:acorn copy");
-    assert_eq!(h.read("input"), "acorn");
+    assert_eq!(h.clipboard(), json!({ "public.utf8-plain-text": "acorn" }));
     h.ok("run - ssh-fleet:add host=lantern environment=dev");
     h.fails("run ssh:acorn add host=lantern environment=dev");
     h.fails("run ssh:acorn add host=-bad environment=dev");
@@ -601,11 +606,24 @@ fn a_program_of_its_own_reads_a_picture() {
     assert!(!out.status.success() && out.stdout.is_empty() && !said(&out).is_empty());
 }
 
+// spec: docs/specs/clipboard.md#14
+#[test]
+fn a_new_password_is_copied_with_the_mark_of_a_secret() {
+    let home = Home::new();
+    home.write(CONFIG, "[[sources]]\nplugin = \"generator\"\n");
+    let out = home.exec("run generator:hex copy");
+    assert!(out.status.success(), "{}", said(&out));
+    let all = home.clipboard();
+    let secret = all["public.utf8-plain-text"].as_str().unwrap();
+    assert_eq!(secret.len(), 64);
+    assert_eq!(all["org.nspasteboard.ConcealedType"], "", "a history would keep it");
+    assert!(!said(&out).contains(secret) && out.stdout.is_empty());
+}
+
 // spec: docs/specs/picture-text.md#3,7
 #[test]
 fn the_command_copies_the_text_of_a_picture_and_never_lists_it() {
     let home = Home::new();
-    home.fake("pbcopy");
     home.write(
         CONFIG,
         "[[sources]]\nplugin = \"screenshots\"\n[plugins.screenshots]\ntext = false\n",
@@ -615,7 +633,7 @@ fn the_command_copies_the_text_of_a_picture_and_never_lists_it() {
     assert!(home.shell(mark).status().unwrap().success());
     let id = format!("path:{}", home.path("Desktop/tide.bmp").display());
     home.ok(&format!("run '{id}' copy-text"));
-    assert!(home.read("input").to_uppercase().contains("TIDE"), "{}", home.read("input"));
+    assert!(home.read("clipboard").to_uppercase().contains("TIDE"), "{}", home.read("clipboard"));
     assert!(!home.path("user/screenshots").exists(), "it kept nothing");
 
     // Kept by the app, and still not for others.

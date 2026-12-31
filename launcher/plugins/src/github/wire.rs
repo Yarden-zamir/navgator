@@ -82,13 +82,9 @@ impl Wire for Gh {
         }
         let body = call.body.as_ref().map(Value::to_string);
         let task = Task {
-            command,
-            limit: self.limit,
             cancel: Some(cancel),
-            say: &|_| {},
-            enough: &|_| false,
-            behind: false,
             input: body.unwrap_or_default().into_bytes(),
+            ..Task::new(command, self.limit)
         };
         // An answer such as 304 or 404 is a failure for `gh`.
         let (code, out, said) = match task.run() {

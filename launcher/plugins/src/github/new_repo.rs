@@ -1,7 +1,7 @@
 //! A new repo on GitHub.
 
 use super::{
-    act::{hand_over, value},
+    act::hand_over,
     api::{Api, Fault},
     lists,
     repo::{id, page, Me, Spot},
@@ -9,7 +9,9 @@ use super::{
 };
 use navgator_core::{
     item::Item,
-    plugin::{Action, Field, FieldKind, Outcome, Outlook, Reading, Sink, Step, Suggestion, Values},
+    plugin::{
+        typed, Action, Field, FieldKind, Out, Outcome, Outlook, Reading, Step, Suggestion, Values,
+    },
     problem::Problem,
 };
 use navgator_product::git;
@@ -75,7 +77,7 @@ fn owner<'a>(me: Option<&'a Me>, values: &'a Values) -> Option<&'a str> {
 }
 
 pub fn outlook(me: Option<&Me>, is_listed: impl Fn(&str) -> bool, values: &Values) -> Outlook {
-    let (name, template) = (value(values, "name"), value(values, TEMPLATE));
+    let (name, template) = (typed(values, "name"), typed(values, TEMPLATE));
     let owner = owner(me, values);
     let exists = || owner.is_some_and(|owner| is_listed(&format!("{owner}/{name}")));
     let name_is = wrong_name(name).or_else(|| exists().then_some("This repo exists already"));
@@ -88,14 +90,14 @@ pub fn outlook(me: Option<&Me>, is_listed: impl Fn(&str) -> bool, values: &Value
     }
 }
 
-pub fn make(api: &Api, values: &Values, sink: &Sink<Step>) -> Result<Outcome, Fault> {
-    let value = |id: &str| value(values, id);
+pub fn make(api: &Api, values: &Values, out: &Out<Step>) -> Result<Outcome, Fault> {
+    let value = |id: &str| typed(values, id);
     let name = value("name");
     let title = format!("No new repo {name}");
     if let Some(reason) = wrong_name(name) {
         return Err(Problem::new(title).because(reason).into());
     }
-    let me = lists::me(api, DAY, &sink.cancel)?;
+    let me = lists::me(api, DAY, &out.cancel)?;
     let owner = owner(Some(&me), values).unwrap_or_default();
     let mut body = json!({
         "name": name,
@@ -117,8 +119,8 @@ pub fn make(api: &Api, values: &Values, sink: &Sink<Step>) -> Result<Outcome, Fa
         }
         _ => return Err(Problem::new(title).because("Write the template as owner/name").into()),
     };
-    sink.put(Step::Say(format!("Making {owner}/{name} on GitHub")));
-    let made = api.about(&title, &sink.cancel).change("POST", &path, Some(body))?;
+    out.put(Step::Say(format!("Making {owner}/{name} on GitHub")));
+    let made = api.about(&title, &out.cancel).change("POST", &path, Some(body))?;
     // What GitHub made counts, not what we asked for.
     let owner = made["owner"]["login"].text().unwrap_or(owner);
     let full = format!("{owner}/{}", made["name"].text().unwrap_or(name));

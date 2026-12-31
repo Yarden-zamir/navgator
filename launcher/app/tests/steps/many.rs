@@ -15,7 +15,7 @@ fn end_all(ui: &mut Ui) {
         if waiting.is_empty() {
             return;
         }
-        waiting.iter().for_each(|sink| end(sink, Outcome::default()));
+        waiting.into_iter().for_each(|sink| end(sink, Outcome::default()));
         ui.settle();
     }
 }
@@ -143,26 +143,27 @@ pub fn fails_in_part(ui: &mut Ui) {
         ui.fresh();
         ui.keys("down shift-down");
         ui.start("slow");
-        take(&ui.plugin.waiting)
+        let runs = take(&ui.plugin.waiting);
+        <[_; 2]>::try_from(runs).ok().expect("two run")
     };
-    let fail = |sink: &Sink<Step>| sink.done(Err(Problem::new("No network")));
-    let runs = start(ui);
-    fail(&runs[0]);
+    let fail = |sink: Sink<Step>| sink.done(Err(Problem::new("No network")));
+    let [first, second] = start(ui);
+    fail(first);
     ui.settle();
     ui.with(|shell, window, cx| shell.stop_shown(window, cx));
-    end(&runs[1], Outcome::default());
+    end(second, Outcome::default());
     ui.settle();
     assert_eq!(ui.toast(), "Fetch failed for 1 of 2");
 
-    let runs = start(ui);
-    fail(&runs[0]);
-    end(&runs[1], Outcome::default());
+    let [first, second] = start(ui);
+    fail(first);
+    end(second, Outcome::default());
     ui.settle();
     ui.read_toast();
     ui.keys("enter");
-    let again = take(&ui.plugin.waiting);
+    let mut again = take(&ui.plugin.waiting);
     assert_eq!(again.len(), 1);
-    fail(&again[0]);
+    fail(again.remove(0));
     ui.settle();
     assert_eq!(ui.toast(), "Fetch failed for 1 of 1");
 }

@@ -222,7 +222,7 @@ fn a_mistake_in_a_manifest_stays_visible() {
     ] {
         let text = format!("id='acorn'\nname='Acorn'\nprotocol=1\nrun=['false']\n{extra}");
         fs::write(dir.join("plugin.toml"), text).unwrap();
-        let info = discovery::discover(root.path())[0].info();
+        let info = discovery::discover(root.path(), [])[0].info();
         assert_eq!(info.id, "acorn");
         let problem = info.problem.unwrap().to_string();
         assert!(problem.contains(cause), "{problem}");
@@ -231,9 +231,29 @@ fn a_mistake_in_a_manifest_stays_visible() {
     fs::write(dir.join("plugin.toml"), "id='acorn'\nname='A'\nprotocol=1\nrun=['x']").unwrap();
     fs::create_dir(root.path().join("twin")).unwrap();
     fs::copy(dir.join("plugin.toml"), root.path().join("twin/plugin.toml")).unwrap();
-    let problems = discovery::discover(root.path()).into_iter().map(|one| one.info().problem);
+    let problems = discovery::discover(root.path(), []).into_iter().map(|one| one.info().problem);
     let problems = problems.map(|one| one.map(|one| one.title)).collect::<Vec<_>>();
     assert_eq!(problems, [None, Some("Duplicate plugin id acorn".to_string())]);
+}
+
+// spec: docs/specs/plugins.md#13
+#[test]
+fn a_folder_takes_the_id_of_nobody_else() {
+    let root = tempdir().unwrap();
+    for id in ["acorn", "ferry", "app", "yours"] {
+        let dir = root.path().join(id);
+        fs::create_dir(&dir).unwrap();
+        let text = format!("id='{id}'\nname='A'\nprotocol=1\nrun=['false']");
+        fs::write(dir.join("plugin.toml"), text).unwrap();
+    }
+    let built_in = ["ferry".to_string()];
+    let found = discovery::discover(root.path(), built_in).into_iter().map(|one| one.info());
+    let wrong = found.filter_map(|info| Some((info.id, info.problem?.to_string())));
+    let wrong = wrong.collect::<Vec<_>>();
+    let has = |at: usize, id: &str, why: &str| wrong[at].0 == id && wrong[at].1.contains(why);
+    assert_eq!(wrong.len(), 3, "{wrong:?}");
+    assert!(has(0, "app", "for itself") && has(1, "ferry", "Duplicate"), "{wrong:?}");
+    assert!(has(2, "yours", "for itself"), "{wrong:?}");
 }
 
 #[test]
@@ -305,4 +325,24 @@ fn fleet_adds_a_host_that_only_a_comment_names() {
     }
     let text = fs::read_to_string(&inventory).unwrap();
     assert_eq!(text, "# lantern\nprod ferry#note\nprod lantern\n");
+}
+
+// spec: docs/specs/plugins.md#1
+#[test]
+fn a_program_gets_a_list_and_a_search_as_one_question() {
+    let acorn = Acorn::new("printf '%s\\n' \"$request\" > asked");
+    let asked = || {
+        let text = fs::read_to_string(acorn.path("asked")).unwrap();
+        serde_json::from_str::<Value>(&text).unwrap()
+    };
+    let scan = Scan { source: "acorn".to_string(), options: json!({}), ..Scan::default() };
+    let question = |search: Value| {
+        json!({ "protocol": 1, "settings": null, "ask": "scan", "scan": {
+            "source": "acorn", "options": {}, "changed": [], "search": search, "fresh": false,
+        }})
+    };
+    hear(&Cancel::default(), |sink| acorn.load().scan(&scan, sink)).last().unwrap_err();
+    assert_eq!(asked(), question(Value::Null));
+    hear(&Cancel::default(), |sink| acorn.load().search(&scan, "tide", sink)).last().unwrap_err();
+    assert_eq!(asked(), question(json!("tide")));
 }

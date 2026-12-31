@@ -107,9 +107,6 @@ impl Plugin for Harbor {
     }
 
     fn scan(&self, scan: &Scan, sink: Sink<Batch>) {
-        if scan.search.is_some() {
-            return sink.done(Ok(()));
-        }
         let path = scan.options["path"].as_str().unwrap_or_default();
         if path.contains("nowhere") {
             return sink.done(Err(Problem::new(format!("There is no {path}"))
@@ -133,9 +130,7 @@ impl Plugin for Harbor {
                 ..Item::new(id, "repo", name)
             }
         });
-        sink.put(Batch::Put(boats.to_vec()));
-        sink.put(Batch::Complete);
-        sink.done(Ok(()));
+        sink.list(Ok(boats.to_vec()));
     }
 
     fn suggest(

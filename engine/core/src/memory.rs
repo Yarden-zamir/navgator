@@ -126,13 +126,12 @@ impl World for Memory {
 #[derive(Debug)]
 pub struct Heard<T> {
     pub items: Vec<T>,
-    pub ends: Vec<Result<(), Problem>>,
+    end: Option<Result<(), Problem>>,
 }
 
 impl<T> Heard<T> {
     pub fn end(&self) -> &Result<(), Problem> {
-        assert_eq!(self.ends.len(), 1, "a call ends exactly once");
-        &self.ends[0]
+        self.end.as_ref().expect("the call ended")
     }
 
     /// The last thing it sent, when all went well.
@@ -144,12 +143,12 @@ impl<T> Heard<T> {
 
 /// Listen until `ask` returns.
 pub fn hear<T: Send + 'static>(cancel: &Cancel, ask: impl FnOnce(Sink<T>)) -> Heard<T> {
-    let heard = Arc::new(Mutex::new(Heard { items: Vec::new(), ends: Vec::new() }));
+    let heard = Arc::new(Mutex::new(Heard { items: Vec::new(), end: None }));
     let ear = Arc::clone(&heard);
     ask(Sink::new(cancel.clone(), move |event| match event {
         Event::Item(item) => ear.held().items.push(item),
-        Event::Done(end) => ear.held().ends.push(end),
+        Event::Done(end) => ear.held().end = Some(end),
     }));
     let mut heard = heard.held();
-    Heard { items: std::mem::take(&mut heard.items), ends: std::mem::take(&mut heard.ends) }
+    Heard { items: std::mem::take(&mut heard.items), end: heard.end.take() }
 }

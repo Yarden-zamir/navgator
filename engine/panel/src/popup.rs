@@ -173,6 +173,7 @@ impl PopupView {
     pub fn add(
         &mut self,
         popups: Vec<Popup>,
+        style: &Style,
         anew: bool,
         band: Band,
         window: &mut Window,
@@ -183,9 +184,9 @@ impl PopupView {
         }
         self.band = band;
         for popup in popups {
-            self.board.add(popup, band.fit);
+            self.board.add(popup, style, band.fit);
         }
-        let Some(style) = self.board.last().map(|last| last.style.clone()) else { return };
+        let style = style.clone();
         self.leaves = false;
         self.clock = Some(cx.spawn_in(window, async move |this, cx| {
             cx.background_executor().timer(style.stay()).await;
@@ -305,9 +306,9 @@ fn all(board: &Board, style: &Style, band: Band, look: &Look) -> Div {
 
 impl Render for PopupView {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let row = self.board.last().map(|last| {
-            let look = Look::get(last.style.theme, &Ui::get(cx).palette);
-            all(&self.board, &last.style, self.band, &look)
+        let row = self.board.style().map(|style| {
+            let look = Look::get(style.theme, &Ui::get(cx).palette);
+            all(&self.board, style, self.band, &look)
         });
         let row = row.map(|row| match self.leaves {
             true => row

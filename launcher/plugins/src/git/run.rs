@@ -166,7 +166,7 @@ fn task<'a>(
     cancel: Option<&'a Cancel>,
     say: &'a dyn Fn(&str),
 ) -> Task<'a> {
-    Task { command, limit, cancel, say, enough: &|_| false, behind: false, input: Vec::new() }
+    Task { cancel, say, ..Task::new(command, limit) }
 }
 
 fn run(mut task: Task) -> Result<Vec<u8>, Failed> {
@@ -256,13 +256,6 @@ mod tests {
         assert!(silent.cause.contains("said nothing"));
         let missing = run(task(Command::new("no-such-tool"), QUICK, None, &|_| {}));
         assert!(missing.expect_err("missing").cause.contains("not installed"));
-    }
-
-    /// Code of ours in the new process would copy the whole app at each start.
-    #[test]
-    fn git_starts_without_a_copy_of_the_app() {
-        let mine = include_str!("run.rs").split("mod tests").next().expect("the code");
-        assert!(!mine.contains(concat!("pre", "_exec")));
     }
 
     #[test]

@@ -9,12 +9,13 @@ use crate::{
     awake::Awake,
     paths,
     picture_text::{self, Texts, Wanted},
-    tools::{hands, plain, unknown},
+    tools::{hands, unknown},
 };
 use navgator_core::{
     item::{Icon, Item, ItemId, Tier},
     plugin::{
-        Action, Batch, Effect, Hand, Info, Kind, News, Outcome, Plugin, Scan, Sink, Step, Values,
+        self, Action, Base, Batch, Effect, Hand, Info, Kind, Outcome, Plugin, Scan, Sink, Step,
+        Values,
     },
     problem::Problem,
     sync::Held,
@@ -220,7 +221,7 @@ impl Plugin for Screenshots {
             name: "Screenshots".to_string(),
             about: "Your last screenshots and screen recordings, to see and paste (files that macOS marks with kMDItemIsScreenCapture)".to_string(),
             icon: Icon::glyph("\u{f030}"),
-            source: plain(),
+            source: Info::no_options(),
             settings: Some(settings),
             kinds: vec![
                 Kind::new(SHOT, "Screenshot", "\u{f030}").itself(),
@@ -231,9 +232,7 @@ impl Plugin for Screenshots {
     }
 
     fn configure(&self, settings: &Value) -> Result<(), Problem> {
-        let settings = serde_json::from_value::<Option<Settings>>(settings.clone())
-            .map_err(|error| Problem::new("[plugins.screenshots] is wrong").because(error))?
-            .unwrap_or_default();
+        let settings = plugin::settings::<Settings>(ID, settings)?;
         if !settings.text {
             self.texts.forget();
         }
@@ -241,11 +240,11 @@ impl Plugin for Screenshots {
         Ok(())
     }
 
-    fn follow(&self, news: News) {
-        self.texts.follow("navgator-text", news.clone());
+    fn follow(&self, base: Base) {
+        self.texts.follow("navgator-text", base.clone());
         let (last, mut eye) = (Arc::clone(&self.last), Eye::default());
         let differs = move |first| eye.differs(place(), first, &last);
-        self.awake.follow("navgator-screenshots", news, Some(BEAT), differs);
+        self.awake.follow("navgator-screenshots", base, Some(BEAT), differs);
     }
 
     fn shown(&self) {
@@ -253,23 +252,19 @@ impl Plugin for Screenshots {
         self.texts.ring();
     }
 
-    fn scan(&self, scan: &Scan, sink: Sink<Batch>) {
-        if scan.search.is_some() {
-            return sink.done(Ok(()));
-        }
+    fn scan(&self, _: &Scan, sink: Sink<Batch>) {
         let folder = place();
         let found = look(&folder);
         *self.last.held() = found.as_ref().ok().cloned();
         let found = found.map_err(|error| {
             Problem::new(format!("Cannot look into {}", paths::show(&folder))).because(error)
         });
-        sink.done(found.map(|items| {
+        sink.list(found.map(|items| {
             let mut shelf = Item::new(ItemId::new(SHELF), kind::SHELF, "Screenshots");
             shelf.icon = Icon::glyph("\u{f030}");
             shelf.about = Some(format!("In {}", paths::show(&folder)));
             let items = self.with_text(items);
-            sink.put(Batch::Put(std::iter::once(shelf).chain(items).collect()));
-            sink.put(Batch::Complete);
+            std::iter::once(shelf).chain(items).collect()
         }));
     }
 

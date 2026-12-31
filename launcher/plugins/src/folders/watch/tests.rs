@@ -1,7 +1,8 @@
 use super::*;
-use crate::{git::fixture::Desk, world::Mac};
+use crate::{folders::Folders, git::fixture::Desk, world::Mac};
 use navgator_core::{
     catalog::{self, Marks},
+    host::Host,
     item::Item,
     world::{Place, World},
 };
@@ -78,6 +79,7 @@ fn an_edit_belongs_to_its_checkout() {
 /// The whole way: a real disk, the real plugins and the host.
 struct Running {
     host: Arc<Host>,
+    flags: Arc<Flags>,
 }
 
 fn config(folder: &Path) -> String {
@@ -96,10 +98,10 @@ fn start_on(desk: &Desk) -> Running {
     ));
     let text = config(&desk.path("code"));
     world.write(Place::Config, "config.toml", &text).expect("written");
-    let plugins = crate::plugins(&world);
-    let host = Host::start(world, plugins);
-    follow(&host);
-    Running { host }
+    let flags = Arc::<Flags>::default();
+    let host = Host::start(world, vec![Arc::new(Folders::new(Arc::clone(&flags)))]);
+    host.follow();
+    Running { host, flags }
 }
 
 impl Running {
@@ -185,7 +187,7 @@ fn a_worktree_outside_of_the_source_is_followed_too() {
     desk.git(&clone, &format!("worktree add -q -b fix {}", tree.display()));
     wait("the worktree", || mac.has(&tree));
     // Let the first look at it end, so that only the edit can tell.
-    let known = || dirty::flags().get(&tree.to_string_lossy());
+    let known = || mac.flags.get(&tree.to_string_lossy());
     wait("a first answer", || known().is_some_and(|known| known.changed.is_some()));
     desk.write(tree.join("src/deep/new.rs"), "");
     wait("an edit", || mac.is_dirty(&tree));

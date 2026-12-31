@@ -4,7 +4,7 @@ use super::{Change, Host};
 use crate::{
     config::{Config, Source, FILE},
     plugin::{Info, Plugin},
-    popup::Ask,
+    popup::{Ask, Style},
     problem::Problem,
     sync::{Held, Shared},
     world::{Place, World},
@@ -110,8 +110,14 @@ impl Host {
 
     fn configure(&self, config: &Config, plugins: &[(Info, Arc<dyn Plugin>)]) {
         for (info, plugin) in plugins {
-            let settings = config.plugins.get(&info.id).cloned().unwrap_or_default();
-            self.or_tell(plugin.configure(&settings));
+            let all = config.plugins.get(&info.id).cloned().unwrap_or_default();
+            let own = own_settings(info, all).map(|(style, own)| {
+                self.styles.changed().insert(info.id.clone(), style);
+                own
+            });
+            // With a mistake nobody knows what may show, so the plugin gets none.
+            let result = plugin.configure(own.as_ref().unwrap_or(&Value::Null));
+            self.or_tell(own.and(result));
         }
     }
 
@@ -120,16 +126,19 @@ impl Host {
     pub fn sample(&self, plugin: &str, settings: &Value) {
         let plugins = self.every_plugin();
         let found = plugins.iter().find(|(info, _)| info.id == plugin);
-        let sample = found.map(|(_, plugin)| plugin.sample(settings)).unwrap_or_default();
+        let Some((info, found)) = found else { return };
+        // The form says what is wrong.
+        let Ok((style, own)) = own_settings(info, settings.clone()) else { return };
+        let sample = found.sample(&own);
         if !sample.is_empty() {
-            self.tell(&Change::Popup(plugin.to_string(), Ask::Sample(sample)));
+            self.show_popup(plugin, Ask::Sample(sample), style);
         }
     }
 
     /// Use these plugins in place of all that came from a folder before. The
     /// built-in ones stay.
     pub fn use_folder_plugins(self: &Arc<Self>, found: Vec<Arc<dyn Plugin>>) {
-        let found = found.into_iter().map(|plugin| (plugin.info(), plugin)).collect::<Vec<_>>();
+        let found = found.into_iter().map(super::known).collect::<Vec<_>>();
         self.configure(&self.config(), &found);
         let mut plugins = self.plugins.changed();
         let mut all = plugins.to_vec();
@@ -142,6 +151,14 @@ impl Host {
         self.tell(&Change::Plugins);
         self.look(&[], false, |found, _| changed.contains(&found.source.plugin));
         self.later();
+    }
+}
+
+/// How the popup of a plugin looks, and the settings that are for the plugin.
+fn own_settings(info: &Info, all: Value) -> Result<(Style, Value), Problem> {
+    match info.settings.as_ref().filter(|_| info.popup) {
+        Some(schema) => Style::read(&info.id, &all, schema),
+        None => Ok((Style::default(), all)),
     }
 }
 

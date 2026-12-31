@@ -7,7 +7,7 @@ use super::{
     said::Said,
 };
 use navgator_core::{
-    plugin::{Batch, Sink},
+    plugin::{Batch, Out},
     query::{Key, Op, Query, Test},
 };
 use serde_json::json;
@@ -50,11 +50,11 @@ fn words(query: &Query) -> Option<(String, Vec<String>)> {
     })
 }
 
-pub fn search(api: &Api, options: &Options, text: &str, sink: &Sink<Batch>) -> Result<(), Fault> {
+pub fn search(api: &Api, options: &Options, text: &str, out: &Out<Batch>) -> Result<(), Fault> {
     let Some((words, owners)) = words(&Query::parse(text)) else {
         return Ok(());
     };
-    let me = lists::me(api, HOUR, &sink.cancel)?;
+    let me = lists::me(api, HOUR, &out.cancel)?;
     // Someone who names an owner does not want the rest.
     let everywhere = owners.is_empty();
     let near = if everywhere { places(&me, options) } else { owners };
@@ -64,10 +64,10 @@ pub fn search(api: &Api, options: &Options, text: &str, sink: &Sink<Batch>) -> R
         let query = format!("{QUERY} {FIELDS}");
         let variables = json!({ "words": words });
         let title = "The search on GitHub failed";
-        let found = api.about(title, &sink.cancel).graph(&query, variables, "/found")?;
+        let found = api.about(title, &out.cancel).graph(&query, variables, "/found")?;
         let mut repos = found["nodes"].list().iter().filter_map(Repo::read).collect::<Vec<_>>();
         repos.retain(|repo| !options.skips(&repo.owner));
-        sink.put(Batch::Put(lists::found(&me, &repos)));
+        out.put(Batch::Put(lists::found(&me, &repos)));
         Ok(())
     };
     // GitHub needs seconds for a search. Two at a time are quicker than both in
@@ -90,7 +90,8 @@ mod tests {
     use super::super::tape::{node, reply, variables, viewer, Room};
     use navgator_core::{
         item::Tier,
-        plugin::{Batch, Scan},
+        memory::hear,
+        plugin::{Batch, Cancel, Plugin, Scan},
     };
     use serde_json::json;
     use std::collections::BTreeSet;
@@ -114,11 +115,8 @@ mod tests {
             };
             reply(200, &answer.to_string())
         });
-        let heard = room.scan(&Scan {
-            search: Some(text.to_string()),
-            options: json!({"skip": ["Dull"]}),
-            ..Scan::default()
-        });
+        let scan = Scan { options: json!({"skip": ["Dull"]}), ..Scan::default() };
+        let heard = hear(&Cancel::default(), |sink| room.github.search(&scan, text, sink));
         assert_eq!(heard.end(), &Ok(()));
         let found = heard.items.into_iter().flat_map(|batch| match batch {
             Batch::Put(items) => items,

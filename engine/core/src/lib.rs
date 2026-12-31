@@ -6,6 +6,7 @@
 //! end. The outside world comes in through [`world::World`].
 
 mod ansi;
+mod base;
 pub mod catalog;
 pub mod command;
 pub mod config;
@@ -26,6 +27,7 @@ pub mod query;
 mod rank;
 pub mod rebind;
 pub mod remote;
+pub mod secret;
 pub mod starter;
 pub mod sync;
 pub mod theme;

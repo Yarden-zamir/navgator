@@ -1,11 +1,11 @@
 //! Commands and links of the user, each with a name. One with `{query}` takes
 //! what was typed.
 
-use super::{found, item, list, plain, unknown, COMMAND, COMMAND_SIGN};
+use super::{item, unknown, COMMAND, COMMAND_SIGN};
 use navgator_core::{
     config,
     item::{Icon, Item, Tier},
-    plugin::{Action, Batch, Effect, Info, Kind, Outcome, Plugin, Scan, Sink, Step, Values},
+    plugin::{self, Action, Batch, Effect, Info, Kind, Outcome, Plugin, Scan, Sink, Step, Values},
     problem::Problem,
     sync::Held,
     words::for_shell,
@@ -110,7 +110,7 @@ impl Commands {
         self.settings.held().list.iter().find(|own| own.name == name).cloned()
     }
 
-    fn search(&self, text: &str) -> Vec<Item> {
+    fn find(&self, text: &str) -> Vec<Item> {
         // As it was typed, with all its signs, but without a filter.
         let words = text.split_whitespace().filter(|word| *word != "in:commands");
         let words = words.collect::<Vec<_>>().join(" ");
@@ -148,7 +148,7 @@ impl Plugin for Commands {
             name: "Commands and links".to_string(),
             about: "Your own commands (/bin/zsh -lc) and links by name, also with what you typed. They stand in [plugins.commands] of the config".to_string(),
             icon: Icon::glyph(COMMAND_SIGN),
-            source: plain(),
+            source: Info::no_options(),
             // No form can hold a list of these. The docs show how to write one.
             kinds: vec![Kind::new(COMMAND, "Command", COMMAND_SIGN)],
             near: true,
@@ -157,19 +157,18 @@ impl Plugin for Commands {
     }
 
     fn configure(&self, settings: &Value) -> Result<(), Problem> {
-        let settings = serde_json::from_value::<Option<Settings>>(settings.clone())
-            .map_err(|error| Problem::new("[plugins.commands] is wrong").because(error))?;
-        *self.settings.held() = settings.unwrap_or_default();
+        *self.settings.held() = plugin::settings::<Settings>(ID, settings)?;
         Ok(())
     }
 
-    fn scan(&self, scan: &Scan, sink: Sink<Batch>) {
-        if let Some(text) = &scan.search {
-            return found(self.search(text), &sink);
-        }
+    fn scan(&self, _: &Scan, sink: Sink<Batch>) {
         let all = self.settings.held().list.clone();
         let plain = all.iter().filter(|own| !own.takes_a_text());
-        list(plain.map(|own| own.item(None)).collect(), &sink);
+        sink.list(Ok(plain.map(|own| own.item(None)).collect()));
+    }
+
+    fn search(&self, _: &Scan, text: &str, sink: Sink<Batch>) {
+        sink.end(Ok(Batch::Put(self.find(text))));
     }
 
     fn actions(&self, item: &Item) -> Vec<Action> {
@@ -210,7 +209,7 @@ mod tests {
     #[test]
     fn typed_text_stays_one_word() {
         let commands = commands();
-        let items = commands.search("m high tide & more");
+        let items = commands.find("m high tide & more");
         assert_eq!(items.len(), 1, "a program waits for its name");
         assert_eq!((items[0].name.as_str(), items[0].tier), ("Moon", Tier::Here));
         assert_eq!(items[0].about.as_deref(), Some("high tide & more"));
@@ -219,7 +218,7 @@ mod tests {
         };
         let open = Effect::OpenUrl("https://moon.example/?q=high+tide+%26+more".to_string());
         assert_eq!(effect(&items[0]), Ok(open));
-        let say = commands.search("Say it's; rm -rf /").remove(1);
+        let say = commands.find("Say it's; rm -rf /").remove(1);
         let Ok(Effect::Launch { args, .. }) = effect(&say) else { panic!("it runs") };
         assert_eq!(args[1], r"say 'it'\''s; rm -rf /'");
         assert!(commands.configure(&json!({ "lits": [] })).is_err());

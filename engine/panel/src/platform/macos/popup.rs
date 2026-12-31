@@ -10,7 +10,7 @@ use gpui::{
     WindowHandle, WindowKind, WindowOptions,
 };
 use navgator_core::{
-    host::{Change, Host},
+    host::Host,
     popup::{Ask, Popup, Screen, Style},
 };
 use objc2::{rc::Retained, MainThreadMarker};
@@ -25,7 +25,7 @@ use tokio::sync::mpsc::{unbounded_channel, UnboundedSender};
 type Handle = WindowHandle<PopupView>;
 
 enum News {
-    Asked(String, Ask),
+    Asked(String, Ask, Style),
     /// A window went off the screen.
     Gone,
 }
@@ -34,11 +34,9 @@ enum News {
 pub fn listen(host: &Host, cx: &mut App) {
     let (send, mut incoming) = unbounded_channel();
     let tell = send.clone();
-    host.on_change(move |change| {
-        if let Change::Popup(plugin, ask) = change {
-            // A closed channel means that the app quits.
-            let _ = tell.send(News::Asked(plugin.clone(), ask.clone()));
-        }
+    host.on_popup(move |plugin, ask, style| {
+        // A closed channel means that the app quits.
+        let _ = tell.send(News::Asked(plugin.to_string(), ask, style));
     });
     cx.spawn(async move |cx| {
         let mut plugins = BTreeSet::new();
@@ -48,20 +46,20 @@ pub fn listen(host: &Host, cx: &mut App) {
                 continue;
             }
             match news {
-                News::Asked(plugin, Ask::Ready) => {
+                News::Asked(plugin, Ask::Ready, _) => {
                     plugins.insert(plugin);
                     let count = windows.len().max(1);
                     have(&mut windows, count, &send, cx).await;
                 }
-                News::Asked(plugin, Ask::Show(popup)) => {
+                News::Asked(plugin, Ask::Show(popup), style) => {
                     plugins.insert(plugin);
-                    show(vec![popup], false, &mut windows, &send, cx).await;
+                    show(vec![popup], &style, false, &mut windows, &send, cx).await;
                 }
                 // The user tries it, also for a plugin that is off.
-                News::Asked(_, Ask::Sample(popups)) => {
-                    show(popups, true, &mut windows, &send, cx).await;
+                News::Asked(_, Ask::Sample(popups), style) => {
+                    show(popups, &style, true, &mut windows, &send, cx).await;
                 }
-                News::Asked(plugin, Ask::Done) => {
+                News::Asked(plugin, Ask::Done, _) => {
                     plugins.remove(&plugin);
                     if plugins.is_empty() {
                         have(&mut windows, 0, &send, cx).await;
@@ -96,25 +94,25 @@ async fn have(
 
 async fn show(
     popups: Vec<Popup>,
+    style: &Style,
     anew: bool,
     windows: &mut Vec<Handle>,
     send: &UnboundedSender<News>,
     cx: &mut AsyncApp,
 ) {
-    let Some(style) = popups.last().map(|last| last.style.clone()) else { return };
     let areas = screens(style.screen);
     have(windows, areas.len(), send, cx).await;
     for (window, (area, dock)) in windows.iter().zip(areas) {
         let popups = popups.clone();
         let room = Area { wide: area.size.width as f32, high: area.size.height as f32, dock };
-        let band = Band::new(&style, room);
+        let band = Band::new(style, room);
         let view = window.update(cx, |view, window, cx| {
-            view.add(popups, anew, band, window, cx);
+            view.add(popups, style, anew, band, window, cx);
             native_view(window)
         });
         // It only fails when the app quits.
         if let Ok(Some(view)) = view {
-            bring(&view, frame(area, band), &style);
+            bring(&view, frame(area, band), style);
         }
     }
 }
