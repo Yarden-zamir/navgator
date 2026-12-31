@@ -8,21 +8,21 @@ use super::{
 use crate::{
     choice::{self, ActionDo, Pick},
     components::{
-        glyph, keycap, menu, problem_card, spinner, tip, Button, Dialog, Kind, MenuRow, ROW,
+        glyph, keycap, menu, problem_card, segments, spinner, theme_tile, tip, Button, Dialog,
+        Kind, MenuRow, ROW,
     },
     preview,
-    theme::{dots, Palette, Shapes},
+    theme::Shapes,
     ui::{Does, Ui},
 };
 use gpui::{
-    anchored, div, prelude::*, px, rems, AnyElement, App, ClickEvent, Context, CursorStyle, Div,
-    MouseButton, SharedString, Window,
+    anchored, div, prelude::*, px, rems, AnyElement, App, Context, CursorStyle, MouseButton, Window,
 };
 use navgator_core::{
     command::{Bound, Chord, Command, Where},
     user,
 };
-use std::{collections::BTreeMap, rc::Rc};
+use std::collections::BTreeMap;
 
 /// What some keys do, and the keys.
 type KeyLine = (String, Vec<Chord>);
@@ -285,8 +285,6 @@ impl Shell {
         Dialog::new("That did not work", 38.).child(body.child(card)).into_any_element()
     }
 
-    /// Every theme in its own colors and shapes. The page behind shows the
-    /// selected one.
     /// Waits for the key.
     pub(super) fn record_card(&self, name: &str, ui: &Ui) -> AnyElement {
         let page = div()
@@ -303,43 +301,31 @@ impl Shell {
             .into_any_element()
     }
 
-    pub(super) fn themes_card(
-        &self,
-        selected: usize,
-        ui: &Ui,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
-        let palette = ui.palette;
-        let tiles = self.themes.all.iter().enumerate().map(|(index, theme)| {
-            let on = index == selected;
-            div()
-                .id(("theme", index))
-                .w(rems(11.6))
-                .p(rems(0.4))
-                .down(0.35)
-                .border_2()
-                .border_color(if on { palette.accent } else { gpui::transparent_black() })
-                .rounded(palette.card_corner())
-                .cursor(CursorStyle::PointingHand)
-                .when(!on, |tile| tile.hover(move |style| style.bg(palette.raised)))
-                .child(sample(&Palette::new(theme, palette.dark)))
-                .child(div().font_weight(palette.strong()).child(theme.name.clone()))
-                .on_click(cx.listener(move |this, _, window, cx| {
+    /// Every theme in its own colors and shapes. The page behind shows the
+    /// selected one.
+    pub(super) fn themes_card(&self, id: &str, ui: &Ui, cx: &mut Context<Self>) -> AnyElement {
+        let themes = self.host.themes();
+        let selected = themes.get(id);
+        let tiles = themes.all().iter().enumerate().map(|(index, theme)| {
+            let id = theme.id.clone();
+            theme_tile(theme, theme.id == selected.id, true, ui).id(("theme", index)).on_click(
+                cx.listener(move |this, _, window, cx| {
                     cx.stop_propagation();
-                    this.use_theme(index, window, cx);
-                }))
+                    this.use_theme(&id, window, cx);
+                }),
+            )
         });
         let tiles = div().id("themes").overflow_y_scroll().p(rems(0.6)).children(tiles);
-        let about = self.themes.all.get(selected).map(|theme| theme.about.clone());
+        let id = selected.id.clone();
         Dialog::new("Themes", 62.)
-            .note(about.unwrap_or_default())
+            .note(selected.about.clone())
             .child(tiles.flex().flex_wrap().gap(rems(0.2)))
             .footer(self.modes(ui, cx))
             .footer(div().flex_1())
             .footer(leave("Keep the old one"))
             .footer(
                 Button::of(Command::MenuPick, Kind::Primary).label("Use it").icon(None).on_click(
-                    cx.listener(move |this, _, window, cx| this.use_theme(selected, window, cx)),
+                    cx.listener(move |this, _, window, cx| this.use_theme(&id, window, cx)),
                 ),
             )
             .into_any_element()
@@ -424,95 +410,4 @@ impl Shell {
             .child(page.p(rems(0.9)).flex().flex_wrap().gap(rems(1.4)).children(groups))
             .into_any_element()
     }
-}
-
-/// A click on a part of something that has clicks of its own.
-pub(super) fn click(
-    does: impl Fn(&mut Window, &mut App) + 'static,
-) -> impl Fn(&ClickEvent, &mut Window, &mut App) + 'static {
-    move |_, window, cx| {
-        cx.stop_propagation();
-        does(window, cx);
-    }
-}
-
-/// A few values side by side. `turn` gets how far the click is from the value
-/// that holds now.
-pub(super) fn segments(
-    id: usize,
-    labels: &[SharedString],
-    now: Option<usize>,
-    wide: Option<f32>,
-    ui: &Ui,
-    turn: impl Fn(isize, &mut Window, &mut App) + 'static,
-) -> AnyElement {
-    let palette = ui.palette;
-    let turn = Rc::new(turn);
-    let part = |(index, label): (usize, &SharedString)| {
-        let turn = Rc::clone(&turn);
-        let (by, on) = (index as isize - now.unwrap_or(0) as isize, Some(index) == now);
-        div()
-            .id((SharedString::from(format!("segment-{id}")), index))
-            .h(rems(1.7))
-            .px(rems(0.65))
-            .flex()
-            .items_center()
-            .text_size(rems(ui.size.small + 0.04))
-            .border(palette.edge())
-            .border_color(palette.line)
-            .when(index > 0, |part| part.ml(-palette.edge()))
-            .when(index == 0, |part| part.rounded_l(palette.corner()))
-            .when(index + 1 == labels.len(), |part| part.rounded_r(palette.corner()))
-            .cursor(CursorStyle::PointingHand)
-            .when_some(wide, |part, wide| part.w(rems(wide)).justify_center())
-            .map(|part| match on {
-                true => part.bg(palette.select).text_color(palette.select_ink).bold(),
-                false => part.hover(move |style| style.bg(palette.raised)),
-            })
-            .child(label.clone())
-            .on_click(click(move |window, cx| {
-                if !on {
-                    turn(by, window, cx);
-                }
-            }))
-    };
-    div().flex().children(labels.iter().enumerate().map(part)).into_any_element()
-}
-
-/// A small page in the colors and shapes of a theme.
-pub(super) fn sample(palette: &Palette) -> Div {
-    let row = |name: &'static str| div().relative().pad(0.5, 0.1).truncate().child(name);
-    let mark = div().absolute().left_0().top_0().bottom_0().w(px(palette.mark.min(4.)));
-    let selected = row("lantern").bg(palette.select).text_color(palette.select_ink);
-    let words = div()
-        .pad(0.5, 0.2)
-        .flex()
-        .gap(rems(0.4))
-        .child(div().text_color(palette.accent).child("accent"))
-        .child(div().text_color(palette.muted).child("quiet"));
-    let card = div()
-        .relative()
-        .outlined(palette)
-        .bg(palette.surface)
-        .when(palette.cards, |card| {
-            card.shadow(palette.hard_shadow(palette.shadow_offset, palette.shade))
-        })
-        .overflow_hidden()
-        .child(row("ferry-times"))
-        .child(selected.child(mark.bg(palette.accent)))
-        .child(row("tidepool").bg(palette.stripe))
-        .child(words);
-    div()
-        .relative()
-        .overflow_hidden()
-        .p(rems(0.5))
-        .bg(palette.canvas)
-        .border_1()
-        .border_color(palette.line)
-        .rounded(palette.corner())
-        .font_family(palette.sans())
-        .text_color(palette.ink)
-        .text_size(rems(0.8))
-        .when(palette.cards, |page| page.child(dots(*palette).cover()))
-        .child(card)
 }

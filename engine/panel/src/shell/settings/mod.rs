@@ -18,7 +18,6 @@ mod rules;
 mod sources;
 mod trial;
 
-pub(super) use controls::switch;
 pub use editor::{Edit, Editor, EditorEvent};
 pub use keys::Took;
 pub use known::{Known, Shared};
@@ -40,7 +39,6 @@ use navgator_core::{
     item::{Item, ItemId},
     plugin::Effect,
     problem::Problem,
-    theme::Theme,
     world::Place,
 };
 use parts::{act, entry_key, Entry, Parts};
@@ -105,20 +103,11 @@ pub enum SettingsEvent {
     Go(ItemId),
 }
 
-/// The themes that there are, and the files that are none.
-#[derive(Clone, Default)]
-pub struct Themes {
-    pub all: Vec<Theme>,
-    /// The id of each file with a mistake.
-    pub broken: Vec<(String, Problem)>,
-}
-
 /// More rows than anybody reads through, and than one frame draws.
 const MOST_FOUND: usize = 80;
 
 pub struct Page {
     host: Arc<Host>,
-    pub themes: Themes,
     /// The zoom of the app, which comes on top of the text size.
     zoom: f32,
     pub section: Section,
@@ -169,7 +158,6 @@ impl Page {
     pub fn new(
         host: Arc<Host>,
         known: Shared,
-        themes: Themes,
         zoom: f32,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -191,7 +179,6 @@ impl Page {
         .detach();
         let mut page = Self {
             host,
-            themes,
             zoom,
             section: Section::Look,
             search,
@@ -224,8 +211,7 @@ impl Page {
     }
 
     /// Something changed outside of the page.
-    pub fn news(&mut self, themes: Themes, plugins: bool, cx: &mut Context<Self>) {
-        self.themes = themes;
+    pub fn news(&mut self, plugins: bool, cx: &mut Context<Self>) {
         if plugins {
             self.asked.plugins_changed();
         }

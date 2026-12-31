@@ -13,8 +13,9 @@ use crate::{
     item::ItemId,
     problem::Problem,
     sync::Held,
+    theme::Theme,
 };
-use serde_json::Value;
+use serde_json::{json, Value};
 use std::sync::Arc;
 
 /// Enough for a long evening of trying themes.
@@ -88,6 +89,13 @@ impl Host {
     /// brings the default back.
     pub fn set(self: &Arc<Self>, what: &str, path: &str, value: &Value) -> Result<(), Problem> {
         self.rewrite(what, |text| with_value(text, path, value, self.world.product()))
+    }
+
+    pub fn use_theme(self: &Arc<Self>, theme: &Theme) -> Result<(), Problem> {
+        if theme.id == self.config().look.theme {
+            return Ok(());
+        }
+        self.set(&format!("Theme: {}", theme.name), "look.theme", &json!(theme.id))
     }
 
     /// Set one value that follows from the config of this moment.

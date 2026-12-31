@@ -3,23 +3,18 @@
 
 use super::{
     keymap::Recording,
-    parts::{Act, Control, Row},
+    parts::{act, Act, Control, Row},
     Page,
 };
 use crate::{
-    components::{keycap, Button, Kind},
-    shell::{
-        cards::{sample, segments},
-        form::recorder,
-    },
-    theme::Palette,
+    components::{held_key, segments, stepper, switch, theme_tile, Button, Kind},
+    shell::form::recorder,
     ui::Ui,
 };
 use gpui::{
-    div, prelude::*, px, rems, AnyElement, App, ClickEvent, Context, CursorStyle, Div,
-    SharedString, Window,
+    div, prelude::*, rems, AnyElement, App, ClickEvent, Context, Div, SharedString, Window,
 };
-use gpui_component::{h_flex, v_flex};
+use gpui_component::h_flex;
 use navgator_core::command::Command;
 
 /// Small and muted, for what explains something else.
@@ -57,7 +52,6 @@ impl Page {
         ui: &Ui,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
-        let palette = ui.palette;
         Some(match &row.control {
             Control::None | Control::Themes | Control::Fold { .. } => return None,
             Control::Choice { all, on } => {
@@ -73,13 +67,10 @@ impl Page {
             Control::Switch { on, turn } => {
                 switch(*on, ui).id(("switch", at)).on_click(does(at, turn, cx)).into_any_element()
             }
-            Control::Step { text, less, more } => h_flex()
-                .flex_none()
-                .gap(rems(0.3))
-                .child(button("less", "−", at, less, cx))
-                .child(div().w(rems(2.2)).flex().justify_center().child(text.clone()))
-                .child(button("more", "+", at, more, cx))
-                .into_any_element(),
+            Control::Step { text, less, more } => {
+                let (less, more) = (does(at, less, cx), does(at, more, cx));
+                stepper(at, text.clone(), 2.2, less, more).flex_none().into_any_element()
+            }
             Control::Button(label) => {
                 let act = row.enter.as_ref()?;
                 let button = match at == self.at && self.picked.is_none() && self.editor.is_none() {
@@ -100,16 +91,10 @@ impl Page {
                 let caps = keys.iter().enumerate().map(|(index, key)| {
                     let remove = key.remove.as_ref().filter(|_| at == self.at);
                     let remove = remove.map(|act| {
-                        div()
-                            .id(SharedString::from(format!("unbind-{at}-{index}")))
-                            .px(rems(0.2))
-                            .text_color(palette.muted)
-                            .cursor(CursorStyle::PointingHand)
-                            .hover(move |style| style.text_color(palette.error_ink))
-                            .child("×")
-                            .on_click(does(at, act, cx))
+                        let id = SharedString::from(format!("unbind-{at}-{index}"));
+                        (id.into(), does(at, act, cx))
                     });
-                    h_flex().child(keycap(&key.chord, false, ui)).children(remove)
+                    held_key(&key.chord, remove, ui)
                 });
                 h_flex().flex_none().gap(rems(0.3)).children(caps).into_any_element()
             }
@@ -118,31 +103,14 @@ impl Page {
 
     /// Small drawings of all themes. The page shows the chosen one.
     pub(super) fn theme_tiles(&self, at: usize, ui: &Ui, cx: &mut Context<Self>) -> Div {
-        let palette = ui.palette;
-        let now = self.theme_at();
-        let tiles = self.themes.all.iter().enumerate().map(|(index, theme)| {
-            let on = index == now;
-            let name = div()
-                .truncate()
-                .text_size(rems(ui.size.small + 0.04))
-                .when(on, |name| name.font_weight(palette.strong()))
-                .child(theme.name.clone());
-            v_flex()
+        let themes = self.host.themes();
+        let now = themes.get(&self.host.config().look.theme);
+        let tiles = themes.all().iter().enumerate().map(|(index, theme)| {
+            let id = theme.id.clone();
+            let pick = act(move |page, cx| page.use_theme(&id, cx));
+            theme_tile(theme, theme.id == now.id, false, ui)
                 .id(("theme-tile", index))
-                .w(rems(8.3))
-                .p(rems(0.14))
-                .gap(rems(0.25))
-                .border_2()
-                .border_color(if on { palette.accent } else { gpui::transparent_black() })
-                .rounded(palette.card_corner())
-                .cursor(CursorStyle::PointingHand)
-                .child(sample(&Palette::new(theme, palette.dark)))
-                .child(name)
-                .on_click(does(
-                    at,
-                    &super::parts::act(move |page, cx| page.use_theme(index, cx)),
-                    cx,
-                ))
+                .on_click(does(at, &pick, cx))
         });
         div().pt(rems(0.3)).flex().flex_wrap().gap(rems(0.25)).children(tiles)
     }
@@ -161,26 +129,4 @@ impl Page {
         };
         Some(recorder::question(taken, Command::MenuPick, answer(true), answer(false), ui))
     }
-}
-
-/// On or off, readable without colors: the knob moves and the track fills.
-pub fn switch(on: bool, ui: &Ui) -> Div {
-    let palette = ui.palette;
-    let round = |size: f32| px(if palette.mono { 0. } else { size * ui.rem });
-    let (track, knob) = match on {
-        true => (palette.accent, palette.accent_ink),
-        false => (palette.surface, palette.muted),
-    };
-    h_flex()
-        .flex_none()
-        .w(rems(2.1))
-        .h(rems(1.15))
-        .p(rems(0.13))
-        .when(on, |track| track.justify_end())
-        .rounded(round(0.6))
-        .border(palette.edge())
-        .border_color(if on && !palette.cards { palette.accent } else { palette.line })
-        .bg(track)
-        .cursor(CursorStyle::PointingHand)
-        .child(div().size(rems(0.68)).rounded(round(0.4)).bg(knob))
 }

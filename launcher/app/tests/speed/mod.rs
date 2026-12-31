@@ -154,7 +154,7 @@ fn walk_settings(ui: &mut Ui) {
         let name = format!("{}, {rows} parts", section.title());
         both(&format!("{name}, read"), 20, |_| page(ui, Page::refresh));
         both(&format!("{name}, news of a plugin"), 5, |_| {
-            page(ui, |page, cx| page.news(page.themes.clone(), true, cx));
+            page(ui, |page, cx| page.news(true, cx));
         });
         std::thread::sleep(Duration::from_millis(500));
         ui.settle();

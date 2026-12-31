@@ -12,7 +12,7 @@ use navgator_core::{
     config::{Config, Density, Mode, Sort},
     item::{Icon, Item, ItemId},
     plugin::{Action, Effect},
-    theme::Theme,
+    theme::{Theme, Themes},
 };
 use serde_json::Value;
 use std::sync::Arc;
@@ -163,7 +163,7 @@ pub fn modes(now: Mode) -> Vec<Choice> {
 /// selected item, and the values of the settings.
 pub fn commands(
     config: &Config,
-    all: &[Theme],
+    themes: &Themes,
     actions: &[Action],
     item: Option<Arc<Item>>,
     ui: &Ui,
@@ -194,11 +194,12 @@ pub fn commands(
     let mut named = |about: &'static str, group: Vec<Choice>| {
         choices.extend(group.into_iter().map(|choice| choice.about(about)));
     };
-    let theme = |theme: &Theme| {
-        let on = theme.id == config.look.theme;
+    let now = themes.at(&config.look.theme);
+    let theme = |(at, theme): (usize, &Theme)| {
+        let on = Some(at) == now;
         Choice::set("\u{f1fc}", &theme.name, "look.theme", theme.id.as_str(), on)
     };
-    named("Theme", all.iter().map(theme).collect());
+    named("Theme", themes.all().iter().enumerate().map(theme).collect());
     named("Light or dark", modes(config.look.mode));
     named("Row height", densities(config.look.density));
     named("Sort by", sorts(config.list.sort));
@@ -243,7 +244,7 @@ mod tests {
     fn commands_are_found_by_any_of_their_words() {
         let ui =
             Ui::new(Palette::new(&theme::builtin()[0], false), Density::Normal, Keymap::default());
-        let choices = commands(&Config::default(), &theme::builtin(), &[], None, &ui);
+        let choices = commands(&Config::default(), &Themes::default(), &[], None, &ui);
         let first = |text: &str| {
             let found = find(&choices, text);
             found.first().map(|&at| choices[at].row.label.to_string())

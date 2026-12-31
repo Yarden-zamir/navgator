@@ -129,7 +129,7 @@ impl Page {
         let rows = Section::ALL.map(|section| {
             let on = section == self.section && !self.searches();
             let bad = match section {
-                Section::Look => !self.themes.broken.is_empty(),
+                Section::Look => !self.host.themes().broken.is_empty(),
                 Section::Sources => {
                     self.host.catalog().sources.iter().any(|one| one.problem.is_some())
                 }

@@ -25,8 +25,8 @@ pub struct Failure {
 
 pub enum Overlay {
     Menu(Box<Menu>),
-    /// The theme at this place in `Shell::themes` shows on the whole app.
-    Themes(usize),
+    /// The theme with this id shows on the whole app.
+    Themes(String),
     Form(Box<Form>),
     /// Ask before something that cannot be undone.
     Confirm(Vec<Job>),
@@ -129,14 +129,13 @@ impl Shell {
         };
         let pick = command == Some(Command::MenuPick);
         match &mut self.overlay {
-            Some(Overlay::Themes(at)) if by != 0 => {
-                let count = self.themes.all.len() as isize;
-                *at = (*at as isize + by).rem_euclid(count) as usize;
+            Some(Overlay::Themes(id)) if by != 0 => {
+                id.clone_from(&self.host.themes().beside(id, by).id);
                 self.apply_look(cx);
             }
-            Some(Overlay::Themes(at)) if pick => {
-                let at = *at;
-                self.use_theme(at, window, cx);
+            Some(Overlay::Themes(id)) if pick => {
+                let id = std::mem::take(id);
+                self.use_theme(&id, window, cx);
             }
             Some(Overlay::Presets(presets)) if by != 0 => {
                 let count = presets.all.len() as isize;
@@ -178,15 +177,12 @@ impl Shell {
     }
 
     pub(super) fn show_themes(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let now = &self.config.look.theme;
-        let at = self.themes.all.iter().position(|theme| theme.id == *now);
-        self.show_overlay(Overlay::Themes(at.unwrap_or(0)), window, cx);
+        let id = self.host.themes().get(&self.config.look.theme).id.clone();
+        self.show_overlay(Overlay::Themes(id), window, cx);
     }
 
-    pub(super) fn use_theme(&mut self, at: usize, window: &mut Window, cx: &mut Context<Self>) {
-        let theme = &self.themes.all[at];
-        let (what, id) = (format!("Theme: {}", theme.name), theme.id.clone());
-        self.set(&what, "look.theme", &id.into(), cx);
+    pub(super) fn use_theme(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
+        self.check(self.host.use_theme(self.host.themes().get(id)), cx);
         self.config = self.host.config();
         self.close(window, cx);
     }

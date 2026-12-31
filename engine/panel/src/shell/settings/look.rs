@@ -9,7 +9,7 @@ use crate::{
     shell::form::words::count,
 };
 use gpui::{Context, SharedString};
-use navgator_core::{theme, world::Place};
+use navgator_core::{host::Change, theme, world::Place};
 use serde_json::json;
 
 const SMALLEST: f32 = 8.;
@@ -25,16 +25,12 @@ fn with_choices(row: Row, all: Vec<Choice>) -> Row {
     row.choice(values.collect(), on)
 }
 
-/// `themes/reef.toml`
-fn file(id: &str) -> String {
-    format!("themes/{id}.toml")
-}
-
 impl Page {
     pub(super) fn look(&self, parts: &mut Parts) {
         let look = &self.host.config().look;
-        let theme = &self.themes.all[self.theme_at()];
-        let mine = theme::find(&look.theme).is_none();
+        let known = self.host.themes();
+        let theme = known.get(&look.theme);
+        let mine = !theme::is_builtin(&look.theme);
         let faint = theme::faint(theme);
         let about = match faint.first() {
             Some((name, dark, contrast)) if mine => {
@@ -49,18 +45,18 @@ impl Page {
             .control(Control::Themes)
             .more("Copy as a new theme", act(Self::copy_theme));
         if mine {
-            let name = file(&look.theme);
+            let name = theme::file(&look.theme);
             themes = themes.more("Open its file", act(move |page, cx| page.open_file(&name, cx)));
         }
-        let some = self.themes.all.len() + self.themes.broken.len() > theme::builtin().len();
-        let folder = self.host.world().path(Place::Config, "themes");
+        let some = known.all().len() + known.broken.len() > theme::builtin().len();
+        let folder = self.host.world().path(Place::Config, theme::FOLDER);
         if let Some(folder) = folder.filter(|_| some) {
             themes = themes.more("Open the themes folder", show_folder(folder));
         }
         parts.title("Theme", "one TOML file each, yours in the folder themes beside the config");
         parts.row(Row { always: true, ..themes });
-        for (id, problem) in &self.themes.broken {
-            let name = file(id);
+        for (id, problem) in &known.broken {
+            let name = theme::file(id);
             let open = act(move |page, cx| page.open_file(&name, cx));
             let row = Row::new(format!("theme:{id}"), format!("{id}.toml"))
                 .sign("\u{f071}")
@@ -127,44 +123,35 @@ impl Page {
 
     // -------------------------------------------------------------- themes
 
-    /// The place of the theme that holds now.
-    pub(super) fn theme_at(&self) -> usize {
-        let id = &self.host.config().look.theme;
-        let mut all = self.themes.all.iter();
-        all.position(|theme| theme.id.eq_ignore_ascii_case(id)).unwrap_or(0)
-    }
-
     pub(super) fn next_theme(&mut self, by: isize, cx: &mut Context<Self>) {
-        if let Some(at) = self.theme_at().checked_add_signed(by) {
-            self.use_theme(at, cx);
+        let (themes, config) = (self.host.themes(), self.host.config());
+        let at = themes.at(&config.look.theme).unwrap_or(0).checked_add_signed(by);
+        if let Some(next) = at.and_then(|at| themes.all().get(at)) {
+            self.use_theme(&next.id, cx);
         }
     }
 
-    pub(super) fn use_theme(&mut self, at: usize, cx: &mut Context<Self>) {
-        let theme = self.themes.all.get(at);
-        let other = theme.filter(|theme| theme.id != self.host.config().look.theme);
-        if let Some(theme) = other {
-            let (what, id) = (format!("Theme: {}", theme.name), json!(theme.id));
-            self.set(&what, "look.theme", id, cx);
-        }
+    pub(super) fn use_theme(&mut self, id: &str, cx: &mut Context<Self>) {
+        let result = self.host.use_theme(self.host.themes().get(id));
+        self.did(result, cx);
     }
 
     /// Write the theme as a file of the user, use it and open it.
     fn copy_theme(&mut self, cx: &mut Context<Self>) {
-        let from = self.themes.all[self.theme_at()].clone();
+        let themes = self.host.themes();
+        let from = themes.get(&self.host.config().look.theme);
         let taken = |id: &str| {
-            let known = self.themes.all.iter().any(|theme| theme.id == id);
-            known || self.themes.broken.iter().any(|(broken, _)| broken == id)
+            themes.at(id).is_some() || themes.broken.iter().any(|(broken, _)| broken == id)
         };
         let id = theme::copy_id(&from.id, taken);
         let name = format!("{} copy", from.name);
-        let written = theme::copy(&from, &id, &name)
-            .and_then(|text| self.host.world().write(Place::Config, &file(&id), &text));
+        let written = theme::copy(from, &id, &name)
+            .and_then(|text| self.host.world().write(Place::Config, &theme::file(&id), &text));
         if self.did(written, cx).is_none() {
             return;
         }
-        self.themes.all.push(theme::Theme { id: id.clone(), name: name.clone(), ..from });
-        self.set(&format!("Theme: {name}"), "look.theme", json!(id), cx);
-        self.open_file(&file(&id), cx);
+        self.host.tell(&Change::Themes);
+        self.use_theme(&id, cx);
+        self.open_file(&theme::file(&id), cx);
     }
 }

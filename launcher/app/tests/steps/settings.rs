@@ -765,10 +765,9 @@ pub fn theme_files(_: &mut Ui) {
     page.update(|page, window, cx| copy(page, window, cx));
     page.settle();
     assert_eq!(page.config().look.theme, "quiet-copy");
-    let names = page.update(|page, _, _| {
-        page.themes.all.iter().map(|theme| theme.id.clone()).collect::<Vec<_>>()
-    });
-    assert_eq!((names.len(), &*names[5]), (6, "quiet-copy"));
+    let themes = page.host.themes();
+    let names = themes.all().iter().map(|theme| theme.id.as_str()).collect::<Vec<_>>();
+    assert_eq!((names.len(), names[5]), (6, "quiet-copy"));
     let file = "themes/quiet-copy.toml";
     assert_opens(&mut page, file);
 
