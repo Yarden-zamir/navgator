@@ -171,5 +171,5 @@ fn go(
         Some(effect) => perform(effect)?,
         None => (),
     }
-    Ok(Some(outcome.say).filter(|say| !say.is_empty()))
+    Ok(Some(crate::shown::lines(&outcome.say)).filter(|say| !say.is_empty()))
 }
