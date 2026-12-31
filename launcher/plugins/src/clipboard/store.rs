@@ -25,11 +25,13 @@ pub struct Limits {
     pub pictures: usize,
     /// For how many days. 0 is for ever
     pub days: u32,
+    #[schemars(title = "Find copied pictures by the text in them (OCR)")]
+    pub text: bool,
 }
 
 impl Default for Limits {
     fn default() -> Self {
-        Self { most: 500, pictures: 100, days: 90 }
+        Self { most: 500, pictures: 100, days: 90, text: false }
     }
 }
 
@@ -142,7 +144,7 @@ impl Store {
         });
     }
 
-    /// The files of pictures that no clip has any more.
+    /// The files of pictures that no clip has any more, and their texts.
     pub fn sweep(&self, folder: &Path) {
         let used = |name: &str| {
             self.clips
@@ -151,7 +153,8 @@ impl Store {
         };
         for entry in fs::read_dir(folder).into_iter().flatten().flatten() {
             let name = entry.file_name().to_string_lossy().into_owned();
-            if name.ends_with(".png") && !used(&name) {
+            let own = [".png", ".txt", ".missed"].iter().find_map(|end| name.strip_suffix(end));
+            if own.is_some_and(|own| !used(&format!("{own}.png"))) {
                 // It tries again after the next copy.
                 let _ = fs::remove_file(entry.path());
             }
@@ -215,12 +218,12 @@ mod tests {
         store.put(text("old and kept"), None, 0);
         store.clips[0].kept = true;
         store.put(text("old"), None, 1);
-        let limits = Limits { most: 20, pictures: 5, days: 90 };
+        let limits = Limits { most: 20, pictures: 5, days: 90, text: false };
         let now = 91 * 86_400;
         for at in 0..=20 {
             store.put(text(&at.to_string()), None, now + at);
         }
-        let none = Limits { most: 0, pictures: 0, days: 0 };
+        let none = Limits { most: 0, pictures: 0, days: 0, text: false };
         store.trim(now + 20, none);
         assert_eq!(store.clips.len(), 23, "without limits, nothing goes");
         store.trim(now + 20, limits);

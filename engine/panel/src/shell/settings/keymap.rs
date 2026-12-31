@@ -1,26 +1,56 @@
 //! Section: every command and action with its keys.
 
 use super::{
-    parts::{act, Act, Control, Key, Parts, Row},
+    parts::{act, Act, Control, Group, Key, Parts, Row},
     Page,
 };
 use crate::{
     platform,
     shell::{
-        config::Now,
-        form::recorder::{self, name_of, place, Heard, Taken},
+        config::{lost, Now},
+        form::{
+            recorder::{self, name_of, place, Heard, Taken},
+            words::count,
+        },
     },
 };
 use gpui::Context;
 use navgator_core::{
     command::{Bound, Chord, Command, Keymap, Mods, Where},
+    config::{Config, Shortcut},
+    item::ItemId,
     problem::Problem,
     rebind::{self, Owner},
 };
+use serde_json::json;
 use std::collections::BTreeMap;
 
 /// More actions of one plugin than anybody reads through.
 const MANY: usize = 20;
+
+/// The row that finds what a key does.
+const FIND: &str = "keys.find";
+
+const PLACES: [Where; 6] =
+    [Where::Always, Where::List, Where::Preview, Where::Menu, Where::Form, Where::Settings];
+
+/// The key of the heading above the commands of a place.
+fn heading(at: Where) -> &'static str {
+    match at {
+        Where::Always => "fold:always",
+        Where::List => "fold:list",
+        Where::Preview => "fold:preview",
+        Where::Menu => "fold:menu",
+        Where::Form => "fold:form",
+        Where::Settings => "fold:settings",
+    }
+}
+
+/// "12 commands, 14 keys". Without a word for the rows, only the keys.
+fn holds(rows: &[Row], word: Option<&str>) -> String {
+    let keys = count(rows.iter().map(|row| row.chords().len()).sum(), "key");
+    word.map_or_else(|| keys.clone(), |word| format!("{}, {keys}", count(rows.len(), word)))
+}
 
 /// What the next key is for.
 #[derive(Clone, Debug, PartialEq)]
@@ -29,6 +59,8 @@ pub enum Recording {
     For(Bound),
     /// The key from everywhere.
     Hotkey,
+    /// Another key for this, which works in every app and has that one so far.
+    Shortcut(String, Shortcut),
     /// Show what a key does.
     Find,
     /// It belongs to something else: take it, or leave it there?
@@ -49,42 +81,86 @@ impl Page {
         };
         let bound = config.keys.values().filter(is_action);
         let mut all = bound.map(|id| (id.clone(), id.clone())).collect::<BTreeMap<_, _>>();
-        all.extend(self.brings.values().flat_map(|brings| brings.actions.clone()));
+        all.extend(self.brings().values().flat_map(|brings| brings.actions.clone()));
         all.extend(config.actions.iter().map(|one| (one.id.clone(), one.label.clone())));
         all
     }
 
     pub(super) fn keys(&mut self, parts: &mut Parts) {
         self.look_what_plugins_bring();
-        let keymap = self.host.config().keymap().unwrap_or_default();
-        let mut find = Row::new("keys.find", "What does a key do?")
+        let config = self.host.config();
+        let keymap = config.keymap().unwrap_or_default();
+        let mut find = Row::new(FIND, "What does a key do?")
             .sign("\u{f11c}")
             .words("find search press shortcut")
             .button("Press it", record(Recording::Find));
         if let Some(chord) = &self.pressed {
-            let all = act(|page, cx| {
-                page.pressed = None;
-                page.refresh(cx);
-            });
+            let all = act(|page, cx| page.forget_pressed(cx));
             find = find.value(chord.signs()).more("Show all keys", all);
         }
-        parts.row(find);
-        for at in
-            [Where::Always, Where::List, Where::Preview, Where::Menu, Where::Form, Where::Settings]
-        {
-            let commands = Command::ALL.iter().filter(|command| command.place() == at);
-            let rows = commands.filter_map(|command| {
+        parts.row(Row { always: true, ..find });
+        let shortcuts = self.shortcuts(&config);
+        parts.fold(
+            Group {
+                key: "fold:shortcuts",
+                title: "In every app",
+                note: "also while the panel is hidden",
+                holds: holds(&shortcuts, None),
+                open: true,
+            },
+            shortcuts,
+        );
+        let commands = |at: Where| {
+            let commands = Command::ALL.iter().filter(move |command| command.place() == at);
+            commands.filter_map(|command| {
                 let bound = Bound::Command(*command);
-                let row = self.key_row(&keymap, command.id(), command.title(), bound)?;
+                let row = self.key_row(&config, &keymap, command.id(), command.title(), bound)?;
                 Some(row.sign(command.icon()))
-            });
-            parts.group(place(at), "", rows);
+            })
+        };
+        let mut known = self.known_actions();
+        let action = |(id, label): (&String, &String)| {
+            let bound = Bound::Action(id.clone());
+            let row = self.key_row(&config, &keymap, &format!("action/{id}"), label, bound)?;
+            Some(row.sign("\u{f0e7}"))
+        };
+        if !self.searches() && self.pressed.is_none() {
+            // They stand below too, so that nothing jumps when it changes.
+            let yours = PLACES.into_iter().flat_map(commands).filter(|row| row.reset.is_some());
+            let bound = known.iter().filter_map(action);
+            let yours = yours.chain(bound.filter(|row| !row.chords().is_empty()));
+            let yours = yours.map(|row| Row { key: format!("yours:{}", row.key).into(), ..row });
+            let yours = yours.collect::<Vec<_>>();
+            parts.fold(
+                Group {
+                    key: "fold:yours",
+                    title: "Yours",
+                    note: "what is not built in",
+                    holds: holds(&yours, None),
+                    open: true,
+                },
+                yours,
+            );
+        }
+        for at in PLACES {
+            let mut rows = commands(at).collect::<Vec<_>>();
+            if self.searches() {
+                rows.iter_mut().for_each(|row| row.value = place(at).into());
+            }
+            let group = Group {
+                key: heading(at),
+                title: place(at),
+                note: "",
+                holds: holds(&rows, Some("command")),
+                open: false,
+            };
+            parts.fold(group, rows);
         }
         // The scripts of every project would bury the rest.
-        let mut known = self.known_actions();
         let all = known.len();
         if !self.searches() && self.pressed.is_none() {
-            let many = self.brings.values().map(|brings| &brings.actions);
+            let brings = self.brings();
+            let many = brings.values().map(|brings| &brings.actions);
             let many = many.filter(|all| all.len() > MANY).flat_map(|all| all.keys());
             for id in many {
                 if keymap.chords(&Bound::Action(id.clone())).is_empty() {
@@ -92,28 +168,57 @@ impl Page {
                 }
             }
         }
-        let folded = all - known.len();
-        let rows = known.into_iter().filter_map(|(id, label)| {
-            let row = self.key_row(&keymap, &format!("action/{id}"), &label, Bound::Action(id))?;
-            Some(row.sign("\u{f0e7}"))
-        });
-        parts.group("Actions", "for the selected item", rows);
-        if folded > 0 {
-            parts.note(format!("{folded} more, such as the scripts of projects. Search for one."));
+        let left_out = all - known.len();
+        let rows = known.iter().filter_map(action).collect::<Vec<_>>();
+        let group = Group {
+            key: "fold:actions",
+            title: "Actions",
+            note: "for the selected item",
+            holds: holds(&rows, Some("action")),
+            open: false,
+        };
+        if parts.fold(group, rows) && left_out > 0 {
+            let text = "more, such as the scripts of projects. Search for one.";
+            parts.note(format!("{left_out} {text}"));
         }
-        if self.pressed.is_some() && parts.0.len() == 1 {
+        if self.pressed.is_some() && parts.all.len() == 1 {
             parts.note("This key does nothing. Give it to a command or an action.");
         }
     }
 
     /// `None` while the user asks for a key that this one does not have.
-    fn key_row(&self, keymap: &Keymap, id: &str, title: &str, bound: Bound) -> Option<Row> {
+    fn key_row(
+        &self,
+        config: &Config,
+        keymap: &Keymap,
+        id: &str,
+        title: &str,
+        bound: Bound,
+    ) -> Option<Row> {
         let chords = keymap.chords(&bound);
         if self.pressed.as_ref().is_some_and(|pressed| !chords.contains(&pressed)) {
             return None;
         }
         let signs = chords.iter().map(|chord| format!(" {} {chord}", chord.signs()));
         let words = format!("key shortcut {id}{}", signs.collect::<String>());
+        let mut about = Vec::new();
+        if let Bound::Command(command) = bound {
+            let gone = Keymap::built_in(command).into_iter().filter(|one| !chords.contains(&one));
+            about.extend(gone.map(|chord| match keymap.find(command.place(), &chord) {
+                None | Some(Bound::Off) => format!("{} is off", chord.signs()),
+                Some(other) => {
+                    let name = name_of(&self.host, &self.brings(), other);
+                    format!("{} does “{name}” now", chord.signs())
+                }
+            }));
+        }
+        let everywhere = chords.iter().filter(|chord| {
+            let mut keys = config.shortcuts.keys().filter_map(|key| key.parse::<Chord>().ok());
+            keys.any(|key| key == ***chord)
+        });
+        about.extend(everywhere.map(|chord| {
+            format!("{} works in every app, so it does not come here", chord.signs())
+        }));
         let keys = chords.into_iter().cloned().map(|chord| {
             let (from, taken) = (bound.clone(), chord.clone());
             let remove = act(move |page, cx| page.unbind(&taken, &from, cx));
@@ -123,6 +228,7 @@ impl Page {
         let keys = keys.collect::<Vec<_>>();
         let last = keys.iter().rev().find_map(|key| key.remove.clone());
         let mut row = Row::new(format!("key:{id}"), title.to_string())
+            .about(about.join(". "))
             .words(words)
             .control(Control::Keys(keys))
             .enter(record(Recording::For(bound.clone())));
@@ -137,9 +243,70 @@ impl Page {
                 let result = page.edits.change(&what, reset);
                 page.did(result, cx);
             });
-            row = row.more("Built-in keys", reset);
+            row.reset = Some(reset);
         }
         Some(row)
+    }
+
+    /// What `[shortcuts]` has.
+    fn shortcuts(&self, config: &Config) -> Vec<Row> {
+        let rows = config.shortcuts.iter().filter_map(|(key, does)| {
+            let chord = key.parse::<Chord>().ok()?;
+            if self.pressed.as_ref().is_some_and(|pressed| *pressed != chord) {
+                return None;
+            }
+            let (sign, label) = self.does(does);
+            let words = format!("key shortcut global {} {key}", chord.signs());
+            let (what, was) = (format!("No {} in every app", chord.signs()), key.clone());
+            let remove = act(move |page, cx| {
+                let result = page.edits.adjust(&what, "shortcuts", |config| {
+                    let mut all = config.shortcuts.clone();
+                    all.remove(&was).ok_or_else(lost)?;
+                    Ok(json!(all))
+                });
+                page.did(result, cx);
+            });
+            let keys = vec![Key { chord, remove: Some(remove.clone()) }];
+            let row = Row::new(format!("shortcut:{key}"), label).sign(sign).words(words);
+            let again = record(Recording::Shortcut(key.clone(), does.clone()));
+            Some(row.control(Control::Keys(keys)).enter(again).remove(remove))
+        });
+        rows.collect()
+    }
+
+    /// What a shortcut does, with its sign.
+    fn does(&self, does: &Shortcut) -> (&'static str, String) {
+        match does {
+            Shortcut::Search(text) if text.is_empty() => {
+                ("\u{f2d0}", "Show or hide the panel".to_string())
+            }
+            Shortcut::Search(text) => ("\u{f002}", format!("Search {text}")),
+            Shortcut::Press(keys) => {
+                let chord = keys.press.parse::<Chord>();
+                let signs = chord.map_or_else(|_| keys.press.clone(), |chord| chord.signs());
+                ("\u{f11c}", format!("Press {signs}"))
+            }
+            Shortcut::Run(doing) => {
+                let brings = self.brings();
+                let (plugin, id) = doing.run.split_once(':').unwrap_or(("", &doing.run));
+                let name = brings.get(plugin).and_then(|brings| brings.actions.get(id));
+                let name = name.unwrap_or(&doing.run);
+                let catalog = self.host.catalog();
+                let on = doing.on.as_ref().map(|on| {
+                    let item = catalog.get(&ItemId::new(on.as_str()));
+                    item.map_or_else(|| on.clone(), |entry| entry.item.name.clone())
+                });
+                let on = on.map(|on| format!(": {on}")).unwrap_or_default();
+                ("\u{f0e7}", format!("{name}{on}"))
+            }
+        }
+    }
+
+    /// Show all keys again.
+    pub(super) fn forget_pressed(&mut self, cx: &mut Context<Self>) {
+        self.pressed = None;
+        self.refresh(cx);
+        self.select(FIND, cx);
     }
 
     // ----------------------------------------------------------- recording
@@ -176,8 +343,9 @@ impl Page {
         match self.recording.clone() {
             Some(Recording::For(wanted)) => {
                 self.recording = None;
-                let name = name_of(&self.host, &wanted);
-                match recorder::hear(&self.host, chords, &wanted, &name) {
+                let brings = self.brings();
+                let name = name_of(&self.host, &brings, &wanted);
+                match recorder::hear(&self.host, &brings, chords, &wanted, &name) {
                     Heard::Stop => {}
                     Heard::Refused(problem) => self.fail(problem, cx),
                     Heard::Free(chord) => self.bind(&chord, &wanted, &[], cx),
@@ -196,6 +364,13 @@ impl Page {
                 }
                 None => self.use_hotkey(chord, cx),
             },
+            Some(Recording::Shortcut(was, does)) => {
+                self.recording = None;
+                match recorder::refused_everywhere(&self.host.config(), chord) {
+                    Some(problem) => self.fail(problem, cx),
+                    None => self.move_shortcut(&was, &does, chord, cx),
+                }
+            }
             _ => {
                 self.recording = None;
                 let keymap = self.host.config().keymap().unwrap_or_default();
@@ -203,6 +378,10 @@ impl Page {
                 let known = |chord: &&Chord| keymap.all().any(|(_, have, _)| have == *chord);
                 self.pressed = chords.iter().find(known).or(chords.first()).cloned();
                 self.refresh(cx);
+                // The next key is most likely for what was found.
+                let found = self.find(FIND).and_then(|at| self.next(at + 1, 1));
+                self.at = found.unwrap_or(self.at);
+                self.scroll.scroll_to_item(0);
             }
         }
     }
@@ -229,6 +408,22 @@ impl Page {
         self.set(&what, "app.hotkey", chord.to_string().into(), cx);
     }
 
+    /// Give what a shortcut does to another key.
+    fn move_shortcut(&mut self, was: &str, does: &Shortcut, chord: &Chord, cx: &mut Context<Self>) {
+        let what = format!("{} in every app", chord.signs());
+        let result = self.edits.adjust(&what, "shortcuts", |config| {
+            let mut all = config.shortcuts.clone();
+            if all.remove(was).as_ref() != Some(does) || all.contains_key(&chord.to_string()) {
+                return Err(lost());
+            }
+            all.insert(chord.to_string(), does.clone());
+            Ok(json!(all))
+        });
+        if self.did(result, cx).is_some() {
+            self.select(&format!("shortcut:{chord}"), cx);
+        }
+    }
+
     fn fail(&mut self, problem: Problem, cx: &mut Context<Self>) {
         self.did(Err::<(), _>(problem), cx);
     }
@@ -237,14 +432,15 @@ impl Page {
 
     /// `seen` is who had the key when the user said so.
     fn bind(&mut self, chord: &Chord, wanted: &Bound, seen: &[Owner], cx: &mut Context<Self>) {
-        let what = format!("{} for {}", chord.signs(), name_of(&self.host, wanted));
-        let name = |bound: &Bound| name_of(&self.host, bound);
+        let brings = self.brings();
+        let what = format!("{} for {}", chord.signs(), name_of(&self.host, &brings, wanted));
+        let name = |bound: &Bound| name_of(&self.host, &brings, bound);
         let result = self.edits.change(&what, |now| now.bind(chord, wanted, seen, name));
         self.did(result, cx);
     }
 
     fn unbind(&mut self, chord: &Chord, from: &Bound, cx: &mut Context<Self>) {
-        let (key, name) = (chord.signs(), name_of(&self.host, from));
+        let (key, name) = (chord.signs(), name_of(&self.host, &self.brings(), from));
         let result = self.edits.change(&format!("No {key} for {name}"), |now| {
             let keymap = now.config.keymap().unwrap_or_default();
             if !keymap.chords(from).contains(&chord) {

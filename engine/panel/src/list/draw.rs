@@ -470,6 +470,9 @@ impl ListPane {
         let searches = !self.ask.text.is_empty();
         let told = self.kind(item).obvious;
         let what = (searches && !told && self.width > 30.).then(|| self.kind(item).name);
+        // Else nobody sees why it is here.
+        let inside = item.inside.as_ref().filter(|_| row.inside);
+        let what = inside.map(|inside| inside.says().to_string()).or(what);
         // What it belongs to, where neither its line nor its name says so.
         let holder = entry.parent.map(|at| self.item_of(at));
         let holder = holder.filter(|_| searches && row.depth == 0 && item.prefix.is_none());

@@ -1,6 +1,6 @@
 //! What the product is for: the first question it asks, and a way to change that.
 
-use super::{Overlay, Shell};
+use super::{form::recorder::refused_everywhere, Overlay, Shell};
 use crate::{
     components::{glyph, icon, row, Button, Dialog, Kind},
     theme::Shapes,
@@ -71,16 +71,14 @@ impl Shell {
             self.records = None;
             return self.close(window, cx);
         }
-        let function = chord.key.len() > 1 && chord.key.starts_with('f');
-        if !(chord.mods.cmd || chord.mods.ctrl || chord.mods.alt || function) {
-            return self.say("It needs Command, Control or Option", cx);
+        let refused = refused_everywhere(&self.config, chord);
+        // Another key may be meant, so the question stays.
+        if let Some(problem) = refused {
+            return self.say(problem.to_string(), cx);
         }
         let Some(doing) = self.records.take() else { return };
         self.close(window, cx);
         let key = chord.to_string();
-        if self.config.shortcuts.contains_key(&key) || self.config.app.hotkey == key {
-            return self.say(format!("{} is taken already", chord.signs()), cx);
-        }
         let what = format!("{} in every app", chord.signs());
         let result = self.edits.adjust(&what, "shortcuts", |config| {
             let mut all = config.shortcuts.clone();

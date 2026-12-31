@@ -35,6 +35,8 @@ pub struct Match {
     pub hits: Vec<Range<usize>>,
     /// A word is in the item itself, not only in what is above it.
     pub own: bool,
+    /// A word is nowhere but in what is inside of the item.
+    pub inside: bool,
 }
 
 /// Score an entry. `None` when a word is nowhere in it. With `typos`, a word
@@ -50,8 +52,13 @@ pub fn score<'a>(
     for word in words {
         // Few texts need them, and this runs for thousands of entries.
         let mut letters = None;
+        // The score and whether it is that of the inside.
         let mut best = None;
+        let mut seen = false;
         for (at, place) in places.clone().enumerate() {
+            if place.inside && (seen || word.text.len() < SHORTEST) {
+                continue;
+            }
             let fit = if word.exact { Fit::Run } else { place.fit };
             let typo = place.typo.filter(|_| typos && !word.exact);
             let ways = [Some((fit, place.worth)), typo.map(|worth| (Fit::Typo, worth))];
@@ -72,6 +79,8 @@ pub fn score<'a>(
                     continue;
                 };
                 best = best.max(Some(found.score + worth));
+                seen |= !place.inside;
+                all.inside |= place.inside;
                 all.own |= place.own;
                 if at == 0 {
                     all.hits.extend(found.hits);
@@ -84,6 +93,10 @@ pub fn score<'a>(
     all.hits = merged(all.hits);
     Some(all)
 }
+
+/// Every picture with a text in it has each letter, so a word needs so many
+/// bytes to be looked for inside. The first letters also have to be fast.
+const SHORTEST: usize = 3;
 
 /// Everything that a word is looked for in, side by side in memory. The texts of
 /// an item lie all over the place, and to collect those of thousands of them
@@ -107,6 +120,7 @@ struct Spot {
     worth: i32,
     typo: Option<i32>,
     own: bool,
+    inside: bool,
 }
 
 impl Index {
@@ -114,7 +128,7 @@ impl Index {
     pub fn of(entries: &[Entry], names: &[String]) -> Self {
         let mut index = Self::default();
         for entry in entries {
-            for Place { text, fit, worth, typo, own, .. } in places(entry, names) {
+            for Place { text, fit, worth, typo, own, inside, .. } in places(entry, names) {
                 let letters = (!text.is_ascii()).then(|| {
                     let start = index.letters.len();
                     index.letters.extend(text.chars());
@@ -123,7 +137,7 @@ impl Index {
                 let start = index.text.len();
                 index.text.push_str(text);
                 let text = start..index.text.len();
-                index.spots.push(Spot { text, letters, fit, worth, typo, own });
+                index.spots.push(Spot { text, letters, fit, worth, typo, own, inside });
             }
             index.ends.push(index.spots.len());
         }
@@ -134,12 +148,15 @@ impl Index {
     pub fn places(&self, at: usize) -> impl Iterator<Item = Place<'_>> + Clone {
         let start = at.checked_sub(1).map_or(0, |before| self.ends[before]);
         self.spots[start..self.ends[at]].iter().map(|spot| {
-            let Spot { fit, worth, typo, own, .. } = *spot;
+            let Spot { fit, worth, typo, own, inside, .. } = *spot;
             let letters = spot.letters.clone().map(|range| &self.letters[range]);
-            Place { text: &self.text[spot.text.clone()], letters, fit, worth, typo, own }
+            Place { text: &self.text[spot.text.clone()], letters, fit, worth, typo, own, inside }
         })
     }
 }
+
+/// So a word in a name always comes before the same one in a picture.
+const INSIDE: i32 = -100;
 
 /// A text of an entry where a word can be.
 #[derive(Clone, Copy, Debug)]
@@ -152,16 +169,32 @@ pub struct Place<'a> {
     worth: i32,
     typo: Option<i32>,
     own: bool,
+    /// The last of an entry, because it only counts when no other one has it.
+    inside: bool,
 }
 
 /// The name comes first. Names take letters in order. Prose and paths hold every
 /// letter in any order, so they must have the word.
 fn places<'a>(entry: &'a Entry, names: &'a [String]) -> impl Iterator<Item = Place<'a>> + Clone {
     let item = &entry.item;
-    let name =
-        |text, worth, typo| Place { text, letters: None, fit: Fit::Close, worth, typo, own: true };
-    let prose =
-        |text, worth, typo, own| Place { text, letters: None, fit: Fit::Run, worth, typo, own };
+    let name = |text, worth, typo| Place {
+        text,
+        letters: None,
+        fit: Fit::Close,
+        worth,
+        typo,
+        own: true,
+        inside: false,
+    };
+    let prose = |text, worth, typo, own| Place {
+        text,
+        letters: None,
+        fit: Fit::Run,
+        worth,
+        typo,
+        own,
+        inside: false,
+    };
     let owner = item.prefix.iter().map(|prefix| prefix.trim_end_matches('/'));
     let about = item.about.iter().chain(&entry.note);
     // What is in it, such as the whole of a copied text.
@@ -175,6 +208,12 @@ fn places<'a>(entry: &'a Entry, names: &'a [String]) -> impl Iterator<Item = Pla
         .chain(about.map(move |text| prose(text, 0, None, true)))
         .chain(item.above.iter().map(move |above| prose(above, 25, Some(15), false)))
         .chain(item.path.iter().map(move |path| prose(path, 15, None, false)))
+        .chain(
+            item.inside.iter().map(move |inside| Place {
+                inside: true,
+                ..prose(inside.text(), INSIDE, None, true)
+            }),
+        )
 }
 
 /// What counts whatever the words are: when it was used, the rules, how near it
@@ -290,7 +329,7 @@ fn find_letters<L: Letter>(word: &[L], text: &[L], fit: Fit) -> Option<Match> {
     let close = long <= word.len()
         || long <= word.len() + word.len() / 2 && starts(&hits[0])
         || hits.iter().all(starts);
-    (fit != Fit::Close || close).then_some(Match { score, hits, own: false })
+    (fit != Fit::Close || close).then_some(Match { score, hits, ..Match::default() })
 }
 
 /// The best place with all letters side by side, and its score.
@@ -541,13 +580,45 @@ mod tests {
         }
     }
 
+    // spec: docs/specs/search.md#15
+    #[test]
+    fn what_is_inside_counts_less_than_any_name() {
+        let of = |name: &str, inside: Option<&str>| {
+            let mut item = Item::new(ItemId::new("x"), "picture", name);
+            item.inside = inside.map(|text| crate::item::Inside::new(text, "In the picture"));
+            build([("x", &item)], &Default::default(), &[], 0).entries.remove(0)
+        };
+        let find = |entry: &Entry, text| {
+            let words = [Word { text, exact: false }];
+            super::score(entry, places(entry, &[]), &words, false, 0)
+        };
+        let inside = find(&of("reef", Some("the lantern of tide")), "lantern").expect("inside");
+        assert!(inside.inside && inside.own && inside.hits.is_empty());
+        let both = find(&of("lantern", Some("a lantern")), "lantern").expect("the name");
+        assert!(!both.inside, "the name says it already");
+        let weak = find(&of("my-old-lantern-and-more-of-it", None), "lantern").expect("a name");
+        let best = find(&of("reef", Some("lantern")), "lantern").expect("inside");
+        assert!(both.score > best.score && weak.score > best.score);
+        assert!(find(&of("reef", Some("la")), "la").is_none(), "two letters are everywhere");
+    }
+
     // spec: docs/specs/search.md#14
     #[test]
     fn a_long_text_takes_no_longer_than_its_length() {
-        let (word, text) = ("a".repeat(100), format!("x{}", "ab".repeat(10_000)));
-        let start = std::time::Instant::now();
-        assert!(worth(&word, &text, Fit::Loose).is_some());
-        assert!(start.elapsed().as_secs() < 5, "{:?}", start.elapsed());
+        let word = "a".repeat(100);
+        // The best of a few tries, as a busy Mac stops some of them halfway.
+        let time = |pairs: usize| {
+            let text = format!("x{}", "ab".repeat(pairs));
+            let tries = (0..7).map(|_| {
+                let start = std::time::Instant::now();
+                assert!(worth(&word, &text, Fit::Loose).is_some());
+                start.elapsed()
+            });
+            tries.min().expect("a few tries")
+        };
+        // Four times the text. With its square it would be sixteen times.
+        let (short, long) = (time(1_000), time(4_000));
+        assert!(long < short * 10, "{short:?}, then {long:?}");
     }
 
     #[test]

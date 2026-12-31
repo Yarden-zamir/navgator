@@ -129,6 +129,10 @@ rules = ["show", "hide is:letter is:alone", "hide is:digit|punctuation is:plain"
 most = 0
 days = 0
 pictures = 0
+text = true                         # find copied pictures by the text in them, off at first
+
+[plugins.screenshots]
+text = false                        # find screenshots by the text in them, on at first
 
 [plugins.dock]                      # the popup of dockctl, for the keys of the Dock
 theme = "neo-brutalist"             # or glass-pill, slot-strip, or css = "~/dock.css"

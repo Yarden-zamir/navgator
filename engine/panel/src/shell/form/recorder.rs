@@ -9,10 +9,12 @@ use crate::{
 use gpui::{div, prelude::*, rems, App, ClickEvent, Div, Window};
 use navgator_core::{
     command::{Bound, Chord, Command, Mods, Where},
-    host::Host,
+    config::Config,
+    host::{Brings, Host},
     problem::Problem,
     rebind::{self, Owner},
 };
+use std::collections::BTreeMap;
 
 /// What had the key so far.
 #[derive(Clone, Debug, PartialEq)]
@@ -67,15 +69,16 @@ fn becomes(owner: &Owner, mine: Where) -> String {
     }
 }
 
-/// The name of a command or an action, as the user knows it.
-pub fn name_of(host: &Host, bound: &Bound) -> String {
+/// The name of a command or an action, as the user knows it. `brings` is what
+/// the plugins said last: to ask them again takes longer than a key press.
+pub fn name_of(host: &Host, brings: &BTreeMap<String, Brings>, bound: &Bound) -> String {
     match bound {
         Bound::Command(command) => command.title().to_string(),
         Bound::Off => "Nothing".to_string(),
         Bound::Action(id) => {
             let config = host.config();
             let own = config.actions.iter().find(|action| action.id == *id);
-            let brought = || host.brings().into_values().find_map(|mut one| one.actions.remove(id));
+            let brought = || brings.values().find_map(|one| one.actions.get(id).cloned());
             let name = own.map(|action| action.label.clone()).or_else(brought);
             name.unwrap_or_else(|| id.clone())
         }
@@ -101,9 +104,27 @@ pub fn refused(chord: &Chord) -> Option<Problem> {
     Some(problem.because("Hold ⌘, ⌥ or ⌃ with it."))
 }
 
+/// Why a key cannot work in every app.
+pub fn refused_everywhere(config: &Config, chord: &Chord) -> Option<Problem> {
+    let Mods { cmd, ctrl, alt, .. } = chord.mods;
+    let function = chord.key.len() > 1 && chord.key.starts_with('f');
+    let key = chord.to_string();
+    if !(cmd || ctrl || alt || function) {
+        return Some(Problem::new("It needs Command, Control or Option"));
+    }
+    let taken = config.shortcuts.contains_key(&key) || config.app.hotkey == key;
+    taken.then(|| Problem::new(format!("{} is taken already", chord.signs())))
+}
+
 /// The user pressed this for `wanted`, whose name is `name`. A keystroke has
 /// several names, best first.
-pub fn hear(host: &Host, chords: &[Chord], wanted: &Bound, name: &str) -> Heard {
+pub fn hear(
+    host: &Host,
+    brings: &BTreeMap<String, Brings>,
+    chords: &[Chord],
+    wanted: &Bound,
+    name: &str,
+) -> Heard {
     let first = &chords[0];
     if first.key == "escape" && first.mods == Mods::default() {
         return Heard::Stop;
@@ -117,7 +138,7 @@ pub fn hear(host: &Host, chords: &[Chord], wanted: &Bound, name: &str) -> Heard 
         return Heard::Free(chord);
     }
     let mine = rebind::place(wanted);
-    let by = owners.iter().map(|owner| (name_of(host, &owner.bound), becomes(owner, mine)));
+    let by = owners.iter().map(|owner| (name_of(host, brings, &owner.bound), becomes(owner, mine)));
     Heard::Taken(Taken { by: by.collect(), chord, wanted: name.to_string(), owners })
 }
 

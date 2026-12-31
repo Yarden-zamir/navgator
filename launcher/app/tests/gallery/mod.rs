@@ -11,8 +11,10 @@ pub fn draw(theme: &str) {
     for mode in modes.filter(|mode| only.as_ref().is_none_or(|only| only == mode)) {
         for (width, height) in [(1280., 800.), (1728., 1080.), (3440., 1400.)] {
             for density in ["compact", "normal", "roomy"] {
+                // `NAVGATOR_SIZE=20` is for the text.
+                let text = std::env::var("NAVGATOR_SIZE").unwrap_or_else(|_| "14".to_string());
                 let look = format!(
-                    "[look]\ntheme = \"{theme}\"\nmode = \"{mode}\"\ndensity = \"{density}\"\n{}",
+                    "[look]\nsize = {text}\ntheme = \"{theme}\"\nmode = \"{mode}\"\ndensity = \"{density}\"\n{}",
                     demo::CONFIG
                 );
                 // `NAVGATOR_SETTINGS=dark-compact` draws only the settings, and

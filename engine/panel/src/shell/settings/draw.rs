@@ -24,6 +24,36 @@ use navgator_core::{
 /// Below this width in rems the sections are icons.
 const NARROW: f32 = 40.;
 
+/// Some keys of the list work here too, after those of the page.
+const WITH_THE_LIST: &[Where] = &[Where::Settings, Where::Menu, Where::Always, Where::List];
+
+/// A title that folds what is below it, with the signs of the list.
+fn heading(row: &Row, open: bool, bad: bool, ui: &Ui) -> Div {
+    let palette = ui.palette;
+    let sign = div()
+        .flex_none()
+        .w(rems(0.75))
+        .flex()
+        .justify_center()
+        .code()
+        .text_size(rems(ui.size.icon * 0.85))
+        .text_color(palette.muted)
+        .child(if open { "\u{f0d7}" } else { "\u{f0da}" });
+    let title = div()
+        .flex_none()
+        .font_weight(palette.strong())
+        .text_color(palette.accent)
+        .child(row.label.clone());
+    h_flex()
+        .min_h(rems(ui.size.row))
+        .gap(rems(ui.size.gap + 0.1))
+        .child(sign)
+        .child(title)
+        .child(quiet(ui).flex_1().min_w_0().truncate().child(row.about.clone()))
+        .children(bad.then(|| glyph("\u{f071}", ui).text_color(palette.error_ink)))
+        .child(quiet(ui).flex_none().child(row.value.clone()))
+}
+
 impl Render for Page {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let ui = Ui::get(cx).clone();
@@ -177,6 +207,9 @@ impl Page {
     /// The icon, the texts and the control.
     fn line(&self, at: usize, row: &Row, ui: &Ui, cx: &mut Context<Self>) -> Div {
         let palette = ui.palette;
+        if let Control::Fold { open, bad } = row.control {
+            return heading(row, open, bad, ui);
+        }
         let muted = palette.muted;
         let label = div()
             .truncate()
@@ -203,11 +236,22 @@ impl Page {
         let palette = ui.palette;
         let on = at == self.at;
         let themes = matches!(row.control, Control::Themes);
-        let more = row.more.iter().enumerate().filter(|_| on || themes);
+        let folds = matches!(row.control, Control::Fold { .. });
+        let more = row.more.iter().enumerate().filter(|_| on || row.always);
         let more = more.map(|(index, (label, act))| {
             button(&format!("more-{index}"), label.clone(), at, act, cx)
         });
-        let more = more.collect::<Vec<_>>();
+        let mut more = more.collect::<Vec<_>>();
+        more.extend(row.reset.as_ref().filter(|_| on).map(|act| {
+            let reset = act.clone();
+            let page = cx.weak_entity();
+            Button::of(Command::Reset, Kind::Plain)
+                .within(self.places())
+                .label("Built-in keys")
+                .on_click(move |_, window, cx| {
+                    let _ = page.update(cx, |page, cx| page.press(at, &reset, window, cx));
+                })
+        }));
         let failed = self.problem.as_ref().filter(|(key, _)| *key == row.key);
         let problems = row.problem.iter().chain(failed.map(|(_, problem)| problem));
         let problems = problems.map(|problem| {
@@ -234,6 +278,7 @@ impl Page {
             // The mark of the selection is wide in some themes.
             .pl(rems(ui.size.side + 0.1) + rems(palette.mark / ui.rem * 0.5))
             .py(rems(ui.size.row * 0.09))
+            .when(folds && at > 0, |part| part.mt(rems(0.35)))
             .rounded(palette.corner())
             .map(|part| match on {
                 true => part.bg(palette.raised).child(mark),
@@ -316,6 +361,8 @@ impl Page {
             hints.extend(
                 match &row.control {
                     Control::Switch { .. } if row.enter.is_none() => Some("Turn"),
+                    Control::Fold { open: true, .. } => Some("Fold"),
+                    Control::Fold { .. } => Some("Unfold"),
                     Control::Keys(_) if row.entry.is_none() => Some("New key"),
                     Control::Button(_) => Some("Do it"),
                     _ if row.enter.is_some() => Some("Edit"),
@@ -329,9 +376,19 @@ impl Page {
             ) {
                 hints.extend([(Command::Less, ""), (Command::More, "Change")]);
             }
-            hints.extend(row.remove.is_some().then_some((Command::Remove, "Remove")));
+            if let Control::Fold { open, .. } = row.control {
+                hints.push(match open {
+                    true => (Command::FoldAll, "Fold all"),
+                    false => (Command::UnfoldAll, "Unfold all"),
+                });
+            }
+            // In a search the key belongs to the text.
+            let removes = row.remove.is_some() && !self.searches();
+            hints.extend(removes.then_some((Command::Remove, "Remove")));
+            hints.extend(row.reset.is_some().then_some((Command::Reset, "Built-in keys")));
             hints.extend(row.entry.is_some().then_some((Command::MoveUp, "Move")));
         }
+        hints.extend(self.pressed.is_some().then_some((Command::Back, "All keys")));
         hints.push((Command::NextPane, "Next section"));
         hints
     }
@@ -339,10 +396,10 @@ impl Page {
     fn footer(&self, ui: &Ui, cx: &Context<Self>) -> Div {
         let palette = ui.palette;
         let places = self.places();
-        let hints = self
-            .hinted(cx)
-            .into_iter()
-            .map(|(command, label)| Button::of(command, Kind::Hint).within(places).label(label));
+        let hints = self.hinted(cx).into_iter().map(|(command, label)| {
+            let places = if command.place() == Where::List { WITH_THE_LIST } else { places };
+            Button::of(command, Kind::Hint).within(places).label(label)
+        });
         let last = self.edits.last().map(|last| {
             let undo = Button::of(Command::Undo, Kind::Plain).within(places);
             h_flex()
