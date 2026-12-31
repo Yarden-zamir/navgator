@@ -229,8 +229,7 @@ impl Plugin for System {
 }
 
 fn program(name: &str, args: &[&str], cancel: &Cancel) -> Result<(), Problem> {
-    let args = args.iter().map(ToString::to_string).collect::<Vec<_>>();
-    run::output(name, &args, None, cancel).map(drop)
+    run::output(name, args, None, cancel).map(drop)
 }
 
 /// macOS has no public way for an app to lock the screen at once.

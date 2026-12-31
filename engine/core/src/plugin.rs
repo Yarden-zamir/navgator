@@ -633,6 +633,14 @@ pub enum Effect {
     Action(Box<Action>),
 }
 
+impl Effect {
+    /// [`Self::Launch`] in the usual folder.
+    pub fn launch<T: Into<String>>(program: &str, args: impl IntoIterator<Item = T>) -> Self {
+        let args = args.into_iter().map(Into::into).collect();
+        Self::Launch { program: program.to_string(), args, folder: None }
+    }
+}
+
 /// What can go to another app.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]

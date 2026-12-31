@@ -321,7 +321,7 @@ fn write(wanted: &Tables, before: &Tables) -> Result<(), Problem> {
         let table = table(&board);
         if table != board.table {
             let [which, what] = order(&board, &table);
-            let args = ["property", "--matching", &which, "--set", &what].map(str::to_string);
+            let args = ["property", "--matching", &which, "--set", &what];
             run::output("/usr/bin/hidutil", &args, None, &Cancel::default())?;
             wrote.insert(board.id, table);
         }

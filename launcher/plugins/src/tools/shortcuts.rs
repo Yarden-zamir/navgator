@@ -32,7 +32,7 @@ impl Plugin for Shortcuts {
     }
 
     fn scan(&self, _: &Scan, sink: Sink<Batch>) {
-        let said = run::output(PROGRAM, &["list".to_string()], None, &sink.cancel);
+        let said = run::output(PROGRAM, &["list"], None, &sink.cancel);
         sink.list(said.map(|said| {
             let names = said.lines().map(str::trim).filter(|name| !name.is_empty());
             let items = names.map(|name| {
@@ -56,10 +56,8 @@ impl Plugin for Shortcuts {
     }
 
     fn run(&self, item: Option<&Item>, action: &str, _: &Values, sink: Sink<Step>) {
-        let effect = item.and_then(name).map(|name| Effect::Launch {
-            program: PROGRAM.to_string(),
-            args: vec![if action == "edit" { "view" } else { "run" }.to_string(), name.to_string()],
-            folder: None,
+        let effect = item.and_then(name).map(|name| {
+            Effect::launch(PROGRAM, [if action == "edit" { "view" } else { "run" }, name])
         });
         sink.finish(effect.map(|effect| Outcome::default().then(effect)).ok_or_else(unknown));
     }
