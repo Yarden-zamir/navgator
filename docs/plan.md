@@ -10,3 +10,5 @@ In this order. Each has a draft that says what it has to do. When it is there, t
 Smaller, without a draft: a key that does one thing when tapped and another one when held, pull requests and agents in the demo on the website, and whether an agent waits for an answer.
 
 A gap in a spec counts as work too: `cargo test -p navgator-core --test specs -- --nocapture` says how many requirements have no test.
+
+<!-- A try of the checks. -->
