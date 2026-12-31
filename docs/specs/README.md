@@ -82,4 +82,4 @@ The [engine](engine.md) is a list with previews that anything can be built with.
 
 ### Drafts
 
-Wanted, and not there yet: [live-plugins](live-plugins.md), [one-table](one-table.md), [telling](telling.md), [selection](selection.md).
+Wanted, and not there yet: they are in [the plan](../plan.md), in their order.

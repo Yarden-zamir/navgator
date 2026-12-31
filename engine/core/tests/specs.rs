@@ -175,12 +175,16 @@ fn each_spec_serves_a_pillar_and_is_in_the_index() {
     let pillars = read("docs/pillars.md");
     let pillars = pillars.lines().filter_map(|line| line.strip_prefix("## ")?.split_once(". "));
     let pillars = pillars.filter_map(|(number, _)| number.parse().ok()).collect::<BTreeSet<u32>>();
-    let index = read("docs/specs/README.md");
+    let (index, plan) = (read("docs/specs/README.md"), read("docs/plan.md"));
     let mut served = BTreeSet::new();
     for (name, spec) in specs() {
         assert!(!spec.pillars.is_empty(), "{name} serves no pillar");
         assert!(spec.pillars.iter().all(|pillar| pillars.contains(pillar)), "{name}");
-        assert!(index.contains(&format!("]({name})")), "{name} is not in the index");
+        let is_there = match spec.state.as_str() {
+            "draft" => plan.contains(&format!("](specs/{name})")),
+            _ => index.contains(&format!("]({name})")),
+        };
+        assert!(is_there, "{name} is not in the index, or as a draft not in the plan");
         assert!(!spec.asks.is_empty(), "{name} asks for nothing");
         assert!(["engine", "launcher"].contains(&spec.part.as_str()), "{name} is of no part");
         if spec.state == "implemented" {
@@ -236,7 +240,6 @@ const FINE: &[(&str, &str)] = &[
 ];
 
 // spec: docs/specs/engine.md#2
-// spec: docs/specs/plugins.md#2
 #[test]
 fn the_engine_names_no_product() {
     let mut wrong = Vec::new();
@@ -382,4 +385,23 @@ fn the_panel_knows_no_plugin() {
 fn a_group_of_uses_comes_apart() {
     let text = "usecrate::{access::{self,Value},run,tools::{item,list}};crate::git::PLUGIN;";
     assert_eq!(uses(text), ["access::{self,Value}", "run", "tools::{item,list}", "git::PLUGIN"]);
+}
+
+/// A file that moves leaves no text behind that still names its old place.
+#[test]
+fn each_link_of_a_text_leads_to_a_file() {
+    let root = root();
+    let mut texts = Vec::from_iter([root.join("README.md"), root.join("AGENTS.md")]);
+    texts.extend(
+        ["docs", "plugins", "skills"].iter().flat_map(|name| files(&root.join(name), "md")),
+    );
+    for text in texts {
+        let folder = text.parent().expect("a folder");
+        let read = fs::read_to_string(&text).expect("a text");
+        for link in read.split("](").skip(1).filter_map(|rest| rest.split(')').next()) {
+            let file = link.split('#').next().unwrap_or_default();
+            let there = file.is_empty() || file.contains(':') || folder.join(file).exists();
+            assert!(there, "{} links to {link}", text.display());
+        }
+    }
 }

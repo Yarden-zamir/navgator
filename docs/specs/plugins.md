@@ -11,7 +11,6 @@ Everything that brings, shows, changes or creates items is a plugin. [How to wri
 ## Requirements
 
 1. There is one contract. The built-in features, a program in any language and the demo in the browser use it, and there is no other way in.
-2. The engine names no product and no plugin.
 3. The panel talks to the host and knows no plugin. The settings find out what there is from what a plugin says about itself.
 4. A plugin knows no other plugin. It says by name what an item hangs on, or hands over an action by its name.
 5. The kernel, the words of the launcher, the demo and the panel outside of its platform folder build for the browser: no files, processes, threads or clocks. (untested: `web / build` checks it for each pull request)

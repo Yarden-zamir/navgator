@@ -47,7 +47,7 @@ When a feature needs something that these cannot say, make one of them more gene
 
 - One question, one place. Every form is `shell::form::Fields`. In the app, every change of the config goes through `shell::config::Edits`. A program that a plugin starts goes through `run`, which ends it in time; only `mdfind` and the `curl` for icons have their own way to end. Every question to another app goes through `access`. Everything that removes or changes a checkout asks `git::only_here` first.
 - `Plugin::actions` says what is known, and `Plugin::look` finds out the rest on a worker. Nothing on the main thread waits for the disk, macOS or a program.
-- Views ask the `Ui` global for colors and sizes and never for the name of a theme. They draw with `components/`.
+- Views ask the `Ui` global for colors and sizes and never for the name of a theme. They say how parts stand and look with the words of `theme::Shapes`, and draw with `components/`.
 - A failure is a `Problem`: what did not happen, why, and a fix where there is one.
 - The settings know no plugin. Forms come from the JSON schemas in `Info`, suggestions from `Plugin::suggest`.
 - A front end asks the host and gets an answer from memory at once. The fresh one follows as a `Change`.
