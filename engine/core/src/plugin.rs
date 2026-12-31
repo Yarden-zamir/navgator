@@ -12,6 +12,7 @@ use crate::{
     command::Command,
     doc::Doc,
     item::{Icon, Item, ItemId},
+    name::ActionName,
     popup,
     problem::Problem,
 };
@@ -381,6 +382,16 @@ impl Action {
 
     pub fn of(self, plugin: &str) -> Self {
         Self { plugin: plugin.to_string(), ..self }
+    }
+
+    /// The name that no other action has.
+    pub fn name(&self) -> ActionName {
+        ActionName::whole(&self.plugin, &self.id)
+    }
+
+    /// The same action, maybe with other values or for another item.
+    pub fn is(&self, other: &Self) -> bool {
+        (&self.plugin, &self.id) == (&other.plugin, &other.id)
     }
 
     pub fn rank(self, rank: i32) -> Self {

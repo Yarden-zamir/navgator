@@ -86,8 +86,7 @@ impl Host {
     pub fn complete(&self, item: Option<&Item>, short: &Action) -> Option<Action> {
         let here = item.map(|item| self.actions(item)).unwrap_or_default();
         let mut all = here.into_iter().chain(self.creators(item));
-        let mut action =
-            all.find(|action| (&action.plugin, &action.id) == (&short.plugin, &short.id))?;
+        let mut action = all.find(|action| action.is(short))?;
         for (key, value) in &short.values {
             match action.fields.iter_mut().find(|field| field.id == *key) {
                 Some(field) => field.value.clone_from(value),

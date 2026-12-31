@@ -1,7 +1,7 @@
 //! The panes: the list and the two rows of previews. What is selected, who has
 //! the keyboard, and the search that goes beyond the lists.
 
-use super::{runs::is_same, Job, Lead, Overlay, PaneId, Shell};
+use super::{Job, Lead, Overlay, PaneId, Shell};
 use crate::{
     list::{ListEvent, ListPane},
     preview::{PreviewEvent, PreviewPane},
@@ -163,7 +163,7 @@ impl Shell {
         let settled = self.settle.as_ref().is_some_and(Task::is_ready);
         let add = |have: &mut Vec<Action>, mut now: Vec<Action>| {
             if settled {
-                now.retain(|one| !have.iter().any(|old| is_same(old, one)));
+                now.retain(|one| !have.iter().any(|old| old.is(one)));
                 have.append(&mut now);
             } else {
                 *have = now;

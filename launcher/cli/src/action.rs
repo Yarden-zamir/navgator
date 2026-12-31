@@ -2,6 +2,7 @@ use crate::{session::Session, Result, Said};
 use navgator_core::{
     host::Host,
     item::Item,
+    name::ActionName,
     plugin::{Action, Effect, Event, Hand, Outcome, Step, Values},
 };
 use std::{
@@ -59,20 +60,16 @@ fn perform(effect: Effect) -> Result<()> {
 pub fn all(host: &Host, item: Option<&Item>) -> Vec<Action> {
     let creators = host.creators(item);
     let mut all = item.map(|item| host.actions(item)).unwrap_or_default();
-    all.retain(|action| {
-        !creators.iter().any(|one| one.plugin == action.plugin && one.id == action.id)
-    });
+    all.retain(|action| !creators.iter().any(|one| one.is(action)));
     all.extend(creators);
     all
 }
 
 pub fn run(session: &Session, item: Option<&Item>, id: &str, args: &[String], yes: bool) -> Said {
     let actions = all(&session.host, item);
-    let mut found =
-        actions.iter().filter(|one| one.id == id || format!("{}:{}", one.plugin, one.id) == id);
-    let action = match (found.next(), found.next()) {
-        (Some(action), None) => action,
-        (None, _) => return Err("unknown action, use actions ID".into()),
+    let action = match ActionName::from(id).all(&actions)[..] {
+        [action] => action,
+        [] => return Err("unknown action, use actions ID".into()),
         _ => return Err("ambiguous action, use PLUGIN:ACTION".into()),
     };
     let mut given = Values::new();
@@ -86,8 +83,7 @@ pub fn run(session: &Session, item: Option<&Item>, id: &str, args: &[String], ye
 /// The command that starts an action with these values, for a shell.
 fn command_for(item: Option<&Item>, action: &Action, given: &Values) -> String {
     let id = item.map_or("-", |item| item.id.as_str());
-    let name = format!("{}:{}", action.plugin, action.id);
-    let mut words = vec![quoted(id), quoted(&name)];
+    let mut words = vec![quoted(id), quoted(action.name().as_str())];
     words.extend(given.iter().map(|(k, v)| quoted(&format!("{k}={v}"))));
     // Only what looks like an option needs the marker.
     let end = if id.starts_with("--") { "-- " } else { "" };

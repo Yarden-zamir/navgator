@@ -17,6 +17,7 @@ pub mod list;
 mod list_complete;
 mod list_rules;
 pub mod memory;
+pub mod name;
 pub mod plugin;
 pub mod popup;
 pub mod presets;

@@ -139,7 +139,7 @@ impl Ui {
 
     /// Start the action with this id, as its key would.
     pub fn start(&mut self, id: &str) {
-        self.with(|shell, window, cx| shell.start_named(id, window, cx));
+        self.with(|shell, window, cx| shell.start_named(&id.into(), window, cx));
         self.settle();
     }
 

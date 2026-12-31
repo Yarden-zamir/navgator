@@ -403,7 +403,7 @@ impl Shell {
                 // The tabs show these themselves.
                 Bound::Command(command) if Command::TABS.contains(command) => continue,
                 Bound::Command(command) => (*command as usize, Does::Command(*command)),
-                Bound::Action(id) => match self.actions.iter().find(|action| action.id == *id) {
+                Bound::Action(name) => match name.find(&self.actions) {
                     Some(one) => (usize::MAX, Does::action(one.clone(), self.target.clone())),
                     None => continue,
                 },

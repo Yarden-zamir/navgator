@@ -9,25 +9,6 @@ use std::collections::{BTreeMap, BTreeSet};
 
 pub type Keys = BTreeMap<String, String>;
 
-const OFF: &str = "off";
-
-/// The word for it in the config.
-fn name(bound: &Bound) -> &str {
-    match bound {
-        Bound::Command(command) => command.id(),
-        Bound::Action(id) => id,
-        Bound::Off => OFF,
-    }
-}
-
-/// Where a key of it counts.
-pub fn place(bound: &Bound) -> Where {
-    match bound {
-        Bound::Command(command) => command.place(),
-        Bound::Action(_) | Bound::Off => Where::Always,
-    }
-}
-
 /// What has a key already.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Owner {
@@ -75,7 +56,7 @@ pub fn taken(keys: &Keys, chord: &Chord, wanted: &Bound) -> Vec<Owner> {
         let mut all = then.all();
         all.any(|(place, have, is)| place == at && have == chord && is == bound)
     };
-    let mine = place(wanted);
+    let mine = wanted.place();
     Keymap::with(keys)
         .unwrap_or_default()
         .all()
@@ -111,21 +92,21 @@ fn forget(keys: &mut Keys, chord: &Chord) {
 pub fn bind(keys: &mut Keys, chord: &Chord, wanted: &Bound) {
     forget(keys, chord);
     if !built_in(wanted).contains(chord) {
-        keys.insert(chord.to_string(), name(wanted).to_string());
+        keys.insert(chord.to_string(), wanted.to_string());
     }
 }
 
 /// Whether [`unbind`] can do it. "off" does not reach into menus and forms, so
 /// their built-in keys stay.
 pub fn can_unbind(chord: &Chord, from: &Bound) -> bool {
-    !place(from).is_above() || !built_in(from).contains(chord)
+    !from.place().is_above() || !built_in(from).contains(chord)
 }
 
 /// Take a key away from what has it.
 pub fn unbind(keys: &mut Keys, chord: &Chord, from: &Bound) {
     forget(keys, chord);
     // The panes may have the same key for something else.
-    if place(from).is_above() {
+    if from.place().is_above() {
         return;
     }
     // Without a word in the config, a built-in key comes back.
@@ -133,13 +114,13 @@ pub fn unbind(keys: &mut Keys, chord: &Chord, from: &Bound) {
         .iter()
         .any(|command| !command.place().is_above() && Keymap::built_in(*command).contains(chord));
     if comes_back {
-        keys.insert(chord.to_string(), OFF.to_string());
+        keys.insert(chord.to_string(), Bound::Off.to_string());
     }
 }
 
 /// Back to the built-in keys.
 pub fn reset(keys: &mut Keys, bound: &Bound) {
-    keys.retain(|_, have| have != name(bound));
+    keys.retain(|_, have| Bound::from(have.as_str()) != *bound);
     for chord in built_in(bound) {
         forget(keys, &chord);
     }
@@ -154,6 +135,7 @@ pub fn is_changed(keymap: &Keymap, bound: &Bound) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::name::ActionName;
 
     fn chord(text: &str) -> Chord {
         text.parse().expect("a key")
@@ -168,7 +150,7 @@ mod tests {
     /// Who has the key, and whether it stays there.
     fn who(keys: &Keys, key: &str, wanted: &Bound) -> Vec<(String, bool)> {
         let owners = taken(keys, &chord(key), wanted).into_iter();
-        owners.map(|owner| (name(&owner.bound).to_string(), owner.stays)).collect()
+        owners.map(|owner| (owner.bound.to_string(), owner.stays)).collect()
     }
 
     #[test]
@@ -199,6 +181,24 @@ mod tests {
         assert!(!can_unbind(&chord("enter"), &menu) && can_unbind(&chord("ctrl+m"), &menu));
     }
 
+    // spec: docs/specs/keys.md#1
+    #[test]
+    fn a_new_key_does_what_it_was_given_to() {
+        let commands = Command::ALL.iter().map(|command| Bound::Command(*command));
+        // Many ids are those of commands.
+        let actions = Command::ALL.iter().map(|command| command.id());
+        let actions = actions.chain(["off", "fetch", "run:dev", "app:copy"]);
+        let actions = actions.map(|id| Bound::Action(ActionName::short("clips", id)));
+        for wanted in commands.chain(actions) {
+            let mut keys = Keys::new();
+            bind(&mut keys, &chord("cmd+f12"), &wanted);
+            let keymap = Keymap::with(&keys).expect("valid keys");
+            assert_eq!(keymap.at(&[wanted.place()], &chord("cmd+f12")), Some(&wanted), "{keys:?}");
+            reset(&mut keys, &wanted);
+            assert!(keys.is_empty(), "{keys:?}");
+        }
+    }
+
     // spec: docs/specs/keys.md#7
     #[test]
     fn a_key_says_who_loses_it_and_who_stays() {
@@ -207,7 +207,7 @@ mod tests {
         let none = Keys::new();
         for (keys, key, wanted, owners) in [
             (&none, "cmd+k", command(Command::Themes), vec![("actions", false)]),
-            (&none, "enter", Bound::Action("open-t3".to_string()), vec![("open", false)]),
+            (&none, "enter", Bound::Action("open-t3".into()), vec![("open", false)]),
             // Places that never meet share a key.
             (&none, "cmd+k", command(Command::MenuPick), vec![]),
             // The settings take the keys of a menu, and theirs win.
@@ -231,7 +231,7 @@ mod tests {
     // spec: docs/specs/keys.md#7
     #[test]
     fn a_keystroke_counts_under_each_of_its_names() {
-        let off = Keys::from([("cmd+shift+=".to_string(), OFF.to_string())]);
+        let off = Keys::from([("cmd+shift+=".to_string(), Bound::Off.to_string())]);
         for (keys, names, picked, owners) in [
             (Keys::new(), ["cmd+shift+=", "cmd++"], "cmd++", 1),
             (off, ["cmd+shift+=", "cmd++"], "cmd+shift+=", 0),

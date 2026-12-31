@@ -10,11 +10,11 @@ use crate::{
 };
 use gpui::{Context, Task, Window};
 use navgator_core::{
-    command::Command,
+    command::{Bound, Command},
     config::Doing,
     host::layout::Level,
     item::{Item, ItemId},
-    plugin::{Action, Outcome},
+    plugin::{Action, Outcome, APP},
     problem::Problem,
     remote::Reply,
 };
@@ -284,15 +284,15 @@ impl Shell {
         }
         let mut all = item.as_ref().map(|item| self.host.actions(item)).unwrap_or_default();
         all.extend(self.host.creators(item.as_ref()));
-        let command = doing.run.strip_prefix("app:");
-        let command = command.and_then(|id| Command::ALL.iter().find(|one| one.id() == id));
-        let named = |action: &Action| format!("{}:{}", action.plugin, action.id) == doing.run;
-        let action =
-            command.map(|one| Action::command(*one)).or_else(|| all.into_iter().find(named));
+        let action = match Bound::from(doing.run.as_str()) {
+            Bound::Command(command) => Some(Action::command(command)),
+            Bound::Action(name) => name.find(&all).cloned(),
+            Bound::Off => None,
+        };
         let Some(action) = action else {
             return self.trouble(gone(&format!("Nothing offers {} for it", doing.run)), cx);
         };
-        if action.confirm.is_some() || !action.fields.is_empty() || command.is_some() {
+        if action.confirm.is_some() || !action.fields.is_empty() || action.plugin == APP {
             self.show(window, cx);
         }
         self.start(Job::new(action, item.map(Arc::new)), window, cx);

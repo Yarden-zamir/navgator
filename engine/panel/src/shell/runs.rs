@@ -8,6 +8,7 @@ use gpui::{Context, Window};
 use navgator_core::{
     command::Command,
     item::Item,
+    name::ActionName,
     plugin::{Action, Cancel, Effect, Event, Outcome, Step, Values, APP},
     problem::Problem,
     remote::Reply,
@@ -132,16 +133,16 @@ impl Shell {
         common.retain(|action| action.fields.is_empty());
         for others in all {
             common.retain(|action| {
-                let same = |other: &Action| other.fields.is_empty() && is_same(other, action);
+                let same = |other: &Action| other.fields.is_empty() && other.is(action);
                 others.iter().any(same)
             });
         }
         common
     }
 
-    /// Run the action with this id, for a key of the config.
-    pub fn start_named(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
-        let named = |all: &[Action]| all.iter().find(|action| action.id == id).cloned();
+    /// Run the action with this name, for a key of the config.
+    pub fn start_named(&mut self, name: &ActionName, window: &mut Window, cx: &mut Context<Self>) {
+        let named = |all: &[Action]| name.find(all).cloned();
         if !self.many.is_empty() {
             return match named(&self.common) {
                 Some(action) => self.start_many(&action, window, cx),
@@ -157,7 +158,7 @@ impl Shell {
         });
         match found {
             Some(job) => self.start(job, window, cx),
-            None => self.say(format!("{id:?} does not fit this item"), cx),
+            None => self.say(format!("{:?} does not fit this item", name.as_str()), cx),
         }
     }
 
@@ -171,7 +172,7 @@ impl Shell {
         // Each item has its own values for the same action.
         let jobs = self.many.iter().filter_map(|item| {
             let mut own = self.host.actions(item).into_iter();
-            Some(Job::new(own.find(|one| is_same(one, action))?, Some(Arc::clone(item))))
+            Some(Job::new(own.find(|one| one.is(action))?, Some(Arc::clone(item))))
         });
         self.ask_first(jobs.collect(), window, cx);
     }
@@ -197,8 +198,8 @@ impl Shell {
         }
         if action.plugin == APP {
             // A way out of a problem that the app itself knows.
-            match Command::ALL.iter().find(|one| one.id() == action.id) {
-                Some(command) => self.command(*command, window, cx),
+            match Command::named(&action.id) {
+                Some(command) => self.command(command, window, cx),
                 None => self.say(format!("The app has no command {:?}", action.id), cx),
             }
         } else if !action.fields.is_empty() {
@@ -653,10 +654,6 @@ impl Shell {
     pub(super) fn is_performing(&self, id: u64) -> bool {
         self.runs.get(&id).is_some_and(|run| run.count(State::Performs) == run.tasks.len())
     }
-}
-
-pub(super) fn is_same(left: &Action, right: &Action) -> bool {
-    (&left.plugin, &left.id) == (&right.plugin, &right.id)
 }
 
 /// What happens to each of them, for the question.

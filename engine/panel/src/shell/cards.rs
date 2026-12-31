@@ -22,7 +22,7 @@ use navgator_core::{
     command::{Bound, Chord, Command, Where},
     user,
 };
-use std::{collections::BTreeMap, rc::Rc};
+use std::rc::Rc;
 
 /// What some keys do, and the keys.
 type KeyLine = (String, Vec<Chord>);
@@ -357,19 +357,9 @@ impl Shell {
         })
     }
 
-    /// What the actions with a key are called, by their ids.
-    fn action_names(&self) -> BTreeMap<String, String> {
-        let brought = self.host.brings().into_values().flat_map(|brings| brings.actions);
-        // Those of the config are known also when they are for other items.
-        let own = self.config.actions.iter().filter(|one| !one.label.is_empty());
-        let own = own.map(|one| (one.id.clone(), one.label.clone()));
-        let here = self.actions.iter().map(|one| (one.id.clone(), one.label.clone()));
-        brought.chain(own).chain(here).collect()
-    }
-
     /// Every key with what it does, by the place where it works.
     pub fn listed_keys(&self, cx: &App) -> Vec<(&'static str, Vec<KeyLine>)> {
-        let names = self.action_names();
+        let brings = self.host.brings();
         let keymap = &Ui::get(cx).keymap;
         let places =
             [Where::Always, Where::List, Where::Preview, Where::Menu, Where::Form, Where::Settings];
@@ -380,16 +370,19 @@ impl Shell {
                 let name = match bound {
                     // The first and the last one say it for all.
                     Bound::Command(Command::Tab1 | Command::Tab9) => {
-                        "Go to a preview by its number"
+                        "Go to a preview by its number".to_string()
                     }
                     Bound::Command(command) if Command::TABS.contains(command) => continue,
-                    Bound::Command(command) => command.title(),
-                    Bound::Action(id) => names.get(id).unwrap_or(id),
+                    Bound::Command(command) => command.title().to_string(),
                     Bound::Off => continue,
+                    Bound::Action(action) => match action.find(&self.actions) {
+                        Some(here) => here.label.clone(),
+                        None => recorder::name_of(&self.host, &brings, bound),
+                    },
                 };
                 match lines.iter_mut().find(|(have, _)| *have == name) {
                     Some((_, chords)) => chords.push(chord.clone()),
-                    None => lines.push((name.to_string(), vec![chord.clone()])),
+                    None => lines.push((name, vec![chord.clone()])),
                 }
             }
             if place == Where::Preview {

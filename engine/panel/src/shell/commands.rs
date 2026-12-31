@@ -294,7 +294,7 @@ impl Shell {
             Some(text) => self.copy_text(text.clone(), &text, cx),
             // It has no path, and people expect what they copied before.
             None if self.many.is_empty() && self.is_the_thing() => {
-                self.start_named("copy", window, cx)
+                self.start_named(&"copy".into(), window, cx)
             }
             None => self.copy_path(cx),
         }

@@ -39,7 +39,7 @@ pub fn on_its_way(ui: &mut Ui) {
 /// Once the user went on, the end of a run is only a message.
 pub fn ends(ui: &mut Ui) {
     // Short work shows nothing.
-    ui.with(|shell, window, cx| shell.start_named("slow", window, cx));
+    ui.with(|shell, window, cx| shell.start_named(&"slow".into(), window, cx));
     assert_eq!(ui.above(), "nothing");
     ui.settle();
     assert_eq!(ui.above(), "progress");

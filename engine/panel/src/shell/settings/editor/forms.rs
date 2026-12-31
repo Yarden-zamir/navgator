@@ -5,7 +5,7 @@ use crate::shell::form::{
     plan::{on_off, Pair, Plan, Shape},
     schema::plans,
 };
-use navgator_core::{command::Bound, host::Host};
+use navgator_core::{host::Host, user};
 use serde_json::{json, Map, Value};
 
 /// How far "earlier" moves an item. Opened today counts about as much.
@@ -144,7 +144,7 @@ impl Edit {
                 }
                 if let (true, Some(id)) = (is_action, was["id"].as_str()) {
                     let keymap = config.keymap().unwrap_or_default();
-                    let chords = keymap.chords(&Bound::Action(id.to_string()));
+                    let chords = keymap.chords_that(|bound| bound.fits(user::ID, id));
                     let keys = chords.into_iter().map(|chord| json!(chord.to_string()));
                     old.insert(KEYS.to_string(), keys.collect());
                 }

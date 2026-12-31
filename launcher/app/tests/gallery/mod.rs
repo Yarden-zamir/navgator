@@ -64,7 +64,7 @@ pub fn draw(theme: &str) {
                 ui.keys("cmd-t");
                 ui.picture(&name("themes"));
                 ui.fresh();
-                ui.with(|shell, window, cx| shell.start_named("fail", window, cx));
+                ui.with(|shell, window, cx| shell.start_named(&"fail".into(), window, cx));
                 ui.settle();
                 ui.picture(&name("problem"));
                 ui.fresh();

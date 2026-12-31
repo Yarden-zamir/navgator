@@ -5,6 +5,7 @@
 use crate::{
     command::{Command, Keymap},
     item::{Icon, Item},
+    name::ActionName,
     plugin::{Action, Field, Scan},
     problem::Problem,
     product::Product,
@@ -534,7 +535,7 @@ impl Config {
     /// Look up an override for a plugin action by `plugin:id`, then by `id`.
     pub fn action_override(&self, plugin: &str, id: &str) -> Option<&ActionOverride> {
         self.action_overrides
-            .get(&format!("{plugin}:{id}"))
+            .get(ActionName::whole(plugin, id).as_str())
             .or_else(|| self.action_overrides.get(id))
     }
 
