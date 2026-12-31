@@ -14,9 +14,9 @@ You do not remember where a thing lives, so you should not have to. A repo, a pu
 
 You come here a hundred times a day, on the way to something else. Enter does what you most likely want. One key does what fits the place, and a new key needs a reason why none of the others can do it. Every control shows its key. What stands in the way, such as a clone or a worktree that is not there yet, navgator does first, and says so before. Any action can have a key or a gesture that works in every app.
 
-## 3. The kernel knows no products
+## 3. The engine knows no products
 
-The kernel knows items, links, views, actions and rules. It never says "GitHub", "agent" or "clipboard". When a feature needs something special, the general thing behind it goes into the kernel and the word stays in the plugin. The features of navgator, a program in any language and the demo in the browser use one contract. Every plugin can be off, and what is off costs nothing. A plugin can be as big as it needs to be; the logic that joins things is in the kernel.
+The engine is a list with previews, one key away, that anything can be built with. The launcher is navgator, and what the engine is tried on. The engine knows items, links, views, actions and rules. It never says "GitHub", "agent" or "clipboard". When a feature needs something special, the general thing behind it goes into the engine and the word stays in the plugin. The features of navgator, a program in any language and the demo in the browser use one contract. Every plugin can be off, and what is off costs nothing. A plugin can be as big as it needs to be; the logic that joins things is in the engine.
 
 ## 4. Never wait, never disturb
 

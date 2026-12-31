@@ -182,4 +182,4 @@ cargo build --release
 scripts/build-site.sh   # the website with the demo
 ```
 
-[AGENTS.md](AGENTS.md) has the layout and the checks, [the pillars](docs/pillars.md) why navgator is as it is, and [the specs](docs/specs/README.md) what it does. MIT license.
+`engine/` is a list with previews, one key away, that anything can be built with. `launcher/` is navgator, which is built with it. `cargo run -p navgator-panel --example bare` starts the engine alone. [AGENTS.md](AGENTS.md) has the layout and the checks, [the pillars](docs/pillars.md) why navgator is as it is, and [the specs](docs/specs/README.md) what it does. MIT license.

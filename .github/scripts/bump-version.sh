@@ -132,7 +132,7 @@ echo "Releasing ${package} ${current} -> ${next} (${level} bump over ${tag_befor
 
 set_manifest_version Cargo.toml "$next"
 # These share the version of the workspace.
-for name in navgator-cli navgator-app; do
+for name in navgator-cli navgator-app navgator-product; do
     set_lock_version Cargo.lock "$name" "$next"
 done
 

@@ -1,0 +1,15 @@
+[package]
+name = "navgator-product"
+version.workspace = true
+edition = "2021"
+description = "What navgator is, without the outside world: its defaults, presets and words"
+license = "MIT"
+repository = "https://github.com/Yarden-zamir/navgator"
+publish = false
+
+# Builds for wasm32: the demo in the browser is the same product.
+[dependencies]
+navgator-core = { path = "../../engine/core" }
+
+[dev-dependencies]
+serde_json = "1"

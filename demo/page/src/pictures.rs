@@ -1,9 +1,9 @@
 //! The logos of the made-up projects, drawn from their SVG when first seen.
 
 use gpui::SvgRenderer;
-use navgator_app::pictures::{Picture, Pictures, Shade, Subject};
 use navgator_core::item::Icon;
 use navgator_demo::page::logo;
+use navgator_panel::pictures::{Picture, Pictures, Shade, Subject};
 use std::{collections::HashMap, sync::Mutex};
 
 pub struct Logos {

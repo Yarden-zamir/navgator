@@ -7,7 +7,8 @@ use navgator_core::{
     doc::Doc,
     item::Item,
     plugin::{
-        Action, Batch, Info, Outcome, Outlook, Plugin, Scan, Sink, Step, Suggestion, Tab, Values,
+        Action, Batch, Info, Outcome, Outlook, Plugin, Reading, Scan, Sink, Step, Suggestion, Tab,
+        Values,
     },
     problem::Problem,
     query::Query,
@@ -130,7 +131,17 @@ impl Player {
 
 impl Plugin for Player {
     fn info(&self) -> Info {
-        self.sheet.info.clone()
+        let info = self.sheet.info.clone();
+        // The same words as those of the real one.
+        match info.id.as_str() {
+            "folders" => Info {
+                kinds: navgator_product::kinds(),
+                names: vec!["branch".to_string()],
+                on_request: vec!["is:dirty".to_string()],
+                ..info
+            },
+            _ => info,
+        }
     }
 
     fn scan(&self, scan: &Scan, sink: Sink<Batch>) {
@@ -158,6 +169,10 @@ impl Plugin for Player {
         let mut actions = actions(&self.sheet.actions, item);
         actions.retain(|action| self.play.offers(item, action));
         actions
+    }
+
+    fn reads(&self, text: &str) -> Option<Reading> {
+        (self.sheet.info.id == navgator_product::git::PLUGIN).then(|| navgator_product::reads(text))
     }
 
     fn creators(&self, near: Option<&Item>) -> Vec<Action> {

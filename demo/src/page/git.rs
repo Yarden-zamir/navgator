@@ -10,10 +10,11 @@ use super::{
 use crate::NOW;
 use navgator_core::{
     doc::{Block, Doc, Fact, Link, Row, Span, Tone},
-    item::{flag, kind, Item, ItemId},
-    plugin::{git, Action, Outcome, Outlook, Suggestion, Values},
+    item::{Item, ItemId},
+    plugin::{Action, Outcome, Outlook, Suggestion, Values},
     problem::Problem,
 };
+use navgator_product::{flag, git, kind};
 use std::sync::Arc;
 
 const BRANCH: &str = "\u{e725}";

@@ -1,5 +1,17 @@
 [workspace]
-members = ["app", "cli", "core", "demo", "demo/page", "local"]
+# `engine` is a list with previews that anything can be built with, and knows
+# none of it. `launcher` is navgator, which is built with it.
+members = [
+    "demo",
+    "demo/page",
+    "engine/core",
+    "engine/mac",
+    "engine/panel",
+    "launcher/app",
+    "launcher/cli",
+    "launcher/plugins",
+    "launcher/product",
+]
 resolver = "2"
 
 # The release script changes this version.
