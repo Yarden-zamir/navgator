@@ -543,3 +543,85 @@ fn a_reader_that_left_is_no_crash() {
         assert_eq!(fs::read_to_string(h.path("said")).unwrap_or_default(), "", "{args}");
     }
 }
+
+/// A picture with big square letters, as a BMP file without a library.
+fn picture(text: &str) -> Vec<u8> {
+    const LETTERS: &[(char, [u8; 7])] = &[
+        ('T', [31, 4, 4, 4, 4, 4, 4]),
+        ('I', [14, 4, 4, 4, 4, 4, 14]),
+        ('D', [30, 17, 17, 17, 17, 17, 30]),
+        ('E', [31, 16, 16, 30, 16, 16, 31]),
+        ('L', [16, 16, 16, 16, 16, 16, 31]),
+        ('N', [17, 25, 21, 19, 17, 17, 17]),
+    ];
+    const DOT: usize = 8;
+    let (wide, high) = ((text.len() * 6 + 8) * DOT, 24 * DOT);
+    let mut dots = vec![255_u8; wide * high * 4];
+    for (at, letter) in text.chars().enumerate() {
+        let (_, rows) = LETTERS.iter().find(|(one, _)| *one == letter).unwrap();
+        for y in 0..7 * DOT {
+            for x in (0..5 * DOT).filter(|x| rows[y / DOT] >> (4 - x / DOT) & 1 == 1) {
+                // The first line of the file is the lowest one.
+                let line = high - 1 - (y + 8 * DOT);
+                let dot = (line * wide + (at * 6 + 4) * DOT + x) * 4;
+                dots[dot..dot + 3].fill(0);
+            }
+        }
+    }
+    let number = |number: usize| u32::try_from(number).unwrap().to_le_bytes();
+    let mut file = b"BM".to_vec();
+    file.extend([number(54 + dots.len()), number(0), number(54), number(40)].concat());
+    file.extend([number(wide), number(high), 0x20_0001_u32.to_le_bytes()].concat());
+    file.extend([number(0), number(dots.len()), [0; 4], [0; 4], [0; 4], [0; 4]].concat());
+    file.extend(dots);
+    file
+}
+
+// spec: docs/specs/picture-text.md#8
+#[test]
+fn a_program_of_its_own_reads_a_picture() {
+    let home = Home::new();
+    let read = |content: &[u8]| {
+        let path = home.path("a.bmp");
+        fs::write(&path, content).unwrap();
+        let mut child = Command::new(env!("CARGO_BIN_EXE_navgator"))
+            .arg("--text-in-picture")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        child.stdin.take().unwrap().write_all(path.to_str().unwrap().as_bytes()).unwrap();
+        child.wait_with_output().unwrap()
+    };
+    let out = read(&picture("TIDELINE"));
+    let text = String::from_utf8_lossy(&out.stdout).to_uppercase();
+    assert!(out.status.success() && text.contains("TIDE"), "{text:?} {}", said(&out));
+    let out = read(b"no picture");
+    assert!(!out.status.success() && out.stdout.is_empty() && !said(&out).is_empty());
+}
+
+// spec: docs/specs/picture-text.md#3,7
+#[test]
+fn the_command_copies_the_text_of_a_picture_and_never_lists_it() {
+    let home = Home::new();
+    home.fake("pbcopy");
+    home.write(
+        CONFIG,
+        "[[sources]]\nplugin = \"screenshots\"\n[plugins.screenshots]\ntext = false\n",
+    );
+    home.write("Desktop/tide.bmp", picture("TIDELINE"));
+    let mark = "xattr -w com.apple.metadata:kMDItemScreenCaptureType x \"$HOME/Desktop/tide.bmp\"";
+    assert!(home.shell(mark).status().unwrap().success());
+    let id = format!("path:{}", home.path("Desktop/tide.bmp").display());
+    home.ok(&format!("run '{id}' copy-text"));
+    assert!(home.read("input").to_uppercase().contains("TIDE"), "{}", home.read("input"));
+    assert!(!home.path("user/screenshots").exists(), "it kept nothing");
+
+    // Kept by the app, and still not for others.
+    home.write(CONFIG, "[[sources]]\nplugin = \"screenshots\"\n");
+    home.ok("list");
+    let all = ["list --json", "list --tsv", &format!("show '{id}'")].map(|args| home.ok(args));
+    assert!(all.iter().all(|text| text.contains("tide.bmp")));
+    assert!(all.iter().all(|text| !text.contains("inside")), "{all:?}");
+}

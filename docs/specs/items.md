@@ -21,3 +21,4 @@ An item is one thing that the user can find: a repo, an app, a pull request, a c
 9. A worktree has the title of its pull request, unless the user gave it a name.
 10. The branch of a worktree shows only when the name of its folder does not tell it.
 11. What a rule says about an item gives way to what the user said about the item itself.
+12. The words inside of an item (`inside`), such as those in a picture, are only in memory: no cache, no output and no message has them. A plugin brings them again with each look.

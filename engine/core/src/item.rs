@@ -133,6 +133,40 @@ pub struct State {
     pub text: String,
 }
 
+/// Words that are in a thing, such as those in a picture. They can be private,
+/// so they only are in memory: no list on the disk, no output and no message
+/// has them.
+#[derive(Clone, PartialEq, Eq)]
+pub struct Inside {
+    text: Arc<str>,
+    says: &'static str,
+}
+
+impl Inside {
+    /// `says` tells on a line that the search found something in here.
+    pub fn new(text: &str, says: &'static str) -> Self {
+        Self { text: text.into(), says }
+    }
+
+    pub fn text(&self) -> &str {
+        &self.text
+    }
+
+    pub fn says(&self) -> &'static str {
+        self.says
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.text.is_empty()
+    }
+}
+
+impl fmt::Debug for Inside {
+    fn fmt(&self, out: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(out, "{} bytes", self.text.len())
+    }
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct Item {
     pub id: ItemId,
@@ -197,6 +231,9 @@ pub struct Item {
     /// search, in a preview and inside of what it hangs on.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub aside: bool,
+    /// Words that a search finds and nobody else hears of.
+    #[serde(skip)]
+    pub inside: Option<Inside>,
     /// The sources that brought it. The host fills this and `above` in.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub sources: Vec<String>,
@@ -255,6 +292,7 @@ impl Item {
         fill(&mut self.site, &other.site);
         fill(&mut self.created, &other.created);
         fill(&mut self.state, &other.state);
+        fill(&mut self.inside, &other.inside);
         // One source that wants it in the list is enough.
         self.aside &= other.aside;
         self.part |= other.part;
@@ -287,6 +325,17 @@ pub(crate) fn add_new(all: &mut Vec<String>, more: &[String]) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // spec: docs/specs/items.md#12
+    #[test]
+    fn what_is_inside_leaves_the_memory_in_no_way() {
+        let mut item = Item::new(ItemId::new("x"), "picture", "reef");
+        item.inside = Some(Inside::new("a lantern", "In the picture"));
+        let text = serde_json::to_string(&item).expect("it is JSON");
+        assert!(!format!("{text} {item:?}").contains("lantern"));
+        let back = serde_json::from_str::<Item>(&text).expect("an item");
+        assert_eq!(back.inside, None);
+    }
 
     // spec: docs/specs/items.md#10
     #[test]

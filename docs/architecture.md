@@ -41,7 +41,7 @@ When a feature needs something that these cannot say, make one of them more gene
 | `launcher/cli` | `navgator` | `core`, `mac`, `plugins`, `product` |
 | `demo/` | made-up projects for the tests and the page | `core`, `panel`, `product` |
 
-`engine/core/tests/specs.rs` fails when the engine needs the launcher or says a word of it, when the panel names a plugin, or when a plugin uses another one. What plugins share is in `engine/mac` (`access` for other apps, `run` for programs, `strike` for keys and clicks, `hear` for what the user presses, `layout` for what a key writes, `address`, `icons`, `paths`) or a module of its own in `launcher/plugins` (`git` for reading repos, `spotlight`).
+`engine/core/tests/specs.rs` fails when the engine needs the launcher or says a word of it, when the panel names a plugin, or when a plugin uses another one. What plugins share is in `engine/mac` (`access` for other apps, `run` for programs, `strike` for keys and clicks, `hear` for what the user presses, `layout` for what a key writes, `address`, `icons`, `paths`) or a module of its own in `launcher/plugins` (`git` for reading repos, `spotlight`, `picture_text` for OCR).
 
 ## Rules for the code
 

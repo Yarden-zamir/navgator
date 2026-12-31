@@ -8,6 +8,7 @@
 use crate::{
     awake::Awake,
     paths,
+    picture_text::{self, Texts, Wanted},
     tools::{hands, plain, unknown},
 };
 use navgator_core::{
@@ -21,10 +22,15 @@ use navgator_core::{
 use navgator_product::{flag, kind};
 use objc2::{rc::autoreleasepool, AnyThread};
 use objc2_foundation::{NSString, NSUserDefaults};
+use schemars::JsonSchema;
+use serde::Deserialize;
+use serde_json::{json, Value};
 use std::{
     cmp::Reverse,
     ffi::{CStr, CString},
-    fs, io,
+    fs,
+    hash::{DefaultHasher, Hash, Hasher},
+    io,
     os::unix::{ffi::OsStrExt, fs::MetadataExt},
     path::{Path, PathBuf},
     sync::{Arc, Mutex},
@@ -46,11 +52,59 @@ const IS_SHOT: &CStr = c"com.apple.metadata:kMDItemIsScreenCapture";
 /// On pictures and recordings: a window, a part or all of a screen.
 const HOW: &CStr = c"com.apple.metadata:kMDItemScreenCaptureType";
 
-#[derive(Default)]
+#[derive(Clone, Debug, PartialEq, Deserialize, JsonSchema)]
+#[serde(default, deny_unknown_fields)]
+struct Settings {
+    #[schemars(title = "Find screenshots by the text in them (OCR)")]
+    text: bool,
+}
+
+impl Default for Settings {
+    fn default() -> Self {
+        Self { text: true }
+    }
+}
+
 pub struct Screenshots {
     /// Of the last scan. `None` when it failed.
     last: Arc<Mutex<Option<Vec<Item>>>>,
     awake: Awake,
+    settings: Mutex<Settings>,
+    texts: Arc<Texts>,
+}
+
+impl Screenshots {
+    /// `user` is the folder for what is private.
+    pub fn new(user: &Path) -> Self {
+        Self {
+            last: Arc::default(),
+            awake: Awake::default(),
+            settings: Mutex::default(),
+            texts: Texts::new(user.join(ID)),
+        }
+    }
+
+    /// Give each picture its words, and have the others read.
+    fn with_text(&self, mut items: Vec<Item>) -> Vec<Item> {
+        if !self.settings.held().text {
+            return items;
+        }
+        let mut wanted = Vec::new();
+        for item in items.iter_mut().filter(|item| item.kind == SHOT) {
+            let (Some(path), key) = (&item.path, key(item)) else { continue };
+            item.inside = self.texts.get(&key);
+            wanted.push(Wanted { key, path: PathBuf::from(path) });
+        }
+        self.texts.want(wanted);
+        items
+    }
+}
+
+/// Another one as soon as something else can be in the picture.
+fn key(item: &Item) -> String {
+    let mut hash = DefaultHasher::new();
+    (&item.path, item.changed, item.created, item.fact("size")).hash(&mut hash);
+    format!("{:016x}", hash.finish())
 }
 
 /// Where macOS puts them: the folder that the user chose, else the Desktop.
@@ -117,7 +171,8 @@ fn item(path: &Path) -> Option<Item> {
         format!("{name}/")
     });
     item.about = Some(format!("in {}", path.parent().map(paths::show).unwrap_or_default()));
-    let facts = [("ext", end.as_str()), ("what", what), ("holds", words)];
+    let size = about.len().to_string();
+    let facts = [("ext", end.as_str()), ("what", what), ("holds", words), ("size", &size)];
     item.facts.extend(facts.map(|(key, value)| (key.to_string(), value.to_string())));
     Some(item)
 }
@@ -154,12 +209,19 @@ impl Eye {
 
 impl Plugin for Screenshots {
     fn info(&self) -> Info {
+        let mut settings = json!(schemars::schema_for!(Settings));
+        picture_text::explain(
+            &mut settings,
+            self.texts.folder(),
+            "each of the last 200 screenshots",
+        );
         Info {
             id: ID.to_string(),
             name: "Screenshots".to_string(),
             about: "Your last screenshots and screen recordings, to see and paste".to_string(),
             icon: Icon::glyph("\u{f030}"),
             source: plain(),
+            settings: Some(settings),
             kinds: vec![
                 Kind::new(SHOT, "Screenshot", "\u{f030}").itself(),
                 Kind::new(RECORDING, "Screen recording", "\u{f03d}").itself(),
@@ -168,7 +230,19 @@ impl Plugin for Screenshots {
         }
     }
 
+    fn configure(&self, settings: &Value) -> Result<(), Problem> {
+        let settings = serde_json::from_value::<Option<Settings>>(settings.clone())
+            .map_err(|error| Problem::new("[plugins.screenshots] is wrong").because(error))?
+            .unwrap_or_default();
+        if !settings.text {
+            self.texts.forget();
+        }
+        *self.settings.held() = settings;
+        Ok(())
+    }
+
     fn follow(&self, news: News) {
+        self.texts.follow("navgator-text", news.clone());
         let (last, mut eye) = (Arc::clone(&self.last), Eye::default());
         let differs = move |first| eye.differs(place(), first, &last);
         self.awake.follow("navgator-screenshots", news, Some(BEAT), differs);
@@ -176,6 +250,7 @@ impl Plugin for Screenshots {
 
     fn shown(&self) {
         self.awake.shown();
+        self.texts.ring();
     }
 
     fn scan(&self, scan: &Scan, sink: Sink<Batch>) {
@@ -192,6 +267,7 @@ impl Plugin for Screenshots {
             let mut shelf = Item::new(ItemId::new(SHELF), kind::SHELF, "Screenshots");
             shelf.icon = Icon::glyph("\u{f030}");
             shelf.about = Some(format!("In {}", paths::show(&folder)));
+            let items = self.with_text(items);
             sink.put(Batch::Put(std::iter::once(shelf).chain(items).collect()));
             sink.put(Batch::Complete);
         }));
@@ -207,6 +283,9 @@ impl Plugin for Screenshots {
             let label = "Paste the picture without its file";
             actions.push(Action::new("picture", label, "\u{f03e}").rank(990));
         }
+        if item.kind == SHOT {
+            actions.push(picture_text::copy_action(985));
+        }
         actions.push(Action::new("open", "Open", "\u{f08e}").rank(980));
         actions
     }
@@ -217,6 +296,10 @@ impl Plugin for Screenshots {
             true => Ok(path),
             false => Err(Problem::new("It is not there any more").because(path)),
         });
+        if action == picture_text::COPY {
+            let text = there.and_then(|path| picture_text::copy(path.as_ref(), &sink.cancel));
+            return sink.finish(text);
+        }
         let effect = there.and_then(|path| match action {
             "paste" | "copy" => {
                 Ok(Effect::Hand { what: Hand::Files(vec![path]), paste: action == "paste" })
@@ -313,7 +396,7 @@ mod tests {
         let path = put(folder.path(), "tide.png", 1, Some((IS_SHOT, TRUE)));
         let file = path.to_string_lossy().into_owned();
         let shot = item(&path).expect("a screenshot");
-        let plugin = Screenshots::default();
+        let plugin = Screenshots::new(&folder.path().join("user"));
         let effect = |id: &str| {
             let (send, steps) = std::sync::mpsc::channel();
             let sink = Sink::new(Default::default(), move |event| {
@@ -326,7 +409,7 @@ mod tests {
             }
         };
         let ids = plugin.actions(&shot).into_iter().map(|action| action.id).collect::<Vec<_>>();
-        assert_eq!(ids, ["paste", "copy", "picture", "open"]);
+        assert_eq!(ids, ["paste", "copy", "picture", "copy-text", "open"]);
         let files = |paste| Some(Effect::Hand { what: Hand::Files(vec![file.clone()]), paste });
         assert_eq!(effect("paste"), files(true));
         assert_eq!(effect("copy"), files(false));
@@ -337,7 +420,7 @@ mod tests {
         assert_eq!(effect("paste"), None, "it is gone");
         let film = put(folder.path(), "reef.mov", 1, Some((HOW, b"bplist00")));
         let film = plugin.actions(&item(&film).expect("a recording"));
-        assert!(film.iter().all(|action| action.id != "picture"));
+        assert!(film.iter().all(|one| !["picture", picture_text::COPY].contains(&one.id.as_str())));
     }
 
     // spec: docs/specs/screenshots.md#7
@@ -352,6 +435,27 @@ mod tests {
         let catalog = catalog::build(all, &Default::default(), &[], 0);
         let [entry] = &catalog.entries[..] else { panic!("one item") };
         assert_eq!((entry.item.kind.as_str(), entry.item.sources.len()), (SHOT, 2));
+    }
+
+    // spec: docs/specs/screenshots.md#8,9
+    #[test]
+    fn the_text_is_kept_until_the_user_does_not_want_it() {
+        let folder = tempfile::tempdir().expect("a folder");
+        let shot = item(&put(folder.path(), "tide.png", 1, Some((IS_SHOT, TRUE)))).expect("one");
+        let film = item(&put(folder.path(), "reef.mov", 1, Some((HOW, b"bplist00")))).expect("one");
+        let plugin = Screenshots::new(folder.path());
+        plugin.configure(&Value::Null).expect("valid");
+        let own = folder.path().join(ID);
+        fs::create_dir(&own).expect("a folder");
+        for item in [&shot, &film] {
+            fs::write(own.join(format!("{}.txt", key(item))), "a lantern").expect("written");
+        }
+        let items = plugin.with_text(vec![shot.clone(), film]);
+        assert_eq!(items[0].inside.as_ref().expect("its words").text(), "a lantern");
+        assert_eq!(items[1].inside, None, "nobody reads a film");
+        plugin.configure(&json!({ "text": false })).expect("valid");
+        assert_eq!(fs::read_dir(own).expect("a folder").count(), 0);
+        assert_eq!(plugin.with_text(vec![shot])[0].inside, None);
     }
 
     // spec: docs/specs/screenshots.md#6

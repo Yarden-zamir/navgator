@@ -27,6 +27,7 @@ fn every_built_in_schema_has_its_fields() {
             "clipboard days: number",
             "clipboard most: number",
             "clipboard pictures: number",
+            "clipboard text: one of 2",
             "dock css: text",
             "dock duration: number",
             "dock popup: one of 2",
@@ -58,6 +59,7 @@ fn every_built_in_schema_has_its_fields() {
             "keys theme: one of 3",
             "keys unshared: one of 2",
             "notes folder: text",
+            "screenshots text: one of 2",
             "snippets folder: text",
             "windows gap: number",
         ]
