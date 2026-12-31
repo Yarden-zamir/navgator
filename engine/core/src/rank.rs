@@ -222,7 +222,7 @@ fn base(entry: &Entry, now: i64) -> i32 {
     let item = &entry.item;
     // Half as much after so many days.
     let recent = |time: Option<i64>, most: f32, half: f32| {
-        let days = time.map(|time| (now - time).max(0) as f32 / 86_400.0);
+        let days = time.map(|time| now.saturating_sub(time).max(0) as f32 / 86_400.0);
         days.map_or(0, |days| (most * 0.5_f32.powf(days / half)).round() as i32)
     };
     // To open an item here counts more for a while than a change of its files.
@@ -629,6 +629,18 @@ mod tests {
         }
         let found = find("bul", "\u{130}stanbul", Fit::Run).expect("the end of it");
         assert_eq!(found.hits[0], 6..9, "bytes, not letters");
+    }
+
+    /// A plugin can send any number.
+    #[test]
+    fn a_time_at_the_end_of_all_numbers_is_very_old_or_new() {
+        let score = |changed| {
+            let mut item = Item::new(ItemId::new("x:reef"), "repo", "tidepool");
+            item.changed = changed;
+            base(&Entry { item, ..Entry::default() }, 1_000_000)
+        };
+        assert_eq!(score(Some(i64::MIN)), score(None));
+        assert_eq!(score(Some(i64::MAX)), score(Some(1_000_000)));
     }
 
     // spec: docs/specs/search.md#5

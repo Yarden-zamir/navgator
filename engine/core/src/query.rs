@@ -129,8 +129,8 @@ impl Test {
         };
         // `changed:<7d`: the change is less than seven days old.
         time.zip(seconds(&values[0])).is_some_and(|(time, age)| match op {
-            Op::More => now - time > age,
-            _ => now - time < age,
+            Op::More => now.saturating_sub(time) > age,
+            _ => now.saturating_sub(time) < age,
         })
     }
 }
@@ -370,5 +370,14 @@ mod tests {
         }
         let query = Query::parse("tide #maps !x \"y z\"");
         assert_eq!(query.words().collect::<Vec<_>>(), ["tide", "y z"]);
+    }
+
+    /// A plugin can send any number.
+    #[test]
+    fn a_time_at_the_end_of_all_numbers_is_old() {
+        let mut item = Item::new(ItemId::new("x:reef"), "repo", "tidepool");
+        item.changed = Some(i64::MIN);
+        assert!(Query::parse("changed:>7d").matches(&item, 1_000_000));
+        assert!(!Query::parse("changed:<7d").matches(&item, 1_000_000));
     }
 }
