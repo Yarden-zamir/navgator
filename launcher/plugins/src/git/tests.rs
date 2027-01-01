@@ -29,7 +29,7 @@ fn each_kind_of_repo_has_its_facts_actions_and_preview() {
     let desk = Desk::new();
     let clone = desk.clone_of("acorn/tidepool");
     let bare = desk.container_of("acorn/lantern");
-    desk.sh(".", "git init -qb main --bare naked.git; git init -qb start empty
+    desk.sh(".", "git init -qb deep --bare naked.git; git init -qb start empty
         git init -qb start --ref-format=reftable table; mkdir -p hollow/.git lost
         echo 'gitdir: /no/such/place' >lost/.git
         cd code/acorn/tidepool; git worktree add -qb fix ../fix; git checkout -qb mine-too; save theirs; git checkout -q main; git config status.showUntrackedFiles no
@@ -87,12 +87,12 @@ fn each_kind_of_repo_has_its_facts_actions_and_preview() {
     let folder = item(&desk.path("code"), kind::FOLDER);
     assert!(Git::default().actions(&folder).is_empty() && Git::default().tabs(&folder).is_empty());
 
-    for (path, layout, name, main) in [
-        (clone.clone(), Layout::Clone, "tidepool", "main"),
-        (clone.join("lib"), Layout::Clone, "lib", "main"),
-        (bare, Layout::Container, "lantern", "main"),
-        (desk.path("naked.git"), Layout::Bare, "naked", "main"),
-        (desk.path("table"), Layout::Clone, "table", "start"),
+    for (path, layout, name, main, sure) in [
+        (clone.clone(), Layout::Clone, "tidepool", "main", true),
+        (clone.join("lib"), Layout::Clone, "lib", "main", true),
+        (bare, Layout::Container, "lantern", "main", true),
+        (desk.path("naked.git"), Layout::Bare, "naked", "deep", true),
+        (desk.path("table"), Layout::Clone, "table", "start", false),
     ] {
         if name == "table" {
             desk.sh(&path, "save one");
@@ -101,6 +101,8 @@ fn each_kind_of_repo_has_its_facts_actions_and_preview() {
         assert_eq!((repo.layout, &repo.root, &*repo.name()), (layout, &path, name));
         assert_eq!(Repo::of(&repo.common).expect("readable").root, path);
         assert_eq!(repo.default_branch().as_deref(), Some(main), "{name}");
+        // In a clone without a word from its remote, HEAD is only what someone works on.
+        assert_eq!((repo.is_default(main), repo.is_default("other")), (sure, false), "{name}");
         let loose = repo.refs("refs/");
         desk.sh(&repo.common, "git --git-dir . pack-refs --all");
         assert_eq!(repo.refs("refs/"), loose, "{name}");

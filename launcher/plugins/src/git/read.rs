@@ -604,6 +604,13 @@ mod tests {
     use super::*;
 
     #[test]
+    fn only_a_whole_id_says_what_a_head_is_on() {
+        let id = |letter: &str, count: usize| Head::Detached(letter.repeat(count)).is_known();
+        assert!(id("a", 40) && id("1", 64) && id("01", 20));
+        assert!(!id("a", 39) && !id("0", 40) && !id("g", 40) && !id("0g", 20) && !id("", 1));
+    }
+
+    #[test]
     fn config_files_have_comments_quotes_and_odd_names() {
         let text = "[core]\n\tbare = true ; yes\n[Remote \"a \\\"b\\\" ]\"]\n\
                     url = \"x # y\" # z\n  URL = second\n[branch \"feat/#1\"]\nremote = a\n\

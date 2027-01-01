@@ -148,6 +148,11 @@ fn a_removal_names_what_is_only_here_and_asks_for_exactly_that() {
         ("git worktree lock --reason mine .", "locked it: mine", "git worktree unlock ."),
         ("git worktree lock .", "locked it: without a reason", "git worktree unlock ."),
         (
+            "git worktree lock .; chmod 0 $(git rev-parse --git-dir)/locked",
+            "locked it: without a reason",
+            "chmod 600 $(git rev-parse --git-dir)/locked; git worktree unlock .",
+        ),
+        (
             "git worktree add -q -b agent target/agent",
             "target/agent",
             "git worktree remove target/agent",
@@ -173,6 +178,7 @@ fn a_removal_names_what_is_only_here_and_asks_for_exactly_that() {
     desk.sh(&other, "echo >.env");
     desk.sh(&tree, "echo >.env; ln -s .. link; git update-index --skip-worktree file.txt README.md; rm README.md");
     let mut yes = stays(&tree, &none, ".env").expect("a question");
+    assert_eq!(yes[IGNORED], ".env", "what a link leads to stays");
     assert_eq!(stays(&other, &yes, "another worktree"), None);
     yes.remove(WORKTREE);
     assert_eq!(stays(&other, &yes, "another worktree"), None, "a yes for nothing in particular");
@@ -274,6 +280,8 @@ fn only_a_worktree_that_is_lost_for_sure_is_forgotten() {
     assert!(fix.id == "prune" && fix.confirm.is_some_and(|text| text.contains("1 worktree ")));
     assert_eq!(prune(&repo(&path)).expect("pruned").say, "Forgot 1 worktree.");
     assert_eq!(desk.sh(&path, "ls .git/worktrees"), "bad\nfar\nlocked");
+    let bad = path.join(".git/worktrees/bad");
+    kept::keep(&repo(&path), &[bad]).expect_err("nobody knows what it was on");
     place("lost").expect("now it works");
     assert_eq!(desk.sh(&path, "mv ../away ../disk; cd ../disk/far; git status -s"), "A  staged");
 }
@@ -389,6 +397,8 @@ fn a_branch_follows_its_remote_and_never_at_the_price_of_work_here() {
         (PULL, "last", "save mine", "already open. It differs", "mine"),
         ("main", "anew", "", "It differs", "mine"),
         ("", "", "git reset -q --hard HEAD~1", "follows", "anew"),
+        ("main", "found", "git bisect start -q; git checkout -q --detach", "goes on there", "anew"),
+        ("", "", "git bisect reset 2>&1", "follows", "found"),
         // A rebase with a conflict, also when no file has changes right now.
         (
             PULL,
