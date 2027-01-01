@@ -1790,10 +1790,15 @@ pub fn picks_a_search(_: &mut Ui) {
     pick(&mut page, "Archived");
     assert_eq!(text(&mut page), "is:archived ");
     assert_eq!(page.form(|form| form.matches.as_ref().unwrap().count), 2);
-    for name in ["Not…", "Changed", "Changed in the last 7 days"] {
+    for name in ["Not…", "Changed", "Not changed in the last 7 days"] {
+        if name.starts_with("Not changed") {
+            assert!(labels(&mut page).iter().all(|(_, about)| about.contains(" item")));
+        }
         pick(&mut page, name);
     }
     assert_eq!(text(&mut page), "is:archived !changed:<7d ");
+    let all = labels(&mut page);
+    assert!(all.iter().any(|(label, about)| label == "Kind" && !about.is_empty()), "{all:?}");
     page.shot("settings-search-picked");
     // Out with the first part: the rest stays as it was.
     page.update(|page, window, cx| {

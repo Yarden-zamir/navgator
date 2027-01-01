@@ -304,7 +304,7 @@ fn suggestions(fields: &Fields, hear: &Hear, ui: &Ui) -> Option<AnyElement> {
     });
     let rows = div()
         .id("suggestions")
-        .max_h(rems(ui.size.row * 7.))
+        .max_h(rems(ui.size.row * 7.5))
         .overflow_y_scroll()
         .track_scroll(&list.scroll)
         .bg(palette.surface)

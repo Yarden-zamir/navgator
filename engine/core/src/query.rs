@@ -202,7 +202,11 @@ impl Term {
                     (Key::Time(time), Op::More) => {
                         format!("{} over {} ago", time.word(), age(&value))
                     }
-                    (Key::Time(time), _) => format!("{} in the last {}", time.word(), age(&value)),
+                    (Key::Time(time), _) => {
+                        let age = age(&value);
+                        let age = age.strip_prefix("1 ").unwrap_or(&age);
+                        format!("{} in the last {age}", time.word())
+                    }
                     (key, Op::Is) => format!("{key} {value}"),
                     (key, Op::Less) => format!("{key} below {value}"),
                     (key, Op::More) => format!("{key} above {value}"),

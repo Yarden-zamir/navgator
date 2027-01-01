@@ -1,7 +1,7 @@
 //! What can follow in a field, and what the lookup of an item answers.
 
 use super::{Edit, Editor};
-use crate::shell::form::{plan::Shape, VALUES};
+use crate::shell::form::{plan::Shape, words::count, VALUES};
 use gpui::Context;
 use navgator_core::{
     catalog::Hidden,
@@ -139,7 +139,7 @@ impl Editor {
 /// Ways to go on with a search: what it can ask about, then the values that
 /// there are. The value is the whole new text.
 fn complete(host: &Host, text: &str, cursor: usize) -> Vec<Suggestion> {
-    let catalog = host.catalog();
+    let (catalog, now) = (host.catalog(), host.world().now());
     let (before, after) = text.split_at(text.floor_char_boundary(cursor));
     let options = list::complete(&catalog, text, cursor);
     let whole = options.iter().any(|one| one.text == text[one.range.clone()]);
@@ -157,8 +157,14 @@ fn complete(host: &Host, text: &str, cursor: usize) -> Vec<Suggestion> {
     let options = options.into_iter().map(|one| {
         let mut value = text.to_string();
         value.replace_range(one.range, &format!("{} ", one.text));
-        let told = query::told(&one.text).pop().map_or(one.text, |(_, told)| told);
-        let about = if told == one.about { String::new() } else { one.about };
+        let told = query::told(&one.text).pop().map_or_else(|| one.text.clone(), |(_, told)| told);
+        // No item says such a time, so they are counted.
+        let about = if told == one.about {
+            let fits = list::rule_matches(&catalog, &one.text.as_str().into(), now, 0);
+            count(fits.count, "item")
+        } else {
+            one.about
+        };
         Suggestion::new(value).label(told).about(about)
     });
     options.collect()

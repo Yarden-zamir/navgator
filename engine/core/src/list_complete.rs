@@ -66,7 +66,10 @@ pub fn starts(catalog: &Catalog) -> Vec<Start> {
     let all = all.filter_map(|(text, name)| {
         let values = complete(catalog, &text, text.len()).into_iter().take(3);
         let values = values.map(|one| one.text[text.len()..].replace('"', ""));
-        let such = values.collect::<Vec<_>>().join(", ");
+        let such = match text.as_str() {
+            "changed:" => "in the last day, over a year ago".to_string(),
+            _ => values.collect::<Vec<_>>().join(", "),
+        };
         let name = name[..1].to_uppercase() + &name[1..];
         (!such.is_empty()).then_some(Start { text, name, such })
     });
@@ -215,13 +218,18 @@ mod tests {
         let items = [repo("tide", "Rust"), repo("reef", "Go")];
         let catalog = build(items.iter().map(|item| ("code", item)), &Marks::new(), &[], 0);
         let all = starts(&catalog).into_iter().map(|one| format!("{}={}", one.name, one.such));
-        let want = ["Kind=repo", "Source=code", "Changed=<1d, <7d, <30d", "Lang=Go, Rust"];
+        let want = [
+            "Kind=repo",
+            "Source=code",
+            "Changed=in the last day, over a year ago",
+            "Lang=Go, Rust",
+        ];
         assert_eq!(all.collect::<Vec<_>>(), want, "nothing that no item has");
         let text = "!is:archived lang:rust|go changed:>90d opened:<1w #maps stars:>5 tide";
         let told = query::told(text).into_iter().map(|(_, told)| told).collect::<Vec<_>>();
         assert_eq!(
             told.join(", "),
-            "Not archived, Lang: rust or go, Changed over 90 days ago, Opened in the last 1 week, \
+            "Not archived, Lang: rust or go, Changed over 90 days ago, Opened in the last week, \
              Tag maps, Stars: above 5, Says “tide”"
         );
     }
