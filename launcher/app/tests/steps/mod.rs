@@ -111,7 +111,7 @@ pub const STEPS: &[Step] = &[
     ),
     ("an own action can be edited while it is hidden", actions::edits_a_hidden_one),
     ("both action editors change one thing and keep the rest", actions::editors_keep_the_rest),
-    ("down goes past the suggestions, tab through the kinds", forms::past_the_suggestions),
+    ("down goes past the suggestions, and tab to the next field", forms::past_the_suggestions),
     ("a key of the config runs an action", actions::own_key),
     // spec: docs/specs/actions.md#6
     ("an action hands over to another one", actions::hand_over),
@@ -176,6 +176,13 @@ pub const STEPS: &[Step] = &[
     ("the create sheet understands input and Tab keeps text", forms::smart_input),
     // spec: docs/specs/forms.md#4
     ("fields come and go with a choice, and each kind keeps them", forms::dependent_field),
+    // spec: docs/specs/keys.md#14,15
+    // spec: docs/specs/forms.md#10
+    ("a key means the same on the page and in a form", settings::one_meaning),
+    // spec: docs/specs/keys.md#1,15
+    ("every button of a dialog and a menu has a way by keyboard", forms::every_button),
+    // spec: docs/specs/settings.md#24
+    ("a setting says what it does, and how once it counts", settings::says_how),
     // spec: docs/specs/forms.md#9
     ("each field shows that it has the keyboard", forms::shows_the_keyboard),
     // spec: docs/specs/forms.md#3

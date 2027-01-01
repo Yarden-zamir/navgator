@@ -55,6 +55,35 @@ pub fn place(place: Where) -> &'static str {
 
 /// Where a key counts in a form and in the settings, the inner place first.
 pub const IN_FORMS: &[Where] = &[Where::Form, Where::Always];
+/// The command of a key. The first place that knows it wins.
+pub fn command_at(places: &[Where], chords: &[Chord], cx: &App) -> Option<Command> {
+    let keymap = &Ui::get(cx).keymap;
+    places.iter().find_map(|place| {
+        chords.iter().find_map(|chord| match keymap.find(*place, chord) {
+            Some(Bound::Command(command)) if command.place() == *place => Some(*command),
+            _ => None,
+        })
+    })
+}
+
+/// The same in a form, where some keys of the settings and the list work too.
+pub fn command_in_form(chords: &[Chord], cx: &App) -> Option<Command> {
+    command_at(IN_FORMS, chords, cx).or_else(|| {
+        let more = command_at(&[Where::Settings, Where::Menu, Where::List], chords, cx)?;
+        matches!(
+            more,
+            Command::Less
+                | Command::More
+                | Command::Press
+                | Command::First
+                | Command::Last
+                | Command::PageUp
+                | Command::PageDown
+        )
+        .then_some(more)
+    })
+}
+
 pub const IN_SETTINGS: &[Where] = &[Where::Settings, Where::Menu, Where::Always];
 
 /// Where the owner has the key, and what becomes of it when `mine` gets it.

@@ -21,7 +21,7 @@ mod theme_tile;
 mod toast;
 
 pub use button::{Button, Kind};
-pub use controls::{click, held_key, segments, stepper, switch};
+pub use controls::{click, held_key, ring, segments, stepper, switch};
 pub use dialog::{close, scrim, Dialog};
 pub use eyes::{Eyes, Mood, Sight};
 pub use face::{calls, face};
@@ -31,7 +31,7 @@ pub use keycap::{keycap, tip};
 pub use menu::{menu, MenuRow, ROW};
 pub use pane::pane;
 pub use problem::problem_card;
-pub use row::{mark, row, still_row};
+pub use row::{into_sight, mark, row, still_row};
 pub use spinner::spinner;
 pub use tabs::{Drop, TabDrag, TabMoves, TabState, TabStrip, TabView};
 pub use tag::tag;

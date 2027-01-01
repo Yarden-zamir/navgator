@@ -12,20 +12,14 @@ pub(super) use draft::{Draft, WAITS};
 use forms::TRY;
 pub(super) use save::remove;
 
-use super::{
-    keymap::PluginKey,
-    keys::{command_at, Took},
-    known::Shared,
-    trial::Trial,
-    SettingsEvent,
-};
+use super::{keymap::PluginKey, keys::Took, known::Shared, trial::Trial, SettingsEvent};
 use crate::{
     later::Later,
     shell::form::{
         fields::Fields,
         filled::Filled,
         plan::{Plan, Shape},
-        recorder::{self, Ask, Heard},
+        recorder::{self, command_at, Ask, Heard},
     },
 };
 use gpui::{App, Context, Entity, EventEmitter, ScrollHandle, Task, Window};
@@ -276,7 +270,7 @@ impl Editor {
         cx: &mut Context<Self>,
     ) -> Took {
         cx.notify();
-        let command = command_at(recorder::IN_FORMS, chords, cx);
+        let command = recorder::command_in_form(chords, cx);
         match (&self.fields.asks, command) {
             (Some(Ask::Press), _) => self.record(chords, cx),
             (Some(Ask::Taken(_)), _) => match recorder::answer(command) {

@@ -31,7 +31,7 @@ use gpui::{
 use gpui_component::input::{InputEvent, InputState};
 use keymap::Recording;
 use navgator_core::{
-    command::Chord,
+    command::{Chord, Command},
     config::{
         change::{entries, is_same, Now},
         Config,
@@ -41,9 +41,9 @@ use navgator_core::{
     plugin::Effect,
     problem::Problem,
 };
-use parts::{act, entry_key, Entry, Parts};
+use parts::{act, does, entry_key, Entry, Parts};
 use serde_json::Value;
-use std::sync::Arc;
+use std::{cell::Cell, rc::Rc, sync::Arc};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Section {
@@ -148,6 +148,10 @@ pub struct Page {
     /// The user pressed once on something that cannot be undone.
     sure: bool,
     later: Later<Self>,
+    /// The row under the mouse.
+    pub over: Option<usize>,
+    /// The form that just opened may be out of sight.
+    bring: Rc<Cell<bool>>,
     scroll: ScrollHandle,
     pub sidebar: ScrollHandle,
     /// Has the keyboard while no text field needs it.
@@ -206,6 +210,8 @@ impl Page {
             layouts: None,
             sure: false,
             later: Later::new(cx),
+            over: None,
+            bring: Rc::default(),
             scroll: ScrollHandle::new(),
             sidebar: ScrollHandle::new(),
             root: cx.focus_handle(),
@@ -320,6 +326,13 @@ impl Page {
         }
         if found.all.is_empty() {
             found.note("No setting has these words. The config file may know more.");
+            let clear = Rc::new(|page: &mut Self, window: &mut Window, cx: &mut Context<Self>| {
+                page.clear_search(window, cx);
+                page.start_over(cx);
+            });
+            found.row(Row::new("found.clear", "All settings").button("Clear the search", clear));
+            let file = does(Command::OpenConfig);
+            found.row(Row::new("found.file", "Config file").button("Open it", file));
         }
         found
     }
@@ -557,8 +570,11 @@ impl Page {
             editor.add_keys(window, cx);
         });
         cx.subscribe_in(&editor, window, Self::on_editor).detach();
+        // The line below the rows says how the field with the keyboard works.
+        editor.update(cx, |editor, _| editor.fields.brief = true);
+        cx.observe(&editor, |_, _, cx| cx.notify()).detach();
         self.editor = Some(editor);
-        self.scroll.scroll_to_item(self.at);
+        self.bring.set(true);
         cx.notify();
     }
 

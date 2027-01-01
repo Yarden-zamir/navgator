@@ -51,7 +51,7 @@ impl Render for Editor {
                 div().small(&ui).text_color(ui.palette.accent).child(text)
             }))
             .children(fields)
-            .children(self.problem.as_ref().map(|one| problem_card(one, None, None, &ui)))
+            .children(self.problem.as_ref().map(|one| problem_card(one, None, None, None, &ui)))
             .children(self.has_buttons.then(|| self.buttons(&cx.entity(), cx)))
     }
 }
@@ -70,7 +70,8 @@ fn finding(sign: AnyElement, text: String, more: String, ui: &Ui) -> AnyElement 
         .flex()
         .gap(rems(0.5))
         .rounded(palette.corner())
-        .bg(palette.raised)
+        .border_1()
+        .border_color(palette.hairline)
         .child(sign)
         .child(texts)
         .into_any_element()
@@ -96,7 +97,7 @@ impl Editor {
         let all = div()
             .down(0.4)
             .children(found.then(|| finding(sign, trial.found(), more, ui)))
-            .children(problem.map(|problem| problem_card(problem, None, None, ui)));
+            .children(problem.map(|problem| problem_card(problem, None, None, None, ui)));
         Some(all.into_any_element())
     }
 

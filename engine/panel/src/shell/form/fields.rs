@@ -8,11 +8,12 @@ use super::{
     plan::{is_switch, Plan, Shape},
     recorder::{Ask, IN_FORMS},
     suggest::Suggestions,
-    words::{join_list, join_words, split_list, split_words},
+    words::{join_list, join_words, plain, split_list, split_words},
 };
 use crate::components::input;
 use gpui::{
-    prelude::*, App, Context, Entity, EntityId, ScrollHandle, SharedString, Subscription, Window,
+    prelude::*, px, App, Context, Entity, EntityId, ScrollHandle, SharedString, Subscription,
+    Window,
 };
 use gpui_component::input::{InputEvent, InputState};
 use navgator_core::{
@@ -30,6 +31,8 @@ pub struct Field {
     pub value: Value,
     /// The choice that the arrow keys are at, for `Many`.
     pub at: usize,
+    /// The next digit goes on with the number.
+    types: bool,
     /// What it gave before the user touched it.
     before: Value,
 }
@@ -48,6 +51,11 @@ pub struct Fields {
     pub scroll: ScrollHandle,
     /// The keys went to another field, which may be out of sight.
     pub(super) follow: Rc<Cell<bool>>,
+    /// The mouse is over this one.
+    pub over: Option<usize>,
+    /// The mechanism behind a field shows elsewhere, so its hint is only what it
+    /// does.
+    pub brief: bool,
     _changes: Vec<Subscription>,
 }
 
@@ -139,12 +147,14 @@ impl Field {
             }
             Shape::Many(all) => self.at = step(self.at, by, all.len()),
             Shape::Step { least, most, by: far } => {
-                let now = self.value.as_i64().or_else(|| self.value.as_f64().map(|now| now as i64));
+                self.types = false;
+                let now = self.number();
+                let now = now.as_i64().or_else(|| now.as_f64().map(|now| now as i64));
                 // Below the least one there is no value, where that means something.
                 let none = self.plan.default.is_null();
                 self.value = match now {
                     None if by < 0 => Value::Null,
-                    None => json!(least),
+                    None => json!(0.clamp(*least, *most)),
                     Some(now) if by < 0 && now <= *least && none => Value::Null,
                     Some(now) => {
                         json!(now.saturating_add(far * by as i64).clamp(*least, *most))
@@ -152,6 +162,34 @@ impl Field {
                 };
             }
             _ => {}
+        }
+    }
+
+    /// The value, or the one that holds without it.
+    pub fn number(&self) -> &Value {
+        if self.value.is_null() {
+            &self.plan.default
+        } else {
+            &self.value
+        }
+    }
+
+    /// The first digit starts a new number, and the next ones go on with it.
+    pub(super) fn digit(&mut self, digit: Option<char>) {
+        let goes_on = self.types || digit.is_none();
+        let mut text = if goes_on { word(self.number()) } else { String::new() };
+        match digit {
+            Some(digit) => text.push(digit),
+            None => _ = text.pop(),
+        }
+        self.types = true;
+        match text.parse::<i64>() {
+            Ok(number) => self.value = json!(number),
+            Err(_) if text.is_empty() || text == "-" => {
+                (self.value, self.types) = (Value::Null, false);
+            }
+            // Longer than any number.
+            Err(_) => {}
         }
     }
 
@@ -195,6 +233,8 @@ impl Fields {
             asks: None,
             scroll,
             follow: Rc::default(),
+            over: None,
+            brief: false,
             _changes: Vec::new(),
         };
         for plan in plans {
@@ -260,7 +300,7 @@ impl Fields {
             None if given.is_null() => plan.default.clone(),
             None => given,
         };
-        let mut field = Field { plan, input, value, at: 0, before: Value::Null };
+        let mut field = Field { plan, input, value, at: 0, types: false, before: Value::Null };
         if !is_first {
             field.before = field.now(cx);
         }
@@ -420,7 +460,9 @@ impl Fields {
             let missing = self.tried && field.is_missing(cx);
             missing.then(|| format!("{} is missing", field.plan.label))
         };
-        told.map(|(_, text)| text.clone()).or_else(missing).map(Into::into)
+        let refused = || field.plan.refuses(&field.now(cx));
+        let wrong = told.map(|(_, text)| text.clone()).or_else(missing).or_else(refused);
+        wrong.map(Into::into)
     }
 
     /// Everything that it needs is there. Else go to the first gap.
@@ -443,9 +485,49 @@ impl Fields {
             (self.active as isize + by).rem_euclid(count as isize) as usize
         };
         let next = (1..=count).map(on).find(|&at| self.shows(at, cx));
-        self.active = next.unwrap_or(self.active);
+        self.go_to(next);
+    }
+
+    fn go_to(&mut self, at: Option<usize>) {
+        if let Some(field) = self.all.get_mut(self.active) {
+            field.types = false;
+        }
+        self.active = at.unwrap_or(self.active);
         self.asks = None;
+        self.over = None;
         self.follow.set(true);
+    }
+
+    pub(super) fn edge(&mut self, by: isize, cx: &App) {
+        let mut all = (0..self.all.len()).filter(|&at| self.shows(at, cx));
+        let at = if by < 0 { all.next() } else { all.next_back() };
+        self.go_to(at);
+    }
+
+    pub(super) fn page(&mut self, by: isize) {
+        let (most, page) = (self.scroll.max_offset().y, self.scroll.bounds().size.height * 0.85);
+        let mut offset = self.scroll.offset();
+        offset.y = (offset.y - page * by as f32).clamp(-most, px(0.));
+        self.scroll.set_offset(offset);
+    }
+
+    /// What the field with the keyboard is for, and how it works.
+    pub fn how(&self) -> Option<SharedString> {
+        let field = self.all.get(self.over.unwrap_or(self.active))?;
+        Some(plain(&field.plan.hint).1).filter(|how| !how.is_empty()).map(Into::into)
+    }
+
+    /// The keys that change the value.
+    pub fn hints(&self) -> Vec<(Command, &'static str)> {
+        let turn = |more| vec![(Command::Less, ""), (Command::More, more)];
+        match self.field().map(|field| &field.plan.shape) {
+            Some(Shape::One(all)) if is_switch(all) => vec![(Command::Press, "Switch")],
+            Some(Shape::One(_) | Shape::Step { .. }) => turn("Change"),
+            Some(Shape::Many(_)) => {
+                [turn("Another one"), vec![(Command::Press, "Switch")]].concat()
+            }
+            _ => Vec::new(),
+        }
     }
 
     pub(super) fn go_into(&mut self, input: EntityId) -> bool {
@@ -497,22 +579,38 @@ impl Fields {
             Some(Command::Confirm) => return Did::Submit,
             Some(Command::Accept) => return Did::Go(1),
             Some(Command::PreviousPane) => return Did::Go(-1),
+            Some(Command::PageUp) => return Did::Page(-1),
+            Some(Command::PageDown) => return Did::Page(1),
             _ => {}
         }
-        let key = if chord.mods == Mods::default() { chord.key.as_str() } else { "" };
-        let by = if matches!(key, "down" | "right") { 1 } else { -1 };
+        let alone = chord.mods == Mods::default();
+        let key = if alone { chord.key.as_str() } else { "" };
+        let by = if key == "down" || command == Some(Command::More) { 1 } else { -1 };
+        let steps = matches!(shape, Shape::Step { .. });
+        match command {
+            Some(Command::Less | Command::More) if picked.is_some() && *shape == Shape::Icon => {
+                // The signs stand side by side.
+                self.suggestions.step(by);
+                return Did::Nothing;
+            }
+            // Alone, it goes to the start of the text.
+            Some(Command::First | Command::Last) if !(alone && field.input.is_some()) => {
+                return Did::Edge(if command == Some(Command::First) { -1 } else { 1 });
+            }
+            _ if field.input.is_some() && !matches!(key, "down" | "up") => return Did::Text,
+            Some(Command::Less | Command::More) => return Did::Turn(at, by),
+            Some(Command::Press) if does => return Did::Press(at),
+            Some(Command::Press) => return Did::Next(at),
+            _ => {}
+        }
         match key {
             "down" | "up" if self.suggestions.step(by) => Did::Nothing,
             "down" | "up" => Did::Go(by),
-            // The signs stand side by side.
-            "left" | "right" if picked.is_some() && *shape == Shape::Icon => {
-                self.suggestions.step(by);
-                Did::Nothing
+            "backspace" if steps => Did::Digit(at, None),
+            "-" if steps => Did::Digit(at, Some('-')),
+            _ if steps && key.len() == 1 && key.as_bytes()[0].is_ascii_digit() => {
+                Did::Digit(at, key.chars().next())
             }
-            _ if field.input.is_some() => Did::Text,
-            "left" | "right" => Did::Turn(at, by),
-            "space" if does => Did::Press(at),
-            "space" => Did::Next(at),
             "backspace" if *shape == Shape::Keys => {
                 let last = field.value.as_array().and_then(|keys| keys.len().checked_sub(1));
                 last.map_or(Did::Nothing, |last| Did::Drop(at, last))
@@ -535,6 +633,7 @@ mod tests {
             input: None,
             value,
             at: 0,
+            types: false,
             before: Value::Null,
         };
         let mut wide = field(Shape::Step { least: 0, most: 25, by: 10 }, json!(12));

@@ -56,11 +56,8 @@ impl Page {
             (keys, "key"),
         ];
         let has = has.into_iter().filter(|(some, _)| *some > 0);
-        let mut has = has.map(|(some, word)| count(some, word)).collect::<Vec<_>>();
+        let has = has.map(|(some, word)| count(some, word)).collect::<Vec<_>>();
         let lacks_source = sources == 0 && info.source.is_some();
-        if lacks_source {
-            has.insert(0, "no source yet".to_string());
-        }
         let names =
             brings.actions.into_values().chain(brings.asleep.into_values()).collect::<Vec<_>>();
         let mut row = Row::new(format!("plugin:{}", info.id), info.name)

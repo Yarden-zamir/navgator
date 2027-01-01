@@ -166,7 +166,7 @@ impl Shell {
         other
     }
 
-    /// Tab goes through the kinds while the first field has the keyboard.
+    /// The kinds are like tabs, and have their keys.
     pub(super) fn kind_key(
         &mut self,
         command: Option<Command>,
@@ -174,13 +174,12 @@ impl Shell {
         cx: &mut Context<Self>,
     ) -> bool {
         let Some(form) = self.form() else { return false };
-        let first = form.fields.active == 0 && form.fields.suggestions.picked.is_none();
-        let kinds = form.kinds.as_ref().filter(|kinds| first && kinds.all.len() > 1);
+        let kinds = form.kinds.as_ref().filter(|kinds| kinds.all.len() > 1);
         let Some(kinds) = kinds else { return false };
         let count = kinds.all.len();
         let by = match command {
-            Some(Command::Accept) => 1,
-            Some(Command::PreviousPane) => count - 1,
+            Some(Command::NextTab) => 1,
+            Some(Command::PreviousTab) => count - 1,
             _ => return false,
         };
         let next = (kinds.at + by) % count;

@@ -6,7 +6,7 @@ use super::{
     offers::run,
     open_folder, Page, Section, SettingsEvent,
 };
-use crate::{choice::Pick, setting::Setting, ui::Does};
+use crate::{choice::Pick, setting::Setting, shell::form::words::plain, ui::Does};
 use gpui::{Context, SharedString, Window};
 use navgator_core::{
     command::{Chord, Command},
@@ -399,6 +399,15 @@ impl Row {
             Control::Choice { all, on } => Some(all[(on + 1) % all.len()].1.clone()),
             _ => None,
         })
+    }
+
+    /// What it does in one sentence, and how. The words of an entry are of the
+    /// user, and stay as they are.
+    pub fn says(&self) -> (String, String) {
+        match self.entry {
+            Some(_) => (self.about.to_string(), String::new()),
+            None => plain(&self.about),
+        }
     }
 
     /// What left and right do.

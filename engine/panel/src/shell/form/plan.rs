@@ -93,10 +93,12 @@ impl Plan {
 
     /// Why this value is none for the field.
     pub(super) fn refuses(&self, value: &Value) -> Option<String> {
-        if self.shape != Shape::Number || value.is_null() {
-            return None;
-        }
-        let (whole, least, most) = self.limits;
+        let (whole, least, most) = match self.shape {
+            _ if value.is_null() => return None,
+            Shape::Step { least, most, .. } => (true, Some(least as f64), Some(most as f64)),
+            Shape::Number => self.limits,
+            _ => return None,
+        };
         let number = value.as_f64().filter(|_| !whole || value.as_i64().is_some());
         match number {
             None if whole => Some("This is no whole number".to_string()),

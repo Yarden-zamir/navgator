@@ -5,20 +5,20 @@ use super::{
     filled::{hear, Did, Filled, Hear},
     plan::{is_switch, Pair, Shape},
     recorder::{self, Ask},
+    words::plain,
     Form,
 };
 use crate::{
     components::{
-        field as frame, field_beside, glyph, held_key, icon, problem_card, row, segments, spinner,
-        stepper, switch, tip, Button, Dialog, Field as Frame, Kind,
+        field as frame, field_beside, glyph, held_key, icon, into_sight, problem_card, ring, row,
+        segments, spinner, stepper, switch, tip, Button, Dialog, Field as Frame, Kind,
     },
     shell::{cards::leave, Shell},
     theme::Shapes,
     ui::Ui,
 };
 use gpui::{
-    canvas, div, prelude::*, px, rems, AnyElement, App, Context, CursorStyle, Div, SharedString,
-    Stateful,
+    div, prelude::*, rems, AnyElement, App, Context, CursorStyle, Div, SharedString, Stateful,
 };
 use navgator_core::{
     command::{Chord, Command},
@@ -40,10 +40,16 @@ pub fn all(
     for at in 0..fields.all.len() {
         if fields.shows(at, cx) {
             let active = at == fields.active;
+            let (wanted, scroll) = (fields.follow.clone(), fields.scroll.clone());
+            let over = hear.clone();
             let part = div()
+                .id(("field", at))
                 .relative()
+                .on_hover(move |on, window, cx| over.tell(Did::Over(at, *on), window, cx))
                 .child(one(fields, at, hear, ui, cx))
-                .children(active.then(|| follow(fields)));
+                // Another field shows a little too, or the title above the first
+                // one and the buttons below the last one.
+                .children(active.then(|| into_sight(wanted, scroll, 3.5)));
             parts.push(part.into_any_element());
         }
         parts.extend(after(at));
@@ -51,43 +57,15 @@ pub fn all(
     parts
 }
 
-/// Scrolls until the field with the keyboard is in sight. Only the layout
-/// knows where it is.
-fn follow(fields: &Fields) -> impl IntoElement {
-    let (wanted, scroll) = (fields.follow.clone(), fields.scroll.clone());
-    canvas(
-        move |field, window, _| {
-            if !wanted.take() {
-                return;
-            }
-            let view = scroll.bounds();
-            // What comes next shows a little too: another field, the title above
-            // the first one, or the buttons below the last one.
-            let more = window.rem_size() * 3.5;
-            let more = more.min((view.size.height - field.size.height) / 2.).max(px(0.));
-            let by = if field.top() - more < view.top() || field.size.height > view.size.height {
-                view.top() - field.top() + more
-            } else if field.bottom() + more > view.bottom() {
-                view.bottom() - field.bottom() - more
-            } else {
-                return;
-            };
-            let mut offset = scroll.offset();
-            offset.y = (offset.y + by).clamp(-scroll.max_offset().y, px(0.));
-            scroll.set_offset(offset);
-            window.refresh();
-        },
-        |_, _, _, _| {},
-    )
-    .cover()
-}
-
 fn one(fields: &Fields, at: usize, hear: &Hear, ui: &Ui, cx: &App) -> AnyElement {
     let own = &fields.all[at];
     let active = at == fields.active;
     let about = Frame {
         label: own.plan.label.clone(),
-        hint: own.plan.hint.clone(),
+        hint: match fields.brief {
+            true => plain(&own.plan.hint).0.into(),
+            false => own.plan.hint.clone(),
+        },
         wrong: fields.wrong(at, cx),
         required: own.plan.required,
         active,
@@ -177,7 +155,7 @@ fn switch_line(own: &Field, at: usize, about: Frame, hear: &Hear, ui: &Ui) -> St
 
 /// A number with a step to each side.
 fn steps(own: &Field, at: usize, hear: &Hear) -> Div {
-    let now = match &own.value {
+    let now = match own.number() {
         serde_json::Value::Null => "Auto".to_string(),
         value => value.to_string(),
     };
@@ -207,7 +185,7 @@ fn many(own: &Field, all: &[Pair], at: usize, active: bool, hear: &Hear, ui: &Ui
             .child(glyph(sign, ui).text_color(ink))
             .child(label.clone())
             .on_click(hear.on(Did::Flip(at, index)));
-        here(chip, active && index == own.at, ui)
+        ring(chip, active && index == own.at, ui)
     };
     // The frames lie outside of the line where the fields begin.
     div().ml(rems(-0.22)).wrap(0.1).children(all.iter().enumerate().map(chip))
@@ -237,17 +215,6 @@ fn press(at: usize, about: Frame, hear: &Hear, ui: &Ui) -> Div {
     let button = Button::new(format!("press-{at}"), about.label.clone(), Kind::Plain);
     let button = button.on_click(hear.on(Did::Press(at)));
     field_beside(Frame { label: SharedString::default(), ..about }, button, ui)
-}
-
-/// A frame around the one of several that the arrow keys are at.
-fn here(control: impl IntoElement, on: bool, ui: &Ui) -> Div {
-    let palette = ui.palette;
-    div()
-        .p(rems(0.1))
-        .border_2()
-        .rounded(palette.corner())
-        .border_color(if on { palette.accent } else { gpui::transparent_black() })
-        .child(control)
 }
 
 fn suggestions(fields: &Fields, hear: &Hear, ui: &Ui) -> Option<AnyElement> {
@@ -329,7 +296,7 @@ impl Shell {
         });
         let problem = form.problem.as_ref();
         let problem =
-            problem.map(|problem| problem_card(problem, form.job.item.as_ref(), None, ui));
+            problem.map(|problem| problem_card(problem, form.job.item.as_ref(), None, None, ui));
         let run = form.running.and_then(|id| self.runs.get(&id));
         let running = run.map(|run| {
             let last = run.tasks.first().and_then(|task| task.messages.last());
@@ -349,7 +316,10 @@ impl Shell {
             .children(problem)
             .children(running);
         let (width, does) = if form.kinds.is_some() { (42., "Create") } else { (38., "Do it") };
-        let hints = div().flex_1().across(0.75).children(self.kind_hints(form, cx));
+        let hints = form.fields.hints().into_iter().map(|(command, label)| {
+            Button::of(command, Kind::Hint).within(recorder::IN_SETTINGS).label(label)
+        });
+        let hints = div().flex_1().across(0.75).children(self.kind_hints(form, cx)).children(hints);
         let send = Button::of(Command::Confirm, Kind::Primary)
             .within(form.fields.sends())
             .label(does)

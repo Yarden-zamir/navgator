@@ -26,10 +26,13 @@ const LETTERS: &str = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ01234
 #[serde(default, deny_unknown_fields)]
 struct Settings {
     /// How long a password is (4 to 512 signs)
+    #[schemars(title = "Length of a password")]
     length: usize,
     /// Signs of a password beside letters and digits
+    #[schemars(title = "Signs in a password")]
     signs: String,
     /// How many words (1 to 24, from /usr/share/dict/words)
+    #[schemars(title = "Random words")]
     words: usize,
 }
 

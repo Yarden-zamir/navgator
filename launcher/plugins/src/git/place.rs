@@ -25,14 +25,18 @@ pub struct Settings {
     /// Where a worktree goes (git worktree add), such as "~/trees/{name}/{branch}". {repo} is the
     /// folder of the repo and {name} its name. The default is beside a plain
     /// clone as name.branch, and inside the folder of a bare repo.
+    #[schemars(title = "Folder for a new worktree")]
     pub worktrees: Option<String>,
     /// Where a clone or a new repo goes, such as "~/code/{owner}/{name}". The
     /// default is beside the selected project.
+    #[schemars(title = "Folder for a clone or a new repo")]
     pub repos: Option<String>,
     /// How to make a clone or a new repo.
+    #[schemars(title = "Shape of a new repo")]
     pub layout: NewLayout,
     /// A program that makes worktrees in place of git, with its arguments, such
     /// as wt-new {branch} {base}. It runs in a checkout of the repo.
+    #[schemars(title = "Program that makes worktrees")]
     pub run: Vec<String>,
 }
 

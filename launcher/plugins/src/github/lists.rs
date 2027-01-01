@@ -48,16 +48,22 @@ const OVERLAP: i64 = 300;
 #[serde(default, deny_unknown_fields)]
 pub struct Options {
     /// Which repos to list
+    #[schemars(title = "Repos to list")]
     pub show: Vec<Show>,
     /// More users or organizations
+    #[schemars(title = "More owners")]
     pub owners: Vec<String>,
     /// Users or organizations to leave out
+    #[schemars(title = "Owners to leave out")]
     pub skip: Vec<String>,
     /// List a repo of an organization only after a push in this time (pushedAt), such as 90d or 1y, or all
+    #[schemars(title = "Only repos with a push in this time")]
     pub active: String,
     /// How often to ask GitHub, such as 15m or 1h (GraphQL, counts against the rate limit of your account)
+    #[schemars(title = "Look again after")]
     pub every: String,
     /// List your open pull requests, each with the branch that it is from
+    #[schemars(title = "Your open pull requests")]
     pub pulls: bool,
 }
 

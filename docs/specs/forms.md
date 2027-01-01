@@ -19,3 +19,4 @@ Values for an action, a source, a rule or something new. There is one kind of fo
 7. A plugin gets each value as one word. Nothing that the user types is read as a command.
 8. A schema can say the order of its fields, how a long choice stands in lines, and how far one step of a number goes. The arrow keys then change the number, within its limits.
 9. Each field has its name, its hint, its control and what is wrong with it below each other in this order, whatever the control is. The one with the keyboard looks like a selected row, and comes into sight with a little of what is next to it.
+10. A whole number takes the arrows and digits: the first digit starts a new one. It shows the value that holds without one, and says what its limits are when it is outside of them.
