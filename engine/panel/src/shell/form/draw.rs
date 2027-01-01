@@ -119,6 +119,14 @@ fn one(fields: &Fields, at: usize, hear: &Hear, ui: &Ui, cx: &App) -> AnyElement
         (Shape::Press, _) => return press(own, at, active, hear, ui).into_any_element(),
         _ => div().into_any_element(),
     };
+    // A text field has its own frame, and the keys and the chips show where they
+    // are.
+    let control = match own.plan.shape {
+        Shape::One(_) | Shape::Step { .. } => {
+            div().flex().child(focused(control, active, ui)).into_any_element()
+        }
+        _ => control,
+    };
     let taken = match &fields.asks {
         Some(Ask::Taken(taken)) if active && own.plan.shape == Shape::Keys => Some(taken),
         _ => None,
