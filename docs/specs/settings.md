@@ -11,7 +11,7 @@ The config is one file that the user, the settings page, the command and a dotfi
 ## Requirements
 
 1. Without a file, everything has the default of the product. The first start writes a config that fits this Mac, as with the folders that hold repos.
-2. A mistake in the file says where it is and changes nothing. A part that is not there has its default.
+2. A mistake in the file says where it is and changes nothing. At a start no plugin gets other settings in place of those. A part that is not there has its default.
 3. An edit keeps comments, order and format, and what another program wrote meanwhile. A value that is the default is not written.
 4. An edit finds its entry by what the user saw. When that is gone or there twice, nothing is written and the reason shows.
 5. Every change can be undone, also after the page closed. Undo leaves alone what others wrote since.

@@ -67,9 +67,15 @@ impl Host {
 
     /// Gives the numbers of the sources that need a look.
     pub(super) fn use_config(&self, config: Config) -> Vec<u64> {
+        self.configure(&config, &self.every_plugin());
+        self.use_sources(config)
+    }
+
+    /// The same without a word to the plugins, for a file that nobody can read: what
+    /// stands in it is not known, and some settings delete.
+    pub(super) fn use_sources(&self, config: Config) -> Vec<u64> {
         let config = Arc::new(config);
         let before = self.config();
-        self.configure(&config, &self.every_plugin());
         let mut state = self.state.held();
         let mut old = std::mem::take(&mut state.found);
         let mut due = Vec::new();

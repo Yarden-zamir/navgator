@@ -5,19 +5,23 @@ use super::Check::{self, Do};
 use crate::{
     save, shots,
     speed::report,
-    world::{Kind, CONFIG},
+    world::{Handle, Kind, CONFIG},
     Ui, PAGE,
 };
 use gpui::{
     div, point, prelude::*, px, rgb, size, AnyWindowHandle, Context, Entity, Pixels, ScrollDelta,
     ScrollEvent, Size, Window,
 };
-use navgator_core::command::Command;
 use navgator_core::popup::{Ask, Named, Place as At, Popup, Style};
+use navgator_core::{command::Command, config::FILE, host::Host, world::Place};
+use navgator_demo::Memory;
+use navgator_mac::world::Mac;
 use navgator_panel::popup::{Area, Band, PopupView};
+use navgator_product::PRODUCT;
 use std::{
     cell::Cell,
     rc::Rc,
+    sync::Arc,
     time::{Duration, Instant},
 };
 
@@ -33,6 +37,8 @@ pub const CHECKS: &[Check] = &[
     Do("the keys on the screen turn on and off, and their settings show at once", keys),
     // spec: docs/specs/settings.md#20
     Do("the form of a plugin loses nothing, however it goes", keeps),
+    // spec: docs/specs/clipboard.md#5
+    Do("what the user passes in the form of the clipboard takes no clip", clips),
 ];
 
 /// A screen of 13 inches or so, with a Dock.
@@ -241,6 +247,47 @@ fn keeps(_: &mut Ui) {
         ui.keys(if way == "hidden" { "show: section:look" } else { "section:look" });
         ui.keys(open);
         assert_eq!(ui.tell("typed"), before, "{way}");
+    }
+}
+
+/// The real clipboard with clips of the last months: a form writes each value
+/// that the user passes, and nothing brings a clip back.
+fn clips(_: &mut Ui) {
+    let now = std::time::UNIX_EPOCH.elapsed().unwrap().as_secs() as i64;
+    for (config, keys) in [
+        // One step behind "For ever" is "A week".
+        ("days = 0", "field:days space"),
+        ("days = 90", "field:days left left right right"),
+        ("most = 500", "field:most '1' wait:700 '000' wait:700"),
+        ("most = 500", "field:most backspace backspace wait:700 '00' wait:700"),
+    ] {
+        let home = tempfile::tempdir().unwrap();
+        let at = |name: &str| home.path().join(name);
+        let clip = |at: i64| {
+            let body = serde_json::json!({ "text": format!("lantern {at}") });
+            serde_json::json!({ "id": at.to_string(), "at": now - at * 2 * 86_400, "body": body })
+        };
+        let all = (0..40).map(clip).collect::<Vec<_>>();
+        let file = at("user/clipboard/clips.json");
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        let store = serde_json::json!({ "clips": all, "seen": now, "next": 50 });
+        std::fs::write(&file, store.to_string()).unwrap();
+        let first = |_: &_| Ok(String::new());
+        let mac = Mac::at(&PRODUCT, first, at("home"), at("config"), at("user"), at("cache"));
+        let mac = Arc::new(mac);
+        let config =
+            format!("[[sources]]\nplugin = \"clipboard\"\n[plugins.clipboard]\n{config}\n");
+        let world = Memory::new(|job| job()).of(&PRODUCT).with(Place::Config, FILE, &config);
+        let plugin = Arc::new(navgator_plugins::clipboard::Clipboard::open(&mac));
+        let host = Host::start(Arc::new(world), vec![plugin]);
+        let mut ui = Ui::on(host, Handle::default(), Kind::Generator, &config, PAGE);
+        let has = || std::fs::read_to_string(&file).unwrap().matches("lantern").count();
+        ui.keys("do:settings cmd-a 'nspasteboard' down down enter");
+        ui.keys(&format!("{keys} do:refresh"));
+        assert_eq!(has(), 40, "{config}{keys}");
+        // Discard brings all of it back, and the clips never went.
+        ui.keys("cmd-alt-z do:refresh");
+        assert_eq!(has(), 40, "{config}{keys}, and back");
     }
 }
 
