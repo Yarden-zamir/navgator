@@ -9,15 +9,15 @@ use super::{
 };
 use crate::{
     components::{
-        field as frame, glyph, held_key, icon, problem_card, row, segments, spinner, stepper,
-        switch, tip, Button, Dialog, Field as Frame, Kind,
+        field as frame, field_beside, glyph, held_key, icon, problem_card, row, segments, spinner,
+        stepper, switch, tip, Button, Dialog, Field as Frame, Kind,
     },
     shell::{cards::leave, Shell},
     theme::Shapes,
     ui::Ui,
 };
 use gpui::{
-    canvas, div, prelude::*, rems, AnyElement, App, Context, CursorStyle, Div, SharedString,
+    canvas, div, prelude::*, px, rems, AnyElement, App, Context, CursorStyle, Div, SharedString,
     Stateful,
 };
 use navgator_core::{
@@ -61,15 +61,19 @@ fn follow(fields: &Fields) -> impl IntoElement {
                 return;
             }
             let view = scroll.bounds();
-            let by = if field.bottom() > view.bottom() {
-                view.bottom() - field.bottom()
-            } else if field.top() < view.top() {
-                view.top() - field.top()
+            // What comes next shows a little too: another field, the title above
+            // the first one, or the buttons below the last one.
+            let more = window.rem_size() * 3.5;
+            let more = more.min((view.size.height - field.size.height) / 2.).max(px(0.));
+            let by = if field.top() - more < view.top() || field.size.height > view.size.height {
+                view.top() - field.top() + more
+            } else if field.bottom() + more > view.bottom() {
+                view.bottom() - field.bottom() - more
             } else {
                 return;
             };
             let mut offset = scroll.offset();
-            offset.y += by;
+            offset.y = (offset.y + by).clamp(-scroll.max_offset().y, px(0.));
             scroll.set_offset(offset);
             window.refresh();
         },
@@ -81,6 +85,14 @@ fn follow(fields: &Fields) -> impl IntoElement {
 fn one(fields: &Fields, at: usize, hear: &Hear, ui: &Ui, cx: &App) -> AnyElement {
     let own = &fields.all[at];
     let active = at == fields.active;
+    let about = Frame {
+        label: own.plan.label.clone(),
+        hint: own.plan.hint.clone(),
+        wrong: fields.wrong(at, cx),
+        required: own.plan.required,
+        active,
+        short: own.plan.shape == Shape::Number,
+    };
     let control = match (&own.plan.shape, own.control()) {
         (Shape::Icon, Some(input)) => {
             let text = own.text(cx);
@@ -92,7 +104,7 @@ fn one(fields: &Fields, at: usize, hear: &Hear, ui: &Ui, cx: &App) -> AnyElement
         (_, Some(input)) => input.into_any_element(),
         // A switch says it all in one line.
         (Shape::One(all), _) if is_switch(all) => {
-            return switch_line(own, at, active, hear, ui).into_any_element();
+            return switch_line(own, at, about, hear, ui).into_any_element();
         }
         (Shape::One(all), _) => {
             let labels = all.iter().map(|(_, label)| label.clone()).collect::<Vec<_>>();
@@ -117,19 +129,12 @@ fn one(fields: &Fields, at: usize, hear: &Hear, ui: &Ui, cx: &App) -> AnyElement
         (Shape::Step { .. }, _) => steps(own, at, hear).into_any_element(),
         (Shape::Many(all), _) => many(own, all, at, active, hear, ui).into_any_element(),
         (Shape::Keys, _) => keys(fields, at, hear, ui).into_any_element(),
-        (Shape::Press, _) => return press(own, at, active, hear, ui).into_any_element(),
+        (Shape::Press, _) => return press(at, about, hear, ui).into_any_element(),
         _ => div().into_any_element(),
     };
     let taken = match &fields.asks {
         Some(Ask::Taken(taken)) if active && own.plan.shape == Shape::Keys => Some(taken),
         _ => None,
-    };
-    let about = Frame {
-        label: own.plan.label.clone(),
-        hint: own.plan.hint.clone(),
-        wrong: fields.wrong(at, cx),
-        required: own.plan.required,
-        active,
     };
     frame(about, control, own.input.is_some(), ui)
         .children((own.plan.inserts && active).then(|| values(at, hear, ui)))
@@ -140,11 +145,6 @@ fn one(fields: &Fields, at: usize, hear: &Hear, ui: &Ui, cx: &App) -> AnyElement
         }))
         .children(active.then(|| suggestions(fields, hear, ui)).flatten())
         .into_any_element()
-}
-
-/// Quiet words in the rest of a line.
-fn aside(text: &SharedString, ui: &Ui) -> Div {
-    div().rest().quiet(ui).child(text.clone())
 }
 
 /// The names of the values, to click them into the text.
@@ -168,23 +168,11 @@ fn values(at: usize, hear: &Hear, ui: &Ui) -> Div {
     div().flex().flex_wrap().gap(rems(0.25)).children(chips)
 }
 
-fn switch_line(own: &Field, at: usize, active: bool, hear: &Hear, ui: &Ui) -> Stateful<Div> {
-    let palette = ui.palette;
+fn switch_line(own: &Field, at: usize, about: Frame, hear: &Hear, ui: &Ui) -> Stateful<Div> {
     let on = own.value == true;
-    let label = div()
-        .text_size(rems(ui.size.small + 0.04))
-        .when(active, |label| label.font_weight(palette.strong()))
-        .child(own.plan.label.clone());
-    div()
+    field_beside(about, switch(on, ui), ui)
         .id(("form-switch", at))
-        .py(rems(0.15))
-        .across(0.6)
-        .rounded(palette.corner())
         .cursor(CursorStyle::PointingHand)
-        .when(active, |line| line.bg(palette.raised))
-        .child(switch(on, ui))
-        .child(label)
-        .child(aside(&own.plan.hint, ui))
         .on_click(hear.on(Did::Turn(at, if on { 1 } else { -1 })))
 }
 
@@ -208,7 +196,7 @@ fn many(own: &Field, all: &[Pair], at: usize, active: bool, hear: &Hear, ui: &Ui
             true => ("\u{f046}", palette.select_ink),
             false => ("\u{f096}", palette.muted),
         };
-        div()
+        let chip = div()
             .id((SharedString::from(format!("many-{at}")), index))
             .h(rems(1.7))
             .px(rems(0.55))
@@ -217,12 +205,18 @@ fn many(own: &Field, all: &[Pair], at: usize, active: bool, hear: &Hear, ui: &Ui
             .outlined(&palette)
             .cursor(CursorStyle::PointingHand)
             .when(on, |chip| chip.bg(palette.select).text_color(ink))
-            .when(active && index == own.at, |chip| chip.border_color(palette.accent))
             .child(glyph(sign, ui).text_color(ink))
             .child(label.clone())
-            .on_click(hear.on(Did::Flip(at, index)))
+            .on_click(hear.on(Did::Flip(at, index)));
+        here(chip, active && index == own.at, ui)
     };
-    div().flex().flex_wrap().gap(rems(0.35)).children(all.iter().enumerate().map(chip))
+    // The frames lie outside of the line where the fields begin.
+    div()
+        .ml(rems(-0.22))
+        .flex()
+        .flex_wrap()
+        .gap(rems(0.1))
+        .children(all.iter().enumerate().map(chip))
 }
 
 /// The keys of an action, and the recorder.
@@ -240,26 +234,25 @@ fn keys(fields: &Fields, at: usize, hear: &Hear, ui: &Ui) -> Div {
         let record = Button::new("record-key", "Record a key", Kind::Plain).on(active);
         record.on_click(hear.on(Did::Press(at))).into_any_element()
     };
-    div().across(0.4).children(chords.enumerate().map(cap)).child(focused(record, active, ui))
+    div().across(0.4).children(chords.enumerate().map(cap)).child(record)
 }
 
-/// Something to do now. It is a stop of Tab like a field.
-fn press(own: &Field, at: usize, active: bool, hear: &Hear, ui: &Ui) -> Div {
-    let button = Button::new(format!("press-{at}"), own.plan.label.clone(), Kind::Plain);
+/// Something to do now. It is a stop of Tab like a field. The button has its
+/// name, so only the hint stands beside it.
+fn press(at: usize, about: Frame, hear: &Hear, ui: &Ui) -> Div {
+    let button = Button::new(format!("press-{at}"), about.label.clone(), Kind::Plain);
     let button = button.on_click(hear.on(Did::Press(at)));
-    div().across(0.6).child(focused(button, active, ui)).child(aside(&own.plan.hint, ui))
+    field_beside(Frame { label: SharedString::default(), ..about }, button, ui)
 }
 
-/// A frame that says who has the keyboard, for what has no text field.
-fn focused(control: impl IntoElement, active: bool, ui: &Ui) -> Div {
+/// A frame around the one of several that the arrow keys are at.
+fn here(control: impl IntoElement, on: bool, ui: &Ui) -> Div {
     let palette = ui.palette;
     div()
-        // The frame lies outside of the line where the fields begin.
-        .ml(rems(-0.22))
         .p(rems(0.1))
         .border_2()
         .rounded(palette.corner())
-        .border_color(if active { palette.accent } else { gpui::transparent_black() })
+        .border_color(if on { palette.accent } else { gpui::transparent_black() })
         .child(control)
 }
 
@@ -306,6 +299,7 @@ fn suggestions(fields: &Fields, hear: &Hear, ui: &Ui) -> Option<AnyElement> {
         .max_h(rems(ui.size.row * 7.))
         .overflow_y_scroll()
         .track_scroll(&list.scroll)
+        .bg(palette.surface)
         .outlined(&palette)
         .border_color(palette.hairline)
         .children(rows);

@@ -176,6 +176,8 @@ pub const STEPS: &[Step] = &[
     ("the create sheet understands input and Tab keeps text", forms::smart_input),
     // spec: docs/specs/forms.md#4
     ("fields come and go with a choice, and each kind keeps them", forms::dependent_field),
+    // spec: docs/specs/forms.md#9
+    ("each field shows that it has the keyboard", forms::shows_the_keyboard),
     // spec: docs/specs/forms.md#3
     ("a late failure brings the form back", forms::slow_failure),
     // spec: docs/specs/user-data.md#8

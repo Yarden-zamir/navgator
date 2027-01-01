@@ -265,3 +265,14 @@ pub fn hide(ui: &mut Ui) {
     }
     assert!(ui.effects().iter().all(|effect| !matches!(effect, Effect::Launch { .. })));
 }
+
+/// A choice shows the keyboard as plainly as a text does.
+pub fn shows_the_keyboard(ui: &mut Ui) {
+    ui.start("worktree");
+    ui.keys("tab right");
+    let choice = ui.image();
+    ui.keys("tab");
+    let text = ui.image();
+    let changed = choice.pixels().zip(text.pixels()).filter(|(a, b)| a != b).count();
+    assert!(changed > 60_000, "the light goes from one field to the other: {changed}");
+}

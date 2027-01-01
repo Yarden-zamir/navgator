@@ -18,3 +18,4 @@ Values for an action, a source, a rule or something new. There is one kind of fo
 6. A plugin describes the values that it needs as a schema, and the form is drawn from it. No built-in schema ends as a field without a form.
 7. A plugin gets each value as one word. Nothing that the user types is read as a command.
 8. A schema can say the order of its fields, how a long choice stands in lines, and how far one step of a number goes. The arrow keys then change the number, within its limits.
+9. Each field has its name, its hint, its control and what is wrong with it below each other in this order, whatever the control is. The one with the keyboard looks like a selected row, and comes into sight with a little of what is next to it.

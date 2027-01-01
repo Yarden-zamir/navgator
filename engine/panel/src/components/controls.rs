@@ -60,7 +60,9 @@ pub fn segments(
                 }
             }))
     };
-    div().flex().children(labels.iter().enumerate().map(part)).into_any_element()
+    // In a narrow pane they go on below, in place of being cut off.
+    let parts = labels.iter().enumerate().map(part);
+    div().flex().flex_wrap().gap_y(rems(0.2)).children(parts).into_any_element()
 }
 
 /// On or off, readable without colors: the knob moves and the track fills.

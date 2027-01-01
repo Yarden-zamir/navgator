@@ -25,7 +25,7 @@ pub use controls::{click, held_key, segments, stepper, switch};
 pub use dialog::{scrim, Dialog};
 pub use eyes::{Eyes, Mood, Sight};
 pub use face::{calls, face};
-pub use field::{field, input, wrong_text, Field};
+pub use field::{field, field_beside, input, wrong_text, Field};
 pub use icon::{file_language, glyph, icon, item_icon};
 pub use keycap::{keycap, tip};
 pub use menu::{menu, MenuRow, ROW};

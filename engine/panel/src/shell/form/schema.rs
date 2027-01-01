@@ -144,7 +144,7 @@ impl Part {
         (least <= most).then_some(Shape::Step { least, most, by })
     }
 
-    /// What it is, and what each of its values means.
+    /// What it is, and in lines of their own what each of its values means.
     fn hint(&self) -> String {
         let about = self.text("description").unwrap_or_default();
         let values = self.values.iter().filter(|(_, about)| !about.is_empty());
@@ -153,7 +153,7 @@ impl Part {
             .chain(values)
             .filter(|text| !text.is_empty())
             .collect::<Vec<_>>()
-            .join(" ")
+            .join("\n")
     }
 }
 
@@ -312,7 +312,7 @@ mod tests {
         }
         assert_eq!(
             plan("layout").expect("a field").hint,
-            "How to make it. Clone: Files and .git. Bare: One folder for each."
+            "How to make it.\nClone: Files and .git.\nBare: One folder for each."
         );
     }
 }
