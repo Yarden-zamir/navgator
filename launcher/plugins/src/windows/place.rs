@@ -19,6 +19,12 @@ impl Frame {
         side(self.x, self.w, other.x, other.w) * side(self.y, self.h, other.y, other.h)
     }
 
+    /// How far apart they are.
+    fn away(&self, other: &Self) -> f64 {
+        let side = |a: f64, b: f64, c: f64, d: f64| (c - (a + b)).max(a - (c + d)).max(0.);
+        side(self.x, self.w, other.x, other.w).hypot(side(self.y, self.h, other.y, other.h))
+    }
+
     /// Almost the same: an app can round to whole letters.
     pub fn is_near(&self, other: &Self) -> bool {
         let near = |a: f64, b: f64| (a - b).abs() <= 2.;
@@ -77,11 +83,13 @@ const SHARES: [f64; 3] = [1. / 2., 1. / 3., 2. / 3.];
 const REASONABLE: (f64, f64) = (1025., 900.);
 const STEP: f64 = 0.1;
 
-/// The screen that has most of the window.
+/// The screen that has most of the window, or else the nearest one.
 pub fn screen_of(window: &Frame, screens: &[Frame]) -> usize {
-    let shared = |at: &usize| screens[*at].shared(window);
-    let best = (0..screens.len()).max_by(|a, b| shared(a).total_cmp(&shared(b)));
-    best.unwrap_or_default()
+    let fit = |at: &usize| match screens[*at].shared(window) {
+        0. => -screens[*at].away(window),
+        shared => shared,
+    };
+    (0..screens.len()).max_by(|a, b| fit(a).total_cmp(&fit(b))).unwrap_or_default()
 }
 
 /// The new place. `step` counts how often the same key came, and `screens` have
@@ -121,15 +129,19 @@ pub fn place(what: Move, window: Frame, screens: &[Frame], gap: f64, step: usize
         Move::Screen(by) => {
             let count = screens.len() as isize;
             let next = (at as isize + isize::from(by)).rem_euclid(count) as usize;
-            if next == at {
+            let is_lost = full.shared(&window) == 0.;
+            if next == at && !is_lost {
                 return None;
             }
-            let share = |at: f64, from: f64, all: f64| (at - from) / all;
-            let left = share(window.x, full.x, full.w).clamp(0., 1.);
-            let top = share(window.y, full.y, full.h).clamp(0., 1.);
-            let right = (left + window.w / full.w).min(1.);
-            let bottom = (top + window.h / full.h).min(1.);
-            screens[next].part((left, right), (top, bottom))
+            // One that is on no screen comes to the nearest first.
+            let next = if is_lost { at } else { next };
+            let share = |at: f64, size: f64, from: f64, all: f64| {
+                let size = (size / all).min(1.);
+                let start = ((at - from) / all).clamp(0., 1. - size);
+                (start, start + size)
+            };
+            let across = share(window.x, window.w, full.x, full.w);
+            screens[next].part(across, share(window.y, window.h, full.y, full.h))
         }
         Move::Back => return None,
     };
@@ -184,6 +196,10 @@ mod tests {
             100 100 600 450 | 0 | 0 | Smaller | 130 123 540 405
             600 25 600 900 | 0 | 0 | Screen(1) | 2400 0 1200 1200
             2400 0 1200 1200 | 0 | 0 | Screen(-1) | 600 25 600 900
+            800 25 600 900 | 0 | 0 | Screen(1) | 2400 0 1200 1200
+            -900 100 600 450 | 0 | 0 | Screen(1) | 0 100 600 450
+            5000 1500 600 450 | 0 | 0 | Screen(1) | 3000 750 600 450
+            5000 1500 600 450 | 0 | 0 | Center | 2100 375 600 450
             ",
         ) {
             let frame = |text: &str| {
@@ -198,6 +214,9 @@ mod tests {
         }
         let window = Frame::new(100., 100., 600., 450.);
         assert_eq!(place(Move::Screen(1), window, &SCREENS[..1], 0., 0), None);
+        let lost = Frame::new(-900., 100., 600., 450.);
+        let back = Frame::new(0., 100., 600., 450.);
+        assert_eq!(place(Move::Screen(1), lost, &SCREENS[..1], 0., 0), Some(back));
     }
 
     // spec: docs/specs/other-apps.md#4
@@ -206,15 +225,16 @@ mod tests {
         cases(2_000, |dice| {
             let mut number = |from: f64, to: usize| from + dice.roll(to) as f64;
             let window = Frame::new(
-                number(-500., 4_000),
-                number(-500., 1_300),
+                number(-4_000., 9_000),
+                number(-3_000., 5_000),
                 number(5., 3_000),
                 number(5., 2_000),
             );
             let gap = number(0., 30);
             let what = *dice.pick(COMMANDS);
             let at = screen_of(&window, &SCREENS);
-            let screen = SCREENS[if matches!(what, Move::Screen(_)) { 1 - at } else { at }];
+            let goes = matches!(what, Move::Screen(_)) && SCREENS[at].shared(&window) > 0.;
+            let screen = SCREENS[if goes { 1 - at } else { at }];
             let new = place(what, window, &SCREENS, gap, dice.roll(5)).unwrap();
             assert!(new.w >= 1. && new.h >= 1. && new.x >= screen.x && new.y >= screen.y);
             assert!(new.x + new.w <= screen.x + screen.w + 0.5, "{what:?} {new:?}");

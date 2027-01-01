@@ -14,7 +14,7 @@ The windows and menus of other apps, the pointer, and pasting. All of it needs t
 2. An app that hangs or does not answer holds up nothing and breaks nothing.
 3. A window command is for the window that had the keyboard before the panel, on the screen that has most of it.
 4. The same half again makes it a third, then two thirds. `windows:back` puts it where it was before the first move. A window never leaves its screen.
-5. The next screen keeps the shares of the window.
+5. The next screen keeps the shares of the window. A window that is on no screen comes to the nearest one.
 6. Every open window of every app is an item, and Enter goes to it, also when it is minimized. (untested: it needs real windows)
 7. The menus of the app in front are read when the user first searches in them, without opening any, and forgotten when the panel opens again.
 8. A window or a menu entry that is gone by now says so.
