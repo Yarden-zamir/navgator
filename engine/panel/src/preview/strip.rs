@@ -391,6 +391,9 @@ mod tests {
                 }),
             }
             assert_eq!(show(&strip), shows, "{line}");
+            let active = strip.active().map(|slot| format!("*{}", slot.of.tab.id));
+            let marked = shows.split(' ').find(|tab| tab.starts_with('*'));
+            assert_eq!(active.as_deref(), marked.map(|tab| tab.trim_end_matches('!')), "{line}");
         }
         // One that is known comes beside the first one, and not in its place.
         let mut strip = Strip::new(tabs("maybe maybe2 readme"));
@@ -410,8 +413,12 @@ mod tests {
         let news = |fresh| Preview::Doc { doc: doc("note"), fresh };
         let looks = [(); 2].map(|()| Cancel::default());
         let mut slot = Slot::default();
+        assert!(slot.is_waiting() && !slot.is_loading());
         slot.load(0, looks[0].clone());
-        assert!(slot.take(0, news(true)) && slot.fresh && !slot.is_empty());
+        // What was known shows, then the news, and they stay.
+        assert!(slot.take(0, news(false)) && !slot.is_empty() && !slot.fresh);
+        assert!(slot.take(0, news(true)) && slot.fresh && !slot.is_waiting() && !slot.is_done());
+        assert!(slot.take(0, Preview::Done(Ok(()))) && !slot.is_empty() && !slot.is_loading());
         slot.load(1, looks[1].clone());
         assert!(looks[0].is_cancelled() && !looks[1].is_cancelled());
         assert!(!slot.take(0, Preview::Done(Ok(()))) && slot.is_loading(), "an old answer");
