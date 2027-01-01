@@ -142,6 +142,11 @@ impl Host {
     /// What the user said about a private item of a search keeps a copy of it, and
     /// that goes at the next start when they took all of it back.
     pub(super) fn forget_private(&self) -> Result<(), Problem> {
+        let text = self.world.read(Place::User, MARKS);
+        if text.and_then(|text| self.marks.parse(&*self.world, text)).is_err() {
+            // Nobody knows what they said, and they heard of that already.
+            return Ok(());
+        }
         let (kept, marks) = (self.kept.now(), self.marks.now());
         let state = self.state.held();
         let goes = |(id, (source, _)): &(&ItemId, &(String, Item))| {

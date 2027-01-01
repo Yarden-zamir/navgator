@@ -657,7 +657,8 @@ fn a_search_goes_beyond_the_lists_when_it_says_enough() {
 fn what_the_user_said_survives_others() {
     let same = "same_as=[\"git:x\"]";
     let page = format!("repo page tier=mine {same}");
-    let scene = Scene::new(&sources(&["fake"]), [fake("fake", &page)]);
+    let all = [fake("fake", &page), private("shell", "repo whale")];
+    let scene = Scene::new(&sources(&["fake", "shell"]), all);
     let (app, shell) = (&scene.host, scene.again());
     let (page, clone) = (ItemId::new("page"), ItemId::new("clone"));
     shell.mark(&page, |mark| mark.note = Some("precious".to_string())).expect("it saves");
@@ -692,11 +693,15 @@ fn what_the_user_said_survives_others() {
     // One that nobody can read stays, and the user hears of it.
     let old = "{\"fake:tide\": {\"note\": \"precious\"},}";
     scene.world.write(Place::User, MARKS, old).expect("it writes");
+    let kept = json!({ "shell:crab": ["shell", items("clip crab")[0]] }).to_string();
+    scene.world.write(Place::User, KEPT, &kept).expect("it writes");
     let host = scene.again();
     assert!(matches!(&news(&host).held()[..], [Change::Trouble(_)]), "before anyone could listen");
     let problem = host.opened(&page).expect_err("no").to_string();
     assert!(problem.contains(MARKS) && scene.file(Place::User, MARKS) == old, "{problem}");
     assert_eq!(host.marked(&page), Mark::default());
+    scene.work();
+    assert_eq!(scene.file(Place::User, KEPT), kept, "nobody knows what was said about it");
 }
 
 // spec: docs/specs/user-data.md#2
