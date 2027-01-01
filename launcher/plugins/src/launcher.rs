@@ -119,7 +119,7 @@ fn plist(path: &Path) -> [Option<String>; 3] {
 
 /// The places in the Dock, from 1 for Finder as people count them.
 fn dock(cancel: &Cancel) -> BTreeMap<PathBuf, usize> {
-    let args = ["read", "com.apple.dock", "persistent-apps"].map(str::to_string);
+    let args = ["read", "com.apple.dock", "persistent-apps"];
     let said = run::output("/usr/bin/defaults", &args, None, cancel).unwrap_or_default();
     in_dock(&said)
 }
@@ -203,7 +203,7 @@ fn megabytes(kilobytes: u64) -> String {
 
 /// Only the programs, never their arguments: they can hold a secret.
 fn programs(cancel: &Cancel) -> String {
-    let args = ["-axo", "rss=,pcpu=,comm="].map(str::to_string);
+    let args = ["-axo", "rss=,pcpu=,comm="];
     run::output("/bin/ps", &args, None, cancel).unwrap_or_default()
 }
 
@@ -284,7 +284,7 @@ impl Launcher {
             let title = paths::count(all.len(), "running part");
             blocks.push(Block::Rows { title: Some(title), rows });
         } else {
-            blocks.push(Block::Note { text: "It does not run now. Enter starts it.".to_string() });
+            blocks.push(Block::note("It does not run now. Enter starts it."));
         }
         Some(Doc::of(blocks))
     }
@@ -334,13 +334,8 @@ impl Plugin for Launcher {
 
     fn tabs(&self, item: &Item) -> Vec<Tab> {
         let shelf = item.id.as_str() == SHELF;
-        let tab = (shelf || bundle_of(item).is_some()).then(|| Tab {
-            id: ABOUT.to_string(),
-            title: if shelf { "Running" } else { "App" }.to_string(),
-            icon: Icon::glyph("\u{f0e4}"),
-            rank: 60,
-            ..Tab::default()
-        });
+        let tab = (shelf || bundle_of(item).is_some())
+            .then(|| Tab::new(ABOUT, if shelf { "Running" } else { "App" }, "\u{f0e4}").rank(60));
         tab.into_iter().collect()
     }
 
@@ -399,11 +394,10 @@ fn start(path: &Path) -> Result<Effect, Problem> {
 }
 
 fn act(item: &Item, path: &Path, action: &str) -> Result<Outcome, Problem> {
-    let then = |effect| Outcome { then: Some(effect), ..Outcome::default() };
+    let then = |effect| Outcome::default().then(effect);
     let name = &item.name;
     let app = || app_of(path).ok_or_else(|| Problem::new(format!("{name} does not run any more")));
     let refused = |what: &str| Problem::new(format!("{name} did not {what}"));
-    let say = |text: String| Outcome { say: text, ..Outcome::default() };
     match action {
         "open" => start(path).map(then),
         "hide" => match app()?.hide() {
@@ -412,11 +406,11 @@ fn act(item: &Item, path: &Path, action: &str) -> Result<Outcome, Problem> {
         },
         // It may ask to save something first, so nobody knows yet when it ends.
         "quit" => match app()?.terminate() {
-            true => Ok(say(format!("{name} quits"))),
+            true => Ok(Outcome::say(format!("{name} quits"))),
             false => Err(refused("quit")),
         },
         "kill" => match app()?.forceTerminate() {
-            true => Ok(say(format!("{name} ended"))),
+            true => Ok(Outcome::say(format!("{name} ended"))),
             false => Err(refused("end")),
         },
         "restart" => {
@@ -433,11 +427,10 @@ fn act(item: &Item, path: &Path, action: &str) -> Result<Outcome, Problem> {
             }
             start(path).map(then)
         }
-        "reveal" => Ok(then(Effect::Launch {
-            program: "/usr/bin/open".to_string(),
-            args: vec!["-R".to_string(), path.to_string_lossy().into_owned()],
-            folder: None,
-        })),
+        "reveal" => Ok(then(Effect::launch(
+            "/usr/bin/open",
+            ["-R".to_string(), path.to_string_lossy().into_owned()],
+        ))),
         "copy" => Ok(then(Effect::Copy(path.to_string_lossy().into_owned()))),
         _ => Err(Problem::new("An app cannot do that")),
     }

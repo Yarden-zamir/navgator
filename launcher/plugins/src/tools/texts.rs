@@ -225,13 +225,12 @@ impl Plugin for Texts {
             paths::text(path.as_ref(), LARGEST)
                 .map_err(|error| Problem::new("The file is gone").because(error))
         });
-        sink.finish(text.map(|text| match action {
-            "open" => Outcome::default().then(Effect::Launch {
-                program: "/usr/bin/open".to_string(),
-                args: vec![path.unwrap_or_default().to_string()],
-                folder: None,
-            }),
-            _ => paste(split(&text).1.trim_end(), action == "paste"),
+        sink.finish(text.map(|text| {
+            match action {
+                "open" => Outcome::default()
+                    .then(Effect::launch("/usr/bin/open", [path.unwrap_or_default().to_string()])),
+                _ => paste(split(&text).1.trim_end(), action == "paste"),
+            }
         }));
     }
 }

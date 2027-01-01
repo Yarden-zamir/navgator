@@ -29,7 +29,7 @@ const NICE: i32 = 10;
 
 pub fn output(
     program: &str,
-    args: &[String],
+    args: &[impl AsRef<OsStr>],
     folder: Option<&str>,
     cancel: &Cancel,
 ) -> Result<String, Problem> {
@@ -57,7 +57,7 @@ pub fn whole(command: Command, most: usize, cancel: &Cancel) -> Result<Vec<u8>, 
 
 fn output_for(
     program: &str,
-    args: &[String],
+    args: &[impl AsRef<OsStr>],
     folder: Option<&str>,
     cancel: &Cancel,
     patience: Duration,
@@ -503,7 +503,7 @@ mod tests {
         assert_eq!(problem.cause.as_deref(), Some("bad tide"));
         let gone = sh("true", Some("/no/such/folder"), PATIENCE);
         assert!(gone.expect_err("no folder").to_string().contains("gone"));
-        let missing = output("no-such-tool", &[], None, &Cancel::default());
+        let missing = output("no-such-tool", &[""; 0], None, &Cancel::default());
         assert!(missing.expect_err("no tool").to_string().contains("not installed"));
     }
 

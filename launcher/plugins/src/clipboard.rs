@@ -232,9 +232,7 @@ impl Clipboard {
                     blocks.push(Block::Title { text: file_name(file).to_string() });
                     match path.is_file().then(|| text::of(path)) {
                         Some(Ok(doc)) => blocks.extend(doc.blocks),
-                        Some(Err(problem)) => {
-                            blocks.push(Block::Note { text: problem.to_string() })
-                        }
+                        Some(Err(problem)) => blocks.push(Block::note(problem.to_string())),
                         None => blocks.push(Block::Note {
                             text: match path.exists() {
                                 true => format!("A folder at {place}"),
@@ -287,7 +285,7 @@ impl Clipboard {
         Ok(Doc::of([
             Block::Facts { facts: facts.collect() },
             Block::Rows { title: Some("Copied last".to_string()), rows: rows.collect() },
-            Block::Note { text: note.to_string() },
+            Block::note(note),
         ]))
     }
 
@@ -311,12 +309,10 @@ impl Clipboard {
                 match full {
                     Some(full) if full.is_file() => match text::of(&full) {
                         Ok(doc) => blocks.extend(doc.blocks),
-                        Err(problem) => blocks.push(Block::Note { text: problem.to_string() }),
+                        Err(problem) => blocks.push(Block::note(problem.to_string())),
                     },
-                    Some(_) => {
-                        blocks.push(Block::Note { text: "This folder is on this Mac".to_string() })
-                    }
-                    None => blocks.push(Block::Note { text: "Nothing is there now".to_string() }),
+                    Some(_) => blocks.push(Block::note("This folder is on this Mac")),
+                    None => blocks.push(Block::note("Nothing is there now")),
                 }
             }
             _ => blocks.push(fence("", text)),
@@ -465,13 +461,7 @@ impl Plugin for Clipboard {
 
     fn tabs(&self, item: &Item) -> Vec<Tab> {
         let fits = item.kind == kind::CLIP || item.id.as_str() == SHELF;
-        let tab = fits.then(|| Tab {
-            id: TAB.to_string(),
-            title: "Copied".to_string(),
-            icon: Icon::glyph("\u{f0ea}"),
-            rank: 80,
-            ..Tab::default()
-        });
+        let tab = fits.then(|| Tab::new(TAB, "Copied", "\u{f0ea}").rank(80));
         tab.into_iter().collect()
     }
 
@@ -559,12 +549,12 @@ impl Plugin for Clipboard {
 
 impl Clipboard {
     fn act(&self, item: &Item, action: &str) -> Result<Outcome, Problem> {
-        let then = |effect| Ok(Outcome { then: Some(effect), ..Outcome::default() });
+        let then = |effect| Ok(Outcome::default().then(effect));
         let said = |text: String| {
             if let Some(base) = self.base.get() {
                 base.refresh();
             }
-            Ok(Outcome { say: text, ..Outcome::default() })
+            Ok(Outcome::say(text))
         };
         let change =
             |work: &mut dyn FnMut(&mut Store) -> Result<(), Problem>| self.shelf.change(work);
@@ -641,7 +631,7 @@ impl Clipboard {
                 let mut args = Vec::new();
                 args.extend((action == "reveal").then(|| "-R".to_string()));
                 args.extend(paths.iter().map(|path| path.to_string_lossy().into_owned()));
-                then(Effect::Launch { program: "/usr/bin/open".to_string(), args, folder: None })
+                then(Effect::launch("/usr/bin/open", args))
             }
             "keep" => {
                 mark(true)?;
