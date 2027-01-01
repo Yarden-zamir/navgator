@@ -16,7 +16,7 @@ resolver = "2"
 
 # The release script changes this version.
 [workspace.package]
-version = "2.9.2"
+version = "2.9.3"
 
 # Nobody steps through a dependency here, and every scanner of the Mac reads what a build writes: this takes a quarter
 # off it. A panic still names file and line. Tests and Clippy inherit it, and it holds for build scripts and macros too.
