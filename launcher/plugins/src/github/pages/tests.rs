@@ -458,11 +458,13 @@ fn an_action_changes_github_goes_on_with_git_or_says_the_way_out() {
         room.calls();
         let outcome = room.act(Some(&repo), id, &with).expect(id);
         let calls = room.calls().into_iter().filter(|call| call.path != "graphql");
-        let calls = calls.map(|call| {
-            let body = call.body.map_or(String::new(), |body| format!(" {body}"));
-            format!("{} {}{body}", call.method, call.path)
+        let calls = calls.map(|call| (format!("{} {}", call.method, call.path), call.body));
+        // The order of the keys depends on what else is in the build.
+        let (call, body) = asked.split_once(" {").map_or((asked, None), |(call, body)| {
+            (call, Some(serde_json::from_str::<Value>(&format!("{{{body}")).expect("JSON")))
         });
-        assert_eq!(calls.collect::<Vec<_>>().join(""), asked, "{id} {with:?}");
+        let wanted = (!call.is_empty()).then(|| (call.to_string(), body));
+        assert!(calls.eq(wanted), "{id} {with:?}");
         assert_eq!(then(&outcome), ends, "{id} {with:?}");
         let changed = match asked.split(' ').next() {
             Some("PUT" | "DELETE") => vec!["github:acorn/tidepool"],
