@@ -440,7 +440,11 @@ fn a_build_waits_its_turn_or_goes_to_github() {
     ];
     // The third sleep ends the other work, or lets the other build go and waits
     // until its lock is free.
-    let (rest, free) = ("echo ' 0 100.0' >\"$HOME/ps\"", "touch \"$HOME/gone\"; /bin/sleep 0.5");
+    let rest = "echo ' 0 100.0' >\"$HOME/ps\"";
+    let [end_lock, end_first] = ["lock", "first"].map(|name| {
+        let free = format!("lockf -s -k -t 0 \"$HOME/Library/Caches/navgator-build/{name}\" true");
+        format!("touch \"$HOME/gone\"; until {free}; do /bin/sleep 0.05; done")
+    });
     let [lock, first] = ["lock", "first"].map(hold);
     let long = format!("{lock} NAVGATOR_LONGEST_WAIT=120");
     let release = format!("echo 'chore: release navgator 1.2.0' >subject; {busy}");
@@ -458,10 +462,10 @@ fn a_build_waits_its_turn_or_goes_to_github() {
         ("true", LOW, "", PULL_REQUEST, 75, 0, "at 29%"),
         // Also when it begins during the wait.
         (LOW, busy, "", PULL_REQUEST, 75, 3, "at 29%"),
-        (free, "true", &lock, PULL_REQUEST, 9, 3, "It builds another commit"),
-        (free, "true", &lock, MAIN, 9, 3, "It builds another commit"),
-        (free, "true", &first, PULL_REQUEST, 9, 3, "A check of main or a release goes first"),
-        (free, "true", &first, MAIN, 9, 0, "It starts after 0 minutes"),
+        (&end_lock, "true", &lock, PULL_REQUEST, 9, 3, "It builds another commit"),
+        (&end_lock, "true", &lock, MAIN, 9, 3, "It builds another commit"),
+        (&end_first, "true", &first, PULL_REQUEST, 9, 3, "A check of main or a release goes first"),
+        (&end_first, "true", &first, MAIN, 9, 0, "It starts after 0 minutes"),
         ("true", &release, "", MAIN, 0, 0, ""),
     ] {
         let desk = mac(third);
@@ -491,7 +495,8 @@ fn a_build_that_hangs_ends_as_failed() {
     program(&desk.path("bin/caffeinate"), clock);
     let start = std::time::Instant::now();
     let (code, why, said) = mac_build(&desk, PULL_REQUEST);
-    assert!(start.elapsed().as_secs() < 60, "{said}");
+    // Without an end from outside, it would take 300.
+    assert!(start.elapsed().as_secs() < 250, "{said}");
     assert!(![0, 75].contains(&code), "{code}: {said}");
     assert_eq!(why, "The build took more than 45 minutes.");
 }

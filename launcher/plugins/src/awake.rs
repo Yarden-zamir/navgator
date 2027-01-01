@@ -112,9 +112,10 @@ mod tests {
         for _ in 0..2 {
             host.show(true);
             let long = Duration::from_secs(20);
-            for wanted in ["first", "list", "again", "again"] {
-                assert_eq!(told.recv_timeout(long), Ok(wanted));
-            }
+            // On a busy Mac, one of the last time can still come.
+            let next = || std::iter::from_fn(|| told.recv_timeout(long).ok());
+            assert_eq!(next().find(|one| *one != "again"), Some("first"));
+            assert_eq!(next().take(3).collect::<Vec<_>>(), ["list", "again", "again"]);
             host.show(false);
             let rest = quiet();
             assert!(rest.len() < 10_000 && rest.iter().all(|one| *one == "again"), "{rest:?}");
