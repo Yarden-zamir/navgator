@@ -1267,7 +1267,11 @@ fn a_plugin_that_is_off_shows_no_popup() {
     host.sample("buoy", &json!({ "text": "reef", "size": 5 }));
     let tried = std::mem::take(&mut *heard.held());
     let [(_, Ask::Sample(all), _)] = &tried[..] else { panic!("one sample") };
-    assert_eq!(all[0].text, "reef");
+    assert_eq!((&*all[0].text, all.len() > 12), ("reef", true), "enough for every number of them");
+    // When the user changes what shows, the sample has that as a whole.
+    host.sample("buoy", &json!({ "text": "tide" }));
+    let tried = std::mem::take(&mut *heard.held());
+    assert!(matches!(&tried[..], [(_, Ask::Sample(all), _)] if all.len() == 1));
 }
 
 // spec: docs/specs/popup.md#12
@@ -1279,7 +1283,7 @@ fn each_popup_has_the_same_settings() {
     };
     let info = host("").plugins().find(|info| info.id == "buoy").expect("it is there");
     let order = info.settings.expect("settings")["order"].clone();
-    assert_eq!((&order[0], &order[1], &order[9]), (&json!("on"), &json!("place"), &json!("text")));
+    assert_eq!((&order[0], &order[1], &order[2]), (&json!("on"), &json!("text"), &json!("place")));
     for (own, why) in [
         ("size = 5", Some("size is 5, and can be from 50 to 400")),
         ("sise = 50", Some("There is no setting \"sise\"")),

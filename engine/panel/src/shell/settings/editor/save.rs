@@ -2,7 +2,7 @@
 
 use super::{super::parts::entry_key, address, Edit, Editor, EditorEvent, SettingsEvent};
 use crate::shell::{
-    form::{plan::Shape, recorder::name_of, words::slug, Fields, Filled},
+    form::{fields::Field, plan::Shape, recorder::name_of, words::slug, Fields, Filled},
     settings::open_folder,
 };
 use gpui::{App, Context, Window};
@@ -102,7 +102,8 @@ impl Editor {
         if !matches!(self.edit, Edit::Plugin(_)) {
             return;
         }
-        if !changed || self.input().is_none() {
+        let types = self.fields.field().is_some_and(Field::is_typed);
+        if !changed || !types {
             return self.write(cx);
         }
         self._wait = Some(cx.spawn(async move |this, cx| {

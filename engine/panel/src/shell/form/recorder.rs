@@ -31,6 +31,8 @@ pub struct Taken {
 #[derive(Clone, Debug, PartialEq)]
 pub enum Ask {
     Press,
+    /// Esc gives up, unless it comes once more where it can be a key.
+    Escape,
     Taken(Taken),
 }
 
@@ -219,17 +221,31 @@ pub fn question(taken: &Taken, yes: Command, take: Click, leave: Click, ui: &Ui)
         .child(div().wrap(0.4).child(take).child(leave))
 }
 
-/// Stands where the key will be.
-pub fn waiting(ui: &Ui) -> Div {
+/// Stands where the key will be, with the way out: the same for every recorder.
+/// With `twice`, Esc can be the key itself, and after the first one `again` says
+/// so.
+pub fn waiting(
+    twice: bool,
+    again: bool,
+    stop: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+    ui: &Ui,
+) -> Div {
     let palette = ui.palette;
-    div()
+    let asks = div()
         .flex_none()
         .pad(0.5, 0.1)
         .rounded(palette.corner())
         .bg(palette.accent)
         .text_color(palette.accent_ink)
         .text_size(rems(ui.size.small + 0.04))
-        .child("Press the keys")
+        .child(if again { "Once more to record it" } else { "Press the keys" });
+    let label = match (twice, again) {
+        (_, true) => "stops in a moment",
+        (true, _) => "stops, twice records it",
+        _ => "stops",
+    };
+    let stop = Button::of(Command::Back, Kind::Hint).within(IN_FORMS).label(label).on_click(stop);
+    div().across(0.5).child(asks).child(stop)
 }
 
 #[cfg(test)]

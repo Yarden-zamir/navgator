@@ -41,6 +41,7 @@ use std::{
     collections::{BTreeMap, BTreeSet},
     rc::Rc,
     sync::Arc,
+    time::Duration,
 };
 
 /// Starts the name of the row for a key of a plugin.
@@ -181,6 +182,8 @@ pub struct Editor {
     /// The keys that the form changed.
     wrote: BTreeSet<String>,
     pub(super) later: Later<Self>,
+    /// Ends the wait for a second Esc.
+    stops: Option<Task<()>>,
     pub(super) _wait: Option<Task<()>>,
 }
 
@@ -232,6 +235,7 @@ impl Editor {
             known: old,
             wrote: BTreeSet::new(),
             later: Later::new(cx),
+            stops: None,
             _wait: None,
         };
         editor.opened = editor.fields.typed(cx);
@@ -272,7 +276,7 @@ impl Editor {
         cx.notify();
         let command = recorder::command_in_form(chords, cx);
         match (&self.fields.asks, command) {
-            (Some(Ask::Press), _) => self.record(chords, cx),
+            (Some(Ask::Press | Ask::Escape), _) => self.record(chords, window, cx),
             (Some(Ask::Taken(_)), _) => match recorder::answer(command) {
                 Some(true) => self.press(self.fields.active, window, cx),
                 Some(false) => self.fields.asks = None,
@@ -306,7 +310,7 @@ impl Editor {
                 self.accept(0, window, cx);
             }
             _ => {
-                let did = self.fields.key(command, &chords[0]);
+                let did = self.fields.key(command, &chords[0], cx);
                 if !self.did(did, window, cx) {
                     return Took::Text;
                 }
@@ -325,9 +329,22 @@ impl Editor {
         self.fields.values(cx).remove(key).unwrap_or_default()
     }
 
-    fn record(&mut self, chords: &[Chord], cx: &mut Context<Self>) {
-        self.fields.asks = None;
+    fn record(&mut self, chords: &[Chord], window: &mut Window, cx: &mut Context<Self>) {
+        let again = self.fields.asks.take() == Some(Ask::Escape);
         self.problem = None;
+        let field = &mut self.fields.all[self.fields.active];
+        if field.plan.shape == Shape::Pressed {
+            let escape = chords[0].to_string() == "escape";
+            if escape && !again {
+                return self.stop_soon(cx);
+            }
+            // After Esc, another key only ends the wait.
+            if escape == again {
+                field.push(chords[0].to_string());
+                self.ask(true, window, cx);
+            }
+            return;
+        }
         let name = match self.text("label", cx) {
             name if name.is_empty() => "this action".to_string(),
             name => name,
@@ -343,14 +360,25 @@ impl Editor {
         }
     }
 
+    /// Esc gives up. Where it can be the key that is wanted, it has a moment to
+    /// come once more.
+    fn stop_soon(&mut self, cx: &mut Context<Self>) {
+        const MOMENT: Duration = Duration::from_millis(1500);
+        self.fields.asks = Some(Ask::Escape);
+        self.stops = Some(cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(MOMENT).await;
+            // Without the form there is nothing to stop.
+            let _ = this.update(cx, |this, cx| {
+                if this.fields.asks == Some(Ask::Escape) {
+                    this.fields.asks = None;
+                    cx.notify();
+                }
+            });
+        }));
+    }
+
     fn add_key(&mut self, chord: Chord, seen: Vec<Owner>) {
-        let value = &mut self.fields.all[self.fields.active].value;
-        let mut keys = value.as_array().cloned().unwrap_or_default();
-        let key = json!(chord.to_string());
-        if !keys.contains(&key) {
-            keys.push(key);
-        }
-        *value = Value::Array(keys);
+        self.fields.all[self.fields.active].push(chord.to_string());
         self.seen.insert(chord, seen);
     }
 
@@ -443,7 +471,7 @@ impl Filled for Editor {
                 return cx.emit(EditorEvent::Keys(show));
             }
             Some(Ask::Taken(taken)) => self.add_key(taken.chord, taken.owners),
-            Some(Ask::Press) => {}
+            Some(Ask::Press | Ask::Escape) => {}
             None => {
                 self.problem = None;
                 self.fields.asks = Some(Ask::Press);
@@ -457,7 +485,7 @@ impl Filled for Editor {
             return;
         };
         if self.edit != Edit::Lookup {
-            self.fields.set_text(self.fields.active, &one.value, window, cx);
+            self.fields.accept(&one.value, window, cx);
             self.ask(true, window, cx);
             return self.refocus(window, cx);
         }

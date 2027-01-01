@@ -127,6 +127,8 @@ impl Part {
                 match items.text("type").as_deref() {
                     _ if !items.values.is_empty() => Shape::Many(items.pairs()),
                     None | Some("string") if self.is("command") => Shape::Words,
+                    None | Some("string") if self.is("keys") => Shape::Pressed,
+                    None | Some("string") if self.is("suggest") => Shape::Picked,
                     None | Some("string") => Shape::List,
                     _ => return None,
                 }
@@ -239,8 +241,7 @@ pub fn in_words(schema: &Value) -> Vec<String> {
 mod tests {
     use super::*;
 
-    // spec: docs/specs/forms.md#6
-    // spec: docs/specs/forms.md#8
+    // spec: docs/specs/forms.md#6,8,9
     #[test]
     fn a_schema_becomes_fields_in_its_order() {
         let layout = json!({ "$ref": "#/definitions/Layout" });
@@ -266,6 +267,8 @@ mod tests {
                 "name": { "type": "string" },
                 "numbers": { "type": "array", "items": { "type": "integer" } },
                 "path": { "type": "string", "suggest": true },
+                "pick": { "type": "array", "items": { "type": "string" }, "suggest": true },
+                "press": { "type": "array", "items": { "type": "string" }, "keys": true },
                 "run": { "type": "array", "items": { "type": "string" }, "command": true },
                 "table": { "type": "object" },
                 "wide": { "type": ["integer", "null"], "step": 10, "minimum": 0.0, "maximum": 50 }
@@ -282,6 +285,8 @@ mod tests {
             "layout: one of 2",
             "loop: text",
             "many: any of 2",
+            "pick: picked",
+            "press: pressed",
             "run: words",
         ];
         assert_eq!(in_words(&schema), want);

@@ -21,7 +21,7 @@ mod theme_tile;
 mod toast;
 
 pub use button::{Button, Kind};
-pub use controls::{click, held_key, ring, segments, stepper, switch};
+pub use controls::{click, held, held_key, ring, segments, stepper, switch};
 pub use dialog::{close, scrim, Dialog};
 pub use eyes::{Eyes, Mood, Sight};
 pub use face::{calls, face};

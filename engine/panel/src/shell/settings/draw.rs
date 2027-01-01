@@ -11,7 +11,10 @@ use crate::{
         close, glyph, icon, input, into_sight, mark, problem_card, row as list_row, spinner, tip,
         Button, Kind,
     },
-    shell::form::recorder::{Ask, IN_FORMS, IN_SETTINGS},
+    shell::form::{
+        plan::Shape,
+        recorder::{Ask, IN_FORMS, IN_SETTINGS},
+    },
     theme::{Shapes, MONO},
     ui::Ui,
 };
@@ -536,7 +539,7 @@ fn hinted_in(editor: &super::Editor, cx: &App) -> Vec<(Command, &'static str)> {
         None => "Save",
     };
     match &fields.asks {
-        Some(Ask::Press) => vec![(Command::Back, "Stop")],
+        Some(Ask::Press | Ask::Escape) => vec![(Command::Back, "Stop")],
         Some(Ask::Taken(_)) => Vec::new(),
         None if fields.suggestions.picked.is_some() => {
             vec![(Command::Confirm, done), (Command::Back, "Back to the text")]

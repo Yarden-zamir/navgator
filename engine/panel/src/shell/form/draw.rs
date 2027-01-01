@@ -10,8 +10,9 @@ use super::{
 };
 use crate::{
     components::{
-        field as frame, field_beside, glyph, held_key, icon, into_sight, problem_card, ring, row,
-        segments, spinner, stepper, switch, tip, Button, Dialog, Field as Frame, Kind,
+        field as frame, field_beside, glyph, held, held_key, icon, into_sight, keycap,
+        problem_card, ring, row, segments, spinner, stepper, switch, tip, Button, Dialog,
+        Field as Frame, Kind,
     },
     shell::{cards::leave, Shell},
     theme::Shapes,
@@ -21,7 +22,7 @@ use gpui::{
     div, prelude::*, rems, AnyElement, App, Context, CursorStyle, Div, SharedString, Stateful,
 };
 use navgator_core::{
-    command::{Chord, Command},
+    command::{Chord, Command, Mods},
     config,
 };
 
@@ -79,6 +80,7 @@ fn one(fields: &Fields, at: usize, hear: &Hear, ui: &Ui, cx: &App) -> AnyElement
             let line = div().flex_1().across(0.3).children(shown);
             line.child(div().flex_1().child(input)).into_any_element()
         }
+        (Shape::Picked, Some(input)) => picked(own, at, input, hear, ui).into_any_element(),
         (_, Some(input)) => input.into_any_element(),
         // A switch says it all in one line.
         (Shape::One(all), _) if is_switch(all) => {
@@ -105,7 +107,7 @@ fn one(fields: &Fields, at: usize, hear: &Hear, ui: &Ui, cx: &App) -> AnyElement
         }
         (Shape::Step { .. }, _) => steps(own, at, hear).into_any_element(),
         (Shape::Many(all), _) => many(own, all, at, active, hear, ui).into_any_element(),
-        (Shape::Keys, _) => keys(fields, at, hear, ui).into_any_element(),
+        (Shape::Keys | Shape::Pressed, _) => keys(fields, at, hear, ui).into_any_element(),
         (Shape::Press, _) => return press(at, about, hear, ui).into_any_element(),
         _ => div().into_any_element(),
     };
@@ -191,22 +193,56 @@ fn many(own: &Field, all: &[Pair], at: usize, active: bool, hear: &Hear, ui: &Ui
     div().ml(rems(-0.22)).wrap(0.1).children(all.iter().enumerate().map(chip))
 }
 
-/// The keys of an action, and the recorder.
+/// What is in the list, and the text that finds more.
+fn picked(own: &Field, at: usize, input: Div, hear: &Hear, ui: &Ui) -> Div {
+    let palette = ui.palette;
+    let have = own.value.as_array().into_iter().flatten().filter_map(serde_json::Value::as_str);
+    let chip = |(index, name): (usize, &str)| {
+        let name = div().small(ui).text_color(palette.ink).child(name.to_string());
+        let drop = (
+            (SharedString::from(format!("drop-{at}")), index).into(),
+            hear.on(Did::Drop(at, index)),
+        );
+        held(name, Some(drop), ui).pl(rems(0.35)).outlined(&palette).bg(palette.raised)
+    };
+    let chips = have.enumerate().map(chip).collect::<Vec<_>>();
+    div()
+        .w_full()
+        .across(0.35)
+        .flex_wrap()
+        .when(!chips.is_empty(), |line| line.py(rems(0.15)))
+        .children(chips)
+        .child(div().flex_1().min_w(rems(9.)).child(input))
+}
+
+/// Some keys, and the recorder.
 fn keys(fields: &Fields, at: usize, hear: &Hear, ui: &Ui) -> Div {
     let active = at == fields.active;
     let have = fields.all[at].value.as_array().into_iter().flatten();
     let chords = have.filter_map(|key| key.as_str()?.parse::<Chord>().ok());
     let cap = |(index, chord): (usize, Chord)| {
-        let drop = (("drop-key", index).into(), hear.on(Did::Drop(at, index)));
+        let id = (SharedString::from(format!("drop-key-{at}")), index);
+        let drop = (id.into(), hear.on(Did::Drop(at, index)));
         held_key(&chord, Some(drop), ui)
     };
-    let record = if active && fields.asks == Some(Ask::Press) {
-        recorder::waiting(ui).into_any_element()
-    } else {
-        let record = Button::new("record-key", "Record a key", Kind::Plain).on(active);
-        record.on_click(hear.on(Did::Press(at))).into_any_element()
+    let pressed = fields.all[at].plan.shape == Shape::Pressed;
+    let record = match &fields.asks {
+        Some(asks @ (Ask::Press | Ask::Escape)) if active => {
+            let stop = hear.on(Did::Press(at));
+            recorder::waiting(pressed, *asks == Ask::Escape, stop, ui).into_any_element()
+        }
+        _ => {
+            let record = Button::new(format!("record-key-{at}"), "Record a key", Kind::Plain);
+            record.on_click(hear.on(Did::Press(at))).into_any_element()
+        }
     };
-    div().across(0.4).children(chords.enumerate().map(cap)).child(record)
+    let some = fields.all[at].value.as_array().is_some_and(|all| !all.is_empty());
+    let help = (pressed && active && some && fields.asks.is_none()).then(|| {
+        let back = Chord { mods: Mods::default(), key: "backspace".to_string() };
+        let words = div().quiet(ui).child("takes the last one out");
+        div().across(0.3).child(keycap(&back, false, ui)).child(words)
+    });
+    div().across(0.4).flex_wrap().children(chords.enumerate().map(cap)).child(record).children(help)
 }
 
 /// Something to do now. It is a stop of Tab like a field. The button has its

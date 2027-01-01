@@ -29,8 +29,12 @@ pub enum Shape {
     Many(Vec<Pair>),
     /// A text, or one of the signs to choose from.
     Icon,
-    /// Keys, recorded one after the other.
+    /// Keys of an action, recorded one after the other.
     Keys,
+    /// Any keys as the value itself. None of them has to be free.
+    Pressed,
+    /// Some of what the plugin offers, found by typing.
+    Picked,
     /// No value but something to do now.
     Press,
 }
