@@ -3,12 +3,17 @@
 
 use super::*;
 use navgator_core::{
+    config::FILE,
     item::{Item, ItemId},
-    memory::hear,
+    memory::{hear, Memory},
     plugin::{Batch, Cancel, Outcome, Scan, Step, Values},
     problem::Problem,
 };
 use serde_json::{json, Map, Value};
+use std::{
+    fs,
+    sync::atomic::{AtomicI64, Ordering},
+};
 
 /// One case in each line, with a bar before each part but the first.
 pub fn table<const N: usize>(text: &str) -> Vec<[&str; N]> {
@@ -112,4 +117,93 @@ fn every_plugin_keeps_the_contract() {
     // apps and commands.
     let wanted = ["clipboard", "atuin", "notes", "snippets", "generator", "windows", "menus"];
     assert_eq!(private, wanted);
+}
+
+/// A form writes each value that the user passes. All of them pass here, for every
+/// plugin whose things are only in its own store, and nothing of the user goes.
+// spec: docs/specs/settings.md#25
+// spec: docs/specs/user-data.md#10
+// spec: docs/specs/clipboard.md#5
+#[test]
+fn a_value_that_passes_by_takes_nothing() {
+    const DAY: i64 = 86_400;
+    let (folder, mac) = desk();
+    let today = navgator_core::world::World::now(&*mac);
+    let write = |name: &str, text: &str| {
+        let path = folder.path().join(name);
+        fs::create_dir_all(path.parent().expect("a folder")).expect("made");
+        fs::write(path, text).expect("written");
+    };
+    for name in ["config/notes/tide.md", "config/snippets/tide.md", "other/reef.md"] {
+        write(name, "moon");
+    }
+    let clip = |at: i64| {
+        let (id, at) = (format!("c{at}"), today - at * 20 * DAY);
+        json!({ "id": id, "at": at, "body": { "text": format!("kelp {at}") } })
+    };
+    let asked = json!({ "most": 500, "pictures": 100, "days": 90 });
+    let clips = (0..4).map(clip).collect::<Vec<_>>();
+    let clips = json!({ "clips": clips, "seen": today, "rule": { "asked": asked } });
+    write("user/clipboard/clips.json", &clips.to_string());
+
+    let all = plugins(&mac).into_iter().filter(|plugin| plugin.info().private);
+    let all = all.collect::<Vec<_>>();
+    let config = all.iter().map(|one| format!("[[sources]]\nplugin = {:?}\n", one.info().id));
+    let clock = Arc::new(AtomicI64::new(today));
+    let now = Arc::clone(&clock);
+    let world = Memory::new(|job| job()).with(Place::Config, FILE, &config.collect::<String>());
+    let world = world.clock(move || now.load(Ordering::SeqCst));
+    let world = Arc::new(world);
+    let host = Host::start(Arc::clone(&world) as _, all.clone());
+    for entry in &host.catalog().entries {
+        if ["clip", "note", "snippet"].contains(&entry.item.kind.as_str()) {
+            host.opened(&entry.item.id).expect("it saves");
+        }
+    }
+    // The notes, the snippets and the clips that navgator knows a use of, and all
+    // clips that are there.
+    let has = || {
+        let uses = host.world().read(Place::User, "marks.json").expect("it reads");
+        let uses = uses.unwrap_or_default();
+        let uses = ["\"note:", "\"snippet:", "\"clip:"].map(|id| uses.matches(id).count());
+        let clips = fs::read_to_string(folder.path().join("user/clipboard/clips.json"));
+        (uses, clips.expect("the store").matches("kelp").count())
+    };
+    assert_eq!(has(), ([1, 1, 4], 4));
+    let mut passed = 0;
+    for info in all.iter().map(|one| one.info()) {
+        let schema = info.settings.unwrap_or_default();
+        for (key, field) in schema["properties"].as_object().into_iter().flatten() {
+            let name = format!("plugins.{}.{key}", info.id);
+            let values = match (&field["enum"], field["type"].to_string()) {
+                (Value::Array(all), _) => all.clone(),
+                (_, kind) if kind.contains("boolean") => vec![json!(true), json!(false)],
+                (_, kind) if kind.contains("integer") => vec![json!(1), json!(2)],
+                (_, kind) if kind.contains("string") => vec![json!(folder.path().join("other"))],
+                (_, kind) => panic!("{name}: what can pass by of {kind}?"),
+            };
+            for value in values.iter().chain([&Value::Null]) {
+                host.set(&name, &name, value).expect(&name);
+                host.refresh(&[]);
+                assert_eq!(has(), ([1, 1, 4], 4), "{name} = {value}");
+                passed += 1;
+            }
+        }
+    }
+    assert!(passed > 20, "{passed}");
+
+    // What is really gone is forgotten at once, and the old folder a day later.
+    fs::remove_file(folder.path().join("config/snippets/tide.md")).expect("gone");
+    host.refresh(&[]);
+    assert_eq!(has().0, [1, 0, 4]);
+    let other = json!(folder.path().join("other"));
+    host.set("notes", "plugins.notes.folder", &other).expect("valid");
+    // A start in between knows nothing of the old folder, and begins the day again.
+    drop(Host::start(world, all));
+    assert_eq!(has().0, [1, 0, 4]);
+    for (wait, uses) in [(DAY - 1, [1, 0, 4]), (1, [0, 0, 4])] {
+        clock.fetch_add(wait, Ordering::SeqCst);
+        host.refresh(&[]);
+        assert_eq!(has().0, uses);
+    }
 }

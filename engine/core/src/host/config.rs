@@ -85,11 +85,13 @@ impl Host {
             let known = known.map(|at| old.swap_remove(at));
             let settings = |config: &Config| config.plugins.get(&source.plugin).cloned();
             let same = known.is_some() && settings(&before) == settings(&config);
-            let found = known.unwrap_or_else(|| {
+            let mut found = known.unwrap_or_else(|| {
                 state.next += 1;
                 self.last_known(state.next, source)
             });
             if !same {
+                found.since = self.world.now();
+                found.spared = self.marks.now().keys().cloned().collect();
                 due.push(found.number);
             }
             state.found.push(found);

@@ -16,6 +16,9 @@ use std::{
     sync::{Arc, Mutex, RwLock},
 };
 
+/// So long, a value stands before it counts as what the user wants.
+const DAY: i64 = 86_400;
+
 /// Files of the user in [`Place::User`]. After another program changed one,
 /// call [`Host::reload_user`].
 pub const MARKS: &str = "marks.json";
@@ -117,7 +120,9 @@ impl Host {
     }
 
     /// When something private is gone, no note says when it was used. What the
-    /// user said about it stays: only they take that back.
+    /// user said about it stays: only they take that back. What only other settings
+    /// bring is gone when those of now stood for a day, because a form writes each
+    /// value that the user passes.
     pub(super) fn forget_uses(&self, number: u64) -> Result<(), Problem> {
         let marks = self.marks.now();
         let used = marks.iter().filter(|(_, mark)| is_only_use(mark)).map(|(id, _)| id);
@@ -125,9 +130,11 @@ impl Host {
         let Some(found) = state.found.iter().find(|found| found.number == number) else {
             return Ok(());
         };
+        let quiet = self.world.now() >= found.since + DAY;
         let gone = used.filter(|id| {
             space(id).is_some_and(|space| found.spaces.contains(space))
                 && !found.items.contains_key(*id)
+                && (quiet || !found.spared.contains(*id))
         });
         let gone = gone.collect::<Vec<_>>();
         drop(state);
