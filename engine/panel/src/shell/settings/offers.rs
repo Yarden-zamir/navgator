@@ -4,7 +4,7 @@
 // spec: docs/specs/settings.md
 
 use super::{
-    parts::{does, Act, Control},
+    parts::{act, does, Act, Control},
     Page, SettingsEvent,
 };
 use crate::ui::{Does, Ui};
@@ -35,6 +35,9 @@ impl Page {
             }
         }
         all.extend(row.more.iter().cloned());
+        if self.spot_of(row).is_some() {
+            all.push(("Open in its file".into(), act(Self::open_in_file)));
+        }
         all.extend(row.reset.clone().map(|reset| ("Built-in keys".into(), reset)));
         // The key for one key is the last one, and in a search that key belongs
         // to the text.

@@ -296,6 +296,7 @@ impl Page {
             .when(enter.is_some(), |part| part.cursor(CursorStyle::PointingHand))
             .on_click(cx.listener(move |this, _, window, cx| {
                 cx.stop_propagation();
+                this.keep_editor(cx);
                 match &enter {
                     // A click into the open form is no click on its row.
                     Some(act) if this.editor.is_none() || this.at != at => {
@@ -364,8 +365,11 @@ impl Page {
             None => {}
         }
         if let Some(editor) = &self.editor {
-            let all = hinted_in(editor.read(cx)).into_iter();
-            return all.map(|(command, label)| (command, label.into())).collect();
+            let all = hinted_in(editor.read(cx), cx).into_iter();
+            // While a key is recorded, this one would be it.
+            let in_file = editor.read(cx).fields.asks.is_none() && self.spot(cx).is_some();
+            let in_file = in_file.then_some((Command::OpenInFile, "In its file"));
+            return all.chain(in_file).map(|(command, label)| (command, label.into())).collect();
         }
         if self.picked.is_some() {
             return vec![
@@ -406,9 +410,13 @@ impl Page {
             hints.extend(removes.then_some((Command::Remove, "Remove".into())));
             hints.extend(row.reset.is_some().then_some((Command::Reset, "Built-in keys".into())));
             hints.extend(row.entry.is_some().then_some((Command::MoveUp, "Move".into())));
+            let in_file = self.spot(cx).is_some();
+            hints.extend(in_file.then_some((Command::OpenInFile, "In its file".into())));
             hints.extend((!self.offers().is_empty()).then_some((Command::Actions, "More".into())));
         }
         hints.extend(self.pressed.is_some().then_some((Command::Back, "All keys".into())));
+        let back = self.came_from.is_some();
+        hints.extend(back.then_some((Command::Back, "Back to the plugin".into())));
         hints.push((Command::NextPane, "Next section".into()));
         hints
     }
@@ -417,7 +425,12 @@ impl Page {
         let palette = ui.palette;
         let places = self.places();
         let hints = self.hinted(cx).into_iter().map(|(command, label)| {
-            let places = if command.place() == Where::List { WITH_THE_LIST } else { places };
+            let places = match command {
+                // Also in a form, which takes no other key of a menu.
+                Command::OpenInFile => IN_SETTINGS,
+                _ if command.place() == Where::List => WITH_THE_LIST,
+                _ => places,
+            };
             Button::of(command, Kind::Hint).within(places).label(label)
         });
         let last = self.host.last_change().map(|last| {
@@ -454,14 +467,16 @@ impl Page {
 }
 
 /// The keys that do something in the open form.
-fn hinted_in(editor: &super::Editor) -> Vec<(Command, &'static str)> {
+fn hinted_in(editor: &super::Editor, cx: &App) -> Vec<(Command, &'static str)> {
     let fields = &editor.fields;
     if fields.all.is_empty() {
         return vec![(Command::Back, "Done")];
     }
+    let at_once = matches!(editor.edit, Edit::Plugin(_));
     let done = match fields.enters() {
         _ if editor.edit == Edit::Lookup => "Do this",
         Some(other) => other,
+        None if at_once => "Done",
         None => "Save",
     };
     match &fields.asks {
@@ -470,10 +485,11 @@ fn hinted_in(editor: &super::Editor) -> Vec<(Command, &'static str)> {
         None if fields.suggestions.picked.is_some() => {
             vec![(Command::Confirm, done), (Command::Back, "Back to the text")]
         }
-        None => vec![
-            (Command::Confirm, done),
-            (Command::Accept, "Next field"),
-            (Command::Back, "Cancel"),
-        ],
+        None => {
+            let mut all = vec![(Command::Confirm, done), (Command::Accept, "Next field")];
+            all.extend(editor.can_discard(cx).then_some((Command::Discard, "Discard")));
+            all.extend((!at_once).then_some((Command::Back, "Close")));
+            all
+        }
     }
 }

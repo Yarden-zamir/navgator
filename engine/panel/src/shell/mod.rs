@@ -389,7 +389,7 @@ impl Shell {
             self.list.update(cx, |list, cx| list.refresh(cx));
         }
         if let Some(page) = self.settings() {
-            page.update(cx, |page, cx| page.news(plugins || has(Change::Actions), cx));
+            page.update(cx, |page, cx| page.news(plugins || has(Change::Actions), window, cx));
         }
     }
 

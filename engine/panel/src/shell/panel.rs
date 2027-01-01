@@ -97,6 +97,9 @@ impl Shell {
         self.list.update(cx, |list, _| list.deeds += 1);
         self.stop_search(cx);
         self.stop_recording(cx);
+        if let Some(page) = self.settings() {
+            page.update(cx, |page, cx| page.keep_editor(cx));
+        }
         // Without a choice, the shell that waits gets no path.
         self.caller = None;
         self.unhold(cx);

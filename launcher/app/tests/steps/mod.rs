@@ -214,6 +214,8 @@ pub const STEPS: &[Step] = &[
     ("a popup over the panel changes nothing else", popup::over_the_panel),
     // spec: docs/specs/popup.md#14
     ("the settings of a popup show at once", popup::tries),
+    // spec: docs/specs/settings.md#20
+    ("the form of a plugin loses nothing, however it goes", popup::keeps),
     // spec: docs/specs/actions.md#15
     // spec: docs/specs/keys-on-screen.md#10
     ("a command turns the keys on the screen on, and undo takes it back", popup::turns_on),
@@ -254,7 +256,14 @@ pub const STEPS: &[Step] = &[
     // spec: docs/specs/look.md#3
     ("a theme of the user is a file", settings::theme_files),
     // spec: docs/specs/plugins.md#3
+    // spec: docs/specs/settings.md#20
     ("plugins say what they bring and what is wrong", settings::plugins),
+    // spec: docs/specs/settings.md#21
+    ("a plugin shows its keys, on and off", settings::keys_of_a_plugin),
+    // spec: docs/specs/settings.md#22
+    ("everything opens in its file, at its line", settings::in_its_file),
+    // spec: docs/specs/settings.md#23
+    ("what is not saved waits in its form", settings::drafts),
     // spec: docs/specs/list.md#14
     ("Enter adds the first source", settings::first_source),
     // spec: docs/specs/user-data.md#1

@@ -18,6 +18,7 @@ use gpui_component::input::{InputEvent, InputState};
 use navgator_core::{
     command::{Chord, Command, Mods, Where},
     plugin::Values,
+    problem::Problem,
 };
 use serde_json::{json, Map, Value};
 use std::{cell::Cell, rc::Rc};
@@ -317,31 +318,99 @@ impl Fields {
 
     /// Change what the user edited in an entry of the config, and nothing else.
     pub fn patch(&self, entry: &mut Map<String, Value>, cx: &App) {
-        for (at, field) in self.all.iter().enumerate() {
-            let key = &field.plan.key;
-            if field.plan.is_own() || matches!(field.plan.shape, Shape::Keys | Shape::Press) {
-                continue;
-            }
-            let edited = match &field.plan.only {
-                // The user chose something else in its place.
-                Some((other, _)) if !self.shows(at, cx) => {
-                    if self.find(other).is_some_and(|other| other.is_edited(cx)) {
-                        entry.remove(key);
-                    }
-                    false
-                }
-                _ => field.is_edited(cx),
-            };
-            if !edited {
-                continue;
-            }
-            let switch = matches!(&field.plan.shape, Shape::One(all) if is_switch(all));
-            match field.now(cx) {
-                Value::Null => entry.remove(key),
-                Value::Bool(false) if switch && field.plan.default.is_null() => entry.remove(key),
-                value => entry.insert(key.clone(), value),
-            };
+        for at in 0..self.all.len() {
+            self.patch_one(at, entry, cx);
         }
+    }
+
+    pub fn patch_one(&self, at: usize, entry: &mut Map<String, Value>, cx: &App) {
+        let field = &self.all[at];
+        let key = &field.plan.key;
+        if field.plan.is_own() || matches!(field.plan.shape, Shape::Keys | Shape::Press) {
+            return;
+        }
+        let edited = match &field.plan.only {
+            // The user chose something else in its place.
+            Some((other, _)) if !self.shows(at, cx) => {
+                if self.find(other).is_some_and(|other| other.is_edited(cx)) {
+                    entry.remove(key);
+                }
+                false
+            }
+            _ => field.is_edited(cx),
+        };
+        if !edited {
+            return;
+        }
+        let switch = matches!(&field.plan.shape, Shape::One(all) if is_switch(all));
+        match field.now(cx) {
+            Value::Null => entry.remove(key),
+            Value::Bool(false) if switch && field.plan.default.is_null() => entry.remove(key),
+            value => entry.insert(key.clone(), value),
+        };
+    }
+
+    /// Put each edit that `fits` into the entry, and say at the others what is
+    /// wrong. Gives the places of those that changed something.
+    pub fn take(
+        &mut self,
+        entry: &mut Map<String, Value>,
+        fits: impl Fn(&Map<String, Value>) -> Result<(), Problem>,
+        cx: &App,
+    ) -> Vec<usize> {
+        self.wrong.clear();
+        let mut taken = Vec::new();
+        for at in 0..self.all.len() {
+            let mut with = entry.clone();
+            self.patch_one(at, &mut with, cx);
+            if with == *entry {
+                continue;
+            }
+            let plan = &self.all[at].plan;
+            let why = plan.refuses(&self.all[at].now(cx));
+            match why.or_else(|| Some(fits(&with).err()?.to_string())) {
+                Some(why) => self.wrong.push((plan.key.clone(), why)),
+                None => {
+                    *entry = with;
+                    taken.push(at);
+                }
+            }
+        }
+        taken
+    }
+
+    /// What stands in each field now, also when it is no value of it.
+    pub fn typed(&self, cx: &App) -> Vec<(String, Value)> {
+        let typed = |field: &Field| match field.input {
+            Some(_) => json!(field.text(cx)),
+            None => field.value.clone(),
+        };
+        self.all.iter().map(|field| (field.plan.key.clone(), typed(field))).collect()
+    }
+
+    /// Put that back into the fields that there are.
+    pub fn type_again(&mut self, typed: &[(String, Value)], window: &mut Window, cx: &mut App) {
+        for (key, value) in typed {
+            let Some(at) = self.all.iter().position(|field| field.plan.key == *key) else {
+                continue;
+            };
+            match (self.all[at].input.is_some(), value) {
+                (true, Value::String(text)) => self.set_text(at, text, window, cx),
+                (true, _) => {}
+                (false, value) => self.all[at].value = value.clone(),
+            }
+        }
+    }
+
+    /// Nothing counts as an edit yet, also not a choice that nobody made.
+    pub fn all_saved(&mut self, cx: &App) {
+        (0..self.all.len()).for_each(|at| self.saved(at, cx));
+    }
+
+    /// It is saved, so only another value is an edit.
+    pub fn saved(&mut self, at: usize, cx: &App) {
+        let field = &mut self.all[at];
+        field.before = field.now(cx);
     }
 
     pub fn wrong(&self, at: usize, cx: &App) -> Option<SharedString> {
@@ -394,7 +463,10 @@ impl Fields {
         match self.field().map(|field| &field.plan.shape) {
             _ if self.suggestions.picked.is_some() => Some("Take it"),
             Some(Shape::Keys) => Some("Record a key"),
-            Some(Shape::Press) => Some("Try it"),
+            Some(Shape::Press) if self.field().is_some_and(|one| one.plan.key == "#try") => {
+                Some("Try it")
+            }
+            Some(Shape::Press) => Some("Show it"),
             _ => None,
         }
     }

@@ -2,7 +2,7 @@
 //! actions, which can also be changed there.
 
 use super::{
-    settings::{Edit, Editor, EditorEvent, SettingsEvent},
+    settings::{Edit, Editor, EditorEvent, SettingsEvent, Shared, Spot},
     Overlay, Shell,
 };
 use crate::{
@@ -82,15 +82,19 @@ pub(super) fn parts(parts: impl IntoIterator<Item = Vec<Choice>>) -> Vec<Choice>
     all
 }
 
-/// The action of the user that a choice starts.
-fn own_action(choice: &Choice) -> Option<&Action> {
-    let action = match &choice.pick {
-        Pick::Does(Does::Action(action, _)) => &**action,
+/// The action that a choice starts.
+fn action_of(choice: &Choice) -> Option<&Action> {
+    match &choice.pick {
+        Pick::Does(Does::Action(action, _)) => Some(action),
         // The row of a hidden one shows it again.
-        Pick::Action(ActionDo::Hide(action, _)) => action,
-        _ => return None,
-    };
-    Some(action).filter(|action| action.plugin == user::ID)
+        Pick::Action(ActionDo::Hide(action, _)) => Some(action),
+        _ => None,
+    }
+}
+
+/// The same for one of the user.
+fn own_action(choice: &Choice) -> Option<&Action> {
+    action_of(choice).filter(|action| action.plugin == user::ID)
 }
 
 /// What finds a choice in the menu of actions.
@@ -210,6 +214,13 @@ impl Shell {
                 return match own.map(|own| own.id.clone()) {
                     Some(id) => self.do_action(ActionDo::Edit(Some(id)), window, cx),
                     None => self.say("Only your own actions can be edited here", cx),
+                };
+            }
+            Some(Command::OpenInFile) if menu.acting.is_some() => {
+                let action = menu.choice().and_then(action_of).cloned();
+                return match action {
+                    Some(action) => self.open_action(&action.plugin, &action.id, cx),
+                    None => self.say("This is in no file", cx),
                 };
             }
             _ if chord.key == "backspace" => {
@@ -405,6 +416,20 @@ impl Shell {
         }
     }
 
+    /// Open what an action comes from: its entry in the config, or the manifest
+    /// of its plugin.
+    fn open_action(&mut self, plugin: &str, id: &str, cx: &mut Context<Self>) {
+        let own = self.config.actions.iter().position(|one| plugin == user::ID && one.id == id);
+        let spot = match own {
+            Some(at) => Spot::config(["actions", &at.to_string()]),
+            None => Spot::plugin(plugin, &self.host),
+        };
+        if own.is_none() && !matches!(spot, Spot::Manifest(_)) {
+            return self.say("It is built in, so no file has it", cx);
+        }
+        self.open_spot(&spot, cx);
+    }
+
     /// The menu hears of it as of every change of the config.
     fn override_action(
         &mut self,
@@ -430,10 +455,10 @@ impl Shell {
     /// new one.
     fn edit_action(&mut self, id: Option<&str>, window: &mut Window, cx: &mut Context<Self>) {
         let edit = Edit::action(&self.host.config(), id);
-        let host = Arc::clone(&self.host);
+        let (host, known) = (Arc::clone(&self.host), Shared::clone(&self.known));
         let Some(acting) = self.menu().and_then(|menu| menu.acting.as_mut()) else { return };
         let (item, scroll) = (Some(Arc::clone(&acting.item)), acting.scroll.clone());
-        let editor = cx.new(|cx| Editor::new(host, edit, item, scroll, window, cx));
+        let editor = cx.new(|cx| Editor::new(host, known, edit, item, scroll, window, cx));
         // They stand in the footer of the dialog.
         editor.update(cx, |editor, _| editor.has_buttons = false);
         let events = cx.subscribe_in(&editor, window, Self::on_action_editor);
@@ -468,7 +493,18 @@ impl Shell {
                 }
             }
             // An action leads nowhere else.
-            EditorEvent::Focus | EditorEvent::Tell(_) | EditorEvent::Sources => {}
+            EditorEvent::Focus
+            | EditorEvent::Tell(_)
+            | EditorEvent::Sources
+            | EditorEvent::Keys(_) => {}
+            EditorEvent::InFile => {
+                let editor = self.menu().and_then(|menu| menu.editor().cloned());
+                let edit = editor.map(|editor| editor.read(cx).edit.clone());
+                match edit.as_ref().and_then(|edit| edit.action_id()) {
+                    Some(id) => self.open_action(user::ID, id, cx),
+                    None => self.say("It is in no file yet", cx),
+                }
+            }
         }
         self.apply_focus(window, cx);
         cx.notify();

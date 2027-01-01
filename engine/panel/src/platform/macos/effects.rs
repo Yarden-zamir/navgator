@@ -1,6 +1,6 @@
 //! What an action asks of the system: open an address, copy, run a program.
 
-use super::{panel::is_offscreen, paste, process::cache_folder};
+use super::{editor, panel::is_offscreen, paste, process::cache_folder};
 use gpui::{App, ClipboardItem};
 use navgator_core::{plugin::Effect, problem::Problem, words::for_shell};
 use objc2::rc::autoreleasepool;
@@ -85,6 +85,10 @@ fn run(effect: &Effect, terminal: Option<Vec<String>>) -> Result<(), Problem> {
                 None => shell_script(folder.as_deref().unwrap_or("~")),
             };
             in_terminal(&text, terminal)
+        }
+        Effect::Edit { path, line } => {
+            let (program, args) = editor::command(path, *line);
+            launch(&program.to_string_lossy(), &args, None)
         }
         Effect::OpenUrl(url) => open(url),
         // `perform` and the shell did these.
