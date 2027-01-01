@@ -41,7 +41,7 @@ pub fn text(mac: &Mac) -> Result<String, Problem> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::git::fixture::Desk;
+    use crate::{git::fixture::Desk, tests::desk};
     use navgator_core::{
         config::FILE,
         world::{Place, World},
@@ -51,37 +51,29 @@ mod tests {
     // spec: docs/specs/settings.md#1
     #[test]
     fn the_first_config_has_the_folders_with_repos() {
-        let desk = Desk::new();
-        desk.clone_of("acorn/tidepool");
-        let mac = |home: &str| {
-            let place = |name: &str| desk.path("files").join(home).join(name);
-            Mac::at(&PRODUCT, text, desk.path(home), place("config"), place("user"), place("cache"))
-        };
-        let read = |mac: &Mac| {
-            let text = mac.read(Place::Config, FILE).expect("readable");
-            Config::parse(&text.expect("it is there"), &PRODUCT).expect("valid")
-        };
-        std::fs::create_dir_all(desk.path("home")).expect("a folder");
-        std::fs::rename(desk.path("code"), desk.path("home/code")).expect("moved");
-        let first = mac("home");
-        first_config(&first).expect("written");
-        let sources = read(&first).sources;
-        let plugins = sources.iter().map(|one| one.plugin.as_str());
-        assert_eq!(plugins.collect::<Vec<_>>(), ["folders", "github"]);
-        let path = sources[0].options["path"].as_str().expect("text");
-        assert!(path.ends_with("home/code"), "{path}");
-        assert!(!read(&first).rules.is_empty(), "the rest has its default");
-
-        // What the user wrote stays.
-        first.write(Place::Config, FILE, "sources = []\n").expect("written");
-        first_config(&first).expect("fine");
-        assert!(read(&first).sources.is_empty());
-
-        // Without a repo there is no folder that is not there.
-        std::fs::create_dir_all(desk.path("bare")).expect("a folder");
-        let none = mac("bare");
-        first_config(&none).expect("written");
-        let sources = read(&none).sources;
-        assert!(sources.iter().all(|one| one.plugin != "folders"));
+        let repos = Desk::new();
+        repos.clone_of("acorn/tidepool");
+        for (with_repos, plugins) in [(true, "folders github"), (false, "github")] {
+            let (_folder, mac) = desk();
+            std::fs::create_dir_all(mac.home()).expect("a folder");
+            if with_repos {
+                std::fs::rename(repos.path("code"), mac.home().join("code")).expect("moved");
+            }
+            first_config(&mac).expect("written");
+            let read = || {
+                let text = mac.read(Place::Config, FILE).expect("readable").expect("it is there");
+                Config::parse(&text, &PRODUCT).expect("valid")
+            };
+            let config = read();
+            let all = config.sources.iter().map(|one| one.plugin.as_str()).collect::<Vec<_>>();
+            assert_eq!(all.join(" "), plugins);
+            let path = config.sources[0].options.get("path").and_then(|path| path.as_str());
+            assert_eq!(path.is_some_and(|path| path.ends_with("home/code")), with_repos);
+            assert!(!config.rules.is_empty(), "the rest has its default");
+            // What the user wrote stays.
+            mac.write(Place::Config, FILE, "sources = []\n").expect("written");
+            first_config(&mac).expect("fine");
+            assert!(read().sources.is_empty());
+        }
     }
 }

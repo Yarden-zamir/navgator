@@ -43,7 +43,7 @@ fn search(text: &str) -> Vec<Item> {
     let all = all.into_iter().take(if only { MANY } else { FEW }).map(|emoji| {
         let mut item = item(format!("emoji:{emoji}"), ID, emoji.name(), emoji.as_str());
         item.about = emoji.shortcode().map(|code| format!(":{code}:"));
-        item.facts.insert("holds".to_string(), format!("{} {text}", names(emoji)));
+        item.add_fact("holds", format!("{} {text}", names(emoji)));
         item.tier = if only { Tier::Here } else { Tier::Others };
         item
     });
@@ -52,16 +52,10 @@ fn search(text: &str) -> Vec<Item> {
 
 impl Plugin for Emoji {
     fn info(&self) -> Info {
-        Info {
-            id: ID.to_string(),
-            name: "Emoji".to_string(),
-            about: "Paste an emoji by its name (the Unicode list, built in)".to_string(),
-            icon: Icon::glyph("\u{f118}"),
-            source: Info::no_options(),
-            kinds: vec![Kind::new(ID, "Emoji", "")],
-            near: true,
-            ..Info::default()
-        }
+        Info::new(ID, "Emoji", Icon::glyph("\u{f118}"))
+            .about("Paste an emoji by its name (the Unicode list, built in)")
+            .brings([Kind::new(ID, "Emoji", "")])
+            .near()
     }
 
     fn search(&self, _: &Scan, text: &str, sink: Sink<Batch>) {
@@ -84,14 +78,16 @@ impl Plugin for Emoji {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use crate::tests::{brings, runs};
 
     #[test]
     fn a_name_finds_its_emoji() {
-        let first = |text: &str| search(text).first().map(|item| item.id.to_string());
-        assert_eq!(first("rocket").as_deref(), Some("emoji:🚀"));
-        assert_eq!(first("thumbs up").as_deref(), Some("emoji:👍"));
-        assert!(search("moon").len() <= FEW && search("in:emoji").len() == MANY);
-        assert!(search("qwxz").is_empty());
+        let find = |text: &str| brings(&super::Emoji, Some(text));
+        for (text, emoji) in [("rocket", "🚀"), ("thumbs up", "👍")] {
+            let done = runs(&super::Emoji, find(text).first(), "paste").expect("it works");
+            assert_eq!(done, super::paste(emoji, true).into());
+        }
+        assert!(find("moon").len() <= super::FEW && find("in:emoji").len() == super::MANY);
+        assert!(find("qwxz").is_empty());
     }
 }

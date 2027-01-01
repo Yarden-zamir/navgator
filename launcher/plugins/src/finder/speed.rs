@@ -1,4 +1,5 @@
-//! How long the user waits, and what it costs the Mac:
+//! How long the user waits, and what it costs the Mac, here and for a key, the
+//! Dock, the menus and a picture:
 //! `cargo test --release -p navgator-plugins speed -- --ignored --nocapture`
 //!
 //! The first one makes up a home folder in memory, so it is the same on each
@@ -14,7 +15,7 @@ use std::{
 const WORDS: &[&str] =
     &["invoice", "readme", "main.rs", "package", "tide", "report 2026", "src config", "zzqx"];
 
-fn report(what: &str, count: usize, mut run: impl FnMut() -> usize) {
+pub fn report(what: &str, count: usize, mut run: impl FnMut() -> usize) {
     let mut found = 0;
     let one = |_| {
         let start = Instant::now();

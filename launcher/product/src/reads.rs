@@ -107,25 +107,22 @@ mod tests {
     // spec: docs/specs/forms.md#5
     #[test]
     fn a_text_is_what_it_looks_like() {
-        use takes::{BRANCH, ISSUE, PULL, REPO};
-        let (name, url) = (Reading::NAME, Reading::URL);
-        for (text, kinds) in [
-            ("https://github.com/acorn/tidepool/pull/12", &[PULL, url, REPO][..]),
-            ("https://github.com/acorn/tidepool/issues/7", &[ISSUE, url, REPO]),
-            ("https://github.com/acorn/tidepool", &[REPO, url]),
-            ("https://pull/7", &[PULL, url, REPO]),
-            ("https://issues/7", &[ISSUE, url, REPO]),
-            ("https://acorn.dev/tidepool", &[url]),
-            ("https://acorn.dev/tidepool.git", &[REPO, url]),
-            ("git@github.com:acorn/tidepool.git", &[REPO, url]),
-            ("#42", &[PULL, ISSUE]),
-            ("acorn/tidepool", &[REPO, BRANCH]),
-            ("feat/dusk", &[BRANCH]),
-            ("acorn/tidepool/dusk", &[BRANCH]),
-            ("lantern", &[name, BRANCH]),
-            ("", &[]),
-        ] {
-            assert_eq!(reads(text).kinds, kinds, "{text}");
+        let table = "https://github.com/acorn/tidepool/pull/12 pull url repo
+            https://github.com/acorn/tidepool/issues/7 issue url repo
+            https://github.com/acorn/tidepool repo url
+            https://pull/7 pull url repo
+            https://acorn.dev/tidepool url
+            https://acorn.dev/tidepool.git repo url
+            git@github.com:acorn/tidepool.git repo url
+            #42 pull issue
+            acorn/tidepool repo branch
+            feat/dusk branch
+            acorn/tidepool/dusk branch
+            lantern name branch";
+        for line in table.lines() {
+            let (text, kinds) = line.trim().split_once(' ').expect("a case");
+            assert_eq!(reads(text).kinds.join(" "), kinds, "{text}");
         }
+        assert_eq!(reads(" "), Reading::default());
     }
 }

@@ -5,8 +5,7 @@ use navgator_core::{
     doc::{Block, Doc},
     item::{Icon, Item, Tier},
     plugin::{
-        self, Action, Batch, Effect, Hand, Info, Kind, Outcome, Plugin, Scan, Sink, Step, Tab,
-        Values,
+        self, Action, Batch, Effect, Hand, Info, Kind, Plugin, Scan, Sink, Step, Tab, Values,
     },
     problem::Problem,
     secret::Secret,
@@ -14,7 +13,7 @@ use navgator_core::{
 };
 use schemars::JsonSchema;
 use serde::Deserialize;
-use serde_json::{json, Value};
+use serde_json::Value;
 use std::{fs::File, io::Read, sync::Mutex};
 
 const ID: &str = "generator";
@@ -115,23 +114,15 @@ fn what(item: &Item) -> Option<&str> {
 
 impl Plugin for Generator {
     fn info(&self) -> Info {
-        Info {
-            id: ID.to_string(),
-            name: "Random texts".to_string(),
-            about:
-                "A password, a UUID, a key or some words (/dev/urandom). The clipboard history never keeps them"
-                    .to_string(),
-            icon: Icon::glyph("\u{f074}"),
-            source: Info::no_options(),
-            settings: Some(json!(schemars::schema_for!(Settings))),
-            kinds: vec![Kind::new(RANDOM, "Random text", "")],
-            private: true,
-            ..Info::default()
-        }
+        Info::new(ID, "Random texts", Icon::glyph("\u{f074}"))
+            .about("A password, a UUID, a key or some words (/dev/urandom). The clipboard history never keeps them")
+            .settings::<Settings>()
+            .brings([Kind::new(RANDOM, "Random text", "")])
+            .private()
     }
 
     fn configure(&self, settings: &Value) -> Result<(), Problem> {
-        *self.settings.held() = plugin::settings::<Settings>(ID, settings)?;
+        *self.settings.held() = plugin::settings(ID, settings)?;
         Ok(())
     }
 
@@ -140,7 +131,7 @@ impl Plugin for Generator {
             let mut item = item(format!("generator:{id}"), RANDOM, name, "\u{f074}");
             item.about = Some(about.to_string());
             item.tier = Tier::Here;
-            item.facts.insert("holds".to_string(), words.to_string());
+            item.add_fact("holds", *words);
             item
         });
         sink.list(Ok(all.collect()));
@@ -178,7 +169,7 @@ impl Plugin for Generator {
         let text = make(item.and_then(what).unwrap_or_default(), &settings);
         sink.finish(text.map(|text| {
             let what = Hand::Secret(Secret::new(text));
-            Outcome::default().then(Effect::Hand { what, paste: action == "paste" })
+            Effect::Hand { what, paste: action == "paste" }
         }));
     }
 }
@@ -186,20 +177,32 @@ impl Plugin for Generator {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::tests::{brings, runs};
+    use serde_json::json;
 
+    // spec: docs/specs/clipboard.md#14
     #[test]
-    fn each_one_is_new_and_has_its_form() {
-        let settings = Settings { length: 24, signs: "!".to_string(), words: 3 };
-        for (what, ..) in ALL {
-            let [one, two] = [(); 2].map(|()| make(what, &settings).expect(what));
-            assert_ne!(one, two, "{what}");
-            let right = match *what {
+    fn each_one_is_new_a_secret_and_has_its_form() {
+        let generator = Generator::default();
+        generator.configure(&json!({ "length": 24, "signs": "!", "words": 3 })).expect("valid");
+        for item in brings(&generator, None) {
+            let make = || match runs(&generator, Some(&item), "paste").expect("one").then {
+                Some(Effect::Hand { what: Hand::Secret(secret), paste: true }) => {
+                    secret.reveal().to_string()
+                }
+                _ => panic!("no history may keep it"),
+            };
+            let (one, two) = (make(), make());
+            assert_ne!(one, two, "{}", item.id);
+            let right = match what(&item).expect("ours") {
                 "password" | "letters" => one.len() == 24,
                 "hex" => one.len() == 64,
-                "uuid" => one.len() == 36 && one.as_bytes()[14] == b'4',
+                "uuid" => {
+                    one.len() == 36 && one[14..].starts_with('4') && "89ab".contains(&one[19..20])
+                }
                 _ => one.split('-').count() == 3,
             };
-            assert!(right, "{what}: {one}");
+            assert!(right, "{}: {one}", item.id);
         }
         assert!((0..500).all(|_| below(3).expect("a number") < 3));
     }

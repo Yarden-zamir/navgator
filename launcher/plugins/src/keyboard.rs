@@ -162,14 +162,6 @@ struct Settings {
     external: Vec<String>,
 }
 
-fn schema() -> Value {
-    let mut schema = json!(schemars::schema_for!(Settings));
-    for (_, field) in schema["properties"].as_object_mut().into_iter().flatten() {
-        field["suggest"] = json!(true);
-    }
-    schema
-}
-
 type Table = BTreeMap<u64, u64>;
 
 /// The tables for the built-in keyboard and for all others.
@@ -426,21 +418,20 @@ pub struct Keyboard {
 
 impl Plugin for Keyboard {
     fn info(&self) -> Info {
-        Info {
-            id: ID.to_string(),
-            name: "Keyboard".to_string(),
-            about: "Keys that act as other keys, on the keyboards that you choose (hidutil UserKeyMapping: macOS swaps them, also for passwords)".to_string(),
-            icon: Icon::glyph("\u{f11c}"),
-            source: Info::no_options(),
-            settings: Some(schema()),
-            ..Info::default()
+        let mut info = Info::new(ID, "Keyboard", Icon::glyph("\u{f11c}"))
+            .about("Keys that act as other keys, on the keyboards that you choose (hidutil UserKeyMapping: macOS swaps them, also for passwords)")
+            .settings::<Settings>()
+            .brings([]);
+        let schema = info.settings.as_mut().and_then(|all| all["properties"].as_object_mut());
+        for (_, field) in schema.into_iter().flatten() {
+            field["suggest"] = json!(true);
         }
+        info
     }
 
     fn configure(&self, settings: &Value) -> Result<(), Problem> {
-        let settings = plugin::settings::<Settings>(ID, settings)?;
         // With a mistake, the keys stay as they are.
-        *self.wanted.held() = tables(&settings)?;
+        *self.wanted.held() = tables(&plugin::settings(ID, settings)?)?;
         self.ring();
         Ok(())
     }
@@ -504,10 +495,6 @@ impl Keyboard {
 mod tests {
     use super::*;
 
-    fn of(text: &str) -> Result<Tables, Problem> {
-        tables(&toml::from_str(text).expect("a config"))
-    }
-
     /// What the form offers needs no typing and is no mistake.
     // spec: docs/specs/shortcuts.md#11
     // spec: docs/specs/forms.md#9
@@ -525,73 +512,60 @@ mod tests {
         assert_eq!(numbers.len(), firsts.len() - 1, "every key but the globe");
     }
 
+    // spec: docs/specs/shortcuts.md#11,14
     #[test]
-    fn keys_have_the_numbers_of_the_standard() {
-        let known = [("a", 4), ("z", 0x1d), ("1", 0x1e), ("9", 0x26), ("0", 0x27), ("f1", 0x3a)];
-        let more = [("f12", 0x45), ("f13", 0x68), ("f24", 0x73), ("`", 0x35), ("left-cmd", 0xe3)];
-        for (name, usage) in known.into_iter().chain(more) {
-            assert_eq!(number(name), Some(KEYS | usage), "{name}");
-        }
-        for name in ["", "f0", "f25", "ä", "cmd", "fn", "ff"] {
-            assert_eq!(number(name), None, "{name:?}");
-        }
-        let names = NAMED.iter().map(|one| one.0).collect::<std::collections::HashSet<_>>();
-        assert_eq!(names.len(), NAMED.len());
-    }
-
-    // spec: docs/specs/shortcuts.md#11
-    #[test]
-    fn two_keys_can_change_places_on_one_keyboard() {
-        let tables = of("all = [\"fn > left-cmd\", \"caps-lock > escape\"]\n\
-            built_in = [\"left-alt > left-ctrl\", \"left-ctrl > left-alt\", \"Caps-Lock>`\"]");
-        let tables = tables.unwrap();
-        let caps = KEYS | 0x39;
-        assert_eq!(tables.external, Table::from([(FN, KEYS | 0xe3), (caps, KEYS | 0x29)]));
-        assert_eq!(tables.built_in.len(), 4);
-        assert_eq!(tables.built_in[&(KEYS | 0xe2)], KEYS | 0xe0);
-        assert_eq!(tables.built_in[&caps], KEYS | 0x35);
-    }
-
-    // spec: docs/specs/shortcuts.md#14
-    #[test]
-    fn a_mistake_is_named_and_changes_nothing() {
-        for (text, part) in [
-            ("all = [\"hyper > a\"]", "hyper"),
-            ("all = [\"a > fn\"]", "fn"),
-            ("all = [\"a\"]", "is not like"),
-            ("all = [\"a > b\", \"a > c\"]", "twice"),
-        ] {
-            assert!(of(text).unwrap_err().to_string().contains(part), "{text}");
-        }
+    fn a_swap_has_the_numbers_of_the_standard_and_a_mistake_changes_nothing() {
         let keyboard = Keyboard::default();
-        keyboard.configure(&json!({"all": ["a > b"]})).unwrap();
+        for (settings, own) in [
+            (
+                json!({ "all": ["a > z", "1 > 9", "0 > f1"] }),
+                &[(4, 0x1d), (0x1e, 0x26), (0x27, 0x3a)][..],
+            ),
+            (json!({ "all": ["f12 > f13", "F24>`"] }), &[(0x45, 0x68), (0x73, 0x35)]),
+            // Two keys can change places, and one for this keyboard wins.
+            (
+                json!({ "all": ["caps-lock > escape"], "built_in": ["left-alt > left-ctrl", "left-ctrl > left-alt", "caps-lock > a"] }),
+                &[(0xe2, 0xe0), (0xe0, 0xe2), (0x39, 4)],
+            ),
+        ] {
+            keyboard.configure(&settings).unwrap();
+            let own = own.iter().map(|(from, to)| (KEYS | from, KEYS | to)).collect::<Table>();
+            assert_eq!(keyboard.wanted.held().built_in, own);
+        }
         let before = keyboard.wanted.held().clone();
-        assert!(keyboard.configure(&json!({"all": ["a > ?"]})).is_err());
-        assert_eq!(*keyboard.wanted.held(), before);
+        assert_eq!(before.external, Table::from([(KEYS | 0x39, KEYS | 0x29)]));
+        for (swaps, part) in [
+            (&["hyper > a"][..], "hyper"),
+            (&["a > fn"], "fn"),
+            (&["a > f0"], "f0"),
+            (&["a > f25"], "f25"),
+            (&["a"], "is not like"),
+            (&["a > b", "a > c"], "twice"),
+        ] {
+            let problem = keyboard.configure(&json!({ "all": swaps })).unwrap_err().to_string();
+            assert!(problem.contains(part), "{problem}");
+            assert_eq!(*keyboard.wanted.held(), before);
+        }
+        let globe = tables(&Settings { all: vec!["fn > a".to_string()], ..Settings::default() });
+        assert_eq!(globe.unwrap().external, Table::from([(FN, KEYS | 4)]));
     }
 
-    // spec: docs/specs/shortcuts.md#12
+    // spec: docs/specs/shortcuts.md#11,12
     #[test]
-    fn what_other_programs_wrote_stays() {
+    fn what_other_programs_wrote_stays_and_one_keyboard_gets_the_order() {
         let (now, before) = (Table::from([(1, 2), (3, 4), (5, 6)]), Table::from([(1, 2), (5, 9)]));
         let table = merged(&now, &before, &Table::from([(7, 8), (3, 1)]));
         // 5 was ours, and someone changed it since.
         assert_eq!(table, Table::from([(3, 1), (5, 6), (7, 8)]));
-        assert_eq!(merged(&table, &Table::from([(7, 8)]), &Table::new()).len(), 2);
-    }
-
-    // spec: docs/specs/shortcuts.md#11
-    #[test]
-    fn the_order_names_one_keyboard() {
-        let marks = BTreeMap::from([("VendorID", 7), ("ProductID", 9)]);
-        let board = Board { id: 1, built_in: true, marks, table: Table::new() };
-        let [which, what] = order(&board, &Table::from([(1, 2)]));
-        let which = serde_json::from_str::<Value>(&which).unwrap();
-        assert_eq!((&which["VendorID"], &which["Built-In"]), (&json!(7), &json!(true)));
-        let what = serde_json::from_str::<Value>(&what).unwrap();
-        assert_eq!(what, json!({ TABLE: [{ FROM: 1, TO: 2 }] }));
-        let other = Board { built_in: false, ..board };
-        assert!(!order(&other, &Table::new())[0].contains("Built-In"));
+        let marks = BTreeMap::from([("VendorID", 7)]);
+        for built_in in [true, false] {
+            let board = Board { id: 1, built_in, marks: marks.clone(), table: Table::new() };
+            let [which, what] = order(&board, &Table::from([(1, 2)]));
+            let which = serde_json::from_str::<Value>(&which).unwrap();
+            assert_eq!((&which["VendorID"], which["Built-In"] == true), (&json!(7), built_in));
+            let what = serde_json::from_str::<Value>(&what).unwrap();
+            assert_eq!(what, json!({ TABLE: [{ FROM: 1, TO: 2 }] }));
+        }
     }
 
     /// It writes a swap of two keys that no keyboard of Apple has, and takes it
@@ -599,20 +573,15 @@ mod tests {
     #[test]
     #[ignore = "it changes the keyboards of this Mac for a moment"]
     fn the_real_table_takes_a_swap_and_gives_it_back() {
-        let all = || {
-            let boards = boards().unwrap().into_iter();
-            boards.map(|board| (board.id, board.table)).collect::<BTreeMap<_, _>>()
-        };
-        let start = all();
-        println!("{} keyboards, swaps in use: {:?}", start.len(), start.values().map(Table::len));
+        let all = || boards().unwrap().into_iter().map(|board| (board.id, board.table));
+        let start = all().collect::<BTreeMap<_, _>>();
         assert!(!start.is_empty(), "no keyboard");
         let swap = Table::from([(KEYS | 0x73, KEYS | 0x72)]);
         let ours = Tables { built_in: swap.clone(), external: swap };
         write(&ours, &Tables::default()).unwrap();
-        let with = all();
+        let with = all().collect::<BTreeMap<_, _>>();
         write(&Tables::default(), &ours).unwrap();
-        let has = |table: &Table| table.get(&(KEYS | 0x73)) == Some(&(KEYS | 0x72));
-        assert!(with.values().all(has), "{with:?}");
-        assert_eq!(all(), start);
+        assert!(with.values().all(|table| table.get(&(KEYS | 0x73)) == Some(&(KEYS | 0x72))));
+        assert_eq!(all().collect::<BTreeMap<_, _>>(), start);
     }
 }

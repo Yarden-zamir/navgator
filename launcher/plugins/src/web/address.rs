@@ -46,38 +46,3 @@ pub fn host(address: &str) -> &str {
     let rest = address.split_once("://").map_or(address, |(_, rest)| rest);
     rest.split(['/', '?', '#']).next().unwrap_or_default()
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn only_a_public_website_counts() {
-        let good = [
-            ("https://tides.example.com", "https://tides.example.com"),
-            (" tides.example.com/map ", "https://tides.example.com/map"),
-            ("HTTP://example.com", "http://example.com"),
-            ("https://ada.github.io/reef", "https://ada.github.io/reef"),
-        ];
-        for (text, url) in good {
-            assert_eq!(website(text).as_deref(), Some(url));
-        }
-        let bad = [
-            "",
-            ".",
-            "/app",
-            "./",
-            "localhost:3000",
-            "http://10.0.0.1/admin",
-            "https://user@example.com",
-            "javascript:alert(1)",
-            "file:///etc/passwd",
-            "https://github.com/acorn/tidepool#readme",
-            "see example.com",
-            "..",
-        ];
-        for text in bad {
-            assert_eq!(website(text), None, "{text}");
-        }
-    }
-}

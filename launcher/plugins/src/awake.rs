@@ -68,35 +68,28 @@ mod tests {
         sync::Held,
         world::Place,
     };
-    use std::sync::{
-        atomic::{AtomicUsize, Ordering},
-        Arc, Mutex,
-    };
+    use std::sync::{Arc, Mutex};
 
-    /// Its list is wrong at each first look.
-    struct Shore {
-        awake: Awake,
-        looked: Mutex<Sender<bool>>,
-        lists: AtomicUsize,
-    }
+    /// It tells of each look and of each list, which is wrong at a first look.
+    struct Shore(Awake, Mutex<Sender<&'static str>>);
 
     impl Plugin for Shore {
         fn info(&self) -> Info {
-            Info { id: "shore".to_string(), ..Info::default() }
+            Info::new("shore", "Shore", None)
         }
         fn follow(&self, base: Base) {
-            let looked = self.looked.held().clone();
-            self.awake.follow("test", base, Some(Duration::from_millis(1)), move |first| {
+            let tell = self.1.held().clone();
+            self.0.follow("test", base, Some(Duration::from_millis(1)), move |first| {
                 // The test ends before the thread does.
-                let _ = looked.send(first);
+                let _ = tell.send(if first { "first" } else { "again" });
                 first
             });
         }
         fn shown(&self) {
-            self.awake.shown();
+            self.0.shown();
         }
         fn scan(&self, _: &Scan, sink: Sink<Batch>) {
-            self.lists.fetch_add(1, Ordering::SeqCst);
+            let _ = self.1.held().send("list");
             sink.list(Ok(Vec::new()));
         }
     }
@@ -104,24 +97,28 @@ mod tests {
     // spec: docs/specs/freshness.md#16
     #[test]
     fn nobody_looks_while_the_panel_is_hidden() {
-        let (looked, looks) = channel();
-        let (looked, lists) = (Mutex::new(looked), AtomicUsize::new(0));
-        let shore = Arc::new(Shore { awake: Awake::default(), looked, lists });
+        let (send, told) = channel();
         let config = "[[sources]]\nplugin = \"shore\"\n";
         let world = Memory::new(|job| job()).with(Place::Config, FILE, config);
-        let host = Host::start(Arc::new(world), vec![Arc::clone(&shore) as _]);
+        let shore = Shore(Awake::default(), Mutex::new(send));
+        let host = Host::start(Arc::new(world), vec![Arc::new(shore)]);
         host.show(false);
         host.follow();
-        let long = Duration::from_secs(20);
-        assert!(looks.recv_timeout(Duration::from_millis(50)).is_err(), "it is hidden");
-        host.show(true);
-        assert!(looks.recv_timeout(long).expect("the first look"));
-        assert!(!looks.recv_timeout(long).expect("another one while it shows"));
-        host.show(false);
-        while looks.recv_timeout(Duration::from_millis(200)).is_ok() {}
-        let lists = shore.lists.load(Ordering::SeqCst);
-        assert_eq!(lists, 2, "after the first list, only what is different is told");
-        host.show(true);
-        assert!(looks.recv_timeout(long).expect("it shows again"));
+        let quiet = || {
+            let wait = Duration::from_millis(100);
+            std::iter::from_fn(|| told.recv_timeout(wait).ok()).take(10_000).collect::<Vec<_>>()
+        };
+        assert_eq!(quiet(), ["list"], "it is hidden");
+        for _ in 0..2 {
+            host.show(true);
+            let long = Duration::from_secs(20);
+            // On a busy Mac, one of the last time can still come.
+            let next = || std::iter::from_fn(|| told.recv_timeout(long).ok());
+            assert_eq!(next().find(|one| *one != "again"), Some("first"));
+            assert_eq!(next().take(3).collect::<Vec<_>>(), ["list", "again", "again"]);
+            host.show(false);
+            let rest = quiet();
+            assert!(rest.len() < 10_000 && rest.iter().all(|one| *one == "again"), "{rest:?}");
+        }
     }
 }

@@ -9,18 +9,17 @@ use crate::{
     awake::Awake,
     paths,
     picture_text::{self, Texts, Wanted},
-    tools::{hands, unknown},
+    tools::{hands, shelf, unknown},
 };
 use navgator_core::{
     item::{Icon, Item, ItemId, Tier},
     plugin::{
-        self, Action, Base, Batch, Effect, Hand, Info, Kind, Outcome, Plugin, Scan, Sink, Step,
-        Values,
+        self, Action, Base, Batch, Effect, Hand, Info, Kind, Plugin, Scan, Sink, Step, Values,
     },
     problem::Problem,
     sync::Held,
 };
-use navgator_product::{flag, kind};
+use navgator_product::flag;
 use objc2::{rc::autoreleasepool, AnyThread};
 use objc2_foundation::{NSString, NSUserDefaults};
 use schemars::JsonSchema;
@@ -155,7 +154,6 @@ fn item(path: &Path) -> Option<Item> {
     };
     let place = path.to_string_lossy().into_owned();
     let mut item = Item::new(ItemId::path(&place), word, name);
-    item.parent = Some(ItemId::new(SHELF));
     item.icon = Some(Icon::File(place.clone()));
     item.path = Some(place);
     item.flags.insert(flag::FILE.to_string());
@@ -173,8 +171,9 @@ fn item(path: &Path) -> Option<Item> {
     });
     item.about = Some(format!("in {}", path.parent().map(paths::show).unwrap_or_default()));
     let size = about.len().to_string();
-    let facts = [("ext", end.as_str()), ("what", what), ("holds", words), ("size", &size)];
-    item.facts.extend(facts.map(|(key, value)| (key.to_string(), value.to_string())));
+    for (key, value) in [("ext", &*end), ("what", what), ("holds", words), ("size", &size)] {
+        item.add_fact(key, value);
+    }
     Some(item)
 }
 
@@ -211,24 +210,15 @@ impl Eye {
 impl Plugin for Screenshots {
     fn info(&self) -> Info {
         let mut settings = json!(schemars::schema_for!(Settings));
-        picture_text::explain(
-            &mut settings,
-            self.texts.folder(),
-            "each of the last 200 screenshots",
-        );
-        Info {
-            id: ID.to_string(),
-            name: "Screenshots".to_string(),
-            about: "Your last screenshots and screen recordings, to see and paste (files that macOS marks with kMDItemIsScreenCapture)".to_string(),
-            icon: Icon::glyph("\u{f030}"),
-            source: Info::no_options(),
-            settings: Some(settings),
-            kinds: vec![
+        let which = "each of the last 200 screenshots";
+        picture_text::explain(&mut settings, self.texts.folder(), which);
+        let info = Info::new(ID, "Screenshots", Icon::glyph("\u{f030}"))
+            .about("Your last screenshots and screen recordings, to see and paste (files that macOS marks with kMDItemIsScreenCapture)")
+            .brings([
                 Kind::new(SHOT, "Screenshot", "\u{f030}").itself(),
                 Kind::new(RECORDING, "Screen recording", "\u{f03d}").itself(),
-            ],
-            ..Info::default()
-        }
+            ]);
+        Info { settings: Some(settings), ..info }
     }
 
     fn configure(&self, settings: &Value) -> Result<(), Problem> {
@@ -260,11 +250,8 @@ impl Plugin for Screenshots {
             Problem::new(format!("Cannot look into {}", paths::show(&folder))).because(error)
         });
         sink.list(found.map(|items| {
-            let mut shelf = Item::new(ItemId::new(SHELF), kind::SHELF, "Screenshots");
-            shelf.icon = Icon::glyph("\u{f030}");
-            shelf.about = Some(format!("In {}", paths::show(&folder)));
-            let items = self.with_text(items);
-            std::iter::once(shelf).chain(items).collect()
+            let about = format!("In {}", paths::show(&folder));
+            shelf(SHELF, "Screenshots", Icon::glyph("\u{f030}"), about, self.with_text(items))
         }));
     }
 
@@ -303,184 +290,131 @@ impl Plugin for Screenshots {
             "open" => Ok(Effect::launch("/usr/bin/open", [path])),
             _ => Err(unknown()),
         });
-        sink.finish(effect.map(|effect| Outcome::default().then(effect)));
+        sink.finish(effect);
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::tests::{acts, runs};
     use navgator_core::{
         catalog,
         list::{Ask, Row, View},
     };
-    use std::fs::File;
+    use navgator_product::kind;
 
     const TRUE: &[u8] = b"bplist00\x09\x08";
-    const FALSE: &[u8] = b"bplist00\x08\x08";
-
-    fn write_mark(path: &Path, name: &CStr, value: &[u8]) {
-        let path = CString::new(path.as_os_str().as_bytes()).expect("no zero");
-        // SAFETY: both texts end with a zero, and the value has this length.
-        let done = unsafe {
-            libc::setxattr(path.as_ptr(), name.as_ptr(), value.as_ptr().cast(), value.len(), 0, 0)
-        };
-        assert_eq!(done, 0, "{}", io::Error::last_os_error());
-    }
 
     /// A file from so many seconds ago, with a mark.
-    fn put(folder: &Path, name: &str, ago: u64, mark: Option<(&CStr, &[u8])>) -> PathBuf {
+    fn put(folder: &Path, name: &str, ago: u64, mark: &CStr, value: &[u8]) -> PathBuf {
         let path = folder.join(name);
-        let file = File::create(&path).expect("a file");
-        if let Some((name, value)) = mark {
-            write_mark(&path, name, value);
-        }
+        let file = fs::File::create(&path).expect("a file");
+        let place = CString::new(path.as_os_str().as_bytes()).expect("no zero");
+        // SAFETY: both texts end with a zero, and the value has this length.
+        let done = unsafe {
+            libc::setxattr(place.as_ptr(), mark.as_ptr(), value.as_ptr().cast(), value.len(), 0, 0)
+        };
+        assert_eq!(done, 0, "{}", io::Error::last_os_error());
         file.set_modified(SystemTime::now() - Duration::from_secs(ago)).expect("a date");
         path
     }
 
-    fn names(items: &[Item]) -> Vec<&str> {
-        items.iter().map(|item| item.name.as_str()).collect()
-    }
-
-    // spec: docs/specs/screenshots.md#1,2,3
+    // spec: docs/specs/screenshots.md#1,2,3,4,6,7
     #[test]
-    fn the_mark_says_what_is_one_and_the_newest_comes_first() {
+    fn the_mark_says_what_is_one_and_a_new_one_is_noticed() {
         let folder = tempfile::tempdir().expect("a folder");
         let root = folder.path();
-        put(root, "Bildschirmfoto.png", 60, Some((IS_SHOT, TRUE)));
-        put(root, "tide.jpg", 10, Some((IS_SHOT, TRUE)));
-        put(root, "lantern.mov", 30, Some((HOW, b"bplist00")));
-        put(root, "Screenshot of a friend.png", 5, None);
-        put(root, "no-shot.png", 5, Some((IS_SHOT, FALSE)));
-        put(root, ".Screenshot-half.png", 1, Some((IS_SHOT, TRUE)));
-        fs::create_dir(root.join("reef")).expect("a folder");
-        let items = look(root).expect("readable");
-        assert_eq!(names(&items), ["tide.jpg", "lantern.mov", "Bildschirmfoto.png"]);
-        assert_eq!([&items[0].kind, &items[1].kind], [SHOT, RECORDING]);
-        assert_eq!(items[2].fact("holds"), Some("screenshot"), "found in every language");
-        assert!(look(&root.join("missing")).expect("no folder, nothing in it").is_empty());
-    }
-
-    // spec: docs/specs/screenshots.md#4
-    #[test]
-    fn a_new_one_is_noticed_and_nothing_else() {
-        let folder = tempfile::tempdir().expect("a folder");
-        let root = folder.path().to_path_buf();
         let last = Mutex::new(Some(Vec::new()));
         let mut eye = Eye::default();
-        assert!(!eye.differs(root.clone(), true, &last), "nothing is there");
-        put(&root, "ferry.txt", 1, None);
-        assert!(!eye.differs(root.clone(), false, &last), "not a screenshot");
-        let path = put(&root, "tide.png", 1, Some((IS_SHOT, TRUE)));
-        assert!(eye.differs(root.clone(), false, &last));
-        *last.held() = Some(look(&root).expect("readable"));
-        assert!(!eye.differs(root.clone(), true, &last), "the list has it");
-        fs::remove_file(path).expect("gone");
-        assert!(eye.differs(root, false, &last));
+        let mut differs = |first| eye.differs(root.to_path_buf(), first, &last);
+        assert!(!differs(true), "nothing is there");
+        for (name, mark, value) in [
+            ("Screenshot of a friend.png", c"reef", TRUE),
+            ("no-shot.png", IS_SHOT, b"bplist00\x08\x08"),
+            (".Screenshot-half.png", IS_SHOT, TRUE),
+        ] {
+            put(root, name, 1, mark, value);
+        }
+        assert!(!differs(false), "none of them is a screenshot");
+        put(root, "Bildschirmfoto.png", 900, IS_SHOT, TRUE);
+        let newest = put(root, "tide.jpg", 10, IS_SHOT, TRUE);
+        put(root, "lantern.mov", 30, HOW, b"bplist00");
+        fs::create_dir(root.join("reef")).expect("a folder");
+        assert!(differs(false));
+        let items = look(root).expect("readable");
+        *last.held() = Some(items.clone());
+        assert!(!differs(true), "the list has them");
+        fs::remove_file(newest).expect("gone");
+        assert!(differs(false));
+        assert!(look(&root.join("missing")).expect("no folder, nothing in it").is_empty());
+
+        // One of them was only copied, and another source has a file too.
+        let clip = |id: &str, what: &str| {
+            let mut clip = Item::new(ItemId::new(id), kind::CLIP, id);
+            clip.changed = Some(paths::now() - 100);
+            clip.add_fact("what", what);
+            clip
+        };
+        let clips =
+            shelf("clips", "clips", None, "", [clip("copied", "picture"), clip("x", "text")]);
+        let mut file = Item::new(items[0].id.clone(), kind::FILE, "tide.jpg");
+        file.tier = Tier::Ours;
+        let shots = shelf(SHELF, "shots", None, "", items);
+        let all = clips.iter().map(|item| ("clipboard", item)).chain([("finder", &file)]);
+        let all = all.chain(shots.iter().map(|item| (ID, item)));
+        let catalog = catalog::build(all, &Default::default(), &[], paths::now());
+        for (text, wanted) in [
+            ("in:screenshots kind:screenshot", "tide.jpg Bildschirmfoto.png"),
+            ("in:screenshots kind:recording", "lantern.mov"),
+            ("in:finder", "tide.jpg"),
+            ("in:screenshots screenshot", "tide.jpg Bildschirmfoto.png"),
+            ("in:screenshots|clipboard what:picture", "tide.jpg copied Bildschirmfoto.png"),
+        ] {
+            let ask = Ask { text: text.to_string(), now: paths::now(), ..Ask::default() };
+            let rows = View::of(&catalog, &ask).rows.into_iter().map(|row| match row {
+                Row::Item(row) => catalog.entries[row.entry].item.name.as_str(),
+                other => panic!("{other:?}"),
+            });
+            assert_eq!(rows.collect::<Vec<_>>().join(" "), wanted, "{text}");
+        }
     }
 
-    // spec: docs/specs/screenshots.md#5
+    // spec: docs/specs/screenshots.md#5,8,9
     #[test]
-    fn enter_pastes_and_the_others_copy_and_open() {
+    fn enter_pastes_and_the_text_is_kept_until_the_user_does_not_want_it() {
         let folder = tempfile::tempdir().expect("a folder");
-        let path = put(folder.path(), "tide.png", 1, Some((IS_SHOT, TRUE)));
+        let path = put(folder.path(), "tide.png", 1, IS_SHOT, TRUE);
         let file = path.to_string_lossy().into_owned();
         let shot = item(&path).expect("a screenshot");
-        let plugin = Screenshots::new(&folder.path().join("user"));
-        let effect = |id: &str| {
-            let (send, steps) = std::sync::mpsc::channel();
-            let sink = Sink::new(Default::default(), move |event| {
-                send.send(event).expect("the test waits");
-            });
-            plugin.run(Some(&shot), id, &Values::new(), sink);
-            match steps.recv().expect("an answer") {
-                navgator_core::plugin::Event::Item(Step::Finished(done)) => done.then,
-                _ => None,
-            }
-        };
-        let ids = plugin.actions(&shot).into_iter().map(|action| action.id).collect::<Vec<_>>();
-        assert_eq!(ids, ["paste", "copy", "picture", "copy-text", "open"]);
-        let files = |paste| Some(Effect::Hand { what: Hand::Files(vec![file.clone()]), paste });
-        assert_eq!(effect("paste"), files(true));
-        assert_eq!(effect("copy"), files(false));
-        let picture = Effect::Hand { what: Hand::Picture(file.clone()), paste: true };
-        assert_eq!(effect("picture"), Some(picture));
-        assert!(matches!(effect("open"), Some(Effect::Launch { args, .. }) if args == [file]));
-        fs::remove_file(&path).expect("gone");
-        assert_eq!(effect("paste"), None, "it is gone");
-        let film = put(folder.path(), "reef.mov", 1, Some((HOW, b"bplist00")));
-        let film = plugin.actions(&item(&film).expect("a recording"));
-        assert!(film.iter().all(|one| !["picture", picture_text::COPY].contains(&one.id.as_str())));
-    }
-
-    // spec: docs/specs/screenshots.md#7
-    #[test]
-    fn a_file_that_another_source_has_too_stays_a_screenshot() {
-        let folder = tempfile::tempdir().expect("a folder");
-        let path = put(folder.path(), "tide.png", 1, Some((IS_SHOT, TRUE)));
-        let shot = item(&path).expect("a screenshot");
-        let mut file = Item::new(shot.id.clone(), kind::FILE, "tide.png");
-        file.tier = Tier::Ours;
-        let all = [("finder", &file), (ID, &shot)];
-        let catalog = catalog::build(all, &Default::default(), &[], 0);
-        let [entry] = &catalog.entries[..] else { panic!("one item") };
-        assert_eq!((entry.item.kind.as_str(), entry.item.sources.len()), (SHOT, 2));
-    }
-
-    // spec: docs/specs/screenshots.md#8,9
-    #[test]
-    fn the_text_is_kept_until_the_user_does_not_want_it() {
-        let folder = tempfile::tempdir().expect("a folder");
-        let shot = item(&put(folder.path(), "tide.png", 1, Some((IS_SHOT, TRUE)))).expect("one");
-        let film = item(&put(folder.path(), "reef.mov", 1, Some((HOW, b"bplist00")))).expect("one");
+        let film = item(&put(folder.path(), "reef.mov", 1, HOW, b"bplist00")).expect("a film");
         let plugin = Screenshots::new(folder.path());
-        plugin.configure(&Value::Null).expect("valid");
+        assert_eq!(acts(&plugin, &film), "paste copy open");
+        assert_eq!(acts(&plugin, &shot), "paste copy picture copy-text open");
+        let hand = |what, paste| Effect::Hand { what, paste };
+        for (id, effect) in [
+            ("paste", hand(Hand::Files(vec![file.clone()]), true)),
+            ("copy", hand(Hand::Files(vec![file.clone()]), false)),
+            ("picture", hand(Hand::Picture(file.clone()), true)),
+            ("open", Effect::launch("/usr/bin/open", [file])),
+        ] {
+            assert_eq!(runs(&plugin, Some(&shot), id).expect("it works").then, Some(effect));
+        }
+        fs::remove_file(&path).expect("gone");
+        assert!(runs(&plugin, Some(&shot), "paste").is_err());
+
         let own = folder.path().join(ID);
         fs::create_dir(&own).expect("a folder");
         for item in [&shot, &film] {
             fs::write(own.join(format!("{}.txt", key(item))), "a lantern").expect("written");
         }
-        let items = plugin.with_text(vec![shot.clone(), film]);
-        assert_eq!(items[0].inside.as_ref().expect("its words").text(), "a lantern");
-        assert_eq!(items[1].inside, None, "nobody reads a film");
+        let words = || {
+            let items = plugin.with_text(vec![shot.clone(), film.clone()]).into_iter();
+            items.map(|item| item.inside.map(|one| one.text().to_string())).collect::<Vec<_>>()
+        };
+        plugin.configure(&Value::Null).expect("valid");
+        assert_eq!(words(), [Some("a lantern".to_string()), None], "nobody reads a film");
         plugin.configure(&json!({ "text": false })).expect("valid");
-        assert_eq!(fs::read_dir(own).expect("a folder").count(), 0);
-        assert_eq!(plugin.with_text(vec![shot])[0].inside, None);
-    }
-
-    // spec: docs/specs/screenshots.md#6
-    #[test]
-    fn one_search_can_also_have_the_pictures_that_were_only_copied() {
-        let folder = tempfile::tempdir().expect("a folder");
-        let shot = |name, ago| {
-            let path = put(folder.path(), name, ago, Some((IS_SHOT, TRUE)));
-            item(&path).expect("a screenshot")
-        };
-        let (new, old) = (shot("new.png", 10), shot("old.png", 1_000));
-        let shelf = |id| Item::new(ItemId::new(id), kind::SHELF, id);
-        let clip = |id: &str, what: &str| {
-            let mut clip = Item::new(ItemId::new(id), kind::CLIP, id);
-            clip.parent = Some(ItemId::new("clips"));
-            clip.changed = Some(paths::now() - 100);
-            clip.facts.insert("what".to_string(), what.to_string());
-            clip
-        };
-        let clips = [shelf("clips"), clip("copied", "picture"), clip("words", "text")];
-        let shots = [shelf(SHELF), old, new];
-        let all = clips.iter().map(|item| ("clipboard", item));
-        let all = all.chain(shots.iter().map(|item| (ID, item)));
-        let catalog = catalog::build(all, &Default::default(), &[], paths::now());
-        let list = |text: &str| {
-            let ask = Ask { text: text.to_string(), now: paths::now(), ..Ask::default() };
-            let rows = View::of(&catalog, &ask).rows.into_iter().map(|row| match row {
-                Row::Item(row) => catalog.entries[row.entry].item.name.clone(),
-                other => panic!("{other:?}"),
-            });
-            rows.collect::<Vec<_>>()
-        };
-        assert_eq!(list("in:screenshots"), ["new.png", "old.png"]);
-        let both = list("in:screenshots|clipboard what:picture");
-        assert_eq!(both, ["new.png", "copied", "old.png"]);
+        assert_eq!((words(), fs::read_dir(own).expect("a folder").count()), (vec![None, None], 0));
     }
 }

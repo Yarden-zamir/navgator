@@ -394,8 +394,7 @@ impl Saved {
         let view = View {
             event: head[1],
             made: head[2],
-            // Older lists do not say it. They were all made with a look.
-            dated: if head[7] == 0 { head[2] } else { head[7] },
+            dated: head[7],
             changed: part(bytes, &mut at, folders)?,
             masks: part(bytes, &mut at, names)?,
             folders: part(bytes, &mut at, folders)?,
@@ -439,116 +438,100 @@ fn part<'a, T: Number>(bytes: &'a [u8], at: &mut usize, count: usize) -> Option<
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    /// `/h` has `docs` and `tide.txt`; `docs` has `Tide.pdf` and `moon.md`.
-    pub fn list() -> List {
-        let mut list = List { event: 7, made: 9, dated: 5, ..List::default() };
-        let names = ["/h", "docs", "tide.txt", "Tide.pdf", "moon.md"];
-        let names = names.map(|name| list.name(name));
-        let top = list.folder(names[0], None, 1);
-        list.files.push(names[2]);
-        list.folder(names[1], Some(top), 2);
-        list.files.extend([names[3], names[4]]);
-        list
-    }
-
-    fn found(view: View, words: &[&str], ends: &[&str]) -> Vec<String> {
-        let own = |all: &[&str]| all.iter().map(|one| (*one).to_string()).collect::<Vec<_>>();
-        let (words, ends) = (own(words), own(ends));
-        let ask = Ask { words: &words, ends: &ends, fit: |_, _, _| 10, dull: |_| false, most: 9 };
-        let found = view.search(&ask).into_iter();
-        found.map(|(path, _)| path.to_string_lossy().into_owned()).collect()
-    }
-
-    // spec: docs/specs/files.md#2,4
-    #[test]
-    fn a_word_finds_names_and_the_newest_folder_is_first() {
-        let list = list();
-        let view = list.view();
-        assert_eq!(found(view, &["tide"], &[]), ["/h/docs/Tide.pdf", "/h/tide.txt"]);
-        assert_eq!(found(view, &["tide"], &["txt"]), ["/h/tide.txt"]);
-        assert_eq!(found(view, &["docs"], &[]), ["/h/docs"]);
-        assert!(found(view, &["tides"], &[]).is_empty());
-        assert!(found(view, &[], &["txt"]).is_empty());
-    }
-
-    // spec: docs/specs/files.md#6
-    #[test]
-    fn a_word_can_be_in_a_folder_above() {
-        let list = list();
-        assert_eq!(found(list.view(), &["docs", "moon"], &[]), ["/h/docs/moon.md"]);
-        assert!(found(list.view(), &["docs", "txt"], &[]).is_empty());
-    }
-
-    /// Beside the plain way: put all in order, then leave out the copies.
-    // spec: docs/specs/files.md#2
-    #[test]
-    fn a_search_that_stops_early_finds_the_same() {
-        let mut list = List::default();
-        let names = (0..260).map(|at| {
-            let start = ["tide", "low-tide", "Tide", "ebbtide"][at % 4];
-            list.name(&format!("{start}{at}.md"))
-        });
-        let names = names.collect::<Vec<_>>();
-        let top = list.name("/h");
-        list.folder(top, None, 0);
-        for at in 0..40 {
-            let name = list.name(&format!("reef{at}"));
-            // Some folders have one date.
-            list.folder(name, Some(0), at / 3);
-            list.files.extend(&names);
-        }
-        let fit = |name: &str, _: &str, at: usize| 10 + 10 * u32::from(at == 0 && name.len() > 4);
-        let words = ["tide".to_string()];
-        let dull = |path: &Path| path.ends_with("tide0.md");
-        let ask = Ask { words: &words, ends: &[], fit, dull, most: 3_000 };
-        let mut all = Vec::<Hit>::new();
-        for folder in 1..list.folders.len() {
-            for name in &names {
-                let (_, fit) = ask.look(list.view().name(*name).unwrap(), |_| true);
-                let new = list.changed[folder];
-                all.push((true, fit, new, *name, folder as u32, Some(*name)));
-            }
-        }
-        all.sort_by_key(order);
-        let mut same = HashMap::<u32, usize>::new();
-        all.retain(|hit| {
-            *same.entry(hit.3).or_default() += 1;
-            same[&hit.3] <= SAME
-        });
-        assert!(all.len() > TRIED, "it has to go on after the first ones");
-        let path = |hit: &Hit| {
-            let folder = list.view().path(hit.4 as usize).unwrap();
-            folder.join(list.view().name(hit.3).unwrap())
-        };
-        let all = all[..TRIED].iter().map(path).filter(|path| !dull(path)).take(3_000);
-        let found = list.view().search(&ask).into_iter().map(|(path, _)| path);
-        assert!(found.eq(all));
-    }
+    use crate::dice::cases;
 
     // spec: docs/specs/files.md#11
     #[test]
     fn a_saved_list_is_the_same_and_a_damaged_one_is_none() {
         let folder = tempfile::tempdir().unwrap();
         let path = folder.path().join("list");
-        list().save(&path).unwrap();
+        let mut list = List { event: 7, made: 9, dated: 5, ..List::default() };
+        let (top, name) = (list.name("/h"), list.name("tide.md"));
+        list.folder(top, None, 1);
+        list.files.push(name);
+        list.save(&path).unwrap();
         let saved = Saved::open(&path).unwrap();
         let view = saved.view();
-        assert_eq!((view.event, view.made, view.dated), (7, 9, 5));
-        assert_eq!(found(view, &["tide"], &[]).len(), 2);
-        assert_eq!(view.find(Path::new("/h/docs")), Some(1));
-        assert_eq!(view.find(Path::new("/h/nowhere")), None);
-
+        assert_eq!((view.event, view.made, view.dated, view.changed), (7, 9, 5, &[1][..]));
+        assert_eq!((view.name(view.files_of(0)[0]), view.masks.len()), (Some("tide.md"), 2));
         let bytes = fs::read(&path).unwrap();
-        let broken = |change: &dyn Fn(&mut Vec<u8>)| {
-            let mut bytes = bytes.clone();
-            change(&mut bytes);
-            fs::write(&path, bytes).unwrap();
-            Saved::open(&path).is_none()
-        };
-        assert!(broken(&|bytes| bytes.truncate(100)));
-        assert!(broken(&|bytes| bytes[0] = 0));
-        assert!(broken(&|bytes| bytes[24..32].fill(0xff)));
-        assert!(broken(&|bytes| bytes.clear()));
+        let too_many = [&bytes[..24], &[0xff; 8], &bytes[32..]].concat();
+        for broken in [&bytes[..bytes.len() - 1], &[&[0], &bytes[1..]].concat(), &too_many, &[]] {
+            fs::write(&path, broken).unwrap();
+            assert!(Saved::open(&path).is_none());
+        }
+    }
+
+    /// Beside the plain way: look at every path, put all in order, leave out the
+    /// copies. The last cases have more of them than one look takes.
+    // spec: docs/specs/files.md#2,4,6
+    #[test]
+    fn a_search_finds_what_the_plain_way_finds() {
+        cases(300, |dice| {
+            let big = dice.roll(20) == 0;
+            let mut list = List::default();
+            let parts = ["tide", "Tide", "ebbtide", "reef", "moon", "a", "ä"];
+            let names = (0..if big { 260 } else { 12 }).map(|at| {
+                let own = if at < 4 { String::new() } else { at.to_string() };
+                format!("{}{own}{}", dice.pick(&parts), dice.pick(&["", ".md", ".pdf"]))
+            });
+            let names = names.collect::<std::collections::BTreeSet<_>>();
+            let names = names.into_iter().collect::<Vec<_>>();
+            let ids = names.iter().map(|name| list.name(name)).collect::<Vec<_>>();
+            // A folder comes after the one that it is in.
+            let top = list.name("/h");
+            list.folder(top, None, 0);
+            let (mut above, mut paths) = (0, vec![(PathBuf::from("/h"), 0, None)]);
+            for folder in 1..if big { 40 } else { 2 + dice.roll(7) } {
+                // No folder has two with one name.
+                let name = folder % names.len();
+                above += dice.roll(folder - above);
+                let path = list.view().path(above).unwrap().join(&names[name]);
+                list.folder(ids[name], Some(above as u32), dice.roll(4) as i64);
+                paths.push((path.clone(), folder as u32, None));
+                for (name, id) in names.iter().zip(&ids).filter(|_| big || dice.coin()) {
+                    list.files.push(*id);
+                    paths.push((path.join(name), folder as u32, Some(*id)));
+                }
+            }
+            let words =
+                dice.some(3, |dice| dice.pick(&["tide", "reef", "a", "ä", "7"]).to_string());
+            let ends = dice.some(1, |_| "md".to_string());
+            let fit = |_: &str, _: &str, at: usize| if at == 0 { 20 } else { 10 };
+            let dull = |path: &Path| path.ends_with("tide.md");
+            let ask = Ask { words: &words, ends: &ends, fit, dull, most: 3_000 };
+
+            let path_name = |path: &PathBuf| path.file_name().unwrap().to_owned();
+            let small = |path: &Path| path.to_string_lossy().to_lowercase();
+            let mut all = Vec::new();
+            for (path, folder, file) in &paths {
+                let name = small(path.file_name().unwrap().as_ref());
+                let fits =
+                    words.iter().filter_map(|word| name.find(word)).map(|at| fit("", "", at));
+                let (count, fits) = (fits.clone().count(), fits.sum::<u32>());
+                let has = words.iter().all(|word| small(path).contains(word));
+                if count > 0 && has && (ends.is_empty() || name.ends_with(".md")) {
+                    let new = list.changed[*folder as usize];
+                    let best = Reverse((count == words.len(), fits, new));
+                    all.push((best, *folder, *file, path, name));
+                }
+            }
+            all.sort();
+            let mut same = HashMap::new();
+            all.retain(|hit| {
+                let count = same.entry(path_name(hit.3)).or_insert(0);
+                *count += 1;
+                *count <= SAME
+            });
+            all.truncate(TRIED);
+            all.sort_by_key(|hit| Reverse(hit.0 .0 .1));
+            let all = all.iter().map(|hit| hit.3).filter(|path| !dull(path)).take(3_000);
+            let found = list.view().search(&ask).into_iter().map(|(path, _)| path);
+            assert_eq!(found.collect::<Vec<_>>(), all.cloned().collect::<Vec<_>>(), "{words:?}");
+            for (path, ..) in paths.iter().filter(|(_, _, file)| file.is_none()) {
+                let found = list.view().find(path).and_then(|at| list.view().path(at));
+                assert_eq!(found.as_ref(), Some(path));
+            }
+        });
     }
 }

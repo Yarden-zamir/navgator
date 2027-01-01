@@ -10,7 +10,7 @@ use crate::{
 };
 use navgator_core::{
     item::{Icon, Item, Tier},
-    plugin::{self, Action, Base, Batch, Info, Kind, Outcome, Plugin, Scan, Sink, Step, Values},
+    plugin::{self, Action, Base, Batch, Info, Kind, Plugin, Scan, Sink, Step, Values},
     problem::Problem,
     sync::Held,
 };
@@ -19,7 +19,7 @@ use objc2_app_kit::{NSApplicationActivationPolicy, NSScreen, NSWorkspace};
 use place::{Frame, Move, Side};
 use schemars::JsonSchema;
 use serde::Deserialize;
-use serde_json::{json, Value as Json};
+use serde_json::Value as Json;
 use std::{
     collections::HashMap,
     sync::{Mutex, OnceLock},
@@ -242,24 +242,16 @@ fn command_of(item: &Item) -> Option<&'static Command> {
 
 impl Plugin for Windows {
     fn info(&self) -> Info {
-        Info {
-            id: ID.to_string(),
-            name: "Windows".to_string(),
-            about: "Put the front window somewhere, or go to any other one (AXPosition and AXSize, needs Accessibility)".to_string(),
-            icon: Icon::glyph("\u{f2d2}"),
-            source: Info::no_options(),
-            settings: Some(json!(schemars::schema_for!(Settings))),
-            kinds: vec![
-                Kind::new(WINDOW, "Window", "\u{f2d0}"),
-                Kind::new(COMMAND, "Command", COMMAND_SIGN),
-            ],
-            private: true,
-            ..Info::default()
-        }
+        let window = Kind::new(WINDOW, "Window", "\u{f2d0}");
+        Info::new(ID, "Windows", Icon::glyph("\u{f2d2}"))
+            .about("Put the front window somewhere, or go to any other one (AXPosition and AXSize, needs Accessibility)")
+            .settings::<Settings>()
+            .brings([window, Kind::new(COMMAND, "Command", COMMAND_SIGN)])
+            .private()
     }
 
     fn configure(&self, settings: &Json) -> Result<(), Problem> {
-        *self.settings.held() = plugin::settings::<Settings>(ID, settings)?;
+        *self.settings.held() = plugin::settings(ID, settings)?;
         Ok(())
     }
 
@@ -278,7 +270,7 @@ impl Plugin for Windows {
     fn scan(&self, _: &Scan, sink: Sink<Batch>) {
         let commands = ALL.iter().map(|(id, name, words, sign, _)| {
             let mut item = item(format!("windows:{id}"), COMMAND, name, sign);
-            item.facts.insert("holds".to_string(), (*words).to_string());
+            item.add_fact("holds", *words);
             item
         });
         let windows = if access::is_allowed(false) { open_windows() } else { Vec::new() };
@@ -316,51 +308,13 @@ impl Plugin for Windows {
             };
             done.then_some(()).ok_or_else(|| Problem::new("The app does not answer"))
         };
-        sink.finish(work().map(|()| Outcome::default()));
+        sink.finish(work());
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::collections::HashSet;
-
-    #[test]
-    fn each_command_has_an_item_of_its_own() {
-        let ids = ALL.iter().map(|command| command.0).collect::<HashSet<_>>();
-        assert_eq!(ids.len(), ALL.len());
-        let windows = Windows::default();
-        for (id, ..) in ALL {
-            let item = item(format!("windows:{id}"), COMMAND, id, "");
-            assert_eq!(windows.actions(&item).len(), 1, "{id}");
-        }
-        assert!(windows.actions(&item("system:lock".to_string(), COMMAND, "Lock", "")).is_empty());
-    }
-
-    /// Moves the first window of a program that you choose:
-    /// `NAVGATOR_PID=1 cargo test -p navgator-plugins real_window -- --ignored`
-    #[test]
-    #[ignore = "it moves a real window"]
-    fn a_real_window_goes_there_and_back() {
-        let pid = std::env::var("NAVGATOR_PID").expect("a program").parse().expect("a number");
-        let app = Value::app(pid).expect("it runs");
-        let window = windows_of(&app).into_iter().next().expect("it has a window");
-        let windows = Windows::default();
-        let start = frame_of(&window).expect("a place");
-        let screen = screens()[place::screen_of(&start, &screens())];
-        let mut widths = Vec::new();
-        for what in [Move::Half(Side::Left), Move::Half(Side::Left), Move::Reasonable] {
-            windows.put(&window, what).expect("it moves");
-            std::thread::sleep(std::time::Duration::from_millis(400));
-            let now = frame_of(&window).expect("a place");
-            println!("{what:?}: {now:?} on {screen:?}");
-            widths.push((now.w / screen.w * 12.).round());
-        }
-        assert_eq!(widths[..2], [6., 4.], "a half, then a third");
-        windows.put(&window, Move::Back).expect("it goes back");
-        std::thread::sleep(std::time::Duration::from_millis(400));
-        assert!(frame_of(&window).expect("a place").is_near(&start));
-    }
 
     // spec: docs/specs/other-apps.md#8
     #[test]

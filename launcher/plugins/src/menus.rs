@@ -11,7 +11,7 @@ use crate::{
 };
 use navgator_core::{
     item::{Icon, Item},
-    plugin::{Action, Batch, Effect, Info, Kind, Outcome, Plugin, Scan, Sink, Step, Values},
+    plugin::{Action, Batch, Effect, Info, Kind, Plugin, Scan, Sink, Step, Values},
     problem::Problem,
     sync::Held,
 };
@@ -147,7 +147,7 @@ fn items(menus: &Menus, words: &[String]) -> Vec<Item> {
         let mut item = item(id, ENTRY, name, "\u{f0c9}");
         item.icon = menus.bundle.clone().map(Icon::App).or(item.icon);
         let place = above.join(BETWEEN);
-        item.facts.insert("holds".to_string(), place.clone());
+        item.add_fact("holds", place.clone());
         item.about = Some(match &entry.keys {
             Some(keys) => format!("{place} \u{b7} {keys}"),
             None => place,
@@ -172,20 +172,12 @@ impl Search {
 
 impl Plugin for Search {
     fn info(&self) -> Info {
-        Info {
-            id: ID.to_string(),
-            name: "Menus".to_string(),
-            about: "Everything in the menus of the app in front, by its name (AXMenuBar, needs Accessibility)".to_string(),
-            icon: Icon::glyph("\u{f0c9}"),
-            source: Info::no_options(),
-            kinds: vec![
-                Kind::new(ENTRY, "Menu", "\u{f0c9}"),
-                Kind::new(COMMAND, "Command", COMMAND_SIGN),
-            ],
-            near: true,
-            private: true,
-            ..Info::default()
-        }
+        let entry = Kind::new(ENTRY, "Menu", "\u{f0c9}");
+        Info::new(ID, "Menus", Icon::glyph("\u{f0c9}"))
+            .about("Everything in the menus of the app in front, by its name (AXMenuBar, needs Accessibility)")
+            .brings([entry, Kind::new(COMMAND, "Command", COMMAND_SIGN)])
+            .near()
+            .private()
     }
 
     fn shown(&self) {
@@ -195,7 +187,7 @@ impl Plugin for Search {
     fn scan(&self, _: &Scan, sink: Sink<Batch>) {
         let mut search =
             item(SEARCH.to_string(), COMMAND, "Search the menus of the app", "\u{f0c9}");
-        search.facts.insert("holds".to_string(), "menu bar items command".to_string());
+        search.add_fact("holds", "menu bar items command");
         sink.list(Ok(vec![search]));
     }
 
@@ -224,8 +216,7 @@ impl Plugin for Search {
 
     fn run(&self, item: Option<&Item>, action: &str, _: &Values, sink: Sink<Step>) {
         if action == "search" {
-            let search = Effect::Search(format!("in:{ID}"));
-            return sink.finish(Ok(Outcome::default().then(search)));
+            return sink.finish(Ok(Effect::Search(format!("in:{ID}"))));
         }
         let work = || {
             let id = item.and_then(|item| item.id.as_str().strip_prefix("menu:"));
@@ -237,7 +228,7 @@ impl Plugin for Search {
                     .because("The app changed it, or it is off at the moment.")
             })
         };
-        sink.finish(work().map(|()| Outcome::default()));
+        sink.finish(work());
     }
 }
 
@@ -245,54 +236,41 @@ impl Plugin for Search {
 mod tests {
     use super::*;
 
-    fn menus() -> Menus {
-        let entry = |path: &[&str], keys: Option<&str>| Entry {
-            path: path.iter().map(|part| (*part).to_string()).collect(),
-            keys: keys.map(str::to_string),
-        };
-        let entries = vec![
-            entry(&["File", "Export", "As PDF"], None),
-            entry(&["File", "Print"], Some("\u{2318}P")),
-            entry(&["Tide", "Export the tide"], None),
-        ];
-        Menus { pid: 7, bundle: None, entries }
-    }
-
     // spec: docs/specs/other-apps.md#7
     #[test]
     fn words_are_in_the_entry_or_in_the_menus_above() {
-        let find = |words: &[&str]| {
-            let words = words.iter().map(|word| (*word).to_string()).collect::<Vec<_>>();
-            items(&menus(), &words).into_iter().map(|item| item.name).collect::<Vec<_>>()
+        let entry = |path: &[&str], keys: Option<String>| Entry {
+            path: path.iter().map(ToString::to_string).collect(),
+            keys,
         };
-        assert_eq!(find(&["export"]), ["As PDF", "Export the tide"]);
-        assert_eq!(find(&["file", "pdf"]), ["As PDF"]);
-        let (words, only) = asked("in:menus \"as pdf\" export", ID);
-        assert_eq!((&words[..], only), (&["as pdf".to_string(), "export".to_string()][..], true));
-        assert_eq!(find(&["pdf as"]).len(), 0, "words in quotes stay together");
-        assert_eq!(find(&[]).len(), 3);
-        let print = &items(&menus(), &["print".to_string()])[0];
-        assert_eq!(print.about.as_deref(), Some("File \u{b7} \u{2318}P"));
-        assert_eq!(print.id.as_str(), "menu:7:File \u{203a} Print");
+        let entries = vec![
+            entry(&["File", "Export", "As PDF"], keys("", 0)),
+            entry(&["File", "Print"], keys("P", 1 | 2)),
+            entry(&["Tide", "Export the tide"], keys("T", 4 | 8)),
+        ];
+        let plugin = Search::default();
+        let menus = Menus { pid: 7, bundle: None, entries };
+        for (text, found) in [
+            ("in:menus export", "File \u{203a} Export, Tide \u{b7} \u{2303}T"),
+            ("in:menus file pdf", "File \u{203a} Export"),
+            ("in:menus \"pdf as\"", ""),
+            ("in:menus print", "File \u{b7} \u{2325}\u{21e7}\u{2318}P"),
+        ] {
+            let items = items(&menus, &asked(text, ID).0);
+            let about = items.iter().filter_map(|item| item.about.as_deref());
+            assert_eq!(about.collect::<Vec<_>>().join(", "), found, "{text}");
+            assert!(items.iter().all(|item| crate::tests::acts(&plugin, item) == "press"));
+        }
+        assert_eq!(items(&menus, &[])[1].id.as_str(), "menu:7:File \u{203a} Print");
+        *plugin.known.held() = Some(Arc::new(menus));
+        plugin.shown();
+        assert!(plugin.known.held().is_none(), "the app can be another one by now");
     }
 
-    /// `cargo test --release -p navgator-plugins real_menus -- --ignored --nocapture`
     #[test]
     #[ignore = "it reads the menus of the app in front"]
-    fn the_real_menus_come_in_time() {
-        let start = Instant::now();
-        let menus = Search::default().menus().expect("an app in front");
-        let with_keys = menus.entries.iter().filter(|entry| entry.keys.is_some()).count();
-        println!("{} entries, {with_keys} with keys, {:?}", menus.entries.len(), start.elapsed());
-        assert!(menus.entries.len() > 10 && with_keys > 3);
-        assert!(start.elapsed() < PATIENCE * 2);
-    }
-
-    #[test]
-    fn keys_are_written_as_macos_does() {
-        assert_eq!(keys("S", 0).as_deref(), Some("\u{2318}S"));
-        assert_eq!(keys("S", 1 | 2).as_deref(), Some("\u{2325}\u{21e7}\u{2318}S"));
-        assert_eq!(keys("T", 4 | 8).as_deref(), Some("\u{2303}T"));
-        assert_eq!(keys("", 0), None);
+    fn speed_of_the_real_menus() {
+        let read = || Search::default().menus().map_or(0, |menus| menus.entries.len());
+        crate::finder::speed::report("menus of the front app", 3, read);
     }
 }

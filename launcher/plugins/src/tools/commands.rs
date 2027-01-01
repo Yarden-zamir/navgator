@@ -5,7 +5,7 @@ use super::{item, unknown, COMMAND, COMMAND_SIGN};
 use navgator_core::{
     config,
     item::{Icon, Item, Tier},
-    plugin::{self, Action, Batch, Effect, Info, Kind, Outcome, Plugin, Scan, Sink, Step, Values},
+    plugin::{self, Action, Batch, Effect, Info, Kind, Plugin, Scan, Sink, Step, Values},
     problem::Problem,
     sync::Held,
     words::for_shell,
@@ -71,9 +71,9 @@ impl Own {
         // The name would find itself by what was typed.
         item.about = query.map(str::to_string);
         item.about = item.about.or_else(|| self.open.clone()).or_else(|| self.run.clone());
-        item.facts.insert("command".to_string(), self.name.clone());
+        item.add_fact("command", self.name.clone());
         if let Some(query) = query {
-            item.facts.insert("query".to_string(), query.to_string());
+            item.add_fact("query", query);
         }
         item
     }
@@ -133,7 +133,7 @@ impl Commands {
             let mut item = own.item(Some(asked.unwrap_or(&words)));
             // It fits whatever was typed, and comes after all that has the
             // words by itself.
-            item.facts.insert("holds".to_string(), text.to_string());
+            item.add_fact("holds", text);
             item.tier = if asked.is_some() { Tier::Here } else { Tier::Others };
             items.push(item);
         }
@@ -143,21 +143,15 @@ impl Commands {
 
 impl Plugin for Commands {
     fn info(&self) -> Info {
-        Info {
-            id: ID.to_string(),
-            name: "Commands and links".to_string(),
-            about: "Your own commands (/bin/zsh -lc) and links by name, also with what you typed. They stand in [plugins.commands] of the config".to_string(),
-            icon: Icon::glyph(COMMAND_SIGN),
-            source: Info::no_options(),
-            // No form can hold a list of these. The docs show how to write one.
-            kinds: vec![Kind::new(COMMAND, "Command", COMMAND_SIGN)],
-            near: true,
-            ..Info::default()
-        }
+        // No form can hold a list of these. The docs show how to write one.
+        Info::new(ID, "Commands and links", Icon::glyph(COMMAND_SIGN))
+            .about("Your own commands (/bin/zsh -lc) and links by name, also with what you typed. They stand in [plugins.commands] of the config")
+            .brings([Kind::new(COMMAND, "Command", COMMAND_SIGN)])
+            .near()
     }
 
     fn configure(&self, settings: &Value) -> Result<(), Problem> {
-        *self.settings.held() = plugin::settings::<Settings>(ID, settings)?;
+        *self.settings.held() = plugin::settings(ID, settings)?;
         Ok(())
     }
 
@@ -184,43 +178,56 @@ impl Plugin for Commands {
         let own = item.and_then(|item| Some((self.own(item)?, item.fact("query"))));
         let effect = own.ok_or_else(unknown);
         let effect = effect.and_then(|(own, query)| own.effect(query.unwrap_or_default()));
-        sink.finish(effect.map(|effect| Outcome::default().then(effect)));
+        sink.finish(effect);
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::tests::{brings, runs};
     use serde_json::json;
-
-    fn commands() -> Commands {
-        let commands = Commands::default();
-        let list = json!({ "list": [
-            { "name": "VPN on", "run": "vpn up" },
-            { "name": "Moon", "open": "https://moon.example/?q={query}", "key": "m" },
-            { "name": "Say", "run": "say {query}" },
-        ]});
-        commands.configure(&list).expect("valid");
-        commands
-    }
 
     // spec: docs/specs/forms.md#7
     // spec: docs/specs/strangers.md#7
     #[test]
     fn typed_text_stays_one_word() {
-        let commands = commands();
-        let items = commands.find("m high tide & more");
-        assert_eq!(items.len(), 1, "a program waits for its name");
-        assert_eq!((items[0].name.as_str(), items[0].tier), ("Moon", Tier::Here));
-        assert_eq!(items[0].about.as_deref(), Some("high tide & more"));
-        let effect = |item: &Item| {
-            commands.own(item).expect("known").effect(item.fact("query").expect("typed"))
+        let commands = Commands::default();
+        let list = json!({ "list": [
+            { "name": "VPN on", "run": "vpn up", "confirm": "Now?" },
+            { "name": "Moon", "open": "https://moon.example/?q={query}", "key": "m" },
+            { "name": "Say", "run": "say {query}", "terminal": true },
+        ]});
+        commands.configure(&list).expect("valid");
+        let does = |items: Vec<Item>| {
+            let one = |item: &Item| match runs(&commands, Some(item), "run").expect("known").then {
+                Some(Effect::OpenUrl(url)) => url,
+                Some(Effect::Launch { args, .. }) => args[1].clone(),
+                Some(Effect::Terminal { args, .. }) => format!("terminal {}", args[1]),
+                other => panic!("{other:?}"),
+            };
+            items.iter().map(one).collect::<Vec<_>>()
         };
-        let open = Effect::OpenUrl("https://moon.example/?q=high+tide+%26+more".to_string());
-        assert_eq!(effect(&items[0]), Ok(open));
-        let say = commands.find("Say it's; rm -rf /").remove(1);
-        let Ok(Effect::Launch { args, .. }) = effect(&say) else { panic!("it runs") };
-        assert_eq!(args[1], r"say 'it'\''s; rm -rf /'");
+        for (text, found) in [
+            // A program waits for its name.
+            ("m high tide & more", &["https://moon.example/?q=high+tide+%26+more"][..]),
+            ("in:commands", &[]),
+            (
+                "Say it's; rm -rf /",
+                &[
+                    "https://moon.example/?q=Say+it%27s%3B+rm+-rf+%2F",
+                    r"terminal say 'it'\''s; rm -rf /'",
+                ],
+            ),
+        ] {
+            assert_eq!(does(brings(&commands, Some(text))), found, "{text}");
+        }
+        let moon = &brings(&commands, Some("m high tide"))[0];
+        assert_eq!((moon.tier, moon.about.as_deref()), (Tier::Here, Some("high tide")));
+        assert_eq!(brings(&commands, Some("tide"))[0].tier, Tier::Others);
+        let vpn = brings(&commands, None);
+        assert_eq!(commands.actions(&vpn[0])[0].confirm.as_deref(), Some("Now?"));
+        assert_eq!(does(vpn), ["vpn up"]);
         assert!(commands.configure(&json!({ "lits": [] })).is_err());
     }
 }

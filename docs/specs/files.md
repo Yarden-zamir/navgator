@@ -12,7 +12,7 @@ Every file of the user by its name, among everything else. Spotlight knows them.
 
 1. Hidden files, the insides of apps and what tools make are no answer.
 2. A better name comes first: whole, at its start, at the start of a word. Between equals, the newer one.
-3. Copies of one file, such as in many worktrees, are one result that says how many there are. (untested: only by hand)
+3. Copies of one file, such as in many worktrees, are one result that says how many there are.
 4. Quotes ask for words side by side, with Spotlight also inside of files. `ext:` asks for a kind of file.
 5. Nothing that the user types can leave its place in a question to Spotlight.
 6. Without Spotlight, one of several words can be in a folder above.

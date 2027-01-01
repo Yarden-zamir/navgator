@@ -41,14 +41,8 @@ fn readme(item: &Item) -> Option<&str> {
 
 impl Plugin for Files {
     fn info(&self) -> Info {
-        Info {
-            id: "files".to_string(),
-            name: "Files".to_string(),
-            about: "README, files and folders (read from the disk for each preview, no index)"
-                .to_string(),
-            icon: Icon::glyph("\u{f016}"),
-            ..Info::default()
-        }
+        Info::new("files", "Files", Icon::glyph("\u{f016}"))
+            .about("README, files and folders (read from the disk for each preview, no index)")
     }
 
     fn tabs(&self, item: &Item) -> Vec<Tab> {
@@ -95,41 +89,104 @@ impl Plugin for Files {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use navgator_core::item::{flag, ItemId};
+    use crate::tests::table;
+    use navgator_core::{
+        doc::{Block, Node},
+        item::ItemId,
+        memory::hear,
+        plugin::Cancel,
+    };
+    use std::fs;
 
-    fn item(word: &str, facts: &[(&str, &str)]) -> Item {
-        let mut item = Item::new(ItemId::path("/code/tidepool"), word, "tidepool");
-        item.path = Some("/code/tidepool".to_string());
-        for (key, value) in facts {
-            item.facts.insert((*key).to_string(), (*value).to_string());
+    /// Each tab of an item with its last preview, in short.
+    fn shows(item: &Item) -> String {
+        fn tree(nodes: &[Node]) -> String {
+            let one = |node: &Node| match node.children.len() {
+                0 => node.name.clone(),
+                1..50 => format!("{}({})", node.name, tree(&node.children)),
+                all => format!("{}({all}: {})", node.name, node.children[all - 1].name),
+            };
+            nodes.iter().map(one).collect::<Vec<_>>().join(" ")
         }
-        item
+        let say = |block: &Block| match block {
+            Block::Markdown { text, pictures, .. } => {
+                assert!(item
+                    .path
+                    .as_ref()
+                    .is_some_and(|path| path.starts_with(pictures.as_ref().unwrap())));
+                format!("markdown {}", text.len())
+            }
+            Block::Lines { lines } => format!("lines {}", lines.len()),
+            Block::Tree { nodes } => tree(nodes),
+            Block::Note { text } => text.clone(),
+            Block::Image { .. } => "picture".to_string(),
+            other => panic!("{other:?}"),
+        };
+        let tabs = Files::default().tabs(item).into_iter().map(|tab| {
+            let ask = |sink| Files::default().preview(item, &tab.id, sink);
+            let said = match hear(&Cancel::default(), ask).last() {
+                Ok(doc) => doc.blocks.iter().map(say).collect::<Vec<_>>().join(" + "),
+                Err(problem) => problem.to_string(),
+            };
+            format!("{}: {said}", tab.title)
+        });
+        tabs.collect::<Vec<_>>().join("; ")
     }
 
+    // spec: docs/specs/strangers.md#5
     #[test]
-    fn tabs_fit_the_item() {
-        let tabs = |item: &Item| {
-            let tabs = Files::default().tabs(item);
-            tabs.into_iter().map(|tab| tab.id).collect::<Vec<_>>()
+    fn a_folder_and_a_file_show_as_what_they_are() {
+        let folder = tempfile::tempdir().expect("a folder");
+        let top = folder.path();
+        for (path, text) in [
+            ("src/deep/er/and/on", "x".to_string()),
+            ("node_modules/x/y", "x".to_string()),
+            ("b.txt", "a\nb".to_string()),
+            ("A.bin", "a\0b".to_string()),
+            ("c.PNG", "\0".to_string()),
+            (".DS_Store", "x".to_string()),
+            ("README", "x".to_string()),
+            ("Readme.md", "# Tide".to_string()),
+            ("lines.rs", "x\n".repeat(2_001)),
+            ("huge.md", "é".repeat(200_000)),
+        ] {
+            fs::create_dir_all(top.join(path).parent().expect("a folder")).expect("made");
+            fs::write(top.join(path), text).expect("written");
+        }
+        fs::create_dir(top.join("many")).expect("made");
+        (0..105).for_each(|at| fs::write(top.join(format!("many/{at:03}")), "").expect("written"));
+        std::os::unix::fs::symlink(top, top.join("src/around")).expect("a link");
+        let item = |word: &str, path: &str, facts: &[(&str, &str)]| {
+            let mut item = Item::new(ItemId::new("x"), word, "tidepool");
+            item.path = Some(top.join(path).to_string_lossy().into_owned());
+            facts.iter().for_each(|(key, value)| item.add_fact(key, *value));
+            item
         };
-        let files = ("files", "Cargo.toml\nREADME\nReadme.md\nreadme-old.md");
-        assert_eq!(tabs(&item(kind::REPO, &[files])), ["readme", "tree"]);
-        assert_eq!(readme(&item(kind::REPO, &[files])), Some("Readme.md"));
-        assert_eq!(readme(&item(kind::REPO, &[("files", "README\nmain.rs")])), Some("README"));
-        assert_eq!(tabs(&item(kind::WORKTREE, &[])), ["tree"]);
-        assert_eq!(tabs(&item(kind::FILE, &[])), ["text"]);
-        let mut note = item("note", &[]);
-        note.flags.insert(flag::FILE.to_string());
-        assert_eq!(tabs(&note), ["text"]);
-        note.path = Some("/code/tide.PNG".to_string());
-        assert_eq!(Files::default().tabs(&note)[0].title, "Picture");
-        assert!(tabs(&item(kind::GROUP, &[])).is_empty());
-        assert!(tabs(&item(kind::REPO, &[("layout", "bare")])).is_empty());
-        let bare = item(kind::REPO, &[("layout", "bare"), ("checkout", "/x/main")]);
-        assert_eq!(tabs(&bare), ["tree"]);
-        assert_eq!(folder(&bare), Some(Path::new("/x/main")));
-        let mut away = item(kind::REPO, &[files]);
-        away.path = None;
-        assert!(tabs(&away).is_empty());
+        let tree = "Files: many(101: and 5 more) node_modules src(deep(er(and)) around) A.bin b.txt c.PNG huge.md lines.rs README Readme.md";
+        let names = ("files", "Cargo.toml\nREADME\nReadme.md\nreadme-old.md");
+        let whole = item(kind::REPO, "", &[names]);
+        assert_eq!(shows(&whole), format!("README: markdown 6; {tree}"));
+        assert_eq!(shows(&item(kind::WORKTREE, "", &[])), tree);
+        let main = top.join("src").to_string_lossy().into_owned();
+        let bare = [("layout", "bare"), ("checkout", main.as_str())];
+        assert_eq!(shows(&item(kind::REPO, "", &bare)), "Files: deep(er(and(on))) around");
+        for [file, shown] in table(
+            "
+            b.txt | Text: lines 2
+            A.bin | Text: Not a text file, 3 bytes
+            c.PNG | Picture: picture
+            lines.rs | Text: lines 2000 + This is only the start of 4 KB
+            huge.md | Text: markdown 262144 + This is only the start of 400 KB
+            ",
+        ) {
+            assert_eq!(shows(&item(kind::FILE, file, &[])), shown);
+        }
+        // Nobody ever writes to a pipe. To open one as a text would wait for ever.
+        crate::git::fixture::pipe(&top.join("pipe.md"));
+        assert!(shows(&item(kind::FILE, "pipe.md", &[])).contains("not a normal file"));
+        assert!(shows(&item(kind::FILE, "gone", &[])).contains("Cannot read"));
+        assert_eq!(shows(&item(kind::GROUP, "", &[])), "");
+        assert_eq!(shows(&item(kind::REPO, "", &bare[..1])), "");
+        assert_eq!(shows(&Item { path: None, ..whole }), "");
     }
 }
