@@ -25,8 +25,8 @@ use std::{
 
 pub const FILE: &str = "config.toml";
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
-#[serde(default = "Config::empty", deny_unknown_fields)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(default, deny_unknown_fields)]
 pub struct Config {
     #[serde(rename = "$schema", skip_serializing_if = "Option::is_none")]
     #[schemars(skip)]
@@ -63,12 +63,6 @@ pub struct Config {
     /// Settings of the plugins, by plugin id.
     #[schemars(with = "BTreeMap<String, Map<String, Value>>")]
     pub plugins: BTreeMap<String, Value>,
-}
-
-impl Default for Config {
-    fn default() -> Self {
-        Self::parse("", &Product::BARE).expect("the default config is valid")
-    }
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
@@ -498,27 +492,6 @@ impl Config {
     pub fn searches(&self) -> HashMap<String, Vec<Query>> {
         let read = |view: &View| view.show.iter().map(|one| one.query().clone()).collect();
         self.views.iter().map(|view| (view.word(), read(view))).collect()
-    }
-
-    fn empty() -> Self {
-        Self {
-            schema: None,
-            look: Look::default(),
-            app: App::default(),
-            list: List::default(),
-            sources: Vec::new(),
-            rules: Vec::new(),
-            actions: Vec::new(),
-            preview: PreviewSettings::default(),
-            action_overrides: BTreeMap::new(),
-            previews: Vec::new(),
-            create: Vec::new(),
-            off: Vec::new(),
-            shortcuts: BTreeMap::new(),
-            views: Vec::new(),
-            keys: BTreeMap::new(),
-            plugins: BTreeMap::new(),
-        }
     }
 
     /// Read and check a config file. A part that it leaves out has its

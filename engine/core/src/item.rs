@@ -331,6 +331,17 @@ impl Item {
         self.opened.max(self.changed)
     }
 
+    /// The time that a word of the search asks for.
+    pub(crate) fn time(&self, word: &str) -> Option<i64> {
+        match word {
+            "changed" => self.changed,
+            "created" => self.created,
+            "opened" => self.opened,
+            "recent" => self.recent(),
+            _ => None,
+        }
+    }
+
     /// Fill what is missing here from the same thing of another source.
     pub fn absorb(&mut self, other: &Item) {
         fn fill<T: Clone>(mine: &mut Option<T>, theirs: &Option<T>) {

@@ -15,8 +15,8 @@
 // spec: docs/specs/search.md
 
 use crate::item::Item;
-use schemars::{gen::SchemaGenerator, schema::Schema, JsonSchema};
-use serde::{Deserialize, Deserializer, Serialize, Serializer};
+use schemars::JsonSchema;
+use serde::{Deserialize, Deserializer, Serialize};
 use std::{fmt, ops::Range, sync::Arc};
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -55,18 +55,10 @@ pub enum Key {
     Has,
     /// `view:`, which the list knows and an item does not.
     View,
-    Time(Time),
+    /// `changed:`, `created:`, `opened:` or `recent:`, compared with now.
+    Time(String),
     /// Any other word.
     Fact(String),
-}
-
-/// The times of an item, which a term compares with now.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Time {
-    Changed,
-    Created,
-    Opened,
-    Recent,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -115,10 +107,12 @@ impl Query {
 
 /// A query of the config: `when` of a rule, an action or a preview. It is read
 /// once, and says its text as the user wrote it. An empty one fits everything.
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, JsonSchema)]
+#[serde(transparent)]
 pub struct Filter {
     /// Shared with each item that a rule hides.
     text: Arc<str>,
+    #[serde(skip)]
     query: Query,
 }
 
@@ -147,43 +141,15 @@ impl<T: AsRef<str>> From<T> for Filter {
     }
 }
 
-/// The text says all of it.
-impl PartialEq for Filter {
-    fn eq(&self, other: &Self) -> bool {
-        self.text == other.text
-    }
-}
-
 impl fmt::Display for Filter {
     fn fmt(&self, out: &mut fmt::Formatter<'_>) -> fmt::Result {
         out.write_str(&self.text)
     }
 }
 
-impl Serialize for Filter {
-    fn serialize<S: Serializer>(&self, to: S) -> Result<S::Ok, S::Error> {
-        to.serialize_str(&self.text)
-    }
-}
-
 impl<'de> Deserialize<'de> for Filter {
     fn deserialize<D: Deserializer<'de>>(from: D) -> Result<Self, D::Error> {
         String::deserialize(from).map(Self::from)
-    }
-}
-
-/// In a schema it is a text like any other.
-impl JsonSchema for Filter {
-    fn is_referenceable() -> bool {
-        String::is_referenceable()
-    }
-
-    fn schema_name() -> String {
-        String::schema_name()
-    }
-
-    fn json_schema(all: &mut SchemaGenerator) -> Schema {
-        String::json_schema(all)
     }
 }
 
@@ -213,7 +179,7 @@ impl Test {
         match key {
             // `changed:<7d`: the change is less than seven days old.
             Key::Time(time) => {
-                let times = time.of(item).zip(seconds(&values[0]));
+                let times = item.time(time).zip(seconds(&values[0]));
                 return times.is_some_and(|(time, age)| match op {
                     Op::More => now.saturating_sub(time) > age,
                     _ => now.saturating_sub(time) < age,
@@ -227,17 +193,6 @@ impl Test {
             _ => {}
         }
         have.iter().any(|have| values.iter().any(|value| op.fits(key, have, value)))
-    }
-}
-
-impl Time {
-    fn of(self, item: &Item) -> Option<i64> {
-        match self {
-            Self::Changed => item.changed,
-            Self::Created => item.created,
-            Self::Opened => item.opened,
-            Self::Recent => item.recent(),
-        }
     }
 }
 
@@ -273,41 +228,30 @@ pub(crate) fn says<'a>(item: &'a Item, key: &Key) -> Vec<&'a str> {
         Key::Kind => vec![&item.kind],
         Key::Has => files(),
         Key::Fact(name) if name == "files" => files(),
-        Key::Fact(name) => fact(name),
+        Key::Fact(name) | Key::Time(name) => fact(name),
         Key::View => fact("view"),
-        Key::Time(time) => fact(time.word()),
     }
 }
 
-impl Time {
-    const ALL: [Self; 4] = [Self::Changed, Self::Created, Self::Opened, Self::Recent];
-
-    fn word(self) -> &'static str {
-        match self {
-            Self::Changed => "changed",
-            Self::Created => "created",
-            Self::Opened => "opened",
-            Self::Recent => "recent",
-        }
-    }
-}
+/// How they are written. Any other word is a time or a fact.
+static SIGNS: [(Key, &str); 7] = [
+    (Key::Tag, "#"),
+    (Key::Above, "@"),
+    (Key::Is, "is:"),
+    (Key::Kind, "kind:"),
+    (Key::In, "in:"),
+    (Key::Has, "has:"),
+    (Key::View, "view:"),
+];
 
 impl Key {
-    /// From its sign or its word without the colon.
+    /// From its sign or its word.
     fn read(text: &str) -> Self {
-        match text {
-            "#" => Self::Tag,
-            "@" => Self::Above,
-            "is" => Self::Is,
-            "kind" => Self::Kind,
-            "in" => Self::In,
-            "has" => Self::Has,
-            "view" => Self::View,
-            word => {
-                let time = Time::ALL.into_iter().find(|time| time.word() == word);
-                time.map_or_else(|| Self::Fact(word.to_string()), Self::Time)
-            }
-        }
+        let known = SIGNS.iter().find(|(_, sign)| *sign == text);
+        known.map(|(key, _)| key.clone()).unwrap_or_else(|| match text.trim_end_matches(':') {
+            time @ ("changed" | "created" | "opened" | "recent") => Self::Time(time.to_string()),
+            fact => Self::Fact(fact.to_string()),
+        })
     }
 
     /// It takes choices, such as `lang:rust|go`. A tag can have that sign in it.
@@ -323,17 +267,10 @@ impl Key {
 
 impl fmt::Display for Key {
     fn fmt(&self, out: &mut fmt::Formatter<'_>) -> fmt::Result {
-        out.write_str(match self {
-            Self::Tag => "#",
-            Self::Above => "@",
-            Self::Is => "is:",
-            Self::Kind => "kind:",
-            Self::In => "in:",
-            Self::Has => "has:",
-            Self::View => "view:",
-            Self::Time(time) => return write!(out, "{}:", time.word()),
-            Self::Fact(name) => return write!(out, "{name}:"),
-        })
+        match (self, SIGNS.iter().find(|(key, _)| key == self)) {
+            (Self::Time(name) | Self::Fact(name), _) => write!(out, "{name}:"),
+            (_, sign) => out.write_str(sign.map_or("", |(_, sign)| sign)),
+        }
     }
 }
 
@@ -376,8 +313,9 @@ pub(crate) fn split_key(term: &str) -> Option<(Key, &str)> {
         let (sign, rest) = term.split_at(1);
         return Some((Key::read(sign), rest));
     }
-    let (word, rest) = term.split_once(':')?;
-    let is_key = !word.is_empty() && word.chars().all(|ch| ch.is_ascii_lowercase());
+    let end = term.find(':')?;
+    let (word, rest) = term.split_at(end + 1);
+    let is_key = end > 0 && word[..end].chars().all(|ch| ch.is_ascii_lowercase());
     is_key.then(|| (Key::read(word), rest))
 }
 
