@@ -88,7 +88,7 @@ impl Page {
         });
         let new = new.collect::<Vec<_>>();
         let group = Group {
-            key: "fold:new-sources",
+            key: "fold:new-sources".into(),
             title: "Add a source",
             note: "",
             holds: count(new.len(), "plugin"),

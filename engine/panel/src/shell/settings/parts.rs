@@ -6,7 +6,7 @@ use super::{
     offers::run,
     open_folder, Page, Section, SettingsEvent,
 };
-use crate::{choice::Pick, setting::Setting};
+use crate::{choice::Pick, setting::Setting, ui::Does};
 use gpui::{Context, SharedString, Window};
 use navgator_core::{
     command::{Chord, Command},
@@ -38,6 +38,39 @@ pub fn set(what: String, path: SharedString, value: Value) -> Act {
     act(move |page, cx| page.set(&what, &path, value.clone(), cx))
 }
 
+/// Set one value that follows from the one of that moment.
+pub fn adjust(
+    what: String,
+    path: &'static str,
+    value: impl Fn(&Config) -> Result<Value, Problem> + 'static,
+) -> Act {
+    act(move |page, cx| {
+        let result = page.host.adjust(&what, path, &value);
+        page.did(result, cx);
+    })
+}
+
+/// Turn off what is on, or turn it on again. The list at `path` has the names
+/// of all that is off.
+pub fn turn(
+    name: &str,
+    path: &'static str,
+    id: String,
+    on: bool,
+    off: fn(&Config) -> &[String],
+) -> Act {
+    adjust(format!("{name}: {}", if on { "off" } else { "on" }), path, move |config| {
+        let others = off(config).iter().filter(|have| **have != id);
+        Ok(others.chain(on.then_some(&id)).cloned().collect())
+    })
+}
+
+/// Leave it to the shell.
+pub fn does(does: impl Into<Does>) -> Act {
+    let does = does.into();
+    Rc::new(move |_, window, cx| run(does.clone(), window, cx))
+}
+
 pub fn show_folder(path: String) -> Act {
     act(move |_, cx| cx.emit(SettingsEvent::Do(open_folder(path.clone()))))
 }
@@ -61,7 +94,7 @@ impl Part {
 /// A heading that can fold what is below it.
 pub struct Group {
     /// It stays the same while the app runs.
-    pub key: &'static str,
+    pub key: SharedString,
     pub title: &'static str,
     pub note: &'static str,
     /// What is in it, such as "12 commands".
@@ -96,7 +129,7 @@ impl Parts {
             self.group(group.title, group.note, rows.into_iter());
             return true;
         }
-        let key = SharedString::from(group.key);
+        let key = group.key;
         let open = self.folds.get(&key).copied().unwrap_or(group.open);
         let heading = key.clone();
         let turn = act(move |page, cx| page.fold(&heading, !open, cx));
@@ -248,9 +281,8 @@ impl Row {
     /// What has no form on this page. It says how many there are and opens the
     /// config file.
     pub fn in_the_file(key: &'static str, label: &'static str, holds: String) -> Self {
-        let open: Act = Rc::new(|_, window, cx| run(Command::OpenConfig, window, cx));
         let row = Self::new(key, label).sign(Command::OpenConfig.icon()).value(holds);
-        row.words(format!("{key} toml")).button("Config file", open)
+        row.words(format!("{key} toml")).button("Config file", does(Command::OpenConfig))
     }
 
     /// Leads to another section.
@@ -314,8 +346,10 @@ impl Row {
         }
     }
 
-    /// The values of the setting that is the key of the row, by their names.
-    pub fn choice(self, all: Vec<(SharedString, Value)>, on: usize) -> Self {
+    /// The values of the setting that is the key of the row, by their names,
+    /// and the one of now.
+    pub fn choice(self, all: Vec<(SharedString, Value)>, now: &Value) -> Self {
+        let on = all.iter().position(|(_, value)| value == now).unwrap_or(0);
         let all = all.into_iter().map(|(name, value)| {
             let what = format!("{}: {name}", self.label);
             (name, set(what, self.key.clone(), value))

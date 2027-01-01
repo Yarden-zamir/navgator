@@ -88,11 +88,21 @@ impl Edit {
         .unwrap_or_default()
     }
 
-    fn text(&self, key: &str) -> Option<&str> {
+    /// The id that it has in the config.
+    fn id(&self) -> &str {
         match self {
-            Self::New(_, was) | Self::Entry(_, was) => was[key].as_str(),
-            _ => None,
+            Self::New(_, was) | Self::Entry(_, was) => was["id"].as_str().unwrap_or_default(),
+            _ => "",
         }
+    }
+}
+
+/// The key of the address, for what has one in place of a program.
+fn address(list: &str) -> Option<&'static str> {
+    match list {
+        "actions" => Some("open"),
+        "previews" => Some("site"),
+        _ => None,
     }
 }
 
@@ -253,8 +263,7 @@ impl Editor {
             name => name,
         };
         // A new action has no id yet, and so no keys.
-        let action =
-            Bound::Action(ActionName::short(user::ID, self.edit.text("id").unwrap_or_default()));
+        let action = Bound::Action(ActionName::short(user::ID, self.edit.id()));
         match recorder::hear(&self.host, &self.brings, chords, &action, &name) {
             Heard::Stop => {}
             Heard::Refused(problem) => self.problem = Some(problem),

@@ -340,8 +340,8 @@ impl Shell {
         let on = all.iter().position(|choice| choice.row.on).unwrap_or(0);
         let labels = all.iter().map(|choice| choice.row.label.clone()).collect::<Vec<_>>();
         let this = cx.weak_entity();
-        segments(100, &labels, Some(on), None, ui, move |by, window, cx| {
-            let pick = all[(on as isize + by) as usize].pick.clone();
+        segments(100, &labels, Some(on), None, ui, move |at, window, cx| {
+            let pick = all[at].pick.clone();
             let _ = this.update(cx, |this, cx| this.pick(pick, window, cx));
         })
     }

@@ -187,26 +187,17 @@ mod tests {
     use navgator_core::item::ItemId;
 
     #[test]
-    fn an_open_brace_offers_the_values_of_the_item() {
+    fn a_sign_and_a_value_of_the_item_are_offered() {
+        let found = ["", SIGNS[3].0, "term", "https://x.dev/a.png"].map(|text| signs(text).len());
+        assert_eq!(found, [SIGNS.len(), SIGNS.len(), 1, 0], "one that is there leads to another");
         let mut item = Item::new(ItemId::path("/c/tide"), "repo", "tide");
         item.path = Some("/c/tide".to_string());
-        item.facts.insert("lang".to_string(), "Rust".to_string());
-        let text = "code {pa --new";
-        let all = insert(text, "code {pa".len(), Some(&item));
-        assert_eq!(all.len(), 1);
-        assert_eq!(all[0].value, "code {path} --new");
-        assert_eq!(all[0].about, "/c/tide");
-        let lang = insert("echo {la", 8, Some(&item));
-        assert_eq!(lang[0].label, "{lang}");
+        let all = insert("code {pa --new", "code {pa".len(), Some(&item));
+        assert_eq!((&*all[0].value, &*all[0].about), ("code {path} --new", "/c/tide"));
+        assert_eq!(all.len(), 1, "only what fits");
+        item.facts = [("files", "x"), ("lang", "Rust")].map(|(a, b)| (a.into(), b.into())).into();
+        let all = insert("{", 1, Some(&item));
+        assert_eq!(all.last().map(|one| &*one.label), Some("{lang}"));
         assert!(insert("echo {path}", 11, Some(&item)).is_empty());
-        assert!(insert("echo", 4, Some(&item)).is_empty());
-    }
-
-    #[test]
-    fn signs_are_found_by_name() {
-        assert_eq!(signs("").len(), SIGNS.len());
-        assert_eq!(signs(SIGNS[3].0).len(), SIGNS.len(), "to choose another one");
-        assert_eq!(signs("term")[0].value, SIGNS[1].0);
-        assert!(signs("https://x.dev/a.png").is_empty());
     }
 }

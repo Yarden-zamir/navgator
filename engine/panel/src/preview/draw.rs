@@ -8,8 +8,8 @@ use super::{
 };
 use crate::{
     components::{
-        face, file_language, glyph, icon, item_icon, problem_card, row, spinner, still_row, tag,
-        tip, Button, Drop, Kind, Pane, TabDrag, TabMoves, TabState, TabStrip, TabView,
+        face, file_language, glyph, icon, item_icon, pane, problem_card, row, spinner, still_row,
+        tag, tip, Button, Drop, Kind, TabDrag, TabMoves, TabState, TabStrip, TabView,
     },
     context::Spot,
     pictures::Subject,
@@ -545,11 +545,12 @@ impl Render for PreviewPane {
                 MouseButton::Left,
                 cx.listener(|_, _, _, cx| cx.emit(PreviewEvent::Focus)),
             )
-            .child(Pane::new(
+            .child(pane(
                 if self.below { "preview-pane-below" } else { "preview-pane" },
                 self.focused,
                 header,
                 body,
+                &ui,
             ))
     }
 }

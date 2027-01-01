@@ -1,7 +1,7 @@
 //! Section: every command and action with its keys.
 
 use super::{
-    parts::{act, Act, Control, Group, Key, Parts, Row},
+    parts::{act, adjust, Act, Control, Group, Key, Parts, Row},
     Page,
 };
 use crate::{
@@ -35,18 +35,6 @@ const FIND: &str = "keys.find";
 
 const PLACES: [Where; 6] =
     [Where::Always, Where::List, Where::Preview, Where::Menu, Where::Form, Where::Settings];
-
-/// The key of the heading above the commands of a place.
-fn heading(at: Where) -> &'static str {
-    match at {
-        Where::Always => "fold:always",
-        Where::List => "fold:list",
-        Where::Preview => "fold:preview",
-        Where::Menu => "fold:menu",
-        Where::Form => "fold:form",
-        Where::Settings => "fold:settings",
-    }
-}
 
 /// "12 commands, 14 keys". Without a word for the rows, only the keys.
 fn holds(rows: &[Row], word: Option<&str>) -> String {
@@ -118,7 +106,7 @@ impl Page {
         let shortcuts = self.shortcuts(&config);
         parts.fold(
             Group {
-                key: "fold:shortcuts",
+                key: "fold:shortcuts".into(),
                 title: "In every app",
                 note: "also while the panel is hidden",
                 holds: holds(&shortcuts, None),
@@ -149,7 +137,7 @@ impl Page {
             let yours = yours.collect::<Vec<_>>();
             parts.fold(
                 Group {
-                    key: "fold:yours",
+                    key: "fold:yours".into(),
                     title: "Yours",
                     note: "what is not built in",
                     holds: holds(&yours, None),
@@ -164,7 +152,7 @@ impl Page {
                 rows.iter_mut().for_each(|row| row.value = place(at).into());
             }
             let group = Group {
-                key: heading(at),
+                key: format!("fold:{at:?}").to_lowercase().into(),
                 title: place(at),
                 note: "",
                 holds: holds(&rows, Some("command")),
@@ -187,7 +175,7 @@ impl Page {
         let left_out = all - known.len();
         let rows = known.iter().filter_map(action).collect::<Vec<_>>();
         let group = Group {
-            key: "fold:actions",
+            key: "fold:actions".into(),
             title: "Actions",
             note: "for the selected item",
             holds: holds(&rows, Some("action")),
@@ -274,13 +262,10 @@ impl Page {
             let (sign, label) = self.does(does);
             let words = format!("key shortcut global {} {key}", chord.signs());
             let (what, was) = (format!("No {} in every app", chord.signs()), key.clone());
-            let remove = act(move |page, cx| {
-                let result = page.host.adjust(&what, "shortcuts", |config| {
-                    let mut all = config.shortcuts.clone();
-                    all.remove(&was).ok_or_else(lost)?;
-                    Ok(json!(all))
-                });
-                page.did(result, cx);
+            let remove = adjust(what, "shortcuts", move |config| {
+                let mut all = config.shortcuts.clone();
+                all.remove(&was).ok_or_else(lost)?;
+                Ok(json!(all))
             });
             let keys = vec![Key { chord, remove: Some(remove.clone()) }];
             let row = Row::new(format!("shortcut:{key}"), label).sign(sign).words(words);

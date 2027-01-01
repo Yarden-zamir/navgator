@@ -4,13 +4,12 @@
 // spec: docs/specs/settings.md
 
 use super::{
-    parts::{Act, Control},
+    parts::{does, Act, Control},
     Page, SettingsEvent,
 };
 use crate::ui::{Does, Ui};
 use gpui::{Context, SharedString, Window};
 use navgator_core::command::Command;
-use std::rc::Rc;
 
 pub type Offer = (SharedString, Act);
 
@@ -28,14 +27,11 @@ impl Page {
         let failed = self.problem.as_ref().filter(|(key, _)| *key == row.key);
         for problem in failed.map(|(_, problem)| problem).into_iter().chain(&row.problem) {
             for fix in &problem.fixes {
-                let does = Does::action(fix.clone(), None);
-                let name = does.title();
-                let fix: Act = Rc::new(move |_, window, cx| run(does.clone(), window, cx));
-                all.push((name, fix));
+                let fix = Does::action(fix.clone(), None);
+                all.push((fix.title(), does(fix)));
             }
             if problem.again {
-                let again: Act = Rc::new(|_, window, cx| run(Command::Refresh, window, cx));
-                all.push(("Try again".into(), again));
+                all.push(("Try again".into(), does(Command::Refresh)));
             }
         }
         all.extend(row.more.iter().cloned());
