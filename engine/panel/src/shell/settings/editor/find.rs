@@ -163,3 +163,20 @@ fn insert(text: &str, cursor: usize, item: Option<&Item>) -> Vec<Suggestion> {
     });
     all.collect()
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use navgator_core::item::ItemId;
+
+    #[test]
+    fn a_sign_and_a_value_of_the_item_are_offered() {
+        let found = ["", SIGNS[3].0, "term", "https://x.dev/a.png"].map(|text| signs(text).len());
+        assert_eq!(found, [SIGNS.len(), SIGNS.len(), 1, 0], "one that is there leads to another");
+        let mut item = Item::new(ItemId::path("/c/tide"), "repo", "tide");
+        item.path = Some("/c/tide".to_string());
+        let all = insert("code {pa --new", "code {pa".len(), Some(&item));
+        assert_eq!((&*all[0].value, &*all[0].about), ("code {path} --new", "/c/tide"));
+        assert!(insert("echo {path}", 11, Some(&item)).is_empty());
+    }
+}
