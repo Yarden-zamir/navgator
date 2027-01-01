@@ -157,6 +157,11 @@ fn a_removal_names_what_is_only_here_and_asks_for_exactly_that() {
             "target/agent",
             "git worktree remove target/agent",
         ),
+        (
+            "git init -q ../o; T=$PWD; cd ../o; save x; git worktree add -q $T/target/theirs",
+            "target/theirs",
+            "rm -rf target ../o",
+        ),
         ("git init -q target/deep/own", "target/deep/own", "rm -rf target"),
         ("git init -q --bare target/deep/x.git", "target/deep/x.git", "rm -rf target"),
         ("git init -q --bare target/x/.bare", "target/x", "rm -rf target"),
@@ -266,10 +271,11 @@ fn commits_without_a_branch_stay_after_the_worktree() {
 fn only_a_worktree_that_is_lost_for_sure_is_forgotten() {
     let desk = Desk::new();
     let path = desk.clone_of("acorn/tidepool");
-    desk.sh(&path, "mkdir ../disk; for name in disk/far locked lost bad; do
+    desk.sh(&path, "mkdir ../disk; for name in disk/far locked lost bad shut taken; do
             git worktree add -q --detach ../$name; done
         git worktree lock ../locked; : >.git/worktrees/bad/HEAD
-        cd ../disk/far; echo >staged; git add staged; cd ../..; mv disk away; rm -r locked lost bad");
+        cd ../disk/far; echo >staged; git add staged; cd ../..; mv disk away; rm -r locked lost bad taken; chmod 0 shut
+        git init -q o; cd o; save x; git worktree add -q --detach ../taken");
     let place = |name: &str| {
         let folder = desk.path("code/acorn").join(name);
         usual(&path, &[("branch", "x"), ("folder", &folder.to_string_lossy())])
@@ -277,9 +283,10 @@ fn only_a_worktree_that_is_lost_for_sure_is_forgotten() {
     let problem = place("locked").expect_err("the place is taken");
     assert!(problem.fixes.is_empty(), "to forget others does not help: {problem}");
     let fix = place("lost").expect_err("git still knows it").fixes.remove(0);
-    assert!(fix.id == "prune" && fix.confirm.is_some_and(|text| text.contains("1 worktree ")));
-    assert_eq!(prune(&repo(&path)).expect("pruned").say, "Forgot 1 worktree.");
-    assert_eq!(desk.sh(&path, "ls .git/worktrees"), "bad\nfar\nlocked");
+    assert!(fix.id == "prune" && fix.confirm.is_some_and(|text| text.contains("2 worktrees ")));
+    assert_eq!(prune(&repo(&path)).expect("pruned").say, "Forgot 2 worktrees.");
+    assert_eq!(desk.sh(&path, "ls .git/worktrees"), "bad\nfar\nlocked\nshut");
+    desk.sh(&path, "chmod 755 ../shut");
     let bad = path.join(".git/worktrees/bad");
     kept::keep(&repo(&path), &[bad]).expect_err("nobody knows what it was on");
     place("lost").expect("now it works");

@@ -236,14 +236,14 @@ mod tests {
     fn a_program_ends_and_the_cause_is_what_it_said() {
         let stopped = Cancel::default();
         stopped.cancel();
-        let long = Duration::from_secs(10);
+        let long = Duration::from_secs(60);
         for (script, limit, cancel, cause) in [
-            ("sleep 20 | cat", Duration::from_millis(200), None, "sh took longer than 0 seconds"),
-            ("sleep 20", long, Some(&stopped), "Stopped"),
+            ("sleep 90 | cat", Duration::from_millis(200), None, "sh took longer than 0 seconds"),
+            ("sleep 90", long, Some(&stopped), "Stopped"),
             ("echo 'fatal: no' >&2; echo 'hint: x' >&2; exit 3", long, None, "no"),
             ("exit 3", long, None, "sh ended with exit status: 3 and said nothing"),
             // It ended well, but left something behind that holds the output.
-            ("sleep 20 & printf '10%%\\r20%%\\ndone' >&2", long, None, ""),
+            ("sleep 90 & printf '10%%\\r20%%\\ndone' >&2", long, None, ""),
         ] {
             let said = Mutex::new(Vec::new());
             let say = |line: &str| said.lock().expect("no panic").push(line.to_string());
