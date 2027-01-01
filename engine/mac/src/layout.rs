@@ -31,22 +31,25 @@ pub struct Layout(pub BTreeMap<u16, Writes>);
 
 type Given<T> = Option<NonNull<T>>;
 
+// SAFETY: these are their shapes, and the constants never change. What is not
+// safe needs the main thread, or the room that it is told of.
 #[link(name = "Carbon", kind = "framework")]
-extern "C" {
-    static kTISPropertyUnicodeKeyLayoutData: &'static CFString;
-    static kTISPropertyInputSourceID: &'static CFString;
-    static kTISPropertyLocalizedName: &'static CFString;
-    static kTISPropertyInputSourceCategory: &'static CFString;
-    static kTISPropertyInputSourceIsSelectCapable: &'static CFString;
-    static kTISCategoryKeyboardInputSource: &'static CFString;
-    static kTISNotifySelectedKeyboardInputSourceChanged: &'static CFString;
+unsafe extern "C" {
+    safe static kTISPropertyUnicodeKeyLayoutData: &'static CFString;
+    safe static kTISPropertyInputSourceID: &'static CFString;
+    safe static kTISPropertyLocalizedName: &'static CFString;
+    safe static kTISPropertyInputSourceCategory: &'static CFString;
+    safe static kTISPropertyInputSourceIsSelectCapable: &'static CFString;
+    safe static kTISCategoryKeyboardInputSource: &'static CFString;
+    safe static kTISNotifySelectedKeyboardInputSourceChanged: &'static CFString;
     fn TISCopyCurrentKeyboardInputSource() -> Given<CFType>;
     fn TISCopyCurrentKeyboardLayoutInputSource() -> Given<CFType>;
     fn TISCopyCurrentASCIICapableKeyboardLayoutInputSource() -> Given<CFType>;
     fn TISCreateInputSourceList(wanted: Option<&CFDictionary>, all: u8) -> Given<CFArray<CFType>>;
-    fn TISGetInputSourceProperty<'a>(source: &'a CFType, key: &CFString) -> Option<&'a CFType>;
+    safe fn TISGetInputSourceProperty<'a>(source: &'a CFType, key: &CFString)
+        -> Option<&'a CFType>;
     fn TISSelectInputSource(source: &CFType) -> i32;
-    fn LMGetKbdType() -> u8;
+    safe fn LMGetKbdType() -> u8;
     fn UCKeyTranslate(
         layout: *const u8,
         code: u16,
@@ -83,30 +86,24 @@ impl Source {
         // SAFETY: the list is new, and each thing in it is a source.
         let all = unsafe { TISCreateInputSourceList(None, 0).map(|all| CFRetained::from_raw(all)) };
         let all = all.into_iter().flatten().map(Self);
-        // SAFETY: constants of Carbon.
-        let (key, keyboard) =
-            unsafe { (kTISPropertyInputSourceCategory, kTISCategoryKeyboardInputSource) };
-        all.filter(|one| one.get::<CFString>(key) == Some(keyboard)).collect()
+        let keyboard = Some(kTISCategoryKeyboardInputSource);
+        all.filter(|one| one.get(kTISPropertyInputSourceCategory) == keyboard).collect()
     }
 
     fn get<T: ConcreteType>(&self, key: &CFString) -> Option<&T> {
-        // SAFETY: a property lives as long as its source.
-        unsafe { TISGetInputSourceProperty(&self.0, key) }?.downcast_ref()
+        TISGetInputSourceProperty(&self.0, key)?.downcast_ref()
     }
 
     pub fn id(&self) -> Option<String> {
-        // SAFETY: a constant of Carbon.
-        Some(self.get::<CFString>(unsafe { kTISPropertyInputSourceID })?.to_string())
+        Some(self.get::<CFString>(kTISPropertyInputSourceID)?.to_string())
     }
 
     pub fn name(&self) -> Option<String> {
-        // SAFETY: a constant of Carbon.
-        Some(self.get::<CFString>(unsafe { kTISPropertyLocalizedName })?.to_string())
+        Some(self.get::<CFString>(kTISPropertyLocalizedName)?.to_string())
     }
 
     pub fn can_select(&self) -> bool {
-        // SAFETY: a constant of Carbon.
-        let can = self.get::<CFBoolean>(unsafe { kTISPropertyInputSourceIsSelectCapable });
+        let can = self.get::<CFBoolean>(kTISPropertyInputSourceIsSelectCapable);
         can.is_some_and(CFBoolean::as_bool)
     }
 

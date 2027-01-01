@@ -505,11 +505,13 @@ mod tests {
         let mac = mac(&desk);
         for name in [None, Some("config.old.toml"), Some("config.old-2.toml")] {
             let old = [0xff, name.map_or(0, str::len) as u8];
-            name.map(|_| desk.put("config/config.toml", old));
+            if name.is_some() {
+                desk.put("config/config.toml", old);
+            }
             assert_eq!(navgator_core::host::start_over(&mac).unwrap().as_deref(), name);
-            name.map(|name| {
-                assert_eq!(fs::read(mac.folder(Place::Config).join(name)).unwrap(), old)
-            });
+            if let Some(name) = name {
+                assert_eq!(fs::read(mac.folder(Place::Config).join(name)).unwrap(), old);
+            }
             assert_eq!(desk.text("config/config.toml").as_deref(), Some(FIRST));
         }
     }

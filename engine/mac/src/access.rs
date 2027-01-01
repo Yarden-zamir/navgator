@@ -26,43 +26,52 @@ pub struct Pair {
     pub y: f64,
 }
 
-/// What a question gives: an object that belongs to us, or nothing.
+/// What a question gives: a new object that belongs to us, or nothing. Only
+/// [`Value::given`] takes one, so each is released once.
 type Given = Option<NonNull<CFType>>;
 
+// SAFETY: these are their shapes. Each one reads live objects and writes only
+// into what it gets, and says no to an object of another kind.
 #[link(name = "ApplicationServices", kind = "framework")]
-extern "C" {
-    static kAXTrustedCheckOptionPrompt: &'static CFString;
-    fn AXIsProcessTrustedWithOptions(options: &CFDictionary) -> bool;
-    fn AXUIElementCreateApplication(pid: i32) -> Given;
-    fn AXUIElementCreateSystemWide() -> Given;
-    fn AXUIElementCopyElementAtPosition(app: &CFType, x: f32, y: f32, element: &mut Given) -> i32;
-    fn AXUIElementSetMessagingTimeout(element: &CFType, seconds: f32) -> i32;
-    fn AXUIElementCopyAttributeValue(element: &CFType, name: &CFString, value: &mut Given) -> i32;
-    fn AXUIElementCopyMultipleAttributeValues(
+unsafe extern "C" {
+    safe static kAXTrustedCheckOptionPrompt: &'static CFString;
+    safe fn AXIsProcessTrustedWithOptions(options: &CFDictionary) -> bool;
+    safe fn AXUIElementCreateApplication(pid: i32) -> Given;
+    safe fn AXUIElementCreateSystemWide() -> Given;
+    safe fn AXUIElementCopyElementAtPosition(
+        app: &CFType,
+        x: f32,
+        y: f32,
+        element: &mut Given,
+    ) -> i32;
+    safe fn AXUIElementSetMessagingTimeout(element: &CFType, seconds: f32) -> i32;
+    safe fn AXUIElementCopyAttributeValue(
+        element: &CFType,
+        name: &CFString,
+        value: &mut Given,
+    ) -> i32;
+    safe fn AXUIElementCopyMultipleAttributeValues(
         element: &CFType,
         names: &CFArray,
         options: u32,
         values: &mut Given,
     ) -> i32;
-    fn AXUIElementSetAttributeValue(element: &CFType, name: &CFString, value: &CFType) -> i32;
-    fn AXUIElementPerformAction(element: &CFType, name: &CFString) -> i32;
-    fn AXUIElementGetTypeID() -> usize;
-    fn AXValueCreate(kind: u32, value: &Pair) -> Given;
-    fn AXValueGetValue(value: &CFType, kind: u32, to: &mut Pair) -> bool;
-    fn AXValueGetTypeID() -> usize;
+    safe fn AXUIElementSetAttributeValue(element: &CFType, name: &CFString, value: &CFType) -> i32;
+    safe fn AXUIElementPerformAction(element: &CFType, name: &CFString) -> i32;
+    safe fn AXUIElementGetTypeID() -> usize;
+    safe fn AXValueCreate(kind: u32, value: &Pair) -> Given;
+    safe fn AXValueGetValue(value: &CFType, kind: u32, to: &mut Pair) -> bool;
+    safe fn AXValueGetTypeID() -> usize;
     /// The number that the window has everywhere else. Apple does not document
     /// it, and all window managers use it.
-    fn _AXUIElementGetWindow(element: &CFType, number: &mut u32) -> i32;
+    safe fn _AXUIElementGetWindow(element: &CFType, number: &mut u32) -> i32;
 }
 
 /// Whether the user lets us move windows, press menus and paste. With
 /// `ask`, macOS shows them where to allow it.
 pub fn is_allowed(ask: bool) -> bool {
-    // SAFETY: the key is a constant of the system.
-    unsafe {
-        let (key, ask) = (kAXTrustedCheckOptionPrompt, CFBoolean::new(ask));
-        AXIsProcessTrustedWithOptions(CFDictionary::from_slices(&[key], &[ask]).as_opaque())
-    }
+    let options = CFDictionary::from_slices(&[kAXTrustedCheckOptionPrompt], &[CFBoolean::new(ask)]);
+    AXIsProcessTrustedWithOptions(options.as_opaque())
 }
 
 /// Ask for the permission, and say how to give it.
@@ -86,13 +95,10 @@ pub fn told() -> Result<(), Problem> {
 
 /// What is at a place on the screen, such as `AXButton`.
 pub fn role_at(x: f64, y: f64) -> Option<String> {
-    // SAFETY: a good answer is a new object that belongs to us, and so is the
-    // object that asks.
-    let element = unsafe {
-        let all = Value::given(AXUIElementCreateSystemWide())?;
-        AXUIElementSetMessagingTimeout(&all.0, PATIENCE);
-        Value::answer(|to| AXUIElementCopyElementAtPosition(&all.0, x as f32, y as f32, to))
-    };
+    let all = Value::given(AXUIElementCreateSystemWide())?;
+    AXUIElementSetMessagingTimeout(&all.0, PATIENCE);
+    let element =
+        Value::answer(|to| AXUIElementCopyElementAtPosition(&all.0, x as f32, y as f32, to));
     element?.get("AXRole")?.text()
 }
 
@@ -134,15 +140,13 @@ unsafe impl Send for Value {}
 unsafe impl Sync for Value {}
 
 impl Value {
-    /// # Safety
-    /// The object is new, and nobody else lets go of it.
-    unsafe fn given(new: Given) -> Option<Self> {
-        new.map(|new| Self(CFRetained::from_raw(new)))
+    fn given(new: Given) -> Option<Self> {
+        // SAFETY: what a question gives is new, and nobody else lets go of it.
+        new.map(|new| Self(unsafe { CFRetained::from_raw(new) }))
     }
 
-    /// # Safety
-    /// `ask` gives a new object when it says that it is done.
-    unsafe fn answer(ask: impl FnOnce(&mut Given) -> i32) -> Option<Self> {
+    /// `ask` gives an object when it says that it is done.
+    fn answer(ask: impl FnOnce(&mut Given) -> i32) -> Option<Self> {
         let mut value = None;
         let done = ask(&mut value) == DONE;
         Self::given(value.filter(|_| done))
@@ -153,34 +157,26 @@ impl Value {
         if pid <= 0 {
             return None;
         }
-        // SAFETY: it makes an object also for a process that is gone.
-        let app = unsafe { Self::given(AXUIElementCreateApplication(pid)) }?;
-        // SAFETY: a message to a live object.
-        unsafe { AXUIElementSetMessagingTimeout(&app.0, PATIENCE) };
+        // It makes an object also for a process that is gone.
+        let app = Self::given(AXUIElementCreateApplication(pid))?;
+        AXUIElementSetMessagingTimeout(&app.0, PATIENCE);
         Some(app)
     }
 
-    fn is(&self, kind: unsafe extern "C" fn() -> usize) -> bool {
-        // SAFETY: a question without arguments.
-        CFGetTypeID(Some(&self.0)) == unsafe { kind() }
-    }
-
     fn element(&self) -> Option<&CFType> {
-        self.is(AXUIElementGetTypeID).then_some(&self.0)
+        (CFGetTypeID(Some(&self.0)) == AXUIElementGetTypeID()).then_some(&self.0)
     }
 
     pub fn get(&self, what: &str) -> Option<Self> {
         let (element, name) = (self.element()?, CFString::from_str(what));
-        // SAFETY: a good answer is a new object that belongs to us.
-        unsafe { Self::answer(|to| AXUIElementCopyAttributeValue(element, &name, to)) }
+        Self::answer(|to| AXUIElementCopyAttributeValue(element, &name, to))
     }
 
     /// Several at once, which is one message and not many.
     pub fn all(&self, what: &[&str]) -> Vec<Self> {
         let names = what.iter().map(|one| CFString::from_str(one)).collect::<Vec<_>>();
         let names = CFArray::from_retained_objects(&names);
-        // SAFETY: a good answer is a new list that belongs to us.
-        let ask = |element: &CFType| unsafe {
+        let ask = |element: &CFType| {
             let names = names.as_opaque();
             Self::answer(|to| AXUIElementCopyMultipleAttributeValues(element, names, 0, to))
         };
@@ -212,10 +208,9 @@ impl Value {
 
     fn pair(&self, kind: u32) -> Option<Pair> {
         let mut pair = Pair::default();
-        // SAFETY: both kinds are two numbers of 8 bytes, and it says no when
-        // the value has another kind.
-        let done =
-            self.is(AXValueGetTypeID) && unsafe { AXValueGetValue(&self.0, kind, &mut pair) };
+        // Both kinds are two numbers of 8 bytes, and it says no to another kind.
+        let done = CFGetTypeID(Some(&self.0)) == AXValueGetTypeID()
+            && AXValueGetValue(&self.0, kind, &mut pair);
         done.then_some(pair)
     }
 
@@ -226,13 +221,11 @@ impl Value {
 
     fn set(&self, what: &str, value: &CFType) -> bool {
         let what = CFString::from_str(what);
-        // SAFETY: the value is alive during the call.
-        unsafe { AXUIElementSetAttributeValue(&self.0, &what, value) == DONE }
+        AXUIElementSetAttributeValue(&self.0, &what, value) == DONE
     }
 
     fn set_pair(&self, what: &str, kind: u32, pair: Pair) -> bool {
-        // SAFETY: both kinds are two numbers of 8 bytes, and the value is new.
-        let value = unsafe { Self::given(AXValueCreate(kind, &pair)) };
+        let value = Self::given(AXValueCreate(kind, &pair));
         value.is_some_and(|value| self.set(what, &value.0))
     }
 
@@ -249,15 +242,13 @@ impl Value {
     }
 
     pub fn press(&self, what: &str) -> bool {
-        // SAFETY: the element says no when it has no such action.
-        unsafe { AXUIElementPerformAction(&self.0, &CFString::from_str(what)) == DONE }
+        AXUIElementPerformAction(&self.0, &CFString::from_str(what)) == DONE
     }
 
     /// The number of a window, the same as long as it is open.
     pub fn window(&self) -> Option<u32> {
         let mut number = 0;
-        // SAFETY: it only writes the number, and says no for other elements.
-        let done = unsafe { _AXUIElementGetWindow(self.element()?, &mut number) } == DONE;
+        let done = _AXUIElementGetWindow(self.element()?, &mut number) == DONE;
         (done && number != 0).then_some(number)
     }
 }
