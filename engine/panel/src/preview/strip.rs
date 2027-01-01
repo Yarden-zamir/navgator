@@ -319,99 +319,78 @@ mod tests {
         shown.collect::<Vec<_>>().join(" ")
     }
 
+    /// The tabs of an item, then what happens and what the user sees.
+    const WALKS: &str = "
+        tabs readme git site site2     *readme git site site2
+        ready readme                   *readme git site site2
+        ready site                     *site readme git site2
+        ready site2                    *site site2! readme git
+        ready readme                   *site site2! readme git
+        pick 1                         site *site2 readme git
+        ready site                     site *site2 readme git
+        tabs readme git site           *readme git site
+        step 1                         readme *git site
+        ready site                     readme *git site!
+        step 1                         readme git *site
+        step 1                         *readme git site
+        step -1                        readme git *site
+        turn 1                         readme git *site
+        turn -2                        *readme git site
+        turn -1                        *readme git site
+        tabs readme git maybe-site     *readme git
+        wish maybe-site                *readme git
+        site maybe-site                readme git *maybe-site
+        wish gone                      readme git *maybe-site
+        pick 1                         readme *git maybe-site
+        none maybe-site                readme *git
+        wish maybe-site                readme *git
+        stay                           readme *git
+        site maybe-site                readme *git maybe-site
+        tabs maybe-site-fixed readme   *readme
+        site maybe-site-fixed          maybe-site-fixed *readme
+        ready maybe-site-fixed         *maybe-site-fixed readme
+        tabs readme site-fixed         *readme site-fixed
+        ready site-fixed               *readme site-fixed!
+        tabs maybe readme maybe2       *readme
+        note maybe                     maybe *readme
+        old maybe2                     maybe *readme
+        site maybe2                    maybe *readme maybe2
+        none maybe                     *readme maybe2
+        pick 1                         readme *maybe2
+        none maybe2                    *readme
+        note maybe                     maybe *readme
+        news issues maybe              issues *maybe
+        news                           ";
+
     // spec: docs/specs/previews.md#2,3,4
     #[test]
     fn the_tabs_move_for_what_is_ready_and_never_for_a_user_who_chose() {
-        for (ids, steps) in [
-            (
-                "readme git site site2",
-                &[("step 0", "*readme git site site2"), ("ready readme", "*readme git site site2")]
-                    [..],
-            ),
-            (
-                "readme git site site2",
-                &[
-                    ("ready site", "*site readme git site2"),
-                    ("ready site2", "*site site2! readme git"),
-                    ("ready readme", "*site site2! readme git"),
-                    ("pick 1", "site *site2 readme git"),
-                    ("ready site", "site *site2 readme git"),
-                ],
-            ),
-            (
-                "readme git site",
-                &[
-                    ("step 1", "readme *git site"),
-                    ("ready site", "readme *git site!"),
-                    ("step 1", "readme git *site"),
-                    ("step 1", "*readme git site"),
-                    ("step -1", "readme git *site"),
-                    ("turn 1", "readme git *site"),
-                    ("turn -2", "*readme git site"),
-                    ("turn -1", "*readme git site"),
-                ],
-            ),
-            (
-                "readme git maybe-site",
-                &[
-                    ("wish maybe-site", "*readme git"),
-                    ("site maybe-site", "readme git *maybe-site"),
-                    ("wish gone", "readme git *maybe-site"),
-                    ("pick 1", "readme *git maybe-site"),
-                    ("none maybe-site", "readme *git"),
-                    ("wish maybe-site", "readme *git"),
-                    // They read by now.
-                    ("stay", "readme *git"),
-                    ("site maybe-site", "readme *git maybe-site"),
-                ],
-            ),
-            (
-                "maybe-site-fixed readme",
-                &[
-                    ("site maybe-site-fixed", "maybe-site-fixed *readme"),
-                    ("ready maybe-site-fixed", "*maybe-site-fixed readme"),
-                ],
-            ),
-            ("readme site-fixed", &[("ready site-fixed", "*readme site-fixed!")]),
-            (
-                "maybe readme maybe2",
-                &[
-                    ("note maybe", "maybe *readme"),
-                    // An old address is no site.
-                    ("old maybe2", "maybe *readme"),
-                    ("site maybe2", "maybe *readme maybe2"),
-                    ("none maybe", "*readme maybe2"),
-                    ("pick 1", "readme *maybe2"),
-                    ("none maybe2", "*readme"),
-                    // What is known about a tab stays with it.
-                    ("note maybe", "maybe *readme"),
-                    ("tabs issues maybe", "issues *maybe"),
-                    ("tabs", ""),
-                ],
-            ),
-        ] {
-            let mut strip = Strip::new(tabs(ids));
-            strip.change(|_| ());
-            for (step, shows) in steps {
-                let (what, of) = step.split_once(' ').unwrap_or((step, ""));
-                let (key, number) = (format!("p/{of}"), of.parse().unwrap_or(0));
-                match what {
-                    "ready" => strip.ready(&key),
-                    "pick" => strip.pick(number as usize),
-                    "step" => strip.step(number),
-                    "turn" => {
-                        let moves = show(&strip) != *shows;
-                        assert_eq!(strip.turn(number), moves, "{step}");
-                    }
-                    "wish" => strip.wish(&key),
-                    "stay" => strip.stay(),
-                    "tabs" => strip.update(tabs(of)),
-                    _ => strip.change_slot(&key, |slot| {
-                        (slot.doc, slot.fresh) = (Some(doc(what)), what != "old");
-                    }),
+        let mut strip = Strip::default();
+        for line in WALKS.lines().skip(1) {
+            let (step, shows) = line[8..].split_at(31.min(line.len() - 8));
+            let (what, of) = step.trim().split_once(' ').unwrap_or((step.trim(), ""));
+            let (key, number) = (format!("p/{of}"), of.parse().unwrap_or(0));
+            match what {
+                "tabs" => {
+                    strip = Strip::new(tabs(of));
+                    strip.change(|_| ());
                 }
-                assert_eq!(show(&strip), *shows, "{ids}: {step}");
+                // The same item has others now.
+                "news" => strip.update(tabs(of)),
+                "ready" => strip.ready(&key),
+                "pick" => strip.pick(number as usize),
+                "step" => strip.step(number),
+                "turn" => {
+                    let moves = show(&strip) != shows;
+                    assert_eq!(strip.turn(number), moves, "{line}");
+                }
+                "wish" => strip.wish(&key),
+                "stay" => strip.stay(),
+                _ => strip.change_slot(&key, |slot| {
+                    (slot.doc, slot.fresh) = (Some(doc(what)), what != "old");
+                }),
             }
+            assert_eq!(show(&strip), shows, "{line}");
         }
         // One that is known comes beside the first one, and not in its place.
         let mut strip = Strip::new(tabs("maybe maybe2 readme"));

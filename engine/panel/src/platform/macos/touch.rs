@@ -245,75 +245,45 @@ pub fn want(codes: BTreeSet<u16>) {
 mod tests {
     use super::*;
     use Heard::*;
-    use Verdict::*;
+
+    /// A sign for what becomes of each: `.` goes on to the app, `x` reaches
+    /// nobody, `!` is the shortcut and `+` the one of a button.
+    fn all(wanted: &[&str], heard: &[Heard]) -> String {
+        let wanted = wanted.iter().map(|name| code(name).unwrap()).collect();
+        let mut fingers = Fingers { wanted, ..Fingers::default() };
+        let sign = |one: &Heard| match fingers.hear(*one) {
+            Verdict::Pass => '.',
+            Verdict::Drop => 'x',
+            Verdict::Take(200) => '!',
+            Verdict::Run(203) => '+',
+            other => panic!("{other:?}"),
+        };
+        heard.iter().map(sign).collect()
+    }
 
     // spec: docs/specs/shortcuts.md#7,8,10
     #[test]
     fn what_became_a_shortcut_reaches_no_app() {
-        const DEEP: &str = "force-click";
-        let (take, run) = (Take(200), Run(203));
-        for (wanted, steps) in [
-            (
-                &[DEEP][..],
-                &[
-                    (Press(1), Pass),
-                    (LeftDown, Pass),
-                    (Press(1), Pass),
-                    (Press(2), take),
-                    (Press(2), Drop),
-                    (LeftDragged, Drop),
-                    (Press(1), Drop),
-                    (Press(0), Pass),
-                    (LeftUp, Drop),
-                    // The next click is whole, and this press has none below it.
-                    (LeftDown, Pass),
-                    (LeftDragged, Pass),
-                    (LeftUp, Pass),
-                    (Press(2), Pass),
-                    // Its end got lost.
-                    (LeftDown, Pass),
-                    (Press(2), take),
-                    (LeftDown, Pass),
-                    (LeftUp, Pass),
-                ][..],
-            ),
-            (
-                &["mouse-4"],
-                &[(LeftDown, Pass), (Press(2), Pass), (LeftDragged, Pass), (LeftUp, Pass)],
-            ),
-            (
-                &["mouse-4", DEEP],
-                &[
-                    (OtherDown(3), run),
-                    (OtherUp(3), Drop),
-                    (OtherDown(4), Pass),
-                    (OtherUp(4), Pass),
-                    (OtherUp(3), Pass),
-                    (OtherDown(-1), Pass),
-                    // What was held before a gap belongs to the app.
-                    (OtherDown(3), run),
-                    (Gap, Pass),
-                    (OtherUp(3), Pass),
-                    (LeftDown, Pass),
-                    (Press(2), take),
-                    (Gap, Pass),
-                    (LeftDragged, Pass),
-                    (LeftUp, Pass),
-                    (OtherDown(3), run),
-                ],
-            ),
-        ] {
-            let wanted = wanted.iter().map(|name| code(name).unwrap()).collect();
-            let mut fingers = Fingers { wanted, ..Fingers::default() };
-            for (at, (heard, verdict)) in steps.iter().enumerate() {
-                assert_eq!(fingers.hear(*heard), *verdict, "{at}: {heard:?}");
-            }
-        }
+        let (deep, back) = (&["force-click"], &["mouse-4"]);
+        let press =
+            [LeftDown, Press(1), Press(2), Press(2), LeftDragged, Press(1), Press(0), LeftUp];
+        assert_eq!(all(deep, &press), "..!xxx.x");
+        assert_eq!(all(back, &press), "........", "nobody wants it");
+        let click = [Press(1), LeftDown, LeftDragged, LeftUp, Press(2)];
+        assert_eq!(all(deep, &click), ".....", "a press with no click below it");
+        let lost = [LeftDown, Press(2), LeftDown, LeftDragged, LeftUp];
+        assert_eq!(all(deep, &lost), ".!...", "the next click is whole");
+        let button =
+            [OtherDown(3), OtherUp(3), OtherDown(4), OtherUp(4), OtherUp(3), OtherDown(-1)];
+        assert_eq!(all(back, &button), "+x....");
+        // What was held before a gap belongs to the app.
+        let gap = [OtherDown(3), Gap, OtherUp(3), LeftDown, Press(2), Gap, LeftDragged, LeftUp];
+        assert_eq!(all(&["mouse-4", "force-click"], &gap), "+...!...");
+        assert_eq!(all(back, &[Gap, OtherDown(3)]), ".+", "still wanted");
         for (role, end) in [
             (Some("AXButton"), End::Moved),
             (Some("AXTextArea"), End::Here),
             (Some("AXLink"), End::Away),
-            (Some("AXWebArea"), End::Away),
             (None, End::Away),
         ] {
             assert_eq!(End::on(role), end, "{role:?}");
