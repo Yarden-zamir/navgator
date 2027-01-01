@@ -346,7 +346,6 @@ impl Page {
             }))
             .on_click(cx.listener(move |this, _, window, cx| {
                 cx.stop_propagation();
-                this.keep_editor(cx);
                 match &enter {
                     // A click into the open form is no click on its row.
                     Some(act) if this.editor.is_none() || this.at != at => {

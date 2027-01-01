@@ -11,8 +11,7 @@ use crate::{
     ui::{Does, Ui},
 };
 use gpui::{
-    prelude::*, Context, Entity, Keystroke, Pixels, Point, ScrollHandle, SharedString,
-    Subscription, Window,
+    Context, Entity, Keystroke, Pixels, Point, ScrollHandle, SharedString, Subscription, Window,
 };
 use navgator_core::{
     command::{Chord, Command},
@@ -554,7 +553,7 @@ impl Shell {
         let (host, known) = (Arc::clone(&self.host), Shared::clone(&self.known));
         let Some(acting) = self.menu().and_then(|menu| menu.acting.as_mut()) else { return };
         let (item, scroll) = (Some(Arc::clone(&acting.item)), acting.scroll.clone());
-        let editor = cx.new(|cx| Editor::new(host, known, edit, item, scroll, window, cx));
+        let editor = Editor::open(host, &known, edit, item, scroll, window, cx);
         // They stand in the footer of the dialog.
         editor.update(cx, |editor, _| editor.has_buttons = false);
         let events = cx.subscribe_in(&editor, window, Self::on_action_editor);
@@ -593,14 +592,6 @@ impl Shell {
             | EditorEvent::Tell(_)
             | EditorEvent::Sources
             | EditorEvent::Keys(_) => {}
-            EditorEvent::InFile => {
-                let editor = self.menu().and_then(|menu| menu.editor().cloned());
-                let edit = editor.map(|editor| editor.read(cx).edit.clone());
-                match edit.as_ref().and_then(|edit| edit.action_id()) {
-                    Some(id) => self.open_action(user::ID, id, cx),
-                    None => self.say("It is in no file yet", cx),
-                }
-            }
         }
         self.apply_focus(window, cx);
         cx.notify();

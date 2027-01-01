@@ -469,20 +469,6 @@ impl Fields {
         self.all.iter().map(|field| (field.plan.key.clone(), typed(field))).collect()
     }
 
-    /// Put that back into the fields that there are.
-    pub fn type_again(&mut self, typed: &[(String, Value)], window: &mut Window, cx: &mut App) {
-        for (key, value) in typed {
-            let Some(at) = self.all.iter().position(|field| field.plan.key == *key) else {
-                continue;
-            };
-            match (self.all[at].is_typed(), value) {
-                (true, Value::String(text)) => self.set_text(at, text, window, cx),
-                (true, _) => {}
-                (false, value) => self.all[at].value = value.clone(),
-            }
-        }
-    }
-
     /// Nothing counts as an edit yet, also not a choice that nobody made.
     pub fn all_saved(&mut self, cx: &App) {
         (0..self.all.len()).for_each(|at| self.saved(at, cx));

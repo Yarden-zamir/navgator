@@ -39,6 +39,9 @@ pub enum Shape {
     Press,
 }
 
+/// Stands for no limit of a step.
+pub const ENDLESS: i64 = 1_000_000_000;
+
 /// What a field is before it has a value.
 #[derive(Clone, Debug)]
 pub struct Plan {
@@ -99,22 +102,22 @@ impl Plan {
     pub(super) fn refuses(&self, value: &Value) -> Option<String> {
         let (whole, least, most) = match self.shape {
             _ if value.is_null() => return None,
-            Shape::Step { least, most, .. } => (true, Some(least as f64), Some(most as f64)),
+            Shape::Step { least, most, .. } => {
+                let limit = |limit: i64| (limit.abs() != ENDLESS).then_some(limit as f64);
+                (true, limit(least), limit(most))
+            }
             Shape::Number => self.limits,
             _ => return None,
         };
-        let number = value.as_f64().filter(|_| !whole || value.as_i64().is_some());
-        match number {
-            None if whole => Some("This is no whole number".to_string()),
-            None => Some("This is no number".to_string()),
-            Some(number) if least.is_some_and(|least| number < least) => {
-                Some(format!("The least is {}", least.unwrap_or_default()))
-            }
-            Some(number) if most.is_some_and(|most| number > most) => {
-                Some(format!("The most is {}", most.unwrap_or_default()))
-            }
-            Some(_) => None,
-        }
+        let fits = value.as_f64().is_some_and(|number| {
+            (!whole || number.fract() == 0.)
+                && least.is_none_or(|least| number >= least)
+                && most.is_none_or(|most| number <= most)
+        });
+        let from = least.map_or(String::new(), |least| format!(" from {least}"));
+        let to = most.map_or(String::new(), |most| format!(" up to {most}"));
+        let what = if whole { "whole number" } else { "number" };
+        (!fits).then(|| format!("This has to be a {what}{from}{to}"))
     }
 
     pub(super) fn is_own(&self) -> bool {

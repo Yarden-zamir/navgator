@@ -1,13 +1,11 @@
 //! Fields from a JSON schema, for the sources and the settings of a plugin.
 
-use super::plan::{on_off, Pair, Plan, Shape};
+use super::plan::{on_off, Pair, Plan, Shape, ENDLESS};
 use gpui::SharedString;
 use serde_json::{json, Map, Value};
 
 /// A schema that refers to itself must end.
 const DEEPEST: usize = 8;
-/// What stands for no limit.
-const ENDLESS: i64 = 1_000_000_000;
 
 /// What a part of the schema says when nobody has to look elsewhere for it.
 #[derive(Default)]

@@ -828,7 +828,9 @@ pub fn plugins(_: &mut Ui) {
     assert_eq!(set(&page)["quiet"], true);
     page.shot("settings-plugin-changed");
     // What does not fit is not saved, and the field says why.
-    for (key, text, why) in [("crew", "12", "The most is 9"), ("first", "wreck", "cannot come")] {
+    for (key, text, why) in
+        [("crew", "12", "a whole number from 1 up to 9"), ("first", "wreck", "cannot come")]
+    {
         page.field(key);
         page.keys("cmd-a");
         page.text(text);
@@ -1032,7 +1034,7 @@ pub fn keys_of_a_plugin(_: &mut Ui) {
             "⌘H: Sound the horn, in the panel",
             "⌥H: Sound the horn: boat:x, in every app",
             "force click: Search in:harbor, in every app",
-            "Add a key…: For an action of this plugin (in [keys])",
+            "Add a key…: For an action of this plugin, in the panel or in every app",
         ];
         let count = if off.is_empty() { 4 } else { 3 };
         assert_eq!(keys(&mut page), wanted[..count], "a plugin that is off gets no new key");
@@ -1060,6 +1062,16 @@ pub fn keys_of_a_plugin(_: &mut Ui) {
     page.shot("settings-plugin-add-key");
     page.keys("enter cmd-h");
     assert_eq!(page.bound(), ["cmd+h horn", "cmd+j tests"]);
+    // The other answer to the one question: in every app, on the selected item.
+    page.go("key:action/horn", "cmd-k");
+    assert_eq!(page.picked(), "Key for every app…");
+    page.keys("enter");
+    page.keys("cmd-alt-h");
+    let on = page.update(|page, _, _| page.item.as_ref().expect("a repo").id.to_string());
+    let does = json!(page.config().shortcuts);
+    assert_eq!(does, json!({ "cmd+alt+h": { "run": "horn", "on": on } }));
+    assert_eq!(page.selected(), "shortcut:cmd+alt+h");
+    page.shot("settings-plugin-every-app");
     page.keys("escape");
     assert_eq!(page.selected(), "plugin:harbor", "back where it began");
 
