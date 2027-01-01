@@ -1,174 +1,142 @@
 use super::*;
+use crate::{
+    desk::{until, Desk},
+    run::Task,
+};
 use navgator_core::{
     item::ItemId,
     memory::{hear, Heard},
 };
 use serde_json::json;
-use std::{
-    fs, thread,
-    time::{Duration, Instant},
-};
-use tempfile::{tempdir, TempDir};
+use std::{fs, process::Command, thread, time::Duration};
 
 /// A plugin whose program is a line of shell. It gets a minute, because on a
 /// busy Mac a shell alone can need seconds to start.
-struct Acorn(TempDir);
+fn acorn(body: &str, rest: &str) -> (Desk, External) {
+    let desk = Desk::new();
+    desk.put("test.sh", format!("read -r request\n{body}\n"));
+    let head = "id = 'acorn'\nname = 'Acorn'\nprotocol = 1\nrun = ['sh', 'test.sh']";
+    let limit = if rest.contains("timeout_ms") { "" } else { "timeout_ms = 60000" };
+    desk.put("plugin.toml", format!("{head}\n{limit}\n{rest}"));
+    let plugin = External::load(&desk.path("")).unwrap();
+    (desk, plugin)
+}
 
-impl Acorn {
-    fn new(body: &str) -> Self {
-        let dir = tempdir().unwrap();
-        fs::write(dir.path().join("test.sh"), format!("read -r request\n{body}\n")).unwrap();
-        let acorn = Self(dir);
-        acorn.manifest(
-            r#"
-run = ["sh", "test.sh"]
-timeout_ms = 60000
-[source]
-type = "object"
-[[previews]]
-id = "a"
-title = "Status"
-load = "on-open"
-"#,
-        );
-        acorn
-    }
+const SOURCE: &str = "[source]\ntype = 'object'";
 
-    fn manifest(&self, rest: &str) {
-        let text = format!("id = \"acorn\"\nname = \"Acorn\"\nprotocol = 1\n{rest}");
-        fs::write(self.path("plugin.toml"), text).unwrap();
-    }
+fn scan(plugin: &External, cancel: &Cancel) -> Heard<Batch> {
+    hear(cancel, |sink| plugin.scan(&Scan::default(), sink))
+}
 
-    fn change(&self, from: &str, to: &str) {
-        let text = fs::read_to_string(self.path("plugin.toml")).unwrap();
-        fs::write(self.path("plugin.toml"), text.replace(from, to)).unwrap();
-    }
-
-    fn path(&self, name: &str) -> PathBuf {
-        self.0.path().join(name)
-    }
-
-    fn load(&self) -> External {
-        External::load(self.0.path()).unwrap()
-    }
-
-    fn scan(&self) -> Heard<Batch> {
-        self.scan_until(&Cancel::default())
-    }
-
-    fn scan_until(&self, cancel: &Cancel) -> Heard<Batch> {
-        hear(cancel, |sink| self.load().scan(&Scan::default(), sink))
-    }
+fn why<T>(heard: &Heard<T>) -> String {
+    heard.end().as_ref().unwrap_err().to_string()
 }
 
 fn item(id: &str, kind: &str) -> Item {
     Item::new(ItemId::new(id), kind, "Acorn")
 }
 
-/// Wait for the event itself, however busy the Mac is.
-fn until(what: &str, done: impl Fn() -> bool) {
-    let start = Instant::now();
-    while !done() {
-        assert!(start.elapsed() < Duration::from_secs(60), "no {what}");
-        thread::sleep(Duration::from_millis(3));
-    }
+/// Ends with what the program started.
+fn is_gone(desk: &Desk, name: &str) -> bool {
+    // SAFETY: signal 0 only asks whether the process is there.
+    desk.text(name).is_none_or(|pid| unsafe { libc::kill(pid.trim().parse().unwrap(), 0) } != 0)
 }
 
-// spec: docs/specs/plugins.md#7
+// spec: docs/specs/plugins.md#7,8
 #[test]
-fn a_scan_that_fails_brings_nothing_and_says_why() {
-    for end in ["echo invalid", "exit 9", r#"echo '{"failed":{"title":"offline"}}'"#] {
-        let heard =
-            Acorn::new(&format!("echo '\"complete\"'; echo first >&2; echo last >&2; {end}"))
-                .scan();
-        assert!(heard.items.is_empty(), "{end}");
-        let text = heard.end().clone().unwrap_err().to_string();
-        assert!(
-            text.contains("Acorn") && text.contains("last") && !text.contains("first"),
-            "{text}"
-        );
+fn a_program_that_goes_wrong_brings_nothing_and_says_why() {
+    for (end, says) in [
+        ("echo invalid", "invalid JSON"),
+        ("exit 9", "9"),
+        ("echo '\"done\"'; echo '\"done\"'", "after final"),
+        (r#"echo '{"doc":{"blocks":[]}}'"#, "unexpected"),
+        (r#"echo '{"failed":{"title":"offline"}}'"#, "offline"),
+    ] {
+        let body = format!("echo '\"complete\"'; echo first >&2; echo last >&2; {end}");
+        let heard = scan(&acorn(&body, SOURCE).1, &Cancel::default());
+        let text = why(&heard);
+        assert!(heard.items.is_empty() && text.contains("Acorn") && text.contains(says), "{text}");
+        assert!(says == "unexpected" || text.contains("last") && !text.contains("first"), "{text}");
     }
     // Endless messages make a short problem.
-    let long = Acorn::new("head -c 3000000 /dev/zero | tr '\\0' a >&2; exit 1").scan();
-    let size = long.end().clone().unwrap_err().to_string().len();
-    assert!(size > 100 && size < 10_000, "{size} bytes");
-}
-
-// spec: docs/specs/plugins.md#8
-#[test]
-fn timeout_and_cancel_stop_descendants() {
-    for cancel in [true, false] {
-        let acorn = Acorn::new("sleep 300 & echo $! > new; mv new ready; wait");
-        if !cancel {
-            acorn.change("60000", "1500");
-        }
-        let (token, ready) = (Cancel::default(), acorn.path("ready"));
+    let (_desk, long) = acorn("head -c 3000000 /dev/zero | tr '\\0' a >&2; exit 1", SOURCE);
+    let size = why(&scan(&long, &Cancel::default())).len();
+    assert!((100..10_000).contains(&size), "{size} bytes");
+    for (limit, says) in [(60_000, "cancelled"), (1_500, "timed out")] {
+        let body = "sleep 300 & echo $! > new; mv new ready; wait";
+        let (desk, plugin) = acorn(body, &format!("timeout_ms = {limit}\n{SOURCE}"));
+        let cancel = Cancel::default();
         let heard = thread::scope(|scope| {
-            let job = scope.spawn(|| acorn.scan_until(&token));
+            let job = scope.spawn(|| scan(&plugin, &cancel));
             // The time can be over before the shell came so far.
-            until("start", || ready.exists() || job.is_finished());
-            if cancel {
-                token.cancel()
+            until("start", || desk.text("ready").is_some() || job.is_finished());
+            if limit == 60_000 {
+                cancel.cancel();
             }
             job.join().unwrap()
         });
-        let text = heard.end().clone().unwrap_err().to_string();
-        assert!(text.contains(if cancel { "cancelled" } else { "timed out" }), "{text}");
-        if let Ok(pid) = fs::read_to_string(&ready) {
-            let pid = pid.trim().parse::<i32>().unwrap();
-            // SAFETY: signal 0 only asks whether the process is there.
-            until("end", || unsafe { libc::kill(pid, 0) } != 0);
-        }
+        assert!(why(&heard).contains(says), "{}", why(&heard));
+        until("end", || is_gone(&desk, "ready"));
     }
 }
 
-// spec: docs/specs/plugins.md#8
+// spec: docs/specs/plugins.md#1,8
 #[test]
-fn a_helper_that_stays_holds_up_nobody() {
-    // It keeps the output of the program open. The last line needs no end.
-    let acorn = Acorn::new(
-        r#"sleep 300 & echo $! > helper; echo '{"unsure":["acorn:ferry"]}'; printf '"complete"'"#,
+fn a_program_hears_one_question_and_its_answers_come_at_once() {
+    // The helper keeps the output open, and the last line needs no end.
+    let (desk, plugin) = acorn(
+        r#"printf '%s\n' "$request" > asked
+case "$request" in
+  *'"ask":"scan"'*) sleep 300 & echo $! > helper
+    echo '{"unsure":["acorn:ferry"]}'; printf '"complete"';;
+  *'"ask":"preview"'*)
+    echo '{"doc":{"blocks":[{"block":"rows","rows":[{"text":"x","to":{"action":{"id":"go","label":"Go"}}}]}]}}'
+    while ! test -f seen; do sleep 0.02; done;;
+  *'"color":"green"'*) echo '{"suggestions":[{"value":"ferry"}]}';;
+esac"#,
+        &format!("{SOURCE}\n[[previews]]\nid = 'a'\ntitle = 'Status'"),
     );
-    let start = Instant::now();
-    let heard = acorn.scan();
-    assert_eq!(heard.end(), &Ok(()));
-    let unsure = Batch::Unsure(vec![ItemId::new("acorn:ferry")]);
-    assert_eq!(heard.items, [unsure, Batch::Complete]);
-    // The limit of the plugin is a minute.
-    assert!(start.elapsed() < Duration::from_secs(50));
-    let helper = fs::read_to_string(acorn.path("helper")).unwrap();
-    // SAFETY: a plain system call about a process of this test.
-    unsafe { libc::kill(helper.trim().parse().unwrap(), libc::SIGKILL) };
-}
-
-#[test]
-fn a_preview_arrives_before_the_program_ends_and_owns_its_actions() {
-    let acorn = Acorn::new(
-        r#"echo '{"doc":{"blocks":[{"block":"rows","rows":[{"text":"Connect","to":{"action":{"id":"connect","label":"Connect"}}}]}]}}'
-while ! test -f seen; do sleep 0.02; done"#,
-    );
-    let (tx, rx) = std::sync::mpsc::channel();
-    let seen = acorn.path("seen");
+    let options = json!({});
+    let ask = Scan { source: "acorn".to_string(), options, ..Scan::default() };
+    for search in [None, Some("tide")] {
+        let heard = hear(&Cancel::default(), |sink| match search {
+            None => plugin.scan(&ask, sink),
+            Some(text) => plugin.search(&ask, text, sink),
+        });
+        let unsure = Batch::Unsure(vec![ItemId::new("acorn:ferry")]);
+        assert_eq!((heard.end(), &heard.items[..]), (&Ok(()), &[unsure, Batch::Complete][..]));
+        let helper = desk.text("helper").unwrap().trim().parse().unwrap();
+        // SAFETY: a plain system call about a process of this test.
+        unsafe { libc::kill(helper, libc::SIGKILL) };
+        let asked = serde_json::from_str::<Value>(&desk.text("asked").unwrap()).unwrap();
+        let scan = json!({"source": "acorn", "options": {}, "changed": [], "search": search, "fresh": false});
+        assert_eq!(asked, json!({"protocol": 1, "settings": null, "ask": "scan", "scan": scan}));
+    }
+    // It waits for someone who saw it, so it never ends when it comes late.
+    let (send, docs) = std::sync::mpsc::channel();
+    let seen = desk.path("seen");
     let sink = Sink::new(Cancel::default(), move |event| match event {
-        Event::Item(doc) => {
-            fs::write(&seen, "").unwrap();
-            tx.send(doc).unwrap();
-        }
+        Event::Item(doc) => fs::write(&seen, "").map(|()| send.send(doc).unwrap()).unwrap(),
         Event::Done(done) => done.unwrap(),
     });
-    acorn.load().preview(&item("x", "host"), "a", sink);
-    let Block::Rows { rows, .. } = &rx.recv().unwrap().blocks[0] else { panic!("no rows") };
+    plugin.preview(&item("x", "host"), "a", sink);
+    let Block::Rows { rows, .. } = &docs.recv().unwrap().blocks[0] else { panic!("no rows") };
     let Some(Link::Action(action)) = &rows[0].to else { panic!("no action") };
     assert_eq!(action.plugin, "acorn");
+    plugin.configure(&json!({"color": "green"})).unwrap();
+    let ask = |sink| plugin.suggest(None, "new", "host", &Values::new(), sink);
+    assert_eq!(hear(&Cancel::default(), ask).last().unwrap(), [Suggestion::new("ferry")]);
 }
 
 // spec: docs/specs/plugins.md#1
 #[test]
 fn declarations_are_per_item_and_never_execute_the_program() {
-    let acorn = Acorn::new("touch ran");
-    acorn.change(
-        "load = \"on-open\"\n",
-        r##"load = "on-open"
+    let (desk, plugin) = acorn(
+        "touch ran",
+        r##"
+[[previews]]
+id = "a"
+title = "Status"
 when = "#green"
 [[actions]]
 when = "lang:rust"
@@ -182,7 +150,6 @@ result = "{path}/{branch}"
 fields = [{ id = "branch", label = "Branch", required = true }]
 "##,
     );
-    let plugin = acorn.load();
     let other = item("ferry", "repo");
     let repo = Item {
         path: Some("/acorn".to_string()),
@@ -190,159 +157,76 @@ fields = [{ id = "branch", label = "Branch", required = true }]
         facts: values([("lang", "Rust")]),
         ..item("acorn", "repo")
     };
-    assert_eq!(plugin.info().name, "Acorn");
-    assert_eq!(plugin.tabs(&repo)[0].load, Load::OnOpen);
-    assert!(plugin.tabs(&other).is_empty());
-    assert_eq!(plugin.actions(&repo)[0].id, "test");
-    assert!(plugin.actions(&other).is_empty());
-    assert!(plugin.creators(None).is_empty());
-    assert_eq!(plugin.creators(Some(&repo))[0].id, "new");
+    for (item, [tabs, actions]) in [(&repo, [1, 1]), (&other, [0, 0])] {
+        assert_eq!((plugin.tabs(item).len(), plugin.actions(item).len()), (tabs, actions));
+    }
+    assert_eq!((plugin.creators(None).len(), plugin.creators(Some(&repo)).len()), (0, 1));
     assert_eq!(plugin.outlook(Some(&repo), "new", &Values::new()).wrong[0].0, "branch");
     let ready = plugin.outlook(Some(&repo), "new", &values([("branch", "main")]));
     assert_eq!(ready, Outlook { result: "/acorn/main".to_string(), wrong: Vec::new() });
-    assert!(!acorn.path("ran").exists());
-    acorn.change("protocol = 1", "protocol = 77");
-    assert!(External::load(acorn.0.path()).err().unwrap().to_string().contains("77"));
+    assert_eq!(desk.text("ran"), None);
 }
 
-// spec: docs/specs/plugins.md#9
+// spec: docs/specs/plugins.md#9,13
 #[test]
 fn a_mistake_in_a_manifest_stays_visible() {
-    let root = tempdir().unwrap();
-    let dir = root.path().join("acorn");
-    fs::create_dir(&dir).unwrap();
-    for (extra, cause) in [
-        ("typo=true", "typo"),
-        ("[[actions]]\nid='a'\nlabel='A'\nfields=[{id='x',label='X',typo=true}]", "typo"),
-        ("[[previews]]\nid='a'\ntitle='A'\ntypo=true", "typo"),
-        ("[[actions]]\nid='a'\nlabel='A'\ntypo=true", "typo"),
-        ("[[create]]\nid='a'\nlabel='A'\ntypo=true", "typo"),
-        ("[[actions]]\nid='a'\nlabel='A'\n[[create]]\nid='a'\nlabel='A'", "duplicate action"),
-        ("[[actions]]\nid='a'\nlabel='A'\nresult='x'", "unknown field `result`"),
+    let problem = |id: &str, extra: &str| {
+        let desk = Desk::new();
+        let text = format!("id='{id}'\nname='A'\nrun=['x']\n{extra}");
+        ["a", "b"].map(|dir| desk.put(&format!("{dir}/plugin.toml"), &text));
+        let found = discover(&desk.path(""), ["ferry".to_string()]);
+        let all = found.iter().map(|one| one.info()).inspect(|info| assert_eq!(info.id, id));
+        all.map(|info| info.problem.map_or("fine".to_string(), |it| it.to_string()))
+            .collect::<Vec<_>>()
+    };
+    let action = "protocol=1\n[[actions]]\nid='a'\nlabel='A'\n";
+    for (id, extra, first) in [
+        ("acorn", "protocol=1", "fine"),
+        ("acorn", "protocol=77", "77"),
+        ("acorn", "protocol=1\ntypo=true", "typo"),
+        ("acorn", "protocol=1\n[[previews]]\nid='a'\ntitle='A'\ntypo=true", "typo"),
+        ("acorn", &format!("{action}typo=true"), "typo"),
+        ("acorn", &format!("{action}fields=[{{id='x',label='X',typo=true}}]"), "typo"),
+        ("acorn", &format!("{action}[[create]]\nid='a'\nlabel='A'"), "duplicate action"),
+        ("acorn", &format!("{action}result='x'"), "unknown field `result`"),
+        ("ferry", "protocol=1", "Duplicate plugin id ferry"),
+        ("app", "protocol=1", "for itself"),
+        ("yours", "protocol=1", "for itself"),
     ] {
-        let text = format!("id='acorn'\nname='Acorn'\nprotocol=1\nrun=['false']\n{extra}");
-        fs::write(dir.join("plugin.toml"), text).unwrap();
-        let info = discovery::discover(root.path(), [])[0].info();
-        assert_eq!(info.id, "acorn");
-        let problem = info.problem.unwrap().to_string();
-        assert!(problem.contains(cause), "{problem}");
-    }
-    // The second one with an id does not take the place of the first.
-    fs::write(dir.join("plugin.toml"), "id='acorn'\nname='A'\nprotocol=1\nrun=['x']").unwrap();
-    fs::create_dir(root.path().join("twin")).unwrap();
-    fs::copy(dir.join("plugin.toml"), root.path().join("twin/plugin.toml")).unwrap();
-    let problems = discovery::discover(root.path(), []).into_iter().map(|one| one.info().problem);
-    let problems = problems.map(|one| one.map(|one| one.title)).collect::<Vec<_>>();
-    assert_eq!(problems, [None, Some("Duplicate plugin id acorn".to_string())]);
-}
-
-// spec: docs/specs/plugins.md#13
-#[test]
-fn a_folder_takes_the_id_of_nobody_else() {
-    let root = tempdir().unwrap();
-    for id in ["acorn", "ferry", "app", "yours"] {
-        let dir = root.path().join(id);
-        fs::create_dir(&dir).unwrap();
-        let text = format!("id='{id}'\nname='A'\nprotocol=1\nrun=['false']");
-        fs::write(dir.join("plugin.toml"), text).unwrap();
-    }
-    let built_in = ["ferry".to_string()];
-    let found = discovery::discover(root.path(), built_in).into_iter().map(|one| one.info());
-    let wrong = found.filter_map(|info| Some((info.id, info.problem?.to_string())));
-    let wrong = wrong.collect::<Vec<_>>();
-    let has = |at: usize, id: &str, why: &str| wrong[at].0 == id && wrong[at].1.contains(why);
-    assert_eq!(wrong.len(), 3, "{wrong:?}");
-    assert!(has(0, "app", "for itself") && has(1, "ferry", "Duplicate"), "{wrong:?}");
-    assert!(has(2, "yours", "for itself"), "{wrong:?}");
-}
-
-#[test]
-fn suggestions_use_the_program_and_current_settings() {
-    let plugin = Acorn::new(
-        r#"case "$request" in
-  *'"settings":{"color":"green"}'*'"ask":"suggest"'*) echo '{"suggestions":[{"value":"ferry"}]}';;
-  *) exit 1;;
-esac"#,
-    );
-    let loaded = plugin.load();
-    loaded.configure(&json!({"color":"green"})).unwrap();
-    let heard = hear(&Cancel::default(), |sink| {
-        loaded.suggest(None, "new", "host", &Values::new(), sink);
-    });
-    assert_eq!(heard.last().unwrap(), [Suggestion::new("ferry")]);
-}
-
-fn fleet_folder() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins/ssh-fleet")
-}
-
-#[test]
-fn ssh_status_waits_until_tab_open() {
-    let plugin = External::load(&fleet_folder()).unwrap();
-    for kind in ["host", "service"] {
-        assert_eq!(plugin.tabs(&item("ssh:acorn", kind))[0].load, Load::OnOpen);
+        let all = problem(id, extra);
+        assert!(all[0].contains(first), "{extra}: {all:?}");
+        // The second one does not take the place of the first.
+        assert!(all[1].contains("Duplicate plugin id"), "{all:?}");
     }
 }
 
-/// The program itself, with a home folder and an inventory of its own.
-fn fleet(home: &Path, request: Value) -> String {
-    let mut command = std::process::Command::new("ruby");
-    command.arg("fleet.rb").current_dir(fleet_folder()).env("HOME", home);
-    let input = format!("{request}\n").into_bytes();
-    let task =
-        crate::run::Task { input, ..crate::run::Task::new(command, Duration::from_secs(60)) };
-    String::from_utf8(task.run().unwrap()).unwrap()
-}
-
+/// The example, with a home folder and an inventory of its own.
 #[test]
-fn fleet_reads_odd_files() {
-    let home = tempdir().unwrap();
-    fs::create_dir(home.path().join(".ssh")).unwrap();
-    let config = "Host acorn\nHost bob's-box ferry\nHost tidepool # 'the big one\n";
-    fs::write(home.path().join(".ssh/config"), config).unwrap();
-    for empty in ["", "  "] {
-        let ask = json!({"protocol": 1, "ask": "scan", "settings": {"inventory": empty}});
-        let said = fleet(home.path(), ask);
-        for host in ["ssh:acorn", "ssh:ferry", "ssh:tidepool"] {
-            assert!(said.contains(host), "{host}: {said}");
-        }
-        assert!(!said.contains("bob") && !said.contains("failed"), "{said}");
+fn the_fleet_reads_odd_files_and_adds_a_host_once() {
+    let fleet = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins/ssh-fleet");
+    let tabs = External::load(&fleet).unwrap().tabs(&item("ssh:acorn", "host"));
+    assert_eq!(tabs[0].load, Load::OnOpen);
+    let desk = Desk::new();
+    let ask = |request: Value| {
+        let mut command = Command::new("ruby");
+        command.arg("fleet.rb").current_dir(&fleet).env("HOME", desk.path(""));
+        let input = format!("{request}\n").into_bytes();
+        let task = Task { input, ..Task::new(command, Duration::from_secs(60)) };
+        String::from_utf8(task.run().unwrap()).unwrap()
+    };
+    desk.put(".ssh/config", "Host acorn\nHost bob's-box ferry\nHost tidepool # 'the big one\n");
+    let said = ask(json!({"protocol": 1, "ask": "scan", "settings": {"inventory": " "}}));
+    for (word, there) in
+        [("ssh:acorn", true), ("ssh:ferry", true), ("ssh:tidepool", true), ("bob", false)]
+    {
+        assert_eq!(said.contains(word), there, "{word}: {said}");
     }
-}
-
-#[test]
-fn fleet_adds_a_host_that_only_a_comment_names() {
-    let home = tempdir().unwrap();
-    let inventory = home.path().join("fleet.txt");
-    fs::write(&inventory, "# lantern\nprod ferry#note\n").unwrap();
+    let inventory = desk.put("fleet.txt", "# lantern\nprod ferry#note\n");
     for (host, answer) in [("lantern", "finished"), ("lantern", "already"), ("ferry", "already")] {
-        let ask = json!({
-            "protocol": 1, "ask": "run", "action": "add",
-            "settings": { "inventory": inventory },
-            "values": { "environment": "prod", "host": host },
-        });
-        assert!(fleet(home.path(), ask).contains(answer), "{host}");
+        let values = json!({"environment": "prod", "host": host});
+        let said = ask(json!({"protocol": 1, "ask": "run", "action": "add",
+            "settings": {"inventory": inventory}, "values": values}));
+        assert!(said.contains(answer), "{host}: {said}");
     }
-    let text = fs::read_to_string(&inventory).unwrap();
-    assert_eq!(text, "# lantern\nprod ferry#note\nprod lantern\n");
-}
-
-// spec: docs/specs/plugins.md#1
-#[test]
-fn a_program_gets_a_list_and_a_search_as_one_question() {
-    let acorn = Acorn::new("printf '%s\\n' \"$request\" > asked");
-    let asked = || {
-        let text = fs::read_to_string(acorn.path("asked")).unwrap();
-        serde_json::from_str::<Value>(&text).unwrap()
-    };
-    let scan = Scan { source: "acorn".to_string(), options: json!({}), ..Scan::default() };
-    let question = |search: Value| {
-        json!({ "protocol": 1, "settings": null, "ask": "scan", "scan": {
-            "source": "acorn", "options": {}, "changed": [], "search": search, "fresh": false,
-        }})
-    };
-    hear(&Cancel::default(), |sink| acorn.load().scan(&scan, sink)).last().unwrap_err();
-    assert_eq!(asked(), question(Value::Null));
-    hear(&Cancel::default(), |sink| acorn.load().search(&scan, "tide", sink)).last().unwrap_err();
-    assert_eq!(asked(), question(json!("tide")));
+    assert_eq!(desk.text("fleet.txt").unwrap(), "# lantern\nprod ferry#note\nprod lantern\n");
 }

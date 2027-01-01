@@ -237,7 +237,7 @@ pub(super) mod tests {
     };
 
     fn url(text: &str) -> Url {
-        Url::parse(text).expect("an address")
+        Url::parse(text).expect(text)
     }
 
     /// Answers each path with a status, more headers and a body, and counts the
@@ -245,13 +245,13 @@ pub(super) mod tests {
     pub fn server(
         answer: impl Fn(&str) -> (&'static str, String) + Send + 'static,
     ) -> (String, Arc<AtomicUsize>) {
-        let listener = TcpListener::bind("127.0.0.1:0").expect("a port");
-        let address = format!("http://{}", listener.local_addr().expect("an address"));
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = format!("http://{}", listener.local_addr().unwrap());
         let asked = Arc::<AtomicUsize>::default();
         let count = Arc::clone(&asked);
         std::thread::spawn(move || {
             for stream in listener.incoming() {
-                let mut stream = stream.expect("a request");
+                let mut stream = stream.unwrap();
                 let mut text = [0; 4_096];
                 let size = stream.read(&mut text).unwrap_or(0);
                 count.fetch_add(1, Ordering::SeqCst);
@@ -267,11 +267,6 @@ pub(super) mod tests {
         (address, asked)
     }
 
-    /// One in the own network.
-    fn inside() -> (String, Arc<AtomicUsize>) {
-        server(|_| ("200 OK", "hi".to_string()))
-    }
-
     #[test]
     fn the_best_icon_of_a_page_comes_first() {
         let html = r##"<HEAD><link rel="stylesheet" href="/a.css">
@@ -283,36 +278,21 @@ pub(super) mod tests {
             <link rel="icon" type="image/svg+xml" href="/logo.svg" /><link rel="icon"><link"##;
         let best = ["/logo.svg", "/big.png?a=1&b=2", "/touch.png", "/small.png", "/dark.svg"];
         assert_eq!(links(html, 32), best);
-    }
-
-    // spec: docs/specs/strangers.md#2
-    #[test]
-    fn a_public_page_names_no_icon_in_the_own_network() {
-        let html = "<link rel=icon href=http://192.168.1.1/x.svg><link rel=icon href=data:,x>";
-        let icons = |page: &str| {
-            let icons = wanted(&url(page), html, 32).into_iter();
-            icons.map(String::from).collect::<Vec<_>>()
-        };
-        let own = "https://tides.example.com/favicon.ico";
-        assert_eq!(icons("https://tides.example.com/map"), ["data:,x", own]);
-        let router = ["http://192.168.1.1/x.svg", "data:,x", "http://router/favicon.ico"];
-        assert_eq!(icons("http://router/"), router);
-    }
-
-    #[test]
-    fn a_huge_file_is_not_loaded() {
-        let (address, _) = server(|_| ("200 OK", "x".repeat(3_000_001)));
-        assert_eq!(get(&url(&address)).err(), Some(Miss::Gone));
-    }
-
-    #[test]
-    fn an_icon_may_be_in_the_address() {
         let icon = data(&url("data:image/svg+xml,%3Csvg/%3E"));
         assert_eq!(icon.as_deref(), Ok(&b"<svg/>"[..]));
     }
 
+    // spec: docs/specs/strangers.md#2
     #[test]
     fn a_stranger_cannot_choose_whom_we_ask() {
+        let html = "<link rel=icon href=http://192.168.1.1/x.svg><link rel=icon href=data:,x>";
+        for (page, icons) in [
+            ("https://a.example/map", "data:,x https://a.example/favicon.ico"),
+            ("http://router/", "http://192.168.1.1/x.svg data:,x http://router/favicon.ico"),
+        ] {
+            let found = wanted(&url(page), html, 32).into_iter().map(String::from);
+            assert_eq!(found.collect::<Vec<_>>().join(" "), icons);
+        }
         for url in [
             "https://tracker.example/pixel.png",
             "http://github.com/a/b/raw/main/x.png",
@@ -327,53 +307,48 @@ pub(super) mod tests {
 
     // spec: docs/specs/strangers.md#2
     #[test]
-    fn a_redirect_never_leads_into_the_own_network() {
-        let (inside, asked) = inside();
-        let public = url("https://tides.example.com/icon.png");
-        // The first answer comes from outside, the next ones from the network.
-        let got = follow(&public, |url, private| match url == &public {
-            true => Ok(Answer::Redirect(inside.clone())),
-            false => ask(url, private, &resolve),
-        });
-        assert_eq!(got.err(), Some(Miss::Gone));
-        assert_eq!(asked.load(Ordering::SeqCst), 0, "nobody asked there");
-        assert_eq!(get(&url(&inside)).map(|got| got.bytes), Ok(b"hi".to_vec()));
-    }
-
-    // spec: docs/specs/strangers.md#2
-    #[test]
-    fn a_public_name_never_leads_into_the_own_network() {
-        let (inside, asked) = inside();
-        let port = url(&inside).port().expect("a port");
-        let url = url(&format!("http://tides.example.com:{port}/icon.png"));
-        let here = IpAddr::from([127, 0, 0, 1]);
-        let away = IpAddr::from([93, 184, 216, 34]);
-        for all in [vec![here], vec![away, here]] {
-            let answer = ask(&url, false, &|_, _| Ok(all.clone()));
-            assert_eq!(answer.err(), Some(Miss::Gone));
-        }
-        assert_eq!(asked.load(Ordering::SeqCst), 0, "nobody asked there");
-        let lost = ask(&url, false, &|_, _| Err(io::ErrorKind::NotFound.into()));
-        assert_eq!(lost.err(), Some(Miss::Later));
-        // `curl` asks the address that was looked at, and no other one.
-        let answer = ask(&url, true, &|_, _| Ok(vec![here]));
-        assert!(matches!(answer, Ok(Answer::Bytes(bytes)) if bytes == b"hi"));
-        let six = "2606:4700::1111".parse().expect("an address");
-        let pinned = pin(&url, false, &|_, _| Ok(vec![away, six]));
-        let wanted = format!("tides.example.com:{port}:93.184.216.34,[2606:4700::1111]");
-        assert_eq!(pinned, Ok(Some(wanted)));
-    }
-
-    #[test]
-    fn redirects_lead_on_and_come_to_an_end() {
+    fn nothing_public_leads_into_the_own_network() {
         let (start, asked) = server(|path| match path {
             "/a" => ("302 Found\r\nLocation: /b/c", String::new()),
             "/b/c" => ("200 OK", "hi".to_string()),
+            "/huge" => ("200 OK", "x".repeat(3_000_001)),
             _ => ("301 Moved\r\nLocation: /loop", String::new()),
         });
-        let got = get(&url(&format!("{start}/a"))).expect("a picture");
-        assert_eq!((got.bytes.as_slice(), got.from.path()), (&b"hi"[..], "/b/c"));
-        assert_eq!(get(&url(&format!("{start}/loop"))).err(), Some(Miss::Gone));
-        assert_eq!(asked.load(Ordering::SeqCst), 2 + REDIRECTS + 1);
+        let inside = |path: &str| url(&format!("{start}{path}"));
+        // The first answer comes from outside, the next ones from the network.
+        let public = url("https://tides.example.com/icon.png");
+        let got = follow(&public, |url, private| match url == &public {
+            true => Ok(Answer::Redirect(inside("/b/c").to_string())),
+            false => ask(url, private, &resolve),
+        });
+        assert_eq!(got.err(), Some(Miss::Gone));
+        // A name from outside that leads there.
+        let port = inside("/").port().unwrap();
+        let url = url(&format!("http://tides.example.com:{port}/b/c"));
+        let (here, away) = (IpAddr::from([127, 0, 0, 1]), IpAddr::from([93, 184, 216, 34]));
+        for (all, miss) in [
+            (Ok(vec![here]), Miss::Gone),
+            (Ok(vec![away, here]), Miss::Gone),
+            (Ok(Vec::new()), Miss::Later),
+            (Err(()), Miss::Later),
+        ] {
+            let all = || all.clone().map_err(|()| io::ErrorKind::NotFound.into());
+            assert_eq!(ask(&url, false, &|_, _| all()).err(), Some(miss));
+        }
+        assert_eq!(asked.load(Ordering::SeqCst), 0, "nobody asked there");
+        // `curl` asks the address that was looked at, and no other one.
+        let answer = ask(&url, true, &|_, _| Ok(vec![here]));
+        assert!(matches!(answer, Ok(Answer::Bytes(bytes)) if bytes == b"hi"));
+        let six = "2606:4700::1111".parse().unwrap();
+        let pinned = pin(&url, false, &|_, _| Ok(vec![away, six])).unwrap().unwrap();
+        assert_eq!(pinned, format!("tides.example.com:{port}:93.184.216.34,[2606:4700::1111]"));
+        // Inside, redirects lead on and come to an end.
+        let got = get(&inside("/a")).unwrap();
+        assert_eq!((&got.bytes[..], got.from.path()), (&b"hi"[..], "/b/c"));
+        for (path, more) in [("/loop", REDIRECTS + 1), ("/huge", 1)] {
+            let before = asked.load(Ordering::SeqCst);
+            assert_eq!(get(&inside(path)).err(), Some(Miss::Gone), "{path}");
+            assert_eq!(asked.load(Ordering::SeqCst) - before, more, "{path}");
+        }
     }
 }
