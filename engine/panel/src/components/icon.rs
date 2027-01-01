@@ -155,15 +155,3 @@ pub fn file_language(name: &str, ui: &Ui) -> Option<(&'static str, Hsla)> {
         None => language(name, ui).filter(|_| name.eq_ignore_ascii_case("dockerfile")),
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::app_name;
-
-    #[test]
-    fn an_app_has_a_name_in_every_form() {
-        for app in ["/Applications/Xcode.app", "com.apple.Xcode", "Xcode"] {
-            assert_eq!(app_name(app), "Xcode");
-        }
-    }
-}

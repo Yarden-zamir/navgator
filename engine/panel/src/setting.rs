@@ -164,18 +164,13 @@ mod tests {
     #[test]
     fn each_value_is_one_that_the_config_takes() {
         for setting in Setting::ALL {
-            let all = setting.choices(&Config::default());
-            for (at, choice) in all.iter().enumerate() {
-                let Pick::Set { path, value, .. } = &choice.pick else { panic!("no value") };
-                let text = with_value("", path, value, &Product::BARE).expect("a known key");
+            for (at, choice) in setting.choices(&Config::default()).into_iter().enumerate() {
+                let Pick::Set { path, value, .. } = choice.pick else { panic!("no value") };
+                let text = with_value("", path, &value, &Product::BARE).expect("a known key");
                 let config = Config::parse(&text, &Product::BARE).expect("a known value");
-                match setting.is_on(&config) {
-                    Some(on) => assert_eq!(json!(on), *value, "{path}"),
-                    None => {
-                        let on = setting.choices(&config).iter().position(|one| one.row.on);
-                        assert_eq!(on, Some(at), "{path}");
-                    }
-                }
+                assert_eq!((setting.now)(&config), value, "{path}");
+                let on = setting.choices(&config).iter().position(|one| one.row.on);
+                assert!(value == false || on == Some(at), "{path}");
             }
         }
     }

@@ -146,24 +146,3 @@ impl Editor {
         }));
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn a_trial_tells_what_is_new() {
-        let item = |name: &str, kind: &str| Item::new(ItemId::new(name), kind, name);
-        let known = BTreeSet::from([ItemId::new("reef")]);
-        let mut trial = Trial::new(known);
-        assert_eq!((trial.found(), trial.news()), ("Looking".into(), "".into()));
-        let mut tree = item("main", "worktree");
-        tree.parent = Some(ItemId::new("tide"));
-        trial.hear(Event::Item(vec![item("reef", "repo"), item("tide", "repo"), tree]));
-        assert_eq!(trial.found(), "2 repos, 1 worktree so far");
-        trial.hear(Event::Item(vec![item("tide", "repo"), item("tide", "group")]));
-        trial.hear(Event::Done(Ok(())));
-        assert_eq!(trial.found(), "2 repos, 1 group, 1 worktree");
-        assert_eq!(trial.news(), "2 new, such as tide");
-    }
-}

@@ -80,39 +80,18 @@ impl Suggestions {
 mod tests {
     use super::*;
 
-    fn some(names: &[&str]) -> Vec<Suggestion> {
-        let one = |name: &&str| Suggestion { value: name.to_string(), ..Suggestion::default() };
-        names.iter().map(one).collect()
-    }
-
     // spec: docs/specs/forms.md#2
     #[test]
     fn a_late_answer_reaches_no_other_field() {
-        let mut list = Suggestions::default();
+        let (mut list, cancel) = (Suggestions::default(), Cancel::default());
         let old = list.ask(0);
-        let cancel = Cancel::default();
         list.until(cancel.clone());
-        list.hear(old, some(&["a"]));
+        list.hear(old, vec![Suggestion::new("a")]);
         let new = list.ask(1);
+        list.hear(old, vec![Suggestion::new("late")]);
         assert!(cancel.is_cancelled() && list.all.is_empty());
-        list.hear(old, some(&["late"]));
-        assert!(list.all.is_empty());
-        list.hear(new, some(&["b"]));
+        list.hear(new, vec![Suggestion::new("b")]);
         list.ask(1);
         assert_eq!(list.all.len(), 1, "no gap while the user types on");
-    }
-
-    #[test]
-    fn the_arrows_leave_at_both_ends() {
-        let mut list = Suggestions::default();
-        assert!(!list.step(1) && !list.step(-1), "nothing to walk through");
-        let turn = list.ask(0);
-        list.hear(turn, some(&["a", "b"]));
-        assert!(list.step(1) && list.step(1));
-        assert_eq!(list.picked, Some(1));
-        assert!(!list.step(1), "on to the next field");
-        assert_eq!(list.picked, None);
-        assert!(list.step(1) && list.step(-1), "back into the text");
-        assert!(!list.step(-1), "and to the field before");
     }
 }

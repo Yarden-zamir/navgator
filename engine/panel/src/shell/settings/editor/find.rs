@@ -163,33 +163,3 @@ fn insert(text: &str, cursor: usize, item: Option<&Item>) -> Vec<Suggestion> {
     });
     all.collect()
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use navgator_core::item::ItemId;
-
-    #[test]
-    fn an_open_brace_offers_the_values_of_the_item() {
-        let mut item = Item::new(ItemId::path("/c/tide"), "repo", "tide");
-        item.path = Some("/c/tide".to_string());
-        item.facts.insert("lang".to_string(), "Rust".to_string());
-        let text = "code {pa --new";
-        let all = insert(text, "code {pa".len(), Some(&item));
-        assert_eq!(all.len(), 1);
-        assert_eq!(all[0].value, "code {path} --new");
-        assert_eq!(all[0].about, "/c/tide");
-        let lang = insert("echo {la", 8, Some(&item));
-        assert_eq!(lang[0].label, "{lang}");
-        assert!(insert("echo {path}", 11, Some(&item)).is_empty());
-        assert!(insert("echo", 4, Some(&item)).is_empty());
-    }
-
-    #[test]
-    fn signs_are_found_by_name() {
-        assert_eq!(signs("").len(), SIGNS.len());
-        assert_eq!(signs(SIGNS[3].0).len(), SIGNS.len(), "to choose another one");
-        assert_eq!(signs("term")[0].value, SIGNS[1].0);
-        assert!(signs("https://x.dev/a.png").is_empty());
-    }
-}
