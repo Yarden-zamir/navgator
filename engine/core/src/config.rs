@@ -6,13 +6,14 @@ pub mod change;
 pub mod check;
 
 use crate::{
-    command::{Command, Keymap},
+    command::{Bound, Command, Keymap},
     item::{Icon, Item},
     name::ActionName,
     plugin::{Action, Field, Scan},
     problem::Problem,
     product::Product,
     query::{Filter, Query},
+    words::slug,
 };
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -476,6 +477,18 @@ impl Source {
 }
 
 impl Config {
+    /// An id for an own action or preview that nothing else has which a key can
+    /// be bound to.
+    pub fn free_id(&self, name: &str) -> String {
+        let taken = |id: &str| {
+            !matches!(Bound::from(id), Bound::Action(_))
+                || self.actions.iter().any(|one| one.id == id)
+                || self.previews.iter().any(|one| one.id == id)
+        };
+        let slug = Some(slug(name)).filter(|slug| !slug.is_empty());
+        crate::free_name(&slug.unwrap_or("mine".to_string()), taken)
+    }
+
     /// A rule hides or shows with the time alone.
     pub fn asks_time(&self) -> bool {
         self.rules.iter().any(|rule| rule.when.query().asks_time())

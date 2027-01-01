@@ -239,16 +239,17 @@ impl Keeper {
         for (folder, late) in now.late.iter() {
             let mut above = None;
             for name in late {
-                let (held, fit) = ask.look(name);
+                let (held, fit) = ask.look(name, |_| true);
                 if fit == 0 {
                     continue;
                 }
                 let above = above.get_or_insert_with(|| {
                     let parts = folder.iter().filter_map(|part| part.to_str());
-                    parts.fold(0, |all, part| all | ask.look(part).0)
+                    parts.fold(0, |all, part| all | ask.look(part, |_| true).0)
                 });
-                if held | *above == all {
-                    found.push((folder.join(name), fit));
+                let path = folder.join(name);
+                if held | *above == all && !(ask.dull)(&path) {
+                    found.push((path, fit));
                 }
             }
         }
@@ -328,7 +329,7 @@ mod tests {
 
     fn found(keeper: &Keeper, text: &str) -> Vec<PathBuf> {
         let words = text.split(' ').map(str::to_string).collect::<Vec<_>>();
-        let ask = Ask { words: &words, ends: &[], fit: &|_| 10 };
+        let ask = Ask { words: &words, ends: &[], fit: |_, _, _| 10, dull: |_| false, most: 99 };
         let found = keeper.search(&ask).unwrap_or_default().into_iter();
         found.map(|(path, _)| path).filter(|path| path.exists()).collect()
     }

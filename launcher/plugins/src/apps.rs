@@ -218,8 +218,7 @@ impl Found {
 }
 
 fn launch(args: &[&str]) -> Effect {
-    let args = args.iter().map(ToString::to_string).collect();
-    Effect::Launch { program: "/usr/bin/open".to_string(), args, folder: None }
+    Effect::launch("/usr/bin/open", args.iter().copied())
 }
 
 /// The last list, for the start of the app. The path of an app says nothing

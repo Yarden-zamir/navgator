@@ -110,11 +110,7 @@ impl Plugin for Pointer {
         let work = || {
             let (.., how) = item.and_then(command_of).ok_or_else(unknown)?;
             if let How::Mission(args) = how {
-                return Ok(Outcome::default().then(Effect::Launch {
-                    program: MISSION.to_string(),
-                    args: args.iter().map(|arg| (*arg).to_string()).collect(),
-                    folder: None,
-                }));
+                return Ok(Outcome::default().then(Effect::launch(MISSION, args.iter().copied())));
             }
             access::need()?;
             match how {

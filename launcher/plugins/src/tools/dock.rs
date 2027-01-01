@@ -273,11 +273,10 @@ impl Plugin for Dock {
             let program = run::find(PROGRAM).ok_or_else(unknown)?;
             // Now, and not when the list was made: an app can have started.
             let app = app_at(place, places(), item.is(PINNED))?;
-            Ok(Effect::Launch {
-                program: program.to_string_lossy().into_owned(),
-                args: self.settings.held().args(place, app.as_deref()),
-                folder: None,
-            })
+            Ok(Effect::launch(
+                &program.to_string_lossy(),
+                self.settings.held().args(place, app.as_deref()),
+            ))
         });
         sink.finish(effect.map(|effect| Outcome::default().then(effect)));
     }

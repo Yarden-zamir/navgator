@@ -4,7 +4,7 @@
 //! The first one makes up a home folder in memory, so it is the same on each
 //! Mac. The second one reads the real one and writes only a temporary file.
 
-use super::{fit, index::List, keep::Keeper, Wanted};
+use super::{fit_at, index::List, keep::Keeper, Wanted};
 use crate::paths;
 use std::{
     path::PathBuf,
@@ -68,8 +68,13 @@ fn speed_of_a_search() {
     println!("{} files in {} folders", list.files.len(), list.folders.len());
     for text in ["tide", "acorn harbor", "report1234", "ferry config 77", "zzqx"] {
         let wanted = Wanted::of(text).small();
-        let ask =
-            super::Ask { words: &wanted.words, ends: &[], fit: &|name| fit(name, &wanted.words) };
+        let ask = super::Ask {
+            words: &wanted.words,
+            ends: &[],
+            fit: fit_at,
+            dull: super::is_dull,
+            most: super::LOOKED,
+        };
         report(text, 40, || list.view().search(&ask).len());
     }
 }

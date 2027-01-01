@@ -9,6 +9,7 @@ use crate::{
     plugin::{Action, Cancel, Field, FieldKind, Outcome, Outlook, Suggestion, Values},
     problem::Problem,
     user::{self, fill, fill_all},
+    words::split_words,
     world::World,
 };
 use serde_json::json;
@@ -117,7 +118,7 @@ fn read(values: &Values) -> UserPreview {
         title: get("title").to_string(),
         when: get("when").into(),
         site: site.then(|| get(SITE).to_string()),
-        run: if site { Vec::new() } else { words(get(PROGRAM)) },
+        run: if site { Vec::new() } else { split_words(get(PROGRAM)) },
         ..UserPreview::default()
     }
 }
@@ -144,42 +145,14 @@ pub(crate) fn outlook(item: Option<&Item>, values: &Values, now: i64) -> Outlook
     Outlook { result, wrong }
 }
 
-/// The words of a command line. Quotes keep words together.
-fn words(text: &str) -> Vec<String> {
-    let mut words = Vec::new();
-    let mut word = None::<String>;
-    let mut quote = None;
-    let mut chars = text.chars();
-    while let Some(ch) = chars.next() {
-        match (quote, ch) {
-            (Some(open), ch) if ch == open => quote = None,
-            (None, '\'' | '"') => {
-                quote = Some(ch);
-                word.get_or_insert_default();
-            }
-            (None | Some('"'), '\\') => {
-                word.get_or_insert_default().extend(chars.next());
-            }
-            (None, ch) if ch.is_whitespace() => words.extend(word.take()),
-            (_, ch) => word.get_or_insert_default().push(ch),
-        }
-    }
-    words.extend(word);
-    words
-}
-
 /// Write a new entry at the end of `[[previews]]`.
 pub(crate) fn add(host: &Arc<Host>, values: &Values) -> Result<Outcome, Problem> {
     let mut preview = read(values);
     if preview.title.is_empty() {
         return Err(Problem::new("The preview needs a title"));
     }
-    let name = preview.title.to_lowercase();
-    let parts = name.split(|ch: char| !ch.is_alphanumeric()).filter(|part| !part.is_empty());
-    let name = parts.collect::<Vec<_>>().join("-");
     host.change(&format!("Add {}", preview.title), |now| {
-        let taken = |id: &str| now.config.previews.iter().any(|preview| preview.id == id);
-        preview.id = crate::free_name(&name, taken);
+        preview.id = now.config.free_id(&preview.title);
         now.list("previews")?.push(json!(preview));
         Ok(())
     })?;
@@ -306,6 +279,5 @@ mod tests {
         assert!(matches!(show("a  b\nc"), Block::Lines { ref lines } if lines.len() == 2));
         assert!(matches!(show("\n# Title\ntext"), Block::Markdown { .. }));
         assert!(matches!(show(" \n"), Block::Note { .. }));
-        assert_eq!(words(r#"a 'b c' "d \" e"f \g ''"#), ["a", "b c", "d \" ef", "g", ""]);
     }
 }

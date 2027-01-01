@@ -558,7 +558,7 @@ impl Page {
 }
 
 fn open(args: Vec<String>) -> Effect {
-    Effect::Launch { program: "/usr/bin/open".to_string(), args, folder: None }
+    Effect::launch("/usr/bin/open", args)
 }
 
 fn open_folder(path: String) -> Effect {

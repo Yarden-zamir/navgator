@@ -300,11 +300,7 @@ impl Plugin for Screenshots {
                 Ok(Effect::Hand { what: Hand::Files(vec![path]), paste: action == "paste" })
             }
             "picture" => Ok(Effect::Hand { what: Hand::Picture(path), paste: true }),
-            "open" => Ok(Effect::Launch {
-                program: "/usr/bin/open".to_string(),
-                args: vec![path],
-                folder: None,
-            }),
+            "open" => Ok(Effect::launch("/usr/bin/open", [path])),
             _ => Err(unknown()),
         });
         sink.finish(effect.map(|effect| Outcome::default().then(effect)));
