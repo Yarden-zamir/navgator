@@ -174,20 +174,32 @@ impl Plugin for Generator {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::tests::{brings, runs};
+    use serde_json::json;
 
+    // spec: docs/specs/clipboard.md#14
     #[test]
-    fn each_one_is_new_and_has_its_form() {
-        let settings = Settings { length: 24, signs: "!".to_string(), words: 3 };
-        for (what, ..) in ALL {
-            let [one, two] = [(); 2].map(|()| make(what, &settings).expect(what));
-            assert_ne!(one, two, "{what}");
-            let right = match *what {
+    fn each_one_is_new_a_secret_and_has_its_form() {
+        let generator = Generator::default();
+        generator.configure(&json!({ "length": 24, "signs": "!", "words": 3 })).expect("valid");
+        for item in brings(&generator, None) {
+            let make = || match runs(&generator, Some(&item), "paste").expect("one").then {
+                Some(Effect::Hand { what: Hand::Secret(secret), paste: true }) => {
+                    secret.reveal().to_string()
+                }
+                _ => panic!("no history may keep it"),
+            };
+            let (one, two) = (make(), make());
+            assert_ne!(one, two, "{}", item.id);
+            let right = match what(&item).expect("ours") {
                 "password" | "letters" => one.len() == 24,
                 "hex" => one.len() == 64,
-                "uuid" => one.len() == 36 && one.as_bytes()[14] == b'4',
+                "uuid" => {
+                    one.len() == 36 && one[14..].starts_with('4') && "89ab".contains(&one[19..20])
+                }
                 _ => one.split('-').count() == 3,
             };
-            assert!(right, "{what}: {one}");
+            assert!(right, "{}: {one}", item.id);
         }
         assert!((0..500).all(|_| below(3).expect("a number") < 3));
     }

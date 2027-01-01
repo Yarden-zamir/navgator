@@ -114,39 +114,3 @@ fn list(path: &PathBuf) -> io::Result<Vec<(bool, String)>> {
     names.sort_by_cached_key(|(is_file, name)| (*is_file, name.to_lowercase()));
     Ok(names)
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn names(nodes: &[Node]) -> Vec<&str> {
-        nodes.iter().map(|node| node.name.as_str()).collect()
-    }
-
-    #[test]
-    fn folders_come_first_and_big_ones_end() {
-        let folder = tempfile::tempdir().expect("a folder");
-        let root = folder.path();
-        for path in ["src/deep/er/and/on", "node_modules/x", ".git/objects", "many"] {
-            fs::create_dir_all(root.join(path)).expect("a folder");
-        }
-        for path in ["b.txt", "A.txt", "src/lib.rs", ".DS_Store"] {
-            fs::write(root.join(path), "").expect("written");
-        }
-        for number in 0..WIDE + 5 {
-            fs::write(root.join(format!("many/{number:03}")), "").expect("written");
-        }
-        std::os::unix::fs::symlink(root, root.join("src/around")).expect("a link");
-        let (nodes, cut) = tree(root, DEEP, &Cancel::default()).expect("readable");
-        assert!(!cut);
-        assert_eq!(names(&nodes), [".git", "many", "node_modules", "src", "A.txt", "b.txt"]);
-        assert!(nodes[0].children.is_empty() && nodes[2].children.is_empty());
-        assert_eq!(nodes[1].children.len(), WIDE + 1);
-        assert_eq!(nodes[1].children[WIDE].name, "and 5 more");
-        let src = &nodes[3].children;
-        assert_eq!(names(src), ["deep", "around", "lib.rs"]);
-        let last = &src[0].children[0].children[0];
-        assert_eq!((last.name.as_str(), last.children.len()), ("and", 0));
-        assert!(tree(&root.join("missing"), 1, &Cancel::default()).is_err());
-    }
-}

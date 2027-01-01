@@ -229,39 +229,45 @@ impl Plugin for Texts {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::tests::{acts, brings, runs};
 
     #[test]
-    fn a_file_is_a_note_with_its_first_line() {
+    fn a_file_is_a_note_or_a_snippet() {
         let folder = tempfile::tempdir().expect("a folder");
-        let notes = Texts::notes(folder.path());
-        assert_eq!(notes.items(), Ok(Vec::new()), "no folder is no mistake");
-        let value = |name: &str, text: &str| {
-            Values::from([
-                ("name".to_string(), name.to_string()),
-                ("text".to_string(), text.to_string()),
-            ])
+        let (notes, snippets) = (Texts::notes(folder.path()), Texts::snippets(folder.path()));
+        assert_eq!(brings(&snippets, None), [], "no folder is no mistake");
+        let make = |name: &str| {
+            let text = [("name", name), ("text", "high at noon")];
+            notes.make(&plugin::values(text))
         };
-        notes.make(&value("Tides", "high at noon")).expect("made");
-        assert!(notes.make(&value("Tides", "")).is_err(), "it never writes over one");
-        assert!(notes.make(&value("../x", "")).is_err());
-        let items = notes.items().expect("readable");
-        assert_eq!((items.len(), items[0].name.as_str()), (1, "Tides"));
-        assert!(items[0].is_file(), "its preview is the text");
-        assert!(items[0].fact("holds").expect("a text").contains("noon"));
-    }
+        make("Tides").expect("made");
+        for name in ["Tides", "../x", ".x", ""] {
+            assert!(make(name).is_err(), "it never writes over one or elsewhere: {name:?}");
+        }
+        let [shelf, note] = &brings(&notes, None)[..] else { panic!("a shelf and a note") };
+        assert_eq!((note.name.as_str(), note.parent.as_ref()), ("Tides", Some(&shelf.id)));
+        assert!(note.is_file(), "its preview is the text");
+        assert!(note.fact("holds").expect("a text").contains("noon"));
 
-    #[test]
-    fn the_head_of_a_snippet_is_not_pasted() {
-        let folder = tempfile::tempdir().expect("a folder");
-        let snippets = Texts::snippets(folder.path());
-        let path = folder.path().join("snippets");
-        fs::create_dir_all(&path).expect("a folder");
-        fs::write(path.join("x.md"), "---\nname: \"Greeting\"\nenabled: true\n---\nAhoy\nthere\n")
-            .expect("written");
-        let item = snippets.items().expect("readable").remove(0);
-        assert_eq!(item.name, "Greeting");
-        assert!(item.aside);
-        assert_eq!(split("---\nname: a\n---\nAhoy\n").1, "Ahoy\n");
-        assert_eq!(split("Ahoy --- there"), ("", "Ahoy --- there"));
+        // The head of a snippet is not pasted.
+        fs::create_dir(folder.path().join("snippets")).expect("a folder");
+        for (file, text, name, body) in [
+            (
+                "x.md",
+                "---\nname: \"Greeting\"\non: 1\n---\nAhoy\nthere\n",
+                "Greeting",
+                "Ahoy\nthere",
+            ),
+            ("x.md", "Ahoy --- there", "x", "Ahoy --- there"),
+        ] {
+            fs::write(folder.path().join("snippets").join(file), text).expect("written");
+            let [item] = &brings(&snippets, None)[..] else { panic!("a snippet") };
+            assert_eq!(
+                (item.name.as_str(), item.aside, &*acts(&snippets, item)),
+                (name, true, "paste copy")
+            );
+            let done = runs(&snippets, Some(item), "paste").expect("it works");
+            assert_eq!(done, paste(body, true).into());
+        }
     }
 }

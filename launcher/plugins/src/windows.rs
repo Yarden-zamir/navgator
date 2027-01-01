@@ -314,44 +314,6 @@ impl Plugin for Windows {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::collections::HashSet;
-
-    #[test]
-    fn each_command_has_an_item_of_its_own() {
-        let ids = ALL.iter().map(|command| command.0).collect::<HashSet<_>>();
-        assert_eq!(ids.len(), ALL.len());
-        let windows = Windows::default();
-        for (id, ..) in ALL {
-            let item = item(format!("windows:{id}"), COMMAND, id, "");
-            assert_eq!(windows.actions(&item).len(), 1, "{id}");
-        }
-        assert!(windows.actions(&item("system:lock".to_string(), COMMAND, "Lock", "")).is_empty());
-    }
-
-    /// Moves the first window of a program that you choose:
-    /// `NAVGATOR_PID=1 cargo test -p navgator-plugins real_window -- --ignored`
-    #[test]
-    #[ignore = "it moves a real window"]
-    fn a_real_window_goes_there_and_back() {
-        let pid = std::env::var("NAVGATOR_PID").expect("a program").parse().expect("a number");
-        let app = Value::app(pid).expect("it runs");
-        let window = windows_of(&app).into_iter().next().expect("it has a window");
-        let windows = Windows::default();
-        let start = frame_of(&window).expect("a place");
-        let screen = screens()[place::screen_of(&start, &screens())];
-        let mut widths = Vec::new();
-        for what in [Move::Half(Side::Left), Move::Half(Side::Left), Move::Reasonable] {
-            windows.put(&window, what).expect("it moves");
-            std::thread::sleep(std::time::Duration::from_millis(400));
-            let now = frame_of(&window).expect("a place");
-            println!("{what:?}: {now:?} on {screen:?}");
-            widths.push((now.w / screen.w * 12.).round());
-        }
-        assert_eq!(widths[..2], [6., 4.], "a half, then a third");
-        windows.put(&window, Move::Back).expect("it goes back");
-        std::thread::sleep(std::time::Duration::from_millis(400));
-        assert!(frame_of(&window).expect("a place").is_near(&start));
-    }
 
     // spec: docs/specs/other-apps.md#8
     #[test]

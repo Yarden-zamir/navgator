@@ -426,147 +426,121 @@ impl Plugin for Apps {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::tests::table;
     use navgator_core::{
         item::{ItemId, Site},
         memory::Memory,
     };
+    use std::cell::Cell;
 
-    fn mac(names: &[&str], usual: &[&str]) -> Vec<Found> {
-        APPS.iter()
-            .flat_map(|(_, apps)| apps.iter())
-            .filter(|(_, name)| names.contains(name))
-            .map(|(id, name)| Found {
-                id: id.to_string(),
-                name: name.to_string(),
-                // It exists, which is all that opening asks for.
-                path: "/".into(),
-                usual: usual.contains(name),
-                first: false,
-            })
-            .collect()
-    }
-
-    fn labels(item: &Item, apps: &[Found]) -> Vec<String> {
-        let mut actions = actions(item, apps);
-        actions.sort_by_key(|action| -action.rank);
-        actions.into_iter().map(|action| action.label).collect()
-    }
-
-    fn repo() -> Item {
-        Item { path: Some("/".to_string()), ..Item::new(ItemId::path("/"), kind::REPO, "acorn") }
-    }
-
-    #[test]
-    fn settings_that_change_during_a_look_get_another_one() {
-        use std::cell::Cell;
-        let world = Memory::new(|_| ());
-        let state = Mutex::new(State { looking: true, ..State::default() });
-        let looks = Cell::new(0);
-        let news = look_again(&world, &state, |settings| {
-            looks.set(looks.get() + 1);
-            if looks.get() == 1 {
-                state.held().settings.first = vec!["zed".to_string()];
-            }
-            let zed = settings.first.contains(&"zed".to_string());
-            mac(if zed { &["Zed"] } else { &["Kitty"] }, &[])
+    /// A Mac with all of these. What opens files and addresses by itself is VS
+    /// Code and Chrome.
+    fn mac(settings: Value) -> Vec<Found> {
+        let names = [
+            "Zed", "VS Code", "kitty", "WezTerm", "Terminal", "Finder", "Fork", "Safari", "Chrome",
+        ];
+        let apps = APPS.iter().flat_map(|(_, apps)| apps.iter());
+        let found = apps.filter(|(_, name)| names.contains(name)).map(|(id, name)| {
+            let (id, usual) = (id.to_string(), ["VS Code", "Chrome"].contains(name));
+            // It exists, which is all that opening asks for.
+            Found { id, name: name.to_string(), path: "/".into(), usual, first: false }
         });
-        let state = state.held();
-        assert!(news && state.looked.is_some() && !state.looking);
-        assert_eq!((looks.get(), state.apps[0].name.as_str()), (2, "Zed"));
+        order(found.collect(), &Settings::deserialize(settings).expect("valid"))
+    }
+
+    fn labels(item: &Item, apps: &[Found]) -> String {
+        let mut all = actions(item, apps);
+        all.sort_by_key(|action| -action.rank);
+        all.into_iter().map(|action| action.label).collect::<Vec<_>>().join(", ")
+    }
+
+    fn here(word: &str) -> Item {
+        Item { path: Some("/".to_string()), ..Item::new(ItemId::path("/"), word, "acorn") }
     }
 
     #[test]
-    fn the_editor_comes_first_and_the_user_decides() {
-        let all = ["Zed", "VS Code", "Kitty", "Terminal", "Finder", "Safari", "Fork"];
-        let apps = order(mac(&all, &["VS Code"]), &Settings::default());
-        assert_eq!(
-            labels(&repo(), &apps),
-            [
-                "Open in VS Code",
-                "Open in Zed",
-                "Open in Terminal",
-                "Open in Finder",
-                "Open in Fork"
-            ]
-        );
-        let settings = json!({ "first": ["zed", "finder"], "hide": ["Fork", "terminal"] });
-        let settings = Settings::deserialize(settings).expect("valid");
-        let apps = order(mac(&all, &["VS Code"]), &settings);
-        assert_eq!(labels(&repo(), &apps), ["Open in Zed", "Open in Finder", "Open in VS Code"]);
-    }
-
-    #[test]
-    fn each_kind_of_item_has_what_fits() {
-        let apps = mac(&["Zed", "Terminal", "Finder", "Safari", "Chrome"], &["Chrome"]);
-        let mut item = repo();
-        item.kind = kind::GROUP.to_string();
-        assert_eq!(labels(&item, &apps)[0], "Open in Finder");
-        item.kind = kind::FILE.to_string();
-        assert_eq!(labels(&item, &apps), ["Open in Zed", "Show in Finder"]);
-        // A repo that is only on GitHub.
-        item.kind = kind::REPO.to_string();
-        item.path = None;
-        item.url = Some("https://github.com/acorn/ferry".to_string());
-        item.site = Some(Site { url: "https://ferry.example".to_string(), trusted: false });
-        assert_eq!(labels(&item, &apps), ["Open website in Chrome", "Open page in Chrome"]);
-        let settings = Settings { first: vec!["safari".to_string()], ..Settings::default() };
-        let named = order(mac(&["Safari", "Chrome"], &["Chrome"]), &settings);
-        assert!(labels(&item, &named).contains(&"Open page in Safari".to_string()));
-        item.url = Some("file:///etc".to_string());
-        item.site = None;
-        assert!(labels(&item, &apps).is_empty());
-    }
-
-    #[test]
-    fn apps_get_the_folder_in_their_own_way() {
-        let apps = mac(&["kitty", "Zed", "Finder"], &[]);
-        let args = |item: &Item, id: &str| match effect(item, id, &apps) {
-            Ok(Effect::Launch { program, args, .. }) => {
-                assert_eq!(program, "/usr/bin/open");
-                args.join(" ")
+    fn each_item_opens_in_what_fits_and_the_user_decides() {
+        let own = json!({ "first": ["zed", "finder", "safari"], "hide": ["Fork", "terminal", "kitty", "WezTerm"] });
+        // `web` is a repo that is only on GitHub, `site` has a website too.
+        let item = |word: &str| match word {
+            "web" | "site" | "odd" => {
+                let site = Some(Site { url: "https://a.example".to_string(), trusted: false });
+                let url = if word == "odd" { "file:///etc" } else { "https://github.com/acorn" };
+                let site = site.filter(|_| word == "site");
+                Item { path: None, url: Some(url.to_string()), site, ..here(kind::REPO) }
             }
-            other => panic!("a launch: {other:?}"),
+            word => here(word),
         };
-        let mut item = repo();
-        assert_eq!(args(&item, "path:dev.zed.Zed"), "-a / /");
-        assert_eq!(args(&item, "path:net.kovidgoyal.kitty"), "-n -a / --args --directory /");
-        item.kind = kind::FILE.to_string();
-        assert_eq!(args(&item, "path:com.apple.finder"), "-R /");
-        item.path = Some("/no/such/folder".to_string());
-        let problem = effect(&item, "path:dev.zed.Zed", &apps).expect_err("it is gone");
-        assert!(problem.to_string().contains("/no/such/folder"));
-        assert!(effect(&item, "page:dev.zed.Zed", &apps).is_err());
+        for [word, settings, wanted] in table(
+            "
+            repo | usual | VS Code, Open in Zed, Open in kitty, Open in WezTerm, Open in Terminal, Open in Finder, Open in Fork
+            repo | own | Zed, Open in Finder, Open in VS Code
+            group | usual | Finder, Open in VS Code, Open in Zed, Open in kitty, Open in WezTerm, Open in Terminal
+            file | usual | VS Code, Open in Zed, Show in Finder
+            ",
+        ) {
+            let settings = if settings == "own" { own.clone() } else { json!({}) };
+            assert_eq!(labels(&item(word), &mac(settings)), format!("Open in {wanted}"));
+        }
+        for (word, settings, wanted) in [
+            ("site", json!({}), "Open website in Chrome, Open page in Chrome"),
+            ("web", own, "Open page in Chrome, Open page in Safari"),
+            ("odd", json!({}), ""),
+        ] {
+            assert_eq!(labels(&item(word), &mac(settings)), wanted);
+        }
+        let apps = mac(json!({}));
+        for [word, id, args] in table(
+            "
+            repo | path:dev.zed.Zed | -a / /
+            repo | path:net.kovidgoyal.kitty | -n -a / --args --directory /
+            repo | path:com.github.wez.wezterm | -n -a / --args start --cwd /
+            repo | path:com.apple.finder | -a / /
+            file | path:com.apple.finder | -R /
+            web | page:com.google.Chrome | -a / https://github.com/acorn
+            ",
+        ) {
+            let wanted = Effect::launch("/usr/bin/open", args.split(' '));
+            assert_eq!(effect(&item(word), id, &apps), Ok(wanted), "{id}");
+        }
+        let gone = Item { path: Some("/no/such".to_string()), ..here(kind::REPO) };
+        let problem = effect(&gone, "path:dev.zed.Zed", &apps).expect_err("it is gone");
+        assert!(problem.to_string().contains("/no/such"));
+        assert!(effect(&gone, "page:dev.zed.Zed", &apps).is_err());
     }
 
     #[test]
-    fn this_mac_has_a_finder_and_a_terminal() {
+    fn this_mac_is_asked_once_and_the_next_start_knows_it() {
         let world: Arc<dyn World> = Arc::new(Memory::new(|_| ()));
-        let new = || Apps::new(Arc::clone(&world));
-        let has = |apps: &Apps, label: &str| {
-            let found = apps.actions(&repo());
-            found.iter().any(|action| action.label == label)
-        };
-        let apps = new();
-        assert!(apps.actions(&repo()).is_empty(), "nobody asked macOS yet");
-        let look = apps.look(&repo()).expect("there is something to ask");
-        assert!(apps.look(&repo()).is_none(), "one question is enough");
-        assert!(look(), "there is news");
-        assert!(apps.look(&repo()).is_none(), "it is fresh");
-        for label in ["Open in Finder", "Open in Terminal"] {
-            assert!(has(&apps, label), "{label}");
-        }
-        assert_eq!(find("no.such.app"), None);
-        // The next start knows them before anyone asks.
-        let next = new();
-        assert!(has(&next, "Open in Finder"));
-        assert!(!next.look(&repo()).expect("the list is old")());
-        let bad = json!({ "frist": [] });
-        assert!(apps.configure(&bad).is_err());
+        let apps = Apps::new(Arc::clone(&world));
+        let item = here(kind::REPO);
+        let has = |apps: &Apps, label| labels(&item, &apps.apps()).contains(label);
+        assert_eq!(labels(&item, &apps.apps()), "", "nobody asked macOS yet");
+        let look = apps.look(&item).expect("there is something to ask");
+        assert!(apps.look(&item).is_none(), "one question is enough");
+        assert!(look() && apps.look(&item).is_none(), "there is news, and it is fresh");
+        assert!(has(&apps, "Open in Finder") && has(&apps, "Open in Terminal"));
+        let next = Apps::new(world);
+        assert!(has(&next, "Open in Finder"), "before anyone asks");
+        assert!(!next.look(&item).expect("the list is old")());
         let settings = json!({ "first": ["Finder", "Calculator"], "hide": ["Terminal"] });
         apps.configure(&settings).expect("valid");
-        assert_eq!(apps.actions(&repo())[0].label, "Open in Finder");
-        assert!(!has(&apps, "Open in Terminal"), "this needs no look");
-        assert!(apps.look(&repo()).expect("one app is new")());
-        assert!(has(&apps, "Open in Calculator"));
+        assert!(
+            labels(&item, &apps.apps()).starts_with("Open in Finder") && !has(&apps, "Terminal")
+        );
+        assert!(apps.look(&item).expect("one app is new")() && has(&apps, "Calculator"));
+
+        // Settings that change during a look get another one.
+        let (looks, state) =
+            (Cell::new(0), Mutex::new(State { looking: true, ..State::default() }));
+        let look = |settings: &Settings| {
+            looks.set(looks.get() + 1);
+            state.held().settings.hide = vec!["zed".to_string()];
+            mac(json!({ "hide": settings.hide }))
+        };
+        assert!(look_again(&Memory::new(|_| ()), &state, look));
+        let state = state.held();
+        assert!(looks.get() == 2 && state.looked.is_some() && !state.looking);
+        assert!(!state.apps.iter().any(|app| app.name == "Zed"));
     }
 }

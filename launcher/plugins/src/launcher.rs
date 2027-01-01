@@ -437,39 +437,29 @@ fn listed(path: &Path) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::tests::acts;
 
     #[test]
-    fn the_dock_counts_from_finder() {
-        let said = r#"
-            "file-data" = {
-                "_CFURLString" = "file:///Applications/Tide%20Chart.app/";
-                "_CFURLStringType" = 15;
-            };
-                "_CFURLString" = "file:///Applications/Ferry.app/";"#;
-        let dock = in_dock(said);
-        assert_eq!(dock.len(), 3);
-        assert_eq!(dock[Path::new("/Applications/Tide Chart.app")], 2);
-        assert_eq!(dock[Path::new("/Applications/Ferry.app")], 3);
-    }
+    fn an_app_has_its_place_in_the_dock_its_parts_and_what_fits() {
+        let said = "\"_CFURLString\" = \"file:///Applications/Tide%20Chart.app/\";\n\
+                    \"_CFURLStringType\" = 15;\n\
+                    \"_CFURLString\" = \"file:///Applications/Ferry.app/\";";
+        let apps = ["/Applications/Tide Chart.app", "/Applications/Ferry.app"];
+        let places = in_dock(said);
+        assert_eq!((places.len(), apps.map(|app| places[Path::new(app)])), (3, [2, 3]));
 
-    #[test]
-    fn only_the_parts_of_this_app_count() {
         let said = "  2048   0.0 /Applications/Tide.app/Contents/MacOS/Tide\n\
-                    4096  12.5 /Applications/Tide.app/Contents/Frameworks/Tide Helper.app/x/Tide Helper\n\
+                    4096  12.5 /Applications/Tide.app/Contents/x/Tide Helper.app/x/Tide Helper\n\
                     9999   1.0 /Applications/Tidepool.app/Contents/MacOS/Tidepool\n";
         let all = processes(said, Path::new("/Applications/Tide.app"));
         assert_eq!(all, [("Tide Helper".to_string(), 4096, 12.5), ("Tide".to_string(), 2048, 0.0)]);
         assert_eq!(megabytes(3 * 1024 * 1024), "3.0 GB");
-    }
 
-    #[test]
-    fn an_app_that_runs_can_quit() {
-        let ids = |runs| {
-            let item = item_of(Path::new("/x/Tide.app"), runs, None, None);
-            let actions = Launcher::default().actions(&item);
-            actions.into_iter().map(|one| one.id).collect::<Vec<_>>()
-        };
-        assert_eq!(ids(false), ["open", "reveal", "copy"]);
-        assert!(ids(true).contains(&"quit".to_string()));
+        let item = |runs| item_of(Path::new("/x/Tide.app"), runs, None, Some(4));
+        assert_eq!(item(false).fact("dock"), Some("4"));
+        assert_eq!(acts(&Launcher::default(), &item(false)), "open reveal copy");
+        let running = "open hide quit restart reveal kill copy";
+        assert_eq!(acts(&Launcher::default(), &item(true)), running);
+        assert!(listed(Path::new(apps[1])) && !listed(Path::new("/x/Tide.app")));
     }
 }

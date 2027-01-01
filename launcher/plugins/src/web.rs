@@ -78,79 +78,87 @@ impl Plugin for Web {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::tests::{runs, table};
     use navgator_core::{item::ItemId, memory::hear, plugin::Cancel};
     use std::fs;
 
-    fn item(kind: &str) -> Item {
-        Item::new(ItemId::new("x"), kind, "tidepool")
-    }
-
-    /// The website in the preview, when there is one.
-    fn site(item: &Item) -> Option<Site> {
-        let heard = hear(&Cancel::default(), |sink| Web::default().preview(item, SITE, sink));
+    /// The website of a repo with these files, such as `CNAME=a.example.com`, when
+    /// there is one. `!` is before one that waits for the user.
+    fn site(flags: &str, files: &str) -> String {
+        let folder = tempfile::tempdir().expect("a folder");
+        let usual = ".git/refs/heads/main= & .git/HEAD=ref: refs/heads/main";
+        for file in usual.split(" & ").chain(files.split(" & ").filter(|file| !file.is_empty())) {
+            let (name, text) = file.split_once('=').expect("a name and a text");
+            let file = folder.path().join(name);
+            fs::create_dir_all(file.parent().expect("a folder")).expect("ours");
+            match text {
+                "(pipe)" => crate::git::fixture::pipe(&file),
+                "(gone)" => fs::remove_file(file).expect("it was there"),
+                text => fs::write(file, text.replace("\\n", "\n") + "\n").expect("writable"),
+            }
+        }
+        let mut item = Item::new(ItemId::new("x"), kind::REPO, "tidepool");
+        item.path = Some(folder.path().to_string_lossy().into_owned());
+        item.flags = flags.split_whitespace().map(str::to_string).collect();
+        assert!(Web::default().tabs(&item)[0].maybe);
+        let heard = hear(&Cancel::default(), |sink| Web::default().preview(&item, SITE, sink));
         assert_eq!(heard.end(), &Ok(()));
-        let mut blocks = heard.items.into_iter().flat_map(|doc| doc.blocks);
-        blocks.next().map(|block| match block {
-            Block::Site(site) => site,
+        let blocks = heard.items.into_iter().flat_map(|doc| doc.blocks).map(|block| match block {
+            Block::Site(Site { url, trusted }) => {
+                format!("{}{url}", if trusted { "" } else { "!" })
+            }
             other => panic!("a site: {other:?}"),
-        })
+        });
+        blocks.collect()
     }
 
     // spec: docs/specs/strangers.md#1
     #[test]
-    fn a_strangers_site_waits_for_the_user() {
-        let mut item = item(kind::REPO);
-        assert!(Web::default().tabs(&item).is_empty());
-        for (trusted, load) in [(true, Load::Auto), (false, Load::OnConfirm)] {
-            item.site = Some(Site { url: "https://tides.example.com/map".to_string(), trusted });
-            let tab = Web::default().tabs(&item).remove(0);
-            assert_eq!((tab.title.as_str(), tab.load), ("tides.example.com", load));
-            assert!(tab.promote && !tab.maybe);
-            assert!(tab.rank < Tab::default().rank, "behind all others");
-            assert_eq!(site(&item), item.site);
+    fn a_file_can_name_the_site_and_that_of_a_stranger_waits_for_the_user() {
+        // What is said of the repo, its files, and the site.
+        for [flags, files, url] in table(
+            r#"
+            mine | CNAME=a.example.com | https://a.example.com
+            mine | docs/CNAME= a.example.com/map  | https://a.example.com/map
+            mine | package.json={"homepage": "HTTP://a.example.com"} | http://a.example.com
+            mine | Cargo.toml=[package]\nhomepage = "https://a.example.com" | https://a.example.com
+            mine | Cargo.toml=[package]\nhomepage.workspace = true\n[workspace.package]\nhomepage = "b.example.com" | https://b.example.com
+            mine | HEAD=ref: refs/heads/trunk & trunk/CNAME=t.example.com & main/CNAME=m.example.com | !https://t.example.com
+            mine | package.json={"homepage": "https://github.com/acorn/reef"} & CNAME=a.example.com | https://a.example.com
+            mine | package.json={"homepage": "https://github.com/acorn/reef"} |
+            mine | package.json={ & Cargo.toml=[ |
+            mine | CNAME=(pipe) |
+            mine | |
+            | CNAME=a.example.com | !https://a.example.com
+            mine fork | CNAME=a.example.com | !https://a.example.com
+            mine | CNAME=a.example.com & .git/HEAD=ref: refs/heads/pr-7 | !https://a.example.com
+            mine | CNAME=a.example.com & .git/HEAD=1f2e3d | !https://a.example.com
+            mine | CNAME=a.example.com & .git/config=[branch "main"]\nremote = stranger\nmerge = refs/heads/main | !https://a.example.com
+            mine | CNAME=a.example.com & .git/refs/heads/main=(gone) & .git/HEAD=ref: refs/heads/reef | !https://a.example.com
+            "#,
+        ) {
+            assert_eq!(site(flags, files), url, "{files}");
         }
-    }
+        for text in ". .. /app localhost:3000 http://10.0.0.1/admin https://user@example.com \
+                     javascript:alert(1) file:///etc/passwd"
+            .split(' ')
+            .chain(["", "see example.com"])
+        {
+            assert_eq!(address::website(text), None, "{text}");
+        }
 
-    #[test]
-    fn a_file_can_name_the_site() {
-        let folder = tempfile::tempdir().expect("a folder");
-        let put = |name: &str, text: &str| {
-            fs::write(folder.path().join(name), text).expect("writable");
-        };
-        let mut item = item(kind::REPO);
-        item.path = Some(folder.path().to_string_lossy().into_owned());
-        assert!(Web::default().tabs(&item)[0].maybe);
-        assert_eq!(site(&item), None, "nothing to see");
-        put("CNAME", "tides.example.com\n");
-        fs::create_dir_all(folder.path().join(".git/refs/heads")).expect("a folder");
-        put(".git/refs/heads/main", "");
-        put(".git/HEAD", "ref: refs/heads/main\n");
-        let trusted = |item: &Item| site(item).expect("a site").trusted;
-        assert!(!trusted(&item), "it is not of the user");
-        item.flags.insert(flag::MINE.to_string());
-        assert!(trusted(&item));
-        for (file, text, usual, why) in [
-            (".git/HEAD", "ref: refs/heads/pr-7\n", "ref: refs/heads/main\n", "a branch of anyone"),
-            (".git/HEAD", "1f2e3d\n", "ref: refs/heads/main\n", "a commit of anyone"),
-            (
-                ".git/config",
-                "[branch \"main\"]\nremote = stranger\nmerge = refs/heads/main\n",
-                "",
-                "it follows someone else",
-            ),
-        ] {
-            put(file, text);
-            assert!(!trusted(&item), "{why}");
-            put(file, usual);
-            assert!(trusted(&item), "without {why}");
+        let mut item = Item::new(ItemId::new("x"), kind::WORKTREE, "tidepool");
+        item.path = Some("/x".to_string());
+        assert!(Web::default().tabs(&item).is_empty() && Web::default().actions(&item).is_empty());
+        for (trusted, load) in [(true, Load::Auto), (false, Load::OnConfirm)] {
+            let url = "https://tides.example.com/map".to_string();
+            item.site = Some(Site { url: url.clone(), trusted });
+            let [tab] = &Web::default().tabs(&item)[..] else { panic!("one tab") };
+            assert_eq!((tab.title.as_str(), tab.load), ("tides.example.com", load));
+            assert!(tab.promote && !tab.maybe && tab.rank < 0, "behind all others");
+            assert_eq!(Web::default().actions(&item)[0].label, "Open tides.example.com");
+            let done = runs(&Web::default(), Some(&item), OPEN).expect("it opens");
+            assert_eq!(done.then, Some(Effect::OpenUrl(url)));
         }
-        item.flags.insert(flag::FORK.to_string());
-        assert!(!trusted(&item));
-        item.flags.remove(flag::FORK);
-        fs::remove_file(folder.path().join(".git/refs/heads/main")).expect("removed");
-        put(".git/HEAD", "ref: refs/heads/develop\n");
-        assert!(!trusted(&item), "nobody says that this is the default");
-        item.kind = kind::WORKTREE.to_string();
-        assert!(Web::default().tabs(&item).is_empty());
     }
 }

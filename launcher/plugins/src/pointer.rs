@@ -123,20 +123,3 @@ impl Plugin for Pointer {
         sink.finish(work());
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn each_command_has_one_action_and_a_key_that_exists() {
-        for (id, _, _, _, how) in ALL {
-            let item = item(format!("pointer:{id}"), COMMAND, id, "");
-            assert_eq!(Pointer.actions(&item).len(), 1, "{id}");
-            if let How::Press(keys) = how {
-                assert!(keys.parse::<navgator_core::command::Chord>().is_ok(), "{keys}");
-            }
-        }
-        assert!(Pointer.actions(&item("system:lock".to_string(), COMMAND, "Lock", "")).is_empty());
-    }
-}

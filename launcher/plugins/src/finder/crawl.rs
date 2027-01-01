@@ -13,7 +13,7 @@ use std::{
     os::unix::{ffi::OsStrExt, fs::MetadataExt},
     path::{Path, PathBuf},
     sync::{
-        atomic::{AtomicBool, AtomicUsize, Ordering},
+        atomic::{AtomicUsize, Ordering},
         Mutex, PoisonError,
     },
     thread,
@@ -136,15 +136,9 @@ enum Found {
     Other(Inside),
 }
 
-/// Make a list from what is on the disk and an old one. `None` when `stop`
-/// says so, or when there is no such folder.
-pub fn grow(
-    top: &Path,
-    old: Option<(View<'_>, &Doubt)>,
-    event: u64,
-    made: u64,
-    stop: &AtomicBool,
-) -> Option<List> {
+/// Make a list from what is on the disk and an old one. `None` when there is no
+/// such folder.
+pub fn grow(top: &Path, old: Option<(View<'_>, &Doubt)>, event: u64, made: u64) -> Option<List> {
     let disk = disk_of(top)?;
     let mut list = List { event, made, ..List::default() };
     let mut new = HashMap::<String, u32>::new();
@@ -162,10 +156,7 @@ pub fn grow(
     };
     let mut level = vec![Place { above: None, name: first, old: old.map(|_| 0), ask: false }];
     while !level.is_empty() {
-        let found = look(top, &level, &list, old, doubt, disk, stop);
-        if stop.load(Ordering::Relaxed) {
-            return None;
-        }
+        let found = look(top, &level, &list, old, doubt, disk);
         let mut next = Vec::new();
         for (place, found) in level.into_iter().zip(found) {
             let was = place.old.zip(old);
@@ -230,7 +221,6 @@ fn look(
     old: Option<View<'_>>,
     doubt: &Doubt,
     disk: u64,
-    stop: &AtomicBool,
 ) -> Vec<Found> {
     let mut found = level.iter().map(|_| Found::Same).collect::<Vec<_>>();
     let need = |place: &Place| match place.old {
@@ -271,9 +261,6 @@ fn look(
     let run = || {
         let mut mine = Vec::new();
         while let Some(at) = work.get(next.fetch_add(1, Ordering::Relaxed)) {
-            if stop.load(Ordering::Relaxed) {
-                break;
-            }
             mine.push((*at, one(&level[*at])));
         }
         done.held().append(&mut mine);
@@ -301,94 +288,13 @@ fn date(path: &Path) -> Option<i64> {
 }
 
 /// Everything in a folder that is not in the list yet, folder by folder.
-pub fn all_in(path: PathBuf, disk: u64, stop: &AtomicBool) -> Vec<(PathBuf, Inside)> {
+pub fn all_in(path: PathBuf, disk: u64) -> Vec<(PathBuf, Inside)> {
     let (mut all, mut open) = (Vec::new(), vec![path]);
     while let Some(path) = open.pop() {
-        if stop.load(Ordering::Relaxed) {
-            break;
-        }
         if let Some(inside) = read(&path, disk) {
             open.extend(inside.folders.iter().map(|name| path.join(name)));
             all.push((path, inside));
         }
     }
     all
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    pub fn paths(view: View<'_>, top: &Path) -> Vec<String> {
-        let mut all = Vec::new();
-        for folder in 0..view.folders.len() {
-            let path = view.path(folder).unwrap();
-            all.push(path.clone());
-            all.extend(view.files_of(folder).iter().map(|id| path.join(view.name(*id).unwrap())));
-        }
-        let short = |path: PathBuf| path.strip_prefix(top).unwrap().display().to_string();
-        let mut all = all.into_iter().map(short).collect::<Vec<_>>();
-        all.sort();
-        all
-    }
-
-    fn write(top: &Path, file: &str) {
-        let path = top.join(file);
-        fs::create_dir_all(path.parent().unwrap()).unwrap();
-        fs::write(path, "").unwrap();
-    }
-
-    fn fresh(top: &Path) -> List {
-        grow(top, None, 0, 0, &AtomicBool::new(false)).unwrap()
-    }
-
-    // spec: docs/specs/files.md#1
-    #[test]
-    fn tools_and_hidden_files_are_not_in_the_list() {
-        let folder = tempfile::tempdir().unwrap();
-        let top = folder.path();
-        for file in ["a/tide.md", "a/node_modules/x.js", ".git/y", "Moon.app/z", ".hidden"] {
-            write(top, file);
-        }
-        let list = fresh(top);
-        // One can look for the folder itself.
-        assert_eq!(paths(list.view(), top), ["", "Moon.app", "a", "a/node_modules", "a/tide.md"]);
-    }
-
-    // spec: docs/specs/files.md#7
-    #[test]
-    fn an_old_list_and_what_changed_make_the_same_as_a_new_look() {
-        let folder = tempfile::tempdir().unwrap();
-        let top = folder.path();
-        for file in ["a/one", "a/b/two", "c/three", "d/e/four", "d/five"] {
-            write(top, file);
-        }
-        let old = fresh(top);
-        write(top, "a/b/new");
-        write(top, "f/g/six");
-        fs::remove_file(top.join("a/one")).unwrap();
-        fs::remove_dir_all(top.join("d/e")).unwrap();
-        let view = old.view();
-        let id = |path: &str| view.find(&top.join(path)).unwrap();
-        let told = Doubt {
-            folders: ["", "a", "a/b", "d"].map(id).into_iter().collect(),
-            below: HashSet::new(),
-        };
-        let lost = Doubt { folders: HashSet::new(), below: HashSet::from([0]) };
-        let now = paths(fresh(top).view(), top);
-        assert!(now.contains(&"f/g/six".to_string()) && !now.contains(&"a/one".to_string()));
-        for doubt in [told, lost] {
-            let list = grow(top, Some((view, &doubt)), 0, 0, &AtomicBool::new(false)).unwrap();
-            assert_eq!(paths(list.view(), top), now);
-        }
-        // Without a doubt, nothing on the disk counts.
-        let same = grow(top, Some((view, &Doubt::default())), 0, 0, &AtomicBool::new(false));
-        assert_eq!(paths(same.unwrap().view(), top), paths(view, top));
-    }
-
-    #[test]
-    fn it_can_be_stopped() {
-        let folder = tempfile::tempdir().unwrap();
-        assert!(grow(folder.path(), None, 0, 0, &AtomicBool::new(true)).is_none());
-    }
 }

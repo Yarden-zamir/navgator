@@ -377,32 +377,30 @@ impl Plugin for Atuin {
 mod tests {
     use super::*;
 
-    fn thread(text: &str) -> Thread {
-        serde_json::from_str(text).expect("a thread")
-    }
-
     // spec: docs/specs/items.md#4
     #[test]
-    fn a_thread_belongs_to_its_folder() {
+    fn a_thread_and_a_command_belong_to_their_folder() {
         let now = time("2026-12-30T11:04:00Z").expect("a time");
         let text = r##"{"session_id":"a1","harness":"claude-code","cwd":"/c/tide/moon","title":null,
             "preview":"\n# Fix the moon tests\nplease","last_reply":"Done.","new_field":1,
             "updated_at":"2026-12-30T11:02:09.5Z","message_count":7}"##;
-        let item = thread(text).item(now).expect("an item");
-        assert_eq!(item.name, "Fix the moon tests");
-        assert_eq!(item.on, ["path:/c/tide/moon"]);
+        let thread = serde_json::from_str::<Thread>(text).expect("a thread");
+        let item = thread.item(now).expect("an item");
+        assert_eq!(
+            (item.name.as_str(), item.on[0].as_ref()),
+            ("Fix the moon tests", "path:/c/tide/moon")
+        );
         assert!(item.part && !item.aside && item.is("active"));
-        let old = thread(text).item(now + 2 * DAY).expect("an item");
+        let old = thread.item(now + 2 * DAY).expect("an item");
         assert!(old.aside && !old.part && old.state.is_none());
-        assert!(thread("{}").item(now).is_none());
-        let Some(Effect::Terminal { program, args, .. }) = resume(&item) else {
-            panic!("it goes on in a terminal")
-        };
-        assert_eq!((program.as_deref(), args.len()), (Some("claude"), 2));
-    }
+        assert!(Thread::default().item(now).is_none());
+        let args = vec!["--resume".to_string(), "a1".to_string()];
+        let claude = Effect::Terminal { program: Some("claude".to_string()), args, folder: None };
+        assert_eq!(
+            crate::tests::runs(&Atuin, Some(&item), "resume").expect("it goes on").then,
+            Some(claude)
+        );
 
-    #[test]
-    fn a_command_says_where_it_ran_and_how_it_ended() {
         let text = r#"{"id":"x","timestamp":"2026-12-29 11:39:33","duration_ns":9000000000,
             "exit":1,"command":"just test\n","cwd":"/c/tide"}"#;
         let item = serde_json::from_str::<Line>(text).expect("a line").item();

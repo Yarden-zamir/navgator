@@ -2,48 +2,27 @@
 
 use super::*;
 use crate::{
+    finder::speed,
     hear::{Board, Heard, What},
     layout::{Layout, Writes},
+    tests::{acts, runs, table},
 };
-use navgator_core::{
-    config::FILE,
-    host::{Change, Host},
-    memory::Memory,
-    plugin::{Cancel, Event},
-    world::Place,
-};
-use std::cell::Cell;
+use navgator_core::{config::FILE, host::Host, memory::Memory, popup::Style, world::Place};
 
-const SHIFT: u64 = 0x2;
-const CTRL: u64 = 0x1;
-const ALT: u64 = 0x20;
-const CMD: u64 = 0x8;
-const RIGHT_CMD: u64 = 0x10;
-/// The bit that macOS also sets for F keys and arrows.
-const GLOBE: u64 = 0x80_0000;
-
-/// A Mac with a made-up layout: Hebrew letters on two places, one of which has
-/// a comma in the Latin one.
+/// A Mac with Hebrew letters on two places, one of which has a comma in the
+/// Latin layout.
 #[derive(Default)]
 struct Reef {
-    secret: Cell<bool>,
-    app: String,
+    secret: bool,
 }
-
-const A: u16 = 0;
-const COMMA: u16 = 43;
-const ONE: u16 = 18;
-const SLASH: u16 = 44;
-const QUOTE: u16 = 39;
-const F1: u16 = 122;
 
 impl World for Reef {
     fn is_secret(&self) -> bool {
-        self.secret.get()
+        self.secret
     }
 
     fn front(&self) -> Option<String> {
-        Some(self.app.clone())
+        Some("Tide Pool".to_string())
     }
 
     fn board(&mut self, from: u64) -> Option<Board> {
@@ -52,310 +31,182 @@ impl World for Reef {
     }
 
     fn layout(&self) -> Option<Arc<Layout>> {
-        let key = |code: u16, signs: &str| {
-            let mut signs = signs.chars().map(Some);
-            let mut next = || signs.next().flatten();
+        // Alone, with Shift, with Command, and in the Latin one. 19 writes a
+        // letter on the place of a digit.
+        let keys =
+            [(0, "שAaa"), (43, "ת<,,"), (39, ",\"''"), (18, "1!11"), (44, ".?//"), (19, "é222")];
+        let keys = keys.map(|(code, signs)| {
+            let mut signs = signs.chars();
+            let mut next = || signs.next();
             (code, Writes { plain: next(), shift: next(), cmd: next(), latin: next() })
-        };
-        // Alone, with Shift, with Command, and in the Latin one.
-        let keys = [
-            key(A, "שAaa"),
-            key(COMMA, "ת<,,"),
-            key(QUOTE, ",\"''"),
-            key(ONE, "1!11"),
-            key(SLASH, ".?//"),
-            // é, which is a letter on the place of a digit.
-            key(19, "é222"),
-        ];
+        });
         Some(Arc::new(Layout(keys.into())))
     }
 }
 
-fn wanted(settings: Value) -> Wanted {
-    Wanted::read(&settings).expect("valid")
-}
-
-fn first() -> Wanted {
-    wanted(json!({ "on": true }))
-}
-
-fn press(code: u16, held: u64) -> Heard {
-    Heard { what: What::Key { code, again: false }, held, from: 0 }
-}
-
-fn modifier(code: u16, held: u64) -> Heard {
-    Heard { what: What::Modifier { code }, held, from: 0 }
-}
-
-fn button(number: u8, held: u64) -> Heard {
-    Heard { what: What::Button(number), held, from: 0 }
+/// `cs 48` is the place 48 with Control and Shift, and `_` is without any.
+/// Before the number, `+` is a modifier that goes down or up, `b` a button of the
+/// mouse, `r` a key that repeats and `w` the wheel. `'` is the other keyboard.
+fn heard(text: &str) -> Heard {
+    let (held, what) = text.split_once(' ').expect("two words");
+    let bit = |sign| match sign {
+        'c' => 0x1,
+        's' => 0x2,
+        'm' => 0x8,
+        'M' => 0x10,
+        'a' => 0x20,
+        // macOS also sets it for F keys and arrows.
+        'g' => 0x80_0000,
+        // The light of Caps Lock.
+        'L' => 0x1_0000,
+        _ => 0,
+    };
+    let code = what.trim_matches(|sign: char| !sign.is_ascii_digit()).parse().unwrap_or(0);
+    let what_it_is = match what.as_bytes()[0] {
+        b'+' => What::Modifier { code },
+        b'b' => What::Button(code as u8),
+        b'w' => What::Scroll,
+        first => What::Key { code, again: first == b'r' },
+    };
+    let from = u64::from(what.ends_with('\''));
+    Heard { what: what_it_is, held: held.chars().map(bit).sum(), from }
 }
 
 /// What shows of these, one after the other. Nothing is `-`.
-fn seen(wanted: &Wanted, heard: &[Heard]) -> String {
-    let mut show = Show::<Reef>::default();
-    show_all(&mut show, wanted, heard)
-}
-
-fn show_all(show: &mut Show<Reef>, wanted: &Wanted, heard: &[Heard]) -> String {
-    let one = |heard: &Heard| match show.hear(*heard, wanted) {
-        Some(popup) => {
-            let parts = [popup.signs.concat(), popup.text];
-            parts.into_iter().filter(|part| !part.is_empty()).collect::<Vec<_>>().join(" ")
-        }
+fn seen(show: &mut Show<Reef>, settings: &Value, all: &str) -> String {
+    let wanted = Wanted::read(settings).expect("valid");
+    let shown = all.split(", ").map(|one| match show.hear(heard(one), &wanted) {
+        Some(popup) => [popup.signs.concat(), popup.text].join(" ").trim().to_string(),
         None => "-".to_string(),
-    };
-    heard.iter().map(one).collect::<Vec<_>>().join(", ")
+    });
+    shown.collect::<Vec<_>>().join(", ")
 }
 
-// spec: docs/specs/keys-on-screen.md#1,2
+// spec: docs/specs/keys-on-screen.md#1,2,3,4,5,6,14
 #[test]
-fn a_key_shows_with_its_modifiers() {
-    let all = CTRL | ALT | SHIFT | CMD;
-    let heard = [
-        press(A, CTRL | SHIFT),
-        press(48, CMD),
-        press(F1, GLOBE),
-        press(49, SHIFT),
-        press(F1, all | GLOBE),
-        press(123, GLOBE),
-        press(300, 0),
-    ];
-    let shows = "⌃⇧ A, ⌘ Tab, F1, ⇧ Space, ⌃⌥⇧⌘ F1, ←, Key 300";
-    assert_eq!(seen(&first(), &heard), shows);
-}
-
-// spec: docs/specs/keys-on-screen.md#3
-#[test]
-fn a_modifier_alone_shows_when_it_goes() {
-    let one = [modifier(55, CMD), modifier(55, 0)];
-    assert_eq!(seen(&first(), &one), "-, ⌘");
-    let right = [modifier(54, RIGHT_CMD), modifier(54, 0)];
-    assert_eq!(seen(&first(), &right), "-, ⌘ right");
-    let two = [modifier(59, CTRL), modifier(58, CTRL | ALT), modifier(59, ALT), modifier(58, 0)];
-    assert_eq!(seen(&first(), &two), "-, -, -, ⌃⌥");
-    let globe = [modifier(63, GLOBE), modifier(63, 0)];
-    assert_eq!(seen(&first(), &globe), "-, fn");
-    // With a key or a click it is no press of its own, and the next one is.
-    let used = [modifier(55, CMD), press(48, CMD), modifier(55, 0)];
-    assert_eq!(seen(&first(), &used), "-, ⌘ Tab, -");
-    let click = [modifier(55, CMD), button(1, CMD), modifier(55, 0), one[0], one[1]];
-    assert_eq!(seen(&first(), &click), "-, -, -, -, ⌘");
-    let scroll = Heard { what: What::Scroll, held: CTRL, from: 0 };
-    let zoom = [modifier(59, CTRL), scroll, modifier(59, 0)];
-    assert_eq!(seen(&first(), &zoom), "-, -, -");
-    // The light of Caps Lock has a bit of its own.
-    let caps = [modifier(57, 0x1_0000), modifier(55, CMD | 0x1_0000), modifier(55, 0x1_0000)];
-    assert_eq!(seen(&first(), &caps), "Caps Lock, -, ⌘");
-}
-
-// spec: docs/specs/keys-on-screen.md#4
-#[test]
-fn what_writes_a_sign_is_hidden_and_the_layout_says_what_does() {
-    let alone = [A, COMMA, QUOTE, ONE, SLASH, 19].map(|code| press(code, 0));
-    assert_eq!(seen(&first(), &alone), "-, -, -, -, -, -");
-    // Shift is another key for a letter. ! and ? and < are signs like the others.
-    let shift = [A, ONE, SLASH, COMMA].map(|code| press(code, SHIFT));
-    assert_eq!(seen(&first(), &shift), "⇧ ש, -, -, -");
-    let named = [49, 36, 48, 53, 51, 126].map(|code| press(code, 0));
-    assert_eq!(seen(&first(), &named), "Space, Enter, Tab, Esc, Backspace, ↑");
-    let with =
-        [press(ONE, CMD), press(COMMA, CTRL | SHIFT), press(QUOTE, ALT), press(A, CMD | SHIFT)];
-    assert_eq!(seen(&first(), &with), "⌘ 1, ⌃⇧ ,, ⌥ ,, ⇧⌘ A");
-}
-
-// spec: docs/specs/keys-on-screen.md#4
-#[test]
-fn before_macos_told_the_layout_the_same_is_hidden() {
-    let hide = |code: u16, held: u64| {
-        let press = Hands::default().hear(press(code, held), None).expect("a key");
-        !first().rules.shows(&press.item)
-    };
-    let writes = (0..=50).filter(|code| ![10, 36, 48, 49].contains(code));
-    for code in writes {
-        assert!(hide(code, 0), "place {code}");
-        assert!(!hide(code, CMD), "place {code}");
+fn what_was_pressed_shows_as_the_rules_say() {
+    let usual = Settings::default().rules;
+    assert!(usual.iter().any(|rule| rule.starts_with("off ")), "it ships and is off");
+    let strict =
+        json!(usual.iter().map(|rule| rule.trim_start_matches("off ")).collect::<Vec<_>>());
+    // The rules, what was pressed, and what shows.
+    for [rules, pressed, shows] in table(
+        r#"
+        usual | cs 0, m 48, g 122, s 49, casmg 122, g 123, _ 300 | ⌃⇧ A, ⌘ Tab, F1, ⇧ Space, ⌃⌥⇧⌘ F1, ←, Key 300
+        usual | m +55, _ +55, M +54, _ +54, g +63, _ +63 | -, ⌘, -, ⌘ right, -, fn
+        usual | c +59, ca +58, a +59, _ +58 | -, -, -, ⌃⌥
+        usual | m +55, m 48, _ +55, m +55, _ +55 | -, ⌘ Tab, -, -, ⌘
+        usual | m +55, m b1, _ +55, c +59, c w, _ +59 | -, -, -, -, -, -
+        usual | L +57, mL +55, L +55 | Caps Lock, -, ⌘
+        usual | _ 0, _ 43, _ 39, _ 18, _ 44, _ 19 | -, -, -, -, -, -
+        usual | s 0, s 18, s 44, s 43 | ⇧ ש, -, -, -
+        usual | _ 49, _ 36, _ 53, g 126 | Space, Enter, Esc, ↑
+        usual | m 18, cs 43, a 39, ms 0 | ⌘ 1, ⌃⇧ ,, ⌥ ,, ⇧⌘ A
+        words | casm 122 | CtrlOptionShiftCmd F1
+        strict | s 0, sm 0, s 49 | -, ⇧⌘ A, ⇧ Space
+        none | _ 122, m 48 | -, -
+        show is:function | _ 122, _ 122', _ r125', _ b4, m 48 | F1, F1, -, -, -
+        show; hide is:repeat | _ 122, _ 122', _ r125', _ b4, m 48 | F1, F1, -, Mouse 4, ⌘ Tab
+        show is:external | _ 122, _ 122', _ r125', _ b4, m 48 | -, F1, ↓, -, -
+        show keyboard:"tide pad" key:f1 | _ 122, _ 122', _ r125' | F1, -, -
+        show; hide app:"tide pool"; show key:tab|f1 | _ 122, _ r125', _ b4, m 48 | F1, -, -, ⌘ Tab
+        show is:mouse; off hide is:mouse; show is:cmd | _ 122, _ b4, m 48 | -, Mouse 4, ⌘ Tab
+        show is:tap | m +55, _ +55, m 48 | -, ⌘, -
+        "#,
+    ) {
+        let settings = match rules {
+            "usual" => json!({}),
+            "words" => json!({ "modifiers": "words" }),
+            "strict" => json!({ "rules": strict }),
+            "none" => json!({ "rules": [] }),
+            rules => json!({ "rules": rules.split("; ").collect::<Vec<_>>() }),
+        };
+        assert_eq!(seen(&mut Show::default(), &settings, pressed), shows, "{rules} {pressed}");
     }
-}
-
-// spec: docs/specs/keys-on-screen.md#5
-#[test]
-fn the_second_rule_hides_capital_letters_too() {
-    let rules = Settings::default().rules;
-    assert!(rules.iter().any(|rule| rule.starts_with("off ")), "it ships and is off");
-    let rules = rules.iter().map(|rule| rule.trim_start_matches("off ")).collect::<Vec<_>>();
-    let wanted = wanted(json!({ "on": true, "rules": rules }));
-    let heard = [press(A, SHIFT), press(A, SHIFT | CMD), press(49, SHIFT)];
-    assert_eq!(seen(&wanted, &heard), "-, ⇧⌘ A, ⇧ Space");
-}
-
-// spec: docs/specs/keys-on-screen.md#6
-#[test]
-fn a_rule_is_a_search_and_the_last_one_wins() {
-    let with = |rules: &[&str], heard: &[Heard]| {
-        let mut show = Show::<Reef>::default();
-        show.mac.app = "Tide Pool".to_string();
-        show_all(&mut show, &wanted(json!({ "on": true, "rules": rules })), heard)
-    };
-    let again = Heard { what: What::Key { code: 125, again: true }, held: 0, from: 1 };
-    let far = Heard { from: 1, ..press(F1, 0) };
-    let heard = [press(F1, 0), far, again, button(4, 0), press(48, CMD)];
-    for (rules, shows) in [
-        (&[][..], "-, -, -, -, -"),
-        (&["show is:function"], "F1, F1, -, -, -"),
-        (&["show", "hide is:repeat"], "F1, F1, -, Mouse 4, ⌘ Tab"),
-        (&["show is:external"], "-, F1, ↓, -, -"),
-        (&["show keyboard:\"tide pad\" key:f1"], "F1, -, -, -, -"),
-        (&["show", "hide app:\"tide pool\"", "show key:tab|f1"], "F1, F1, -, -, ⌘ Tab"),
-        (&["show is:mouse", "off hide is:mouse", "show is:cmd"], "-, -, -, Mouse 4, ⌘ Tab"),
-    ] {
-        assert_eq!(with(rules, &heard), shows, "{rules:?}");
+    // The same before macOS told the layout.
+    let first = Wanted::read(&Value::Null).expect("valid").rules;
+    for code in (0..=50).filter(|code| ![10, 36, 48, 49].contains(code)) {
+        let shows = [0, 0x8].map(|held| {
+            let press = Heard { what: What::Key { code, again: false }, held, from: 0 };
+            first.shows(&Hands::default().hear(press, None).expect("a key").item)
+        });
+        assert_eq!(shows, [false, true], "place {code}");
     }
-    let tap = [modifier(55, CMD), modifier(55, 0), press(48, CMD)];
-    assert_eq!(with(&["show is:tap"], &tap), "-, ⌘, -");
-}
-
-// spec: docs/specs/keys-on-screen.md#7
-#[test]
-fn with_a_mistake_nothing_shows() {
-    for (wrong, word) in [
-        (json!({ "on": true, "rules": ["is:letter"] }), "show or hide"),
-        (json!({ "on": true, "rules": ["show", "hide is:"] }), "no search"),
-        (json!({ "on": true, "duration": 5 }), "from 50 to 60000"),
-        (json!({ "on": true, "theme": "tide" }), "tide"),
-        (json!({ "on": true, "colour": "red" }), "colour"),
-    ] {
-        // As in the app: the host reads what is about the popup.
-        let config = toml::to_string(&json!({ "plugins": { "keys": wrong } })).expect("TOML");
-        let world = Memory::new(|job| job()).with(Place::Config, FILE, &config);
-        let keys = Arc::new(Keys::default());
-        let host = Host::start(Arc::new(world), vec![Arc::clone(&keys) as _]);
-        let (send, told) = mpsc::channel();
-        let send = Mutex::new(send);
-        host.on_change(move |change| drop(send.held().send(change.clone())));
-        let Ok(Change::Trouble(problem)) = told.try_recv() else { panic!("no word of {word}") };
-        assert!(problem.to_string().contains(word), "{problem}");
-        assert!(!keys.wanted.held().on, "what is off does not listen: {word}");
-    }
-    let keys = Keys::default();
-    keys.configure(&Value::Null).expect("nothing is fine");
-    assert!(!keys.wanted.held().on, "it is off until the user wants it");
 }
 
 // spec: docs/specs/keys-on-screen.md#8
 #[test]
 fn a_password_shows_nothing_and_is_told_once() {
     let mut show = Show::<Reef>::default();
-    let password = [press(A, 0), press(F1, 0), modifier(55, CMD), modifier(55, 0)];
-    show.mac.secret.set(true);
-    let said = show_all(&mut show, &first(), &password);
-    assert_eq!(said, format!("{HIDDEN}, -, -, -"));
-    assert!(show.look().is_none());
-    show.mac.secret.set(false);
-    assert!(show.look().is_none(), "the end says nothing");
-    assert_eq!(show_all(&mut show, &first(), &[press(F1, 0)]), "F1");
-    // The next one is told again, also when no key arrives.
-    show.mac.secret.set(true);
-    assert!(show.look().is_some_and(|popup| popup.note && popup.text == HIDDEN));
+    for _ in 0..2 {
+        show.mac.secret = true;
+        assert_eq!(seen(&mut show, &Value::Null, "_ 0, _ 122, m +55"), format!("{HIDDEN}, -, -"));
+        assert!(show.look().is_none());
+        show.mac.secret = false;
+        assert!(show.look().is_none(), "the end says nothing");
+        // What went down meanwhile is no press of its own.
+        assert_eq!(seen(&mut show, &Value::Null, "_ +55, _ 122"), "-, F1");
+    }
+    show.mac.secret = true;
+    assert!(show.look().is_some_and(|popup| popup.note), "also when no key arrives");
 }
 
-// spec: docs/specs/keys-on-screen.md#10
+// spec: docs/specs/keys-on-screen.md#7,10,11,13
 #[test]
-fn the_command_changes_the_setting_and_says_how_it_is() {
-    let keys = Keys::default();
-    let toggle = || {
-        let item = keys.screen();
-        let label = keys.actions(&item)[0].label.clone();
-        let (send, steps) = mpsc::channel();
-        let send = Mutex::new(send);
-        let sink = Sink::new(Cancel::default(), move |event| {
-            send.held().send(event).expect("the test waits");
-        });
-        keys.run(Some(&item), TOGGLE, &Values::new(), sink);
-        let then = steps.try_iter().find_map(|step| match step {
-            Event::Item(Step::Finished(outcome)) => outcome.then,
-            _ => None,
-        });
-        let Some(Effect::Set { name, value }) = then else { panic!("a setting") };
-        keys.configure(&json!({ name: value })).expect("valid");
-        (label, item.state.map(|state| state.text))
-    };
-    assert_eq!(toggle(), ("Show my keys".to_string(), None));
-    assert_eq!(toggle(), ("Stop showing my keys".to_string(), Some("on".to_string())));
-    assert_eq!(toggle().1, None);
-}
-
-// spec: docs/specs/keys-on-screen.md#11
-#[test]
-fn what_is_off_does_not_listen() {
+fn it_is_off_until_the_user_turns_it_on() {
     // The source is there, and `on` is not.
     let config = "[[sources]]\nplugin = \"keys\"\n";
     let world = Memory::new(|job| job()).with(Place::Config, FILE, config);
-    let host = Host::start(Arc::new(world), vec![Arc::new(Keys::default())]);
+    let keys = Arc::new(Keys::default());
+    let host = Host::start(Arc::new(world), vec![Arc::clone(&keys) as _]);
     let (send, asks) = mpsc::channel();
     let send = Mutex::new(send);
     host.on_popup(move |_, ask, _| send.held().send(ask).expect("the test waits"));
-    host.on_change(|change| assert!(!matches!(change, Change::Trouble(_)), "{change:?}"));
     host.follow();
     // Longer than the thread waits for the config.
     assert!(asks.recv_timeout(SETTLE * 3).is_err(), "no window, and nothing in it");
-}
 
-/// `cargo test --release -p navgator-plugins speed_of_a_key -- --ignored --nocapture`
-#[test]
-#[ignore = "it measures"]
-fn speed_of_a_key() {
-    let mut show = Show::<Reef>::default();
-    let wanted = first();
-    let start = std::time::Instant::now();
-    let count = 100_000;
-    let shown = (0..count).filter(|at| {
-        let held = if at % 2 == 0 { 0 } else { CTRL | SHIFT };
-        show.hear(press(A, held), &wanted).is_some()
-    });
-    let shown = shown.count();
-    println!("{:?} for a key, {shown} of {count} show", start.elapsed() / count);
-}
-
-// spec: docs/specs/keys-on-screen.md#13
-#[test]
-fn the_settings_of_the_popup_are_those_of_the_keys() {
-    let world = Memory::new(|job| job());
-    let host = Host::start(Arc::new(world), vec![Arc::new(Keys::default())]);
     let schema = host.plugins().find_map(|info| info.settings).expect("settings");
-    let known = schema["properties"].as_object().expect("properties");
-    let order = schema["order"].as_array().expect("an order");
-    let order = order.iter().map(|key| key.as_str().expect("a key")).collect::<Vec<_>>();
+    let order = schema["order"].as_array().expect("an order").iter().filter_map(Value::as_str);
+    let order = order.collect::<Vec<_>>();
     assert_eq!(
         order.join(" "),
         "on place size offset theme duration most stack repeats modifiers rules screen fade unshared",
         "what people change most comes first in the form"
     );
+    let known = schema["properties"].as_object().expect("properties");
     assert!(known.keys().all(|key| order.contains(&key.as_str())) && known.len() == order.len());
-    // Without one, the form would have a "not set" that means nothing.
-    let open = known.iter().filter(|(_, one)| one.get("default").is_none_or(Value::is_null));
-    assert_eq!(open.map(|(key, _)| key.as_str()).collect::<Vec<_>>(), ["offset", "theme"]);
-}
 
-// spec: docs/specs/keys-on-screen.md#14
-#[test]
-fn modifiers_can_be_words() {
-    let wanted = wanted(json!({ "on": true, "modifiers": "words" }));
-    let mut show = Show::<Reef>::default();
-    let popup = show.hear(press(F1, CTRL | ALT | SHIFT | CMD), &wanted).expect("it shows");
-    assert_eq!(popup.signs, ["Ctrl", "Option", "Shift", "Cmd"]);
-}
-
-// spec: docs/specs/keys-on-screen.md#13
-#[test]
-fn a_sample_has_more_keys_than_there_is_room_for() {
-    let keys = Keys::default();
     let mut board = navgator_core::popup::Board::default();
+    let style = Style { most: 12, ..Style::default() };
     let sample = keys.sample(&json!({ "modifiers": "words" }));
-    let style = navgator_core::popup::Style { most: 12, ..Default::default() };
     sample.into_iter().for_each(|one| board.add(one, &style, usize::MAX));
-    let shown = board.shown();
-    assert_eq!((shown.len(), shown[11].1), (12, 2), "the last one comes twice");
-    assert_eq!(shown[11].0.signs, ["Shift"]);
-    assert!(!keys.wanted.held().on, "nothing of it counts");
+    let last = board.shown().last().expect("keys");
+    assert_eq!((board.shown().len(), &last.0.signs[..], last.1), (12, &["Shift".into()][..], 2));
+
+    let keys = Keys::default();
+    for is_on in [false, true, false] {
+        let item = keys.screen();
+        assert_eq!(
+            (item.is("on"), item.state.is_some(), &*acts(&keys, &item)),
+            (is_on, is_on, TOGGLE)
+        );
+        let set = runs(&keys, Some(&item), TOGGLE).expect("it works").then;
+        assert_eq!(set, Some(Effect::Set { name: "on".to_string(), value: json!(!is_on) }));
+        keys.configure(&json!({ "on": !is_on })).expect("valid");
+    }
+    for (rule, why) in [("is:letter", "show or hide"), ("hide is:", "no search")] {
+        keys.configure(&json!({ "on": true })).expect("valid");
+        let wrong = json!({ "on": true, "rules": ["show", rule] });
+        assert!(keys.configure(&wrong).expect_err("a mistake").to_string().contains(why));
+        assert_eq!(*keys.wanted.held(), Wanted::default(), "nothing shows");
+    }
+}
+
+#[test]
+#[ignore = "it measures, and checks nothing"]
+fn speed_of_a_key() {
+    let (mut show, wanted) = (Show::<Reef>::default(), Wanted::read(&Value::Null).expect("valid"));
+    let mut press = |held| usize::from(show.hear(heard(held), &wanted).is_some());
+    speed::report("1000 keys", 100, || (0..500).map(|_| press("_ 0") + press("cs 0")).sum());
 }

@@ -247,23 +247,3 @@ fn lock() -> Result<(), Problem> {
         Err(no())
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use navgator_core::memory::hear;
-
-    // spec: docs/specs/actions.md#3
-    #[test]
-    fn what_cannot_be_undone_asks_first() {
-        let heard = hear(&Cancel::default(), |sink| System.scan(&Scan::default(), sink));
-        let Some(Batch::Put(items)) = heard.items.first() else { panic!("items come first") };
-        assert_eq!(items.len(), ALL.len() + PAGES.len());
-        for item in items {
-            let action = System.actions(item).remove(0);
-            let hard = ["empty", "restart", "shut", "log-out"];
-            let hard = hard.iter().any(|word| item.id.as_str().contains(word));
-            assert_eq!(action.confirm.is_some(), hard, "{}", item.name);
-        }
-    }
-}

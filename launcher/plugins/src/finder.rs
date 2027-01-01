@@ -7,7 +7,7 @@ mod crawl;
 mod index;
 mod keep;
 #[cfg(test)]
-mod speed;
+pub mod speed;
 
 use crate::{paths, picture_text, run, spotlight::last_used, tools::shelf};
 use navgator_core::{
@@ -659,65 +659,73 @@ impl Plugin for Finder {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::tests::acts;
 
-    // spec: docs/specs/files.md#4
+    // spec: docs/specs/files.md#1,4,5
     #[test]
-    fn a_search_becomes_a_question_for_spotlight() {
-        let wanted = Wanted::of("tide \"at noon\" ext:pdf kind:file !moon");
-        assert_eq!(wanted.words, ["tide"]);
-        assert_eq!(wanted.inside, ["at noon"]);
-        assert_eq!(wanted.ends, ["pdf"]);
-        let query = wanted.query(false);
-        assert!(query.starts_with("kMDItemFSName == \"*tide*\"cd && ("), "{query}");
-        assert!(query.contains("kMDItemTextContent == \"at noon\"cd"), "{query}");
-        assert!(!query.contains("moon"), "{query}");
+    fn a_search_becomes_a_question_and_what_tools_make_is_no_answer() {
+        let wanted = Wanted::of("ti*de \"at noon\" ext:pdf kind:file !moon");
+        assert_eq!(
+            wanted.query(true),
+            "kMDItemFSName == \"*ti\\*de*\"cd && (kMDItemFSName == \"*at noon*\"cd || \
+             kMDItemTextContent == \"at noon\"cd) && (kMDItemFSName == \"*.pdf\"c) && \
+             kMDItemLastUsedDate >= $time.iso(2001-01-01T00:00:00Z)"
+        );
+        assert_eq!(quoted("a\" || x == \"*"), "a\\\" || x == \\\"\\*", "no way out of it");
         assert!(Wanted::of("in:apps kind:file").is_empty());
-    }
-
-    // spec: docs/specs/files.md#5
-    #[test]
-    fn a_name_cannot_leave_its_quotes() {
-        assert_eq!(quoted("a\" || x == \"*"), "a\\\" || x == \\\"\\*");
-    }
-
-    // spec: docs/specs/files.md#1
-    #[test]
-    fn what_tools_make_is_no_answer() {
-        let at = |text: &str| paths::home().join(text);
-        for path in ["a/node_modules/tide.js", "x/.git/tide", "Library/tide", ".tide", "T.app/tide"]
-        {
-            assert!(is_dull(&at(path)), "{path}");
-        }
-        for path in ["Documents/tide.pdf", "Tide.app", "code/library/tide"] {
-            assert!(!is_dull(&at(path)), "{path}");
+        for (path, dull) in [
+            ("a/node_modules/tide.js", true),
+            ("x/.git/tide", true),
+            (".tide", true),
+            ("T.app/tide", true),
+            ("Tide.app", false),
+            ("code/library/tide", false),
+        ] {
+            assert_eq!(is_dull(&paths::home().join(path)), dull, "{path}");
         }
     }
 
-    // spec: docs/specs/files.md#2
+    // spec: docs/specs/files.md#2,3,10,13
     #[test]
-    fn a_better_name_comes_first() {
-        let fit = |name: &str| super::fit(&name.to_lowercase(), &["tide".to_string()]);
-        assert!(fit("Tide.pdf") > fit("tides.pdf"));
-        assert!(fit("tides.pdf") > fit("high-tide.pdf"));
-        assert!(fit("high-tide.pdf") > fit("untidested.pdf"));
-        assert_eq!(fit("moon.pdf"), 0);
-    }
-
-    // spec: docs/specs/files.md#13
-    #[test]
-    fn enter_does_what_the_user_wants() {
-        let folder = tempfile::tempdir().expect("a folder");
-        let path = folder.path().join("tide.pdf");
-        fs::write(&path, "x").expect("written");
-        let item = item(&path, None, &fs::metadata(&path).expect("there"));
+    fn a_word_finds_files_and_enter_does_what_the_user_wants() {
+        // The usual name begins with a dot, and nothing in there is an answer.
+        let folder = tempfile::Builder::new().prefix("reef").tempdir().expect("a folder");
+        let top = paths::real(folder.path()).join("home");
+        for (at, (path, text)) in (0..).zip([
+            ("a/Tide.pdf", "22"),
+            ("a/tides.pdf", "1"),
+            ("a/high-tide.txt", "333"),
+            ("a/untidested.pdf", "4444"),
+            ("one/reef/lamp.rs", "the same"),
+            ("two/reef/lamp.rs", "the same"),
+        ]) {
+            fs::create_dir_all(top.join(path).parent().expect("a folder")).expect("made");
+            fs::write(top.join(path), text).expect("written");
+            // The better name is the older file.
+            let file = fs::File::options().write(true).open(top.join(path)).expect("ours");
+            let age = Duration::from_secs(600 - 60 * at);
+            file.set_modified(std::time::SystemTime::now() - age).expect("a date");
+        }
+        let list = Keeper::new(folder.path().join("list"), &top);
+        list.refresh();
+        let find = |text: &str| search(text, Some(&list), &Cancel::default()).expect("it works");
+        for (text, names) in [
+            ("tide", "Tide.pdf tides.pdf high-tide.txt untidested.pdf"),
+            ("tide ext:txt", "high-tide.txt"),
+            ("reef lamp", "lamp.rs"),
+            ("moon", ""),
+        ] {
+            let found = find(text).into_iter().map(|item| item.name).collect::<Vec<_>>();
+            assert_eq!(found.join(" "), names, "{text}");
+        }
+        assert!(find("lamp")[0].about.as_ref().is_some_and(|about| about.contains("1 more")));
+        fs::remove_file(top.join("a/Tide.pdf")).expect("gone");
+        let item = find("tide").remove(0);
+        assert_eq!(item.name, "tides.pdf");
         let finder = Finder::new(folder.path());
-        let first = |finder: &Finder| {
-            let actions = finder.actions(&item);
-            actions.into_iter().max_by_key(|one| one.rank).expect("one").id
-        };
-        assert_eq!(first(&finder), "open");
+        assert_eq!(acts(&finder, &item), "open paste copy");
         finder.configure(&json!({ "enter": "paste" })).expect("good settings");
-        assert_eq!(first(&finder), "paste");
+        assert_eq!(acts(&finder, &item), "paste open copy");
         assert!(finder.configure(&json!({ "enter": "dance" })).is_err());
     }
 }

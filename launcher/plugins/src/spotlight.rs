@@ -42,13 +42,15 @@ pub(crate) fn last_used(paths: &[PathBuf], cancel: &Cancel) -> Vec<Option<i64>> 
 
 #[cfg(test)]
 mod tests {
-    use super::*;
-
     #[test]
     fn times_of_spotlight() {
-        assert_eq!(time("1970-01-01 00:00:00 +0000"), Some(0));
-        assert_eq!(time("2024-02-29 12:00:01 +0000"), Some(1_709_208_001));
-        assert_eq!(time("2026-12-28 14:51:47 +0000"), Some(1_798_469_507));
-        assert_eq!(time("(null)"), None);
+        for (text, time) in [
+            ("1970-01-01 00:00:00 +0000", Some(0)),
+            ("2024-02-29 12:00:01 +0000", Some(1_709_208_001)),
+            ("2026-12-28T14:51:47Z", Some(1_798_469_507)),
+            ("(null)", None),
+        ] {
+            assert_eq!(super::time(text), time);
+        }
     }
 }

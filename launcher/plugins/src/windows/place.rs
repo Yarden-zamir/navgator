@@ -139,87 +139,86 @@ pub fn place(what: Move, window: Frame, screens: &[Frame], gap: f64, step: usize
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::{dice::cases, tests::table};
 
     const SCREENS: [Frame; 2] =
         [Frame::new(0., 25., 1200., 900.), Frame::new(1200., 0., 2400., 1200.)];
-    const WINDOW: Frame = Frame::new(100., 100., 600., 450.);
 
-    fn put(what: Move, window: Frame, step: usize) -> Frame {
-        place(what, window, &SCREENS, 0., step).unwrap()
-    }
+    const COMMANDS: &[Move] = &[
+        Move::Half(Side::Left),
+        Move::Half(Side::Right),
+        Move::Half(Side::Top),
+        Move::Half(Side::Bottom),
+        Move::Part([4, 8, 6, 12]),
+        Move::Part([0, 12, 0, 12]),
+        Move::Reasonable,
+        Move::Center,
+        Move::Larger,
+        Move::Smaller,
+        Move::Screen(1),
+        Move::Screen(-1),
+    ];
 
-    // spec: docs/specs/other-apps.md#4
+    // spec: docs/specs/other-apps.md#3,4,5
     #[test]
-    fn halves_change_their_size_with_each_press() {
-        let left = |step| put(Move::Half(Side::Left), WINDOW, step);
-        assert_eq!(left(0), Frame::new(0., 25., 600., 900.));
-        assert_eq!((left(1).w, left(2).w, left(3).w), (400., 800., 600.));
-        let right = put(Move::Half(Side::Right), WINDOW, 1);
-        assert_eq!(right, Frame::new(800., 25., 400., 900.));
-        let bottom = put(Move::Half(Side::Bottom), WINDOW, 0);
-        assert_eq!(bottom, Frame::new(0., 475., 1200., 450.));
-    }
-
-    // spec: docs/specs/other-apps.md#3
-    #[test]
-    fn a_window_stays_on_the_screen_that_has_most_of_it() {
-        let between = Frame::new(1100., 100., 600., 450.);
-        assert_eq!(screen_of(&between, &SCREENS), 1);
-        assert_eq!(put(Move::Part([0, 12, 0, 12]), between, 0), SCREENS[1]);
-        assert_eq!(put(Move::Part([0, 12, 0, 12]), WINDOW, 0), SCREENS[0]);
-        // One that is nowhere goes to the first or any other one.
-        let lost = Frame::new(-9_000., 0., 10., 10.);
-        assert!(place(Move::Center, lost, &SCREENS, 0., 0).is_some());
-    }
-
-    #[test]
-    fn a_reasonable_window_is_not_huge_on_a_huge_screen() {
-        let small = put(Move::Reasonable, WINDOW, 0);
-        assert_eq!(small, Frame::new(240., 205., 720., 540.));
-        let huge = put(Move::Reasonable, Frame::new(1300., 0., 600., 400.), 0);
-        assert_eq!((huge.w, huge.h), (1025., 720.));
-        assert_eq!(put(Move::Reasonable, small, 0), small, "again changes nothing");
-    }
-
-    // spec: docs/specs/other-apps.md#5
-    #[test]
-    fn the_next_screen_keeps_the_shares() {
-        let half = Frame::new(600., 25., 600., 900.);
-        let next = put(Move::Screen(1), half, 0);
-        assert_eq!(next, Frame::new(2400., 0., 1200., 1200.));
-        assert_eq!(put(Move::Screen(-1), next, 0), half);
-        assert_eq!(place(Move::Screen(1), WINDOW, &SCREENS[..1], 0., 0), None);
+    fn each_command_has_its_place() {
+        // The window, the gap, how often, the command, and where it is then.
+        for [window, gap, step, what, to] in table(
+            "
+            100 100 600 450 | 0 | 0 | Half(Left) | 0 25 600 900
+            100 100 600 450 | 0 | 1 | Half(Left) | 0 25 400 900
+            100 100 600 450 | 0 | 2 | Half(Left) | 0 25 800 900
+            100 100 600 450 | 0 | 3 | Half(Left) | 0 25 600 900
+            100 100 600 450 | 0 | 1 | Half(Right) | 800 25 400 900
+            100 100 600 450 | 0 | 0 | Half(Top) | 0 25 1200 450
+            100 100 600 450 | 0 | 0 | Half(Bottom) | 0 475 1200 450
+            100 100 600 450 | 10 | 0 | Half(Left) | 10 35 585 880
+            100 100 600 450 | 10 | 0 | Half(Right) | 605 35 585 880
+            100 100 600 450 | 0 | 0 | Part([4, 8, 6, 12]) | 400 475 400 450
+            100 100 600 450 | 0 | 0 | Part([0, 12, 0, 12]) | 0 25 1200 900
+            1100 100 600 450 | 0 | 0 | Part([0, 12, 0, 12]) | 1200 0 2400 1200
+            100 100 600 450 | 0 | 0 | Reasonable | 240 205 720 540
+            1100 100 600 450 | 0 | 0 | Reasonable | 1888 240 1025 720
+            100 100 600 450 | 0 | 0 | Center | 300 250 600 450
+            100 100 600 450 | 0 | 0 | Larger | 70 78 660 495
+            100 100 600 450 | 0 | 0 | Smaller | 130 123 540 405
+            600 25 600 900 | 0 | 0 | Screen(1) | 2400 0 1200 1200
+            2400 0 1200 1200 | 0 | 0 | Screen(-1) | 600 25 600 900
+            ",
+        ) {
+            let frame = |text: &str| {
+                let mut numbers = text.split(' ').map(|one| one.parse().unwrap());
+                let mut next = || numbers.next().unwrap();
+                Frame::new(next(), next(), next(), next())
+            };
+            let all = COMMANDS.iter().find(|one| format!("{one:?}") == what);
+            let gap = gap.parse().unwrap();
+            let put = place(*all.expect(what), frame(window), &SCREENS, gap, step.parse().unwrap());
+            assert!(put.unwrap().is_near(&frame(to)), "{what}, {step}: {put:?}");
+        }
+        let window = Frame::new(100., 100., 600., 450.);
+        assert_eq!(place(Move::Screen(1), window, &SCREENS[..1], 0., 0), None);
     }
 
     // spec: docs/specs/other-apps.md#4
     #[test]
     fn a_window_never_leaves_its_screen_or_gets_lost() {
-        let all = [
-            Move::Larger,
-            Move::Smaller,
-            Move::Center,
-            Move::Reasonable,
-            Move::Part([0, 4, 0, 12]),
-            Move::Half(Side::Top),
-        ];
-        let windows = [WINDOW, Frame::new(0., 25., 1200., 900.), Frame::new(1190., 920., 5., 5.)];
-        for (what, window, gap) in
-            all.iter().flat_map(|what| windows.iter().map(move |window| (*what, *window, 10.)))
-        {
-            let new = place(what, window, &SCREENS[..1], gap, 0).unwrap();
-            let screen = SCREENS[0];
-            assert!(new.w >= 1. && new.h >= 1., "{what:?} {new:?}");
-            assert!(new.x >= screen.x && new.y >= screen.y, "{what:?} {new:?}");
+        cases(2_000, |dice| {
+            let mut number = |from: f64, to: usize| from + dice.roll(to) as f64;
+            let window = Frame::new(
+                number(-500., 4_000),
+                number(-500., 1_300),
+                number(5., 3_000),
+                number(5., 2_000),
+            );
+            let gap = number(0., 30);
+            let what = *dice.pick(COMMANDS);
+            let at = screen_of(&window, &SCREENS);
+            let screen = SCREENS[if matches!(what, Move::Screen(_)) { 1 - at } else { at }];
+            let new = place(what, window, &SCREENS, gap, dice.roll(5)).unwrap();
+            assert!(new.w >= 1. && new.h >= 1. && new.x >= screen.x && new.y >= screen.y);
             assert!(new.x + new.w <= screen.x + screen.w + 0.5, "{what:?} {new:?}");
             assert!(new.y + new.h <= screen.y + screen.h + 0.5, "{what:?} {new:?}");
-        }
-    }
-
-    #[test]
-    fn a_gap_is_the_same_everywhere() {
-        let put = |side| place(Move::Half(side), WINDOW, &SCREENS[..1], 10., 0).unwrap();
-        let (left, right) = (put(Side::Left), put(Side::Right));
-        assert_eq!((left.x, right.x - (left.x + left.w)), (10., 10.));
-        assert_eq!(right.x + right.w, 1190.);
+        });
     }
 }

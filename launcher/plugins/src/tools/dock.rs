@@ -20,8 +20,8 @@ use navgator_core::{
 use objc2_app_kit::NSRunningApplication;
 use objc2_foundation::NSString;
 use schemars::JsonSchema;
-use serde::{Deserialize, Serialize};
-use serde_json::{json, Value};
+use serde::Deserialize;
+use serde_json::Value;
 use std::{
     ops::RangeInclusive,
     path::Path,
@@ -43,7 +43,7 @@ const PATIENCE: Duration = Duration::from_millis(250);
 /// What dockctl takes. With anything else it would not switch at all.
 const TIMES: RangeInclusive<u32> = 50..=60_000;
 
-#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[derive(Clone, Copy, Debug, PartialEq, Deserialize, JsonSchema)]
 #[serde(rename_all = "kebab-case")]
 enum Theme {
     /// A dark pill with a blue glow.
@@ -52,6 +52,16 @@ enum Theme {
     SlotStrip,
     /// Yellow and black, with a hard shadow.
     NeoBrutalist,
+}
+
+impl Theme {
+    fn word(self) -> &'static str {
+        match self {
+            Self::GlassPill => "glass-pill",
+            Self::SlotStrip => "slot-strip",
+            Self::NeoBrutalist => "neo-brutalist",
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Deserialize, JsonSchema)]
@@ -107,7 +117,7 @@ impl Settings {
                 say("--theme", "custom".to_string());
                 say("--custom-css", css.to_string_lossy().into_owned());
             }
-            (None, Some(theme)) => say("--theme", json!(theme).as_str().unwrap_or_default().into()),
+            (None, Some(theme)) => say("--theme", theme.word().to_string()),
             (None, None) => {}
         }
         if let Some(time) = self.duration {
@@ -286,89 +296,74 @@ impl Dock {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::tests::table;
 
-    // spec: docs/specs/other-apps.md#11
+    // spec: docs/specs/other-apps.md#11,12
     #[test]
     fn dockctl_hears_only_what_the_user_said() {
-        let args =
-            |settings: Value| Settings::read(&settings).expect("valid").args(3, None).join(" ");
-        assert_eq!(args(Value::Null), "switch 3");
-        assert_eq!(args(json!({ "popup": true })), "switch 3");
-        assert_eq!(args(json!({ "popup": false, "theme": "slot-strip" })), "switch 3 --no-hud");
-        for theme in ["glass-pill", "slot-strip", "neo-brutalist"] {
-            assert_eq!(args(json!({ "theme": theme })), format!("switch 3 --theme {theme}"));
-        }
-        assert_eq!(
-            args(json!({ "theme": "neo-brutalist", "duration": 550 })),
-            "switch 3 --theme neo-brutalist --duration 550"
-        );
-        assert_eq!(
-            args(json!({ "theme": "slot-strip", "css": "/tide/dock.css" })),
-            "switch 3 --theme custom --custom-css /tide/dock.css"
-        );
-    }
-
-    // spec: docs/specs/other-apps.md#12
-    #[test]
-    fn a_mistake_is_said_and_the_key_still_works() {
         let dock = Dock::default();
-        for (wrong, word) in [
-            (json!({ "duration": 5 }), "from 50 to 60000"),
-            (json!({ "duration": 60_001 }), "from 50 to 60000"),
-            (json!({ "css": "dock.css" }), "must start with"),
-            (json!({ "theme": "tide" }), "tide"),
-            (json!({ "colour": "red" }), "colour"),
-        ] {
-            let problem = dock.configure(&wrong).expect_err("a mistake");
-            assert!(problem.to_string().contains(word), "{problem}");
-            assert_eq!(dock.settings.held().args(3, None), ["switch", "3"]);
+        for [settings, args] in table(
+            r#"
+            {"popup": true} |
+            {"popup": false, "theme": "slot-strip"} | --no-hud
+            {"theme": "glass-pill"} | --theme glass-pill
+            {"theme": "neo-brutalist", "duration": 550} | --theme neo-brutalist --duration 550
+            {"theme": "slot-strip", "css": "/a.css"} | --theme custom --custom-css /a.css
+            {"duration": 49} | ! from 50 to 60000
+            {"duration": 60001} | ! from 50 to 60000
+            {"css": "dock.css"} | ! must start with
+            {"theme": "tide"} | ! tide
+            "#,
+        ) {
+            // With `!`, a mistake is said, and the key still works.
+            let result = dock.configure(&serde_json::from_str(settings).expect("JSON"));
+            let (args, wrong) = args.split_once("! ").unwrap_or((args, ""));
+            let asked = dock.settings.held().args(3, None).join(" ");
+            assert_eq!(asked, format!("switch 3 {args}").trim());
+            let said = result.err().map(|problem| problem.to_string()).unwrap_or_default();
+            assert!(
+                said.is_empty() == wrong.is_empty() && said.contains(wrong),
+                "{settings}: {said}"
+            );
         }
     }
-    fn apps(names: &[&str]) -> Vec<String> {
-        names.iter().map(|name| format!("/Applications/{name}.app")).collect()
-    }
 
-    // spec: docs/specs/other-apps.md#13
+    // spec: docs/specs/other-apps.md#13,14
     #[test]
     fn a_key_goes_to_what_the_dock_shows_now() {
-        let seen = || Some(apps(&["Finder", "Acorn", "Ferry"]));
-        let ferry = app_at(3, seen(), false).expect("it runs").expect("a path");
-        let args = Settings::default().args(3, Some(&ferry));
-        assert_eq!(args, ["switch", "3", "--app", "/Applications/Ferry.app"]);
-        let empty = app_at(9, seen(), false).expect_err("nothing");
-        assert_eq!(empty.to_string(), "Nothing is at place 9 of the Dock");
-        assert!(app_at(0, seen(), false).is_err());
-        assert_eq!(app_at(2, None, true).expect("dockctl knows it"), None);
-        assert!(app_at(9, None, false).is_err(), "nobody can say what is there");
-    }
-
-    // spec: docs/specs/other-apps.md#14
-    #[test]
-    fn ten_places_always_exist() {
-        let slots = [("Finder", 1), ("Acorn", 2)];
-        let slots = slots.map(|(name, slot)| Slot { slot, name: name.to_string(), path: None });
-        let about = |items: &[Item], at: usize| items[at].about.clone().expect("a word");
-        let alone = items(&slots, None);
-        assert_eq!((alone.len(), alone[9].id.as_str()), (10, "dock:10"));
-        assert_eq!(
-            (about(&alone, 1), about(&alone, 2)),
-            ("Acorn".into(), "Nothing is there now".into())
-        );
-        let seen = items(&slots, Some(&apps(&["Finder", "Acorn", "Ferry"])));
-        assert_eq!(about(&seen, 2), "Ferry");
-        assert!(seen[1].is(PINNED) && !seen[2].is(PINNED));
-        let names = (0..12).map(|at| format!("Reef {at}")).collect::<Vec<_>>();
-        let names = names.iter().map(String::as_str).collect::<Vec<_>>();
-        assert_eq!(items(&slots, Some(&apps(&names))).len(), 12);
-    }
-
-    #[test]
-    #[ignore = "it asks the Dock of this Mac: cargo test --release -- speed_of_the_real_dock"]
-    fn speed_of_the_real_dock() {
-        for _ in 0..10 {
-            let start = Instant::now();
-            let count = places().map(|all| all.len());
-            println!("{count:?} places in {:?}", start.elapsed());
+        let app = |name: &str| format!("/Applications/{name}.app");
+        let seen =
+            |count| Some((1..=count).map(|at| app(&format!("Reef {at}"))).collect::<Vec<_>>());
+        for (place, seen, pinned, goes) in [
+            (3, seen(3), false, Ok(Some(app("Reef 3")))),
+            (9, seen(3), false, Err("Nothing is at place 9 of the Dock".to_string())),
+            (0, seen(3), false, Err("Nothing is at place 0 of the Dock".to_string())),
+            (2, None, true, Ok(None)),
+        ] {
+            assert_eq!(app_at(place, seen, pinned).map_err(|problem| problem.to_string()), goes);
         }
+        assert!(app_at(9, None, false).is_err(), "nobody can say what is there");
+        let args = Settings::default().args(3, Some(&app("Ferry")));
+        assert_eq!(args[2..], ["--app", "/Applications/Ferry.app"]);
+
+        let slots = ["Finder", "Acorn"].iter().zip(1..);
+        let slots = slots.map(|(name, slot)| Slot { slot, name: name.to_string(), path: None });
+        let slots = slots.collect::<Vec<_>>();
+        for (seen, count, second, third) in [
+            (None, 10, "Acorn", "Nothing is there now"),
+            (seen(3), 10, "Reef 2", "Reef 3"),
+            (seen(12), 12, "Reef 2", "Reef 3"),
+        ] {
+            let items = items(&slots, seen.as_deref());
+            let about = |at: usize| items[at].about.as_deref().expect("a word");
+            assert_eq!((items.len(), about(1), about(2)), (count, second, third));
+            assert!(items[1].is(PINNED) && !items[2].is(PINNED));
+        }
+    }
+
+    #[test]
+    #[ignore = "it asks the Dock of this Mac"]
+    fn speed_of_the_real_dock() {
+        crate::finder::speed::report("the Dock", 10, || places().map_or(0, |all| all.len()));
     }
 }

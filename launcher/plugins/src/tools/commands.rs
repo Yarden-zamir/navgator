@@ -185,36 +185,49 @@ impl Plugin for Commands {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::tests::{brings, runs};
     use serde_json::json;
-
-    fn commands() -> Commands {
-        let commands = Commands::default();
-        let list = json!({ "list": [
-            { "name": "VPN on", "run": "vpn up" },
-            { "name": "Moon", "open": "https://moon.example/?q={query}", "key": "m" },
-            { "name": "Say", "run": "say {query}" },
-        ]});
-        commands.configure(&list).expect("valid");
-        commands
-    }
 
     // spec: docs/specs/forms.md#7
     // spec: docs/specs/strangers.md#7
     #[test]
     fn typed_text_stays_one_word() {
-        let commands = commands();
-        let items = commands.find("m high tide & more");
-        assert_eq!(items.len(), 1, "a program waits for its name");
-        assert_eq!((items[0].name.as_str(), items[0].tier), ("Moon", Tier::Here));
-        assert_eq!(items[0].about.as_deref(), Some("high tide & more"));
-        let effect = |item: &Item| {
-            commands.own(item).expect("known").effect(item.fact("query").expect("typed"))
+        let commands = Commands::default();
+        let list = json!({ "list": [
+            { "name": "VPN on", "run": "vpn up", "confirm": "Now?" },
+            { "name": "Moon", "open": "https://moon.example/?q={query}", "key": "m" },
+            { "name": "Say", "run": "say {query}", "terminal": true },
+        ]});
+        commands.configure(&list).expect("valid");
+        let does = |items: Vec<Item>| {
+            let one = |item: &Item| match runs(&commands, Some(item), "run").expect("known").then {
+                Some(Effect::OpenUrl(url)) => url,
+                Some(Effect::Launch { args, .. }) => args[1].clone(),
+                Some(Effect::Terminal { args, .. }) => format!("terminal {}", args[1]),
+                other => panic!("{other:?}"),
+            };
+            items.iter().map(one).collect::<Vec<_>>()
         };
-        let open = Effect::OpenUrl("https://moon.example/?q=high+tide+%26+more".to_string());
-        assert_eq!(effect(&items[0]), Ok(open));
-        let say = commands.find("Say it's; rm -rf /").remove(1);
-        let Ok(Effect::Launch { args, .. }) = effect(&say) else { panic!("it runs") };
-        assert_eq!(args[1], r"say 'it'\''s; rm -rf /'");
+        for (text, found) in [
+            // A program waits for its name.
+            ("m high tide & more", &["https://moon.example/?q=high+tide+%26+more"][..]),
+            ("in:commands", &[]),
+            (
+                "Say it's; rm -rf /",
+                &[
+                    "https://moon.example/?q=Say+it%27s%3B+rm+-rf+%2F",
+                    r"terminal say 'it'\''s; rm -rf /'",
+                ],
+            ),
+        ] {
+            assert_eq!(does(brings(&commands, Some(text))), found, "{text}");
+        }
+        let moon = &brings(&commands, Some("m high tide"))[0];
+        assert_eq!((moon.tier, moon.about.as_deref()), (Tier::Here, Some("high tide")));
+        assert_eq!(brings(&commands, Some("tide"))[0].tier, Tier::Others);
+        let vpn = brings(&commands, None);
+        assert_eq!(commands.actions(&vpn[0])[0].confirm.as_deref(), Some("Now?"));
+        assert_eq!(does(vpn), ["vpn up"]);
         assert!(commands.configure(&json!({ "lits": [] })).is_err());
     }
 }

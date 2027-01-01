@@ -130,18 +130,28 @@ impl Plugin for Calculator {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::tests::{brings, table};
 
     #[test]
     fn a_sum_has_a_result_and_a_name_has_none() {
         let calculator = Calculator::default();
         let rates = "<Cube currency='USD' rate='1.25'/><Cube currency='GBP' rate='0.8'/>";
         *calculator.rates.held() = Some((Instant::now(), read(rates)));
-        let solve = |text: &str| calculator.solve(text, &Cancel::default());
-        assert_eq!(solve("12 * (3 + 4)").as_deref(), Some("84"));
-        assert_eq!(solve("5 ft to cm").as_deref(), Some("152.4 cm"));
-        assert_eq!(solve("10 EUR to USD").as_deref(), Some("12.5 USD"));
-        for text in ["2026", "2026-12-30", "mp4", "tide", "#12", "5 days", "v2.1.0"] {
-            assert_eq!(solve(text), None, "{text}");
+        for [text, result] in table(
+            "
+            12 * (3 + 4) | 84
+            5 ft to cm | 152.4 cm
+            10 EUR to USD | 12.5 USD
+            2026 |
+            2026-12-30 |
+            mp4 |
+            #12 |
+            5 days |
+            v2.1.0 |
+            ",
+        ) {
+            let found = brings(&calculator, Some(text)).into_iter().map(|item| item.name);
+            assert_eq!(found.collect::<String>(), result, "{text}");
         }
     }
 }

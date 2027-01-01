@@ -78,14 +78,16 @@ impl Plugin for Emoji {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use crate::tests::{brings, runs};
 
     #[test]
     fn a_name_finds_its_emoji() {
-        let first = |text: &str| search(text).first().map(|item| item.id.to_string());
-        assert_eq!(first("rocket").as_deref(), Some("emoji:🚀"));
-        assert_eq!(first("thumbs up").as_deref(), Some("emoji:👍"));
-        assert!(search("moon").len() <= FEW && search("in:emoji").len() == MANY);
-        assert!(search("qwxz").is_empty());
+        let find = |text: &str| brings(&super::Emoji, Some(text));
+        for (text, emoji) in [("rocket", "🚀"), ("thumbs up", "👍")] {
+            let done = runs(&super::Emoji, find(text).first(), "paste").expect("it works");
+            assert_eq!(done, super::paste(emoji, true).into());
+        }
+        assert!(find("moon").len() <= super::FEW && find("in:emoji").len() == super::MANY);
+        assert!(find("qwxz").is_empty());
     }
 }
