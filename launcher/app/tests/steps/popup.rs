@@ -210,7 +210,17 @@ pub fn tries(ui: &mut Ui) {
     own.keys("down down enter");
     own.shot("keys-form");
     assert_eq!(tried(), Style::default(), "it shows as soon as the form is open");
-    own.keys("down right");
+    // What the switch is for is missing at once, and the rest shows as a whole.
+    own.keys("down space");
+    assert_eq!(tried().most, 7);
+    // Any key counts as a value, also those that do something in a form.
+    own.keys(&["down"; 8].join(" "));
+    own.keys("enter escape enter cmd-k enter tab backspace down down");
+    own.text("calculat");
+    own.shot("keys-form-apps");
+    own.keys("enter");
+    own.shot("keys-form-lists");
+    own.keys("tab tab right");
     assert_eq!(tried().place, At::BottomRight);
     own.keys("down right right");
     assert_eq!(tried().size, 150);
@@ -219,7 +229,10 @@ pub fn tries(ui: &mut Ui) {
     own.shot("keys-form-changed");
     assert!(!host.config().plugins.contains_key("keys"), "nothing is saved yet");
     own.keys("enter");
-    let saved = serde_json::json!({ "place": "bottom-right", "size": 150, "offset": 10 });
+    let saved = serde_json::json!({
+        "shortcuts": false, "never": ["escape", "cmd+k"], "not_in": ["Calculator"],
+        "place": "bottom-right", "size": 150, "offset": 10
+    });
     assert_eq!(host.config().plugins["keys"], saved);
     ui.fresh();
 }

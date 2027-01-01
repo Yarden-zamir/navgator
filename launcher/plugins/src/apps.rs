@@ -3,7 +3,7 @@
 use crate::{address, bundles::find};
 use navgator_core::{
     item::{Icon, Item},
-    plugin::{self, Action, Effect, Info, Look, Outcome, Plugin, Sink, Step, Values},
+    plugin::{self, Action, Effect, Info, Look, Outcome, Plugin, Sink, Step, Suggestion, Values},
     problem::Problem,
     sync::Held,
     world::{Place, World},
@@ -363,10 +363,13 @@ fn effect(item: &Item, action: &str, apps: &[Found]) -> Result<Effect, Problem> 
 
 impl Plugin for Apps {
     fn info(&self) -> Info {
-        let names = |about: &str| {
+        let names = |title: &str, about: &str| {
             json!({
                 "type": "array",
                 "items": { "type": "string" },
+                "default": [],
+                "suggest": true,
+                "title": title,
                 "description": about,
             })
         };
@@ -378,8 +381,8 @@ impl Plugin for Apps {
             settings: Some(json!({
                 "type": "object",
                 "properties": {
-                    "first": names("Apps that come first, by name, such as \"Zed\". Any app that opens a folder works (open -a)."),
-                    "hide": names("Apps to leave out, by name."),
+                    "first": names("Apps that come first", "In this order. Any app that opens a folder works (open -a)."),
+                    "hide": names("Apps to leave out", "They get no action here."),
                 },
             })),
             ..Info::default()
@@ -401,6 +404,24 @@ impl Plugin for Apps {
 
     fn actions(&self, item: &Item) -> Vec<Action> {
         actions(item, &self.apps())
+    }
+
+    fn suggest(
+        &self,
+        _: Option<&Item>,
+        _: &str,
+        field: &str,
+        values: &Values,
+        sink: Sink<Vec<Suggestion>>,
+    ) {
+        let typed = values.get(field).map(String::as_str).unwrap_or_default();
+        let mut all = crate::installed::named(typed);
+        if field == "hide" {
+            // Nothing is gained by the others: they have no action anyway.
+            let known = self.state.held().apps.clone();
+            all.retain(|one| known.iter().any(|app| app.is(&one.value)));
+        }
+        sink.end(Ok(all));
     }
 
     fn look(&self, _: &Item) -> Option<Look> {

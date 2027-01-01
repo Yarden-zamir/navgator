@@ -67,6 +67,8 @@ fn word(value: &Value) -> String {
 /// How a value reads in the text field of this shape.
 fn shown(shape: &Shape, value: &Value) -> String {
     match (shape, value) {
+        // They stand above the text, which only finds more of them.
+        (Shape::Picked, _) => String::new(),
         (Shape::Words, Value::Array(_)) => join_words(&texts(value)),
         (_, Value::Array(_)) => join_list(&texts(value)),
         _ => word(value),
@@ -88,6 +90,8 @@ impl Field {
     pub fn now(&self, cx: &App) -> Value {
         let text = self.text(cx);
         let value = match (&self.plan.shape, text.trim()) {
+            (Shape::Picked | Shape::Pressed, _) if self.value == json!([]) => Value::Null,
+            (Shape::Picked, _) => self.value.clone(),
             _ if self.input.is_none() => self.value.clone(),
             (_, "") => Value::Null,
             (Shape::Words, text) => json!(split_words(text)),
@@ -100,6 +104,15 @@ impl Field {
             return Value::Null;
         }
         value
+    }
+
+    /// Put one more into a list, and no one twice.
+    pub fn push(&mut self, one: String) {
+        let mut all = self.value.as_array().cloned().unwrap_or_default();
+        if !all.contains(&json!(one)) {
+            all.push(json!(one));
+        }
+        self.value = Value::Array(all);
     }
 
     /// As the text that an action gets.
@@ -214,12 +227,18 @@ impl Fields {
     ) {
         let given = given.get(&plan.key).cloned().unwrap_or(Value::Null);
         let empty = match shown(&plan.shape, &plan.default) {
+            _ if plan.shape == Shape::Picked => "Type to find more".into(),
             text if text.is_empty() => plan.empty.clone(),
             text => format!("{text}, if you leave it empty").into(),
         };
         let types = !matches!(
             plan.shape,
-            Shape::One(_) | Shape::Many(_) | Shape::Step { .. } | Shape::Keys | Shape::Press
+            Shape::One(_)
+                | Shape::Many(_)
+                | Shape::Step { .. }
+                | Shape::Keys
+                | Shape::Pressed
+                | Shape::Press
         );
         let input = match input {
             Some(input) => {
@@ -293,6 +312,22 @@ impl Fields {
             }
             _ => field.value = json!(text),
         }
+    }
+
+    /// Take a suggestion for the active field. One that ends with a space waits
+    /// for more, so it stays in the text.
+    pub fn take(&mut self, value: &str, window: &mut Window, cx: &mut App) {
+        let field = &mut self.all[self.active];
+        let whole = field.plan.shape == Shape::Picked && !value.ends_with(' ');
+        if whole {
+            field.push(value.to_string());
+        }
+        self.set_text(self.active, if whole { "" } else { value }, window, cx);
+    }
+
+    /// The active field got longer, so bring all of it into sight.
+    pub fn show_active(&self) {
+        self.follow.set(true);
     }
 
     pub fn fill(&mut self, values: &Values, window: &mut Window, cx: &mut App) {
@@ -393,7 +428,7 @@ impl Fields {
     pub fn enters(&self) -> Option<&'static str> {
         match self.field().map(|field| &field.plan.shape) {
             _ if self.suggestions.picked.is_some() => Some("Take it"),
-            Some(Shape::Keys) => Some("Record a key"),
+            Some(Shape::Keys | Shape::Pressed) => Some("Record a key"),
             Some(Shape::Press) => Some("Try it"),
             _ => None,
         }
@@ -409,19 +444,22 @@ impl Fields {
     }
 
     /// What a key does in a form. The same everywhere.
-    pub fn key(&mut self, command: Option<Command>, chord: &Chord) -> Did {
+    pub fn key(&mut self, command: Option<Command>, chord: &Chord, cx: &App) -> Did {
         let at = self.active;
         let picked = self.suggestions.picked;
         let Some(field) = self.all.get(at) else {
             return if command == Some(Command::Confirm) { Did::Submit } else { Did::Nothing };
         };
         let shape = &field.plan.shape;
-        let does = matches!(shape, Shape::Keys | Shape::Press);
+        let does = matches!(shape, Shape::Keys | Shape::Pressed | Shape::Press);
+        let finds = *shape == Shape::Picked && !field.text(cx).is_empty();
         match command {
             Some(Command::Confirm | Command::Accept) if picked.is_some() => {
                 return Did::Accept(picked.unwrap_or(0));
             }
             Some(Command::Confirm) if does => return Did::Press(at),
+            // The answer to what was typed is on its way, or there is none.
+            Some(Command::Confirm) if finds => return Did::Nothing,
             Some(Command::Confirm) => return Did::Submit,
             Some(Command::Accept) => return Did::Go(1),
             Some(Command::PreviousPane) => return Did::Go(-1),
@@ -437,14 +475,16 @@ impl Fields {
                 self.suggestions.step(by);
                 Did::Nothing
             }
+            "backspace"
+                if !finds && matches!(shape, Shape::Keys | Shape::Pressed | Shape::Picked) =>
+            {
+                let last = field.value.as_array().and_then(|all| all.len().checked_sub(1));
+                last.map_or(Did::Nothing, |last| Did::Drop(at, last))
+            }
             _ if field.input.is_some() => Did::Text,
             "left" | "right" => Did::Turn(at, by),
             "space" if does => Did::Press(at),
             "space" => Did::Next(at),
-            "backspace" if *shape == Shape::Keys => {
-                let last = field.value.as_array().and_then(|keys| keys.len().checked_sub(1));
-                last.map_or(Did::Nothing, |last| Did::Drop(at, last))
-            }
             // The keys of the app sleep while a form is open.
             _ => Did::Nothing,
         }

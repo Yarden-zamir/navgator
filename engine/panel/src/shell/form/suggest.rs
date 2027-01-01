@@ -45,13 +45,15 @@ impl Suggestions {
         self.cancel = cancel;
     }
 
-    pub fn hear(&mut self, turn: u64, mut all: Vec<Suggestion>) {
+    /// Whether this is the answer to the last question.
+    pub fn hear(&mut self, turn: u64, mut all: Vec<Suggestion>) -> bool {
         if turn == self.turn {
             all.truncate(MOST);
             self.all = all;
             self.picked = None;
             self.scroll.scroll_to_item(0);
         }
+        turn == self.turn
     }
 
     /// Up or down in the list. `false` at its ends, where the key goes on to

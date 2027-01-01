@@ -213,6 +213,7 @@ pub const STEPS: &[Step] = &[
     // spec: docs/specs/popup.md#4,15
     ("a popup over the panel changes nothing else", popup::over_the_panel),
     // spec: docs/specs/popup.md#14
+    // spec: docs/specs/forms.md#9
     ("the settings of a popup show at once", popup::tries),
     // spec: docs/specs/actions.md#15
     // spec: docs/specs/keys-on-screen.md#10

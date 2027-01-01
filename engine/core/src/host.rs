@@ -83,6 +83,8 @@ pub struct Host {
     shower: RwLock<Option<Shower>>,
     /// How the popup of each plugin looks.
     styles: RwLock<BTreeMap<String, Style>>,
+    /// The plugin whose popup the user tried last, and its own settings.
+    sampled: Mutex<Option<(String, serde_json::Value)>>,
     /// A rebuild is on its way, so more news needs no other one.
     building: AtomicBool,
     /// Held while a catalog is built, so that the last one is the newest.
@@ -134,6 +136,7 @@ impl Host {
                 listeners: RwLock::default(),
                 shower: RwLock::default(),
                 styles: RwLock::default(),
+                sampled: Mutex::default(),
                 building: AtomicBool::default(),
                 builds: Mutex::default(),
                 early: Mutex::default(),

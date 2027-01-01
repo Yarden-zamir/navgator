@@ -196,6 +196,8 @@ pub fn settings<T: Default + DeserializeOwned>(id: &str, value: &Value) -> Resul
 /// The `action` of [`Plugin::suggest`] for a field of a `[[sources]]` entry.
 /// The settings ask for the fields whose schema says `"suggest": true`.
 pub const SOURCE: &str = "source";
+/// The same for a field of `[plugins.<id>]`.
+pub const SETTINGS: &str = "settings";
 
 /// A look at one `[[sources]]` entry of the config.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]

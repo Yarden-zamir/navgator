@@ -125,6 +125,8 @@ impl Part {
                 match items.text("type").as_deref() {
                     _ if !items.values.is_empty() => Shape::Many(items.pairs()),
                     None | Some("string") if self.is("command") => Shape::Words,
+                    None | Some("string") if self.is("keys") => Shape::Pressed,
+                    None | Some("string") if self.is("suggest") => Shape::Picked,
                     None | Some("string") => Shape::List,
                     _ => return None,
                 }
@@ -247,7 +249,7 @@ mod tests {
         assert_eq!(plans[3].shape, Shape::Number, "it has no end");
     }
 
-    // spec: docs/specs/forms.md#6
+    // spec: docs/specs/forms.md#6,9
     #[test]
     fn a_schema_becomes_fields() {
         let layout = json!({ "$ref": "#/definitions/Layout" });
@@ -275,6 +277,8 @@ mod tests {
                 "name": { "type": "string" },
                 "numbers": { "type": "array", "items": { "type": "integer" } },
                 "path": { "type": "string", "title": "Folder", "suggest": true },
+                "pick": { "type": "array", "items": { "type": "string" }, "suggest": true },
+                "press": { "type": "array", "items": { "type": "string" }, "keys": true },
                 "run": { "type": "array", "items": { "type": "string" }, "command": true },
                 "size": { "enum": ["big", "not_big"] },
                 "table": { "type": "object" }
@@ -300,6 +304,8 @@ mod tests {
             ("loop", Some(Shape::Text)),
             ("many", Some(Shape::Many(pairs(&[clone, bare])))),
             ("maybe", Some(Shape::One(pairs(&[none, clone, bare])))),
+            ("pick", Some(Shape::Picked)),
+            ("press", Some(Shape::Pressed)),
             ("run", Some(Shape::Words)),
             ("size", Some(Shape::One(pairs(&[none, ("big", "Big"), ("not_big", "Not big")])))),
             // The page asks for the name itself, and no field can hold these.
