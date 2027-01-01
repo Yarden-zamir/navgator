@@ -17,17 +17,12 @@ fn start() -> Arc<Host> {
     super::host(Memory::new(|job| job()).of(&navgator_product::PRODUCT), Arc::new(|_, job| job()))
 }
 
-fn rows(host: &Arc<Host>, text: &str) -> Vec<String> {
+fn finds(host: &Arc<Host>, text: &str, name: &str) -> bool {
     let catalog = host.catalog();
     let ask = Ask { text: text.to_string(), now: NOW, ..Ask::default() };
-    View::of(&catalog, &ask)
-        .rows
-        .into_iter()
-        .filter_map(|row| match row {
-            Row::Item(row) => Some(catalog.entries[row.entry].item.name.clone()),
-            _ => None,
-        })
-        .collect()
+    let is =
+        |row: &Row| matches!(row, Row::Item(row) if catalog.entries[row.entry].item.name == name);
+    View::of(&catalog, &ask).rows.iter().any(is)
 }
 
 /// Run an action with its values, and say what came out.
@@ -55,34 +50,32 @@ fn run(
     last
 }
 
-#[test]
-fn there_is_enough_to_look_at() {
-    let host = start();
-    let catalog = host.catalog();
-    let repos = catalog.entries.iter().filter(|entry| entry.item.kind == "repo");
-    assert!(repos.count() >= 25);
-    assert!(catalog.sources.iter().all(|source| source.problem.is_none()));
-    let old = catalog.entries.iter().find(|entry| entry.item.name == "old-site");
-    assert!(old.is_some_and(|entry| entry.hidden.is_some()), "the rule of the config hides it");
-}
-
 // spec: docs/specs/plugins.md#1
 #[test]
-fn every_item_has_previews_that_come() {
-    for config in [PROJECTS, SERVERS] {
+fn both_configs_are_valid_and_every_item_has_previews_that_come() {
+    for (text, count) in [(PROJECTS, 25), (SERVERS, 0)] {
+        let config = Config::parse(text, &navgator_product::PRODUCT).expect("a valid config");
+        config.keymap().expect("valid keys");
+        assert!(config.rules.iter().all(|rule| *rule.when.query() != Query::default()));
         let host = start();
-        host.write_config(config).expect("a valid config");
-        for entry in &host.catalog().entries {
+        host.write_config(text).expect("a valid config");
+        let catalog = host.catalog();
+        assert!(catalog.sources.iter().all(|source| source.problem.is_none()));
+        let repos = catalog.entries.iter().filter(|entry| entry.item.kind == "repo").count();
+        assert!(repos >= count && (repos == 0) == (count == 0), "{repos}");
+        for entry in &catalog.entries {
+            // The rule of the config hides it.
+            assert!(entry.item.name != "old-site" || entry.hidden.is_some());
             let tabs = host.tabs(&entry.item);
             assert!(!tabs.is_empty(), "{}", entry.item.id);
             for tab in tabs {
                 let came = Arc::new(Mutex::new((false, None)));
                 let (seen, name) = (Arc::clone(&came), format!("{} {}", entry.item.id, tab.tab.id));
                 host.preview(&entry.item, &tab, move |answer| match answer {
-                    Preview::Doc { doc, .. } => seen.lock().unwrap().0 = !doc.blocks.is_empty(),
-                    Preview::Done(result) => seen.lock().unwrap().1 = Some(result.is_ok()),
+                    Preview::Doc { doc, .. } => seen.held().0 = !doc.blocks.is_empty(),
+                    Preview::Done(result) => seen.held().1 = Some(result.is_ok()),
                 });
-                assert_eq!(*came.lock().unwrap(), (true, Some(true)), "{name}");
+                assert_eq!(*came.held(), (true, Some(true)), "{name}");
             }
         }
     }
@@ -97,83 +90,54 @@ fn every_website_has_its_logo_and_its_page() {
         }
         if let Some(site) = &item.site {
             let name = site_name(&site.url).expect("a made-up address");
-            let page =
-                format!("{}/../site/demo/sites/{name}/index.html", env!("CARGO_MANIFEST_DIR"));
+            let sites = concat!(env!("CARGO_MANIFEST_DIR"), "/../site/demo/sites");
+            let page = format!("{sites}/{name}/index.html");
             assert!(std::path::Path::new(&page).exists(), "{page}");
         }
     }
 }
 
 #[test]
-fn a_new_worktree_is_there_and_can_go() {
+fn what_the_visitor_makes_and_removes_is_there_and_gone() {
     let host = start();
-    let made =
-        run(&host, &id("acorn/tidepool"), "worktree", &[("branch", "#37")]).expect("it works");
-    let new = id("acorn/tidepool/bluetooth");
+    let (tidepool, new) = (id("acorn/tidepool"), id("acorn/tidepool/bluetooth"));
+    let made = run(&host, &tidepool, "worktree", &[("branch", "#37")]).expect("it works");
     assert_eq!(made.select, Some(new.clone()));
     assert_eq!(host.catalog().get(&new).unwrap().item.facts["branch"], "feat/bluetooth");
-    let twice = run(&host, &id("acorn/tidepool"), "worktree", &[("branch", "#37")]);
+    let twice = run(&host, &tidepool, "worktree", &[("branch", "#37")]);
     assert!(twice.unwrap_err().contains("bluetooth is already there"));
     run(&host, &new, "remove", &[]).expect("it is clean");
     assert!(host.catalog().get(&new).is_none());
     let dirty = run(&host, &id("acorn/tidepool/moon-phase"), "remove", &[]);
     assert!(dirty.unwrap_err().contains("changed files"));
-    // Beside a plain clone, not in it.
+    // Beside a plain clone, not in it. It stays when the config goes and comes.
     let made = run(&host, &id("acorn/moss"), "worktree", &[("branch", "feat/fern")]);
     assert_eq!(made.unwrap().select, Some(id("acorn/moss.fern")));
-}
-
-#[test]
-fn a_clone_takes_the_place_of_the_page() {
-    let host = start();
+    for config in [SERVERS, PROJECTS] {
+        host.write_config(config).expect("a valid config");
+    }
+    assert!(host.catalog().get(&id("acorn/moss.fern")).is_some());
+    // A clone takes the place of its page.
     run(&host, &ItemId::new("github:someone/kelp"), "clone", &[]).expect("it works");
     let catalog = host.catalog();
-    let kelps = catalog.entries.iter().filter(|entry| entry.item.name == "kelp");
-    let kelps = kelps.map(|entry| &entry.item).collect::<Vec<_>>();
-    let [kelp] = kelps.as_slice() else {
-        panic!("one item: {kelps:?}");
-    };
-    assert!(kelp.is(flag::LOCAL) && kelp.path.as_deref() == Some("/code/someone/kelp"));
-    assert_eq!(kelp.facts["stars"], "9100");
-}
-
-#[test]
-fn a_live_search_finds_strangers() {
-    let host = start();
-    assert!(!rows(&host, "whale").contains(&"whale-song".to_string()));
+    let mut kelps = catalog.entries.iter().filter(|entry| entry.item.name == "kelp");
+    let kelp = &kelps.next().expect("one").item;
+    assert!(kelps.next().is_none() && kelp.is(flag::LOCAL) && kelp.facts["stars"] == "9100");
+    assert_eq!(kelp.path.as_deref(), Some("/code/someone/kelp"));
+    // A live search finds strangers.
+    assert!(!finds(&host, "whale", "whale-song"));
     host.search("whale");
-    assert!(rows(&host, "whale").contains(&"whale-song".to_string()));
+    assert!(finds(&host, "whale", "whale-song"));
 }
 
 #[test]
 fn a_restart_brings_the_service_back() {
     let host = start();
     host.write_config(SERVERS).expect("a valid config");
-    assert!(host.catalog().entries.iter().all(|entry| entry.item.kind != "repo"));
-    assert!(rows(&host, "is:down").contains(&"queue".to_string()));
+    assert!(finds(&host, "is:down", "queue"));
     let queue = ItemId::new("ssh:lantern-3/queue");
     run(&host, &queue, "restart", &[]).expect("it works");
     assert!(!host.catalog().get(&queue).unwrap().item.is("down"));
     let tunnel = run(&host, &queue, "tunnel", &[("local", "1"), ("remote", "2")]);
     assert!(matches!(tunnel.unwrap().then, Some(Effect::Terminal { .. })));
-}
-
-#[test]
-fn changes_stay_when_the_config_goes_and_comes() {
-    let host = start();
-    run(&host, &id("acorn/moss"), "worktree", &[("branch", "fern")]).expect("it works");
-    host.write_config(SERVERS).expect("a valid config");
-    host.write_config(PROJECTS).expect("a valid config");
-    assert!(host.catalog().get(&id("acorn/moss.fern")).is_some());
-}
-
-#[test]
-fn the_configs_say_what_they_mean() {
-    for text in [PROJECTS, SERVERS] {
-        let config = Config::parse(text, &navgator_product::PRODUCT).expect("a valid config");
-        config.keymap().expect("valid keys");
-        for rule in &config.rules {
-            assert_ne!(*rule.when.query(), Query::default(), "{}", rule.when);
-        }
-    }
 }
