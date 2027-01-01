@@ -19,7 +19,7 @@ pub fn stream(
     since: Option<u64>,
     hear: impl Fn(Vec<Event>) + Send + Sync + 'static,
 ) -> Option<Stream> {
-    Stream::new(folders, LATENCY, since, hear)
+    Stream::new(folders, LATENCY, since, move |events, _| hear(events))
 }
 
 /// A thread with a name.
