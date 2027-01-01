@@ -21,7 +21,7 @@ pub enum Spot {
 }
 
 /// What the page has beside the config.
-const NO_SETTING: [&str; 8] = [
+const NO_SETTING: [&str; 9] = [
     "app.login",
     "app.cache",
     "app.sites",
