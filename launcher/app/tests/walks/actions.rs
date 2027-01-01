@@ -104,8 +104,8 @@ pub const CHECKS: &[Check] = &[
         ("", "menu~', just test' menu!'just dev, just test' picks='Run the tests'"),
         ("escape cmd-k", "menu^'Open in the editor, just dev, just test'"),
         // A search for commands gets them too, and the user stays where they are.
-        ("escape cmd-shift-p 't' down", "on='Tokyo Night'"),
-        ("scripts:'just toast'", "has='just toast' on='Tokyo Night'"),
+        ("escape cmd-shift-p 't' down", "on=Themes"),
+        ("scripts:'just toast'", "has='just toast' on=Themes"),
     ]),
     // spec: docs/specs/actions.md#2
     // spec: docs/specs/previews.md#7
