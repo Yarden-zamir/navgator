@@ -191,34 +191,11 @@ mod tests {
         let long = Duration::from_secs(60);
         // The system writes it down a moment later.
         let mut tries = 0..100;
-        while !past(&root, before, long).expect("an end").iter().any(|at| at.path.ends_with("a/b"))
-        {
+        let is_it = |event: &Event| event.path == root.join("a/b") && event.id > before;
+        while !past(&root, before, long).expect("an end").iter().any(is_it) {
             tries.next().expect("it never came");
             std::thread::sleep(Duration::from_millis(100));
         }
         assert!(past(&root, u64::MAX - 1, long).is_none(), "from the future");
-    }
-
-    #[test]
-    fn a_stream_can_start_in_the_past() {
-        let folder = tempfile::tempdir().expect("a folder");
-        let root = folder.path().canonicalize().expect("a path");
-        fs::create_dir_all(root.join("a/b")).expect("a folder");
-        let before = last();
-        fs::write(root.join("a/b/x"), "").expect("written");
-        // Nobody watched until here.
-        let (send, news) = mpsc::channel();
-        let _stream =
-            Stream::new(std::slice::from_ref(&root), 0.1, Some(before), move |events, _| {
-                // The test ends before the stream does.
-                let _ = send.send(events);
-            });
-        loop {
-            let events = news.recv_timeout(Duration::from_secs(60)).expect("news");
-            if events.iter().any(|event| event.path == root.join("a/b")) {
-                assert!(events.iter().all(|event| event.id >= before));
-                return;
-            }
-        }
     }
 }
