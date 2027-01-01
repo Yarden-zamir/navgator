@@ -29,3 +29,4 @@ The config is one file that the user, the settings page, the command and a dotfi
 17. Enter on a plugin configures it, whoever made it. One without settings says so, and what it brings.
 18. "Remove" in the form of an entry has a key, which the button shows. It never belongs to the text of a field.
 19. `config check` warns about what loads and does nothing, such as a key, a theme or a plugin that does not exist. It never stops a config that works.
+20. The settings of a plugin have no "Save". A switch or a choice is written when it is made, and a text when the user rests or leaves it. A value that the plugin does not take is not written, and its field says why. "Discard" has a key and puts back what the form changed since it opened, as one more change that can be undone. It leaves alone what others wrote, and it is off while nothing changed. A new entry of a list keeps "Add", since half of one is none.

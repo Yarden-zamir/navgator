@@ -25,6 +25,7 @@ use serde_json::{json, Value};
 use std::{
     ops::{Deref, DerefMut},
     sync::{Arc, Mutex},
+    time::Duration,
 };
 
 const CONFIG: &str = r#"# Mine
@@ -95,7 +96,8 @@ impl Plugin for Harbor {
                     "run": {
                         "type": "array", "items": { "type": "string" },
                         "command": true, "description": "Such as tow {boat}"
-                    }
+                    },
+                    "crew": { "type": "integer", "minimum": 1, "maximum": 9 }
                 },
                 "definitions": { "Berth": { "oneOf": [
                     { "description": "At the shore.", "enum": ["pier"] },
@@ -103,6 +105,16 @@ impl Plugin for Harbor {
                 ] } }
             })),
             ..Info::default()
+        }
+    }
+
+    fn configure(&self, settings: &Value) -> Result<(), Problem> {
+        let first = settings["first"].as_array().into_iter().flatten();
+        let sunk = first.filter_map(Value::as_str).any(|boat| boat == "wreck");
+        if sunk {
+            Err(Problem::new("The wreck cannot come first"))
+        } else {
+            Ok(())
         }
     }
 
@@ -803,24 +815,57 @@ pub fn plugins(_: &mut Ui) {
     let harbor = page.row("plugin:harbor").expect("it is there");
     assert_eq!(harbor.value, "1 source · 2 previews · 1 action");
     page.shot("settings-plugins");
+    let set = |page: &Settings| page.config().plugins.get("harbor").cloned().unwrap_or_default();
     page.go("plugin:harbor", "enter");
-    page.text("gull, \"a, b\"");
-    page.keys("tab space");
     page.shot("settings-plugin");
+    page.keys("cmd-shift-backspace");
+    assert!(page.edits(), "nothing to discard, and nothing to remove");
+    // A text is saved when the user rests, and a choice at once.
+    page.text("gull, \"a, b\"");
+    page.wait(Duration::from_millis(700));
+    assert_eq!(set(&page), json!({ "first": ["gull", "a, b"] }));
+    page.keys("tab space");
+    assert_eq!(set(&page)["quiet"], true);
+    page.shot("settings-plugin-changed");
+    // What does not fit is not saved, and the field says why.
+    for (key, text, why) in [("crew", "12", "The most is 9"), ("first", "wreck", "cannot come")] {
+        page.field(key);
+        page.keys("cmd-a");
+        page.text(text);
+        page.keys("tab");
+        assert!(page.form(|form| form.fields.wrong.iter().any(|(_, text)| text.contains(why))));
+    }
+    page.shot("settings-plugin-wrong");
+    assert_eq!(set(&page), json!({ "first": ["gull", "a, b"], "quiet": true }));
     page.keys("enter");
-    let set = |page: &Settings| page.config().plugins.get("harbor").cloned();
-    assert_eq!(set(&page), Some(json!({ "first": ["gull", "a, b"], "quiet": true })));
-    page.keys("enter");
+    assert!(page.edits(), "the form stays for what is wrong");
+    // Discard is one change more, which can be undone too.
+    page.keys("cmd-shift-backspace");
+    assert_eq!(page.file(), CONFIG);
+    assert_eq!(page.form(|form| form.fields.wrong.len()), 0);
+    page.keys("enter cmd-z");
+    assert_eq!(set(&page)["quiet"], true);
+    page.keys("cmd-z");
+    assert_eq!(set(&page), json!({ "first": ["gull", "a, b"] }), "each change is a step");
+
+    page.go("plugin:harbor", "enter");
     page.field("berth");
     page.keys("right");
     page.fill("run", "tow --rope '3 m' {boat}");
     page.shot("settings-plugin-command");
-    page.keys("enter");
-    let harbor = set(&page).expect("it has settings");
+    // Also the last text, before the user rests.
+    page.keys("escape");
+    let harbor = set(&page);
     assert_eq!(harbor["berth"], "buoy", "a choice, also behind a reference");
     assert_eq!(harbor["run"], json!(["tow", "--rope", "3 m", "{boat}"]));
-    page.keys("enter cmd-a backspace tab space tab left tab cmd-a backspace enter");
-    assert_eq!(page.file(), CONFIG, "nothing is left behind");
+    // Another program changes it while the form is open. Discard leaves that.
+    page.keys("enter");
+    page.field("quiet");
+    page.keys("space");
+    let theirs = page.file().replace("berth = \"buoy\"", "berth = \"pier\"");
+    page.saved_elsewhere(&theirs, true);
+    page.keys("cmd-shift-backspace enter");
+    assert_eq!((&set(&page)["berth"], &set(&page)["quiet"]), (&json!("pier"), &Value::Null));
 
     page.go("add:plugin", "enter");
     page.text("Tide table");

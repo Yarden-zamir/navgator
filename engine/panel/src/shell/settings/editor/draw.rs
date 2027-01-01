@@ -48,7 +48,7 @@ impl Render for Editor {
             .children(about)
             .children(fields)
             .children(self.problem.as_ref().map(|one| problem_card(one, None, None, &ui)))
-            .children(self.has_buttons.then(|| self.buttons(&cx.entity())))
+            .children(self.has_buttons.then(|| self.buttons(&cx.entity(), cx)))
     }
 }
 
@@ -98,18 +98,30 @@ impl Editor {
 
     /// What ends the form. It stands below the fields, or in the footer of a dialog
     /// where it never scrolls away.
-    pub fn buttons(&self, editor: &Entity<Self>) -> Div {
+    pub fn buttons(&self, editor: &Entity<Self>, cx: &App) -> Div {
         let failed = self.trial.as_ref().is_some_and(|one| one.problem.is_some());
         let verb = match &self.edit {
             Edit::Lookup => None,
             Edit::Plugin(_) if self.fields.all.is_empty() => None,
+            Edit::Plugin(_) => Some("Done"),
             Edit::NewPlugin => Some("Make it"),
             Edit::New(..) if failed => Some("Add it anyway"),
             Edit::New(..) => Some("Add"),
             _ => Some("Save"),
         };
         let there = matches!(self.edit, Edit::Entry(..));
+        // What is saved already needs no way to cancel.
+        let at_once = matches!(self.edit, Edit::Plugin(_)) && verb.is_some();
         let (remove, close, save) = (editor.clone(), editor.clone(), editor.clone());
+        let discard = editor.clone();
+        let discard = Button::of(Command::RemoveEntry, Kind::Plain)
+            .within(IN_FORMS)
+            .icon(None)
+            .label("Discard")
+            .off(!self.can_discard(cx))
+            .on_click(move |_, window, cx| {
+                discard.update(cx, |editor, cx| editor.discard(window, cx));
+            });
         let remove = Button::of(Command::RemoveEntry, Kind::Plain)
             .within(IN_FORMS)
             .icon(None)
@@ -132,8 +144,9 @@ impl Editor {
             .flex_1()
             .gap(rems(0.5))
             .children(there.then_some(remove))
+            .children(at_once.then_some(discard))
             .child(div().flex_1())
-            .child(close)
+            .children((!at_once).then_some(close))
             .children(save)
     }
 }

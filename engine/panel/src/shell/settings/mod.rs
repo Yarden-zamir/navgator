@@ -210,9 +210,12 @@ impl Page {
     }
 
     /// Something changed outside of the page.
-    pub fn news(&mut self, plugins: bool, cx: &mut Context<Self>) {
+    pub fn news(&mut self, plugins: bool, window: &mut Window, cx: &mut Context<Self>) {
         if plugins {
             self.asked.plugins_changed();
+        }
+        if let Some(editor) = self.editor.clone() {
+            editor.update(cx, |editor, cx| editor.follow(window, cx));
         }
         self.refresh(cx);
     }

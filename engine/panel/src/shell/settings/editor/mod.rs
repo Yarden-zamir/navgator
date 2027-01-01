@@ -39,7 +39,10 @@ use navgator_core::{
     user,
 };
 use serde_json::{json, Map, Value};
-use std::{collections::BTreeMap, sync::Arc};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    sync::Arc,
+};
 
 /// What the form is for.
 #[derive(Clone, Debug, PartialEq)]
@@ -146,6 +149,12 @@ pub struct Editor {
     pub has_buttons: bool,
     /// The user pressed "Try it" once on something that asks first.
     sure: bool,
+    /// The settings of the plugin when the form opened, and as the form knows
+    /// them now.
+    began: Map<String, Value>,
+    known: Map<String, Value>,
+    /// The keys that the form changed.
+    wrote: BTreeSet<String>,
     pub(super) later: Later<Self>,
     pub(super) _wait: Option<Task<()>>,
 }
@@ -162,7 +171,12 @@ impl Editor {
         cx: &mut Context<Self>,
     ) -> Self {
         let (plans, old) = edit.form(&host, item.is_some());
-        let fields = Fields::new(plans, &old, scroll, window, cx);
+        // The page can go while a text waits to be written.
+        cx.on_release(|this, cx| this.write(cx)).detach();
+        let mut fields = Fields::new(plans, &old, scroll, window, cx);
+        if matches!(edit, Edit::Plugin(_)) {
+            fields.all_saved(cx);
+        }
         let keys = fields.all.iter().find(|field| field.plan.shape == Shape::Keys);
         let mut editor = Self {
             host,
@@ -180,6 +194,9 @@ impl Editor {
             matches: None,
             has_buttons: true,
             sure: false,
+            began: old.clone(),
+            known: old,
+            wrote: BTreeSet::new(),
             later: Later::new(cx),
             _wait: None,
         };
@@ -213,12 +230,14 @@ impl Editor {
             ) => return Took::No,
             (_, Some(Command::Back)) => {
                 if !self.fields.suggestions.leave() {
+                    self.write(cx);
                     cx.emit(EditorEvent::Closed);
                 }
             }
             (_, Some(Command::RemoveEntry)) if matches!(self.edit, Edit::Entry(..)) => {
                 self.remove(cx);
             }
+            (_, Some(Command::RemoveEntry)) if self.can_discard(cx) => self.discard(window, cx),
             // Nothing to fill in, so there is nothing to save.
             (_, Some(Command::Confirm)) if self.fields.all.is_empty() => {
                 cx.emit(EditorEvent::Closed);
@@ -326,11 +345,13 @@ impl Filled for Editor {
                 self.host.sample(id, &Value::Object(set));
             }
         }
+        self.write_soon(changed, cx);
         self.suggest(cx);
         cx.notify();
     }
 
     fn submit(&mut self, _: &mut Window, cx: &mut Context<Self>) {
+        self.write(cx);
         if self.fields.check(cx) {
             match self.save(cx) {
                 Ok(id) => cx.emit(EditorEvent::Saved(id)),

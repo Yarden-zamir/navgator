@@ -250,7 +250,7 @@ commands! {
     Leave "leave" "Hide the panel" "\u{f00d}" Always ["cmd+w"];
     Confirm "confirm" "Do it" "\u{f00c}" Form ["enter"];
     Accept "accept" "Take the suggestion" "\u{f054}" Form ["tab"];
-    RemoveEntry "remove-entry" "Remove this entry" "\u{f1f8}" Form ["cmd+shift+backspace"];
+    RemoveEntry "remove-entry" "Remove this entry, or discard the changes" "\u{f1f8}" Form ["cmd+shift+backspace"];
     MenuUp "menu-up" "Up" "\u{f062}" Menu ["up"];
     MenuDown "menu-down" "Down" "\u{f063}" Menu ["down"];
     MenuPick "menu-pick" "Choose" "\u{f00c}" Menu ["enter"];

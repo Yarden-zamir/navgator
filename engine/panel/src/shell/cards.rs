@@ -137,7 +137,7 @@ impl Shell {
                 .p(rems(0.9))
                 .child(editor.clone());
             let card = Dialog::new(title, 42.).note(open.title.clone()).child(page);
-            return card.footer(editor.read(cx).buttons(editor)).into_any_element();
+            return card.footer(editor.read(cx).buttons(editor, cx)).into_any_element();
         }
         let edit = ui.keymap.chord(Command::EditEntry).filter(|_| open.acting.is_some());
         let palette = ui.palette;

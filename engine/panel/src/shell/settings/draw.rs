@@ -364,7 +364,7 @@ impl Page {
             None => {}
         }
         if let Some(editor) = &self.editor {
-            let all = hinted_in(editor.read(cx)).into_iter();
+            let all = hinted_in(editor.read(cx), cx).into_iter();
             return all.map(|(command, label)| (command, label.into())).collect();
         }
         if self.picked.is_some() {
@@ -454,14 +454,16 @@ impl Page {
 }
 
 /// The keys that do something in the open form.
-fn hinted_in(editor: &super::Editor) -> Vec<(Command, &'static str)> {
+fn hinted_in(editor: &super::Editor, cx: &App) -> Vec<(Command, &'static str)> {
     let fields = &editor.fields;
     if fields.all.is_empty() {
         return vec![(Command::Back, "Done")];
     }
+    let at_once = matches!(editor.edit, Edit::Plugin(_));
     let done = match fields.enters() {
         _ if editor.edit == Edit::Lookup => "Do this",
         Some(other) => other,
+        None if at_once => "Done",
         None => "Save",
     };
     match &fields.asks {
@@ -469,6 +471,11 @@ fn hinted_in(editor: &super::Editor) -> Vec<(Command, &'static str)> {
         Some(Ask::Taken(_)) => Vec::new(),
         None if fields.suggestions.picked.is_some() => {
             vec![(Command::Confirm, done), (Command::Back, "Back to the text")]
+        }
+        None if at_once => {
+            let mut all = vec![(Command::Confirm, done), (Command::Accept, "Next field")];
+            all.extend(editor.can_discard(cx).then_some((Command::RemoveEntry, "Discard")));
+            all
         }
         None => vec![
             (Command::Confirm, done),

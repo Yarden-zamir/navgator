@@ -254,6 +254,7 @@ pub const STEPS: &[Step] = &[
     // spec: docs/specs/look.md#3
     ("a theme of the user is a file", settings::theme_files),
     // spec: docs/specs/plugins.md#3
+    // spec: docs/specs/settings.md#20
     ("plugins say what they bring and what is wrong", settings::plugins),
     // spec: docs/specs/list.md#14
     ("Enter adds the first source", settings::first_source),

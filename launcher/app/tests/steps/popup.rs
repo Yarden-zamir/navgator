@@ -191,7 +191,7 @@ pub fn speed() {
     report("a popup", times);
 }
 
-/// The settings of the keys show what each change does, before it is saved.
+/// The settings of the keys show what each change does.
 pub fn tries(ui: &mut Ui) {
     let config =
         "[look]\ntheme = \"neo-brutalism\"\nmode = \"dark\"\n[[sources]]\nplugin = \"keys\"\n";
@@ -217,8 +217,6 @@ pub fn tries(ui: &mut Ui) {
     own.keys("down right right");
     assert_eq!(tried().offset, Some(10));
     own.shot("keys-form-changed");
-    assert!(!host.config().plugins.contains_key("keys"), "nothing is saved yet");
-    own.keys("enter");
     let saved = serde_json::json!({ "place": "bottom-right", "size": 150, "offset": 10 });
     assert_eq!(host.config().plugins["keys"], saved);
     ui.fresh();
