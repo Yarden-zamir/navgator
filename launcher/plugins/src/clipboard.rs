@@ -6,7 +6,6 @@
 mod board;
 mod store;
 mod swatch;
-mod tinycast;
 mod what;
 
 use crate::{
@@ -23,8 +22,9 @@ use navgator_core::{
         Tab, Values,
     },
     problem::Problem,
+    secret::Secret,
     sync::Held,
-    world::{Place, World},
+    world::World,
 };
 use navgator_product::{flag, git, kind};
 use serde_json::{json, Value};
@@ -35,7 +35,7 @@ use std::{
     thread,
     time::{Duration, Instant},
 };
-use store::{Body, Clip, Limits, Shelf, Store};
+use store::{Body, Clip, Limits, Secrets, Shelf, Store};
 use what::What;
 
 pub const ID: &str = "clipboard";
@@ -58,6 +58,8 @@ pub struct Clipboard {
     base: OnceLock<Base>,
     names: Mutex<HashMap<String, Option<String>>>,
     texts: Arc<Texts>,
+    /// Tells other histories that what the clipboard has is a secret.
+    conceal: fn(&Secret) -> Result<bool, Problem>,
 }
 
 fn short(text: &str, most: usize) -> String {
@@ -123,6 +125,7 @@ impl Clipboard {
             shelf: Arc::new(shelf),
             base: OnceLock::new(),
             names: Mutex::default(),
+            conceal: navgator_mac::board::conceal,
         }
     }
 
@@ -280,7 +283,9 @@ impl Clipboard {
         });
         let note = match store.paused {
             true => "Paused: nothing new is kept until you go on.",
-            false => "It stays on this Mac. What a password manager marks as secret is never kept.",
+            false => {
+                "It stays on this Mac. What a password manager or you mark as secret is never kept."
+            }
         };
         Ok(Doc::of([
             Block::Facts { facts: facts.collect() },
@@ -359,7 +364,7 @@ impl Plugin for Clipboard {
             id: ID.to_string(),
             name: "Clipboard".to_string(),
             about: format!(
-                "What you copied, on this Mac only (NSPasteboard, asked every {} ms, kept in {}). What a password manager marks as secret (org.nspasteboard.ConcealedType) is never kept.",
+                "What you copied, on this Mac only (NSPasteboard, asked every {} ms, kept in {}). What a password manager marks as secret (org.nspasteboard.ConcealedType) is never kept, and what you mark is not kept again (a keyed fingerprint of 20 bits knows it).",
                 BEAT.as_millis(),
                 crate::paths::show(&self.shelf.folder)
             ),
@@ -414,10 +419,7 @@ impl Plugin for Clipboard {
                 };
                 let Ok(world) = shelf.world() else { return };
                 let kept = shelf.change(|store| {
-                    // Someone can have paused it since.
-                    if !store.paused {
-                        store.put(body, from, world.now());
-                    }
+                    store.put(body, from, world.now());
                     Ok(())
                 });
                 match kept {
@@ -434,12 +436,7 @@ impl Plugin for Clipboard {
     }
 
     fn scan(&self, _: &Scan, sink: Sink<Batch>) {
-        let result = self.shelf.world().and_then(|world| {
-            // Older versions had the colors in the cache.
-            let _ = std::fs::remove_dir_all(world.folder(Place::Cache).join(store::SWATCHES));
-            self.shelf.tidy()?;
-            self.shelf.now()
-        });
+        let result = self.shelf.tidy().and_then(|()| self.shelf.now());
         sink.list(result.map(|store| {
             let (clips, paused) = (&store.clips, store.paused);
             if self.shelf.limits.held().text {
@@ -453,6 +450,9 @@ impl Plugin for Clipboard {
             });
             if paused {
                 shelf.flags.insert("paused".to_string());
+            }
+            if !store.secrets.is_empty() {
+                shelf.facts.insert("secrets".to_string(), store.secrets.len().to_string());
             }
             let clips = clips.iter().map(|clip| self.item(clip));
             std::iter::once(shelf).chain(clips).collect()
@@ -480,11 +480,11 @@ impl Plugin for Clipboard {
                 true => Action::new("resume", "Keep what I copy again", "\u{f04b}").rank(90),
                 false => Action::new("pause", "Pause: keep nothing for now", "\u{f04c}").rank(90),
             }];
-            if tinycast::file().is_file() {
-                let bring = Action::new("tinycast", "Bring the history of Tinycast", "\u{f019}");
-                actions.push(bring.rank(80).confirm(
-                    "Copy the clipboard history of Tinycast into navgator? Tinycast keeps its own.",
-                ));
+            if let Some(secrets) = item.fact("secrets") {
+                let label = format!("Forget what you marked as secret ({secrets})");
+                let question = "Forget these marks (the keyed fingerprints)? What they belong to is kept again when you copy it.";
+                let marks = Action::new("forget-secrets", &label, "\u{f09c}").rank(80);
+                actions.push(marks.confirm(question));
             }
             let forget = Action::new("forget-all", "Forget everything", "\u{f1f8}").rank(70);
             let question = "Forget everything you copied, except what you keep?";
@@ -498,6 +498,17 @@ impl Plugin for Clipboard {
             Action::new("paste", "Paste", "\u{f0ea}").rank(1000),
             Action::new("copy", "Copy again", "\u{f0c5}").rank(980),
         ];
+        // What you do by mistake with one key is asked when you keep it.
+        let sure = |action: Action| match item.is(flag::KEPT) {
+            true => action.confirm("You keep this at the top. Take it away for good?"),
+            false => action,
+        };
+        let forget = Action::new("forget", "Forget it", "\u{f1f8}").rank(958).takes_away();
+        actions.push(sure(forget).stay());
+        if matches!(item.fact("what"), Some(what) if !["files", "picture"].contains(&what)) {
+            let secret = Action::new("secret", "Mark as secret: forget it for good", "\u{f023}");
+            actions.push(sure(secret.rank(957)).stay());
+        }
         if let Some(url) = item.url.as_deref().and_then(|url| url::Url::parse(url).ok()) {
             actions.push(Action::new("link", "Open the link", "\u{f08e}").rank(970));
             if what::repo(&url).is_some() {
@@ -526,7 +537,6 @@ impl Plugin for Clipboard {
             false => Action::new("keep", "Keep it at the top", "\u{f08d}"),
         };
         actions.push(keep.rank(300).stay());
-        actions.push(Action::new("forget", "Forget it", "\u{f1f8}").rank(200).stay());
         actions
     }
 
@@ -576,14 +586,12 @@ impl Clipboard {
                 })?;
                 return said("Forgotten".to_string());
             }
-            "tinycast" => {
-                let mut clips = tinycast::read(&self.shelf.folder, self.shelf.limits.held().most)?;
-                let mut count = 0;
+            "forget-secrets" => {
                 change(&mut |store| {
-                    count = store.take_in(std::mem::take(&mut clips));
+                    store.secrets = Secrets::default();
                     Ok(())
                 })?;
-                return said(format!("{} came over", paths::count(count, "clip")));
+                return said("Forgotten. What you copy is kept again".to_string());
             }
             _ => {}
         }
@@ -647,6 +655,20 @@ impl Clipboard {
                     Ok(())
                 })?;
                 said("Forgotten".to_string())
+            }
+            "secret" => {
+                let Body::Text(text) = &clip.body else { return Err(no()) };
+                let (hidden, secret) = (text.clone(), Secret::new(text.clone()));
+                change(&mut |store| store.hide(&hidden))?;
+                let marked = (self.conceal)(&secret);
+                said(format!(
+                    "Forgotten, and not kept when you copy it again (only a short keyed fingerprint stays){}",
+                    match marked {
+                        Ok(true) => ". The clipboard still has it, marked for other histories (org.nspasteboard.ConcealedType)",
+                        Ok(false) => "",
+                        Err(_) => ". macOS did not take the mark for other histories",
+                    }
+                ))
             }
             way => {
                 let way = way.strip_prefix("as:").ok_or_else(no)?;

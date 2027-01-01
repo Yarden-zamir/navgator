@@ -276,6 +276,7 @@ impl Plugin for Git {
                 item.name
             );
             let remove = Action::new("remove", "Remove worktree", "\u{f1f8}").rank(-10).stay();
+            let remove = remove.takes_away();
             actions.push(remove.confirm(question).value(worktree::WORKTREE, path));
         }
         actions

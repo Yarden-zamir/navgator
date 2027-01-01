@@ -9,7 +9,12 @@ use crate::{
 };
 use gpui::{Context, Window};
 use navgator_core::{
-    command::Command, config::FILE, flow::Job, item::kind, plugin::Effect, problem::Problem,
+    command::Command,
+    config::FILE,
+    flow::Job,
+    item::kind,
+    plugin::{Action, Effect},
+    problem::Problem,
     remote::Reply,
 };
 
@@ -56,6 +61,10 @@ impl Shell {
             Command::EditNote => self.edit(EditKind::Note, window, cx),
             Command::Rename => self.edit(EditKind::Name, window, cx),
             Command::Hide => self.hide(cx),
+            Command::TakeAway => {
+                let takes = |all: &[Action]| all.iter().find(|one| one.takes_away).cloned();
+                self.start_that(takes, "Nothing here takes it away".to_string(), window, cx);
+            }
             Command::StepInside => self.step_inside(window, cx),
             Command::StepOut => {
                 self.list.update(cx, |list, cx| list.step_out(window, cx));

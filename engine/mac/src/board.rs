@@ -3,22 +3,27 @@
 // spec: docs/specs/clipboard.md
 
 use crate::paths;
-use navgator_core::{plugin::Hand, problem::Problem};
+use navgator_core::{plugin::Hand, problem::Problem, secret::Secret};
 use objc2::{rc::autoreleasepool, runtime::ProtocolObject};
 use objc2_app_kit::{
     NSPasteboard, NSPasteboardTypePNG, NSPasteboardTypeString, NSPasteboardWriting,
 };
 use objc2_foundation::{NSArray, NSData, NSString, NSURL};
-use std::path::Path;
+use serde_json::json;
+use std::{
+    collections::BTreeMap,
+    env, fs,
+    path::{Path, PathBuf},
+};
 
-/// Every clipboard history leaves out what has this type, see
-/// https://nspasteboard.org.
 /// A picture of a large screen has some 30 MB.
 const LARGEST: u64 = 256 << 20;
+/// Every clipboard history leaves out what has this type, see
+/// https://nspasteboard.org.
 const CONCEALED: &str = "org.nspasteboard.ConcealedType";
 
 /// The types of a text and what each one says. None for files and pictures.
-pub fn texts(what: &Hand) -> Vec<(String, &str)> {
+fn texts(what: &Hand) -> Vec<(String, &str)> {
     // SAFETY: the type is a constant of AppKit.
     let plain = || unsafe { NSPasteboardTypeString }.to_string();
     match what {
@@ -29,8 +34,37 @@ pub fn texts(what: &Hand) -> Vec<(String, &str)> {
     }
 }
 
+/// A test has a file for it, because nobody may touch the clipboard of the user.
+fn file() -> Option<PathBuf> {
+    env::var_os("NAVGATOR_CLIPBOARD").map(PathBuf::from)
+}
+
+/// Mark this text as a secret where it lies, when it is what the clipboard has
+/// now. Gives whether it was.
+pub fn conceal(secret: &Secret) -> Result<bool, Problem> {
+    // SAFETY: the type is a constant of AppKit.
+    let plain = || unsafe { NSPasteboardTypeString };
+    let has = match file() {
+        Some(file) => fs::read(file).ok().and_then(|text| {
+            let all = serde_json::from_slice::<BTreeMap<String, String>>(&text).ok()?;
+            all.get(&plain().to_string()).cloned()
+        }),
+        None => autoreleasepool(|_| {
+            NSPasteboard::generalPasteboard().stringForType(plain()).map(|text| text.to_string())
+        }),
+    };
+    if has.as_deref() != Some(secret.reveal()) {
+        return Ok(false);
+    }
+    write(&Hand::Secret(secret.clone())).map(|()| true)
+}
+
 /// Put it on the clipboard of the user.
 pub fn write(what: &Hand) -> Result<(), Problem> {
+    if let Some(file) = file() {
+        let texts = json!(texts(what).into_iter().collect::<BTreeMap<_, _>>()).to_string();
+        return fs::write(file, texts).map_err(|why| Problem::new("No clipboard").because(why));
+    }
     autoreleasepool(|_| {
         let board = NSPasteboard::generalPasteboard();
         let done = match what {

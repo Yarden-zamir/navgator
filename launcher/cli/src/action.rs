@@ -9,33 +9,22 @@ use navgator_core::{
 };
 use navgator_mac::board;
 use std::{
-    collections::BTreeMap,
     ffi::OsString,
     process::Command,
     sync::{mpsc, Arc},
 };
 
-/// Give it to the clipboard. A test has a file for it, because nobody may touch
-/// the clipboard of the user.
-fn copy(what: &Hand) -> Result<()> {
-    let Some(file) = std::env::var_os("NAVGATOR_CLIPBOARD") else {
-        return Ok(board::write(what)?);
-    };
-    let texts = board::texts(what).into_iter().collect::<BTreeMap<_, _>>();
-    Ok(std::fs::write(file, serde_json::to_string(&texts)?)?)
-}
-
 fn perform(effect: Effect) -> Result<()> {
     let (program, args, folder) = match effect {
-        Effect::Copy(text) => return copy(&Hand::Text(text)),
+        Effect::Copy(text) => return Ok(board::write(&Hand::Text(text))?),
         // There is no app behind a terminal, so nothing is pasted, and a file
         // is its path.
         Effect::Hand { what, .. } => {
-            return copy(&match what {
+            return Ok(board::write(&match what {
                 Hand::Files(paths) => Hand::Text(paths.join("\n")),
                 Hand::Picture(path) => Hand::Text(path),
                 text => text,
-            })
+            })?)
         }
         Effect::OpenUrl(url) => ("open".into(), vec!["--".to_string(), url], None),
         Effect::Launch { program, args, folder } => (program.into(), args, folder),

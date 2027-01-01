@@ -237,7 +237,7 @@ impl Plugin for Plugged {
         if item.kind == "worktree" {
             let question = format!("Remove the worktree {}? Its folder goes.", item.name);
             let remove = Action::new("remove", "Remove the worktree", "\u{f1f8}").rank(10);
-            actions.push(remove.confirm(question));
+            actions.push(remove.confirm(question).takes_away());
         }
         actions
     }

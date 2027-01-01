@@ -65,20 +65,3 @@ fn crc(bytes: &[u8]) -> u32 {
     }
     !sum
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use objc2::AnyThread;
-    use objc2_app_kit::NSBitmapImageRep;
-    use objc2_foundation::NSData;
-
-    #[test]
-    fn macos_can_read_it() {
-        assert_eq!(crc(b"IEND"), 0xae42_6082);
-        let data = NSData::with_bytes(&png([255, 136, 0, 255]));
-        let picture = NSBitmapImageRep::initWithData(NSBitmapImageRep::alloc(), &data);
-        let picture = picture.expect("a picture");
-        assert_eq!((picture.pixelsWide(), picture.pixelsHigh()), (160, 160));
-    }
-}

@@ -17,8 +17,8 @@ pub fn mods(held: Modifiers) -> Mods {
 
 /// A key as this keyboard shows it.
 pub fn signs(chord: &Chord) -> String {
-    // Neither of our fonts has the usual sign for Enter.
-    let mut signs = chord.signs().replace('↵', "\u{f0311}");
+    // None of our fonts has the usual signs for Enter and Backspace.
+    let mut signs = chord.signs().replace('↵', "\u{f0311}").replace('⌫', "\u{f0b5c}");
     if platform::control_is_command() {
         for (sign, name) in [('⌃', "Ctrl "), ('⌥', "Alt "), ('⇧', "Shift "), ('⌘', "Ctrl ")]
         {

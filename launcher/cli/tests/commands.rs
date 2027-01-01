@@ -743,6 +743,24 @@ fn a_new_password_is_copied_with_the_mark_of_a_secret() {
     assert!(!said(&out).contains(secret) && out.stdout.is_empty());
 }
 
+// spec: docs/specs/clipboard.md#3,15
+#[test]
+fn the_command_marks_a_copy_as_secret() {
+    let home = Home::new();
+    home.write(CONFIG, "[[sources]]\nplugin = \"clipboard\"\n");
+    for (text, marks) in [("tide", true), ("a newer copy", false)] {
+        let clip = json!({ "clips": [{ "id": "a", "at": 1, "body": { "text": "tide" } }] });
+        home.write("user/clipboard/clips.json", clip.to_string());
+        home.write("clipboard", json!({ "public.utf8-plain-text": text }).to_string());
+        home.ok("list");
+        home.ok("run clip:a clipboard:secret");
+        assert!(!home.read("user/clipboard/clips.json").contains("tide"));
+        let all = home.clipboard();
+        assert_eq!(all["public.utf8-plain-text"], text, "the user can still paste it");
+        assert_eq!(all["org.nspasteboard.ConcealedType"] == "", marks);
+    }
+}
+
 // spec: docs/specs/picture-text.md#3,7
 #[test]
 fn the_command_copies_the_text_of_a_picture_and_never_lists_it() {

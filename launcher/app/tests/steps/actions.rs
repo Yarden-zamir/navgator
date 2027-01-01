@@ -226,9 +226,12 @@ pub fn confirm(ui: &mut Ui) {
     ui.shot("confirm");
     ui.keys("escape");
     assert!(ui.ran().is_empty(), "no is no");
-    ui.start("remove");
-    ui.keys("enter");
+    ui.keys("cmd-shift-backspace enter");
     assert_eq!(ui.ran(), ["remove moon-phase"]);
+    ui.fresh();
+    ui.text("kettle");
+    ui.keys("cmd-shift-backspace");
+    assert_eq!((ui.above(), ui.toast().as_str()), ("nothing", "Nothing here takes it away"));
 }
 
 /// What the user typed is no yes, and a no loses nothing of it.
