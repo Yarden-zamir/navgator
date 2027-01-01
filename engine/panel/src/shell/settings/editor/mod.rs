@@ -2,16 +2,20 @@
 //! settings of a plugin. It is a view of its own, so the settings page and the
 //! action menu have the same one.
 
+mod draft;
 mod draw;
 mod find;
 mod forms;
 mod save;
 
+pub(super) use draft::{Draft, WAITS};
+use forms::TRY;
 pub(super) use save::remove;
 
 use super::{
+    keymap::PluginKey,
     keys::{command_at, Took},
-    known::AllBrings,
+    known::Shared,
     trial::Trial,
     SettingsEvent,
 };
@@ -20,7 +24,7 @@ use crate::{
     shell::form::{
         fields::Fields,
         filled::Filled,
-        plan::Shape,
+        plan::{Plan, Shape},
         recorder::{self, Ask, Heard},
     },
 };
@@ -28,7 +32,7 @@ use gpui::{App, Context, Entity, EventEmitter, ScrollHandle, Task, Window};
 use gpui_component::input::InputState;
 use navgator_core::{
     catalog::Catalog,
-    command::{Bound, Chord, Command},
+    command::{Bound, Chord, Command, Where},
     config::{change::entries, Config, UserAction},
     host::Host,
     item::{Item, ItemId},
@@ -39,7 +43,14 @@ use navgator_core::{
     user,
 };
 use serde_json::{json, Map, Value};
-use std::{collections::BTreeMap, sync::Arc};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    rc::Rc,
+    sync::Arc,
+};
+
+/// Starts the name of the row for a key of a plugin.
+const KEY: &str = "#key-";
 
 /// What the form is for.
 #[derive(Clone, Debug, PartialEq)]
@@ -88,11 +99,26 @@ impl Edit {
         .unwrap_or_default()
     }
 
-    fn text(&self, key: &str) -> Option<&str> {
+    /// The own action that it is about.
+    pub fn action_id(&self) -> Option<&str> {
+        matches!(self, Self::Entry("actions", _)).then(|| self.id())
+    }
+
+    /// The id that it has in the config.
+    fn id(&self) -> &str {
         match self {
-            Self::New(_, was) | Self::Entry(_, was) => was[key].as_str(),
-            _ => None,
+            Self::New(_, was) | Self::Entry(_, was) => was["id"].as_str().unwrap_or_default(),
+            _ => "",
         }
+    }
+}
+
+/// The key of the address, for what has one in place of a program.
+fn address(list: &str) -> Option<&'static str> {
+    match list {
+        "actions" => Some("open"),
+        "previews" => Some("site"),
+        _ => None,
     }
 }
 
@@ -108,6 +134,18 @@ pub enum EditorEvent {
     Tell(SettingsEvent),
     /// Show where the items come from.
     Sources,
+    Keys(ShowKeys),
+    /// Open the entry in its file.
+    InFile,
+}
+
+/// What of the keys page to show.
+#[derive(Clone, Debug, PartialEq)]
+pub enum ShowKeys {
+    /// This row.
+    One(String),
+    /// What the plugin with this name has or could have a key for.
+    Of(String),
 }
 
 pub struct Editor {
@@ -124,8 +162,10 @@ pub struct Editor {
     item: Option<Arc<Item>>,
     /// Quiet lines above the fields.
     pub about: Vec<(&'static str, String)>,
-    /// What the plugins bring, for the names of their actions.
-    pub(super) brings: AllBrings,
+    /// What the plugins bring, for the names of their actions, and the drafts.
+    shared: Shared,
+    /// The keys of a plugin.
+    pub(super) keys: Vec<PluginKey>,
     pub problem: Option<Problem>,
     pub trial: Option<Trial>,
     /// The list that the answers of the lookup come from.
@@ -136,6 +176,16 @@ pub struct Editor {
     pub has_buttons: bool,
     /// The user pressed "Try it" once on something that asks first.
     sure: bool,
+    /// What stood in the fields when the form opened, or was saved last.
+    opened: Vec<(String, Value)>,
+    /// What stands in them is from before, and not saved.
+    pub(super) is_draft: bool,
+    /// The settings of the plugin when the form opened, and as the form knows
+    /// them now.
+    began: Map<String, Value>,
+    known: Map<String, Value>,
+    /// The keys that the form changed.
+    wrote: BTreeSet<String>,
     pub(super) later: Later<Self>,
     pub(super) _wait: Option<Task<()>>,
 }
@@ -145,6 +195,7 @@ impl EventEmitter<EditorEvent> for Editor {}
 impl Editor {
     pub fn new(
         host: Arc<Host>,
+        shared: Shared,
         edit: Edit,
         item: Option<Arc<Item>>,
         scroll: ScrollHandle,
@@ -152,7 +203,17 @@ impl Editor {
         cx: &mut Context<Self>,
     ) -> Self {
         let (plans, old) = edit.form(&host, item.is_some());
-        let fields = Fields::new(plans, &old, scroll, window, cx);
+        // However it goes, nothing of it is lost.
+        cx.on_release(|this, cx| _ = this.leave(cx)).detach();
+        cx.on_app_quit(|this, cx| {
+            this.leave(cx);
+            async {}
+        })
+        .detach();
+        let mut fields = Fields::new(plans, &old, scroll, window, cx);
+        if matches!(edit, Edit::Plugin(_)) {
+            fields.all_saved(cx);
+        }
         let keys = fields.all.iter().find(|field| field.plan.shape == Shape::Keys);
         let mut editor = Self {
             host,
@@ -163,18 +224,44 @@ impl Editor {
             saved: None,
             item,
             about: Vec::new(),
-            brings: AllBrings::default(),
+            shared,
+            keys: Vec::new(),
             problem: None,
             trial: None,
             looked: Arc::default(),
             matches: None,
             has_buttons: true,
             sure: false,
+            opened: Vec::new(),
+            is_draft: false,
+            began: old.clone(),
+            known: old,
+            wrote: BTreeSet::new(),
             later: Later::new(cx),
             _wait: None,
         };
+        editor.opened = editor.fields.typed(cx);
+        editor.take_draft(window, cx);
         editor.ask(true, window, cx);
         editor
+    }
+
+    /// A row for each key of the plugin, and one for another key.
+    pub(super) fn add_keys(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Edit::Plugin(id) = &self.edit else { return };
+        let brings = Rc::clone(&self.shared.borrow().brings);
+        let brings = brings.get(id);
+        // While it is off, a new key would do nothing.
+        let acts = brings.is_some_and(|one| !one.actions.is_empty());
+        let keys = self.keys.iter().map(|key| (key.signs.clone(), key.does.clone()));
+        let more = acts.then(|| {
+            ("Add a key…".to_string(), "For an action of this plugin (in [keys])".to_string())
+        });
+        let all = keys.chain(more).collect::<Vec<_>>();
+        for (at, (label, hint)) in all.into_iter().enumerate() {
+            let plan = Plan::new(&format!("{KEY}{at}"), label, Shape::Press).hint(hint);
+            self.fields.add(plan, &Map::new(), None, window, cx);
+        }
     }
 
     /// `None` when something else than a text has the keyboard.
@@ -203,12 +290,17 @@ impl Editor {
             ) => return Took::No,
             (_, Some(Command::Back)) => {
                 if !self.fields.suggestions.leave() {
-                    cx.emit(EditorEvent::Closed);
+                    self.close(cx);
                 }
             }
             (_, Some(Command::RemoveEntry)) if matches!(self.edit, Edit::Entry(..)) => {
                 self.remove(cx);
             }
+            _ if command_at(&[Where::Menu], chords, cx) == Some(Command::OpenInFile) => {
+                self.write(cx);
+                cx.emit(EditorEvent::InFile);
+            }
+            (_, Some(Command::Discard)) if self.can_discard(cx) => self.discard(window, cx),
             // Nothing to fill in, so there is nothing to save.
             (_, Some(Command::Confirm)) if self.fields.all.is_empty() => {
                 cx.emit(EditorEvent::Closed);
@@ -247,9 +339,9 @@ impl Editor {
             name => name,
         };
         // A new action has no id yet, and so no keys.
-        let action =
-            Bound::Action(ActionName::short(user::ID, self.edit.text("id").unwrap_or_default()));
-        match recorder::hear(&self.host, &self.brings, chords, &action, &name) {
+        let action = Bound::Action(ActionName::short(user::ID, self.edit.id()));
+        let brings = Rc::clone(&self.shared.borrow().brings);
+        match recorder::hear(&self.host, &brings, chords, &action, &name) {
             Heard::Stop => {}
             Heard::Refused(problem) => self.problem = Some(problem),
             Heard::Free(chord) => self.add_key(chord, Vec::new()),
@@ -317,14 +409,19 @@ impl Filled for Editor {
                 self.host.sample(id, &Value::Object(set));
             }
         }
+        self.write_soon(changed, cx);
         self.suggest(cx);
         cx.notify();
     }
 
     fn submit(&mut self, _: &mut Window, cx: &mut Context<Self>) {
+        self.write(cx);
         if self.fields.check(cx) {
             match self.save(cx) {
-                Ok(id) => cx.emit(EditorEvent::Saved(id)),
+                Ok(id) => {
+                    self.settled(cx);
+                    cx.emit(EditorEvent::Saved(id));
+                }
                 Err(problem) => self.problem = Some(problem),
             }
         }
@@ -338,8 +435,18 @@ impl Filled for Editor {
 
     fn press(&mut self, at: usize, _: &mut Window, cx: &mut Context<Self>) {
         match self.fields.asks.take() {
-            _ if self.fields.all[at].plan.shape != Shape::Keys => {
-                self.problem = self.try_it(cx).err();
+            _ if self.fields.all[at].plan.key == TRY => self.problem = self.try_it(cx).err(),
+            _ if self.fields.all[at].plan.shape == Shape::Press => {
+                let Edit::Plugin(id) = &self.edit else { return };
+                let number = self.fields.all[at].plan.key.strip_prefix(KEY);
+                let key = number.and_then(|number| self.keys.get(number.parse::<usize>().ok()?));
+                let show = key.map(|key| ShowKeys::One(key.row.clone())).unwrap_or_else(|| {
+                    let mut all = self.host.plugin_names().into_iter();
+                    let name = all.find(|(have, _)| have == id).map(|(_, name)| name);
+                    ShowKeys::Of(name.unwrap_or_default())
+                });
+                self.write(cx);
+                return cx.emit(EditorEvent::Keys(show));
             }
             Some(Ask::Taken(taken)) => self.add_key(taken.chord, taken.owners),
             Some(Ask::Press) => {}

@@ -1,14 +1,14 @@
 //! From the form to the config: the entry, its keys, and nothing else.
 
-use super::{super::parts::entry_key, Edit, Editor, EditorEvent, SettingsEvent};
+use super::{super::parts::entry_key, address, Edit, Editor, EditorEvent, SettingsEvent};
 use crate::shell::{
-    form::{plan::Shape, recorder::name_of, words::slug},
+    form::{plan::Shape, recorder::name_of, words::slug, Fields, Filled},
     settings::open_folder,
 };
-use gpui::{App, Context};
+use gpui::{App, Context, Window};
 use navgator_core::{
     command::{Bound, Chord},
-    config::change::Now,
+    config::{change::Now, Config},
     host::Host,
     name::ActionName,
     problem::Problem,
@@ -16,7 +16,18 @@ use navgator_core::{
     world::Place,
 };
 use serde_json::{json, Map, Value};
-use std::sync::Arc;
+use std::{rc::Rc, sync::Arc, time::Duration};
+
+/// So long without a letter, a text is finished.
+const REST: Duration = Duration::from_millis(600);
+
+/// What the user calls an entry of any list. A source can have options with the
+/// other names.
+fn name(entry: &Map<String, Value>) -> &str {
+    let keys = ["name", "plugin", "label", "title", "when"];
+    let mut names = keys.iter().filter_map(|key| entry.get(*key)?.as_str());
+    names.find(|name| !name.is_empty()).unwrap_or_default()
+}
 
 impl Editor {
     /// The entry with the changes of the user and nothing else changed.
@@ -30,7 +41,8 @@ impl Editor {
     pub(super) fn save(&mut self, cx: &mut Context<Self>) -> Result<String, Problem> {
         match &self.edit {
             Edit::New(list, _) | Edit::Entry(list, _) => return self.save_entry(list, cx),
-            Edit::Plugin(id) => self.save_plugin(id, cx)?,
+            // Each change is saved already.
+            Edit::Plugin(_) => {}
             Edit::NewPlugin => self.make_plugin(cx)?,
             Edit::Lookup => {}
             Edit::Terminal => {
@@ -47,14 +59,7 @@ impl Editor {
         cx: &mut Context<Self>,
     ) -> Result<String, Problem> {
         let draft = self.draft(cx);
-        let text = |key: &str| draft.get(key).and_then(Value::as_str).unwrap_or_default();
-        let (name, address) = match list {
-            "sources" if text("name").is_empty() => (text("plugin"), None),
-            "sources" => (text("name"), None),
-            "rules" => (text("when"), None),
-            "actions" => (text("label"), Some("open")),
-            _ => (text("title"), Some("site")),
-        };
+        let (name, address) = (name(&draft), address(list));
         if list == "rules" && draft.keys().all(|key| key == "when") {
             return Err(Problem::new("This rule changes nothing")
                 .because("Say what happens to the items that it finds."));
@@ -65,7 +70,7 @@ impl Editor {
         }
         let word = if self.edit.is_new() { "Add" } else { "Change" };
         let (id, place) = self.host.change(&format!("{word} {name}"), |now| {
-            let id = match self.edit.text("id").unwrap_or_default() {
+            let id = match self.edit.id() {
                 "" if address.is_some() => now.config.free_id(name),
                 id => id.to_string(),
             };
@@ -91,17 +96,103 @@ impl Editor {
         Ok(id)
     }
 
-    fn save_plugin(&self, id: &str, cx: &App) -> Result<(), Problem> {
-        self.host.change(&format!("Settings of {id}"), |now| {
-            let plugins = now.part("plugins")?;
-            let mut entry = plugins.get(id).and_then(Value::as_object).cloned().unwrap_or_default();
-            self.fields.patch(&mut entry, cx);
-            match entry.is_empty() {
-                true => plugins.remove(id),
-                false => plugins.insert(id.to_string(), Value::Object(entry)),
-            };
-            Ok(())
-        })
+    /// A plugin is set at once: a choice when it is made, a text when the user
+    /// rests or leaves it.
+    pub(super) fn write_soon(&mut self, changed: bool, cx: &mut Context<Self>) {
+        if !matches!(self.edit, Edit::Plugin(_)) {
+            return;
+        }
+        if !changed || self.input().is_none() {
+            return self.write(cx);
+        }
+        self._wait = Some(cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(REST).await;
+            let _ = this.update(cx, |this, cx| {
+                this.write(cx);
+                cx.notify();
+            });
+        }));
+    }
+
+    /// Write what fits of the settings of a plugin. What does not says why at
+    /// its field.
+    pub(super) fn write(&mut self, cx: &App) {
+        let Edit::Plugin(id) = &self.edit else { return };
+        self._wait = None;
+        let mut entry = settings_of(&self.host.config(), id);
+        let fits = |with: &Map<_, _>| self.host.try_settings(id, &Value::Object(with.clone()));
+        let taken = self.fields.take(&mut entry, fits, cx);
+        if taken.is_empty() {
+            return;
+        }
+        let names = taken.iter().map(|at| self.fields.all[*at].plan.label.to_string());
+        let what = format!("{id}: {}", names.collect::<Vec<_>>().join(", "));
+        let written = change_plugin(&self.host, &what, id, |entry| {
+            taken.iter().for_each(|at| self.fields.patch_one(*at, entry, cx));
+        });
+        match written {
+            Ok(now) => {
+                self.known = now;
+                for at in taken {
+                    self.fields.saved(at, cx);
+                    self.wrote.insert(self.fields.all[at].plan.key.clone());
+                }
+            }
+            Err(problem) => {
+                // The plugin must not have what the config has not.
+                let _ = self.host.try_settings(id, &Value::Object(self.known.clone()));
+                self.problem = Some(problem);
+            }
+        }
+    }
+
+    /// Put back what the form changed, and nothing that others did meanwhile.
+    pub(super) fn discard(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Edit::Plugin(id) = &self.edit else {
+            return self.fill_again(window, cx);
+        };
+        self._wait = None;
+        let result = change_plugin(&self.host, &format!("{id}: as before"), id, |entry| {
+            for key in &self.wrote {
+                match self.began.get(key) {
+                    _ if entry.get(key) != self.known.get(key) => None,
+                    Some(value) => entry.insert(key.clone(), value.clone()),
+                    None => entry.remove(key),
+                };
+            }
+        });
+        self.fill_again(window, cx);
+        self.problem = result.err();
+    }
+
+    /// The config has other settings of the plugin by now, as after an undo.
+    pub(in crate::shell::settings) fn follow(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Edit::Plugin(id) = &self.edit else { return };
+        let waits = self._wait.is_some() || !self.fields.wrong.is_empty();
+        if !waits && settings_of(&self.host.config(), id) != self.known {
+            self.fill_again(window, cx);
+            cx.notify();
+        }
+    }
+
+    fn fill_again(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let (plans, old) = self.edit.form(&self.host, self.item.is_some());
+        let (active, scroll) = (self.fields.active, self.fields.scroll.clone());
+        self.fields = Fields::new(plans, &old, scroll, window, cx);
+        self.add_keys(window, cx);
+        if matches!(self.edit, Edit::Plugin(_)) {
+            self.fields.all_saved(cx);
+        }
+        self.fields.active = active;
+        self.known = old;
+        self.seen.clear();
+        self.settled(cx);
+        self.ask(true, window, cx);
+        cx.emit(EditorEvent::Focus);
     }
 
     fn make_plugin(&self, cx: &mut Context<Self>) -> Result<(), Problem> {
@@ -118,13 +209,13 @@ impl Editor {
     }
 
     pub fn remove(&mut self, cx: &mut Context<Self>) {
-        let Edit::Entry(list, was) = &self.edit else {
-            return;
-        };
-        let name = ["label", "title", "when", "name", "plugin"];
-        let name = name.iter().find_map(|key| was[*key].as_str()).unwrap_or_default();
-        match remove(&self.host, &format!("Remove {name}"), list, was) {
-            Ok(()) => cx.emit(EditorEvent::Removed),
+        let Edit::Entry(list, was) = &self.edit else { return };
+        let what = format!("Remove {}", name(&self.edit.entry()));
+        match remove(&self.host, &what, list, was) {
+            Ok(()) => {
+                self.settled(cx);
+                cx.emit(EditorEvent::Removed);
+            }
             Err(problem) => self.problem = Some(problem),
         }
         cx.notify();
@@ -148,12 +239,37 @@ impl Editor {
                 now.keys(|keys| rebind::unbind(keys, &chord, &bound));
             }
         }
+        let brings = Rc::clone(&self.shared.borrow().brings);
         for chord in only_in(&field.value, &self.had) {
             let seen = self.seen.get(&chord).map_or(&[][..], Vec::as_slice);
-            now.bind(&chord, &bound, seen, |bound| name_of(&self.host, &self.brings, bound))?;
+            now.bind(&chord, &bound, seen, |bound| name_of(&self.host, &brings, bound))?;
         }
         Ok(())
     }
+}
+
+/// `[plugins.<id>]`
+fn settings_of(config: &Config, id: &str) -> Map<String, Value> {
+    config.plugins.get(id).and_then(Value::as_object).cloned().unwrap_or_default()
+}
+
+/// Change the settings of a plugin in the config. Gives all that it has then.
+fn change_plugin(
+    host: &Arc<Host>,
+    what: &str,
+    id: &str,
+    change: impl FnOnce(&mut Map<String, Value>),
+) -> Result<Map<String, Value>, Problem> {
+    host.change(what, |now| {
+        let mut entry = settings_of(&now.config, id);
+        change(&mut entry);
+        let plugins = now.part("plugins")?;
+        match entry.is_empty() {
+            true => plugins.remove(id),
+            false => plugins.insert(id.to_string(), Value::Object(entry.clone())),
+        };
+        Ok(entry)
+    })
 }
 
 /// Take an entry out of its list. The keys of an action go with it.

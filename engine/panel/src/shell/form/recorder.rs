@@ -81,7 +81,8 @@ pub fn name_of(host: &Host, brings: &BTreeMap<String, Brings>, bound: &Bound) ->
             let own = config.actions.iter().find(|action| name.fits(user::ID, &action.id));
             let brought = || {
                 let all = brings.iter().flat_map(|(plugin, one)| {
-                    one.actions.iter().map(move |(id, label)| (plugin, id, label))
+                    let all = one.actions.iter().chain(&one.asleep);
+                    all.map(move |(id, label)| (plugin, id, label))
                 });
                 let mut all = all.filter(|(plugin, id, _)| name.fits(plugin, id));
                 all.next().map(|(_, _, label)| label.clone())
@@ -186,7 +187,7 @@ pub fn question(taken: &Taken, yes: Command, take: Click, leave: Click, ui: &Ui)
         .outlined(&palette)
         .border_color(palette.accent)
         .children(others)
-        .child(div().flex().flex_wrap().gap(rems(0.4)).child(take).child(leave))
+        .child(div().wrap(0.4).child(take).child(leave))
 }
 
 /// Stands where the key will be.
@@ -207,45 +208,20 @@ mod tests {
     use super::*;
 
     // spec: docs/specs/keys.md#8
-    #[test]
-    fn keys_that_text_and_menus_need_stay_free() {
-        for (key, bad) in [
-            ("t", true),
-            ("shift+t", true),
-            ("space", true),
-            ("enter", true),
-            ("shift+tab", true),
-            ("up", true),
-            ("backspace", true),
-            ("cmd+t", false),
-            ("ctrl+enter", false),
-            ("alt+up", false),
-            ("f5", false),
-            ("pageup", false),
-        ] {
-            let chord = key.parse().expect("a key");
-            assert_eq!(refused(&chord).is_some(), bad, "{key}");
-        }
-    }
-
     // spec: docs/specs/shortcuts.md#5
     #[test]
-    fn a_key_for_every_app_is_free_and_works() {
+    fn a_key_that_something_needs_stays_free() {
         let text = "[app]\nhotkey = \"option+space\"\n[shortcuts]\n\"shift+cmd+k\" = \"reef\"\n";
         let config = Config::parse(text, &navgator_core::product::Product::BARE).expect("a config");
-        for (key, bad) in [
-            ("alt+space", true),
-            ("cmd+shift+k", true),
-            ("cmd+pageup", true),
-            ("cmd+home", true),
-            ("ctrl+backspace", true),
-            ("force", true),
-            ("cmd+k", false),
-            ("f5", false),
-            ("mouse-4", false),
-        ] {
-            let chord = key.parse().expect("a key");
-            assert_eq!(refused_everywhere(&config, &chord).is_some(), bad, "{key}");
-        }
+        let bad = |keys: &str, is_bad: &dyn Fn(&Chord) -> bool| {
+            let bad = keys.split(' ').filter(|key| is_bad(&key.parse().expect("a key")));
+            bad.collect::<Vec<_>>().join(" ")
+        };
+        let here = "t shift+t space enter shift+tab up backspace";
+        let free = "cmd+t ctrl+enter alt+up f5 pageup";
+        assert_eq!(bad(&format!("{here} {free}"), &|key| refused(key).is_some()), here);
+        let here = "alt+space cmd+shift+k cmd+pageup cmd+home ctrl+backspace force";
+        let all = format!("{here} cmd+k f5 mouse-4");
+        assert_eq!(bad(&all, &|key| refused_everywhere(&config, key).is_some()), here);
     }
 }

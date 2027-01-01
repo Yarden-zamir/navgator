@@ -3,7 +3,7 @@
 
 use super::{
     editor::Edit,
-    parts::{act, edit, Act, Control, Group, Key, Parts, Row},
+    parts::{adjust, edit, turn, Control, Group, Key, Parts, Row},
     Page, Section,
 };
 use crate::{
@@ -14,12 +14,10 @@ use navgator_core::{
     config::{
         self,
         change::{entries, lost},
-        Config,
     },
-    problem::Problem,
     user,
 };
-use serde_json::{json, Value};
+use serde_json::json;
 
 /// `lang:rust · code {path}`
 fn told(run: &[String], address: Option<&String>, when: &str) -> String {
@@ -28,18 +26,6 @@ fn told(run: &[String], address: Option<&String>, when: &str) -> String {
         "" => does,
         when => format!("{when} · {does}"),
     }
-}
-
-/// Set one value that follows from the one of that moment.
-fn adjust(
-    what: String,
-    path: &'static str,
-    value: impl Fn(&Config) -> Result<Value, Problem> + 'static,
-) -> Act {
-    act(move |page, cx| {
-        let result = page.host.adjust(&what, path, &value);
-        page.did(result, cx);
-    })
 }
 
 impl Page {
@@ -140,14 +126,7 @@ impl Page {
                 if config.preview.rows().is_below(key) {
                     about += ", in the lower row";
                 }
-                let what = format!("{name}: {}", if on { "off" } else { "on" });
-                let mine = key.clone();
-                let turn = adjust(what, "preview.off", move |config| {
-                    let mut off = config.preview.off.clone();
-                    off.retain(|have| *have != mine);
-                    off.extend(on.then(|| mine.clone()));
-                    Ok(json!(off))
-                });
+                let turn = turn(name, "preview.off", key.clone(), on, |config| &config.preview.off);
                 let row = Row::new(format!("tab:{key}"), name.clone())
                     .sign("\u{f06e}")
                     .icon(info.icon.clone())
@@ -162,7 +141,7 @@ impl Page {
             parts.note("Asking the plugins");
         }
         let group = Group {
-            key: "fold:previews",
+            key: "fold:previews".into(),
             title: "Show these",
             note,
             holds: count(tabs.len(), "preview"),

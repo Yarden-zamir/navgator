@@ -35,6 +35,16 @@ pub const PRODUCT: Product = Product {
     ],
     takes: "a name, owner/name, URL, #12, or branch",
     pastes: "a repo, URL, #12, branch",
+    editors: &[
+        ("dev.zed.Zed", "Contents/MacOS/cli", &[]),
+        ("com.todesktop.230313mzl4w4u92", "Contents/Resources/app/bin/cursor", &["-g"]),
+        ("com.microsoft.VSCode", "Contents/Resources/app/bin/code", &["-g"]),
+        ("com.microsoft.VSCodeInsiders", "Contents/Resources/app/bin/code", &["-g"]),
+        ("com.vscodium", "Contents/Resources/app/bin/codium", &["-g"]),
+        ("com.exafunction.windsurf", "Contents/Resources/app/bin/windsurf", &["-g"]),
+        ("dev.zed.Zed-Preview", "Contents/MacOS/cli", &[]),
+        ("com.sublimetext.4", "Contents/SharedSupport/bin/subl", &[]),
+    ],
 };
 
 #[cfg(test)]

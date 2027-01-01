@@ -1,13 +1,15 @@
 //! Draw the page: the sections, the rows, and the keys that work now.
 
 use super::{
-    controls::{button, does, quiet},
+    controls::{button, does},
     keymap::Recording,
     parts::{Act, Control, Part, Row},
     Edit, Page, Section,
 };
 use crate::{
-    components::{glyph, icon, input, problem_card, row as list_row, spinner, tip, Button, Kind},
+    components::{
+        close, glyph, icon, input, mark, problem_card, row as list_row, spinner, tip, Button, Kind,
+    },
     shell::form::recorder::{Ask, IN_FORMS, IN_SETTINGS},
     theme::{Shapes, MONO},
     ui::Ui,
@@ -17,10 +19,7 @@ use gpui::{
     Window,
 };
 use gpui_component::{h_flex, v_flex};
-use navgator_core::{
-    command::{Command, Where},
-    item::Icon,
-};
+use navgator_core::command::{Command, Where};
 
 /// Below this width in rems the sections are icons.
 const NARROW: f32 = 40.;
@@ -50,9 +49,9 @@ fn heading(row: &Row, open: bool, bad: bool, ui: &Ui) -> Div {
         .gap(rems(ui.size.gap + 0.1))
         .child(sign)
         .child(title)
-        .child(quiet(ui).flex_1().min_w_0().truncate().child(row.about.clone()))
+        .child(div().quiet(ui).rest().truncate().child(row.about.clone()))
         .children(bad.then(|| glyph("\u{f071}", ui).text_color(palette.error_ink)))
-        .child(quiet(ui).flex_none().child(row.value.clone()))
+        .child(div().quiet(ui).flex_none().child(row.value.clone()))
 }
 
 impl Render for Page {
@@ -62,8 +61,7 @@ impl Render for Page {
         let parts = (0..self.parts.len()).map(|at| self.part(at, &ui, cx)).collect::<Vec<_>>();
         let rows = v_flex()
             .id("setting-rows")
-            .flex_1()
-            .min_w_0()
+            .rest()
             .h_full()
             .overflow_y_scroll()
             .track_scroll(&self.scroll)
@@ -97,8 +95,7 @@ impl Page {
         let palette = ui.palette;
         let has_keys = self.editor.is_none() && self.recording.is_none();
         let search = h_flex()
-            .flex_1()
-            .min_w_0()
+            .rest()
             .h(rems(1.75))
             .px(rems(0.5))
             .gap(rems(0.35))
@@ -107,8 +104,7 @@ impl Page {
             .outlined(&palette)
             .when(has_keys, |field| field.border_color(palette.accent))
             .child(glyph("\u{f002}", ui).text_color(palette.muted))
-            .child(div().flex_1().min_w_0().child(input(&self.search)));
-        let close = Button::of(Command::Back, Kind::Tool).icon(Icon::glyph("\u{f00d}"));
+            .child(div().rest().child(input(&self.search)));
         h_flex()
             .flex_none()
             .h(rems(ui.size.header))
@@ -121,7 +117,7 @@ impl Page {
             .border_color(palette.hairline)
             .child(div().flex_none().font_weight(palette.strong()).child("Settings"))
             .child(search)
-            .child(close.title("Close"))
+            .child(close())
     }
 
     fn sections(&self, narrow: bool, ui: &Ui, cx: &mut Context<Self>) -> Stateful<Div> {
@@ -192,7 +188,7 @@ impl Page {
                         .child(title.clone()),
                 )
                 // Below the title when it does not fit beside it.
-                .child(quiet(ui).max_w_full().child(note.clone()))
+                .child(div().quiet(ui).max_w_full().child(note.clone()))
                 .into_any_element(),
             Part::Note(text) => div()
                 .flex_none()
@@ -217,9 +213,9 @@ impl Page {
             .when(row.code, |label| label.font_family(MONO).text_size(rems(ui.size.text * 0.92)))
             .when(row.off, |label| label.text_color(muted))
             .child(row.label.clone());
-        let about = quiet(ui).line_height(rems(ui.size.small * 1.4)).child(row.about.clone());
+        let about = div().quiet(ui).line_height(rems(ui.size.small * 1.4)).child(row.about.clone());
         let has_about = !row.about.is_empty();
-        let value = quiet(ui).flex_none().child(row.value.clone());
+        let value = div().quiet(ui).flex_none().child(row.value.clone());
         h_flex()
             .min_h(rems(ui.size.row))
             .gap(rems(ui.size.gap + 0.1))
@@ -227,7 +223,7 @@ impl Page {
                 let color = if row.off { muted.opacity(0.6) } else { muted };
                 icon(own, &row.label, ui).text_color(color)
             }))
-            .child(v_flex().flex_1().min_w_0().child(label).children(has_about.then_some(about)))
+            .child(v_flex().rest().child(label).children(has_about.then_some(about)))
             .children((!row.value.is_empty()).then_some(value))
             .children(row.loading.then(|| spinner(format!("row-{at}"), cx)))
             .children(self.control(at, row, ui, cx))
@@ -246,14 +242,10 @@ impl Page {
         });
         let mut more = more.collect::<Vec<_>>();
         more.extend(row.reset.as_ref().filter(|_| on && picked.is_none()).map(|act| {
-            let reset = act.clone();
-            let page = cx.weak_entity();
             Button::of(Command::Reset, Kind::Plain)
                 .within(self.places())
                 .label("Built-in keys")
-                .on_click(move |_, window, cx| {
-                    let _ = page.update(cx, |page, cx| page.press(at, &reset, window, cx));
-                })
+                .on_click(does(at, act, cx))
         }));
         if on && picked.is_none() && self.editor.is_none() && !row.more.is_empty() {
             more.push(
@@ -285,13 +277,7 @@ impl Page {
             div().pt(rems(0.25)).pb(rems(0.3)).child(card)
         });
         let editor = self.editor.clone().filter(|_| self.edited.key == row.key);
-        let mark = div()
-            .absolute()
-            .left_0()
-            .top_0()
-            .bottom_0()
-            .w(px(palette.mark.max(2.)))
-            .bg(palette.accent);
+        let mark = mark(palette.mark.max(2.), palette.accent);
         let enter = row.enter.clone();
         div()
             .id(("part", at))
@@ -310,6 +296,7 @@ impl Page {
             .when(enter.is_some(), |part| part.cursor(CursorStyle::PointingHand))
             .on_click(cx.listener(move |this, _, window, cx| {
                 cx.stop_propagation();
+                this.keep_editor(cx);
                 match &enter {
                     // A click into the open form is no click on its row.
                     Some(act) if this.editor.is_none() || this.at != at => {
@@ -324,7 +311,7 @@ impl Page {
             .child(self.line(at, row, ui, cx))
             .children(themes.then(|| self.theme_tiles(at, ui, cx)))
             .when(!more.is_empty(), |part| {
-                let more = div().flex().flex_wrap().gap(rems(0.4)).children(more);
+                let more = div().wrap(0.4).children(more);
                 part.child(more.pt(rems(0.3)).pb(rems(0.3)))
             })
             .children(problems)
@@ -378,8 +365,11 @@ impl Page {
             None => {}
         }
         if let Some(editor) = &self.editor {
-            let all = hinted_in(editor.read(cx)).into_iter();
-            return all.map(|(command, label)| (command, label.into())).collect();
+            let all = hinted_in(editor.read(cx), cx).into_iter();
+            // While a key is recorded, this one would be it.
+            let in_file = editor.read(cx).fields.asks.is_none() && self.spot(cx).is_some();
+            let in_file = in_file.then_some((Command::OpenInFile, "In its file"));
+            return all.chain(in_file).map(|(command, label)| (command, label.into())).collect();
         }
         if self.picked.is_some() {
             return vec![
@@ -420,9 +410,13 @@ impl Page {
             hints.extend(removes.then_some((Command::Remove, "Remove".into())));
             hints.extend(row.reset.is_some().then_some((Command::Reset, "Built-in keys".into())));
             hints.extend(row.entry.is_some().then_some((Command::MoveUp, "Move".into())));
+            let in_file = self.spot(cx).is_some();
+            hints.extend(in_file.then_some((Command::OpenInFile, "In its file".into())));
             hints.extend((!self.offers().is_empty()).then_some((Command::Actions, "More".into())));
         }
         hints.extend(self.pressed.is_some().then_some((Command::Back, "All keys".into())));
+        let back = self.came_from.is_some();
+        hints.extend(back.then_some((Command::Back, "Back to the plugin".into())));
         hints.push((Command::NextPane, "Next section".into()));
         hints
     }
@@ -431,7 +425,12 @@ impl Page {
         let palette = ui.palette;
         let places = self.places();
         let hints = self.hinted(cx).into_iter().map(|(command, label)| {
-            let places = if command.place() == Where::List { WITH_THE_LIST } else { places };
+            let places = match command {
+                // Also in a form, which takes no other key of a menu.
+                Command::OpenInFile => IN_SETTINGS,
+                _ if command.place() == Where::List => WITH_THE_LIST,
+                _ => places,
+            };
             Button::of(command, Kind::Hint).within(places).label(label)
         });
         let last = self.host.last_change().map(|last| {
@@ -453,8 +452,7 @@ impl Page {
             .text_size(rems(ui.size.small))
             .child(
                 h_flex()
-                    .flex_1()
-                    .min_w_0()
+                    .rest()
                     // One line. What has no room goes away as a whole.
                     .h(rems(1.35))
                     .overflow_hidden()
@@ -469,14 +467,16 @@ impl Page {
 }
 
 /// The keys that do something in the open form.
-fn hinted_in(editor: &super::Editor) -> Vec<(Command, &'static str)> {
+fn hinted_in(editor: &super::Editor, cx: &App) -> Vec<(Command, &'static str)> {
     let fields = &editor.fields;
     if fields.all.is_empty() {
         return vec![(Command::Back, "Done")];
     }
+    let at_once = matches!(editor.edit, Edit::Plugin(_));
     let done = match fields.enters() {
         _ if editor.edit == Edit::Lookup => "Do this",
         Some(other) => other,
+        None if at_once => "Done",
         None => "Save",
     };
     match &fields.asks {
@@ -485,10 +485,11 @@ fn hinted_in(editor: &super::Editor) -> Vec<(Command, &'static str)> {
         None if fields.suggestions.picked.is_some() => {
             vec![(Command::Confirm, done), (Command::Back, "Back to the text")]
         }
-        None => vec![
-            (Command::Confirm, done),
-            (Command::Accept, "Next field"),
-            (Command::Back, "Cancel"),
-        ],
+        None => {
+            let mut all = vec![(Command::Confirm, done), (Command::Accept, "Next field")];
+            all.extend(editor.can_discard(cx).then_some((Command::Discard, "Discard")));
+            all.extend((!at_once).then_some((Command::Back, "Close")));
+            all
+        }
     }
 }

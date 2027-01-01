@@ -627,6 +627,13 @@ pub enum Effect {
         args: Vec<String>,
         folder: Option<String>,
     },
+    /// Open a file in the editor of the user, at this line where it can. The
+    /// first line is 1.
+    Edit {
+        path: String,
+        #[serde(default)]
+        line: Option<usize>,
+    },
     /// Show the list with this search.
     Search(String),
     /// Change one setting of the plugin itself, in `[plugins.<id>]` of the

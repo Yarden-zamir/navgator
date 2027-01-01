@@ -1,6 +1,6 @@
 //! What each form asks, and the values that it starts with.
 
-use super::Edit;
+use super::{address, Edit};
 use crate::shell::form::{
     plan::{on_off, Pair, Plan, Shape},
     schema::plans,
@@ -13,6 +13,8 @@ const FAR: i32 = 5;
 const WHEN: &str = "As in the search box, such as lang:rust or has:package.json. Empty means all.";
 /// The keys of an action are in another part of the config.
 const KEYS: &str = "#keys";
+/// Runs an action as it is in the form.
+pub(super) const TRY: &str = "#try";
 /// Which of two things an entry does. The form asks; the config shows it by the
 /// key that is there.
 const DOES: &str = "#does";
@@ -70,7 +72,7 @@ fn action_plans(tries: bool) -> Vec<Plan> {
             .hint("Higher comes first. Without it, yours come first in the order of this list."),
     ];
     if tries {
-        plans.push(Plan::new("#try", "Try it", Shape::Press).hint("On the selected item, unsaved"));
+        plans.push(Plan::new(TRY, "Try it", Shape::Press).hint("On the selected item, unsaved"));
     }
     plans
 }
@@ -136,7 +138,7 @@ impl Edit {
             Self::New("rules", was) | Self::Entry("rules", was) => rule_plans(&was["boost"]),
             Self::New(list, was) | Self::Entry(list, was) => {
                 let is_action = *list == "actions";
-                let address = if is_action { "open" } else { "site" };
+                let address = address(list).unwrap_or_default();
                 if was.get("id").is_some() {
                     // An address wins, as when it runs.
                     let does = if was.get(address).is_some() { address } else { "run" };

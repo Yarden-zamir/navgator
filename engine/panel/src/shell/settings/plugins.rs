@@ -2,7 +2,7 @@
 
 use super::{
     editor::Edit,
-    parts::{edit, show_folder, Group, Parts, Row},
+    parts::{edit, show_folder, turn, Group, Parts, Row},
     Page, Section,
 };
 use crate::shell::form::{schema::plans, words::count};
@@ -26,12 +26,17 @@ impl Page {
         if let Some(folder) = world.path(Place::Config, FOLDER).filter(|_| some) {
             new = new.more("Open the plugins folder", show_folder(folder));
         }
+        let keys = self.keys_of_plugins();
+        let row = |info: Info| {
+            let keys = keys.get(&info.id).map_or(0, Vec::len);
+            self.plugin_row(info, keys)
+        };
         parts.title("Your plugins", "");
-        yours.into_iter().for_each(|info| parts.row(self.plugin_row(info)));
+        yours.into_iter().for_each(|info| parts.row(row(info)));
         parts.row(new);
-        let ours = ours.into_iter().map(|info| self.plugin_row(info)).collect::<Vec<_>>();
+        let ours = ours.into_iter().map(row).collect::<Vec<_>>();
         let group = Group {
-            key: "fold:plugins",
+            key: "fold:plugins".into(),
             title: "Built in",
             note: "",
             holds: count(ours.len(), "plugin"),
@@ -40,7 +45,7 @@ impl Page {
         parts.fold(group, ours);
     }
 
-    fn plugin_row(&self, info: Info) -> Row {
+    fn plugin_row(&self, info: Info, keys: usize) -> Row {
         let config = self.host.config();
         let brings = self.brings().get(&info.id).cloned().unwrap_or_default();
         let sources = config.sources.iter().filter(|source| source.plugin == info.id).count();
@@ -48,6 +53,7 @@ impl Page {
             (sources, "source"),
             (brings.previews.len(), "preview"),
             (brings.actions.len(), "action"),
+            (keys, "key"),
         ];
         let has = has.into_iter().filter(|(some, _)| *some > 0);
         let mut has = has.map(|(some, word)| count(some, word)).collect::<Vec<_>>();
@@ -55,7 +61,8 @@ impl Page {
         if lacks_source {
             has.insert(0, "no source yet".to_string());
         }
-        let names = brings.actions.into_values().collect::<Vec<_>>();
+        let names =
+            brings.actions.into_values().chain(brings.asleep.into_values()).collect::<Vec<_>>();
         let mut row = Row::new(format!("plugin:{}", info.id), info.name)
             .sign("\u{f1e6}")
             .icon(info.icon)
@@ -63,27 +70,14 @@ impl Page {
             .value(has.join(" · "))
             .words(format!("plugin {} {}", info.id, names.join(" ")));
         if let Some(folder) = info.folder {
-            let open = show_folder(folder);
-            row = row.more("Open its folder", open);
+            row = row.more("Open its folder", show_folder(folder));
         }
         // Without settings, the form says so and what the plugin brings.
         row = row.button("Configure", edit(Edit::Plugin(info.id.clone())));
         let off = config.off.contains(&info.id);
-        let id = info.id.clone();
-        let turn = Rc::new(move |page: &mut Self, _: &mut Window, cx: &mut Context<Self>| {
-            let what = format!("{id}: {}", if off { "on" } else { "off" });
-            let result = page.host.adjust(&what, "off", |config| {
-                let mut all = config.off.clone();
-                all.retain(|have| *have != id);
-                if !off {
-                    all.push(id.clone());
-                }
-                Ok(serde_json::json!(all))
-            });
-            page.did(result, cx);
-        });
+        let turn = turn(&info.id, "off", info.id.clone(), !off, |config| &config.off);
         if off {
-            row = row.value("off".to_string());
+            row = row.value("off");
         }
         row = row.more(if off { "Turn on" } else { "Turn off" }, turn);
         if lacks_source && info.problem.is_none() {

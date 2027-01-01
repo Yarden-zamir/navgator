@@ -20,21 +20,19 @@ pub fn click(
     }
 }
 
-/// A few values side by side. `turn` gets how far the click is from the value
-/// that holds now.
+/// A few values side by side. `pick` gets the place of another one.
 pub fn segments(
     id: usize,
     labels: &[SharedString],
     now: Option<usize>,
     wide: Option<f32>,
     ui: &Ui,
-    turn: impl Fn(isize, &mut Window, &mut App) + 'static,
+    pick: impl Fn(usize, &mut Window, &mut App) + 'static,
 ) -> AnyElement {
     let palette = ui.palette;
-    let turn = Rc::new(turn);
+    let pick = Rc::new(pick);
     let part = |(index, label): (usize, &SharedString)| {
-        let turn = Rc::clone(&turn);
-        let (by, on) = (index as isize - now.unwrap_or(0) as isize, Some(index) == now);
+        let (pick, on) = (Rc::clone(&pick), Some(index) == now);
         div()
             .id((SharedString::from(format!("segment-{id}")), index))
             .h(rems(1.7))
@@ -56,7 +54,7 @@ pub fn segments(
             .child(label.clone())
             .on_click(click(move |window, cx| {
                 if !on {
-                    turn(by, window, cx);
+                    pick(index, window, cx);
                 }
             }))
     };

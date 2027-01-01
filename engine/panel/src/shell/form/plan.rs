@@ -49,6 +49,8 @@ pub struct Plan {
     pub columns: usize,
     /// What holds without a value.
     pub default: Value,
+    /// What a number has to be: whole, and not below or above these.
+    pub limits: (bool, Option<f64>, Option<f64>),
     /// Stands in the empty text field.
     pub empty: SharedString,
     /// The field counts only while another one has this value.
@@ -72,6 +74,7 @@ impl Plan {
             shape,
             columns: 0,
             default: Value::Null,
+            limits: (false, None, None),
             empty: SharedString::default(),
             only: None,
             inserts: false,
@@ -86,6 +89,26 @@ impl Plan {
     pub fn inserts(mut self) -> Self {
         self.inserts = true;
         self
+    }
+
+    /// Why this value is none for the field.
+    pub(super) fn refuses(&self, value: &Value) -> Option<String> {
+        if self.shape != Shape::Number || value.is_null() {
+            return None;
+        }
+        let (whole, least, most) = self.limits;
+        let number = value.as_f64().filter(|_| !whole || value.as_i64().is_some());
+        match number {
+            None if whole => Some("This is no whole number".to_string()),
+            None => Some("This is no number".to_string()),
+            Some(number) if least.is_some_and(|least| number < least) => {
+                Some(format!("The least is {}", least.unwrap_or_default()))
+            }
+            Some(number) if most.is_some_and(|most| number > most) => {
+                Some(format!("The most is {}", most.unwrap_or_default()))
+            }
+            Some(_) => None,
+        }
     }
 
     pub(super) fn is_own(&self) -> bool {

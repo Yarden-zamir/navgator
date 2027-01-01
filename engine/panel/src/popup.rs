@@ -127,7 +127,7 @@ impl Look {
             cap_radius: palette.radius,
             upper: false,
             weight: palette.strong,
-            font: palette.sans(),
+            font: palette.sans,
             shadow: match palette.shadow {
                 Shadow::Hard => shadow(palette.shade, palette.shadow_offset, 0.),
                 Shadow::Soft => shadow(gpui::black().opacity(0.35), 2., 10.),

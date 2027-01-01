@@ -162,8 +162,7 @@ mod tests {
 
     #[test]
     fn an_app_has_a_name_in_every_form() {
-        for app in ["/Applications/Xcode.app", "com.apple.Xcode", "Xcode"] {
-            assert_eq!(app_name(app), "Xcode");
-        }
+        let all = ["/Applications/Xcode.app", "com.apple.Xcode", "Xcode"];
+        assert_eq!(all.map(app_name), ["Xcode"; 3]);
     }
 }

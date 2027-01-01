@@ -27,6 +27,7 @@ fn perform(effect: Effect) -> Result<()> {
             })?)
         }
         Effect::OpenUrl(url) => ("open".into(), vec!["--".to_string(), url], None),
+        Effect::Edit { path, .. } => ("open".into(), vec!["-t".to_string(), path], None),
         Effect::Launch { program, args, folder } => (program.into(), args, folder),
         Effect::Terminal { program, args, folder } => {
             let shell = || std::env::var_os("SHELL").unwrap_or_else(|| "/bin/sh".into());

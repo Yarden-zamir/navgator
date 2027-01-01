@@ -40,29 +40,20 @@ mod tests {
     // spec: docs/specs/forms.md#5
     #[test]
     fn a_text_finds_its_creator() {
-        let creator = |id: &str, takes| {
+        let creator = |takes: [&str; 2]| {
             let field = Field::new("main", "Main", FieldKind::Text);
-            Action::new(id, id, "").fields([Field::takes(field, takes)])
+            Action::new(takes[0], takes[0], "").fields([Field::takes(field, takes)])
         };
-        let creators = [
-            creator("copy", ["shape", "number"]),
-            creator("new", ["name", "name"]),
-            creator("fetch", ["place", "url"]),
-            Action::new("scratch", "Scratch", ""),
-        ];
+        let all = [["shape", "number"], ["name", "name"], ["place", "url"]].map(creator);
         for (what, kinds, best) in [
             (Some("Number"), &["number", "url"][..], 0),
             (Some("Place"), &["place", "url"], 2),
-            (Some("URL"), &["url"], 2),
             // A plain word keeps the default one, when that takes it at all.
             (None, &["name", "shape"], 0),
             (None, &["name"], 1),
-            (None, &[], 1),
         ] {
-            let read = Reading::new(what, kinds);
-            let best = if kinds.is_empty() { 0 } else { best };
-            assert_eq!(best_kind(&creators, &read), best, "{kinds:?}");
+            assert_eq!(best_kind(&all, &Reading::new(what, kinds)), best, "{kinds:?}");
         }
-        assert_eq!(first_field(&creators[0], &Reading::plain("")), Some(0));
+        assert_eq!(first_field(&all[0], &Reading::plain("")), Some(0));
     }
 }

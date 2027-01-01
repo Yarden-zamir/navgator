@@ -251,6 +251,7 @@ commands! {
     Confirm "confirm" "Do it" "\u{f00c}" Form ["enter"];
     Accept "accept" "Take the suggestion" "\u{f054}" Form ["tab"];
     RemoveEntry "remove-entry" "Remove this entry" "\u{f1f8}" Form ["cmd+shift+backspace"];
+    Discard "discard" "Discard the changes" "\u{f0e2}" Form ["cmd+alt+z"];
     MenuUp "menu-up" "Up" "\u{f062}" Menu ["up"];
     MenuDown "menu-down" "Down" "\u{f063}" Menu ["down"];
     MenuPick "menu-pick" "Choose" "\u{f00c}" Menu ["enter"];
@@ -262,6 +263,7 @@ commands! {
     Reset "reset" "Back to the default" "\u{f0e2}" Settings ["cmd+shift+backspace"];
     MoveUp "move-up" "Move up" "\u{f062}" Settings ["alt+up"];
     MoveDown "move-down" "Move down" "\u{f063}" Settings ["alt+down"];
+    OpenInFile "open-in-file" "Open in its file" "\u{f0f6}" Menu ["cmd+o"];
     EditEntry "edit-entry" "Edit this entry" "\u{f044}" Menu ["cmd+e"];
 }
 

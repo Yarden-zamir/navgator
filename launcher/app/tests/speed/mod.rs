@@ -163,7 +163,12 @@ fn walk_settings(ui: &mut Ui) {
         let name = format!("{}, {rows} parts", section.title());
         both(&format!("{name}, read"), 20, |_| page(ui, Page::refresh));
         both(&format!("{name}, news of a plugin"), 5, |_| {
-            page(ui, |page, cx| page.news(true, cx));
+            ui.with(|shell, window, cx| match &shell.overlay {
+                Some(Overlay::Settings(page)) => {
+                    page.update(cx, |page, cx| page.news(true, window, cx));
+                }
+                _ => panic!("the settings are open"),
+            });
         });
         std::thread::sleep(Duration::from_millis(500));
         ui.settle();

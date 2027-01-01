@@ -137,12 +137,15 @@ impl Shell {
                 .p(rems(0.9))
                 .child(editor.clone());
             let card = Dialog::new(title, 42.).note(open.title.clone()).child(page);
-            return card.footer(editor.read(cx).buttons(editor)).into_any_element();
+            return card.footer(editor.read(cx).buttons(editor, cx)).into_any_element();
         }
-        let edit = ui.keymap.chord(Command::EditEntry).filter(|_| open.acting.is_some());
+        let key = |command| ui.keymap.chord(command).filter(|_| open.acting.is_some());
+        let (edit, file) = (key(Command::EditEntry), key(Command::OpenInFile));
         let palette = ui.palette;
         Dialog::new(open.title.clone(), if open.acting.is_some() { 36. } else { 32. })
-            .note(edit.map(|key| format!("{} edit", key.signs())).unwrap_or_default())
+            .note(edit.zip(file).map_or_else(String::new, |(edit, file)| {
+                format!("{} edit, {} in its file", edit.signs(), file.signs())
+            }))
             // A short list is faster to read than to search.
             .child(div().when(open.choices.len() > 6 || !open.text.is_empty(), |line| {
                 let text = match open.text.as_str() {
@@ -340,8 +343,8 @@ impl Shell {
         let on = all.iter().position(|choice| choice.row.on).unwrap_or(0);
         let labels = all.iter().map(|choice| choice.row.label.clone()).collect::<Vec<_>>();
         let this = cx.weak_entity();
-        segments(100, &labels, Some(on), None, ui, move |by, window, cx| {
-            let pick = all[(on as isize + by) as usize].pick.clone();
+        segments(100, &labels, Some(on), None, ui, move |at, window, cx| {
+            let pick = all[at].pick.clone();
             let _ = this.update(cx, |this, cx| this.pick(pick, window, cx));
         })
     }
