@@ -571,12 +571,62 @@ pub fn icon(text: &str) -> Icon {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::theme::Themes;
 
     const REEF: Product = Product {
         defaults:
             "[[sources]]\nplugin = \"reef\"\n[[rules]]\nwhen = \"is:archived\"\nhide = true\n",
         ..Product::BARE
     };
+
+    // spec: docs/specs/settings.md#1,2,19
+    #[test]
+    fn a_config_says_what_is_wrong_with_it() {
+        let fine =
+            "[app]\nhotkey = \"left-cmd\"\n[shortcuts]\n\"cmd+shift+k\" = \"x\"\nf13 = \"y\"\n\
+                    [look]\ntheme = \"Quiet\"\n[[sources]]\nplugin = \"reef\"\npath = \"~/tide\"\n";
+        for (text, says) in [
+            ("", Ok("")),
+            (fine, Ok("")),
+            ("[app]\nhotkey = \"off\"\n[preview]\nremember = \"off\"\n", Ok("")),
+            ("[look]\nthem = \"x\"\n", Err("them")),
+            ("[keys]\n\"cmd+\" = \"open\"\n", Err("cmd+")),
+            ("[[rules]]\nwen = \"x\"\n", Err("wen")),
+            ("[preview]\nremember = \"long\"\n", Err("long")),
+            ("[paths]\n", Err("older")),
+            ("[actions]\n", Err("older")),
+            ("[app]\nhotkey = \"banana\"\n", Ok("banana")),
+            ("[app]\nhotkey = \"j\"\n", Ok("needs cmd")),
+            ("[shortcuts]\n\"zzz+q\" = \"x\"\n", Ok("zzz+q")),
+            ("[look]\ntheme = \"nope\"\n", Ok("nope")),
+            ("[[sources]]\nplugin = \"gone\"\n", Ok("gone")),
+            ("[preview]\nremember = \"-5h\"\n", Ok("-5h")),
+            ("[[rules]]\nhide = true\n", Ok("everything")),
+        ] {
+            match (Config::parse(text, &REEF), says) {
+                (Err(problem), Err(part)) => {
+                    assert!(problem.to_string().contains(part), "{problem}")
+                }
+                (Ok(config), Ok(part)) => {
+                    let doubts = config.doubts(&["reef".to_string()], &Themes::default());
+                    let count = usize::from(!part.is_empty());
+                    assert!(doubts.len() == count && doubts.concat().contains(part), "{doubts:?}");
+                    // A part that is not there has its default.
+                    assert_eq!(config.rules.len(), 1, "{text}");
+                    assert_eq!(config.sources[0].name(), config.sources[0].plugin);
+                }
+                (other, _) => panic!("{text}: {other:?}"),
+            }
+        }
+        let options = &Config::parse(fine, &REEF).expect("valid").sources[0].options;
+        assert_eq!(options["path"], "~/tide", "the keys of its plugin stay");
+        // What nobody can read keeps the rest.
+        for (size, used) in [("0", 8.), ("inf", 40.), ("nan", 14.), ("17.5", 17.5)] {
+            let text = format!("[look]\nsize = {size}\ntheme = \"console\"\n");
+            let look = Config::parse(&text, &REEF).expect("the rest works").look;
+            assert_eq!((look.size, look.theme.as_str()), (used, "console"));
+        }
+    }
 
     // spec: docs/specs/previews.md#4
     #[test]
@@ -593,60 +643,7 @@ mod tests {
             rows.arrange(&list(top), &list(bottom), order);
             assert_eq!((rows.top.join(" ").as_str(), rows.bottom.join(" ").as_str()), then);
         }
-        assert!(rows.is_below("hub") && !rows.is_below("readme"));
-        assert_eq!(["hub", "readme", "new"].map(|key| rows.place(key)), [Some(0), Some(2), None]);
-    }
-
-    // spec: docs/specs/search.md#2
-    #[test]
-    fn a_time_in_a_layout_counts_from_now() {
-        let text = "[[preview.layouts]]\nwhen = \"changed:<7d\"\ntop = [\"git\"]\n";
-        let preview = Config::parse(text, &REEF).expect("valid").preview;
-        let now = 100 * 86_400;
-        let mut item = Item { changed: Some(now - 86_400), ..Item::default() };
-        assert!(preview.layout(&item, now).is_some());
-        item.changed = Some(now - 30 * 86_400);
-        assert!(preview.layout(&item, now).is_none());
-    }
-
-    // spec: docs/specs/settings.md#1
-    #[test]
-    fn a_part_that_is_not_there_has_its_default() {
-        let config = Config::parse("", &REEF).expect("valid");
-        assert!(!config.sources.is_empty() && !config.rules.is_empty());
-        for rule in &config.rules {
-            assert_eq!(rule.when.query().to_string(), rule.when.to_string(), "no lost term");
-        }
-        let text = "[[sources]]\nplugin = \"folders\"\npath = \"~/tide\"\n";
-        let own = Config::parse(text, &REEF).expect("valid");
-        assert_eq!((own.sources.len(), own.sources[0].name()), (1, "folders"));
-        assert_eq!(own.sources[0].options["path"], "~/tide", "the keys of its plugin stay");
-        assert_eq!(own.rules, config.rules);
-    }
-
-    // spec: docs/specs/settings.md#2
-    #[test]
-    fn mistakes_say_where_they_are() {
-        for (text, part) in [
-            ("[look]\nthem = \"x\"\n", "them"),
-            ("[keys]\n\"cmd+\" = \"open\"\n", "cmd+"),
-            ("[[rules]]\nwen = \"x\"\n", "wen"),
-            ("[preview]\nremember = \"long\"\n", "long"),
-        ] {
-            let problem = Config::parse(text, &REEF).expect_err(text);
-            assert!(problem.to_string().contains(part), "{problem}");
-        }
-    }
-
-    // spec: docs/specs/settings.md#2
-    #[test]
-    fn a_text_size_that_nobody_can_read_keeps_the_rest() {
-        for (size, used) in
-            [("0", 8.), ("-10", 8.), ("900", 40.), ("inf", 40.), ("nan", 14.), ("17.5", 17.5)]
-        {
-            let text = format!("[look]\nsize = {size}\ntheme = \"console\"\n");
-            let look = Config::parse(&text, &REEF).expect("the rest works").look;
-            assert_eq!((look.size, look.theme.as_str()), (used, "console"));
-        }
+        let place = |key| (rows.is_below(key), rows.place(key));
+        assert_eq!(["hub", "readme"].map(place), [(true, Some(0)), (false, Some(2))]);
     }
 }

@@ -382,63 +382,46 @@ mod tests {
     use super::*;
     use crate::memory::Memory;
 
-    // spec: docs/specs/look.md#3
+    // spec: docs/specs/look.md#3,9
     #[test]
-    fn the_built_in_themes_are_whole_and_easy_to_read() {
-        let themes = builtin();
-        let ids = themes.iter().map(|theme| theme.id.as_str());
-        assert!(ids.eq(["quiet", "neo-brutalism", "console", "catppuccin", "tokyo-night"]));
-        for theme in &themes {
+    fn the_themes_are_whole_and_those_of_the_user_join_them() {
+        let bare = Themes::default();
+        for theme in bare.all() {
             assert!(!theme.name.is_empty() && !theme.license.is_empty(), "{}", theme.id);
             assert_eq!(faint(theme), [], "{}", theme.id);
         }
-    }
-
-    #[test]
-    fn a_copy_is_a_theme_of_its_own() {
-        let quiet = Themes::default().get("Quiet").clone();
-        assert_eq!(copy_id("quiet", |id| id == "quiet-copy"), "quiet-copy-2");
-        let text = copy(&quiet, "mine", "Mine").expect("it writes");
-        let mut copy = parse(&text).expect("it reads");
-        assert_eq!((copy.id.as_str(), copy.name.as_str()), ("mine", "Mine"));
-        assert_eq!(
-            (&copy.light, &copy.dark, &copy.shape),
-            (&quiet.light, &quiet.dark, &quiet.shape)
-        );
+        let quiet = bare.get("Quiet");
+        let text = copy(quiet, "mine", "Mine").expect("it writes");
+        let mut own = parse(&text).expect("it reads");
+        assert_eq!((&own.light, &own.dark, &own.shape), (&quiet.light, &quiet.dark, &quiet.shape));
         // A contrast of 4.
-        copy.dark.surface = Color(0xFFFFFF);
-        copy.dark.muted = Color(0x808080);
-        assert!(faint(&copy).iter().any(|(name, dark, _)| *name == "muted/surface" && *dark));
-    }
+        (own.dark.surface, own.dark.muted) = (Color(0xFFFFFF), Color(0x808080));
+        assert!(faint(&own).iter().any(|(name, dark, _)| *name == "muted/surface" && *dark));
 
-    #[test]
-    fn a_theme_is_found_whatever_the_case_of_its_id() {
-        let own = copy(Themes::default().get("quiet"), "x", "Mine").expect("it writes");
-        let world = Memory::new(|job| job())
-            .with(Place::Config, "themes/mine.toml", &own)
-            .with(Place::Config, "themes/Console.toml", &own)
-            .with(Place::Config, "themes/bad.toml", "id = 1");
-        let themes = Themes::read(&world);
-        let ids = ["Mine", "TOKYO-NIGHT", "console", "gone"].map(|id| themes.get(id).id.as_str());
-        assert_eq!(ids, ["mine", "tokyo-night", "Console", "quiet"]);
-        assert_eq!(themes.all().len(), 6, "a file takes the place of a built-in one");
-        assert_eq!(themes.beside("quiet", -1).id, themes.all()[5].id);
-        assert!(themes.lacks("Quiet").is_none());
-        assert!(themes.lacks("bad").expect("broken").title.contains("mistake"));
-        assert!(themes.lacks("gone").expect("nowhere").title.contains("gone"));
-    }
-
-    // spec: docs/specs/look.md#9
-    #[test]
-    fn a_tag_keeps_its_color() {
-        assert_eq!((tag_hue("maps") * 360.0).round(), 126.0);
-    }
-
-    #[test]
-    fn a_mistake_in_a_theme_says_so() {
+        let themes = Themes::read(
+            &Memory::new(|job| job())
+                .with(Place::Config, "themes/mine.toml", &text)
+                .with(Place::Config, "themes/Console.toml", &text)
+                .with(Place::Config, "themes/bad.toml", "id = 1"),
+        );
+        // A file takes the place of a built-in one, whatever the case of its id.
+        let all = themes.all().iter().map(|theme| theme.id.as_str()).collect::<Vec<_>>();
+        assert_eq!(all.join(" "), "quiet neo-brutalism catppuccin tokyo-night Console mine");
+        let get = ["Mine", "TOKYO-NIGHT", "console", "gone"].map(|id| themes.get(id).id.as_str());
+        assert_eq!(get, ["mine", "tokyo-night", "Console", "quiet"]);
+        assert_eq!(
+            [-1, 1].map(|by| themes.beside("quiet", by).name.as_str()),
+            ["Mine", "Neo-brutalism"]
+        );
+        let why = ["Quiet", "bad", "gone"].map(|id| themes.lacks(id).map(|why| why.title));
+        assert_eq!(why[0], None);
+        assert!(why[1].as_ref().is_some_and(|why| why.contains("mistake")));
+        assert!(why[2].as_ref().is_some_and(|why| why.contains("gone")));
+        assert_eq!(copy_id("quiet", |id| id == "quiet-copy"), "quiet-copy-2");
+        assert!(is_builtin("Console") && !is_builtin("mine"));
         for color in ["123456", "#12345", "#ZZZZZZ", "#+12345"] {
             assert!(Color::parse(color).is_err(), "{color}");
         }
-        assert!(parse("id = 42").expect_err("no theme").title.contains("theme"));
+        assert_eq!((tag_hue("maps") * 360.0).round(), 126.0, "a tag keeps its color");
     }
 }

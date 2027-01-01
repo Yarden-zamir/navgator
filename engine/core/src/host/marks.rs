@@ -139,9 +139,9 @@ impl Host {
         })
     }
 
-    /// Older versions kept a copy of each private item that the user opened
-    /// from a search, such as a command of the shell history.
-    pub(super) fn let_go_of_private(&self) -> Result<(), Problem> {
+    /// What the user said about a private item of a search keeps a copy of it, and
+    /// that goes at the next start when they took all of it back.
+    pub(super) fn forget_private(&self) -> Result<(), Problem> {
         let (kept, marks) = (self.kept.now(), self.marks.now());
         let state = self.state.held();
         let goes = |(id, (source, _)): &(&ItemId, &(String, Item))| {

@@ -118,10 +118,6 @@ impl Span {
     pub fn new(text: impl Into<String>, tone: Tone) -> Self {
         Self { text: text.into(), tone, bold: false }
     }
-
-    pub fn bold(self) -> Self {
-        Self { bold: true, ..self }
-    }
 }
 
 /// Colors by meaning, so that each theme picks its own.

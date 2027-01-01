@@ -381,108 +381,55 @@ impl fmt::Display for Query {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::item::ItemId;
+    use crate::{dice::cases, tests::items};
 
-    fn repo() -> Item {
-        let mut item = Item::new(ItemId::path("/code/acorn/tidepool"), "repo", "tidepool");
-        item.prefix = Some("acorn/".to_string());
-        item.path = Some("/code/acorn/tidepool".to_string());
-        item.tags = vec!["lang/rust".to_string(), "maps".to_string()];
-        item.flags.insert("dirty".to_string());
-        item.facts.insert("lang".to_string(), "Rust".to_string());
-        item.facts.insert("stars".to_string(), "120".to_string());
-        item.facts.insert("files".to_string(), "Cargo.toml\nREADME.md".to_string());
-        item.changed = Some(1_000_000 - 3 * 86_400);
-        item.sources = vec!["code".to_string()];
-        item
-    }
-
-    fn holds(query: &str) -> bool {
-        Query::parse(query).matches(&repo(), 1_000_000)
-    }
-
-    // spec: docs/specs/search.md#1,2
+    // spec: docs/specs/search.md#1,2,3
     #[test]
-    fn terms_find_what_they_say() {
-        for yes in [
-            "tide",
-            "TIDE maps",
-            "\"tidep\"",
-            "@acorn",
-            "@code",
-            "#maps",
-            "#lang",
-            "#lang/rust",
-            "is:dirty",
-            "is:repo",
-            "kind:repo|folder",
-            "in:code",
-            "has:cargo.toml",
-            "files:cargo.toml",
-            "lang:go|rust",
-            "stars:>100",
-            "stars:<121",
-            "changed:<7d",
-            "changed:>2d",
-            "!is:fork -#web",
-            "",
-            "#",
-            "lang:",
-            "@ !",
-        ] {
-            assert!(holds(yes), "{yes}");
-        }
-        for no in [
-            "ferry",
-            "@tidepool",
-            "#map",
-            "#lan",
-            "is:fork",
-            "kind:folder",
-            "in:github",
-            "has:package.json",
-            "lang:go",
-            "stars:>200",
-            "changed:>7d",
-            "opened:<7d",
-            "!#maps",
-            "tide !maps",
-            "size:>3",
-        ] {
-            assert!(!holds(no), "{no}");
-        }
-    }
-
-    // spec: docs/specs/search.md#2
-    #[test]
-    fn a_time_has_a_unit() {
-        let days = |text: &str| seconds(text).map(|seconds| seconds as f32 / 86_400.);
-        let texts = ["12h", "720m", "90d", "2w", "6mo", "1y", "7", "d"];
-        let all = [0.5, 0.5, 90., 14., 180., 365.].map(Some);
-        assert!(texts.map(days).into_iter().eq(all.into_iter().chain([None, None])));
-    }
-
-    // spec: docs/specs/search.md#3
-    #[test]
-    fn a_query_reads_back_as_it_was_written() {
-        for text in [
-            "tide \"two words\" !not",
-            "@acorn #lang/rust is:dirty kind:repo|folder",
-            "in:github has:Cargo.toml lang:rust|go stars:>100 !changed:<7d",
-            "@\"Create ptd 2\"",
-        ] {
+    fn a_query_finds_what_it_says_and_reads_back() {
+        const NOW: i64 = 100 * 86_400;
+        // It changed 3 days ago, and is 40 days old.
+        let text = r#"repo tidepool prefix=acorn/ path=/code/acorn/tidepool tags=["lang/rust","maps"]
+               flags=["dirty"] sources=["code"] changed=8380800 created=5184000
+               facts={"lang":"Rust","stars":"120","files":"Cargo.toml\nREADME.md"}"#;
+        let mut item =
+            items(&text.replace('\n', " ").replace("toml README", "toml\nREADME")).remove(0);
+        let split = |text: &'static str| text.split_whitespace().collect::<Vec<_>>();
+        let yes = split(
+            r#"tide TIDE "tidep" maps @acorn @code #maps #lang #LANG/rust is:dirty is:repo in:code
+            kind:repo|folder has:cargo.toml files:readme.md lang:go|rust stars:>100 stars:<121
+            changed:<7d changed:>2d changed:<73h changed:>4319m created:>1mo created:<6w created:<1y created:<2mo
+            recent:<4d"#,
+        );
+        let no = split(
+            r#"ferry "my" @tidepool #map #lan #lang/rusty is:fork kind:folder in:github
+            has:package.json lang:go stars:>120 stars:<120 changed:>7d changed:<3 opened:<7d
+            created:>6w created:<1mo size:>3"#,
+        );
+        cases(1_000, |dice| {
+            let (mut holds, mut filters, mut words) = (true, true, Vec::new());
+            let terms = dice.some(5, |dice| {
+                let (fits, not) = (dice.coin(), dice.coin());
+                let term = *dice.pick(if fits { &yes } else { &no });
+                let is_word = !not && !term.contains(['#', '@', ':']);
+                words.extend(is_word.then(|| term.trim_matches('"')));
+                holds &= fits != not;
+                filters &= fits != not || is_word;
+                format!("{}{term}", if not { "!" } else { "" })
+            });
+            let query = Query::parse(&terms.join(" "));
+            let says = (query.matches(&item, NOW), query.filters(&item, NOW));
+            assert_eq!(says, (holds, filters), "{query}");
+            assert_eq!(query.to_string(), terms.join(" "));
+            assert!(query.words().eq(words));
+        });
+        for text in ["tide \"two words\" !not", "@\"Create ptd 2\" lang:\"Visual Basic|go\""] {
             assert_eq!(Query::parse(text).to_string(), text);
         }
-        let query = Query::parse("tide #maps !x \"y z\"");
-        assert_eq!(query.words().collect::<Vec<_>>(), ["tide", "y z"]);
-    }
-
-    /// A plugin can send any number.
-    #[test]
-    fn a_time_at_the_end_of_all_numbers_is_old() {
-        let mut item = Item::new(ItemId::new("x:reef"), "repo", "tidepool");
+        assert!(Query::parse("# lang: @ ! -").is_empty(), "they are only begun");
+        assert!(Query::parse("C:x :x").words().eq(["C:x", ":x"]), "these are no keys");
+        assert_eq!(Query::parse("-#web"), Query::parse("!#web"));
+        // A plugin can send any number.
         item.changed = Some(i64::MIN);
-        assert!(Query::parse("changed:>7d").matches(&item, 1_000_000));
-        assert!(!Query::parse("changed:<7d").matches(&item, 1_000_000));
+        assert!(Query::parse("changed:>7d").matches(&item, NOW));
     }
 }

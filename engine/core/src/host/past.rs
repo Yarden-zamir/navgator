@@ -24,10 +24,12 @@ const MOST: usize = 100;
 
 pub(super) enum Change {
     Config(Texts),
-    /// What the user said about an item. Gives what goes wrong, and does it once
-    /// more with `true`.
-    Said(Box<dyn Fn(&Arc<Host>, bool) -> Result<(), Problem> + Send>),
+    /// What the user said about an item.
+    Said(Box<Turn>),
 }
+
+/// Takes a change back, or with `true` does it once more.
+type Turn = dyn Fn(&Arc<Host>, bool) -> Result<(), Problem> + Send;
 
 impl Change {
     /// `of` is what changed in the mark of this item.

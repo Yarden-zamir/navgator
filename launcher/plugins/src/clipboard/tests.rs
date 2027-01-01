@@ -247,10 +247,7 @@ fn a_secret_that_was_copied_is_nowhere_but_in_the_store() {
     desk.world.write(Place::Config, "config.toml", config).expect("written");
     let cache = desk.world.folder(Place::Cache).to_path_buf();
     // What older versions left.
-    let old = json!({ "source": { "plugin": "clipboard" }, "items": [], "x": "hunter2lantern" });
-    desk.world.write(Place::Cache, "items/old.json", &old.to_string()).expect("written");
     desk.world.write(Place::Cache, "swatches/12ab34ff.png", "x").expect("written");
-    desk.world.write(Place::Cache, "previews/x.json", "hunter2lantern").expect("written");
 
     // Everything that shows something of an item, not only the clipboard.
     let plugins = crate::plugins(&desk.world).into_iter();

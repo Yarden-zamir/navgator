@@ -48,12 +48,9 @@ pub enum Preview {
 
 /// The folder in the cache.
 const TABS: &str = "tabs";
-/// The one of older versions. It also had previews of what is private, under
-/// names that do not tell which.
-pub(super) const OLD_TABS: &str = "previews";
 
 /// So many previews stay in memory. The rest is only in the cache.
-const WARM: usize = 300;
+pub(super) const WARM: usize = 300;
 
 /// The previews in memory, by their name in the cache.
 #[derive(Default)]
@@ -64,14 +61,14 @@ pub struct Docs {
 }
 
 impl Docs {
-    fn get(&mut self, name: &str) -> Option<Arc<Doc>> {
+    pub(super) fn get(&mut self, name: &str) -> Option<Arc<Doc>> {
         self.turn += 1;
         let (used, doc) = self.all.get_mut(name)?;
         *used = self.turn;
         Some(Arc::clone(doc))
     }
 
-    fn put(&mut self, name: &str, doc: &Arc<Doc>) {
+    pub(super) fn put(&mut self, name: &str, doc: &Arc<Doc>) {
         self.turn += 1;
         self.all.insert(name.to_string(), (self.turn, Arc::clone(doc)));
         if self.all.len() > WARM {
@@ -177,24 +174,5 @@ impl Host {
         if !private {
             self.cache(name, &doc);
         }
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn only_the_warm_ones_stay() {
-        let name = |at: usize| at.to_string();
-        let mut docs = Docs::default();
-        for at in 0..WARM {
-            docs.put(&name(at), &Arc::default());
-        }
-        assert!(docs.get(&name(0)).is_some(), "used just now");
-        docs.put(&name(WARM), &Arc::default());
-        assert_eq!(docs.all.len(), WARM);
-        assert!(docs.get(&name(0)).is_some());
-        assert!(docs.get(&name(1)).is_none());
     }
 }

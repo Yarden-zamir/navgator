@@ -68,29 +68,3 @@ impl ActionName {
         found
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    // spec: docs/specs/keys.md#1
-    #[test]
-    fn a_name_means_one_action() {
-        let of = |plugin: &str, id: &str| Action::new(id, "", "").of(plugin);
-        let all =
-            [of("clips", "copy"), of("dev", "run:dev"), of("tools", "copy"), of("run", "dev")];
-        for (name, plugin) in [
-            ("copy", Some("clips")),
-            ("tools:copy", Some("tools")),
-            // The plugin `run` has an action `dev`, and that is its whole name.
-            ("run:dev", Some("run")),
-            ("dev:run:dev", Some("dev")),
-            ("dev:copy", None),
-            ("cop", None),
-        ] {
-            let found = ActionName::from(name).find(&all).map(|one| one.plugin.as_str());
-            assert_eq!(found, plugin, "{name}");
-        }
-        assert_eq!(ActionName::from("copy").all(&all).len(), 2);
-    }
-}

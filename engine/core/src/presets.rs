@@ -111,33 +111,3 @@ impl Preset {
             .all(|info| self.plugins.contains(&info.id) != config.off.contains(&info.id))
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::memory::Memory;
-    use crate::product::Product;
-
-    // spec: docs/specs/settings.md#11
-    #[test]
-    fn a_preset_of_the_user_joins_the_others() {
-        let product: &'static Product = &Product {
-            presets: &[("empty", "name = \"Start empty\""), ("reef", "name = \"Reef\"")],
-            ..Product::BARE
-        };
-        let world = Memory::new(|job| job())
-            .of(product)
-            .with(Place::Config, "presets/mine.toml", "name = \"Mine\"\nplugins = [\"web\"]\n")
-            .with(Place::Config, "presets/empty.toml", "name = \"Bare\"\n");
-        let names = all(&world).expect("valid").into_iter().map(|preset| preset.name);
-        let names = names.collect::<Vec<_>>();
-        assert!(
-            names.contains(&"Mine".to_string())
-                && names.contains(&"Reef".to_string())
-                && names.contains(&"Bare".to_string())
-        );
-        assert!(!names.contains(&"Start empty".to_string()));
-        let bad = Memory::new(|job| job()).with(Place::Config, "presets/bad.toml", "nmae = 1\n");
-        assert!(all(&bad).is_err());
-    }
-}

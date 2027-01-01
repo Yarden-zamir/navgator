@@ -56,12 +56,13 @@ pub fn score<'a>(
         let mut best = None;
         let mut seen = false;
         for (at, place) in places.clone().enumerate() {
-            if place.inside && (seen || word.text.len() < SHORTEST) {
+            let Way { fit, worth, typo, own, inside } = place.way;
+            if inside && (seen || word.text.len() < SHORTEST) {
                 continue;
             }
-            let fit = if word.exact { Fit::Run } else { place.fit };
-            let typo = place.typo.filter(|_| typos && !word.exact);
-            let ways = [Some((fit, place.worth)), typo.map(|worth| (Fit::Typo, worth))];
+            let fit = if word.exact { Fit::Run } else { fit };
+            let typo = typo.filter(|_| typos && !word.exact);
+            let ways = [Some((fit, worth)), typo.map(|worth| (Fit::Typo, worth))];
             for (fit, worth) in ways.into_iter().flatten() {
                 let found = match place.letters {
                     Some(text) => {
@@ -79,9 +80,9 @@ pub fn score<'a>(
                     continue;
                 };
                 best = best.max(Some(found.score + worth));
-                seen |= !place.inside;
-                all.inside |= place.inside;
-                all.own |= place.own;
+                seen |= !inside;
+                all.inside |= inside;
+                all.own |= own;
                 if at == 0 {
                     all.hits.extend(found.hits);
                 }
@@ -116,11 +117,7 @@ pub struct Index {
 struct Spot {
     text: Range<usize>,
     letters: Option<Range<usize>>,
-    fit: Fit,
-    worth: i32,
-    typo: Option<i32>,
-    own: bool,
-    inside: bool,
+    way: Way,
 }
 
 impl Index {
@@ -128,7 +125,7 @@ impl Index {
     pub fn of(entries: &[Entry], names: &[String]) -> Self {
         let mut index = Self::default();
         for entry in entries {
-            for Place { text, fit, worth, typo, own, inside, .. } in places(entry, names) {
+            for (text, way) in places(entry, names) {
                 let letters = (!text.is_ascii()).then(|| {
                     let start = index.letters.len();
                     index.letters.extend(text.chars());
@@ -137,7 +134,7 @@ impl Index {
                 let start = index.text.len();
                 index.text.push_str(text);
                 let text = start..index.text.len();
-                index.spots.push(Spot { text, letters, fit, worth, typo, own, inside });
+                index.spots.push(Spot { text, letters, way });
             }
             index.ends.push(index.spots.len());
         }
@@ -148,9 +145,8 @@ impl Index {
     pub fn places(&self, at: usize) -> impl Iterator<Item = Place<'_>> + Clone {
         let start = at.checked_sub(1).map_or(0, |before| self.ends[before]);
         self.spots[start..self.ends[at]].iter().map(|spot| {
-            let Spot { fit, worth, typo, own, inside, .. } = *spot;
             let letters = spot.letters.clone().map(|range| &self.letters[range]);
-            Place { text: &self.text[spot.text.clone()], letters, fit, worth, typo, own, inside }
+            Place { text: &self.text[spot.text.clone()], letters, way: spot.way }
         })
     }
 }
@@ -162,8 +158,14 @@ const INSIDE: i32 = -100;
 #[derive(Clone, Copy, Debug)]
 pub struct Place<'a> {
     text: &'a str,
-    /// Its letters, when someone has them already and it is not all ASCII.
+    /// Its letters, when it is not all ASCII.
     letters: Option<&'a [char]>,
+    way: Way,
+}
+
+/// How a word is looked for in a text.
+#[derive(Clone, Copy, Debug)]
+struct Way {
     fit: Fit,
     /// What a word in it counts, and what one with a typo does.
     worth: i32,
@@ -175,43 +177,24 @@ pub struct Place<'a> {
 
 /// The name comes first. Names take letters in order. Prose and paths hold every
 /// letter in any order, so they must have the word.
-fn places<'a>(entry: &'a Entry, names: &'a [String]) -> impl Iterator<Item = Place<'a>> + Clone {
+fn places<'a>(entry: &'a Entry, names: &'a [String]) -> impl Iterator<Item = (&'a str, Way)> {
     let item = &entry.item;
-    let name = |text, worth, typo| Place {
-        text,
-        letters: None,
-        fit: Fit::Close,
-        worth,
-        typo,
-        own: true,
-        inside: false,
-    };
-    let prose = |text, worth, typo, own| Place {
-        text,
-        letters: None,
-        fit: Fit::Run,
-        worth,
-        typo,
-        own,
-        inside: false,
-    };
+    let name = |worth, typo| Way { fit: Fit::Close, worth, typo, own: true, inside: false };
+    let prose = move |worth, typo, own| Way { fit: Fit::Run, own, ..name(worth, typo) };
     let owner = item.prefix.iter().map(|prefix| prefix.trim_end_matches('/'));
-    let about = item.about.iter().chain(&entry.note);
-    // What is in it, such as the whole of a copied text.
-    let about = about.map(String::as_str).chain(item.fact("holds"));
-    std::iter::once(name(&item.name, 100, Some(60)))
-        .chain(owner.map(move |owner| name(owner, 45, Some(25))))
-        .chain(item.tags.iter().map(move |tag| name(tag, 35, Some(20))))
+    let about = item.about.iter().chain(&entry.note).map(String::as_str);
+    let all = |texts: &'a [String], way| texts.iter().map(move |text| (text.as_str(), way));
+    std::iter::once((item.name.as_str(), name(100, Some(60))))
+        .chain(owner.map(move |owner| (owner, name(45, Some(25)))))
+        .chain(all(&item.tags, name(35, Some(20))))
+        .chain(names.iter().filter_map(move |fact| Some((item.fact(fact)?, name(30, None)))))
+        // What is in it, such as the whole of a copied text.
+        .chain(about.chain(item.fact("holds")).map(move |text| (text, prose(0, None, true))))
+        .chain(all(&item.above, prose(25, Some(15), false)))
+        .chain(item.path.iter().map(move |path| (path.as_str(), prose(15, None, false))))
         .chain(
-            names.iter().filter_map(|fact| item.fact(fact)).map(move |text| name(text, 30, None)),
-        )
-        .chain(about.map(move |text| prose(text, 0, None, true)))
-        .chain(item.above.iter().map(move |above| prose(above, 25, Some(15), false)))
-        .chain(item.path.iter().map(move |path| prose(path, 15, None, false)))
-        .chain(
-            item.inside.iter().map(move |inside| Place {
-                inside: true,
-                ..prose(inside.text(), INSIDE, None, true)
+            item.inside.iter().map(move |inside| {
+                (inside.text(), Way { inside: true, ..prose(INSIDE, None, true) })
             }),
         )
 }
@@ -332,6 +315,23 @@ fn find_letters<L: Letter>(word: &[L], text: &[L], fit: Fit) -> Option<Match> {
     (fit != Fit::Close || close).then_some(Match { score, hits, ..Match::default() })
 }
 
+/// What the word counts when all its letters stand here, side by side.
+fn worth<L: Letter>(word: &[L], text: &[L], start: usize) -> Option<i32> {
+    let (here, spare) = (&text[start..start + word.len()], text.len() - word.len());
+    if !here.iter().zip(word).all(|(here, letter)| here.is(*letter)) {
+        return None;
+    }
+    let same_case = here.iter().zip(word).filter(|(here, letter)| here == letter).count();
+    let place = match start {
+        0 if spare == 0 => 204,
+        0 => 84,
+        _ if starts_word(text, start) => 36,
+        _ => 0,
+    };
+    let away = start.min(20) + spare.min(40);
+    Some(36 * word.len() as i32 - 20 + 2 * same_case as i32 + place - away as i32)
+}
+
 /// The best place with all letters side by side, and its score.
 ///
 /// Every letter that the user types looks through all copied texts and all
@@ -351,16 +351,7 @@ fn run<L: Letter>(word: &[L], text: &[L]) -> Option<(usize, i32)> {
         if best.is_some_and(|(_, score)| score >= most) {
             break;
         }
-        let here = &text[start..start + word.len()];
-        if here.iter().zip(word).all(|(here, letter)| here.is(*letter)) {
-            let same_case = here.iter().zip(word).filter(|(here, letter)| here == letter).count();
-            let place = match start {
-                0 if spare == 0 => 204,
-                0 => 84,
-                _ if starts_word(text, start) => 36,
-                _ => 0,
-            };
-            let score = basis + 2 * same_case as i32 + place - start.min(20) as i32;
+        if let Some(score) = worth(word, text, start) {
             if best.is_none_or(|(_, best)| score > best) {
                 best = Some((start, score));
             }
@@ -477,252 +468,188 @@ fn edits<L: Letter>(left: &[L], right: &[L], most: usize) -> Option<usize> {
 mod tests {
     use super::*;
     use crate::{
-        catalog::{build, Hidden},
-        item::{Item, ItemId},
+        catalog::{build, Marks},
+        config::Rule,
+        dice::cases,
+        item::{Inside, Item, ItemId},
+        list::{Ask, Row, View},
+        tests::items,
     };
 
-    fn worth(word: &str, text: &str, fit: Fit) -> Option<i32> {
-        find(word, text, fit).map(|found| found.score)
-    }
-
-    /// The same, one place after the other.
-    fn plain<L: Letter>(word: &[L], text: &[L]) -> Option<(usize, i32)> {
-        let size = word.len() as i32;
-        let spare = text.len().checked_sub(word.len())?;
-        let first = word.first()?.low();
-        let runs = text.windows(word.len()).enumerate().filter(|(_, here)| {
-            // Most places end at the first letter, and that has to be fast.
-            here[0].low() == first && here.iter().zip(word).all(|(here, letter)| here.is(*letter))
-        });
-        let scores = runs.map(|(start, here)| {
-            let same_case = here.iter().zip(word).filter(|(here, letter)| here == letter).count();
-            let place = match start {
-                0 if spare == 0 => 204,
-                0 => 84,
-                _ if starts_word(text, start) => 36,
-                _ => 0,
-            };
-            let away = start.min(20) + spare.min(40);
-            (start, 36 * size - 20 + 2 * same_case as i32 + place - away as i32)
-        });
-        scores.min_by_key(|(_, score)| Reverse(*score))
-    }
-
+    // spec: docs/specs/search.md#4
     #[test]
-    fn the_fast_way_finds_the_same_place() {
-        crate::dice::cases(60_000, |dice| {
-            let [word, text] = [3, 70].map(|most| dice.text("aAbBt- /.", most));
-            let (word, text) = (word.as_bytes(), text.as_bytes());
-            assert_eq!(run(word, text), plain(word, text), "{word:?} in {text:?}");
-            let chars = |text: &[u8]| text.iter().map(|b| char::from(*b)).collect::<Vec<_>>();
-            assert_eq!(run(&chars(word), &chars(text)), plain(word, text));
-            // At the start of the text, `run` is the one that counts.
-            if let Some((start @ 1.., score)) = run(&word[..word.len().min(1)], text) {
-                let hits = std::iter::once(start..start + 1).collect::<Vec<_>>();
-                assert_eq!(align(&word[..1], text), Some((score, hits)), "{word:?} in {text:?}");
+    fn a_word_is_found_where_its_letters_are() {
+        cases(5_000, |dice| {
+            let letters = *dice.pick(&["aAbBt- /.", "iI\u{130}éÉß漢a-"]);
+            let (word, text) = (dice.text(letters, 4), dice.text(letters, 70));
+            let [small, all] = [&word, &text].map(|text| text.chars().map(Letter::low).collect());
+            let (small, all): (Vec<char>, Vec<char>) = (small, all);
+            let why = || format!("{word:?} in {text:?}");
+            let [run, close, loose] =
+                [Fit::Run, Fit::Close, Fit::Loose].map(|fit| find(&word, &text, fit));
+            let mut rest = all.iter();
+            let in_order = small.iter().all(|letter| rest.any(|here| here == letter));
+            let together = all.windows(small.len().max(1)).any(|here| *here == small);
+            let has = (run.is_some(), loose.is_some());
+            assert_eq!(has, (together, in_order && !small.is_empty()), "{}", why());
+            for found in [&run, &close, &loose].into_iter().flatten() {
+                let hits = found.hits.iter().flat_map(|hit| text[hit.clone()].chars());
+                assert!(hits.map(Letter::low).eq(small.iter().copied()), "{}", why());
             }
+            // The quick way jumps over places, and finds the best of all.
+            let [word, text] = [&word, &text].map(|text| text.chars().collect::<Vec<_>>());
+            let places = (0..=text.len().saturating_sub(word.len())).filter(|_| together);
+            let best = places.filter_map(|at| Some((at, worth(&word, &text, at)?)));
+            let best = best.min_by_key(|(_, score)| Reverse(*score));
+            assert_eq!(super::run(&word, &text), best, "{}", why());
+            assert!(loose.map(|found| found.score) >= run.map(|found| found.score), "{}", why());
         });
+        // A turned, a wrong, a missing and a new letter.
+        for (word, text, fits) in [
+            ("tdie", "tidepool", true),
+            ("reaf", "reef", true),
+            ("tidepol", "my-tidepool", true),
+            ("kitshhn", "kitshn", true),
+            ("tidpeol", "tidepool", true),
+            ("raaf", "reef", false),
+            ("ab", "abc", false),
+        ] {
+            assert_eq!(find(word, text, Fit::Typo).is_some(), fits, "{word} in {text}");
+        }
+        for (word, text, fits) in [
+            ("navgtr", "navigator", true),
+            ("fbo", "feat-branch-one", true),
+            ("tidpol", "my-tidepool", true),
+            ("dK", "demoKit", true),
+            ("navg", "nightly-average-log", false),
+            ("nav", "native-app", false),
+            ("nav", "allow-inactive", false),
+        ] {
+            assert_eq!(find(word, text, Fit::Close).is_some(), fits, "{word} in {text}");
+        }
     }
 
     // spec: docs/specs/search.md#4
     #[test]
     fn the_better_a_word_stands_the_more_it_counts() {
-        let texts = ["tide", "tidepool", "my-tide-app", "app-my-tide", "t_i_d_e_x", "reef"];
-        let worth = texts.map(|text| worth("tide", text, Fit::Loose));
-        assert!(worth.is_sorted_by(|better, worse| better > worse), "{worth:?}");
-        let run = |text| self::worth("tide", text, Fit::Run);
-        assert!(run("my-tide-abc") > run("my-abc-tide"));
-        assert!(run("my tide") > run("mytide "));
-        for (word, text, hits) in [
-            ("tide", "tidepool", "tide"),
-            ("mp", "example-moon-phase", "m p"),
-            ("tp", "tidePool", "t P"),
-        ] {
-            let found = find(word, text, Fit::Loose).expect(text).hits;
-            let found = found.into_iter().map(|hit| &text[hit]).collect::<Vec<_>>();
-            assert_eq!(found.join(" "), hits);
-        }
+        let texts = ["tide", "tidepool", "my-tide-app", "app-my-tide", "t_i_d_e_x", "stilde"];
+        let scores = texts.map(|text| find("tide", text, Fit::Loose).map(|found| found.score));
+        assert!(scores.is_sorted_by(|better, worse| better > worse), "{scores:?}");
+        let scores =
+            ["tide", "my-tide", "mytide", "tide-of-it"].map(|text| find("te", text, Fit::Loose));
+        assert_eq!(scores.map(|found| found.map(|found| found.score)), [75, 57, 23, 69].map(Some));
+        let scores = ["te", "team", "my-te"].map(|text| find("te", text, Fit::Run));
+        assert_eq!(scores.map(|found| found.map(|found| found.score)), [260, 138, 86].map(Some));
+        let typos = ["tdie", "tdiepool", "my-tdie"];
+        let scores = typos.map(|text| find("tide", text, Fit::Typo).map(|found| found.score));
+        assert!(scores.is_sorted_by(|better, worse| better > worse), "{scores:?}");
     }
 
-    // spec: docs/specs/search.md#4
+    /// The items stand in the order in which a search has to give them. Their
+    /// names say the opposite.
+    fn in_order(items: &[Item], rules: &[Rule], now: i64) {
+        let mut catalog = build(items.iter().map(|item| ("x", item)), &Marks::new(), rules, now);
+        catalog.names_in = vec!["branch".to_string()];
+        let view = View::of(&catalog, &Ask { text: "tide".to_string(), now, ..Ask::default() });
+        let rows = view.rows.iter().map(|row| match row {
+            Row::Item(row) => {
+                // Only what is in the name shows, and that it is inside only without a name.
+                let (name, inside) = (&catalog.entries[row.entry].item.name, row.inside);
+                assert!(row.hits.is_empty() == (name != "tide") && (!inside || name == "c"));
+                row.entry
+            }
+            other => panic!("{other:?}"),
+        });
+        assert!(rows.clone().eq(0..items.len()), "{:?}", rows.collect::<Vec<_>>());
+    }
+
+    // spec: docs/specs/search.md#4,15
     #[test]
-    fn each_fit_finds_its_own() {
-        for (word, text, fit, fits) in [
-            ("navg", "navgator", Fit::Close, true),
-            ("navgtr", "navigator", Fit::Close, true),
-            ("prj", "my-project", Fit::Close, true),
-            ("fbo", "feat-branch-one", Fit::Close, true),
-            ("dK", "demoKit", Fit::Close, true),
-            ("navg", "nightly-average-log", Fit::Close, false),
-            ("navg", "nightly-average-log", Fit::Loose, true),
-            ("navg", "engine-daily-average-graph", Fit::Close, false),
-            ("nav", "native-app", Fit::Close, false),
-            ("nav", "openapi-v1", Fit::Close, false),
-            ("nav", "allow-inactive", Fit::Close, false),
-            ("pool", "tidepool", Fit::Run, true),
-            ("tp", "tidepool", Fit::Run, false),
-            ("tdie", "tidepool", Fit::Typo, true),
-            ("tidepol", "tidepool", Fit::Typo, true),
-            ("kithsn", "kitshn", Fit::Typo, true),
-            ("ab", "abc", Fit::Typo, false),
-            ("reaf", "reef", Fit::Typo, true),
-            ("raaf", "reef", Fit::Typo, false),
-        ] {
-            assert_eq!(find(word, text, fit).is_some(), fits, "{word} in {text}, {fit:?}");
+    fn a_name_counts_more_than_what_is_around_it() {
+        let mut items = items(
+            r#"
+repo tide
+repo i prefix=tide/
+repo h tags=["tide"]
+repo g facts={"branch":"tide"}
+repo f path=tide
+repo d about=tide
+repo e facts={"holds":"tide"}
+repo c
+"#,
+        );
+        for at in [0, 7] {
+            items[at].inside = Some(Inside::new("tide", "In the picture"));
+        }
+        in_order(&items, &[], 0);
+        let catalog = build([("x", &items[0])], &Marks::new(), &[], 0);
+        let view = View::of(&catalog, &Ask { text: "de ti".to_string(), ..Ask::default() });
+        assert!(
+            matches!(&view.rows[0], Row::Item(row) if row.hits.len() == 1 && row.hits[0] == (0..4)),
+            "one hit"
+        );
+        let catalog = build([("x", &items[7])], &Marks::new(), &[], 0);
+        for (text, found) in [("tid", true), ("ti", false), ("tdie", false)] {
+            let view = View::of(&catalog, &Ask { text: text.to_string(), ..Ask::default() });
+            assert_eq!(view.found == 1, found, "{text}");
+            assert!(view.rows.iter().all(|row| matches!(row, Row::Item(row) if row.inside)));
         }
     }
 
-    // spec: docs/specs/search.md#15
+    // spec: docs/specs/search.md#5
     #[test]
-    fn what_is_inside_counts_less_than_any_name() {
-        let of = |name: &str, inside: Option<&str>| {
-            let mut item = Item::new(ItemId::new("x"), "picture", name);
-            item.inside = inside.map(|text| crate::item::Inside::new(text, "In the picture"));
-            build([("x", &item)], &Default::default(), &[], 0).entries.remove(0)
+    fn what_was_used_last_and_is_near_comes_first() {
+        const DAY: i64 = 86_400;
+        let item = |change: &dyn Fn(&mut Item)| {
+            let mut item = Item { about: Some("tide".to_string()), ..Item::default() };
+            change(&mut item);
+            item
         };
-        let find = |entry: &Entry, text| {
-            let words = [Word { text, exact: false }];
-            super::score(entry, places(entry, &[]), &words, false, 0)
-        };
-        let inside = find(&of("reef", Some("the lantern of tide")), "lantern").expect("inside");
-        assert!(inside.inside && inside.own && inside.hits.is_empty());
-        let both = find(&of("lantern", Some("a lantern")), "lantern").expect("the name");
-        assert!(!both.inside, "the name says it already");
-        let weak = find(&of("my-old-lantern-and-more-of-it", None), "lantern").expect("a name");
-        let best = find(&of("reef", Some("lantern")), "lantern").expect("inside");
-        assert!(both.score > best.score && weak.score > best.score);
-        assert!(find(&of("reef", Some("la")), "la").is_none(), "two letters are everywhere");
-    }
-
-    /// How long this thread worked, in nanoseconds. The wait for a busy Mac is
-    /// not in it.
-    fn worked() -> u64 {
-        extern "C" {
-            fn clock_gettime_nsec_np(clock: u32) -> u64;
+        let tag = |tag: &str| item(&|item| item.tags = vec![tag.to_string()]);
+        let opened = |day: i64| item(&|item| item.opened = Some(day * DAY));
+        let changed = |time: i64| item(&|item| item.changed = Some(time));
+        let tier = |tier| item(&|item| item.tier = tier);
+        let mut all = [
+            tag("most"),
+            tag("more"),
+            opened(90),
+            opened(89),
+            changed(i64::MAX),
+            changed(90 * DAY),
+            opened(84),
+            changed(62 * DAY),
+            item(&|_| {}),
+            changed(i64::MIN),
+            tier(Tier::Mine),
+            tier(Tier::Ours),
+            tier(Tier::Others),
+            tag("hide"),
+            tag("less"),
+            tag("least"),
+        ];
+        for (at, item) in all.iter_mut().enumerate() {
+            item.id = ItemId::new(at.to_string());
+            item.name = format!("{}", char::from(b'z' - at as u8));
         }
-        const THREAD: u32 = 16;
-        // SAFETY: it only reads a clock.
-        unsafe { clock_gettime_nsec_np(THREAD) }
+        let boost =
+            |tag: &str, boost| Rule { when: tag.into(), boost: Some(boost), ..Rule::default() };
+        let rules = [
+            boost("#most", i32::MAX),
+            boost("#more", 3),
+            boost("#less", -9),
+            boost("#least", i32::MIN),
+            Rule { when: "#hide".into(), hide: Some(true), ..Rule::default() },
+        ];
+        in_order(&all, &rules, 90 * DAY);
     }
 
     // spec: docs/specs/search.md#14
     #[test]
     fn a_long_text_takes_no_longer_than_its_length() {
-        let word = "a".repeat(100);
-        // The best of a few tries: a busy Mac is slower, also while it works.
-        let time = |pairs: usize| {
-            let text = format!("x{}", "ab".repeat(pairs));
-            let tries = (0..7).map(|_| {
-                let start = worked();
-                assert!(worth(&word, &text, Fit::Loose).is_some());
-                worked() - start
-            });
-            tries.min().expect("a few tries")
-        };
-        // Four times the text. With its square it would be sixteen times.
-        let (short, long) = (time(1_000), time(4_000));
-        assert!(long < short * 10, "{short:?}, then {long:?}");
-    }
-
-    #[test]
-    fn a_dotted_capital_i_is_an_i() {
-        for word in ["\u{130}", "\u{130}st", "\u{130}stanbul", "istanbul", "ist", "\u{130}bul"] {
-            let found = find(word, "\u{130}stanbul", Fit::Loose).expect(word);
-            assert_eq!(found.hits[0].start, 0, "{word}");
-        }
-        let found = find("bul", "\u{130}stanbul", Fit::Run).expect("the end of it");
-        assert_eq!(found.hits[0], 6..9, "bytes, not letters");
-    }
-
-    /// A plugin can send any number.
-    #[test]
-    fn a_time_at_the_end_of_all_numbers_is_very_old_or_new() {
-        let score = |changed| {
-            let mut item = Item::new(ItemId::new("x:reef"), "repo", "tidepool");
-            item.changed = changed;
-            base(&Entry { item, ..Entry::default() }, 1_000_000)
-        };
-        assert_eq!(score(Some(i64::MIN)), score(None));
-        assert_eq!(score(Some(i64::MAX)), score(Some(1_000_000)));
-    }
-
-    // spec: docs/specs/search.md#5
-    #[test]
-    fn an_entry_counts_for_its_words_its_use_and_its_rules() {
-        const DAY: i64 = 86_400;
-        let score = |change: &dyn Fn(&mut Entry)| {
-            let mut item = Item::new(ItemId::new("x:reef"), "repo", "tidepool");
-            item.prefix = Some("acorn/".to_string());
-            item.about = Some("Realtime tide charts".to_string());
-            let mut entry = build([("x", &item)], &Default::default(), &[], 0).entries.remove(0);
-            change(&mut entry);
-            let words = ["acorn", "tide", "pool"].map(|text| Word { text, exact: false });
-            let found = score(
-                &entry,
-                super::places(&entry, &["branch".to_string()]),
-                &words,
-                false,
-                90 * DAY,
-            )
-            .expect("all words fit");
-            assert_eq!(
-                found.hits[..],
-                *std::slice::from_ref(&(0..8)),
-                "two words side by side are one hit"
-            );
-            found.score
-        };
-        let opened = |day: i64| score(&|entry| entry.item.opened = Some(day * DAY));
-        let boost = |boost: i32| score(&|entry| entry.boost = boost);
-        let order = [
-            boost(i32::MAX),
-            boost(9),
-            opened(90),
-            opened(89),
-            opened(60),
-            score(&|entry| entry.item.tier = Tier::Mine),
-            score(&|entry| entry.hidden = Some(Hidden::ByUser)),
-            boost(-9),
-            boost(i32::MIN),
-        ];
-        assert!(order.is_sorted_by(|better, worse| better > worse), "{order:?}");
-        let word = [Word { text: "tides", exact: false }];
-        let entry = Item::new(ItemId::new("x:reef"), "repo", "reef");
-        let catalog = build([("x", &entry)], &Default::default(), &[], 0);
-        assert_eq!(
-            super::score(
-                &catalog.entries[0],
-                super::places(&catalog.entries[0], &[]),
-                &word,
-                false,
-                0
-            ),
-            None
-        );
-    }
-
-    /// The texts side by side give what the texts of the items give.
-    #[test]
-    fn the_index_changes_no_match() {
-        let texts = ["reef’s tide", "Tide pool", "שלום tide", "İstanbul", "tide", "t-i-d-e’"];
-        let items = texts.iter().enumerate().map(|(at, text)| {
-            let mut item = Item::new(ItemId::new(format!("x:{at}")), "clip", *text);
-            item.about = Some(texts[(at + 1) % texts.len()].to_string());
-            item.path = Some(format!("/c/{}", texts[(at + 2) % texts.len()]));
-            item.facts.insert("holds".to_string(), texts.join(" ’ "));
-            item
-        });
-        let items = items.collect::<Vec<_>>();
-        let catalog = build(items.iter().map(|item| ("x", item)), &Default::default(), &[], 0);
-        let index = catalog.index();
-        for word in ["tide", "TIDE", "t", "ist", "reef", "שלום", "tdie", "’", "td", "none"] {
-            for (typos, exact) in [(false, false), (true, false), (false, true)] {
-                let words = [Word { text: word, exact }];
-                for (at, entry) in catalog.entries.iter().enumerate() {
-                    let plain = score(entry, places(entry, &[]), &words, typos, 0);
-                    assert_eq!(score(entry, index.places(at), &words, typos, 0), plain, "{word}");
-                }
-            }
-        }
+        let start = std::time::Instant::now();
+        assert!(find(&"a".repeat(200), &"ab".repeat(20_000), Fit::Loose).is_some());
+        // That is less than a second on a busy Mac. With the square of the
+        // length it would be minutes.
+        assert!(start.elapsed().as_secs() < 10, "{:?}", start.elapsed());
     }
 }

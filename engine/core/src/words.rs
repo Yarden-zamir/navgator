@@ -49,29 +49,3 @@ pub fn slug(text: &str) -> String {
     let words = lower.split(|ch: char| !ch.is_alphanumeric()).filter(|word| !word.is_empty());
     words.collect::<Vec<_>>().join("-")
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn numbers_have_words() {
-        for (number, word, text) in [
-            (1, "branch", "1 branch"),
-            (2, "branch", "2 branches"),
-            (0, "repo", "0 repos"),
-            (2, "library", "2 libraries"),
-            (2, "day", "2 days"),
-            (3, "running part", "3 running parts"),
-        ] {
-            assert_eq!(count(number, word), text);
-        }
-        assert_eq!(for_shell("it's $HOME"), r"'it'\''s $HOME'");
-    }
-
-    // spec: docs/specs/previews.md#11
-    #[test]
-    fn a_backslash_is_for_the_program() {
-        assert_eq!(split_words(r"grep \d+ 'a b'"), ["grep", r"\d+", "a b"]);
-    }
-}

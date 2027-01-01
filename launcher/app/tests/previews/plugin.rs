@@ -91,7 +91,7 @@ fn overview() -> Vec<Block> {
             Span::new("-3", Tone::Bad),
         ],
         vec![Span::new("? ", Tone::Quiet), Span::new("notes.md", Tone::Cyan)],
-        vec![Span::new(long, Tone::Purple).bold()],
+        vec![Span { bold: true, ..Span::new(long, Tone::Purple) }],
     ];
     let nodes = vec![
         node("src", Some(vec![node("main.rs", None), node("tides.rs", None)])),
