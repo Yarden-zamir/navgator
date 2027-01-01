@@ -260,7 +260,7 @@ promote = true
 
 [apps]
 id = "apps"
-name = "Apps"
+name = "Open with"
 about = "Opens items in the editors, terminals and browsers of this Mac"
 icon.glyph = "\uf2d2"
 

@@ -375,7 +375,7 @@ impl Plugin for Apps {
         };
         Info {
             id: "apps".to_string(),
-            name: "Apps".to_string(),
+            name: "Open with".to_string(),
             about: "Opens items in the editors, terminals and browsers of this Mac (found with NSWorkspace, started with /usr/bin/open)".to_string(),
             icon: Some(Icon::App("com.apple.finder".to_string())),
             settings: Some(json!({

@@ -36,8 +36,8 @@ pub struct Limits {
     /// How many of them can be pictures. 0 is no limit
     #[schemars(title = "Pictures at most")]
     pub pictures: usize,
-    /// For how many days. 0 is for ever
-    #[schemars(title = "Keep for (days)")]
+    /// How long a copied thing stays (days, 0 is for ever)
+    #[schemars(title = "Keep for")]
     pub days: u32,
     #[schemars(title = "Find copied pictures by the text in them (OCR)")]
     pub text: bool,

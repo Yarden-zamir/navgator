@@ -277,6 +277,13 @@ impl Fields {
         cx: &mut Context<T>,
     ) {
         let given = given.get(&plan.key).cloned().unwrap_or(Value::Null);
+        // A value of the file that is none of the usual ones has its place too.
+        let mut plan = plan;
+        if let Shape::One(all) = &mut plan.shape {
+            if !given.is_null() && !is_switch(all) && all.iter().all(|(value, _)| *value != given) {
+                all.push((given.clone(), word(&given).into()));
+            }
+        }
         let empty = match shown(&plan.shape, &plan.default) {
             _ if plan.shape == Shape::Picked => "Type to find more".into(),
             text if text.is_empty() => plan.empty.clone(),

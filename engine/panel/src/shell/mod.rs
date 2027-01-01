@@ -17,7 +17,7 @@ mod runs;
 pub mod settings;
 mod state;
 
-pub use form::{schema::in_words as schema_in_words, Form};
+pub use form::{schema::in_words as schema_in_words, Did, Filled, Form};
 pub use menu::Menu;
 pub use overlay::{Failure, Overlay};
 pub use panel::{Lead, Toast};

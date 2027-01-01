@@ -17,7 +17,7 @@ use navgator_panel::{
     platform::asked_hotkey,
     shell::{
         settings::{Control, Editor, Row, Spot},
-        Overlay, Page, Section,
+        Did, Filled, Overlay, Page, Section,
     },
     ui::Ui as Look,
 };
@@ -1758,4 +1758,48 @@ pub fn says_how(_: &mut Ui) {
     page.go("plugin:harbor", "enter");
     page.field("berth");
     assert!(how(&mut page).contains("Pier: At the shore."), "{}", how(&mut page));
+}
+
+/// A search is picked word by word, and its text says the same.
+pub fn picks_a_search(_: &mut Ui) {
+    let mut page = at(Section::Rules);
+    page.go("add:rule", "enter");
+    let labels = |page: &mut Settings| {
+        page.form(|form| {
+            let all = form.fields.suggestions.all.iter();
+            all.map(|one| (one.label.clone(), one.about.clone())).collect::<Vec<_>>()
+        })
+    };
+    let text = |page: &mut Settings| {
+        page.update(|page, _, cx| {
+            let editor = page.editor.as_ref().expect("a form is open").read(cx);
+            editor.fields.all[0].text(cx)
+        })
+    };
+    let pick = |page: &mut Settings, name: &str| {
+        let all = labels(page);
+        let at = all.iter().position(|(label, _)| label == name);
+        let at = at.unwrap_or_else(|| panic!("no {name} in {all:?}"));
+        page.keys(&["down"; 40][..=at].join(" "));
+        page.keys("enter");
+    };
+    page.shot("settings-search-starts");
+    pick(&mut page, "State");
+    assert!(labels(&mut page).contains(&("Archived".into(), "2 items".into())));
+    page.shot("settings-search-values");
+    pick(&mut page, "Archived");
+    assert_eq!(text(&mut page), "is:archived ");
+    assert_eq!(page.form(|form| form.matches.as_ref().unwrap().count), 2);
+    for name in ["Not…", "Changed", "Changed in the last 7 days"] {
+        pick(&mut page, name);
+    }
+    assert_eq!(text(&mut page), "is:archived !changed:<7d ");
+    page.shot("settings-search-picked");
+    // Out with the first part: the rest stays as it was.
+    page.update(|page, window, cx| {
+        page.editor.clone().unwrap().update(cx, |editor, cx| {
+            editor.did(Did::Drop(0, 0), window, cx);
+        });
+    });
+    assert_eq!(text(&mut page), "!changed:<7d ");
 }

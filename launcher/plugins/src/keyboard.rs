@@ -431,7 +431,6 @@ impl Plugin for Keyboard {
             name: "Keyboard".to_string(),
             about: "Keys that act as other keys, on the keyboards that you choose (hidutil UserKeyMapping: macOS swaps them, also for passwords)".to_string(),
             icon: Icon::glyph("\u{f11c}"),
-            source: Info::no_options(),
             settings: Some(schema()),
             ..Info::default()
         }

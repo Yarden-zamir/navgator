@@ -9,7 +9,7 @@ use navgator_core::{
     item::Item,
     list,
     plugin::{Action, Event, Suggestion, Values, SETTINGS, SOURCE},
-    user,
+    query, user,
 };
 use serde_json::json;
 
@@ -136,20 +136,30 @@ impl Editor {
     }
 }
 
-/// Ways to go on with a search. The value is the whole new text.
+/// Ways to go on with a search: what it can ask about, then the values that
+/// there are. The value is the whole new text.
 fn complete(host: &Host, text: &str, cursor: usize) -> Vec<Suggestion> {
-    let options = list::complete(&host.catalog(), text, cursor);
-    if options.iter().any(|one| one.text == text[one.range.clone()]) {
-        return Vec::new();
+    let catalog = host.catalog();
+    let (before, after) = text.split_at(text.floor_char_boundary(cursor));
+    let options = list::complete(&catalog, text, cursor);
+    let whole = options.iter().any(|one| one.text == text[one.range.clone()]);
+    let begins = matches!(before.rsplit(' ').next(), None | Some("" | "!"));
+    if whole || begins {
+        let gap = if begins { "" } else { " " };
+        let to = |more: &str| format!("{before}{gap}{more}{after}");
+        let all = list::starts(&catalog).into_iter();
+        let all = all.map(|one| Suggestion::new(to(&one.text)).label(one.name).about(one.such));
+        let not = (!before.ends_with('!')).then(|| {
+            Suggestion::new(to("!")).label("Not…").about("what the next one says does not fit")
+        });
+        return all.chain(not).collect();
     }
-    let options = options.into_iter().take(SHOWN).map(|one| {
+    let options = options.into_iter().map(|one| {
         let mut value = text.to_string();
-        value.replace_range(one.range, &one.text);
-        // `lang:` waits for its value; anything else is finished.
-        if !value.ends_with(':') {
-            value.push(' ');
-        }
-        Suggestion::new(value).label(one.text).about(one.about)
+        value.replace_range(one.range, &format!("{} ", one.text));
+        let told = query::told(&one.text).pop().map_or(one.text, |(_, told)| told);
+        let about = if told == one.about { String::new() } else { one.about };
+        Suggestion::new(value).label(told).about(about)
     });
     options.collect()
 }

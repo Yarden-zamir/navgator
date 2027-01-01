@@ -38,6 +38,8 @@ pub struct Field {
     pub wrong: Option<SharedString>,
     pub required: bool,
     pub active: bool,
+    /// What stands over the control.
+    pub above: Option<Div>,
     /// A number needs no whole line.
     pub short: bool,
 }
@@ -82,8 +84,9 @@ impl Field {
 
 /// From the top: the name, the hint, the control, what is wrong with it. It is
 /// the same for each control. `control` sits in a frame when `framed`.
-pub fn field(field: Field, control: AnyElement, framed: bool, ui: &Ui) -> Div {
+pub fn field(mut field: Field, control: AnyElement, framed: bool, ui: &Ui) -> Div {
     let palette = ui.palette;
+    let above = field.above.take();
     let frame = match field.active {
         _ if field.wrong.is_some() => palette.error_ink,
         true => palette.accent,
@@ -103,7 +106,8 @@ pub fn field(field: Field, control: AnyElement, framed: bool, ui: &Ui) -> Div {
             .into_any_element(),
         false => control,
     };
-    let parts = div().max_w(rems(WIDEST)).down(0.3).child(field.words(ui)).child(control);
+    let parts =
+        div().max_w(rems(WIDEST)).down(0.3).child(field.words(ui)).children(above).child(control);
     field.place(ui).down(0.3).child(parts.children(field.wrong(ui)))
 }
 

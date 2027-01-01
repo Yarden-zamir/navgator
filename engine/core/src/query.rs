@@ -188,6 +188,32 @@ impl JsonSchema for Filter {
 }
 
 impl Term {
+    fn told(&self) -> String {
+        let text = match &self.test {
+            Test::Text { text, .. } => format!("says “{text}”"),
+            Test::Says { key, op, values } => {
+                let value = values.join(" or ");
+                match (key, op) {
+                    (Key::Tag, _) => format!("tag {value}"),
+                    (Key::Above, _) => format!("inside {value}"),
+                    (Key::Is, _) => value,
+                    (Key::In, _) => format!("from {value}"),
+                    (Key::Has, _) => format!("has {value}"),
+                    (Key::Time(time), Op::More) => {
+                        format!("{} over {} ago", time.word(), age(&value))
+                    }
+                    (Key::Time(time), _) => format!("{} in the last {}", time.word(), age(&value)),
+                    (key, Op::Is) => format!("{key} {value}"),
+                    (key, Op::Less) => format!("{key} below {value}"),
+                    (key, Op::More) => format!("{key} above {value}"),
+                }
+            }
+        };
+        let text = if self.not { format!("not {text}") } else { text };
+        let first = text.chars().next().map_or(0, char::len_utf8);
+        text[..first].to_uppercase() + &text[first..]
+    }
+
     fn holds(&self, item: &Item, now: i64) -> bool {
         self.test.holds(item, now) != self.not
     }
@@ -337,6 +363,21 @@ impl fmt::Display for Key {
     }
 }
 
+/// `90d` as "90 days".
+fn age(text: &str) -> String {
+    let digits = text.trim_end_matches(|ch: char| ch.is_ascii_alphabetic());
+    let unit = match &text[digits.len()..] {
+        "m" | "min" => "minute",
+        "h" => "hour",
+        "d" => "day",
+        "w" => "week",
+        "mo" => "month",
+        "y" => "year",
+        _ => return text.to_string(),
+    };
+    format!("{digits} {unit}{}", if digits == "1" { "" } else { "s" })
+}
+
 /// `90d`, `2w`, `12h`, `6mo` or `1y`.
 pub fn seconds(text: &str) -> Option<i64> {
     let digits = text.trim_end_matches(|ch: char| ch.is_ascii_alphabetic());
@@ -404,6 +445,13 @@ pub(crate) fn term(text: &str) -> Option<Term> {
     };
     values.retain(|value| !value.is_empty());
     (!values.is_empty()).then_some(Term { not, test: Test::Says { key, op, values } })
+}
+
+/// The finished terms of a search, each with its place and in plain words: "Not
+/// archived", "Changed in the last 7 days".
+pub fn told(text: &str) -> Vec<(Range<usize>, String)> {
+    let all = places(text).into_iter();
+    all.filter_map(|(at, _)| Some((at.clone(), term(&text[at])?.told()))).collect()
 }
 
 /// Quote what would fall apart at a space.
