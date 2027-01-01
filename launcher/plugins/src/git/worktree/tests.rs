@@ -196,6 +196,10 @@ fn a_removal_names_what_is_only_here_and_asks_for_exactly_that() {
     desk.sh(&tree, "mv target 'target\ny'");
     stays(&tree, &part, "target");
     remove(&tree, &whole).expect("these files");
+    // A folder with only some of the names is no repo.
+    desk.sh(&other, "rm .env; mkdir -p target/x/refs target/y/objects; touch target/x/HEAD");
+    let yes = values([(WORKTREE, &*other.to_string_lossy()), (IGNORED, "target/")]);
+    remove(&other, &yes).expect("no repo is in it");
     assert!(
         !tree.exists() && desk.path("code/acorn").exists() && repo(&path).has_branch("feat/reef")
     );
@@ -280,8 +284,10 @@ fn only_a_worktree_that_is_lost_for_sure_is_forgotten() {
         let folder = desk.path("code/acorn").join(name);
         usual(&path, &[("branch", "x"), ("folder", &folder.to_string_lossy())])
     };
-    let problem = place("locked").expect_err("the place is taken");
-    assert!(problem.fixes.is_empty(), "to forget others does not help: {problem}");
+    for name in ["locked", "bad"] {
+        let problem = place(name).expect_err("the place is taken");
+        assert!(problem.fixes.is_empty(), "to forget others does not help: {problem}");
+    }
     let fix = place("lost").expect_err("git still knows it").fixes.remove(0);
     assert!(fix.id == "prune" && fix.confirm.is_some_and(|text| text.contains("2 worktrees ")));
     assert_eq!(prune(&repo(&path)).expect("pruned").say, "Forgot 2 worktrees.");
