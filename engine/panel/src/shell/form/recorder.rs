@@ -11,6 +11,7 @@ use navgator_core::{
     command::{Bound, Chord, Command, Mods, Where},
     config::Config,
     host::{Brings, Host},
+    name::ActionName,
     problem::Problem,
     rebind::{self, Owner},
     user,
@@ -101,6 +102,18 @@ fn becomes(owner: &Owner, mine: Where) -> String {
     }
 }
 
+/// The plugin that has this action, also while it is off, and what it calls it.
+pub fn brought<'a>(
+    brings: &'a BTreeMap<String, Brings>,
+    name: &ActionName,
+) -> Option<(&'a String, &'a String)> {
+    let all = brings.iter().flat_map(|(plugin, one)| {
+        one.actions.iter().chain(&one.asleep).map(move |(id, label)| (plugin, id, label))
+    });
+    let mut all = all.filter(|(plugin, id, _)| name.fits(plugin, id));
+    all.next().map(|(plugin, _, label)| (plugin, label))
+}
+
 /// The name of a command or an action, as the user knows it. `brings` is what
 /// the plugins said last: to ask them again takes longer than a key press.
 pub fn name_of(host: &Host, brings: &BTreeMap<String, Brings>, bound: &Bound) -> String {
@@ -110,15 +123,8 @@ pub fn name_of(host: &Host, brings: &BTreeMap<String, Brings>, bound: &Bound) ->
         Bound::Action(name) => {
             let config = host.config();
             let own = config.actions.iter().find(|action| name.fits(user::ID, &action.id));
-            let brought = || {
-                let all = brings.iter().flat_map(|(plugin, one)| {
-                    let all = one.actions.iter().chain(&one.asleep);
-                    all.map(move |(id, label)| (plugin, id, label))
-                });
-                let mut all = all.filter(|(plugin, id, _)| name.fits(plugin, id));
-                all.next().map(|(_, _, label)| label.clone())
-            };
-            let label = own.map(|action| action.label.clone()).or_else(brought);
+            let label = own.map(|action| action.label.clone());
+            let label = label.or_else(|| Some(brought(brings, name)?.1.clone()));
             label.unwrap_or_else(|| name.to_string())
         }
     }
