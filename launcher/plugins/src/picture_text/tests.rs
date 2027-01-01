@@ -2,20 +2,6 @@ use super::*;
 use crate::dice::cases;
 use std::{collections::BTreeMap, os::unix::fs::PermissionsExt, sync::Weak};
 
-/// Draw a picture with these words.
-pub fn draw(path: &Path, words: &str) {
-    let plan = path.with_extension("svg");
-    let text = format!(
-        "<svg xmlns='http://www.w3.org/2000/svg' width='900' height='200'>\
-         <rect width='900' height='200' fill='white'/><text x='30' y='120' font-size='60'>{words}</text></svg>"
-    );
-    fs::write(&plan, text).expect("written");
-    let mut sips = Command::new("/usr/bin/sips");
-    sips.args(["-s", "format", "png"]).arg(&plan).arg("--out").arg(path);
-    assert!(sips.output().expect("macOS has it").status.success());
-    fs::remove_file(plan).expect("ours");
-}
-
 /// What happens while a picture is read.
 #[derive(Clone)]
 enum Meanwhile {

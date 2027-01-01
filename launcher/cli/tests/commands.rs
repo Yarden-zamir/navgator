@@ -445,17 +445,13 @@ fn fleet_never_uses_real_ssh() {
 #[test]
 fn the_command_reads_a_picture_and_keeps_no_secret() {
     let home = Home::new();
-    home.write(
-        "words.svg",
-        "<svg xmlns='http://www.w3.org/2000/svg' width='900' height='200'><rect width='900' height='200' fill='white'/>\
-         <text x='30' y='120' font-size='60'>Lantern harbor 4821</text></svg>",
-    );
+    // It says "Lantern harbor 4821".
+    home.write("Desktop/tide.png", include_bytes!("../../../demo/words.png"));
     home.talk(
         r#"
-        mkdir Desktop; sips -s format png words.svg --out Desktop/tide.png
         xattr -w com.apple.metadata:kMDItemScreenCaptureType x Desktop/tide.png
         printf %s "$HOME/Desktop/tide.png" | navgator --text-in-picture => Lantern & 4821
-        printf %s "$HOME/words.svg" | navgator --text-in-picture => !
+        printf %s "$HOME/$C" | navgator --text-in-picture => !
         printf '[[sources]]\nplugin = "screenshots"\n[plugins.screenshots]\ntext = false\n' >$C
         navgator run "path:$HOME/Desktop/tide.png" copy-text; cat clipboard => Lantern
         test ! -e user/screenshots
