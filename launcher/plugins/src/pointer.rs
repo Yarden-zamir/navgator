@@ -9,11 +9,10 @@ use crate::{
     tools::{item, unknown, COMMAND, COMMAND_SIGN},
 };
 use navgator_core::{
-    item::{Icon, Item, Tier},
+    item::{Icon, Item},
     plugin::{Action, Batch, Effect, Info, Kind, Outcome, Plugin, Scan, Sink, Step, Values},
 };
 
-const ID: &str = "pointer";
 const MISSION: &str = "/System/Applications/Mission Control.app/Contents/MacOS/Mission Control";
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -78,24 +77,15 @@ fn command_of(item: &Item) -> Option<&'static Command> {
 
 impl Plugin for Pointer {
     fn info(&self) -> Info {
-        Info {
-            id: ID.to_string(),
-            name: "Pointer and system keys".to_string(),
-            about:
-                "Context menu, back and forward, Mission Control and music, for any key or gesture (CGEventPost; all but Mission Control needs Accessibility)"
-                    .to_string(),
-            icon: Icon::glyph("\u{f245}"),
-            source: Info::no_options(),
-            kinds: vec![Kind::new(COMMAND, "Command", COMMAND_SIGN)],
-            ..Info::default()
-        }
+        Info::new("pointer", "Pointer and system keys", Icon::glyph("\u{f245}"))
+            .about("Context menu, back and forward, Mission Control and music, for any key or gesture (CGEventPost; all but Mission Control needs Accessibility)")
+            .brings([Kind::new(COMMAND, "Command", COMMAND_SIGN)])
     }
 
     fn scan(&self, _: &Scan, sink: Sink<Batch>) {
         let commands = ALL.iter().map(|(id, name, words, sign, _)| {
             let mut item = item(format!("pointer:{id}"), COMMAND, name, sign);
-            item.tier = Tier::Mine;
-            item.facts.insert("holds".to_string(), (*words).to_string());
+            item.add_fact("holds", *words);
             item
         });
         sink.list(Ok(commands.collect()));

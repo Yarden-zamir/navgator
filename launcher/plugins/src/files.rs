@@ -41,14 +41,8 @@ fn readme(item: &Item) -> Option<&str> {
 
 impl Plugin for Files {
     fn info(&self) -> Info {
-        Info {
-            id: "files".to_string(),
-            name: "Files".to_string(),
-            about: "README, files and folders (read from the disk for each preview, no index)"
-                .to_string(),
-            icon: Icon::glyph("\u{f016}"),
-            ..Info::default()
-        }
+        Info::new("files", "Files", Icon::glyph("\u{f016}"))
+            .about("README, files and folders (read from the disk for each preview, no index)")
     }
 
     fn tabs(&self, item: &Item) -> Vec<Tab> {
@@ -101,7 +95,7 @@ mod tests {
         let mut item = Item::new(ItemId::path("/code/tidepool"), word, "tidepool");
         item.path = Some("/code/tidepool".to_string());
         for (key, value) in facts {
-            item.facts.insert((*key).to_string(), (*value).to_string());
+            item.add_fact(key, *value);
         }
         item
     }

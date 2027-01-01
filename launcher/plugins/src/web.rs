@@ -7,7 +7,7 @@ use address::host;
 use navgator_core::{
     doc::{Block, Doc},
     item::{Icon, Item, Site},
-    plugin::{Action, Effect, Info, Load, Outcome, Plugin, Sink, Step, Tab, Values},
+    plugin::{Action, Effect, Info, Load, Plugin, Sink, Step, Tab, Values},
     problem::Problem,
 };
 use navgator_product::{flag, kind};
@@ -28,13 +28,8 @@ fn may_name_one(item: &Item) -> bool {
 
 impl Plugin for Web {
     fn info(&self) -> Info {
-        Info {
-            id: "web".to_string(),
-            name: "Websites".to_string(),
-            about: "The website of a project, live (WKWebView; the address is that of the repo, or from CNAME, package.json or Cargo.toml)".to_string(),
-            icon: Icon::glyph(GLOBE),
-            ..Info::default()
-        }
+        Info::new("web", "Websites", Icon::glyph(GLOBE))
+            .about("The website of a project, live (WKWebView; the address is that of the repo, or from CNAME, package.json or Cargo.toml)")
     }
 
     fn tabs(&self, item: &Item) -> Vec<Tab> {
@@ -76,7 +71,7 @@ impl Plugin for Web {
     fn run(&self, item: Option<&Item>, _action: &str, _values: &Values, sink: Sink<Step>) {
         let site = item.and_then(|item| item.site.as_ref());
         let site = site.ok_or_else(|| Problem::new("This item has no website"));
-        sink.finish(site.map(|site| Outcome::default().then(Effect::OpenUrl(site.url.clone()))));
+        sink.finish(site.map(|site| Effect::OpenUrl(site.url.clone())));
     }
 }
 

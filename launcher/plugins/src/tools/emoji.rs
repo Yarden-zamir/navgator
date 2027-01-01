@@ -43,7 +43,7 @@ fn search(text: &str) -> Vec<Item> {
     let all = all.into_iter().take(if only { MANY } else { FEW }).map(|emoji| {
         let mut item = item(format!("emoji:{emoji}"), ID, emoji.name(), emoji.as_str());
         item.about = emoji.shortcode().map(|code| format!(":{code}:"));
-        item.facts.insert("holds".to_string(), format!("{} {text}", names(emoji)));
+        item.add_fact("holds", format!("{} {text}", names(emoji)));
         item.tier = if only { Tier::Here } else { Tier::Others };
         item
     });
@@ -52,16 +52,10 @@ fn search(text: &str) -> Vec<Item> {
 
 impl Plugin for Emoji {
     fn info(&self) -> Info {
-        Info {
-            id: ID.to_string(),
-            name: "Emoji".to_string(),
-            about: "Paste an emoji by its name (the Unicode list, built in)".to_string(),
-            icon: Icon::glyph("\u{f118}"),
-            source: Info::no_options(),
-            kinds: vec![Kind::new(ID, "Emoji", "")],
-            near: true,
-            ..Info::default()
-        }
+        Info::new(ID, "Emoji", Icon::glyph("\u{f118}"))
+            .about("Paste an emoji by its name (the Unicode list, built in)")
+            .brings([Kind::new(ID, "Emoji", "")])
+            .near()
     }
 
     fn search(&self, _: &Scan, text: &str, sink: Sink<Batch>) {

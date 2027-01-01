@@ -10,7 +10,7 @@ use crate::{
 };
 use navgator_core::{
     item::{Icon, Item, Tier},
-    plugin::{self, Action, Base, Batch, Info, Kind, Outcome, Plugin, Scan, Sink, Step, Values},
+    plugin::{self, Action, Base, Batch, Info, Kind, Plugin, Scan, Sink, Step, Values},
     problem::Problem,
     sync::Held,
 };
@@ -19,7 +19,7 @@ use objc2_app_kit::{NSApplicationActivationPolicy, NSScreen, NSWorkspace};
 use place::{Frame, Move, Side};
 use schemars::JsonSchema;
 use serde::Deserialize;
-use serde_json::{json, Value as Json};
+use serde_json::Value as Json;
 use std::{
     collections::HashMap,
     sync::{Mutex, OnceLock},
@@ -241,24 +241,16 @@ fn command_of(item: &Item) -> Option<&'static Command> {
 
 impl Plugin for Windows {
     fn info(&self) -> Info {
-        Info {
-            id: ID.to_string(),
-            name: "Windows".to_string(),
-            about: "Put the front window somewhere, or go to any other one (AXPosition and AXSize, needs Accessibility)".to_string(),
-            icon: Icon::glyph("\u{f2d2}"),
-            source: Info::no_options(),
-            settings: Some(json!(schemars::schema_for!(Settings))),
-            kinds: vec![
-                Kind::new(WINDOW, "Window", "\u{f2d0}"),
-                Kind::new(COMMAND, "Command", COMMAND_SIGN),
-            ],
-            private: true,
-            ..Info::default()
-        }
+        let window = Kind::new(WINDOW, "Window", "\u{f2d0}");
+        Info::new(ID, "Windows", Icon::glyph("\u{f2d2}"))
+            .about("Put the front window somewhere, or go to any other one (AXPosition and AXSize, needs Accessibility)")
+            .settings::<Settings>()
+            .brings([window, Kind::new(COMMAND, "Command", COMMAND_SIGN)])
+            .private()
     }
 
     fn configure(&self, settings: &Json) -> Result<(), Problem> {
-        *self.settings.held() = plugin::settings::<Settings>(ID, settings)?;
+        *self.settings.held() = plugin::settings(ID, settings)?;
         Ok(())
     }
 
@@ -277,7 +269,7 @@ impl Plugin for Windows {
     fn scan(&self, _: &Scan, sink: Sink<Batch>) {
         let commands = ALL.iter().map(|(id, name, words, sign, _)| {
             let mut item = item(format!("windows:{id}"), COMMAND, name, sign);
-            item.facts.insert("holds".to_string(), (*words).to_string());
+            item.add_fact("holds", *words);
             item
         });
         let windows = if access::is_allowed(false) { open_windows() } else { Vec::new() };
@@ -315,7 +307,7 @@ impl Plugin for Windows {
             };
             done.then_some(()).ok_or_else(|| Problem::new("The app does not answer"))
         };
-        sink.finish(work().map(|()| Outcome::default()));
+        sink.finish(work());
     }
 }
 

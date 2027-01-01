@@ -382,21 +382,15 @@ pub struct Keyboard {
 
 impl Plugin for Keyboard {
     fn info(&self) -> Info {
-        Info {
-            id: ID.to_string(),
-            name: "Keyboard".to_string(),
-            about: "Keys that act as other keys, on the keyboards that you choose (hidutil UserKeyMapping: macOS swaps them, also for passwords)".to_string(),
-            icon: Icon::glyph("\u{f11c}"),
-            source: Info::no_options(),
-            settings: Some(json!(schemars::schema_for!(Settings))),
-            ..Info::default()
-        }
+        Info::new(ID, "Keyboard", Icon::glyph("\u{f11c}"))
+            .about("Keys that act as other keys, on the keyboards that you choose (hidutil UserKeyMapping: macOS swaps them, also for passwords)")
+            .settings::<Settings>()
+            .brings([])
     }
 
     fn configure(&self, settings: &Value) -> Result<(), Problem> {
-        let settings = plugin::settings::<Settings>(ID, settings)?;
         // With a mistake, the keys stay as they are.
-        *self.wanted.held() = tables(&settings)?;
+        *self.wanted.held() = tables(&plugin::settings(ID, settings)?)?;
         self.ring();
         Ok(())
     }

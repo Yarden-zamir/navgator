@@ -5,8 +5,7 @@ use navgator_core::{
     doc::{Block, Doc},
     item::{Icon, Item, Tier},
     plugin::{
-        self, Action, Batch, Effect, Hand, Info, Kind, Outcome, Plugin, Scan, Sink, Step, Tab,
-        Values,
+        self, Action, Batch, Effect, Hand, Info, Kind, Plugin, Scan, Sink, Step, Tab, Values,
     },
     problem::Problem,
     secret::Secret,
@@ -14,7 +13,7 @@ use navgator_core::{
 };
 use schemars::JsonSchema;
 use serde::Deserialize;
-use serde_json::{json, Value};
+use serde_json::Value;
 use std::{fs::File, io::Read, sync::Mutex};
 
 const ID: &str = "generator";
@@ -112,23 +111,15 @@ fn what(item: &Item) -> Option<&str> {
 
 impl Plugin for Generator {
     fn info(&self) -> Info {
-        Info {
-            id: ID.to_string(),
-            name: "Random texts".to_string(),
-            about:
-                "A password, a UUID, a key or some words (/dev/urandom). The clipboard history never keeps them"
-                    .to_string(),
-            icon: Icon::glyph("\u{f074}"),
-            source: Info::no_options(),
-            settings: Some(json!(schemars::schema_for!(Settings))),
-            kinds: vec![Kind::new(RANDOM, "Random text", "")],
-            private: true,
-            ..Info::default()
-        }
+        Info::new(ID, "Random texts", Icon::glyph("\u{f074}"))
+            .about("A password, a UUID, a key or some words (/dev/urandom). The clipboard history never keeps them")
+            .settings::<Settings>()
+            .brings([Kind::new(RANDOM, "Random text", "")])
+            .private()
     }
 
     fn configure(&self, settings: &Value) -> Result<(), Problem> {
-        *self.settings.held() = plugin::settings::<Settings>(ID, settings)?;
+        *self.settings.held() = plugin::settings(ID, settings)?;
         Ok(())
     }
 
@@ -137,7 +128,7 @@ impl Plugin for Generator {
             let mut item = item(format!("generator:{id}"), RANDOM, name, "\u{f074}");
             item.about = Some(about.to_string());
             item.tier = Tier::Here;
-            item.facts.insert("holds".to_string(), words.to_string());
+            item.add_fact("holds", *words);
             item
         });
         sink.list(Ok(all.collect()));
@@ -175,7 +166,7 @@ impl Plugin for Generator {
         let text = make(item.and_then(what).unwrap_or_default(), &settings);
         sink.finish(text.map(|text| {
             let what = Hand::Secret(Secret::new(text));
-            Outcome::default().then(Effect::Hand { what, paste: action == "paste" })
+            Effect::Hand { what, paste: action == "paste" }
         }));
     }
 }

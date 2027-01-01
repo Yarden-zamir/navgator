@@ -92,16 +92,10 @@ impl Calculator {
 
 impl Plugin for Calculator {
     fn info(&self) -> Info {
-        Info {
-            id: ID.to_string(),
-            name: "Calculator".to_string(),
-            about: "Type a sum, such as 12% of 80, 5 ft to cm or 20 USD to EUR (fend; rates of the ECB, asked for when a sum has a currency and kept for 6 h)".to_string(),
-            icon: Icon::glyph("\u{f1ec}"),
-            source: Info::no_options(),
-            kinds: vec![Kind::new(RESULT, "Result", "")],
-            near: true,
-            ..Info::default()
-        }
+        Info::new(ID, "Calculator", Icon::glyph("\u{f1ec}"))
+            .about("Type a sum, such as 12% of 80, 5 ft to cm or 20 USD to EUR (fend; rates of the ECB, asked for when a sum has a currency and kept for 6 h)")
+            .brings([Kind::new(RESULT, "Result", "")])
+            .near()
     }
 
     fn search(&self, _: &Scan, text: &str, sink: Sink<Batch>) {
@@ -110,7 +104,7 @@ impl Plugin for Calculator {
             let result = result.trim_start_matches("approx. ");
             let mut item = item("calculator:result".to_string(), RESULT, result, "\u{f1ec}");
             item.about = Some(words);
-            item.facts.insert("holds".to_string(), text.to_string());
+            item.add_fact("holds", text);
             item.tier = Tier::Here;
             // Nothing else says more about a sum.
             item.changed = Some(crate::paths::now());

@@ -9,13 +9,13 @@ mod keep;
 #[cfg(test)]
 mod speed;
 
-use crate::{paths, picture_text, run, spotlight::last_used};
+use crate::{paths, picture_text, run, spotlight::last_used, tools::shelf};
 use navgator_core::{
     doc::{Block, Doc, Span, Tone},
     item::{Icon, Item, ItemId, Tier},
     plugin::{
-        self, Action, Base, Batch, Cancel, Effect, Hand, Info, Outcome, Plugin, Scan, Sink, Step,
-        Tab, Values,
+        self, Action, Base, Batch, Cancel, Effect, Hand, Info, Plugin, Scan, Sink, Step, Tab,
+        Values,
     },
     problem::Problem,
     query::{Key, Op, Query, Test},
@@ -284,9 +284,9 @@ fn item(path: &Path, used: Option<i64>, about: &fs::Metadata) -> Item {
     item.about = Some(format!("in {folder}"));
     if let Some(end) = path.extension() {
         let end = end.to_string_lossy().to_lowercase();
-        item.facts.insert("ext".to_string(), end);
+        item.add_fact("ext", end);
     }
-    item.facts.insert("size".to_string(), about.len().to_string());
+    item.add_fact("size", about.len().to_string());
     item
 }
 
@@ -414,7 +414,7 @@ fn search(text: &str, list: Option<&Keeper>, cancel: &Cancel) -> Result<Vec<Item
         let inside = inside.filter(|text| !name.contains(&text.to_lowercase()));
         let inside = inside.map(String::as_str).collect::<Vec<_>>();
         if !inside.is_empty() {
-            item.facts.insert("holds".to_string(), inside.join(" "));
+            item.add_fact("holds", inside.join(" "));
         }
         item
     });
@@ -430,11 +430,9 @@ fn recent(cancel: &Cancel) -> Result<Vec<Item>, Problem> {
     let times = last_used(&found, cancel);
     let mut all = found.into_iter().zip(times).collect::<Vec<_>>();
     all.sort_by_key(|(_, used)| std::cmp::Reverse(*used));
-    let items = all.into_iter().filter_map(|(path, used)| {
-        let mut item = item(&path, used, &fs::metadata(&path).ok()?);
-        item.parent = Some(ItemId::new(SHELF));
-        Some(item)
-    });
+    let items = all
+        .into_iter()
+        .filter_map(|(path, used)| Some(item(&path, used, &fs::metadata(&path).ok()?)));
     Ok(items.take(RECENT).collect())
 }
 
@@ -445,9 +443,7 @@ fn latest() -> Vec<Item> {
     let files = entries.map(|entry| entry.path()).filter(|path| !is_dull(path));
     let items = files.filter_map(|path| {
         let about = fs::metadata(&path).ok().filter(fs::Metadata::is_file)?;
-        let mut item = item(&path, None, &about);
-        item.parent = Some(ItemId::new(SHELF));
-        Some(item)
+        Some(item(&path, None, &about))
     });
     let mut items = items.collect::<Vec<_>>();
     items.sort_by_key(|item| std::cmp::Reverse(item.changed));
@@ -463,11 +459,9 @@ fn how(spotlight: bool) -> Doc {
         ]
     };
     Doc::of([
-        Block::Note {
-            text:
-                "Just type. Files come with everything else, below the project that they belong to."
-                    .to_string(),
-        },
+        Block::note(
+            "Just type. Files come with everything else, below the project that they belong to.",
+        ),
         Block::Lines {
             lines: vec![
                 line("invoice", "a part of the name"),
@@ -520,8 +514,7 @@ impl Finder {
             run::output("/usr/bin/qlmanage", &args, None, cancel)?;
         }
         if !picture.exists() {
-            let text = "macOS has no picture of this file".to_string();
-            return Ok(Doc::of([Block::Note { text }]));
+            return Ok(Doc::of([Block::note("macOS has no picture of this file")]));
         }
         let icon = Icon::File(picture.to_string_lossy().into_owned());
         Ok(Doc::of([Block::Image { icon }]))
@@ -530,15 +523,12 @@ impl Finder {
 
 impl Plugin for Finder {
     fn info(&self) -> Info {
+        let finder = Some(Icon::App("com.apple.finder".to_string()));
+        let info = Info::new(ID, "Files on this Mac", finder).brings([]).near().about(format!(
+            "Every file, found while you type (mdfind). With Spotlight on, quotes also look inside. Without it, navgator keeps its own index of the names ({})",
+            paths::show(&self.index)
+        ));
         Info {
-            id: ID.to_string(),
-            name: "Files on this Mac".to_string(),
-            about: format!(
-                "Every file, found while you type (mdfind). With Spotlight on, quotes also look inside. Without it, navgator keeps its own index of the names ({})",
-                paths::show(&self.index)
-            ),
-            icon: Some(Icon::App("com.apple.finder".to_string())),
-            source: Info::no_options(),
             settings: Some(json!({
                 "type": "object",
                 "properties": {
@@ -550,8 +540,7 @@ impl Plugin for Finder {
                     },
                 },
             })),
-            near: true,
-            ..Info::default()
+            ..info
         }
     }
 
@@ -593,15 +582,12 @@ impl Plugin for Finder {
         let spotlight = self.spotlight.is_on(&sink.cancel);
         let items = if spotlight { recent(&sink.cancel) } else { Ok(latest()) };
         sink.list(items.map(|items| {
-            let mut shelf = Item::new(ItemId::new(SHELF), kind::SHELF, "Recent files");
             let about = match spotlight {
                 false if !self.list.is_ready() => "Reads the names of your files, once",
                 true => "Opened in the last two weeks, in any app",
                 false => "New on the Desktop, in Documents and in Downloads",
             };
-            shelf.about = Some(about.to_string());
-            shelf.icon = Icon::glyph("\u{f017}");
-            std::iter::once(shelf).chain(items).collect()
+            shelf(SHELF, "Recent files", Icon::glyph("\u{f017}"), about, items)
         }));
     }
 
@@ -666,7 +652,7 @@ impl Plugin for Finder {
             "open" => Effect::launch("/usr/bin/open", [path]),
             action => Effect::Hand { what: Hand::Files(vec![path]), paste: action == "paste" },
         };
-        sink.finish(Ok(Outcome::default().then(effect)));
+        sink.finish(Ok(effect));
     }
 }
 

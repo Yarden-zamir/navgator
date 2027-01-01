@@ -306,6 +306,10 @@ impl Item {
         self.on.first().filter(|name| !name.is_empty())
     }
 
+    pub fn add_fact(&mut self, key: &str, value: impl Into<String>) {
+        self.facts.insert(key.to_string(), value.into());
+    }
+
     pub fn fact(&self, key: &str) -> Option<&str> {
         self.facts.get(key).map(String::as_str)
     }

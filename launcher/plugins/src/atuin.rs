@@ -5,14 +5,14 @@ use crate::{
     paths,
     run::{End, Task},
     spotlight::time,
-    tools::asked,
+    tools::{asked, unknown},
 };
 use navgator_core::{
     doc::{Block, Doc, Tone},
     item::{Icon, Item, ItemId, State, Tier},
     plugin::{
-        Action, Batch, Cancel, Effect, Hand, Info, Kind, Load, Outcome, Plugin, Scan, Sink, Step,
-        Tab, Values,
+        Action, Batch, Cancel, Effect, Hand, Info, Kind, Load, Plugin, Scan, Sink, Step, Tab,
+        Values,
     },
     problem::Problem,
 };
@@ -136,7 +136,7 @@ impl Thread {
         item.tier = Tier::Mine;
         if let Some(folder) = &self.cwd {
             item.on = vec![format!("path:{folder}").into()];
-            item.facts.insert("folder".to_string(), folder.clone());
+            item.add_fact("folder", folder.clone());
         }
         let count = self.message_count.map(|count| count.to_string());
         for (key, value) in [
@@ -147,7 +147,7 @@ impl Thread {
             ("messages", count),
         ] {
             if let Some(value) = value.filter(|value| !value.is_empty()) {
-                item.facts.insert(key.to_string(), value);
+                item.add_fact(key, value);
             }
         }
         let quiet = item.changed.map_or(i64::MAX, |changed| now.saturating_sub(changed));
@@ -179,7 +179,7 @@ impl Line {
             ("exit", self.exit.to_string()),
             ("seconds", seconds.to_string()),
         ] {
-            item.facts.insert(key.to_string(), value);
+            item.add_fact(key, value);
         }
         if self.exit != 0 {
             item.state = Some(State { tone: Tone::Bad, text: "failed".to_string() });
@@ -225,7 +225,7 @@ fn search(text: &str, cancel: &Cancel) -> Result<Vec<Item>, Problem> {
     let found = ask::<Found>(&args, cancel)?;
     items.extend(found.iter().filter_map(|one| one.session.item(now)).map(|mut item| {
         // It fits because of what was said in it.
-        item.facts.insert("holds".to_string(), text.to_string());
+        item.add_fact("holds", text);
         Item { aside: true, part: false, ..item }
     }));
     Ok(items)
@@ -284,19 +284,12 @@ fn resume(item: &Item) -> Option<Effect> {
 
 impl Plugin for Atuin {
     fn info(&self) -> Info {
-        Info {
-            id: ID.to_string(),
-            name: "Atuin".to_string(),
-            about: "Your shell history and the threads of coding agents, each with its project (atuin search and atuin threads)"
-                .to_string(),
-            icon: Icon::glyph("\u{f1da}"),
-            source: Info::no_options(),
-            kinds: vec![Kind::new(AGENT, "Agent", ""), Kind::new(SHELL, "Shell command", "")],
-            near: true,
+        Info::new(ID, "Atuin", Icon::glyph("\u{f1da}"))
+            .about("Your shell history and the threads of coding agents, each with its project (atuin search and atuin threads)")
+            .brings([Kind::new(AGENT, "Agent", ""), Kind::new(SHELL, "Shell command", "")])
+            .near()
             // Commands can hold secrets, so no preview of them is kept.
-            private: true,
-            ..Info::default()
-        }
+            .private()
     }
 
     fn scan(&self, _: &Scan, sink: Sink<Batch>) {
@@ -376,8 +369,7 @@ impl Plugin for Atuin {
                 _ => Effect::Hand { what: Hand::Text(command), paste: action == "paste" },
             })
         });
-        let gone = || Problem::new("This cannot be done with it");
-        sink.finish(effect.map(|effect| Outcome::default().then(effect)).ok_or_else(gone));
+        sink.finish(effect.ok_or_else(unknown));
     }
 }
 

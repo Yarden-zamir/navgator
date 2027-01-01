@@ -18,6 +18,7 @@ use crate::{
     problem::Problem,
     secret::Secret,
 };
+use schemars::{schema_for, JsonSchema};
 use serde::{de::DeserializeOwned, Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::{
@@ -179,6 +180,34 @@ pub struct Info {
 }
 
 impl Info {
+    pub fn new(id: &str, name: &str, icon: Option<Icon>) -> Self {
+        Self { id: id.to_string(), name: name.to_string(), icon, ..Self::default() }
+    }
+
+    pub fn about(self, about: impl Into<String>) -> Self {
+        Self { about: about.into(), ..self }
+    }
+
+    /// It brings these, and its entries have no keys of their own.
+    pub fn brings<const N: usize>(self, kinds: [Kind; N]) -> Self {
+        Self { source: Self::no_options(), kinds: kinds.into(), ..self }
+    }
+
+    /// The settings are what [`settings`] reads as a `T`.
+    pub fn settings<T: JsonSchema>(self) -> Self {
+        Self { settings: Some(json!(schema_for!(T))), ..self }
+    }
+
+    /// See [`Self::near`].
+    pub fn near(self) -> Self {
+        Self { near: true, ..self }
+    }
+
+    /// See [`Self::private`].
+    pub fn private(self) -> Self {
+        Self { private: true, ..self }
+    }
+
     /// The `source` of a plugin whose entries have no keys of their own.
     pub fn no_options() -> Option<Value> {
         Some(json!({ "type": "object", "properties": {} }))
@@ -599,6 +628,19 @@ impl Outcome {
     }
 }
 
+impl From<Effect> for Outcome {
+    fn from(effect: Effect) -> Self {
+        Self::default().then(effect)
+    }
+}
+
+/// The result speaks for itself.
+impl From<()> for Outcome {
+    fn from((): ()) -> Self {
+        Self::default()
+    }
+}
+
 /// Things that only the front end or the system can do.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
@@ -778,8 +820,8 @@ impl Sink<Batch> {
 }
 
 impl Sink<Step> {
-    pub fn finish(self, result: Result<Outcome, Problem>) {
-        self.end(result.map(Step::Finished));
+    pub fn finish<T: Into<Outcome>>(self, result: Result<T, Problem>) {
+        self.end(result.map(|done| Step::Finished(done.into())));
     }
 }
 

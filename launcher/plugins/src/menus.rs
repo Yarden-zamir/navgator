@@ -11,7 +11,7 @@ use crate::{
 };
 use navgator_core::{
     item::{Icon, Item},
-    plugin::{Action, Batch, Effect, Info, Kind, Outcome, Plugin, Scan, Sink, Step, Values},
+    plugin::{Action, Batch, Effect, Info, Kind, Plugin, Scan, Sink, Step, Values},
     problem::Problem,
     sync::Held,
 };
@@ -147,7 +147,7 @@ fn items(menus: &Menus, words: &[String]) -> Vec<Item> {
         let mut item = item(id, ENTRY, name, "\u{f0c9}");
         item.icon = menus.bundle.clone().map(Icon::App).or(item.icon);
         let place = above.join(BETWEEN);
-        item.facts.insert("holds".to_string(), place.clone());
+        item.add_fact("holds", place.clone());
         item.about = Some(match &entry.keys {
             Some(keys) => format!("{place} \u{b7} {keys}"),
             None => place,
@@ -172,20 +172,12 @@ impl Search {
 
 impl Plugin for Search {
     fn info(&self) -> Info {
-        Info {
-            id: ID.to_string(),
-            name: "Menus".to_string(),
-            about: "Everything in the menus of the app in front, by its name (AXMenuBar, needs Accessibility)".to_string(),
-            icon: Icon::glyph("\u{f0c9}"),
-            source: Info::no_options(),
-            kinds: vec![
-                Kind::new(ENTRY, "Menu", "\u{f0c9}"),
-                Kind::new(COMMAND, "Command", COMMAND_SIGN),
-            ],
-            near: true,
-            private: true,
-            ..Info::default()
-        }
+        let entry = Kind::new(ENTRY, "Menu", "\u{f0c9}");
+        Info::new(ID, "Menus", Icon::glyph("\u{f0c9}"))
+            .about("Everything in the menus of the app in front, by its name (AXMenuBar, needs Accessibility)")
+            .brings([entry, Kind::new(COMMAND, "Command", COMMAND_SIGN)])
+            .near()
+            .private()
     }
 
     fn shown(&self) {
@@ -195,7 +187,7 @@ impl Plugin for Search {
     fn scan(&self, _: &Scan, sink: Sink<Batch>) {
         let mut search =
             item(SEARCH.to_string(), COMMAND, "Search the menus of the app", "\u{f0c9}");
-        search.facts.insert("holds".to_string(), "menu bar items command".to_string());
+        search.add_fact("holds", "menu bar items command");
         sink.list(Ok(vec![search]));
     }
 
@@ -224,8 +216,7 @@ impl Plugin for Search {
 
     fn run(&self, item: Option<&Item>, action: &str, _: &Values, sink: Sink<Step>) {
         if action == "search" {
-            let search = Effect::Search(format!("in:{ID}"));
-            return sink.finish(Ok(Outcome::default().then(search)));
+            return sink.finish(Ok(Effect::Search(format!("in:{ID}"))));
         }
         let work = || {
             let id = item.and_then(|item| item.id.as_str().strip_prefix("menu:"));
@@ -237,7 +228,7 @@ impl Plugin for Search {
                     .because("The app changed it, or it is off at the moment.")
             })
         };
-        sink.finish(work().map(|()| Outcome::default()));
+        sink.finish(work());
     }
 }
 

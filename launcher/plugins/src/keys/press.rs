@@ -76,7 +76,7 @@ pub struct Press {
 impl Press {
     fn new(name: &str, text: &str, held: u64) -> Self {
         let mut item = Item::new(ItemId::new("key"), "key", name);
-        item.facts.insert("key".to_string(), name.to_string());
+        item.add_fact("key", name.to_string());
         let kinds = KINDS.iter().filter(|(bits, ..)| held & bits != 0);
         let mut signs = Vec::new();
         for (_, flag, sign) in kinds {
@@ -102,7 +102,7 @@ impl Press {
         let Some(board) = board else { return };
         let kind = if board.built_in { "built-in" } else { "external" };
         self.item.flags.insert(kind.to_string());
-        self.item.facts.insert("keyboard".to_string(), board.name);
+        self.item.add_fact("keyboard", board.name);
     }
 }
 
@@ -179,7 +179,7 @@ fn tap(together: u64) -> Press {
     if name.starts_with("right-") {
         press.text = "right".to_string();
     }
-    press.item.facts.insert("key".to_string(), name.clone());
+    press.item.add_fact("key", name.clone());
     press.item.name = name;
     press
 }

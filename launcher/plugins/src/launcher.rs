@@ -1,6 +1,6 @@
 //! The apps of this Mac themselves: start one, go to it, or end it.
 
-use crate::{awake::Awake, paths, run, spotlight::last_used};
+use crate::{awake::Awake, paths, run, spotlight::last_used, tools::shelf};
 use navgator_core::{
     doc::{Block, Doc, Fact, Link, Row, Tone},
     item::{Icon, Item, ItemId},
@@ -47,6 +47,10 @@ pub struct Launcher {
     awake: Awake,
     /// What ran when the list was made.
     last: Arc<Mutex<Option<BTreeSet<PathBuf>>>>,
+}
+
+fn icon() -> Option<Icon> {
+    Some(Icon::App("/System/Applications/Apps.app".to_string()))
 }
 
 fn is_app(path: &Path) -> bool {
@@ -144,7 +148,6 @@ fn item_of(path: &Path, runs: bool, used: Option<i64>, slot: Option<usize>) -> I
     let name = path.file_stem().unwrap_or_default().to_string_lossy();
     let mut item = Item::new(ItemId::new(format!("app:{place}")), kind::APP, name);
     let [id, version, category] = plist(path);
-    item.parent = Some(ItemId::new(SHELF));
     item.icon = Some(Icon::App(place.clone()));
     item.about = category.clone();
     item.opened = used;
@@ -160,7 +163,7 @@ fn item_of(path: &Path, runs: bool, used: Option<i64>, slot: Option<usize>) -> I
         ("dock", slot),
     ] {
         if let Some(value) = value {
-            item.facts.insert(key.to_string(), value);
+            item.add_fact(key, value);
         }
     }
     item
@@ -292,15 +295,9 @@ impl Launcher {
 
 impl Plugin for Launcher {
     fn info(&self) -> Info {
-        Info {
-            id: ID.to_string(),
-            name: "Applications".to_string(),
-            about: "The apps of this Mac: open, hide, quit (*.app in /Applications, ~/Applications and /System/Applications; NSWorkspace knows which run)".to_string(),
-            icon: Some(Icon::App("/System/Applications/Apps.app".to_string())),
-            source: Info::no_options(),
-            kinds: vec![Kind::new(kind::APP, "App", "")],
-            ..Info::default()
-        }
+        Info::new(ID, "Applications", icon())
+            .about("The apps of this Mac: open, hide, quit (*.app in /Applications, ~/Applications and /System/Applications; NSWorkspace knows which run)")
+            .brings([Kind::new(kind::APP, "App", "")])
     }
 
     /// Look again when an app starts or ends.
@@ -322,14 +319,11 @@ impl Plugin for Launcher {
         let (running, dock) = (running(), dock(&sink.cancel));
         *self.last.held() = Some(running.iter().filter(|path| listed(path)).cloned().collect());
         let used = last_used(&all, &sink.cancel);
-        let mut shelf = Item::new(ItemId::new(SHELF), kind::SHELF, "Apps");
-        shelf.about = Some("The apps of this Mac".to_string());
-        shelf.icon = Some(Icon::App("/System/Applications/Apps.app".to_string()));
         let apps = all.iter().zip(used).map(|(path, used)| {
             let runs = running.contains(path);
             item_of(path, runs, used, dock.get(path).copied())
         });
-        sink.list(Ok(std::iter::once(shelf).chain(apps).collect()));
+        sink.list(Ok(shelf(SHELF, "Apps", icon(), "The apps of this Mac", apps)));
     }
 
     fn tabs(&self, item: &Item) -> Vec<Tab> {

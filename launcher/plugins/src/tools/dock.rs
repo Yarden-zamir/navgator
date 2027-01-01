@@ -13,16 +13,14 @@ use crate::{
 };
 use navgator_core::{
     item::{Icon, Item},
-    plugin::{
-        self, Action, Base, Batch, Effect, Info, Kind, Outcome, Plugin, Scan, Sink, Step, Values,
-    },
+    plugin::{self, Action, Base, Batch, Effect, Info, Kind, Plugin, Scan, Sink, Step, Values},
     problem::Problem,
     sync::Held,
 };
 use objc2_app_kit::NSRunningApplication;
 use objc2_foundation::NSString;
 use schemars::JsonSchema;
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::{
     ops::RangeInclusive,
@@ -45,7 +43,7 @@ const PATIENCE: Duration = Duration::from_millis(250);
 /// What dockctl takes. With anything else it would not switch at all.
 const TIMES: RangeInclusive<u32> = 50..=60_000;
 
-#[derive(Clone, Copy, Debug, PartialEq, Deserialize, JsonSchema)]
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "kebab-case")]
 enum Theme {
     /// A dark pill with a blue glow.
@@ -54,16 +52,6 @@ enum Theme {
     SlotStrip,
     /// Yellow and black, with a hard shadow.
     NeoBrutalist,
-}
-
-impl Theme {
-    fn word(self) -> &'static str {
-        match self {
-            Self::GlassPill => "glass-pill",
-            Self::SlotStrip => "slot-strip",
-            Self::NeoBrutalist => "neo-brutalist",
-        }
-    }
 }
 
 #[derive(Clone, Debug, PartialEq, Deserialize, JsonSchema)]
@@ -119,7 +107,7 @@ impl Settings {
                 say("--theme", "custom".to_string());
                 say("--custom-css", css.to_string_lossy().into_owned());
             }
-            (None, Some(theme)) => say("--theme", theme.word().to_string()),
+            (None, Some(theme)) => say("--theme", json!(theme).as_str().unwrap_or_default().into()),
             (None, None) => {}
         }
         if let Some(time) = self.duration {
@@ -182,7 +170,7 @@ fn items(slots: &[Slot], seen: Option<&[String]>) -> Vec<Item> {
         match app {
             Some((name, path)) => {
                 item.icon = path.map(Icon::App).or(item.icon);
-                item.facts.insert("app".to_string(), name.clone());
+                item.add_fact("app", name.clone());
                 item.about = Some(name);
             }
             None => item.about = Some("Nothing is there now".to_string()),
@@ -223,16 +211,10 @@ struct Slot {
 
 impl Plugin for Dock {
     fn info(&self) -> Info {
-        Info {
-            id: ID.to_string(),
-            name: "Dock".to_string(),
-            about: "Goes to the apps of the Dock by their place (dockctl switch)".to_string(),
-            icon: Some(Icon::App("com.apple.dock".to_string())),
-            source: Info::no_options(),
-            settings: Some(json!(schemars::schema_for!(Settings))),
-            kinds: vec![Kind::new(PLACE, "Place in the Dock", "")],
-            ..Info::default()
-        }
+        Info::new(ID, "Dock", Some(Icon::App("com.apple.dock".to_string())))
+            .about("Goes to the apps of the Dock by their place (dockctl switch)")
+            .settings::<Settings>()
+            .brings([Kind::new(PLACE, "Place in the Dock", "")])
     }
 
     fn configure(&self, settings: &Value) -> Result<(), Problem> {
@@ -278,7 +260,7 @@ impl Plugin for Dock {
                 self.settings.held().args(place, app.as_deref()),
             ))
         });
-        sink.finish(effect.map(|effect| Outcome::default().then(effect)));
+        sink.finish(effect);
     }
 }
 

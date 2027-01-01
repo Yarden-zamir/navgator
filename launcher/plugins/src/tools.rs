@@ -10,8 +10,8 @@ pub mod system;
 pub mod texts;
 
 use navgator_core::{
-    item::{Icon, Item, ItemId, Tier},
-    plugin::{Action, Effect, Hand, Outcome},
+    item::{kind::SHELF, Icon, Item, ItemId, Tier},
+    plugin::{Action, Effect, Hand},
     problem::Problem,
     query::{Key, Query},
 };
@@ -30,6 +30,20 @@ pub(crate) fn item(id: String, kind: &str, name: &str, sign: &str) -> Item {
     }
 }
 
+/// All that a plugin brings, on a shelf that says what that is.
+pub(crate) fn shelf(
+    id: &str,
+    name: &str,
+    icon: Option<Icon>,
+    about: impl Into<String>,
+    items: impl IntoIterator<Item = Item>,
+) -> Vec<Item> {
+    let shelf = Item { icon, about: Some(about.into()), ..Item::new(ItemId::new(id), SHELF, name) };
+    let parent = Some(shelf.id.clone());
+    let items = items.into_iter().map(|item| Item { parent: parent.clone(), ..item });
+    std::iter::once(shelf).chain(items).collect()
+}
+
 /// What a search looks for, and whether it is for this plugin alone. Words in
 /// quotes stay together.
 pub(crate) fn asked(text: &str, plugin: &str) -> (Vec<String>, bool) {
@@ -39,8 +53,8 @@ pub(crate) fn asked(text: &str, plugin: &str) -> (Vec<String>, bool) {
     (words.collect(), only)
 }
 
-fn paste(text: impl Into<String>, paste: bool) -> Outcome {
-    Outcome::default().then(Effect::Hand { what: Hand::Text(text.into()), paste })
+fn paste(text: impl Into<String>, paste: bool) -> Effect {
+    Effect::Hand { what: Hand::Text(text.into()), paste }
 }
 
 /// Paste it, or only copy it.

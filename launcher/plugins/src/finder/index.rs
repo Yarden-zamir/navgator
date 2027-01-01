@@ -394,8 +394,7 @@ impl Saved {
         let view = View {
             event: head[1],
             made: head[2],
-            // Older lists do not say it. They were all made with a look.
-            dated: if head[7] == 0 { head[2] } else { head[7] },
+            dated: head[7],
             changed: part(bytes, &mut at, folders)?,
             masks: part(bytes, &mut at, names)?,
             folders: part(bytes, &mut at, folders)?,

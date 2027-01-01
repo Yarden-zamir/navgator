@@ -9,18 +9,17 @@ use crate::{
     awake::Awake,
     paths,
     picture_text::{self, Texts, Wanted},
-    tools::{hands, unknown},
+    tools::{hands, shelf, unknown},
 };
 use navgator_core::{
     item::{Icon, Item, ItemId, Tier},
     plugin::{
-        self, Action, Base, Batch, Effect, Hand, Info, Kind, Outcome, Plugin, Scan, Sink, Step,
-        Values,
+        self, Action, Base, Batch, Effect, Hand, Info, Kind, Plugin, Scan, Sink, Step, Values,
     },
     problem::Problem,
     sync::Held,
 };
-use navgator_product::{flag, kind};
+use navgator_product::flag;
 use objc2::{rc::autoreleasepool, AnyThread};
 use objc2_foundation::{NSString, NSUserDefaults};
 use schemars::JsonSchema;
@@ -155,7 +154,6 @@ fn item(path: &Path) -> Option<Item> {
     };
     let place = path.to_string_lossy().into_owned();
     let mut item = Item::new(ItemId::path(&place), word, name);
-    item.parent = Some(ItemId::new(SHELF));
     item.icon = Some(Icon::File(place.clone()));
     item.path = Some(place);
     item.flags.insert(flag::FILE.to_string());
@@ -173,8 +171,9 @@ fn item(path: &Path) -> Option<Item> {
     });
     item.about = Some(format!("in {}", path.parent().map(paths::show).unwrap_or_default()));
     let size = about.len().to_string();
-    let facts = [("ext", end.as_str()), ("what", what), ("holds", words), ("size", &size)];
-    item.facts.extend(facts.map(|(key, value)| (key.to_string(), value.to_string())));
+    for (key, value) in [("ext", &*end), ("what", what), ("holds", words), ("size", &size)] {
+        item.add_fact(key, value);
+    }
     Some(item)
 }
 
@@ -211,24 +210,15 @@ impl Eye {
 impl Plugin for Screenshots {
     fn info(&self) -> Info {
         let mut settings = json!(schemars::schema_for!(Settings));
-        picture_text::explain(
-            &mut settings,
-            self.texts.folder(),
-            "each of the last 200 screenshots",
-        );
-        Info {
-            id: ID.to_string(),
-            name: "Screenshots".to_string(),
-            about: "Your last screenshots and screen recordings, to see and paste (files that macOS marks with kMDItemIsScreenCapture)".to_string(),
-            icon: Icon::glyph("\u{f030}"),
-            source: Info::no_options(),
-            settings: Some(settings),
-            kinds: vec![
+        let which = "each of the last 200 screenshots";
+        picture_text::explain(&mut settings, self.texts.folder(), which);
+        let info = Info::new(ID, "Screenshots", Icon::glyph("\u{f030}"))
+            .about("Your last screenshots and screen recordings, to see and paste (files that macOS marks with kMDItemIsScreenCapture)")
+            .brings([
                 Kind::new(SHOT, "Screenshot", "\u{f030}").itself(),
                 Kind::new(RECORDING, "Screen recording", "\u{f03d}").itself(),
-            ],
-            ..Info::default()
-        }
+            ]);
+        Info { settings: Some(settings), ..info }
     }
 
     fn configure(&self, settings: &Value) -> Result<(), Problem> {
@@ -260,11 +250,8 @@ impl Plugin for Screenshots {
             Problem::new(format!("Cannot look into {}", paths::show(&folder))).because(error)
         });
         sink.list(found.map(|items| {
-            let mut shelf = Item::new(ItemId::new(SHELF), kind::SHELF, "Screenshots");
-            shelf.icon = Icon::glyph("\u{f030}");
-            shelf.about = Some(format!("In {}", paths::show(&folder)));
-            let items = self.with_text(items);
-            std::iter::once(shelf).chain(items).collect()
+            let about = format!("In {}", paths::show(&folder));
+            shelf(SHELF, "Screenshots", Icon::glyph("\u{f030}"), about, self.with_text(items))
         }));
     }
 
@@ -303,7 +290,7 @@ impl Plugin for Screenshots {
             "open" => Ok(Effect::launch("/usr/bin/open", [path])),
             _ => Err(unknown()),
         });
-        sink.finish(effect.map(|effect| Outcome::default().then(effect)));
+        sink.finish(effect);
     }
 }
 
@@ -313,7 +300,10 @@ mod tests {
     use navgator_core::{
         catalog,
         list::{Ask, Row, View},
+        memory::hear,
+        plugin::Cancel,
     };
+    use navgator_product::kind;
     use std::fs::File;
 
     const TRUE: &[u8] = b"bplist00\x09\x08";
@@ -389,13 +379,9 @@ mod tests {
         let shot = item(&path).expect("a screenshot");
         let plugin = Screenshots::new(&folder.path().join("user"));
         let effect = |id: &str| {
-            let (send, steps) = std::sync::mpsc::channel();
-            let sink = Sink::new(Default::default(), move |event| {
-                send.send(event).expect("the test waits");
-            });
-            plugin.run(Some(&shot), id, &Values::new(), sink);
-            match steps.recv().expect("an answer") {
-                navgator_core::plugin::Event::Item(Step::Finished(done)) => done.then,
+            let run = |sink| plugin.run(Some(&shot), id, &Values::new(), sink);
+            match hear(&Cancel::default(), run).last() {
+                Ok(Step::Finished(done)) => done.then,
                 _ => None,
             }
         };
@@ -463,11 +449,11 @@ mod tests {
             let mut clip = Item::new(ItemId::new(id), kind::CLIP, id);
             clip.parent = Some(ItemId::new("clips"));
             clip.changed = Some(paths::now() - 100);
-            clip.facts.insert("what".to_string(), what.to_string());
+            clip.add_fact("what", what.to_string());
             clip
         };
         let clips = [shelf("clips"), clip("copied", "picture"), clip("words", "text")];
-        let shots = [shelf(SHELF), old, new];
+        let shots = super::shelf(SHELF, SHELF, None, "", [old, new]);
         let all = clips.iter().map(|item| ("clipboard", item));
         let all = all.chain(shots.iter().map(|item| (ID, item)));
         let catalog = catalog::build(all, &Default::default(), &[], paths::now());

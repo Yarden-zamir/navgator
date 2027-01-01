@@ -1,7 +1,7 @@
 //! Notes and snippets: folders of Markdown files. Each file is one, so any
 //! editor and any sync works with them.
 
-use super::{hands, paste, unknown};
+use super::{hands, paste, shelf, unknown};
 use crate::paths;
 use navgator_core::{
     item::{Icon, Item, ItemId, Tier},
@@ -12,7 +12,7 @@ use navgator_core::{
     problem::Problem,
     sync::Held,
 };
-use navgator_product::{flag, kind};
+use navgator_product::flag;
 use schemars::JsonSchema;
 use serde::Deserialize;
 use serde_json::{json, Value};
@@ -35,11 +35,41 @@ struct Settings {
     folder: Option<String>,
 }
 
-#[derive(Clone, Copy, PartialEq)]
-enum Sort {
-    Notes,
-    Snippets,
+/// What tells the two sorts apart.
+struct Sort {
+    id: &'static str,
+    name: &'static str,
+    about: &'static str,
+    sign: &'static str,
+    kind: &'static str,
+    title: &'static str,
+    /// Of a paste. A note is something to work on, and a snippet to paste.
+    rank: i32,
+    /// They have a shelf, and a first line that is their name.
+    is_note: bool,
 }
+
+const NOTES: Sort = Sort {
+    id: "notes",
+    name: "Notes",
+    about: "Your notes, one file each (*.md or *.txt). Your editor opens them",
+    sign: "\u{f249}",
+    kind: "note",
+    title: "Note",
+    rank: 500,
+    is_note: true,
+};
+
+const SNIPPETS: Sort = Sort {
+    id: "snippets",
+    name: "Snippets",
+    about: "Texts that you paste often, one file each (*.md or *.txt)",
+    sign: "\u{f15c}",
+    kind: "snippet",
+    title: "Snippet",
+    rank: 1000,
+    is_note: false,
+};
 
 pub struct Texts {
     sort: Sort,
@@ -50,27 +80,19 @@ pub struct Texts {
 
 impl Texts {
     pub fn notes(config: &Path) -> Self {
-        Self { sort: Sort::Notes, usual: config.join("notes"), settings: Mutex::default() }
+        Self::of(NOTES, config)
     }
 
     pub fn snippets(config: &Path) -> Self {
-        Self { sort: Sort::Snippets, usual: config.join("snippets"), settings: Mutex::default() }
+        Self::of(SNIPPETS, config)
     }
 
-    fn id(&self) -> &'static str {
-        if self.sort == Sort::Notes {
-            "notes"
-        } else {
-            "snippets"
-        }
+    fn of(sort: Sort, config: &Path) -> Self {
+        Self { usual: config.join(sort.id), sort, settings: Mutex::default() }
     }
 
-    fn kind(&self) -> &'static str {
-        if self.sort == Sort::Notes {
-            "note"
-        } else {
-            "snippet"
-        }
+    fn name_of(&self, path: &str) -> ItemId {
+        ItemId::new(format!("{}:{path}", self.sort.kind))
     }
 
     fn folder(&self) -> PathBuf {
@@ -102,29 +124,25 @@ impl Texts {
             .into_iter()
             .find(|line| !line.is_empty())
             .map(|line| line.chars().take(90).collect());
-        let name = own.or(first.filter(|_| self.sort == Sort::Notes));
-        let mut item = Item::new(
-            ItemId::new(format!("{}:{}", self.kind(), path.display())),
-            self.kind(),
-            name.unwrap_or_else(|| stem.into_owned()),
-        );
-        item.path = Some(path.to_string_lossy().into_owned());
+        let name = own.or(first.filter(|_| self.sort.is_note));
+        let name = name.unwrap_or_else(|| stem.into_owned());
+        let place = path.to_string_lossy().into_owned();
+        let mut item = Item::new(self.name_of(&place), self.sort.kind, name);
+        item.path = Some(place);
         item.flags.insert(flag::FILE.to_string());
         item.changed = Some(about.mtime());
-        let sign = if self.sort == Sort::Notes { "\u{f249}" } else { "\u{f15c}" };
-        item.icon = Icon::glyph(sign);
+        item.icon = Icon::glyph(self.sort.sign);
         let holds = body.chars().take(FINDABLE).collect::<String>();
-        item.facts.insert("holds".to_string(), holds);
-        match self.sort {
-            Sort::Notes => item.parent = Some(ItemId::new("notes:all")),
-            Sort::Snippets => (item.aside, item.tier) = (true, Tier::Mine),
+        item.add_fact("holds", holds);
+        if !self.sort.is_note {
+            (item.aside, item.tier) = (true, Tier::Mine);
         }
         Some(item)
     }
 
     fn make(&self, values: &Values) -> Result<Outcome, Problem> {
         let name = typed(values, "name");
-        let no = || Problem::new(format!("Cannot make the {}", self.kind()));
+        let no = || Problem::new(format!("Cannot make the {}", self.sort.kind));
         if name.is_empty() || name.contains('/') || name.starts_with('.') {
             return Err(no().because("It needs a name without / that does not start with a dot"));
         }
@@ -134,11 +152,10 @@ impl Texts {
         let file = OpenOptions::new().write(true).create_new(true).open(&path);
         let mut file = file.map_err(|error| no().because(error))?;
         let text = values.get("text").map_or("", String::as_str);
-        let start = if self.sort == Sort::Notes { format!("# {name}\n\n") } else { String::new() };
+        let start = if self.sort.is_note { format!("# {name}\n\n") } else { String::new() };
         write!(file, "{start}{text}").map_err(|error| no().because(error))?;
         let path = path.to_string_lossy().into_owned();
-        let id = ItemId::new(format!("{}:{path}", self.kind()));
-        Ok(Outcome::say(format!("Made {name}")).select(id).changed([path]))
+        Ok(Outcome::say(format!("Made {name}")).select(self.name_of(&path)).changed([path]))
     }
 }
 
@@ -152,68 +169,45 @@ fn split(text: &str) -> (&str, &str) {
 
 impl Plugin for Texts {
     fn info(&self) -> Info {
-        let notes = self.sort == Sort::Notes;
-        let (name, about, sign) = match notes {
-            true => (
-                "Notes",
-                "Your notes, one file each (*.md or *.txt). Your editor opens them",
-                "\u{f249}",
-            ),
-            false => (
-                "Snippets",
-                "Texts that you paste often, one file each (*.md or *.txt)",
-                "\u{f15c}",
-            ),
-        };
+        let Sort { id, name, about, sign, kind, title, .. } = self.sort;
         let mut settings = json!(schemars::schema_for!(Settings));
         settings["properties"]["folder"]["description"] = format!(
             "The folder with the files (*.md and *.txt below 1 MiB). Without one, it is {}",
             paths::show(&self.usual)
         )
         .into();
-        Info {
-            id: self.id().to_string(),
-            name: name.to_string(),
-            about: about.to_string(),
-            icon: Icon::glyph(sign),
-            source: Info::no_options(),
-            settings: Some(settings),
-            kinds: vec![Kind::new(self.kind(), if notes { "Note" } else { "Snippet" }, "")],
-            private: true,
-            ..Info::default()
-        }
+        let info = Info::new(id, name, Icon::glyph(sign)).about(about);
+        let info = info.brings([Kind::new(kind, title, "")]).private();
+        Info { settings: Some(settings), ..info }
     }
 
     fn configure(&self, settings: &Value) -> Result<(), Problem> {
-        *self.settings.held() = plugin::settings(self.id(), settings)?;
+        *self.settings.held() = plugin::settings(self.sort.id, settings)?;
         Ok(())
     }
 
     fn scan(&self, _: &Scan, sink: Sink<Batch>) {
-        sink.list(self.items().map(|mut items| {
-            if self.sort == Sort::Notes {
-                let mut shelf = Item::new(ItemId::new("notes:all"), kind::SHELF, "Notes");
-                shelf.icon = Icon::glyph("\u{f249}");
-                shelf.about = Some(format!("In {}", paths::show(&self.folder())));
-                items.insert(0, shelf);
+        sink.list(self.items().map(|items| {
+            if !self.sort.is_note {
+                return items;
             }
-            items
+            let about = format!("In {}", paths::show(&self.folder()));
+            shelf("notes:all", self.sort.name, Icon::glyph(self.sort.sign), about, items)
         }));
     }
 
     fn actions(&self, item: &Item) -> Vec<Action> {
-        if item.kind != self.kind() {
+        if item.kind != self.sort.kind {
             return Vec::new();
         }
-        // A note is something to work on, and a snippet something to paste.
-        hands(if self.sort == Sort::Notes { 500 } else { 1000 }).to_vec()
+        hands(self.sort.rank).to_vec()
     }
 
     fn creators(&self, _: Option<&Item>) -> Vec<Action> {
-        let label = if self.sort == Sort::Notes { "New note" } else { "New snippet" };
+        let label = format!("New {}", self.sort.kind);
         let name = Field::new("name", "Name", FieldKind::Text).required().takes([Reading::NAME]);
         let text = Field::new("text", "Text", FieldKind::Text);
-        vec![Action::new("new", label, "\u{f249}").rank(-30).stay().fields([name, text])]
+        vec![Action::new("new", &label, "\u{f249}").rank(-30).stay().fields([name, text])]
     }
 
     fn run(&self, item: Option<&Item>, action: &str, values: &Values, sink: Sink<Step>) {
@@ -225,12 +219,9 @@ impl Plugin for Texts {
             paths::text(path.as_ref(), LARGEST)
                 .map_err(|error| Problem::new("The file is gone").because(error))
         });
-        sink.finish(text.map(|text| {
-            match action {
-                "open" => Outcome::default()
-                    .then(Effect::launch("/usr/bin/open", [path.unwrap_or_default().to_string()])),
-                _ => paste(split(&text).1.trim_end(), action == "paste"),
-            }
+        sink.finish(text.map(|text| match action {
+            "open" => Effect::launch("/usr/bin/open", [path.unwrap_or_default()]),
+            _ => paste(split(&text).1.trim_end(), action == "paste"),
         }));
     }
 }

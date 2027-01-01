@@ -5,7 +5,7 @@ use super::{item, unknown, COMMAND, COMMAND_SIGN};
 use navgator_core::{
     config,
     item::{Icon, Item, Tier},
-    plugin::{self, Action, Batch, Effect, Info, Kind, Outcome, Plugin, Scan, Sink, Step, Values},
+    plugin::{self, Action, Batch, Effect, Info, Kind, Plugin, Scan, Sink, Step, Values},
     problem::Problem,
     sync::Held,
     words::for_shell,
@@ -71,9 +71,9 @@ impl Own {
         // The name would find itself by what was typed.
         item.about = query.map(str::to_string);
         item.about = item.about.or_else(|| self.open.clone()).or_else(|| self.run.clone());
-        item.facts.insert("command".to_string(), self.name.clone());
+        item.add_fact("command", self.name.clone());
         if let Some(query) = query {
-            item.facts.insert("query".to_string(), query.to_string());
+            item.add_fact("query", query);
         }
         item
     }
@@ -133,7 +133,7 @@ impl Commands {
             let mut item = own.item(Some(asked.unwrap_or(&words)));
             // It fits whatever was typed, and comes after all that has the
             // words by itself.
-            item.facts.insert("holds".to_string(), text.to_string());
+            item.add_fact("holds", text);
             item.tier = if asked.is_some() { Tier::Here } else { Tier::Others };
             items.push(item);
         }
@@ -143,21 +143,15 @@ impl Commands {
 
 impl Plugin for Commands {
     fn info(&self) -> Info {
-        Info {
-            id: ID.to_string(),
-            name: "Commands and links".to_string(),
-            about: "Your own commands (/bin/zsh -lc) and links by name, also with what you typed. They stand in [plugins.commands] of the config".to_string(),
-            icon: Icon::glyph(COMMAND_SIGN),
-            source: Info::no_options(),
-            // No form can hold a list of these. The docs show how to write one.
-            kinds: vec![Kind::new(COMMAND, "Command", COMMAND_SIGN)],
-            near: true,
-            ..Info::default()
-        }
+        // No form can hold a list of these. The docs show how to write one.
+        Info::new(ID, "Commands and links", Icon::glyph(COMMAND_SIGN))
+            .about("Your own commands (/bin/zsh -lc) and links by name, also with what you typed. They stand in [plugins.commands] of the config")
+            .brings([Kind::new(COMMAND, "Command", COMMAND_SIGN)])
+            .near()
     }
 
     fn configure(&self, settings: &Value) -> Result<(), Problem> {
-        *self.settings.held() = plugin::settings::<Settings>(ID, settings)?;
+        *self.settings.held() = plugin::settings(ID, settings)?;
         Ok(())
     }
 
@@ -184,7 +178,7 @@ impl Plugin for Commands {
         let own = item.and_then(|item| Some((self.own(item)?, item.fact("query"))));
         let effect = own.ok_or_else(unknown);
         let effect = effect.and_then(|(own, query)| own.effect(query.unwrap_or_default()));
-        sink.finish(effect.map(|effect| Outcome::default().then(effect)));
+        sink.finish(effect);
     }
 }
 

@@ -3,7 +3,7 @@
 use crate::{address, bundles::find};
 use navgator_core::{
     item::{Icon, Item},
-    plugin::{self, Action, Effect, Info, Look, Outcome, Plugin, Sink, Step, Values},
+    plugin::{self, Action, Effect, Info, Look, Plugin, Sink, Step, Values},
     problem::Problem,
     sync::Held,
     world::{Place, World},
@@ -370,11 +370,9 @@ impl Plugin for Apps {
                 "description": about,
             })
         };
+        let info = Info::new("apps", "Apps", Some(Icon::App("com.apple.finder".to_string())))
+            .about("Opens items in the editors, terminals and browsers of this Mac (found with NSWorkspace, started with /usr/bin/open)");
         Info {
-            id: "apps".to_string(),
-            name: "Apps".to_string(),
-            about: "Opens items in the editors, terminals and browsers of this Mac (found with NSWorkspace, started with /usr/bin/open)".to_string(),
-            icon: Some(Icon::App("com.apple.finder".to_string())),
             settings: Some(json!({
                 "type": "object",
                 "properties": {
@@ -382,7 +380,7 @@ impl Plugin for Apps {
                     "hide": names("Apps to leave out, by name."),
                 },
             })),
-            ..Info::default()
+            ..info
         }
     }
 
@@ -421,7 +419,7 @@ impl Plugin for Apps {
         let effect = item
             .ok_or_else(|| Problem::new("There is nothing to open"))
             .and_then(|item| effect(item, action, &self.apps()));
-        sink.finish(effect.map(|effect| Outcome::default().then(effect)));
+        sink.finish(effect);
     }
 }
 
