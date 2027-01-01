@@ -64,6 +64,7 @@ pub(super) fn is_about_items(command: Command) -> bool {
             | Command::EditNote
             | Command::Rename
             | Command::Hide
+            | Command::TakeAway
             | Command::Pin
             | Command::ContextMenu
     )

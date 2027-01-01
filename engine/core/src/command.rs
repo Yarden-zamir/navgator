@@ -193,6 +193,7 @@ commands! {
     EditNote "edit-note" "Edit note" "\u{f249}" Always ["cmd+shift+n"];
     Rename "rename" "Change the name shown" "\u{f246}" List ["f2"];
     Hide "hide" "Hide from the list" "\u{f070}" Always [];
+    TakeAway "take-away" "Take this away" "\u{f1f8}" List ["cmd+shift+backspace"];
     Up "up" "Up" "\u{f062}" List ["up"];
     Down "down" "Down" "\u{f063}" List ["down"];
     Fold "fold" "Fold, or go to the parent" "\u{f104}" List ["left"];

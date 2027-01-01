@@ -49,7 +49,7 @@ const ALL: &[(&str, &str, &str, &str)] = &[
 ];
 
 /// macOS never runs out of random bytes.
-fn bytes<const N: usize>() -> Result<[u8; N], Problem> {
+pub(crate) fn bytes<const N: usize>() -> Result<[u8; N], Problem> {
     let mut bytes = [0; N];
     let read = File::open("/dev/urandom").and_then(|mut file| file.read_exact(&mut bytes));
     read.map_err(|error| Problem::new("There is nothing random").because(error))?;

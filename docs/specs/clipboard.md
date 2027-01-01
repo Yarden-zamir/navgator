@@ -18,9 +18,10 @@ What the user copied, found like everything else.
 6. A copy says what it is: a link, a path, a color, code, a mail address. Each has the actions that fit.
 7. Its previews are private.
 8. The history can be paused, and says so while it is.
-9. The history of Tinycast comes over as a whole, once, and what is there already stays one item.
 10. Words in a copied picture find it only if the user turns that on. The text is beside the picture, and is forgotten with it.
 11. To turn it off deletes what was kept.
-12. Nothing of a clip is in the cache: no text, name, address, color or picture, also not in what another plugin shows of it. What an older version left there goes at the start.
+12. Nothing of a clip is in the cache: no text, name, address, color or picture, also not in what another plugin shows of it.
 13. A clip that is forgotten or too old is gone from the store too, with its picture, its text and its color, and nothing says that it was used. An old one goes also when nobody copies anything new.
 14. A new password, and every other secret that navgator makes, goes to the clipboard with the mark that keeps it out of clipboard histories (`org.nspasteboard.ConcealedType`), from the app and from the command line. No log can have it.
+15. What the user marks as secret is forgotten like any other clip, and the same text is not kept when it is copied again, by the app or anything else. Space around it makes no difference. Only a fingerprint stays, in the store: 20 bits of a hash with a random key of this store (SipHash-2-4). It has neither the text nor its length, and about one in a million other texts has the same one, so it proves no guess. When the clipboard still has the text, it gets the mark of 14 there. Pictures and files have no such action.
+16. The shelf says how many such marks there are, and one action forgets them all.

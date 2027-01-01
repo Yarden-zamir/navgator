@@ -312,6 +312,9 @@ pub struct Action {
     /// The panel stays open after it.
     #[serde(default)]
     pub stay: bool,
+    /// It takes the item away, and [`Command::TakeAway`] runs it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub takes_away: bool,
     /// It needs only the folder of an item, as an editor does. So it is also
     /// offered for things that live in a folder or can get one.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
@@ -370,6 +373,11 @@ impl Action {
 
     pub fn stay(self) -> Self {
         Self { stay: true, ..self }
+    }
+
+    /// See [`Self::takes_away`].
+    pub fn takes_away(self) -> Self {
+        Self { takes_away: true, ..self }
     }
 
     /// See [`Self::folder`].

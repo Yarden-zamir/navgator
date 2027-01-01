@@ -58,7 +58,10 @@ impl Does {
     fn has(&self, bound: &Bound) -> bool {
         match self {
             Self::Command(command) => *bound == Bound::Command(*command),
-            Self::Action(action, _) => bound.fits(&action.plugin, &action.id),
+            Self::Action(action, _) => {
+                let takes = action.takes_away && *bound == Bound::Command(Command::TakeAway);
+                takes || bound.fits(&action.plugin, &action.id)
+            }
         }
     }
 }

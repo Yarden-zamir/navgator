@@ -155,6 +155,7 @@ pub const STEPS: &[Step] = &[
     // spec: docs/specs/actions.md#12
     ("a failure says why and offers a fix", actions::failure),
     // spec: docs/specs/actions.md#3
+    // spec: docs/specs/keys.md#13
     ("what cannot be undone asks first", actions::confirm),
     // spec: docs/specs/actions.md#3
     ("a form asks its question too, and keeps its values", actions::form_and_question),
