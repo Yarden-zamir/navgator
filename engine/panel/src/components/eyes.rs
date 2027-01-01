@@ -98,6 +98,7 @@ impl Pose {
 }
 
 /// What they feel, as a function of the time and of what happened when.
+#[derive(Default)]
 struct Mind {
     sight: Sight,
     /// The mouse is on them.
@@ -115,18 +116,7 @@ struct Mind {
 
 impl Mind {
     fn new() -> Self {
-        Self {
-            sight: Sight::default(),
-            near: false,
-            pokes: 0,
-            poked: -SOON,
-            curious_until: 0.,
-            dizzy_until: 0.,
-            glance_until: 0.,
-            lost_at: 0.,
-            blink: 4.,
-            stirred: 0.,
-        }
+        Self { poked: -SOON, blink: 4., ..Self::default() }
     }
 
     fn see(&mut self, sight: Sight, now: f64) {
@@ -193,11 +183,7 @@ impl Mind {
             Mood::Calm | Mood::Drowsy | Mood::Asleep => Pose::at(calm),
         };
         let blinks = motion && (self.blink..self.blink + BLINK).contains(&now);
-        if blinks {
-            Pose { open: 0., ..pose }
-        } else {
-            pose
-        }
+        Pose { open: if blinks { 0. } else { pose.open }, ..pose }
     }
 
     /// When they next change by themselves.

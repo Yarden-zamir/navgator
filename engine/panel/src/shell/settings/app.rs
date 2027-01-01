@@ -4,7 +4,7 @@ use super::{
     editor::Edit,
     keymap::{record, Recording},
     offers::run,
-    parts::{act, edit, set, Control, Key, Parts, Row},
+    parts::{act, does, edit, set, Control, Key, Parts, Row},
     Page, SettingsEvent,
 };
 use crate::{
@@ -26,24 +26,16 @@ const NEVER: [&str; 3] = ["off", "none", ""];
 fn layout_row(all: &[(String, String)], now: Option<&str>) -> Option<Row> {
     let mut choices = vec![(SharedString::from("Yours stays"), Value::Null)];
     choices.extend(all.iter().map(|(id, name)| (name.clone().into(), json!(id))));
-    let on = match now {
-        None if all.is_empty() => return None,
-        None => 0,
-        Some(now) => all.iter().position(|(id, _)| id == now).map_or_else(
-            || {
-                // It keeps its place, and says why it does nothing.
-                choices.push((format!("{now} (not turned on)").into(), json!(now)));
-                choices.len() - 1
-            },
-            |at| at + 1,
-        ),
-    };
-    Some(
+    if let Some(now) = now.filter(|now| all.iter().all(|(id, _)| id != now)) {
+        // It keeps its place, and says why it does nothing.
+        choices.push((format!("{now} (not turned on)").into(), json!(now)));
+    }
+    (choices.len() > 1).then(|| {
         Row::new("app.input", "Keyboard layout while the panel is open")
             .about("Yours comes back when it hides (TISSelectInputSource). System Settings, Keyboard, Input Sources has more")
             .words("language input source keylayout")
-            .choice(choices, on),
-    )
+            .choice(choices, &json!(now))
+    })
 }
 
 impl Page {
@@ -54,8 +46,14 @@ impl Page {
         let layouts = self.layouts.get_or_insert_with(platform::layouts).clone();
         let app = &self.host.config().app;
         let hotkey = app.hotkey.parse::<Chord>().ok();
-        let hotkey = hotkey.filter(|_| !NEVER.contains(&app.hotkey.as_str()));
-        let never = set("Key from everywhere: none".into(), "app.hotkey".into(), "off".into());
+        let hotkey = hotkey.filter(|_| !NEVER.contains(&app.hotkey.as_str())).map(|chord| Key {
+            chord,
+            remove: Some(set(
+                "Key from everywhere: none".into(),
+                "app.hotkey".into(),
+                "off".into(),
+            )),
+        });
         parts.title("Window", "");
         parts.row(
             Row::new("app.hotkey", "Key from everywhere")
@@ -63,12 +61,7 @@ impl Page {
                 .words("hotkey global shortcut")
                 .value(if hotkey.is_none() { "none" } else { "" })
                 .enter(record(Recording::Hotkey))
-                .control(Control::Keys(
-                    hotkey
-                        .into_iter()
-                        .map(|chord| Key { chord, remove: Some(never.clone()) })
-                        .collect(),
-                )),
+                .control(Control::Keys(hotkey.into_iter().collect())),
         );
         parts.row(Row::setting(&setting::HIDE, &self.host.config()));
         let product = self.host.world().product();
@@ -108,7 +101,7 @@ impl Page {
                 .sign(Command::OpenConfig.icon())
                 .about(path.unwrap_or_default())
                 .words("toml dotfiles")
-                .button("Open", Rc::new(|_, window, cx| run(Command::OpenConfig, window, cx))),
+                .button("Open", does(Command::OpenConfig)),
         );
         let cache = world.path(Place::Cache, "").map(|path| world.show_path(&path));
         let cache = cache.map(|path| format!(" ({})", path.trim_end_matches('/')));

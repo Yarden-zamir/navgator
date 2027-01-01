@@ -186,7 +186,7 @@ pub fn question(taken: &Taken, yes: Command, take: Click, leave: Click, ui: &Ui)
         .outlined(&palette)
         .border_color(palette.accent)
         .children(others)
-        .child(div().flex().flex_wrap().gap(rems(0.4)).child(take).child(leave))
+        .child(div().wrap(0.4).child(take).child(leave))
 }
 
 /// Stands where the key will be.

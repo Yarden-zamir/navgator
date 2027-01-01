@@ -98,8 +98,7 @@ fn one(fields: &Fields, at: usize, hear: &Hear, ui: &Ui, cx: &App) -> AnyElement
             let labels = all.iter().map(|(_, label)| label.clone()).collect::<Vec<_>>();
             let now = all.iter().position(|(value, _)| *value == own.value);
             let now = now.unwrap_or(0);
-            let line = own.plan.columns;
-            let (line, wide) = match line {
+            let (line, wide) = match own.plan.columns {
                 0 => (labels.len().max(1), None),
                 some => (some, Some(7.)),
             };
@@ -107,9 +106,9 @@ fn one(fields: &Fields, at: usize, hear: &Hear, ui: &Ui, cx: &App) -> AnyElement
                 let (hear, first) = (hear.clone(), row * line);
                 let here = now.checked_sub(first).filter(|at| *at < labels.len());
                 let id = 600 + at + 1000 * (row + 1);
-                segments(id, labels, here, wide, ui, move |by, window, cx| {
-                    let to = (first + here.unwrap_or(0)) as isize + by;
-                    hear.tell(Did::Turn(at, to - now as isize), window, cx);
+                segments(id, labels, here, wide, ui, move |to, window, cx| {
+                    let by = (first + to) as isize - now as isize;
+                    hear.tell(Did::Turn(at, by), window, cx);
                 })
             });
             div().down(0.2).children(lines).into_any_element()
@@ -165,7 +164,7 @@ fn values(at: usize, hear: &Hear, ui: &Ui) -> Div {
             .on_click(hear.on(Did::Insert(at, name.to_string())))
     };
     let chips = VALUES.into_iter().enumerate().map(chip);
-    div().flex().flex_wrap().gap(rems(0.25)).children(chips)
+    div().wrap(0.25).children(chips)
 }
 
 fn switch_line(own: &Field, at: usize, active: bool, hear: &Hear, ui: &Ui) -> Stateful<Div> {
@@ -222,7 +221,7 @@ fn many(own: &Field, all: &[Pair], at: usize, active: bool, hear: &Hear, ui: &Ui
             .child(label.clone())
             .on_click(hear.on(Did::Flip(at, index)))
     };
-    div().flex().flex_wrap().gap(rems(0.35)).children(all.iter().enumerate().map(chip))
+    div().wrap(0.35).children(all.iter().enumerate().map(chip))
 }
 
 /// The keys of an action, and the recorder.
@@ -289,7 +288,7 @@ fn suggestions(fields: &Fields, hear: &Hear, ui: &Ui) -> Option<AnyElement> {
                 .child(glyph(one.value.clone(), ui))
                 .on_click(hear.on(Did::Accept(index)))
         });
-        let cells = div().flex().flex_wrap().gap(rems(0.25)).children(cells);
+        let cells = div().wrap(0.25).children(cells);
         return Some(cells.into_any_element());
     }
     let rows = all.map(|(index, one)| {

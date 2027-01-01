@@ -21,6 +21,11 @@ pub fn scrim(card: impl IntoElement, ui: &Ui) -> impl IntoElement {
         .child(card)
 }
 
+/// The cross at the end of a header.
+pub fn close() -> Button {
+    Button::of(Command::Back, Kind::Tool).icon(Icon::glyph("\u{f00d}")).title("Close")
+}
+
 #[derive(IntoElement, Default)]
 pub struct Dialog {
     title: SharedString,
@@ -69,9 +74,7 @@ impl RenderOnce for Dialog {
             .border_color(palette.hairline)
             .child(div().flex_none().font_weight(palette.strong()).child(self.title))
             .child(div().rest().truncate().code().quiet(ui).child(self.note))
-            .child(
-                Button::of(Command::Back, Kind::Tool).icon(Icon::glyph("\u{f00d}")).title("Close"),
-            );
+            .child(close());
         div()
             .id("dialog")
             .card(&palette)

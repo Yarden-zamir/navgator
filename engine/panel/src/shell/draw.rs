@@ -70,7 +70,7 @@ impl Render for Shell {
             .flex()
             .flex_col()
             .bg(palette.canvas)
-            .font_family(palette.sans())
+            .font_family(palette.sans)
             .text_color(palette.ink)
             .text_size(rems(1.))
             .line_height(relative(1.35))

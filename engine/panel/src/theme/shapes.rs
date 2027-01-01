@@ -18,6 +18,11 @@ pub trait Shapes: Styled + Sized {
         self.flex().flex_col().gap(rems(gap))
     }
 
+    /// Parts side by side, in as many lines as they need.
+    fn wrap(self, gap: f32) -> Self {
+        self.flex().flex_wrap().gap(rems(gap))
+    }
+
     /// The parts stand in the middle, both ways.
     fn middle(self) -> Self {
         self.flex().items_center().justify_center()
