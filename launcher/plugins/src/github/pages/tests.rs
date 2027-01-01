@@ -359,6 +359,8 @@ test · 2m 5s · u\nlint · 2m 5s · u\nfmt · 2m 5s · u\ndeploy · ok\ndocs ·
 /// What an item offers: its tabs and its actions.
 #[test]
 fn an_item_offers_what_fits_its_place() {
+    let kinds = Room::new().github.info().kinds;
+    assert!([pulls::PULL, pulls::ISSUE].iter().all(|id| kinds.iter().any(|kind| kind.id == *id)));
     let away = |item: Item| Item { path: None, ..item };
     let at = |kind: &str, url: &str, same: &str| Item {
         url: Some(url.to_string()),

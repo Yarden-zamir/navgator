@@ -141,7 +141,7 @@ fn a_removal_names_what_is_only_here_and_asks_for_exactly_that() {
     stays(&desk.path("code"), &none, "not a git worktree");
     let yes = values([(WORKTREE, &*tree.to_string_lossy()), (IGNORED, "target/")]);
     for (make, says, undo) in [
-        ("echo >new.txt", "new.txt", "rm new.txt"),
+        ("echo >new.txt", "new files that no commit has: new.txt", "rm new.txt"),
         ("echo >a; echo >b; echo >c; echo >d; echo >e", "a, b, c, d and 1 more", "rm [a-e]"),
         ("save mine", "1 commit that no remote has", "git reset -q --hard HEAD~1"),
         ("git checkout -q --detach", "no branch", "git checkout -q -"),
