@@ -121,7 +121,7 @@ pub struct Store {
     seen: i64,
     /// When the clock jumped last. Nothing is too old until a day later.
     #[serde(default)]
-    jumped: i64,
+    pub(super) jumped: i64,
 }
 
 impl Store {

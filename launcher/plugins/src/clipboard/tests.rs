@@ -12,7 +12,7 @@ const DAY: i64 = 86_400;
 #[test]
 fn the_store_keeps_what_it_should_and_nothing_else() {
     const TEXTS: [&str; 5] = [" reef\n", "reef", "tide", "moon", "kelp"];
-    const JUMPS: [i64; 11] = [
+    const JUMPS: [i64; 12] = [
         0,
         DAY / 4,
         DAY - 1,
@@ -23,9 +23,9 @@ fn the_store_keeps_what_it_should_and_nothing_else() {
         90 * DAY,
         4_000 * DAY,
         -1,
+        -DAY - 1,
         -99 * DAY,
     ];
-    let limits = Limits { most: 4, pictures: 2, days: 90, text: false };
     let body = |which: usize| match TEXTS.get(which) {
         Some(text) => Body::Text(text.to_string()),
         None => Body::Picture { name: which.to_string(), width: 1, height: 1 },
@@ -40,12 +40,23 @@ fn the_store_keeps_what_it_should_and_nothing_else() {
     let mut want = Vec::<(usize, String, i64, bool)>::new();
     let (mut ids, mut secrets, mut paused) = (BTreeSet::new(), BTreeSet::new(), false);
     for step in 0..60_000 {
-        now += if dice(3) == 0 { JUMPS[dice(11)] } else { dice(9_000) as i64 };
+        now += if dice(3) == 0 { JUMPS[dice(12)] } else { dice(5) as i64 * DAY / 8 };
         let (which, what) = (dice(8), dice(200));
         let mut store = Store::parse(file).expect("it reads back");
-        let old = |at: i64, jumped: i64| now >= jumped + DAY && now - at >= 90 * DAY;
+        let free = dice(9) == 0;
+        let (most, pictures, days) = if free { (0, 0, 0) } else { (4, 2, 90) };
+        let limits = Limits { most, pictures, days, text: false };
+        let stay = |want: &[(usize, String, i64, bool)], jumped: i64| {
+            let (mut all, mut pictures) = (0, 0);
+            let stays = want.iter().map(|(which, _, at, kept)| {
+                (all, pictures) = (all + 1, pictures + usize::from(*which > 4));
+                let old = now >= jumped + DAY && now - at >= 90 * DAY;
+                free || *kept || all <= 4 && (*which < 5 || pictures <= 2) && !old
+            });
+            stays.collect::<Vec<_>>()
+        };
         let unseen = !want.is_empty() && !(0..DAY / 4).contains(&(now - seen));
-        let due = unseen || want.iter().any(|(_, _, at, kept)| !kept && old(*at, jumped));
+        let due = unseen || stay(&want, jumped).contains(&false);
         assert_eq!(store.is_due(now, limits), due, "{step}");
         let agrees = seen < jumped + DAY && (DAY..30 * DAY).contains(&(now - jumped));
         jumped = if (now - seen).abs() > DAY && !agrees { now } else { jumped };
@@ -63,7 +74,7 @@ fn the_store_keeps_what_it_should_and_nothing_else() {
                     store.secrets.key[0] |= 1;
                     store.hide(TEXTS[which])?;
                 }
-                _ => store.put(body(which), None, now),
+                _ => store.put(body(which), Some(now.to_string()), now),
             }
             Ok(())
         };
@@ -89,16 +100,20 @@ fn the_store_keeps_what_it_should_and_nothing_else() {
                 want.insert(0, (which, id, now, kept));
             }
         }
-        let (mut all, mut pictures) = (0, 0);
-        want.retain(|(which, _, at, kept)| {
-            (all, pictures) = (all + 1, pictures + usize::from(*which > 4));
-            *kept || all <= 4 && (*which < 5 || pictures <= 2) && !old(*at, jumped)
-        });
-        let have = store.clips.iter().map(|clip| (&clip.body, &clip.id, clip.at, clip.kept));
+        let mut stays = stay(&want, jumped).into_iter();
+        want.retain(|_| stays.next() == Some(true));
+        let have = store
+            .clips
+            .iter()
+            .map(|clip| (&clip.body, &clip.id, clip.at, clip.kept, clip.from.clone()));
         let bodies = want.iter().map(|one| body(one.0)).collect::<Vec<_>>();
-        let listed = bodies.iter().zip(&want).map(|(body, one)| (body, &one.1, one.2, one.3));
+        let listed = bodies
+            .iter()
+            .zip(&want)
+            .map(|(body, one)| (body, &one.1, one.2, one.3, Some(one.2.to_string())));
         assert!(have.eq(listed), "{step}: {want:?} {:?}", store.clips);
-        assert_eq!((store.paused, store.secrets.len()), (paused, secrets.len()), "{step}");
+        let have = (store.paused, store.secrets.len(), store.jumped);
+        assert_eq!(have, (paused, secrets.len(), jumped), "{step}");
         file = Some(serde_json::to_string(&store).expect("JSON"));
     }
 }
@@ -206,6 +221,16 @@ fn what_goes_is_gone_from_every_file_for_every_program() {
         let about = fs::metadata(&path).expect("there");
         assert!(about.len() == 0 || about.permissions().mode() & 0o077 == 0, "{path:?}");
     }
+
+    // A copy takes the pictures that no clip has, but not one of another program
+    // that is about to get its clip.
+    for (name, age) in [("new.png", 0), ("lost.png", 99)] {
+        let file = fs::File::create(folder.join(name)).expect("a file");
+        file.set_modified(std::time::SystemTime::now() - Duration::from_secs(age)).expect("set");
+    }
+    text("kelp");
+    let there = [&png, &swatch, &folder.join("new.png"), &folder.join("lost.png")];
+    assert_eq!(there.map(|path| path.exists()), [true, true, true, false]);
 
     // The command marks while the app copies the same again and again.
     let act = |item: &Item, action: &str| command.act(item, action).expect("it works").say;
