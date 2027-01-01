@@ -3505,11 +3505,13 @@ dependencies = [
  "image",
  "navgator-core",
  "navgator-demo",
+ "navgator-mac",
  "navgator-panel",
  "navgator-plugins",
  "navgator-product",
  "objc2-foundation 0.3.2",
  "serde_json",
+ "tempfile",
 ]
 
 [[package]]

@@ -17,9 +17,11 @@ gpui_platform = { version = "=0.3.0", features = ["runtime_shaders", "font-kit",
 image = "0.25"
 objc2-foundation = "0.3"
 navgator-core = { path = "../../engine/core" }
+navgator-mac = { path = "../../engine/mac" }
 navgator-demo = { path = "../../demo" }
 navgator-product = { path = "../product" }
 serde_json = "1"
+tempfile = "3"
 
 # Drives the real panel offscreen. macOS wants the UI on the main thread, so
 # this target brings its own `main`.

@@ -30,13 +30,13 @@ pub const SWATCHES: &str = "swatches";
 #[derive(Clone, Copy, Debug, PartialEq, Deserialize, JsonSchema)]
 #[serde(default, deny_unknown_fields)]
 pub struct Limits {
-    /// How many to keep. 0 keeps all of them
+    /// How many to keep (0 keeps all of them). What is too much goes a day after the change
     #[schemars(title = "Keep at most")]
     pub most: usize,
-    /// How many of them can be pictures. 0 is no limit
+    /// How many of them can be pictures (0 is no limit). What is too much goes a day after the change
     #[schemars(title = "Pictures at most")]
     pub pictures: usize,
-    /// How long a copied thing stays (days, 0 is for ever)
+    /// How long a copied thing stays (days, 0 is for ever). What is too old goes a day after the change
     #[schemars(title = "Keep for")]
     pub days: u32,
     #[schemars(title = "Find copied pictures by the text in them (OCR)")]
@@ -47,6 +47,55 @@ impl Default for Limits {
     fn default() -> Self {
         Self { most: 500, pictures: 100, days: 90, text: false }
     }
+}
+
+impl Limits {
+    /// Nobody said yet what can go, so nothing does.
+    const UNKNOWN: Self = Self { most: 0, pictures: 0, days: 0, text: false };
+}
+
+/// How much has room. 0 is no limit.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+struct Room {
+    most: usize,
+    pictures: usize,
+    days: u32,
+}
+
+impl From<Limits> for Room {
+    fn from(Limits { most, pictures, days, .. }: Limits) -> Self {
+        Self { most, pictures, days }
+    }
+}
+
+impl Room {
+    /// Room for what fits into either.
+    fn or(self, other: Self) -> Self {
+        fn wide<T: Ord + Default>(one: T, two: T) -> T {
+            if one == T::default() || two == T::default() {
+                T::default()
+            } else {
+                one.max(two)
+            }
+        }
+        Self {
+            most: wide(self.most, other.most),
+            pictures: wide(self.pictures, other.pictures),
+            days: wide(self.days, other.days),
+        }
+    }
+}
+
+/// A form writes each value that the user passes, and nothing brings a clip back.
+/// So less room counts only once it stayed the same for a day.
+#[derive(Clone, Copy, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+struct Rule {
+    asked: Room,
+    since: i64,
+    /// What counts now: all that was asked for since the last day without a change.
+    counts: Room,
 }
 
 /// Longer texts are files that someone copied by accident.
@@ -125,6 +174,8 @@ pub struct Store {
     /// When the clock jumped last. Nothing is too old until a day later.
     #[serde(default)]
     pub(super) jumped: i64,
+    #[serde(default)]
+    rule: Rule,
 }
 
 impl Store {
@@ -182,8 +233,20 @@ impl Store {
         self.seen = now;
     }
 
-    /// Whether each clip is within the limits.
-    fn stay(&self, now: i64, limits: Limits) -> Vec<bool> {
+    /// The rule now that this is asked for. A day that the clock jumped over was
+    /// none.
+    fn rule(&self, now: i64, asked: Room) -> Rule {
+        let Rule { asked: last, since, counts } = self.rule;
+        let since = since.min(now);
+        if asked != last {
+            return Rule { asked, since: now, counts: asked.or(counts) };
+        }
+        let counts = if now >= since.max(self.jumped) + DAY { asked } else { counts };
+        Rule { asked, since, counts }
+    }
+
+    /// Whether each clip has room.
+    fn stay(&self, now: i64, limits: Room) -> Vec<bool> {
         let within = |count: usize, limit: usize| limit == 0 || count <= limit;
         let long = i64::from(limits.days) * DAY;
         let ages = long > 0 && now >= self.jumped + DAY;
@@ -203,12 +266,14 @@ impl Store {
     /// Something is too old or too much by now, or it is time to note the clock.
     pub fn is_due(&self, now: i64, limits: Limits) -> bool {
         let looked = (0..DAY / 4).contains(&now.saturating_sub(self.seen));
-        !self.clips.is_empty() && !looked || self.stay(now, limits).contains(&false)
+        let rule = self.rule(now, limits.into());
+        let news = (rule.asked, rule.counts) != (self.rule.asked, self.rule.counts);
+        !self.clips.is_empty() && (!looked || news) || self.stay(now, rule.counts).contains(&false)
     }
 
     /// Let go of what is too old or too much.
-    fn trim(&mut self, now: i64, limits: Limits) {
-        let mut stay = self.stay(now, limits).into_iter();
+    fn trim(&mut self, now: i64) {
+        let mut stay = self.stay(now, self.rule.counts).into_iter();
         self.clips.retain(|_| stay.next().unwrap_or(true));
     }
 
@@ -221,7 +286,8 @@ impl Store {
     ) -> Result<T, Problem> {
         self.tick(now);
         let result = work(self)?;
-        self.trim(now, limits);
+        self.rule = self.rule(now, limits.into());
+        self.trim(now);
         Ok(result)
     }
 
@@ -288,7 +354,7 @@ impl Shelf {
         Self {
             world: Arc::downgrade(world),
             folder,
-            limits: Mutex::default(),
+            limits: Mutex::new(Limits::UNKNOWN),
             known: Mutex::default(),
         }
     }

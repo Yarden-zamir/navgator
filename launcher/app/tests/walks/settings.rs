@@ -506,6 +506,7 @@ fn keys_of_a_plugin(_: &mut Ui) {
         ("go:key:action/horn cmd-k", "picked='Key for every app…'"),
         ("enter cmd-alt-h", "shortcuts=cmd+alt+h row=shortcut:cmd+alt+h"),
         ("", "shortcuts.cmd+alt+h.run=horn shortcuts.cmd+alt+h.on!null"),
+        ("", "label:shortcut:cmd+alt+h~'Sound the horn: '"),
         ("escape", "row=plugin:harbor"),
     ]);
     // Tab goes to each field and round.

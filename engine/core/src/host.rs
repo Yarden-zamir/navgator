@@ -158,7 +158,10 @@ impl Host {
         host.or_tell(host.kept.read(&*host.world));
         // Work with the defaults when it has a mistake, but say so: the user
         // wrote something else.
-        host.use_config(host.or_tell(host.read_config()).unwrap_or_default());
+        match host.or_tell(host.read_config()) {
+            Some(config) => host.use_config(config),
+            None => host.use_sources(Config::default()),
+        };
         host
     }
 

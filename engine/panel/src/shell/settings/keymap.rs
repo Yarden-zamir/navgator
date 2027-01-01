@@ -80,15 +80,10 @@ struct Owners<'a> {
 impl Owners<'_> {
     /// The id and the name of the plugin with this action.
     fn of(&self, action: &str) -> Option<&(String, String)> {
-        let whole = |id: &str| action.strip_prefix(id).is_some_and(|rest| rest.starts_with(':'));
-        let has = |id: &str| {
-            let one = self.brings.get(id);
-            one.is_some_and(|one| {
-                one.actions.contains_key(action) || one.asleep.contains_key(action)
-            })
-        };
-        let mut all = self.names.iter();
-        all.find(|(id, _)| whole(id)).or_else(|| self.names.iter().find(|(id, _)| has(id)))
+        let known = recorder::brought(self.brings, &action.into()).map(|(id, _)| id.as_str());
+        // One that no item has now can still say its plugin.
+        let id = known.or_else(|| Some(action.split_once(':')?.0))?;
+        self.names.iter().find(|(one, _)| one == id)
     }
 
     /// The same for a shortcut: of its action, or of the list that it opens.
@@ -395,11 +390,8 @@ impl Page {
                 ("\u{f11c}", format!("Press {signs}"))
             }
             Shortcut::Run(doing) => {
-                let brings = self.brings();
-                let (plugin, id) = doing.run.split_once(':').unwrap_or(("", &doing.run));
-                let one = brings.get(plugin);
-                let name = one.and_then(|one| one.actions.get(id).or(one.asleep.get(id)));
-                let name = name.unwrap_or(&doing.run);
+                let run = Bound::Action(doing.run.as_str().into());
+                let name = name_of(&self.host, &self.brings(), &run);
                 let catalog = self.host.catalog();
                 let on = doing.on.as_ref().map(|on| {
                     let item = catalog.get(&ItemId::new(on.as_str()));

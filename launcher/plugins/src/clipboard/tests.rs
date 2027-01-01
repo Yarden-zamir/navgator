@@ -12,7 +12,7 @@ const DAY: i64 = 86_400;
 #[test]
 fn the_store_keeps_what_it_should_and_nothing_else() {
     const TEXTS: [&str; 5] = [" reef\n", "reef", "tide", "moon", "kelp"];
-    const JUMPS: [i64; 12] = [
+    const JUMPS: [i64; 13] = [
         0,
         DAY / 4,
         DAY - 1,
@@ -20,6 +20,7 @@ fn the_store_keeps_what_it_should_and_nothing_else() {
         DAY + 1,
         29 * DAY,
         30 * DAY,
+        7 * DAY,
         90 * DAY,
         4_000 * DAY,
         -1,
@@ -36,27 +37,56 @@ fn the_store_keeps_what_it_should_and_nothing_else() {
         (seed >> 33) as usize % most
     };
     let (mut file, mut now, mut seen, mut jumped) = (None, 1_798_300_000, 0, 0);
+    // How many, how many pictures and how many days, 0 for no limit.
+    type Room = (usize, usize, u32);
+    const ROOMS: [Room; 4] = [(4, 2, 90), (0, 0, 0), (1, 1, 7), (3, 0, 30)];
+    let (mut asked, mut since) = (vec![(0, 0, 0)], 0);
     // Which one, its id, when and whether the user keeps it.
     let mut want = Vec::<(usize, String, i64, bool)>::new();
     let (mut ids, mut secrets, mut paused) = (BTreeSet::new(), BTreeSet::new(), false);
     for step in 0..60_000 {
-        now += if dice(3) == 0 { JUMPS[dice(12)] } else { dice(5) as i64 * DAY / 8 };
+        now += if dice(3) == 0 { JUMPS[dice(13)] } else { dice(5) as i64 * DAY / 8 };
         let (which, what) = (dice(8), dice(200));
         let mut store = Store::parse(file).expect("it reads back");
-        let free = dice(9) == 0;
-        let (most, pictures, days) = if free { (0, 0, 0) } else { (4, 2, 90) };
-        let limits = Limits { most, pictures, days, text: false };
-        let stay = |want: &[(usize, String, i64, bool)], jumped: i64| {
+        // The app and the command can know other limits for a while.
+        let asks = if dice(30) == 0 { ROOMS[dice(4)] } else { asked[asked.len() - 1] };
+        let (most, pictures, days) = asks;
+        let limits = Limits { most, pictures, days, text: dice(2) == 0 };
+        // What counts is the widest of all that was asked for, until the last one
+        // stood for a whole day.
+        let ask = |asked: &mut Vec<Room>, since: &mut i64, jumped: i64| {
+            *since = (*since).min(now);
+            if asked[asked.len() - 1] != asks {
+                asked.push(asks);
+                *since = now;
+            } else if now >= *since + DAY && now >= jumped + DAY {
+                *asked = vec![asks];
+            }
+        };
+        let widest = |asked: &[Room]| {
+            let all = asked.iter().map(|(most, pictures, days)| {
+                [*most as i64, *pictures as i64, i64::from(*days)].map(|one| match one {
+                    0 => i64::MAX / DAY,
+                    one => one,
+                })
+            });
+            all.reduce(|one, two| [0, 1, 2].map(|at| one[at].max(two[at]))).expect("one")
+        };
+        let stay = |want: &[(usize, String, i64, bool)], room: [i64; 3], jumped: i64| {
             let (mut all, mut pictures) = (0, 0);
             let stays = want.iter().map(|(which, _, at, kept)| {
-                (all, pictures) = (all + 1, pictures + usize::from(*which > 4));
-                let old = now >= jumped + DAY && now - at >= 90 * DAY;
-                free || *kept || all <= 4 && (*which < 5 || pictures <= 2) && !old
+                (all, pictures) = (all + 1, pictures + i64::from(*which > 4));
+                let old = now >= jumped + DAY && now - at >= room[2] * DAY;
+                *kept || all <= room[0] && (*which < 5 || pictures <= room[1]) && !old
             });
             stays.collect::<Vec<_>>()
         };
-        let unseen = !want.is_empty() && !(0..DAY / 4).contains(&(now - seen));
-        let due = unseen || stay(&want, jumped).contains(&false);
+        let (mut next, mut then) = (asked.clone(), since);
+        ask(&mut next, &mut then, jumped);
+        let news = next.last() != asked.last() || widest(&next) != widest(&asked);
+        let unseen = !(0..DAY / 4).contains(&(now - seen));
+        let due = !want.is_empty() && (unseen || news)
+            || stay(&want, widest(&next), jumped).contains(&false);
         assert_eq!(store.is_due(now, limits), due, "{step}");
         let agrees = seen < jumped + DAY && (DAY..30 * DAY).contains(&(now - jumped));
         jumped = if (now - seen).abs() > DAY && !agrees { now } else { jumped };
@@ -100,7 +130,8 @@ fn the_store_keeps_what_it_should_and_nothing_else() {
                 want.insert(0, (which, id, now, kept));
             }
         }
-        let mut stays = stay(&want, jumped).into_iter();
+        ask(&mut asked, &mut since, jumped);
+        let mut stays = stay(&want, widest(&asked), jumped).into_iter();
         want.retain(|_| stays.next() == Some(true));
         let have = store
             .clips
@@ -284,10 +315,23 @@ fn what_goes_is_gone_from_every_file_for_every_program() {
         let keeps = items.iter().filter(|item| item.is(flag::KEPT)).count();
         assert_eq!((items.len() - 1, keeps, &*have.join(" ")), (count, kept, shelf), "{action}");
     }
-    // An old one goes without a new copy.
-    let old = json!({ "id": "a", "at": 1, "body": { "text": "an anchor" } });
-    let old = json!({ "clips": [old], "seen": world.now() }).to_string();
-    world.write(Place::User, "clipboard/clips.json", &old).expect("written");
+    // An old one goes without a new copy, once the limits are known and stood a day.
+    let anchor = || {
+        let old = json!({ "id": "a", "at": 1, "body": { "text": "an anchor" } });
+        let asked = json!({ "most": 500, "pictures": 100, "days": 90 });
+        let old = json!({ "clips": [old], "seen": world.now(), "rule": { "asked": asked } });
+        world.write(Place::User, "clipboard/clips.json", &old.to_string()).expect("written");
+    };
+    anchor();
+    assert_eq!(scan().len(), 2, "nobody told it the limits");
+    // At a start with a config that nobody can read, nobody does either.
+    world.write(Place::Config, "config.toml", "[plugins.clipboard\ndays = 0").expect("written");
+    let app = Arc::new(Clipboard::open(&world));
+    let _host = Host::start(Arc::clone(&world) as _, vec![Arc::clone(&app) as _]);
+    app.shelf.tidy().expect("it works");
+    assert_eq!(traces(folder, &["anchor"]).len(), 1);
+    anchor();
+    command.configure(&json!({ "text": true })).expect("valid");
     assert!(scan().len() == 1 && traces(folder, &["anchor"]).is_empty());
     fs::write(folder.join("x.txt"), "a lantern").expect("written");
     command.configure(&Value::Null).expect("valid");
