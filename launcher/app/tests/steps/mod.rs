@@ -222,7 +222,7 @@ pub const STEPS: &[Step] = &[
     // spec: docs/specs/popup.md#4,15
     ("a popup over the panel changes nothing else", popup::over_the_panel),
     // spec: docs/specs/popup.md#14
-    // spec: docs/specs/forms.md#9
+    // spec: docs/specs/forms.md#11
     ("the settings of a popup show at once", popup::tries),
     // spec: docs/specs/settings.md#20
     ("the form of a plugin loses nothing, however it goes", popup::keeps),

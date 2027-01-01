@@ -254,13 +254,9 @@ impl Shell {
         let count = menu.shown.len();
         if !matches!(command, Some(Command::NextPane | Command::PreviousPane)) {
             let tool = menu.tool.take().and_then(|at| menu.stops().into_iter().nth(at));
-            if let Some(tool) = tool {
-                match command {
-                    Some(Command::MenuPick | Command::Press) => {
-                        return self.do_action(tool.does, window, cx);
-                    }
-                    _ => {}
-                }
+            let presses = matches!(command, Some(Command::MenuPick | Command::Press));
+            if let Some(tool) = tool.filter(|_| presses) {
+                return self.do_action(tool.does, window, cx);
             }
         }
         let Some(menu) = self.menu() else { return };
