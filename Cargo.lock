@@ -3498,7 +3498,7 @@ dependencies = [
 
 [[package]]
 name = "navgator-app"
-version = "2.13.0"
+version = "2.14.0"
 dependencies = [
  "gpui",
  "gpui_platform",
@@ -3514,7 +3514,7 @@ dependencies = [
 
 [[package]]
 name = "navgator-cli"
-version = "2.13.0"
+version = "2.14.0"
 dependencies = [
  "navgator-core",
  "navgator-demo",
@@ -3645,7 +3645,7 @@ dependencies = [
 
 [[package]]
 name = "navgator-product"
-version = "2.13.0"
+version = "2.14.0"
 dependencies = [
  "navgator-core",
  "serde_json",
