@@ -120,6 +120,8 @@ fn config_edits_preserve_comments_and_defaults() {
         navgator config check 2>&1 => banana & gone
         : >$C; navgator rule add kind:host boost=4; navgator rule list => "when":"kind:host" & "boost":4 & "hide":true
         while navgator rule remove 1 2>said; do :; done; navgator rule list => =[]
+        navgator rule add kind:host tags='["x"]' boost=4; tr '\n' ' ' <$C => when = "kind:host" tags = ["x"] boost = 4
+        navgator rule remove 1
         navgator rule add kind:host => ! hide=true
 
         printf '[[rules]] # one\nwhen = "#a"\nhide = true # why\n\n# two\n[[rules]]\nwhen = "#b"\nhide = true\n' >$C
@@ -147,6 +149,27 @@ fn config_edits_preserve_comments_and_defaults() {
         for old in config/config.old*; do cmp -s before "$old" && echo kept; done; navgator config check => kept & OK
         "##,
     );
+}
+
+/// The tests are built with parts of the app, which keep the order of keys anyway.
+/// So this asks for the command as it is released, alone.
+// spec: docs/specs/command-line.md#5
+#[test]
+fn the_command_alone_keeps_the_order_of_keys_too() {
+    let mut cargo = Command::new(env!("CARGO"));
+    cargo.args([
+        "tree",
+        "--offline",
+        "-p",
+        "navgator-cli",
+        "-e",
+        "no-dev,features",
+        "-i",
+        "serde_json",
+    ]);
+    let out = cargo.current_dir(env!("CARGO_MANIFEST_DIR")).output().unwrap();
+    let tree = String::from_utf8_lossy(&out.stdout);
+    assert!(tree.contains("serde_json feature \"preserve_order\""), "{tree}{}", said(&out));
 }
 
 // spec: docs/specs/command-line.md#5

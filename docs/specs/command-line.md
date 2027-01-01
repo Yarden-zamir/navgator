@@ -14,7 +14,7 @@ pillars: [2, 3, 6]
 2. An id or a path in a line of text is exact. Where it cannot be, the command says so and names `--json`.
 3. Every action of the app can be run. What the user would be asked is an error with the command that answers it, and `--yes` counts only for the question of the action that was started.
 4. A value that looks like an option stays a value, and after `--` nothing is an option.
-5. Config edits keep comments, and two at once both count.
+5. Config edits keep comments, and two at once both count. A new entry has its keys in the order in which they were given.
 6. When the app runs, the command asks it. When it ends in the middle, the command says so.
 7. A command that fails ends with 1 and says why on the error output. When a source failed, it still gives what is known.
 8. A reader that leaves early is no failure.
