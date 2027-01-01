@@ -3,7 +3,7 @@
 //! one.
 
 use super::{
-    rows::{self, Rows, To},
+    rows::{self, Moved, Rows, To},
     PreviewEvent, PreviewPane,
 };
 use crate::{
@@ -167,21 +167,20 @@ impl PreviewPane {
         // The page shows the order of the config, the tabs that of the screen.
         let seen = if ask { self.shown() } else { Vec::new() };
         let moved = rows::shift(&self.host, &said, item, key, to, &seen);
-        self.rows_changed(cx);
-        if let Some(moved) = self.tried(moved, cx) {
-            if ask && moved.now != moved.before {
-                cx.emit(PreviewEvent::Moved(moved));
-            }
-        }
+        self.moved(moved, ask, cx);
     }
 
     /// Leave a tab out, and let the user say for which items.
     pub fn hide_tab(&mut self, key: &str, cx: &mut Context<Self>) {
         let Some(item) = &self.item else { return };
         let said = format!("{} is off", self.title_of(key));
-        let moved = rows::switch(&self.host, &said, item, key, false);
+        self.moved(rows::switch(&self.host, &said, item, key, false), true, cx);
+    }
+
+    fn moved(&mut self, moved: Result<Moved, Problem>, ask: bool, cx: &mut Context<Self>) {
         self.rows_changed(cx);
-        if let Some(moved) = self.tried(moved, cx) {
+        let moved = self.tried(moved, cx).filter(|moved| ask && moved.now != moved.before);
+        if let Some(moved) = moved {
             cx.emit(PreviewEvent::Moved(moved));
         }
     }

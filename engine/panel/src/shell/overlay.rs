@@ -5,6 +5,7 @@ use gpui::{point, px, App, Context, Entity, Window};
 use gpui_component::input::InputState;
 use navgator_core::{
     command::{Chord, Command},
+    config::Doing,
     flow::Job,
     item::Item,
     problem::Problem,
@@ -24,6 +25,12 @@ pub struct Failure {
     pub together: bool,
 }
 
+/// Waits for a key that works in every app, for the action with this name.
+pub struct Record {
+    pub name: String,
+    pub doing: Doing,
+}
+
 pub enum Overlay {
     Menu(Box<Menu>),
     /// The theme with this id shows on the whole app.
@@ -37,8 +44,7 @@ pub enum Overlay {
     Keys,
     /// What the product is for.
     Presets(Presets),
-    /// Waits for a key that works in every app, for the action with this name.
-    Record(String),
+    Record(Record),
     /// Beside the list and not above it, so that each change shows.
     Settings(Entity<Page>),
 }

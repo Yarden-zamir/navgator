@@ -393,18 +393,14 @@ impl PreviewPane {
         let row = row(("item", at), self.cursor == Some(at), self.focused, ui);
         row.rounded(palette.corner())
             .on_click(cx.listener(move |this, event: &gpui::ClickEvent, _, cx| {
-                cx.emit(PreviewEvent::Focus);
-                this.cursor = Some(at);
-                cx.emit(PreviewEvent::Selected);
+                this.go_to_row(at, cx);
                 if event.click_count() == 2 {
                     cx.emit(PreviewEvent::Open);
                 }
                 cx.notify();
             }))
             .on_right(cx.listener(move |this, place: &Point<Pixels>, _, cx| {
-                cx.emit(PreviewEvent::Focus);
-                this.cursor = Some(at);
-                cx.emit(PreviewEvent::Selected);
+                this.go_to_row(at, cx);
                 cx.emit(PreviewEvent::Menu(Spot::Item, *place));
             }))
             .child(face(item, &self.host.kind(&item.kind), bright.then_some(quiet), ground, ui))

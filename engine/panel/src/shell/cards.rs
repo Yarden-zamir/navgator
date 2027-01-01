@@ -2,6 +2,7 @@
 
 use super::{
     form::recorder,
+    menu::action_of,
     runs::{told, Question},
     Failure, Menu, Shell,
 };
@@ -13,7 +14,7 @@ use crate::{
     },
     preview, setting,
     theme::Shapes,
-    ui::{Does, Ui},
+    ui::Ui,
 };
 use gpui::{
     anchored, div, prelude::*, px, rems, AnyElement, App, Context, CursorStyle, MouseButton, Window,
@@ -32,6 +33,17 @@ const EDGE: f32 = 6.;
 /// The button that goes back, with the word that fits the dialog.
 pub(super) fn leave(label: &'static str) -> Button {
     Button::of(Command::Back, Kind::Plain).label(label).icon(None)
+}
+
+/// What a dialog ends with: the way back, and what it is for.
+pub(super) fn ends(dialog: Dialog, back: &'static str, does: Option<Button>) -> AnyElement {
+    let dialog = dialog.footer(div().flex_1()).footer(leave(back));
+    does.into_iter().fold(dialog, Dialog::footer).into_any_element()
+}
+
+/// The button that takes what is selected.
+pub(super) fn use_it() -> Button {
+    Button::of(Command::MenuPick, Kind::Primary).label("Use it").icon(None)
 }
 
 impl Shell {
@@ -74,11 +86,7 @@ impl Shell {
     ) -> AnyElement {
         let palette = ui.palette;
         let quiet = palette.quiet(selected);
-        let (action, hidden) = match pick {
-            Pick::Does(Does::Action(action, _)) => (&**action, false),
-            Pick::Action(ActionDo::Hide(action, _)) => (action, true),
-            _ => return div().into_any_element(),
-        };
+        let Some((action, hidden)) = action_of(pick) else { return div().into_any_element() };
         let tools = if action.plugin == user::ID {
             let edit = ActionDo::Edit(Some(action.id.clone()));
             let key = ActionDo::Shortcut(action.clone());
@@ -210,26 +218,18 @@ impl Shell {
             [flow] => (30., flow.job().name(), label.clone()),
             _ => (34., format!("{} items", flows.len()), format!("{label}: all {}", flows.len())),
         };
-        Dialog::new(label, width)
-            .note(note)
-            .child(
-                div()
-                    .id("confirm")
-                    .p(rems(0.9))
-                    .overflow_y_scroll()
-                    .track_scroll(&self.overlay_scroll)
-                    .down(0.25)
-                    .children(told(flows)),
-            )
-            .footer(div().flex_1())
-            .footer(leave("Cancel"))
-            .footer(
-                Button::of(Command::Confirm, Kind::Danger)
-                    .label(yes)
-                    .icon(None)
-                    .on_click(cx.listener(|this, _, window, cx| this.confirm(window, cx))),
-            )
-            .into_any_element()
+        let page = div()
+            .id("confirm")
+            .p(rems(0.9))
+            .overflow_y_scroll()
+            .track_scroll(&self.overlay_scroll)
+            .down(0.25)
+            .children(told(flows));
+        let yes = Button::of(Command::Confirm, Kind::Danger)
+            .label(yes)
+            .icon(None)
+            .on_click(cx.listener(|this, _, window, cx| this.confirm(window, cx)));
+        ends(Dialog::new(label, width).note(note).child(page), "Cancel", Some(yes))
     }
 
     pub(super) fn progress_card(
@@ -296,12 +296,8 @@ impl Shell {
             .items_center()
             .child(div().text_size(rems(1.2)).child("Press the new key"))
             .child(div().quiet(ui).child("With Command, Control or Option, or a function key"));
-        Dialog::new(name.to_string(), 30.)
-            .note("It works in every app")
-            .child(page)
-            .footer(div().flex_1())
-            .footer(leave("Never mind"))
-            .into_any_element()
+        let dialog = Dialog::new(name.to_string(), 30.).note("It works in every app").child(page);
+        ends(dialog, "Never mind", None)
     }
 
     /// Every theme in its own colors and shapes. The page behind shows the
@@ -320,18 +316,12 @@ impl Shell {
         });
         let tiles = div().id("themes").overflow_y_scroll().p(rems(0.6)).children(tiles);
         let id = selected.id.clone();
-        Dialog::new("Themes", 62.)
+        let dialog = Dialog::new("Themes", 62.)
             .note(selected.about.clone())
             .child(tiles.flex().flex_wrap().gap(rems(0.2)))
-            .footer(self.modes(ui, cx))
-            .footer(div().flex_1())
-            .footer(leave("Keep the old one"))
-            .footer(
-                Button::of(Command::MenuPick, Kind::Primary).label("Use it").icon(None).on_click(
-                    cx.listener(move |this, _, window, cx| this.use_theme(&id, window, cx)),
-                ),
-            )
-            .into_any_element()
+            .footer(self.modes(ui, cx));
+        let does = cx.listener(move |this, _, window, cx| this.use_theme(&id, window, cx));
+        ends(dialog, "Keep the old one", Some(use_it().on_click(does)))
     }
 
     /// Light or dark, for the dialog of the themes.

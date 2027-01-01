@@ -81,26 +81,26 @@ pub(super) fn parts(parts: impl IntoIterator<Item = Vec<Choice>>) -> Vec<Choice>
     all
 }
 
-/// The action of the user that a choice starts.
+/// The action that a choice starts, or shows again when it is hidden.
+pub(super) fn action_of(pick: &Pick) -> Option<(&Action, bool)> {
+    match pick {
+        Pick::Does(Does::Action(action, _)) => Some((action, false)),
+        Pick::Action(ActionDo::Hide(action, _)) => Some((action, true)),
+        _ => None,
+    }
+}
+
 fn own_action(choice: &Choice) -> Option<&Action> {
-    let action = match &choice.pick {
-        Pick::Does(Does::Action(action, _)) => &**action,
-        // The row of a hidden one shows it again.
-        Pick::Action(ActionDo::Hide(action, _)) => action,
-        _ => return None,
-    };
-    Some(action).filter(|action| action.plugin == user::ID)
+    action_of(&choice.pick).map(|(action, _)| action).filter(|action| action.plugin == user::ID)
 }
 
 /// What finds a choice in the menu of actions.
 fn words(choice: &Choice) -> String {
-    let action = match &choice.pick {
-        Pick::Does(Does::Action(action, _)) => action,
-        Pick::Action(ActionDo::Hide(action, _)) => action,
-        Pick::Action(ActionDo::Edit(None)) => return "add an action new".to_string(),
-        _ => return String::new(),
-    };
-    format!("{} {}", action.label, action.plugin).to_lowercase()
+    match action_of(&choice.pick) {
+        Some((action, _)) => format!("{} {}", action.label, action.plugin).to_lowercase(),
+        None if choice.pick == Pick::Action(ActionDo::Edit(None)) => "add an action new".into(),
+        None => String::new(),
+    }
 }
 
 impl Menu {
