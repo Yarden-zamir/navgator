@@ -10,6 +10,9 @@ mod base;
 pub mod catalog;
 pub mod command;
 pub mod config;
+#[cfg(test)]
+#[path = "../tests/dice/mod.rs"]
+mod dice;
 pub mod doc;
 pub mod edit;
 pub mod flow;
