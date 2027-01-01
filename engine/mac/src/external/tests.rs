@@ -173,7 +173,9 @@ fn a_mistake_in_a_manifest_stays_visible() {
     let problem = |id: &str, extra: &str| {
         let desk = Desk::new();
         let text = format!("id='{id}'\nname='A'\nrun=['x']\n{extra}");
-        ["a", "b"].map(|dir| desk.put(&format!("{dir}/plugin.toml"), &text));
+        for dir in ["a", "b"] {
+            desk.put(&format!("{dir}/plugin.toml"), &text);
+        }
         let found = discover(&desk.path(""), ["ferry".to_string()]);
         let all = found.iter().map(|one| one.info()).inspect(|info| assert_eq!(info.id, id));
         all.map(|info| info.problem.map_or("fine".to_string(), |it| it.to_string()))

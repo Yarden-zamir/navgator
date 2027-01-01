@@ -485,7 +485,7 @@ mod tests {
         let wait = Arc::new(Mutex::new(wait));
         for _ in 0..WORKERS * 2 {
             let wait = Arc::clone(&wait);
-            mac.spawn(false, Box::new(move || drop(wait.held().recv())));
+            mac.spawn(false, Box::new(move || wait.held().recv().unwrap_or_default()));
         }
         until("worker", || {
             let queue = queue.0.held();

@@ -13,7 +13,7 @@ const RED: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" width="40" height=
 /// sees each moment.
 struct Room {
     desk: Desk,
-    icons: Arc<Icons>,
+    icons: Arc<Icons<Box<dyn Fn() + Send + Sync>>>,
     jobs: Arc<Mutex<Vec<Job>>>,
     news: Arc<AtomicUsize>,
 }
@@ -25,9 +25,10 @@ impl Room {
         let news = Arc::<AtomicUsize>::default();
         let (todo, told) = (Arc::clone(&jobs), Arc::clone(&news));
         let world = Arc::new(memory::Memory::new(move |job| todo.held().push(job)));
-        let icons = Icons::new(world, &desk.path("cache"), move || {
+        let count: Box<dyn Fn() + Send + Sync> = Box::new(move || {
             told.fetch_add(1, Ordering::SeqCst);
         });
+        let icons = Icons::new(world, &desk.path("cache"), count);
         Self { desk, icons, jobs, news }
     }
 
@@ -82,11 +83,8 @@ fn each_kind_of_picture_has_its_shape_and_no_copy_of_a_file_is_kept() {
         // A wide logo has air above it.
         assert_eq!((picture.width, picture.height, at(16, 2), at(16, 16)), (32, 32, 0, 255));
         assert_eq!(picture.shade, shade);
-        let photo = Want::Photo(text(&file));
-        let size = room.get(&photo, 60).map(|photo| (photo.width, photo.height));
+        let size = room.get(&Want::Photo(text(&file)), 60).map(|photo| (photo.width, photo.height));
         assert_eq!(size, Some((60, 30)));
-        room.icons.release(&photo, 60);
-        assert_eq!(room.icons.get(&[photo], 60), None);
     }
     assert!(room.get(&Want::File(room.desk.put("tide.txt", "x")), 32).is_some());
     assert!(paths::entries(&room.desk.path("cache/drawn")).unwrap().is_empty());
@@ -178,16 +176,16 @@ fn a_text_shows_only_normal_files_of_its_own_folder() {
 
 #[test]
 fn the_memory_for_pictures_has_an_end() {
-    let Room { icons, .. } = Room::at(Desk::new());
-    let want = |n: usize| Want::App(n.to_string());
-    let one = Picture { width: 512, height: 512, rgba: vec![0; 512 * 512 * 4], shade: Shade::Any };
-    let room = MOST_BYTES / one.rgba.len();
-    for n in 0..room + 10 {
-        icons.learn(want(n), 512, Some(one.clone()));
-        // Someone looks at the first one all the time.
-        assert!(icons.get(&[want(0)], 512).is_some(), "{n}");
+    let mut memory = Memory { all: HashMap::new(), bytes: 0 };
+    let (start, tenth) = (Instant::now(), MOST_BYTES / 10);
+    let mut put = |name: u32, at: Duration| {
+        let known = Known::Here { picture: name, bytes: tenth, used: start + at };
+        memory.put(Want::App(name.to_string()), 32, known, start + at)
+    };
+    for name in 0..20 {
+        assert!(put(name, Duration::ZERO).is_empty(), "all of them are on the screen");
     }
-    let known = icons.known.held();
-    assert_eq!((known.all.len(), known.bytes), (room, MOST_BYTES));
-    assert!(!known.all.contains_key(&want(1)) && known.all.contains_key(&want(room + 9)));
+    let gone = put(20, SEEN * 2);
+    assert_eq!((gone.len(), gone.contains(&20)), (11, false));
+    assert_eq!(put(20, SEEN * 2), [20], "the same picture again");
 }
