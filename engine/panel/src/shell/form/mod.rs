@@ -100,7 +100,7 @@ impl Shell {
                 let cancel = host.suggest(item, action, &field.plan.key, &values, answer);
                 fields.suggestions.until(cancel);
             }
-            None => fields.suggestions.hear(turn, Vec::new()),
+            None => drop(fields.suggestions.hear(turn, Vec::new())),
         }
         cx.notify();
     }
@@ -117,7 +117,7 @@ impl Shell {
             return true;
         }
         let Some(form) = self.form() else { return false };
-        let did = form.fields.key(command, chord);
+        let did = form.fields.key(command, chord, cx);
         self.did(did, window, cx)
     }
 }

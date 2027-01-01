@@ -4,7 +4,7 @@ use super::{Change, Host};
 use crate::{
     config::{Config, Source, FILE},
     plugin::{Info, Plugin},
-    popup::{Ask, Style},
+    popup::{Ask, Style, MOST},
     problem::Problem,
     sync::{Held, Shared},
     world::{Place, World},
@@ -130,11 +130,21 @@ impl Host {
         let found = plugins.iter().find(|(info, _)| info.id == plugin);
         let Some((info, found)) = found else { return };
         // The form says what is wrong.
-        let Ok((style, own)) = own_settings(info, settings.clone()) else { return };
-        let sample = found.sample(&own);
-        if !sample.is_empty() {
-            self.show_popup(plugin, Ask::Sample(sample), style);
+        let Ok((mut style, own)) = own_settings(info, settings.clone()) else { return };
+        let mut sample = found.sample(&own);
+        if sample.is_empty() {
+            return;
         }
+        let now = Some((plugin.to_string(), own));
+        let before = std::mem::replace(&mut *self.sampled.held(), now.clone());
+        if before.as_ref().is_some_and(|(id, _)| id == plugin) && before != now {
+            // The user changes what shows, so nothing of it is cut off.
+            style.most = sample.len() as u32;
+        } else {
+            let times = *MOST.end() as usize / sample.len() + 1;
+            sample = vec![sample; times].concat();
+        }
+        self.show_popup(plugin, Ask::Sample(sample), style);
     }
 
     /// Use these plugins in place of all that came from a folder before. The

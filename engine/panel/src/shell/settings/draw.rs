@@ -10,7 +10,10 @@ use crate::{
     components::{
         close, glyph, icon, input, mark, problem_card, row as list_row, spinner, tip, Button, Kind,
     },
-    shell::form::recorder::{Ask, IN_FORMS, IN_SETTINGS},
+    shell::form::{
+        plan::Shape,
+        recorder::{Ask, IN_FORMS, IN_SETTINGS},
+    },
     theme::{Shapes, MONO},
     ui::Ui,
 };
@@ -479,7 +482,10 @@ fn hinted_in(editor: &super::Editor, cx: &App) -> Vec<(Command, &'static str)> {
         None if at_once => "Done",
         None => "Save",
     };
+    let shape = fields.field().map(|field| &field.plan.shape);
     match &fields.asks {
+        // There, Esc is a key like the others, and the field says so.
+        Some(Ask::Press) if shape == Some(&Shape::Pressed) => Vec::new(),
         Some(Ask::Press) => vec![(Command::Back, "Stop")],
         Some(Ask::Taken(_)) => Vec::new(),
         None if fields.suggestions.picked.is_some() => {

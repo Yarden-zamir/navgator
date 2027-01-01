@@ -8,7 +8,7 @@ use navgator_core::{
     host::Host,
     item::Item,
     list,
-    plugin::{Event, Suggestion, Values},
+    plugin::{Action, Event, Suggestion, Values, SETTINGS, SOURCE},
     user,
 };
 use serde_json::json;
@@ -41,21 +41,26 @@ impl Editor {
         let text = field.text(cx);
         let cursor = field.input.as_ref().map_or(0, |input| input.read(cx).cursor());
         let cursor = cursor.min(text.len());
-        let all = match (self.edit.plugin(), &field.plan.shape) {
+        let asked = match &self.edit {
+            Edit::Plugin(id) => Some((id.as_str(), SETTINGS)),
+            edit => edit.plugin().map(|plugin| (plugin, SOURCE)),
+        };
+        let all = match (asked, &field.plan.shape) {
             _ if self.edit == Edit::Lookup => {
                 self.looked = self.host.catalog();
                 self.look_up(&text)
             }
             (_, Shape::Query) => complete(&self.host, &text, cursor),
             (_, Shape::Icon) => signs(&text),
-            (Some(plugin), _) if field.plan.suggests => {
+            (Some((plugin, what)), _) if field.plan.suggests => {
                 let (later, values) = (self.later.clone(), self.fields.values(cx));
                 let answer = move |event| {
                     if let Event::Item(all) = event {
                         later.run(move |this, cx| this.suggested(turn, all, cx));
                     }
                 };
-                let cancel = self.host.suggest_source(plugin, &field.plan.key, &values, answer);
+                let about = Action::new(what, "", "").of(plugin);
+                let cancel = self.host.suggest(None, &about, &field.plan.key, &values, answer);
                 self.fields.suggestions.until(cancel);
                 return;
             }
@@ -74,8 +79,20 @@ impl Editor {
             let there = there.collect::<Vec<_>>();
             all.retain(|one| !there.contains(&&json!(one.value)));
         }
-        all.truncate(SHOWN);
-        self.fields.suggestions.hear(turn, all);
+        let picks = self.fields.field().filter(|field| field.plan.shape == Shape::Picked);
+        let typed = picks.is_some_and(|field| !field.text(cx).is_empty());
+        match picks {
+            Some(field) => {
+                let have = field.value.as_array().cloned().unwrap_or_default();
+                all.retain(|one| !have.contains(&json!(one.value)));
+            }
+            None => all.truncate(SHOWN),
+        }
+        if self.fields.suggestions.hear(turn, all) && typed {
+            // Nothing else can come of the text, so Enter takes the first one.
+            self.fields.suggestions.step(1);
+            self.fields.show_active();
+        }
         cx.notify();
     }
 

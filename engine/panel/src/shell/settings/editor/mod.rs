@@ -278,7 +278,7 @@ impl Editor {
         cx.notify();
         let command = command_at(recorder::IN_FORMS, chords, cx);
         match (&self.fields.asks, command) {
-            (Some(Ask::Press), _) => self.record(chords, cx),
+            (Some(Ask::Press), _) => self.record(chords, window, cx),
             (Some(Ask::Taken(_)), _) => match recorder::answer(command) {
                 Some(true) => self.press(self.fields.active, window, cx),
                 Some(false) => self.fields.asks = None,
@@ -312,7 +312,7 @@ impl Editor {
                 self.accept(0, window, cx);
             }
             _ => {
-                let did = self.fields.key(command, &chords[0]);
+                let did = self.fields.key(command, &chords[0], cx);
                 if !self.did(did, window, cx) {
                     return Took::Text;
                 }
@@ -331,9 +331,15 @@ impl Editor {
         self.fields.values(cx).remove(key).unwrap_or_default()
     }
 
-    fn record(&mut self, chords: &[Chord], cx: &mut Context<Self>) {
+    fn record(&mut self, chords: &[Chord], window: &mut Window, cx: &mut Context<Self>) {
         self.fields.asks = None;
         self.problem = None;
+        let field = &mut self.fields.all[self.fields.active];
+        if field.plan.shape == Shape::Pressed {
+            // It is a value and does nothing here, so Esc is a key like all others.
+            field.push(chords[0].to_string());
+            return self.ask(true, window, cx);
+        }
         let name = match self.text("label", cx) {
             name if name.is_empty() => "this action".to_string(),
             name => name,
@@ -350,13 +356,7 @@ impl Editor {
     }
 
     fn add_key(&mut self, chord: Chord, seen: Vec<Owner>) {
-        let value = &mut self.fields.all[self.fields.active].value;
-        let mut keys = value.as_array().cloned().unwrap_or_default();
-        let key = json!(chord.to_string());
-        if !keys.contains(&key) {
-            keys.push(key);
-        }
-        *value = Value::Array(keys);
+        self.fields.all[self.fields.active].push(chord.to_string());
         self.seen.insert(chord, seen);
     }
 
@@ -463,7 +463,7 @@ impl Filled for Editor {
             return;
         };
         if self.edit != Edit::Lookup {
-            self.fields.set_text(self.fields.active, &one.value, window, cx);
+            self.fields.accept(&one.value, window, cx);
             self.ask(true, window, cx);
             return self.refocus(window, cx);
         }

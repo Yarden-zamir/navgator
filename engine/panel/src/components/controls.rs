@@ -106,6 +106,15 @@ pub fn held_key<F: Fn(&ClickEvent, &mut Window, &mut App) + 'static>(
     drop: Option<(ElementId, F)>,
     ui: &Ui,
 ) -> Div {
+    held(keycap(chord, false, ui), drop, ui)
+}
+
+/// One of a list, with a way to let it go.
+pub fn held<F: Fn(&ClickEvent, &mut Window, &mut App) + 'static>(
+    one: Div,
+    drop: Option<(ElementId, F)>,
+    ui: &Ui,
+) -> Div {
     let palette = ui.palette;
     let drop = drop.map(|(id, drop)| {
         div()
@@ -117,5 +126,5 @@ pub fn held_key<F: Fn(&ClickEvent, &mut Window, &mut App) + 'static>(
             .child("×")
             .on_click(drop)
     });
-    div().across(0.).child(keycap(chord, false, ui)).children(drop)
+    div().across(0.).child(one).children(drop)
 }

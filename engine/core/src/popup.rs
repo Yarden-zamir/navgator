@@ -19,7 +19,7 @@ const FROM_AN_EDGE: f32 = 24.;
 const TIME: RangeInclusive<u32> = 50..=60_000;
 const SIZE: RangeInclusive<u32> = 50..=400;
 const OFFSET: RangeInclusive<u32> = 0..=2_000;
-const MOST: RangeInclusive<u32> = 1..=12;
+pub(crate) const MOST: RangeInclusive<u32> = 1..=12;
 
 /// A look of its own, beside those of the themes. dockctl has the same names.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -98,11 +98,11 @@ pub enum Repeats {
     Each,
 }
 
-/// The keys of a [`Style`] in the order of the form, and those that people rarely
-/// change.
-const FIRST: [&str; 8] =
-    ["place", "size", "offset", "theme", "duration", "most", "stack", "repeats"];
-const LAST: [&str; 3] = ["screen", "fade", "unshared"];
+/// What people change most comes first.
+const ORDER: [&str; 11] = [
+    "place", "size", "offset", "theme", "duration", "most", "stack", "repeats", "screen", "fade",
+    "unshared",
+];
 
 /// How and where a popup shows. The host puts these keys into the settings of
 /// each plugin with [`crate::plugin::Info::popup`], and reads them.
@@ -173,7 +173,7 @@ impl Style {
         if let Some(unknown) = keys.keys().find(|key| schema["properties"].get(key).is_none()) {
             return Err(bad(format!("There is no setting {unknown:?}")));
         }
-        let ours = |(key, _): &(String, Value)| FIRST.iter().chain(&LAST).any(|own| own == key);
+        let ours = |(key, _): &(String, Value)| ORDER.iter().any(|own| own == key);
         let (style, rest) = keys.clone().into_iter().partition::<Map<_, _>, _>(ours);
         let style = serde_json::from_value::<Self>(Value::Object(style));
         let style = style.map_err(|error| bad(error.to_string()))?;
@@ -199,8 +199,7 @@ impl Style {
         Ok(())
     }
 
-    /// The schema of a plugin with the keys of its popup. The first one of the
-    /// plugin, which turns it on, stays the first.
+    /// The schema of a plugin with the keys of its popup, behind its own.
     pub(crate) fn join(mut schema: Value) -> Value {
         let mut own = json!(schemars::schema_for!(Self));
         // How far one step of a number goes.
@@ -219,9 +218,7 @@ impl Style {
             }
         }
         let mut order = schema["order"].as_array().cloned().unwrap_or_default();
-        let at = order.len().min(1);
-        order.splice(at..at, FIRST.map(Value::from));
-        order.extend(LAST.map(Value::from));
+        order.extend(ORDER.map(Value::from));
         schema["order"] = Value::Array(order);
         schema
     }

@@ -8,25 +8,25 @@
 // spec: docs/specs/keys-on-screen.md
 
 mod press;
-mod rules;
 
 use crate::{
     access, hear, layout,
     tools::{item, unknown, COMMAND, COMMAND_SIGN},
 };
+use hear::What;
 use navgator_core::{
+    command::Chord,
     doc::Tone,
     item::{Icon, Item, State},
     plugin::{
-        self, Action, Base, Batch, Effect, Info, Kind, Outcome, Plugin, Scan, Sink, Step, Values,
+        self, Action, Base, Batch, Effect, Info, Kind, Outcome, Plugin, Scan, Sink, Step,
+        Suggestion, Values,
     },
     popup::{Ask, Popup},
     problem::Problem,
-    query::Key,
     sync::Held,
 };
-use press::{Hands, Press};
-use rules::Rules;
+use press::{Hands, Press, Sort};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -63,11 +63,41 @@ struct Settings {
     /// Hears keys at the HID level (kCGHIDEventTap), so also those that macOS takes, such as Cmd+Tab. Keeps nothing. Pauses while an app has secure input. Needs Accessibility. "Keys on screen" in the list changes it too.
     #[schemars(title = "Show keys on the screen (listen-only event tap)")]
     on: bool,
-    /// Each is show or hide and a search, such as is:letter or key:f1. The last one that fits wins, and off before it turns it off. What a key writes comes from the current layout (UCKeyTranslate).
-    #[schemars(title = "Which keys show (searches)")]
-    rules: Vec<String>,
+    /// Any key with ⌘, ⌃ or ⌥.
+    #[schemars(title = "Shortcuts (⌘K)")]
+    shortcuts: bool,
+    /// Keys that write no sign: also Enter, Space and Backspace, and with ⇧.
+    #[schemars(title = "Special keys (Esc, Tab, arrows, F-keys)")]
+    special: bool,
+    /// Once you let go of them. Several together show as one.
+    #[schemars(title = "Modifiers alone (⌘)")]
+    alone: bool,
+    /// Brightness and the light of the keys too.
+    #[schemars(title = "Sound and media keys (Volume up)")]
+    media: bool,
+    /// The wheel and those at the side. Left and right clicks never show.
+    #[schemars(title = "Extra mouse buttons (Mouse 4)")]
+    mouse: bool,
+    /// As the current layout writes them (UCKeyTranslate).
+    #[schemars(title = "Letters while you type (k)")]
+    letters: bool,
+    /// Letters with ⇧.
+    #[schemars(title = "Capital letters while you type (⇧K)")]
+    capitals: bool,
+    /// Also those with ⇧, such as !
+    #[schemars(title = "Digits and punctuation while you type (1)")]
+    digits: bool,
+    /// Press each key once here. They win over the switches and over those that always show.
+    #[schemars(title = "Never show these")]
+    never: Vec<String>,
+    /// Press each key once here. They win over the switches.
+    #[schemars(title = "Always show these")]
+    always: Vec<String>,
+    /// Nothing shows while one of them is in front (NSWorkspace frontmostApplication).
+    #[schemars(title = "Not in these apps")]
+    not_in: Vec<String>,
     /// How Control, Option, Shift and Command show.
-    #[schemars(title = "Modifiers")]
+    #[schemars(title = "Modifiers as")]
     modifiers: Modifiers,
 }
 
@@ -75,7 +105,17 @@ impl Default for Settings {
     fn default() -> Self {
         Self {
             on: false,
-            rules: rules::FIRST.iter().map(ToString::to_string).collect(),
+            shortcuts: true,
+            special: true,
+            alone: true,
+            media: true,
+            mouse: true,
+            letters: false,
+            capitals: true,
+            digits: false,
+            never: Vec::new(),
+            always: Vec::new(),
+            not_in: Vec::new(),
             modifiers: Modifiers::default(),
         }
     }
@@ -83,31 +123,71 @@ impl Default for Settings {
 
 fn schema() -> Value {
     let mut schema = json!(schemars::schema_for!(Settings));
-    schema["order"] = json!(["on", "modifiers", "rules"]);
+    let properties = &mut schema["properties"];
+    properties["never"]["keys"] = json!(true);
+    properties["always"]["keys"] = json!(true);
+    properties["not_in"]["suggest"] = json!(true);
+    schema["order"] = json!([
+        "on",
+        "shortcuts",
+        "special",
+        "alone",
+        "media",
+        "mouse",
+        "letters",
+        "capitals",
+        "digits",
+        "never",
+        "always",
+        "not_in",
+        "modifiers"
+    ]);
     schema
 }
 
 /// What the settings come to.
 #[derive(Clone, Debug, Default, PartialEq)]
 struct Wanted {
-    on: bool,
-    rules: Rules,
-    modifiers: Modifiers,
+    settings: Settings,
+    never: Vec<Chord>,
+    always: Vec<Chord>,
 }
 
 impl Wanted {
     fn read(value: &Value) -> Result<Self, Problem> {
         let settings = plugin::settings::<Settings>(ID, value)?;
         let bad = |why: String| Problem::new("[plugins.keys] is wrong").because(why);
-        Ok(Self {
-            on: settings.on,
-            rules: Rules::read(&settings.rules).map_err(bad)?,
-            modifiers: settings.modifiers,
-        })
+        let chords = |all: &[String]| -> Result<Vec<_>, _> {
+            all.iter().map(|key| key.parse::<Chord>().map_err(bad)).collect()
+        };
+        let (never, always) = (chords(&settings.never)?, chords(&settings.always)?);
+        Ok(Self { never, always, settings })
+    }
+
+    /// `front` is the app in front, asked only when it counts.
+    fn shows(&self, press: &Press, front: impl FnOnce() -> Option<String>) -> bool {
+        let all = &self.settings;
+        let sort = match press.sort {
+            Sort::Shortcut => all.shortcuts,
+            Sort::Special => all.special,
+            Sort::Alone => all.alone,
+            Sort::Media => all.media,
+            Sort::Mouse => all.mouse,
+            Sort::Letter => all.letters,
+            Sort::Capital => all.capitals,
+            Sort::Sign => all.digits,
+        };
+        let away = || {
+            let app = front().unwrap_or_default();
+            all.not_in.iter().any(|one| one.eq_ignore_ascii_case(&app))
+        };
+        (sort || press.is_in(&self.always))
+            && !press.is_in(&self.never)
+            && (all.not_in.is_empty() || !away())
     }
 
     fn popup(&self, press: Press) -> Popup {
-        let word = |sign: String| match (self.modifiers, sign.as_str()) {
+        let word = |sign: String| match (self.settings.modifiers, sign.as_str()) {
             (Modifiers::Words, "⌃") => "Ctrl".to_string(),
             (Modifiers::Words, "⌥") => "Option".to_string(),
             (Modifiers::Words, "⇧") => "Shift".to_string(),
@@ -118,15 +198,35 @@ impl Wanted {
         Popup { signs, text: press.text, note: false }
     }
 
-    /// Some made-up keys, more than ever have a place, and the last one twice.
+    /// A made-up key of each sort, without those that would not show. The last
+    /// one comes twice.
     fn sample(&self) -> Vec<Popup> {
-        let keys = [("", "F1"), ("⌃⇧", "V"), ("⌥", "←"), ("⌃⌥⇧⌘", "F1"), ("⌘", "Tab")];
-        let all = [keys; 3].concat().into_iter().chain([("⇧", "Space"); 2]);
-        let popup = |(signs, text): (&str, &str)| {
-            let signs = signs.chars().map(String::from).collect();
-            self.popup(Press { signs, text: text.to_string(), item: Item::default() })
-        };
-        all.map(popup).collect()
+        const CMD: u64 = 0x8;
+        const SHIFT: u64 = 0x2;
+        let key = |code| What::Key { code };
+        let (k, one, escape, left) = (key(40), key(18), key(53), key(123));
+        let mut hands = Hands::default();
+        let heard = [
+            (k, CMD),
+            (escape, 0),
+            (left, 0),
+            (What::Modifier { code: 55 }, CMD),
+            (What::Modifier { code: 55 }, 0),
+            (What::Media { key: 0 }, 0),
+            (What::Button(4), 0),
+            (one, 0),
+            (k, 0),
+            (k, SHIFT),
+        ];
+        let all = heard.into_iter().filter_map(|(what, held)| {
+            hands.hear(hear::Heard { what, held }, None).filter(|press| self.shows(press, || None))
+        });
+        let mut all = all.map(|press| self.popup(press)).collect::<Vec<_>>();
+        all.extend(all.last().cloned());
+        if all.is_empty() {
+            all.push(note("None of your keys show"));
+        }
+        all
     }
 }
 
@@ -154,13 +254,11 @@ trait World {
     fn is_secret(&self) -> bool;
     /// The name of the app in front.
     fn front(&self) -> Option<String>;
-    fn board(&mut self, from: u64) -> Option<hear::Board>;
     fn layout(&self) -> Option<Arc<layout::Layout>>;
 }
 
-/// The keyboard that was asked for last: one has not many.
 #[derive(Default)]
-struct Mac(Option<(u64, Option<hear::Board>)>);
+struct Mac;
 
 impl World for Mac {
     fn is_secret(&self) -> bool {
@@ -170,13 +268,6 @@ impl World for Mac {
     fn front(&self) -> Option<String> {
         let (_, path) = access::front()?;
         Some(Path::new(&path?).file_stem()?.to_string_lossy().into_owned())
-    }
-
-    fn board(&mut self, from: u64) -> Option<hear::Board> {
-        if self.0.as_ref().is_none_or(|(known, _)| *known != from) {
-            self.0 = Some((from, hear::board(from)));
-        }
-        self.0.as_ref()?.1.clone()
     }
 
     fn layout(&self) -> Option<Arc<layout::Layout>> {
@@ -202,15 +293,8 @@ impl<W: World> Show<W> {
         }
         self.told = false;
         let layout = self.mac.layout();
-        let mut press = self.hands.hear(heard, layout.as_deref())?;
-        let asks = &wanted.rules;
-        if asks.ask(&Key::Fact("app".to_string())) {
-            press.app(self.mac.front());
-        }
-        if asks.ask_for_the_board() {
-            press.board(self.mac.board(heard.from));
-        }
-        asks.shows(&press.item).then(|| wanted.popup(press))
+        let press = self.hands.hear(heard, layout.as_deref())?;
+        wanted.shows(&press, || self.mac.front()).then(|| wanted.popup(press))
     }
 
     /// Say it once when a password field keeps the keys away. A click or a key
@@ -253,7 +337,7 @@ fn work(wanted: &Mutex<Wanted>, base: &Base, bell: &Receiver<Bell>, send: &Sende
         wait = matches!(rung, Ok(Bell::Settings)).then_some(SETTLE);
         let Some(has) = base.wanted() else { return };
         now = wanted.held().clone();
-        if !(has && now.on) {
+        if !(has && now.settings.on) {
             if ear.take().is_some() {
                 show = Show::default();
                 base.popup(Ask::Done);
@@ -300,7 +384,7 @@ fn not_allowed() -> Problem {
 
 impl Keys {
     fn screen(&self) -> Item {
-        let is_on = self.wanted.held().on;
+        let is_on = self.wanted.held().settings.on;
         let mut item = item(SCREEN.to_string(), COMMAND, "Keys on screen", "\u{f11c}");
         item.about = Some("Show which keys you press, over all apps".to_string());
         item.facts.insert("holds".to_string(), "show my keys keystrokes keycast".to_string());
@@ -338,6 +422,18 @@ impl Plugin for Keys {
         wanted.map(|_| ())
     }
 
+    fn suggest(
+        &self,
+        _: Option<&Item>,
+        _: &str,
+        field: &str,
+        values: &Values,
+        sink: Sink<Vec<Suggestion>>,
+    ) {
+        let typed = values.get(field).map(String::as_str).unwrap_or_default();
+        sink.end(Ok(crate::installed::named(typed)));
+    }
+
     fn sample(&self, settings: &Value) -> Vec<Popup> {
         Wanted::read(settings).map(|wanted| wanted.sample()).unwrap_or_default()
     }
@@ -372,7 +468,7 @@ impl Plugin for Keys {
             return sink.finish(Err(unknown()));
         }
         // What is now, and not when the list was made.
-        let on = !self.wanted.held().on;
+        let on = !self.wanted.held().settings.on;
         let set = Effect::Set { name: "on".to_string(), value: json!(on) };
         sink.finish(Ok(Outcome::default().then(set)));
     }

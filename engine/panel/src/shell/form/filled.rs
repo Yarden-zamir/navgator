@@ -26,7 +26,7 @@ pub enum Did {
     Next(usize),
     /// Put this text into the field.
     Insert(usize, String),
-    /// Take a key out of the field.
+    /// Take one out of the list.
     Drop(usize, usize),
     /// Take this suggestion.
     Accept(usize),
@@ -50,7 +50,7 @@ pub trait Filled: Sized + 'static {
         if let Some(fields) = self.fields() {
             let one = fields.suggestions.all.get(at);
             if let Some(value) = one.map(|one| one.value.clone()) {
-                fields.set_text(fields.active, &value, window, cx);
+                fields.accept(&value, window, cx);
             }
         }
         self.ask(true, window, cx);
@@ -104,8 +104,8 @@ pub trait Filled: Sized + 'static {
                         fields.set_text(active, &format!("{text}{gap}{more}"), window, cx);
                     }
                     Did::Drop(_, index) => {
-                        let keys = field.value.as_array_mut().filter(|keys| index < keys.len());
-                        keys.map(|keys| keys.remove(index));
+                        let all = field.value.as_array_mut().filter(|all| index < all.len());
+                        all.map(|all| all.remove(index));
                     }
                     _ => field.next(),
                 }
