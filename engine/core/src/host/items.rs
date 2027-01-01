@@ -65,6 +65,10 @@ pub struct Found {
     pub(super) items: BTreeMap<ItemId, Arc<Item>>,
     /// The spaces of the ids that it brought since the start.
     pub(super) spaces: BTreeSet<String>,
+    /// Since when it has the settings of now, and what the user had used before that
+    /// and it did not bring since. Other settings can bring that again.
+    pub(super) since: i64,
+    pub(super) spared: BTreeSet<ItemId>,
     /// The full look that runs now.
     look: Option<Look>,
     /// The list says that it loads.
@@ -161,6 +165,7 @@ impl Found {
                     if let Some(space) = space(&item.id).filter(|one| !self.spaces.contains(*one)) {
                         self.spaces.insert(space.to_string());
                     }
+                    self.spared.remove(&item.id);
                     if let Some(look) = &mut look {
                         look.seen.insert(item.id.clone());
                     }
