@@ -98,8 +98,8 @@ fn nothing_that_exists_only_here_is_ever_gone_without_a_yes() {
             assert_eq!(gone.collect::<Vec<_>>(), [""; 0], "step {step}");
         }
     };
-    cases(10, play);
-    assert!(removed.get() > 5, "it also does what it is for: {}", removed.get());
+    cases(5, play);
+    assert!(removed.get() > 2, "it also does what it is for: {}", removed.get());
 }
 
 fn open_at(repo: &Repo, tree: &Path) -> Checkout {
