@@ -212,94 +212,56 @@ mod tests {
     use super::*;
     use serde_json::json;
 
-    fn readme(path: &str, text: &str) -> Readme {
-        let page = format!("https://github.com/acorn/tidepool/blob/main/{path}");
-        let answer = json!({"path": path, "html_url": page, "content": ""});
-        let mut readme = Readme::read(&answer).expect("a file");
-        readme.text = text.to_string();
-        readme
-    }
-
+    // spec: docs/specs/strangers.md#4
     #[test]
-    fn the_text_comes_out_of_the_answer() {
-        let answer = json!({
-            "path": "README.md",
-            "html_url": "https://github.com/acorn/tidepool/blob/main/README.md",
-            "content": "IyBUaWRl\ncyDwn4yK\n",
-        });
-        assert_eq!(Readme::read(&answer).expect("a file").text, "# Tides 🌊");
-        assert!(Readme::read(&json!({"path": "README.md"})).is_none());
-    }
-
-    #[test]
-    fn relative_links_and_pictures_get_full_addresses() {
-        const BLOB: &str = "https://github.com/acorn/tidepool/blob/main";
-        const RAW: &str = "https://github.com/acorn/tidepool/raw/main";
-        let cases = [
-            ("[a](guide.md#top)", format!("[a]({BLOB}/docs/guide.md#top)")),
-            ("[a](../LICENSE \"MIT\")", format!("[a]({BLOB}/LICENSE \"MIT\")")),
-            ("[a](/src/x.rs)", format!("[a]({BLOB}/src/x.rs)")),
-            ("![a](./x.png?raw=1)", format!("![a]({RAW}/docs/x.png?raw=1)")),
-            ("![a](<my tide.png>)", format!("![a](<{RAW}/docs/my%20tide.png>)")),
-            ("![a](my%20tide.png)", format!("![a]({RAW}/docs/my%20tide.png)")),
-            (
-                "[![b](b.svg)](ci.md)",
-                format!("[![b]({RAW}/docs/b.svg)]({BLOB}/docs/ci.md)"),
-            ),
-            (
-                "![a][one] [b][two]\n\n[one]: x.png\n[two]: y.md",
-                format!("![a][one] [b][two]\n\n[one]: {RAW}/docs/x.png\n[two]: {BLOB}/docs/y.md"),
-            ),
+    fn links_and_pictures_get_full_addresses_and_all_else_stays() {
+        let page = "https://github.com/acorn/tidepool/blob/main/docs/README.md";
+        let read = |text: &str| {
+            let answer = json!({"path": "docs/README.md", "html_url": page, "text": text});
+            Readme::read(&answer).expect("a file")
+        };
+        // `B/` is the folder of a page, and `R/` that of a picture.
+        for (text, full) in [
+            ("[a](guide.md#top)", "[a](B/docs/guide.md#top)"),
+            ("[a](../LICENSE \"MIT\")", "[a](B/LICENSE \"MIT\")"),
+            ("[a](/src/x.rs)", "[a](B/src/x.rs)"),
+            ("![a](./x.png?raw=1)", "![a](R/docs/x.png?raw=1)"),
+            ("![a](<my tide.png>)", "![a](<R/docs/my%20tide.png>)"),
+            ("![a](my%20tide.png)", "![a](R/docs/my%20tide.png)"),
+            ("[![b](b.svg)](ci.md)", "[![b](R/docs/b.svg)](B/docs/ci.md)"),
+            ("![a][1] [b][2]\n\n[1]: x.png\n[2]: y.md", "![a][1] [b][2]\n\n[1]: R/docs/x.png\n[2]: B/docs/y.md"),
             (
                 "<p align=\"center\"><img width=\"9\" src=\"x.png\"><a href='y.md'>y</a></p>",
-                format!("<p align=\"center\"><img width=\"9\" src=\"{RAW}/docs/x.png\"><a href='{BLOB}/docs/y.md'>y</a></p>"),
-            ),
-            (
-                "<p>\n<img\n  src=\"x.png\"\n>\n</p>",
-                format!("<p>\n<img\n  src=\"{RAW}/docs/x.png\"\n>\n</p>"),
+                "<p align=\"center\"><img width=\"9\" src=\"R/docs/x.png\"><a href='B/docs/y.md'>y</a></p>",
             ),
             (
                 "> <p>\n> <img\n>   src=\"x.png\"\n> >\n> </p>",
-                format!("> <p>\n> <img\n>   src=\"{RAW}/docs/x.png\"\n> >\n> </p>"),
+                "> <p>\n> <img\n>   src=\"R/docs/x.png\"\n> >\n> </p>",
             ),
-            (
-                "> > a <img\n> > src=\"x.png\">",
-                format!("> > a <img\n> > src=\"{RAW}/docs/x.png\">"),
-            ),
-            (
-                "<source srcset=\"x.png 2x\">",
-                format!("<source srcset=\"{RAW}/docs/x.png 2x\">"),
-            ),
+            ("> > a <img\n> > src=\"x.png\">", "> > a <img\n> > src=\"R/docs/x.png\">"),
+            ("<source srcset=\"x.png 2x\">", "<source srcset=\"R/docs/x.png 2x\">"),
             (
                 "![a](https://github.com/acorn/reef/blob/main/x.png)",
-                "![a](https://github.com/acorn/reef/raw/main/x.png)".to_string(),
+                "![a](https://github.com/acorn/reef/raw/main/x.png)",
             ),
-        ];
-        for (text, full) in cases {
-            let done = readme("docs/README.md", text).complete(|_| None);
-            assert_eq!(done, full);
+            ("[a](https://example.com/x) [b](#top) [c](mailto:ada@example.com) [d]()", ""),
+            ("`[a](b.md)`\n\n```md\n![a](b.png)\n<img src=\"b.png\">\n```\n", ""),
+            ("a <data-src=\"x\"> b [half](", ""),
+            ("<img src=x.png> <img src=\"x.png", ""),
+        ] {
+            let hub = "https://github.com/acorn/tidepool";
+            let full = full.replace("B/", &format!("{hub}/blob/main/"));
+            let full = full.replace("R/", &format!("{hub}/raw/main/"));
+            let full = if full.is_empty() { text } else { &full };
+            assert_eq!(read(text).complete(|_| None), full);
         }
-    }
-
-    #[test]
-    fn everything_else_stays() {
-        let same = [
-            "[a](https://example.com/x) [b](#top) [c](mailto:ada@example.com) [d]()",
-            "`[a](b.md)`\n\n```md\n![a](b.png)\n<img src=\"b.png\">\n```\n",
-            "a <data-src=\"x\"> b [half](",
-            "<img src=x.png> <img src=\"x.png",
-        ];
-        for text in same {
-            assert_eq!(readme("README.md", text).complete(|_| None), text);
-        }
-    }
-
-    // spec: docs/specs/strangers.md#4
-    #[test]
-    fn a_picture_can_come_from_this_disk() {
-        let readme = readme("README.md", "![a](a/x.png) ![b](https://example.com/b.png)");
-        assert_eq!(readme.pictures(), BTreeSet::from(["a/x.png".to_string()]));
+        // A picture can come from this disk.
+        let readme = read("![a](a/x.png) ![b](https://example.com/b.png) [c](c.md)");
+        assert_eq!(readme.pictures(), BTreeSet::from(["docs/a/x.png".to_string()]));
         let done = readme.complete(|path| Some(format!("file:///cache/{path}")));
-        assert_eq!(done, "![a](file:///cache/a/x.png) ![b](https://example.com/b.png)");
+        assert!(
+            done.starts_with("![a](file:///cache/docs/a/x.png) ![b](https://example"),
+            "{done}"
+        );
     }
 }

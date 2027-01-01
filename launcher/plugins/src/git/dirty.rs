@@ -83,13 +83,26 @@ impl Flags {
         self.get(checkout).is_some_and(|known| known.dirty)
     }
 
-    /// A look starts now. What is edited from here on needs another one.
-    pub fn begin(&self, checkout: &str) {
+    /// Keep what `ask` says about a checkout whose files of git had changed last
+    /// at `changed`. What is edited meanwhile needs another look, and so does one
+    /// without an answer.
+    pub fn look<E>(
+        &self,
+        checkout: &str,
+        changed: Option<i64>,
+        ask: impl FnOnce() -> Result<Option<bool>, E>,
+    ) -> Result<Option<bool>, E> {
+        let began = paths::now();
         self.lock().edited.remove(checkout);
+        let dirty = ask();
+        match dirty {
+            Ok(Some(dirty)) => self.learn(checkout, dirty, changed, began),
+            _ => drop(self.lock().edited.insert(checkout.to_string())),
+        }
+        dirty
     }
 
-    /// The answer of a look that began at `began`, when the files of git had
-    /// changed last at `changed`.
+    /// The answer of a look that began at `began`.
     pub fn learn(&self, checkout: &str, dirty: bool, changed: Option<i64>, began: i64) {
         let changed = changed.unwrap_or(0);
         // A change in the same second can be before or after the look. A time
@@ -104,11 +117,6 @@ impl Flags {
         if before.is_some_and(|before| before.dirty) != dirty {
             self.ring();
         }
-    }
-
-    /// The look that began gave no answer.
-    pub fn still_old(&self, checkout: &str) {
-        self.lock().edited.insert(checkout.to_string());
     }
 
     pub fn is_unsaved(&self) -> bool {
@@ -200,51 +208,47 @@ impl Flags {
 
 #[cfg(test)]
 mod tests {
-    use super::{super::fixture::Project, *};
+    use super::{super::fixture::Desk, *};
     use std::os::unix::fs::PermissionsExt;
-
-    #[test]
-    fn git_says_what_no_commit_has() {
-        let at = Project::new();
-        let look = |name: &str| {
-            let file = at.desk.write(at.path.join(name), "mine");
-            let dirty = look(&at.path, &Cancel::default()).expect("git answers");
-            at.desk.remove(file);
-            dirty
-        };
-        assert!(!look(".env"), "git ignores it");
-        assert!(look("new"));
-        // Someone does not want to see new files, but they are only here.
-        at.git("config status.showUntrackedFiles no");
-        assert!(look("new") && look("file.txt"));
-        assert!(super::look(&at.desk.path("nowhere"), &Cancel::default()).is_err());
-    }
 
     // spec: docs/specs/user-data.md#6
     #[test]
     fn an_answer_is_old_after_an_edit() {
-        let folder = tempfile::tempdir().expect("a folder");
-        let there = folder.path().to_str().expect("text");
-        let file = folder.path().join("cache/dirty.json");
+        let desk = Desk::new();
+        let path = desk.clone_of("acorn/tidepool");
+        let there = path.to_str().expect("text");
+        let file = desk.path("cache/dirty.json");
         let flags = Flags::at(file.clone());
         let changed = || flags.get(there).expect("known").changed;
-        flags.learn(there, true, Some(10), 100);
+        let git = || look(&path, &Cancel::default()).map(Some);
+        for (script, dirty) in [
+            ("echo >.env", false),
+            // Someone does not want to see new files, but they are only here.
+            ("git config status.showUntrackedFiles no; echo >new", true),
+            ("rm new; echo mine >file.txt", true),
+        ] {
+            desk.sh(&path, script);
+            assert_eq!(flags.look(there, Some(10), git), Ok(Some(dirty)), "{script}");
+        }
+        assert!(look(&desk.path("nowhere"), &Cancel::default()).is_err());
         flags.learn("/nowhere", true, Some(10), 100);
         flags.heard(7);
         flags.save(false);
         let mode = fs::metadata(&file).expect("saved").permissions().mode();
         assert_eq!(mode & 0o777, 0o600, "it names the projects");
         let again = Flags::at(file);
-        assert!(again.is_dirty(there) && again.event() == Some(7));
+        assert!(again.is_dirty(there) && again.event() == Some(7) && changed() == Some(10));
         assert_eq!(again.get("/nowhere"), None, "it is gone");
 
         flags.edited(there);
         assert!(flags.is_dirty(there) && changed().is_none(), "the old flag stays");
-        flags.begin(there);
-        flags.edited(there);
-        flags.learn(there, false, Some(10), 100);
+        let clean = Ok::<_, ()>(Some(false));
+        flags.look(there, Some(10), || clean.inspect(|_| flags.edited(there))).expect("clean");
         assert_eq!(changed(), None, "someone wrote during the look");
-        flags.begin(there);
+        flags.look(there, Some(10), || Err(())).expect_err("no answer");
+        flags.learn(there, false, Some(10), 100);
+        assert_eq!(changed(), None, "a look without an answer leaves it old");
+        flags.look(there, Some(10), || clean).expect("clean");
         for (time, known, why) in [
             (10, Some(10), "from before the look"),
             (100, None, "the same second"),
@@ -253,7 +257,7 @@ mod tests {
             flags.learn(there, false, Some(time), 100);
             assert_eq!(changed(), known, "{why}");
         }
-        flags.edited_below(folder.path().parent().expect("a folder"));
+        flags.edited_below(&desk.path("code"));
         assert_eq!(changed(), None);
     }
 }

@@ -128,70 +128,57 @@ pub(super) fn wait(what: &str, done: impl Fn() -> bool) {
     }
 }
 
+// spec: docs/specs/freshness.md#6,8
 #[test]
 fn the_host_follows_the_disk() {
     let desk = Desk::new();
     let bare = desk.container_of("acorn/lantern");
+    let (main, tree) = (bare.join("main"), bare.join("reef"));
+    // `worktrees = "~/trees/{name}/{branch}"` puts them outside of every source.
+    let far = desk.path("trees/fix");
     let mac = start_on(&desk);
     let source = || mac.host.catalog().sources[0].clone();
     wait("the first look", || !source().loading && mac.has(&bare));
+    let git = |script: &str| drop(desk.sh(bare.join(".bare"), script));
 
-    let tree = bare.join("reef");
-    desk.git(&bare, "worktree add -q -b reef ../reef");
-    wait("a new worktree", || mac.has(&tree));
-    desk.git(&tree, "checkout -q -b tide");
+    git("git worktree add -qb reef ../reef; git worktree add -qb fix ../../../../trees/fix");
+    wait("new worktrees", || mac.has(&tree) && mac.has(&far));
+    desk.sh(&tree, "git checkout -qb tide");
     wait("another branch", || mac.says(&tree, |item| item.facts["branch"] == "tide"));
-    let main = bare.join("main");
-    desk.write(main.join("deep/er/new.txt"), "");
-    wait("an edit deep inside", || mac.is_dirty(&main));
+    // Let the first look at it end, so that only the edit can tell.
+    let known = || mac.flags.get(&far.to_string_lossy());
+    wait("a first answer", || known().is_some_and(|known| known.changed.is_some()));
+    for at in [&main, &far] {
+        desk.sh(at, "mkdir -p deep/er; touch deep/er/new.txt");
+        wait("an edit deep inside", || mac.is_dirty(at));
+    }
     // A look while git still made it can have said so, and not for long.
-    wait("only that one", || !mac.is_dirty(&tree));
+    wait("only those", || !mac.is_dirty(&tree));
     let clone = desk.clone_of("ferry/kettle");
     wait("a new owner with a new repo", || mac.has(&clone));
-    desk.remove(&tree);
-    wait("a worktree that went", || !mac.has(&tree));
+    desk.sh(".", "rm -r code/acorn/lantern/reef trees/fix");
+    wait("worktrees that went", || !mac.has(&tree) && !mac.has(&far));
 
     // Another config watches another folder.
-    let other = desk.folder("other");
+    let other = desk.path("other");
+    desk.sh(".", "mkdir other");
     mac.host.write_config(&config(&other)).expect("valid");
     wait("the old source went", || !mac.has(&clone));
-    desk.git(&other, "init -q islands");
+    desk.sh(&other, "git init -q islands");
     wait("a repo in the new source", || mac.has(&other.join("islands")));
 
     // A disk goes and comes back, with something new on it.
-    desk.rename("other", "away");
+    desk.sh(".", "mv other away");
     wait("the problem", || source().problem.is_some());
     assert!(mac.has(&other.join("islands")), "the list stays");
-    desk.git("away", "init -q tide");
-    desk.rename("away", "other");
+    desk.sh(".", "git init -q away/tide; mv away other");
     wait("the new one", || mac.has(&other.join("tide")) && source().problem.is_none());
-    desk.git(&other, "init -q later");
+    desk.sh(&other, "git init -q later");
     wait("it is watched again", || mac.has(&other.join("later")));
 
     // Another folder takes its name at once, so the source never goes.
-    desk.git(".", "init -q spare/fresh");
-    desk.rename("other", "gone");
-    desk.rename("spare", "other");
+    desk.sh(".", "git init -q spare/fresh; mv other gone; mv spare other");
     wait("the new folder", || mac.has(&other.join("fresh")) && !mac.has(&other.join("later")));
-    desk.git(&other, "init -q after");
+    desk.sh(&other, "git init -q after");
     wait("a change in the new folder", || mac.has(&other.join("after")));
-}
-
-/// `worktrees = "~/trees/{name}/{branch}"` puts them outside of every source.
-#[test]
-fn a_worktree_outside_of_the_source_is_followed_too() {
-    let desk = Desk::new();
-    let clone = desk.clone_of("acorn/tidepool");
-    let mac = start_on(&desk);
-    wait("the first look", || mac.has(&clone));
-    let tree = desk.path("trees/tidepool/fix");
-    desk.git(&clone, &format!("worktree add -q -b fix {}", tree.display()));
-    wait("the worktree", || mac.has(&tree));
-    // Let the first look at it end, so that only the edit can tell.
-    let known = || mac.flags.get(&tree.to_string_lossy());
-    wait("a first answer", || known().is_some_and(|known| known.changed.is_some()));
-    desk.write(tree.join("src/deep/new.rs"), "");
-    wait("an edit", || mac.is_dirty(&tree));
-    desk.remove(&tree);
-    wait("it went", || !mac.has(&tree));
 }

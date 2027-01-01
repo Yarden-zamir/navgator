@@ -573,8 +573,8 @@ pub fn prune(repo: &Repo) -> Result<Outcome, Problem> {
         Ok(kept)
     };
     let kept = forget().map_err(|failed: Failed| failed.so("Cannot clean up the worktrees"))?;
-    let said = [Some(format!("Forgot {}.", paths::count(gitdirs.len(), "worktree"))), kept];
-    Ok(done(repo, &repo.root, Vec::from_iter(said.into_iter().flatten()).join(" ")))
+    let count = paths::count(gitdirs.len(), "worktree");
+    Ok(done(repo, &repo.root, format!("Forgot {count}.{kept}")))
 }
 
 /// In the values of a removal: the worktree that the user said yes to.
@@ -669,8 +669,8 @@ pub fn remove(
     Git::at(&repo.common)
         .work(&["worktree", "remove", "--", &real.to_string_lossy()], say)
         .map_err(|failed| failed.so(format!("Cannot remove {name}")))?;
-    let said = [Some(format!("Removed {name}. The branch {branch} is still there.")), kept];
-    Ok(done(&repo, &repo.root, Vec::from_iter(said.into_iter().flatten()).join(" ")))
+    let said = format!("Removed {name}. The branch {branch} is still there.{kept}");
+    Ok(done(&repo, &repo.root, said))
 }
 
 fn some(files: &[String]) -> String {

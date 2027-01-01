@@ -12,6 +12,7 @@ mod place;
 pub mod read;
 pub mod remote;
 pub mod run;
+mod scratch;
 mod show;
 mod want;
 mod worktree;
@@ -196,19 +197,13 @@ impl Git {
             show::branch(&repo, &item.name, item.fact("remote"), out);
             return Ok(());
         }
-        let (flags, began) = (&self.flags, paths::now());
-        let path = checkout.as_ref().map(|one| one.path.to_string_lossy());
+        let show = || show::checkout(&repo, checkout.as_ref(), item.kind == kind::REPO, out);
         // Of a bare repo it shows another checkout, whose time nobody gave.
-        let same = path.filter(|path| item.path.as_deref() == Some(path));
-        if let Some(path) = &same {
-            flags.begin(path);
-        }
-        let dirty = show::checkout(&repo, checkout.as_ref(), item.kind == kind::REPO, out);
-        match (&same, &dirty) {
-            (Some(path), Ok(Some(dirty))) => flags.learn(path, *dirty, item.changed, began),
-            (Some(path), _) => flags.still_old(path),
-            (None, _) => {}
-        }
+        let same = checkout.as_ref().filter(|one| item.path.as_deref() == one.path.to_str());
+        let dirty = match same.and_then(|one| one.path.to_str()) {
+            Some(path) => self.flags.look(path, item.changed, show),
+            None => show(),
+        };
         dirty.map(drop)
     }
 }

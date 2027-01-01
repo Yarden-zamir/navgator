@@ -22,29 +22,32 @@ use std::{
     },
 };
 
-type Answer = Arc<dyn Fn(&Call) -> Reply + Send + Sync>;
+type Answer = Arc<dyn Fn(&Call) -> Result<Reply, Broken> + Send + Sync>;
 
 #[derive(Default)]
 struct Reel {
     answers: HashMap<String, Answer>,
     calls: Vec<Call>,
-    broken: Option<Broken>,
 }
 
 impl Wire for Mutex<Reel> {
     fn send(&self, call: &Call, cancel: &Cancel) -> Result<Reply, Broken> {
-        let answer = {
-            let mut reel = self.held();
-            reel.calls.push(call.clone());
-            if let Some(broken) = &reel.broken {
-                return Err(broken.clone());
+        if let Some(query) = call.body.as_ref().and_then(|body| body["query"].as_str()) {
+            // GitHub says no to half a question, and to a variable that nobody uses.
+            assert_eq!(query.matches('{').count(), query.matches('}').count(), "{query}");
+            for (name, _) in variables(call).as_object().into_iter().flatten() {
+                assert!(query.matches(&format!("${name}")).count() > 1, "{name}: {query}");
             }
-            reel.answers.get(&call.path).cloned()
-        };
-        let reply = answer.map_or_else(|| reply(404, "{}"), |answer| answer(call));
-        match cancel.is_cancelled() {
-            true => Err(Broken::Cancelled),
-            false => Ok(reply),
+        }
+        let mut reel = self.held();
+        reel.calls.push(call.clone());
+        let answer = reel.answers.get("").or(reel.answers.get(&call.path)).cloned();
+        drop(reel);
+        let reply = answer.map_or_else(|| Ok(reply(404, "{}")), |answer| answer(call));
+        if cancel.is_cancelled() {
+            Err(Broken::Cancelled)
+        } else {
+            reply
         }
     }
 }
@@ -62,7 +65,7 @@ impl Reply {
 
 /// The variables of a GraphQL question.
 pub fn variables(call: &Call) -> &Value {
-    &call.body.as_ref().expect("a question")["variables"]
+    call.body.as_ref().map_or(&Value::Null, |body| &body["variables"])
 }
 
 /// The plugin with a GitHub that answers from the tape.
@@ -92,25 +95,28 @@ impl Room {
         self.clock.fetch_add(seconds, Ordering::SeqCst);
     }
 
-    /// How GitHub answers for this path from now on.
-    pub fn on(&self, path: &str, answer: impl Fn(&Call) -> Reply + Send + Sync + 'static) {
+    /// How GitHub answers for this path from now on. Without one, for all.
+    pub fn on(
+        &self,
+        path: &str,
+        answer: impl Fn(&Call) -> Result<Reply, Broken> + Send + Sync + 'static,
+    ) {
         self.reel.held().answers.insert(path.to_string(), Arc::new(answer));
     }
 
     pub fn says(&self, path: &str, body: Value) {
-        self.on(path, move |_| reply(200, &body.to_string()));
+        self.on(path, move |_| Ok(reply(200, &body.to_string())));
     }
 
-    /// For `path`, GitHub takes no more in the next 38 minutes.
-    pub fn used_up(&self, path: &str) {
+    /// For these, GitHub takes no more in the next 38 minutes.
+    pub fn used_up(&self, paths: &[&str]) {
         let refusal = reply(403, r#"{"message":"API rate limit exceeded for user ID 1."}"#)
             .with("x-ratelimit-remaining", 0)
             .with("x-ratelimit-reset", self.github.api.now() + 38 * 60);
-        self.on(path, move |_| refusal.clone());
-    }
-
-    pub fn break_with(&self, broken: Broken) {
-        self.reel.held().broken = Some(broken);
+        for path in paths {
+            let refusal = refusal.clone();
+            self.on(path, move |_| Ok(refusal.clone()));
+        }
     }
 
     /// The calls since the last time.
@@ -122,13 +128,9 @@ impl Room {
         hear(&Cancel::default(), |sink| self.github.scan(scan, sink))
     }
 
-    /// Everything that a source with these options brings.
-    pub fn list(&self, options: Value) -> Heard<Batch> {
-        self.scan(&Scan { options, ..Scan::default() })
-    }
-
-    pub fn look(&self, item: &Item, tab: &str) -> Heard<Doc> {
-        hear(&Cancel::default(), |sink| self.github.preview(item, tab, sink))
+    pub fn look(&self, item: &Item, tab: &str) -> Result<Vec<Doc>, Problem> {
+        let heard = hear(&Cancel::default(), |sink| self.github.preview(item, tab, sink));
+        heard.end().clone().map(|()| heard.items)
     }
 
     pub fn act(&self, item: Option<&Item>, id: &str, with: &Values) -> Result<Outcome, Problem> {
@@ -156,6 +158,5 @@ pub fn node(about: &str) -> Value {
 pub fn viewer() -> Value {
     let ferry =
         json!({"login": "Ferry", "name": "Ferry Lines", "viewerCanCreateRepositories": true});
-    let dull = json!({"login": "dull"});
-    json!({"data": {"viewer": {"login": "Ada", "organizations": {"nodes": [ferry, dull]}}}})
+    json!({"viewer": {"login": "Ada", "organizations": {"nodes": [ferry, {"login": "dull"}]}}})
 }

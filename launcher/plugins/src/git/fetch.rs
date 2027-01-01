@@ -5,9 +5,6 @@ use super::{
     run::{Failed, Git},
 };
 use navgator_core::{plugin::Cancel, problem::Problem};
-use std::collections::{BTreeMap, BTreeSet};
-
-const HEADS: &str = "refs/heads/";
 
 /// Fetch only `what`. Without `--refmap`, git also does what the config says,
 /// and in a mirror that writes over the branch here.
@@ -25,7 +22,7 @@ pub fn all(repo: &Repo, cancel: &Cancel, say: &dyn Fn(&str)) -> Result<(), Probl
     }
     let lost = overwritten(&git, say).map_err(cannot)?;
     if !lost.is_empty() {
-        let lost = Vec::from_iter(lost).join(", ");
+        let lost = lost.join(", ");
         return Err(cannot(Failed::from(format!(
             "This repo copies the branches of its remote over its own, and these have commits \
              that the remote does not have: {lost}. Push them first."
@@ -34,100 +31,38 @@ pub fn all(repo: &Repo, cancel: &Cancel, say: &dyn Fn(&str)) -> Result<(), Probl
     git.work(&["fetch", "--all", "--progress"], say).map_err(cannot)
 }
 
-/// `+refs/heads/*:refs/remotes/origin/*`
-struct Rule {
-    remote: String,
-    force: bool,
-    from: String,
-    to: String,
-}
-
-impl Rule {
-    fn read(key: &str, text: &str) -> Option<Self> {
-        let remote = key.strip_prefix("remote.")?.strip_suffix(".fetch")?.to_string();
-        let (from, to) = text.trim_start_matches('+').split_once(':')?;
-        let to = if to.starts_with("refs/") { to.to_string() } else { format!("{HEADS}{to}") };
-        Some(Self { remote, force: text.starts_with('+'), from: from.to_string(), to })
-    }
-
-    /// Whether it writes to branches of this repo itself.
-    fn is_mirror(&self) -> bool {
-        let start = self.to.split('*').next().unwrap_or_default();
-        start.starts_with(HEADS) || self.to.contains('*') && HEADS.starts_with(start)
-    }
-
-    /// What the remote calls the thing that goes to `name` here.
-    fn source(&self, name: &str) -> Option<String> {
-        let Some((start, end)) = self.to.split_once('*') else {
-            return (self.to == name).then(|| self.from.clone());
-        };
-        let middle = name.strip_prefix(start)?.strip_suffix(end)?;
-        Some(self.from.replacen('*', middle, 1))
-    }
-}
-
 /// The branches that a fetch would move or delete although they have commits
-/// that their remote does not have.
-fn overwritten(git: &Git, say: &dyn Fn(&str)) -> Result<BTreeSet<String>, Failed> {
-    let find = ["config", "-z", "--get-regexp", r"^remote\..*\.fetch$"];
+/// that the remotes do not have.
+fn overwritten(git: &Git, say: &dyn Fn(&str)) -> Result<Vec<String>, Failed> {
     // Without a rule, git ends with a failure.
-    let rules = git.names(&find).unwrap_or_default();
-    let rules = rules.iter().filter_map(|line| line.split_once('\n'));
-    let mut rules = rules.filter_map(|(key, text)| Rule::read(key, text)).collect::<Vec<_>>();
-    rules.retain(Rule::is_mirror);
-    let mut lost = BTreeSet::new();
-    if rules.is_empty() {
-        return Ok(lost);
+    let rules = git.read(&["config", "--get-regexp", r"^remote\..*\.fetch$"]).unwrap_or_default();
+    // Such as `+refs/heads/*:refs/remotes/origin/*`. Only a mirror has others.
+    let usual = ["refs/remotes/", "refs/tags/"];
+    let is_usual = |to: &str| usual.iter().any(|start| to.starts_with(start));
+    if rules.lines().all(|rule| rule.rsplit_once(':').is_none_or(|(_, to)| is_usual(to))) {
+        return Ok(Vec::new());
     }
-    let list = git.read(&["for-each-ref", "--format=%(objectname) %(refname)"])?;
-    let mut here = list.lines().filter_map(|line| line.split_once(' ')).collect::<Vec<_>>();
+    // It gets the commits to compare with, and moves nothing.
+    let news = ["fetch", "--all", "--progress", "--dry-run", "--porcelain", "--verbose"];
+    let news = git.long(&news, say)?;
+    // A sign, the commit here, the one there, and the name here.
+    let news = news.lines().filter_map(|line| {
+        let (sign, rest) = line.split_at_checked(2)?;
+        let (here, rest) = rest.split_once(' ')?;
+        Some((sign, here, rest.split_once(' ')?))
+    });
+    let news = news.collect::<Vec<_>>();
+    let there = news.iter().filter(|(sign, ..)| *sign != "- ");
+    let there = there.map(|(_, _, (id, _))| format!("\n^{id}")).collect::<String>();
     // What navgator fetched itself is no work of anyone here.
     let theirs = ["refs/remotes/", "refs/navgator/pull/", "refs/navgator/followed/"];
-    here.retain(|(_, name)| !theirs.iter().any(|start| name.starts_with(start)));
-
-    for rule in &rules {
-        let remote = rule.remote.as_str();
-        say(&format!("Asking {remote} for its branches"));
-        let list = git.read(&["ls-remote", remote])?;
-        let there = list.lines().filter_map(|line| line.split_once('\t'));
-        let there = there.map(|(id, name)| (name, id)).collect::<BTreeMap<_, _>>();
-        let prunes = [format!("remote.{remote}.prune"), "fetch.prune".to_string()]
-            .iter()
-            .find_map(|key| git.line(&["config", "--type=bool", "--get", key]).ok())
-            .is_some_and(|value| value == "true");
-        let (mut risky, mut get) = (Vec::new(), Vec::new());
-        for (id, name) in &here {
-            let Some(source) = rule.source(name) else {
-                continue;
-            };
-            match there.get(source.as_str()) {
-                Some(new) if new == id => {}
-                Some(_) if rule.force => {
-                    risky.push(*name);
-                    get.push(source);
-                }
-                None if prunes => risky.push(*name),
-                _ => {}
-            }
-        }
-        if !get.is_empty() {
-            // Get the commits to compare with, and move nothing.
-            let quiet = ["--refmap=", "--no-tags", "--no-prune", "--no-write-fetch-head"];
-            let args = [&["fetch", "--progress", "--stdin"], &quiet[..], &[remote]].concat();
-            git.given(&get.join("\n")).work(&args, say)?;
-        }
-        let known = there.values().map(|id| format!("^{id}")).collect::<Vec<_>>().join("\n");
-        let has_own = |names: &[&str]| {
-            let which = format!("{}\n{known}", names.join("\n"));
-            let args = ["rev-list", "--max-count=1", "--ignore-missing", "--stdin"];
-            git.given(&which).read(&args).map(|found| !found.is_empty())
-        };
-        // One question for all of them is enough most of the time.
-        if !risky.is_empty() && has_own(&risky)? {
-            for name in risky {
-                if has_own(&[name])? {
-                    lost.insert(name.strip_prefix(HEADS).unwrap_or(name).to_string());
-                }
+    let mut lost = Vec::new();
+    for (sign, here, (_, name)) in news {
+        let goes = ["+ ", "- ", "t "].contains(&sign);
+        if goes && !theirs.iter().any(|start| name.starts_with(start)) {
+            let own = ["rev-list", "--max-count=1", "--ignore-missing", "--stdin"];
+            if !git.given(&format!("{here}{there}")).read(&own)?.is_empty() {
+                lost.push(name.strip_prefix("refs/heads/").unwrap_or(name).to_string());
             }
         }
     }

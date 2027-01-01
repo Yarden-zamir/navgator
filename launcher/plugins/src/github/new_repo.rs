@@ -10,7 +10,8 @@ use super::{
 use navgator_core::{
     item::Item,
     plugin::{
-        typed, Action, Field, FieldKind, Out, Outcome, Outlook, Reading, Step, Suggestion, Values,
+        typed, Action, Effect, Field, FieldKind, Out, Outcome, Outlook, Reading, Step, Suggestion,
+        Values,
     },
     problem::Problem,
 };
@@ -129,6 +130,9 @@ pub fn make(api: &Api, values: &Values, out: &Out<Step>) -> Result<Outcome, Faul
         .select(id(&full));
     Ok(match value("clone") {
         "false" => outcome,
-        _ => outcome.then(hand_over(git::CLONE, git::ADDRESS, page(&full))),
+        _ => {
+            let clone = hand_over(git::CLONE, git::ADDRESS, page(&full));
+            outcome.then(Effect::Action(Box::new(clone)))
+        }
     })
 }
