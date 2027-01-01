@@ -102,7 +102,13 @@ impl Host {
         // In this order, the first list already says that more is on its way.
         host.refresh(&[]);
         host.rebuild();
-        host.forget_private();
+        let quiet = Arc::clone(&host);
+        host.world.spawn(
+            false,
+            Box::new(move || {
+                quiet.or_tell(quiet.forget_private());
+            }),
+        );
         host
     }
 
@@ -386,4 +392,4 @@ fn cache_name(folder: &str, text: &str) -> String {
 }
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;

@@ -41,6 +41,9 @@ mod user_preview;
 pub mod words;
 pub mod world;
 
+#[cfg(test)]
+mod tests;
+
 /// This name, or the first of `name-2`, `name-3` and so on that is not taken.
 fn free_name(name: &str, taken: impl Fn(&str) -> bool) -> String {
     let mut all =

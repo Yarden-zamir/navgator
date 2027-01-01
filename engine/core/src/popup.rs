@@ -16,10 +16,13 @@ const ABOVE_THE_DOCK: f32 = 84.;
 const FOR_A_HIDDEN_DOCK: f32 = 160.;
 const FROM_AN_EDGE: f32 = 24.;
 
-const TIME: RangeInclusive<u32> = 50..=60_000;
-const SIZE: RangeInclusive<u32> = 50..=400;
-const OFFSET: RangeInclusive<u32> = 0..=2_000;
-const MOST: RangeInclusive<u32> = 1..=12;
+/// The numbers of a [`Style`], how far one step of each goes, and its limits.
+const NUMBERS: [(&str, u32, RangeInclusive<u32>); 4] = [
+    ("duration", 250, 50..=60_000),
+    ("size", 25, 50..=400),
+    ("offset", 10, 0..=2_000),
+    ("most", 1, 1..=12),
+];
 
 /// A look of its own, beside those of the themes. dockctl has the same names.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -175,38 +178,24 @@ impl Style {
         }
         let ours = |(key, _): &(String, Value)| FIRST.iter().chain(&LAST).any(|own| own == key);
         let (style, rest) = keys.clone().into_iter().partition::<Map<_, _>, _>(ours);
+        let numbers = NUMBERS.map(|(name, _, limits)| (name, style.get(name).cloned(), limits));
         let style = serde_json::from_value::<Self>(Value::Object(style));
         let style = style.map_err(|error| bad(error.to_string()))?;
-        style.check().map_err(bad)?;
-        Ok((style, Value::Object(rest)))
-    }
-
-    /// What is out of its limits, in words.
-    fn check(&self) -> Result<(), String> {
-        let offset = self.offset.unwrap_or(*OFFSET.start());
-        let all = [
-            ("duration", self.duration, TIME),
-            ("size", self.size, SIZE),
-            ("offset", offset, OFFSET),
-            ("most", self.most, MOST),
-        ];
-        for (name, value, limits) in all {
-            if !limits.contains(&value) {
+        for (name, value, limits) in numbers {
+            let value = value.and_then(|value| value.as_u64());
+            if let Some(value) = value.filter(|value| !limits.contains(&(*value as u32))) {
                 let (least, most) = (limits.start(), limits.end());
-                return Err(format!("{name} is {value}, and can be from {least} to {most}"));
+                return Err(bad(format!("{name} is {value}, and can be from {least} to {most}")));
             }
         }
-        Ok(())
+        Ok((style, Value::Object(rest)))
     }
 
     /// The schema of a plugin with the keys of its popup. The first one of the
     /// plugin, which turns it on, stays the first.
     pub(crate) fn join(mut schema: Value) -> Value {
         let mut own = json!(schemars::schema_for!(Self));
-        // How far one step of a number goes.
-        for (name, step, limits) in
-            [("duration", 250, TIME), ("size", 25, SIZE), ("offset", 10, OFFSET), ("most", 1, MOST)]
-        {
+        for (name, step, limits) in NUMBERS {
             let field = &mut own["properties"][name];
             field["step"] = json!(step);
             field["minimum"] = json!(limits.start());
@@ -373,90 +362,45 @@ impl Skin {
 mod tests {
     use super::*;
 
-    fn popup(text: &str) -> Popup {
-        Popup { text: text.to_string(), ..Popup::default() }
-    }
-
-    /// What is left of these words.
-    fn on(style: &Style, fit: usize, words: &str) -> String {
-        let mut board = Board::default();
-        for text in words.split(' ') {
-            board.add(popup(text), style, fit);
-        }
-        let shown = board.shown().iter();
-        shown.map(|(one, count)| format!("{}{count}", one.text)).collect::<Vec<_>>().join(" ")
-    }
-
-    // spec: docs/specs/popup.md#2,11,13
+    // spec: docs/specs/popup.md#2,3,4,5,7,11,13
     #[test]
-    fn the_last_ones_stay_and_repeats_are_as_the_user_wants() {
-        let words = "ferry tide tide acorn reef lantern lantern";
-        let with = |most, repeats| Style { most, repeats, ..Style::default() };
-        let same = Style::default();
-        assert_eq!(on(&same, 9, words), "tide2 acorn1 reef1 lantern2");
-        assert_eq!(on(&with(2, Repeats::Once), 9, words), "reef1 lantern1");
-        assert_eq!(on(&with(3, Repeats::Each), 9, words), "reef1 lantern1 lantern1");
-        assert_eq!(on(&with(12, Repeats::Count), 2, words), "reef1 lantern2", "no more fit");
-        assert_eq!(on(&with(12, Repeats::Count), 0, words), "lantern2", "one always shows");
-    }
-
-    // spec: docs/specs/popup.md#3
-    #[test]
-    fn a_note_stands_alone() {
-        let (mut board, style) = (Board::default(), Style::default());
-        let shown = |board: &Board| match board.shown() {
-            [(one, _)] => one.text.clone(),
-            all => panic!("one, and not {}", all.len()),
+    fn a_popup_is_as_the_user_wants_it() {
+        let popup = |text: &str| {
+            let note = text == "moored";
+            Popup { signs: Vec::new(), text: text.to_string(), note }
         };
-        board.add(popup("tide"), &style, 9);
-        board.add(Popup { note: true, ..popup("moored") }, &style, 9);
-        assert_eq!(shown(&board), "moored");
-        board.add(popup("ferry"), &style, 9);
-        assert_eq!(shown(&board), "ferry");
-        board.clear();
-        assert!(board.style().is_none());
-    }
-
-    // spec: docs/specs/popup.md#7
-    #[test]
-    fn what_it_says_is_in_no_log() {
-        let secret = Popup { signs: vec!["reef".to_string()], ..popup("lantern") };
-        let said = format!("{:?} {secret:#?}", Ask::Sample(vec![secret.clone()]));
-        assert_eq!(said, "Sample([Popup]) Popup");
-    }
-
-    // spec: docs/specs/popup.md#5
-    #[test]
-    fn each_look_is_easy_to_read() {
+        for (most, repeats, fit, words, shows) in [
+            (4, Repeats::Count, 9, "ferry tide tide acorn reef reef", "ferry1 tide2 acorn1 reef2"),
+            (2, Repeats::Once, 9, "tide acorn reef reef", "acorn1 reef1"),
+            (3, Repeats::Each, 9, "acorn acorn reef reef", "acorn1 reef1 reef1"),
+            (12, Repeats::Count, 2, "tide acorn reef", "acorn1 reef1"),
+            (12, Repeats::Count, 0, "tide reef reef", "reef2"),
+            // A note stands alone.
+            (4, Repeats::Count, 9, "tide moored", "moored1"),
+            (4, Repeats::Count, 9, "moored tide acorn", "tide1 acorn1"),
+        ] {
+            let style = Style { most, repeats, ..Style::default() };
+            let mut board = Board::default();
+            words.split(' ').for_each(|text| board.add(popup(text), &style, fit));
+            let shown = board.shown().iter().map(|(one, count)| format!("{}{count}", one.text));
+            assert_eq!(shown.collect::<Vec<_>>().join(" "), shows);
+            assert_eq!(board.style(), Some(&style));
+            board.clear();
+            assert!(board.style().is_none());
+        }
+        for (place, offset, dock, room) in [
+            (Place::Bottom, None, 90., (24., 84.)),
+            (Place::Bottom, None, 0., (24., 160.)),
+            (Place::TopLeft, None, 0., (24., 24.)),
+            (Place::BottomRight, Some(7), 0., (7., 7.)),
+        ] {
+            let style = Style { place, offset, ..Style::default() };
+            assert_eq!(style.offsets(dock), room, "{place:?}");
+        }
         for skin in [Named::GlassPill, Named::NeoBrutalist].map(Skin::of) {
             assert!(skin.ink.contrast(skin.fill) >= 4.5, "{skin:?}");
             assert!(skin.cap_ink.contrast(skin.cap) >= 4.5, "{skin:?}");
         }
-    }
-
-    // spec: docs/specs/popup.md#12
-    #[test]
-    fn a_number_out_of_its_limits_is_named() {
-        assert_eq!(Style::default().check(), Ok(()));
-        for (name, style) in [
-            ("size", json!({ "size": 401 })),
-            ("size", json!({ "size": 49 })),
-            ("most", json!({ "most": 0 })),
-            ("offset", json!({ "offset": 2001 })),
-            ("duration", json!({ "duration": 5 })),
-        ] {
-            let style = serde_json::from_value::<Style>(style).expect("numbers");
-            assert!(style.check().expect_err("too much").starts_with(name));
-        }
-    }
-
-    // spec: docs/specs/popup.md#4
-    #[test]
-    fn without_a_distance_there_is_room_above_the_dock() {
-        let at = |place, offset| Style { place, offset, ..Style::default() };
-        assert_eq!(at(Place::Bottom, None).offsets(90.), (24., 84.));
-        assert_eq!(at(Place::Bottom, None).offsets(0.), (24., 160.), "the Dock is hidden");
-        assert_eq!(at(Place::TopLeft, None).offsets(0.), (24., 24.));
-        assert_eq!(at(Place::BottomRight, Some(7)).offsets(0.), (7., 7.));
+        assert_eq!(format!("{:?}", Ask::Show(popup("tide"))), "Show(Popup)", "it is in no log");
     }
 }

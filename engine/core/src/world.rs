@@ -132,13 +132,3 @@ pub trait World: Send + Sync + 'static {
         self.inner().map_or_else(|| path.to_string(), |inner| inner.show_path(path))
     }
 }
-
-#[cfg(test)]
-mod tests {
-    /// Another number would lose what the cache has.
-    #[test]
-    fn a_name_in_the_cache_stays() {
-        let [empty, one] = ["", "a"].map(super::hash);
-        assert_eq!((empty, one), (0xcbf2_9ce4_8422_2325, 0xaf63_dc4c_8601_ec8c));
-    }
-}

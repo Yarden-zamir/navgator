@@ -18,6 +18,6 @@ Tags, notes, names, hidden items, the time of the last use: small things that no
 6. Only the user can read the files of navgator that hold their data. Each folder and file in the cache and beside the notes is closed by itself, also when someone opens the one above.
 7. A file is written beside the old one and then takes its place. Half a file never counts.
 8. A tag of the user joins the tags of the source, and each of several items keeps its own.
-9. What a private plugin (`Info::private`) brings is only in its own store. The cache has no list of it and no preview, also not one that another plugin made of it. What an older version wrote there goes at the start.
-10. When a private item is gone, nothing says when it was used. A tag or a note of the user stays, as for every item. One of a search that the user only opened is not copied into `kept.json`.
+9. What a private plugin (`Info::private`) brings is only in its own store. The cache has no list of it and no preview, also not one that another plugin made of it.
+10. When a private item is gone, nothing says when it was used. A tag or a note of the user stays, as for every item. One of a search is copied into `kept.json` only for what the user said about it, and goes from there at the next start when they took that back. While nobody can read what they said, it stays.
 11. A script for a terminal removes itself when it starts. One that no terminal opened goes after ten minutes, or at the next start, and never sooner: macOS can ask the user first.

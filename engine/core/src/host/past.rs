@@ -5,9 +5,10 @@
 
 use super::Host;
 use crate::{
+    catalog::Mark,
     config::{
         change::{self, with_value, Now, Texts},
-        Arrangement, Config,
+        Config,
     },
     edit,
     item::ItemId,
@@ -23,15 +24,33 @@ const MOST: usize = 100;
 
 pub(super) enum Change {
     Config(Texts),
-    /// The user hides an item or shows it again.
-    Hidden(ItemId, Turn<Option<bool>>),
-    /// The rows of previews of one item.
-    Rows(ItemId, Turn<Option<Arrangement>>),
+    /// What the user said about an item.
+    Said(Box<Turn>),
 }
 
-pub(super) struct Turn<T> {
-    pub before: T,
-    pub after: T,
+/// Takes a change back, or with `true` does it once more.
+type Turn = dyn Fn(&Arc<Host>, bool) -> Result<(), Problem> + Send;
+
+impl Change {
+    /// `of` is what changed in the mark of this item.
+    pub(super) fn said<T: Clone + PartialEq + Send + 'static>(
+        id: &ItemId,
+        (before, after): (T, T),
+        of: fn(&mut Mark) -> &mut T,
+    ) -> Self {
+        let id = id.clone();
+        Self::Said(Box::new(move |host, again| {
+            let mut mark = host.marked(&id);
+            let now = of(&mut mark);
+            // Something else than both came from somebody else, and that stays.
+            if *now != before && *now != after {
+                return Err(Problem::new("This item changed since then")
+                    .because("What was said about it last stays."));
+            }
+            let to = if again { &after } else { &before };
+            host.mark(&id, |mark| of(mark).clone_from(to))
+        }))
+    }
 }
 
 struct Step {
@@ -121,7 +140,7 @@ impl Host {
     ) -> Result<(), Problem> {
         let before = self.marked(id).hidden;
         self.mark(id, |mark| mark.hidden = after)?;
-        self.did(what, vec![Change::Hidden(id.clone(), Turn { before, after })])
+        self.did(what, vec![Change::said(id, (before, after), |mark| &mut mark.hidden)])
     }
 
     /// What the last change was.
@@ -156,26 +175,7 @@ impl Host {
                 let (from, to) = if again { (before, after) } else { (after, before) };
                 change::rewrite(&*self.world, |now| edit::undo(to, from, now)).map(|_| ())
             }
-            Change::Hidden(id, turn) => {
-                let to = turn.to(again, &self.marked(id).hidden)?;
-                self.mark(id, |mark| mark.hidden = to)
-            }
-            Change::Rows(id, turn) => {
-                let to = turn.to(again, &self.marked(id).previews)?;
-                self.mark(id, |mark| mark.previews = to)
-            }
+            Change::Said(turn) => turn(self, again),
         }
-    }
-}
-
-impl<T: Clone + PartialEq> Turn<T> {
-    /// What it is after the step. Something else than both came from somebody
-    /// else, and that stays.
-    fn to(&self, again: bool, now: &T) -> Result<T, Problem> {
-        if *now != self.before && *now != self.after {
-            return Err(Problem::new("This item changed since then")
-                .because("What was said about it last stays."));
-        }
-        Ok(if again { &self.after } else { &self.before }.clone())
     }
 }

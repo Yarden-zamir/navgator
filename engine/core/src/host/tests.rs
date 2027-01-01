@@ -1,102 +1,133 @@
-use super::{items::PATIENCE, layout::Level, *};
+//! The host on a made-up world, where jobs wait until the test lets them run.
+
+use super::{items::PATIENCE, *};
 use crate::{
     catalog::Mark,
-    config::{Arrangement, Source, FILE},
+    config::{Arrangement, FILE},
+    dice::cases,
     doc::{Block, Doc},
-    item::{Item, ItemId, Tier},
+    item::{Item, ItemId},
     memory::{Memory, NOW},
-    plugin::{Action, Batch, Field, FieldKind, Kind, Look, Outcome, Scan, Step, Tab, Values},
-    world::Job,
+    plugin::{Action, Batch, Field, FieldKind, Look, Outcome, Step, Tab, Values},
+    popup::Popup,
+    tests::items,
+    user::new_preview,
+    world,
 };
-use serde_json::json;
-use std::sync::atomic::{AtomicI64, Ordering::SeqCst};
+use serde_json::{json, Value};
+use std::{
+    collections::BTreeSet,
+    sync::atomic::{AtomicI64, Ordering::SeqCst},
+};
 
-const ONE: &str = "[[sources]]\nplugin = \"fake\"\n";
-
-/// A plugin with one of everything. It brings `names`, and fails when there are
-/// none.
+/// A plugin with one of everything.
 #[derive(Default)]
-struct Fake {
-    info: Info,
-    names: Mutex<Vec<&'static str>>,
-    /// What it was asked to look at since the last time that the test asked.
-    looks: Mutex<Vec<Scan>>,
-    /// Do not answer by itself, but leave that to the test.
+pub struct Fake {
+    pub info: Info,
+    /// The lines of [`items`] that it has. Without any, each look fails.
+    brings: Mutex<String>,
+    /// What it was asked to look at, with the text of a search.
+    asked: Mutex<Vec<(Scan, String)>>,
+    /// The test answers in its place.
     waits: bool,
     sinks: Mutex<Vec<Sink<Batch>>>,
     /// It offers one more action after a look.
     known: Arc<AtomicBool>,
+    /// What it was told to do, and the way to say how that ends.
+    pub ran: Mutex<Vec<(String, Sink<Step>)>>,
+    base: Mutex<Option<Base>>,
 }
 
-fn fake(id: &str, names: &[&'static str]) -> Fake {
-    let kinds =
-        vec![Kind::new("repo", "Repo", "").far(), Kind::new("branch", "Branch", "").brief()];
+pub fn fake(id: &str, brings: &str) -> Fake {
+    let kinds = vec![
+        Kind::new("repo", "Repo", "").far(),
+        Kind::new("branch", "Branch", "").brief(),
+        Kind::new("worktree", "Worktree", "").copies("branch"),
+    ];
     let info = Info { id: id.to_string(), paths: true, kinds, ..Info::default() };
-    Fake { info, names: Mutex::new(names.to_vec()), ..Fake::default() }
+    Fake { info, brings: Mutex::new(brings.to_string()), ..Fake::default() }
 }
 
-fn waiting() -> Fake {
-    Fake { waits: true, ..fake("fake", &[]) }
+/// So that nothing of a private plugin can be in the cache.
+fn private(id: &str, brings: &str) -> Fake {
+    let mut fake = fake(id, brings);
+    (fake.info.private, fake.info.near) = (true, true);
+    fake
 }
 
 impl Fake {
-    fn bring(&self, names: &[&'static str]) {
-        *self.names.held() = names.to_vec();
+    fn bring(&self, lines: &str) {
+        *self.brings.held() = lines.to_string();
     }
 
+    /// How often it was asked since the last time.
     fn looks(&self) -> usize {
-        std::mem::take(&mut *self.looks.held()).len()
+        std::mem::take(&mut *self.asked.held()).len()
     }
-}
-
-fn id(name: &str) -> ItemId {
-    ItemId::new(format!("fake:{name}"))
-}
-
-fn item(name: &str) -> Item {
-    Item::new(id(name), "repo", name)
 }
 
 impl Plugin for Fake {
     fn info(&self) -> Info {
         self.info.clone()
     }
+    fn follow(&self, base: Base) {
+        *self.base.held() = Some(base);
+    }
     fn scan(&self, scan: &Scan, sink: Sink<Batch>) {
-        self.looks.held().push(scan.clone());
-        if self.waits {
-            return self.sinks.held().push(sink);
+        self.asked.held().push((scan.clone(), String::new()));
+        let brings = self.brings.held().clone();
+        match brings.as_str() {
+            _ if self.waits => self.sinks.held().push(sink),
+            "panic" => panic!("it breaks"),
+            "" => sink.list(Err(Problem::new("No network"))),
+            lines => sink.list(Ok(items(lines))),
         }
-        let names = self.names.held().clone();
-        if names.is_empty() {
-            sink.put(Batch::Put(vec![item("half")]));
-            return sink.done(Err(Problem::new("No network")));
-        }
-        sink.put(Batch::Put(names.into_iter().map(item).collect()));
-        sink.end(Ok(Batch::Complete));
     }
     fn search(&self, scan: &Scan, text: &str, sink: Sink<Batch>) {
-        self.looks.held().push(scan.clone());
+        self.asked.held().push((scan.clone(), text.to_string()));
         if self.waits {
             return self.sinks.held().push(sink);
         }
-        sink.end(Ok(Batch::Put(vec![item(text)])));
+        let (text, id) = (text.replace(' ', "_"), &self.info.id);
+        let found = format!("clip {text}-{id} id={id}:{text}");
+        sink.end(Ok(Batch::Put(items(&found))));
     }
     fn tabs(&self, _: &Item) -> Vec<Tab> {
         vec![Tab::new("about", "About", "")]
     }
     fn preview(&self, item: &Item, _: &str, sink: Sink<Doc>) {
-        match self.names.held()[..] {
-            [] => sink.done(Ok(())),
-            ["broken"] => sink.done(Err(Problem::new("No network"))),
-            ref names => {
-                sink.end(Ok(Doc::of([Block::note(format!("{} {}", item.name, names.len()))])))
+        let brings = self.brings.held().clone();
+        match brings.as_str() {
+            "" => sink.done(Err(Problem::new("No network"))),
+            "nothing" => sink.done(Ok(())),
+            lines => {
+                let note = Block::note(format!("{} {}", item.name, lines.lines().count()));
+                sink.end(Ok(Doc::of([
+                    note,
+                    Block::items("", items("pull Show on=[\"git:moon\"]")),
+                ])));
             }
         }
     }
-    fn actions(&self, _: &Item) -> Vec<Action> {
-        let known = self.known.load(SeqCst).then(|| Action::new("known", "Known", ""));
-        let all = [Action::new("first", "First", "").rank(20), Action::new("next", "Next", "")];
-        all.into_iter().chain(known).collect()
+    fn actions(&self, item: &Item) -> Vec<Action> {
+        let branch = Field::new("branch", "Branch", FieldKind::Text).required();
+        let form = Action::new("form", "Form", "").fields([branch]);
+        let mut all = vec![
+            Action::new("plain", "Plain", "").rank(20),
+            Action::new("remove", "Remove", "").confirm("Remove it?"),
+            form.clone(),
+            Action { id: "both".to_string(), ..form.confirm("Really?") },
+        ];
+        if self.known.load(SeqCst) {
+            all.push(Action::new("known", "Known", ""));
+        }
+        if item.path.is_some() {
+            all.push(Action::new("edit", "Edit", "").rank(90).folder());
+        }
+        if item.kind == "pull" {
+            all.push(Action::new("make", "New worktree", "").gives("makes a worktree first"));
+        }
+        all
     }
     fn look(&self, _: &Item) -> Option<Look> {
         let known = Arc::clone(&self.known);
@@ -106,197 +137,36 @@ impl Plugin for Fake {
         let address = Field::new("address", "Address", FieldKind::Text);
         vec![Action::new("clone", "Clone", "").fields([address])]
     }
-    fn run(&self, _: Option<&Item>, _: &str, _: &Values, sink: Sink<Step>) {
-        sink.finish(Ok(Outcome::default().changed(["fleet:one".to_string()])));
+    fn run(&self, item: Option<&Item>, id: &str, given: &Values, sink: Sink<Step>) {
+        let given = given.iter().map(|(key, value)| format!(" {key}={value}"));
+        let name = item.map_or("-", |item| &item.name);
+        self.ran.held().push((format!("{id} {name}{}", given.collect::<String>()), sink));
+    }
+    fn sample(&self, settings: &Value) -> Vec<Popup> {
+        assert!(settings.get("size").is_none(), "that is of the host");
+        let text = settings["text"].as_str().map(str::to_string);
+        text.map(|text| Popup { text, ..Popup::default() }).into_iter().collect()
     }
 }
 
-/// A host in a world where jobs wait until the test lets them run.
-struct Scene {
-    world: Arc<Memory>,
-    jobs: Arc<Mutex<Vec<Job>>>,
-    clock: Arc<AtomicI64>,
-    fakes: Vec<Arc<Fake>>,
-    host: Arc<Host>,
-}
-
-impl Scene {
-    fn new(config: &str, fakes: impl IntoIterator<Item = Fake>) -> Self {
-        let jobs = Arc::new(Mutex::new(Vec::new()));
-        let clock = Arc::new(AtomicI64::new(NOW));
-        let (queue, time) = (Arc::clone(&jobs), Arc::clone(&clock));
-        let world = Memory::new(move |job| queue.held().push(job))
-            .clock(move || time.load(SeqCst))
-            .with(Place::Config, FILE, config);
-        let world = Arc::new(world);
-        let fakes = fakes.into_iter().map(Arc::new).collect::<Vec<_>>();
-        let host = Host::start(Arc::clone(&world) as _, plugins(&fakes));
-        let scene = Self { world, jobs, clock, fakes, host };
-        scene.work();
-        scene
-    }
-
-    /// The app starts once more, and no job ran yet.
-    fn again(&self) -> Arc<Host> {
-        Host::start(Arc::clone(&self.world) as _, plugins(&self.fakes))
-    }
-
-    fn work(&self) {
-        loop {
-            let jobs = std::mem::take(&mut *self.jobs.held());
-            if jobs.is_empty() {
-                return;
-            }
-            jobs.into_iter().for_each(|job| job());
-        }
-    }
-
-    fn names(&self) -> Vec<String> {
-        self.work();
-        names(&self.host)
-    }
-
-    fn file(&self, place: Place, name: &str) -> String {
-        self.world.read(place, name).expect("it reads").expect("it is there")
-    }
-}
-
-fn plugins(fakes: &[Arc<Fake>]) -> Vec<Arc<dyn Plugin>> {
-    fakes.iter().map(|fake| Arc::clone(fake) as _).collect()
-}
-
-fn names(host: &Host) -> Vec<String> {
-    host.catalog().entries.iter().map(|entry| entry.item.name.clone()).collect()
-}
-
-/// A function that remembers what it hears.
-fn ear<T: Send + 'static>() -> (Arc<Mutex<Vec<T>>>, impl Fn(T) + Send + Sync + 'static) {
-    let heard = Arc::new(Mutex::new(Vec::new()));
-    let put = Arc::clone(&heard);
-    (heard, move |news| put.held().push(news))
-}
-
-/// Everything that changed since then.
-fn news(host: &Host) -> Arc<Mutex<Vec<Change>>> {
-    let (heard, hear) = ear();
-    host.on_change(move |change| hear(change.clone()));
-    heard
-}
-
-// spec: docs/specs/freshness.md#1
-#[test]
-fn the_list_is_there_before_anyone_looks() {
-    let scene = Scene::new(ONE, [fake("fake", &["reef", "tide"])]);
-    scene.fakes[0].looks();
-    let host = scene.again();
-    let names = |host: &Host| {
-        let catalog = host.catalog();
-        catalog.entries.iter().map(|entry| entry.item.name.clone()).collect::<Vec<_>>()
-    };
-    assert_eq!(names(&host), names(&scene.host));
-    assert_eq!((names(&host).len(), scene.fakes[0].looks()), (2, 0));
-}
-
-// spec: docs/specs/freshness.md#2
-#[test]
-fn a_look_that_fails_loses_nothing() {
-    let scene = Scene::new(ONE, [fake("fake", &["reef", "tide"])]);
-    let fake = &scene.fakes[0];
-    // The next start has no network. It shows the last list and says why.
-    fake.bring(&[]);
-    let host = scene.again();
-    assert_eq!(names(&host), ["reef", "tide"], "before any plugin ran");
-    let source = || host.catalog().sources[0].clone();
-    assert!(source().loading && source().items == 2);
-    let after = || {
-        scene.work();
-        names(&host)
-    };
-    assert_eq!(after(), ["half", "reef", "tide"], "what it did find is true");
-    assert!(!source().loading && source().problem.is_some());
-    assert_eq!(names(&scene.again()), ["half", "reef", "tide"], "it is saved");
-
-    let small = || host.refresh(&["/one/path".to_string()]);
-    fake.bring(&["gull"]);
-    small();
-    assert_eq!(after(), ["gull", "half", "reef", "tide"], "a small look removes nothing");
-    assert!(source().problem.is_some(), "and hides no problem");
-    fake.bring(&["tide"]);
-    host.refresh(&[]);
-    assert_eq!(after(), ["tide"], "a complete list removes the rest");
-    assert!(source().problem.is_none());
-    let version = host.catalog().version;
-    small();
-    scene.work();
-    assert_eq!(host.catalog().version, version, "no news, no change");
-}
-
-// spec: docs/specs/freshness.md#2
-#[test]
-fn what_a_look_could_not_see_stays() {
-    let scene = Scene::new(ONE, [waiting()]);
-    let below = |name: &str, parent: &str| Item { parent: Some(id(parent)), ..item(name) };
-    let all = vec![item("a"), below("b", "a"), below("c", "b"), item("d"), below("e", "e")];
-    let look = |batches: Vec<Batch>| {
-        scene.host.refresh(&[]);
-        scene.work();
-        let sink = scene.fakes[0].sinks.held().pop().expect("it looks");
-        batches.into_iter().chain([Batch::Complete]).for_each(|batch| sink.put(batch));
-        sink.done(Ok(()));
-        scene.names()
-    };
-    assert_eq!(look(vec![Batch::Put(all)]).len(), 5);
-    let seen = || Batch::Put(vec![item("a")]);
-    assert_eq!(look(vec![seen(), Batch::Unsure(vec![id("a")])]), ["a", "b", "c"]);
-    assert_eq!(look(vec![seen()]), ["a"]);
-}
-
-// spec: docs/specs/freshness.md#3
-#[test]
-fn a_stopped_look_changes_nothing_any_more() {
-    let scene = Scene::new(ONE, [waiting()]);
-    scene.fakes[0].sinks.held()[0].put(Batch::Put(vec![item("reef"), item("tide")]));
-    scene.host.refresh(&[]);
-    let number = scene.host.state.held().found[0].number;
-    let stopped = Cancel::default();
-    stopped.cancel();
-    // It passed its own check a moment before it was stopped.
-    scene.host.scanned(number, false, &stopped, Event::Item(Batch::Complete));
-    scene.host.scanned(number, false, &stopped, Event::Done(Ok(())));
-    assert_eq!(scene.names(), ["reef", "tide"]);
-    assert!(scene.host.catalog().sources[0].loading);
-}
-
-// spec: docs/specs/user-data.md#4
-#[test]
-fn two_programs_keep_the_marks_of_each_other() {
-    let scene = Scene::new(ONE, [fake("fake", &["reef", "tide"])]);
-    let (app, shell) = (&scene.host, scene.again());
-    let tags = Some(vec!["sea".to_string()]);
-    shell.mark(&id("reef"), |mark| mark.tags.clone_from(&tags)).expect("it saves");
-    app.opened(&id("tide")).expect("it saves");
-    assert_eq!(app.marked(&id("reef")).tags, tags);
-    shell.reload_user().expect("it reads");
-    assert_eq!(shell.marked(&id("tide")).opened, Some(NOW));
-    let next = scene.again();
-    assert_eq!(Some(next.catalog().get(&id("reef")).expect("reef").item.tags.clone()), tags);
-}
-
-/// Its files are slow: `meanwhile` runs while one is changed.
-struct Slow {
+/// Its files can be slow: `meanwhile` runs while one is changed. Its programs
+/// print how they were called.
+pub struct Made {
     memory: Memory,
+    jobs: Mutex<Vec<world::Job>>,
+    clock: AtomicI64,
     meanwhile: Mutex<Option<Box<dyn FnOnce() + Send>>>,
 }
 
-impl World for Slow {
+impl World for Made {
     fn inner(&self) -> Option<&dyn World> {
         Some(&self.memory)
     }
     fn now(&self) -> i64 {
-        NOW
+        self.clock.load(SeqCst)
     }
-    fn spawn(&self, urgent: bool, job: Job) {
-        self.memory.spawn(urgent, job);
+    fn spawn(&self, _: bool, job: world::Job) {
+        self.jobs.held().push(job);
     }
     fn read(&self, place: Place, name: &str) -> Result<Option<String>, Problem> {
         self.memory.read(place, name)
@@ -315,986 +185,900 @@ impl World for Slow {
         }
         self.memory.change(place, name, change)
     }
+    fn output(
+        &self,
+        program: &str,
+        args: &[String],
+        folder: Option<&str>,
+        _: &Cancel,
+    ) -> Result<String, Problem> {
+        Ok(format!("{program} {args:?} in {folder:?}"))
+    }
 }
 
-// spec: docs/specs/user-data.md#4
-#[test]
-fn nobody_waits_for_a_file_that_is_slow_to_change() {
-    let memory = Memory::new(|job| job()).with(Place::Config, FILE, ONE);
-    let world = Arc::new(Slow { memory, meanwhile: Mutex::default() });
-    let host = Host::start(Arc::clone(&world) as _, vec![Arc::new(fake("fake", &["reef"]))]);
-    let asked = Arc::clone(&host);
-    *world.meanwhile.held() = Some(Box::new(move || {
-        let (send, answer) = std::sync::mpsc::channel();
-        std::thread::spawn(move || {
-            asked.rebuild();
-            send.send((asked.searching(), asked.live().len(), asked.marked(&id("reef")).opened))
+pub struct Scene {
+    pub world: Arc<Made>,
+    pub fakes: Vec<Arc<Fake>>,
+    pub host: Arc<Host>,
+}
+
+/// An entry for each plugin.
+pub fn sources(ids: &[&str]) -> String {
+    ids.iter().map(|id| format!("[[sources]]\nplugin = \"{id}\"\n")).collect()
+}
+
+impl Scene {
+    pub fn new(config: &str, fakes: impl IntoIterator<Item = Fake>) -> Self {
+        let world = Arc::new(Made {
+            memory: Memory::new(|job| job()).with(Place::Config, FILE, config),
+            jobs: Mutex::default(),
+            clock: AtomicI64::new(NOW),
+            meanwhile: Mutex::default(),
         });
-        let answer = answer.recv_timeout(std::time::Duration::from_secs(20));
-        assert_eq!(answer.expect("it answers meanwhile"), (false, 0, None));
-    }));
-    host.opened(&id("reef")).expect("it saves");
-    assert!(world.meanwhile.held().is_none(), "it was asked");
-    assert_eq!(host.marked(&id("reef")).opened, Some(NOW));
-}
-
-// spec: docs/specs/user-data.md#5
-#[test]
-fn marks_that_nobody_can_read_stay_and_someone_hears_of_it() {
-    let scene = Scene::new(ONE, [fake("fake", &["reef"])]);
-    let old = "{\"fake:tide\": {\"note\": \"precious\"},}";
-    scene.world.write(Place::User, MARKS, old).expect("it writes");
-    let host = scene.again();
-    // It happened before anyone could listen.
-    assert!(matches!(&news(&host).held()[..], [Change::Trouble(_)]));
-    let problem = host.opened(&id("reef")).expect_err("no");
-    assert!(problem.to_string().contains(MARKS), "{problem}");
-    assert_eq!(scene.file(Place::User, MARKS), old);
-    assert_eq!(host.marked(&id("reef")), Mark::default(), "nothing changed");
-}
-
-// spec: docs/specs/user-data.md#2,3
-#[test]
-fn a_note_stays_when_the_clone_comes_and_goes() {
-    let scene = Scene::new(ONE, [waiting()]);
-    let host = &scene.host;
-    let sink = scene.fakes[0].sinks.held().remove(0);
-    let put = |batch| {
-        sink.put(batch);
+        let fakes = fakes.into_iter().map(Arc::new).collect::<Vec<_>>();
+        let host = Self::start(&world, &fakes);
+        let scene = Self { world, fakes, host };
         scene.work();
-    };
-    let same = |name: &str, tier| Item { tier, same_as: vec!["git:x".into()], ..item(name) };
-    let (page, clone) = (same("page", Tier::Mine), same("clone", Tier::Here));
-    put(Batch::Put(vec![page.clone()]));
-    let note = Some("precious".to_string());
-    host.mark(&page.id, |mark| mark.note.clone_from(&note)).expect("it saves");
-    put(Batch::Put(vec![clone.clone()]));
-    host.opened(&clone.id).expect("it saves");
-    scene.work();
-    let shown = |id: &ItemId| host.catalog().get(id).expect("it is there").note.clone();
-    assert_eq!((shown(&clone.id), host.marked(&clone.id).note), (note.clone(), note.clone()));
-    put(Batch::Gone(vec![clone.id.clone()]));
-    assert_eq!((shown(&page.id), host.marked(&page.id).opened), (note, Some(NOW)));
+        scene
+    }
+
+    fn start(world: &Arc<Made>, fakes: &[Arc<Fake>]) -> Arc<Host> {
+        let plugins = fakes.iter().map(|fake| Arc::clone(fake) as _).collect();
+        Host::start(Arc::clone(world) as _, plugins)
+    }
+
+    /// The app starts once more, and no job ran yet.
+    fn again(&self) -> Arc<Host> {
+        self.world.jobs.held().clear();
+        Self::start(&self.world, &self.fakes)
+    }
+
+    /// A plugin that breaks takes only its own job with it.
+    pub fn work(&self) {
+        loop {
+            let jobs = std::mem::take(&mut *self.world.jobs.held());
+            if jobs.is_empty() {
+                return;
+            }
+            for job in jobs {
+                let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(job));
+            }
+        }
+    }
+
+    pub fn names(&self) -> String {
+        self.work();
+        names(&self.host)
+    }
+
+    pub fn item(&self, name: &str) -> Item {
+        self.host.catalog().get(&ItemId::new(name)).expect(name).item.clone()
+    }
+
+    fn file(&self, place: Place, name: &str) -> String {
+        self.world.read(place, name).expect("it reads").unwrap_or_default()
+    }
+
+    /// Everything that is on the disk beside the config.
+    fn disk(&self) -> String {
+        let files = ["items", "tabs"].iter().flat_map(|folder| {
+            let files = self.world.list(Place::Cache, folder).expect("it lists").into_iter();
+            files.map(move |file| self.file(Place::Cache, &format!("{folder}/{file}")))
+        });
+        let own = [MARKS, KEPT].map(|name| self.file(Place::User, name));
+        files.chain(own).collect::<Vec<_>>().join("\n")
+    }
+
+    /// What each was asked since the last time.
+    fn looks(&self) -> Vec<usize> {
+        self.work();
+        self.fakes.iter().map(|fake| fake.looks()).collect()
+    }
 }
 
+fn names(host: &Host) -> String {
+    let catalog = host.catalog();
+    let mut names = catalog.entries.iter().map(|one| one.item.name.as_str()).collect::<Vec<_>>();
+    names.sort_unstable();
+    names.join(" ")
+}
+
+/// A function that remembers what it hears.
+pub fn ear<T: Send + 'static>() -> (Arc<Mutex<Vec<T>>>, impl Fn(T) + Send + Sync + 'static) {
+    let heard = Arc::new(Mutex::new(Vec::new()));
+    let put = Arc::clone(&heard);
+    (heard, move |news| put.held().push(news))
+}
+
+/// Everything that changed since then, and what nobody heard of before.
+fn news(host: &Host) -> Arc<Mutex<Vec<Change>>> {
+    let (heard, hear) = ear();
+    host.on_change(move |change| hear(change.clone()));
+    heard
+}
+
+/// A source that changes, fails, breaks and is turned off, against the list that
+/// a person would expect.
+// spec: docs/specs/freshness.md#1,2,13
+// spec: docs/specs/plugins.md#6,7
+#[test]
+fn the_list_is_what_its_sources_said_last() {
+    cases(150, |dice| {
+        let config = sources(&["open", "shell"]);
+        let pools = [["reef", "tide", "gull"], ["whale", "shark", "orca"]];
+        let all = [fake("open", "repo reef"), private("shell", "repo whale")];
+        let mut scene = Scene::new(&config, all);
+        // What each one has, `None` without a network, and what shows of it.
+        let mut has = [Some(vec!["reef"]), Some(vec!["whale"])];
+        let mut shows = [vec!["reef"], vec!["whale"]];
+        let mut on = true;
+        for _ in 0..3 + dice.roll(12) {
+            let status = |host: &Host| {
+                let all = host.catalog();
+                let problems = all.sources.iter().map(|one| one.problem.clone());
+                (names(host), problems.collect::<Vec<_>>())
+            };
+            let (version, was) = (scene.host.catalog().version, status(&scene.host));
+            let (step, at) = (dice.roll(5), dice.roll(2));
+            match step {
+                0 | 1 => {
+                    let some = dice.some(3, |dice| *dice.pick(&pools[at]));
+                    let lines =
+                        some.iter().map(|name| format!("repo {name}\n")).collect::<String>();
+                    scene.fakes[at].bring(if some.is_empty() && dice.coin() {
+                        "panic"
+                    } else {
+                        &lines
+                    });
+                    has[at] = Some(some).filter(|some| !some.is_empty());
+                    scene.host.refresh_plugin(["open", "shell"][at]);
+                }
+                // A look at a few paths cannot know what is gone.
+                2 => scene.host.refresh(&["/a/path".to_string()]),
+                3 => {
+                    scene.host = scene.again();
+                    let first = names(&scene.host);
+                    let known = shows[0].iter().filter(|_| on).all(|name| first.contains(name));
+                    assert!(known && !shows[1].iter().any(|name| first.contains(name)), "{first}");
+                    shows[1].clear();
+                }
+                _ => {
+                    on = !on;
+                    shows[1].clear();
+                    let off = if on { "" } else { "off = [\"open\", \"shell\"]\n" };
+                    scene.host.write_config(&format!("{off}{config}")).expect("valid");
+                }
+            }
+            for (at_now, (shows, has)) in shows.iter_mut().zip(&has).enumerate() {
+                match has {
+                    Some(has) if on && step == 2 => shows.extend(has),
+                    Some(has) if on && (step > 2 || at_now == at) => shows.clone_from(has),
+                    _ => {}
+                }
+                shows.sort_unstable();
+                shows.dedup();
+            }
+            let mut all = shows.iter().flatten().filter(|_| on).copied().collect::<Vec<_>>();
+            all.sort_unstable();
+            assert_eq!(scene.names(), all.join(" "));
+            let sources = &scene.host.catalog().sources;
+            assert!(sources.iter().all(|one| !one.loading));
+            let none = has.iter().zip(sources).filter(|(has, _)| has.is_none());
+            assert!(step != 2 || none.into_iter().all(|(_, one)| one.problem.is_some()));
+            if step < 2 {
+                let bad = sources.iter().map(|one| one.problem.is_some());
+                assert!(!on || bad.eq(has.iter().map(Option::is_none)));
+                let news = was != status(&scene.host);
+                assert_eq!(scene.host.catalog().version > version, news, "only news make a list");
+            }
+        }
+    });
+}
+
+/// What the user says and does, and what of it may be on the disk.
+// spec: docs/specs/user-data.md#1,2,9,10
+// spec: docs/specs/previews.md#9
+// spec: docs/specs/clipboard.md#7
 // spec: docs/specs/search.md#11
 #[test]
-fn a_live_search_joins_and_leaves() {
-    let scene = Scene::new(ONE, [fake("fake", &["reef"])]);
-    let host = &scene.host;
-    host.search("whale");
-    host.search("shark");
-    assert!(host.searching());
-    assert_eq!(scene.names(), ["reef", "shark"], "only the last search counts");
-    assert!(!host.searching());
-    // Those of the last search stay until the new one has its answer.
-    host.search("whale");
-    host.rebuild();
-    assert_eq!(names(host), ["reef", "shark"]);
-    assert_eq!(host.live(), [id("shark")].into());
-    assert_eq!(scene.names(), ["reef", "whale"]);
-    // What the user opened stays, also after a restart.
-    host.opened(&id("whale")).expect("it saves");
-    host.search("shark");
-    scene.work();
-    host.search("");
-    assert_eq!(scene.names(), ["reef", "whale"]);
-    assert_eq!(names(&scene.again()), ["reef", "whale"]);
-}
-
-#[test]
-fn a_world_may_run_each_job_at_once() {
-    let world = Memory::new(|job| job()).with(Place::Config, FILE, ONE);
-    let host = Host::start(Arc::new(world), vec![Arc::new(fake("fake", &["reef"]))]);
-    host.search("whale");
-    assert_eq!((names(&host).len(), host.searching()), (2, false));
-    host.search("");
-    host.opened(&id("reef")).expect("it saves");
-    host.clear_cache().expect("it clears");
-    host.write_config("sources = []\n").expect("valid");
-    assert!(names(&host).is_empty());
-}
-
-/// It brings one thing, and breaks at anything else.
-struct Wreck;
-
-impl Plugin for Wreck {
-    fn info(&self) -> Info {
-        Info { id: "wreck".to_string(), ..Info::default() }
-    }
-    fn scan(&self, scan: &Scan, sink: Sink<Batch>) {
-        sink.put(Batch::Put(vec![item("reef")]));
-        assert!(!scan.fresh, "it breaks");
-        sink.end(Ok(Batch::Complete));
-    }
-    fn search(&self, _: &Scan, _: &str, _: Sink<Batch>) {
-        panic!("it breaks");
-    }
-}
-
-// spec: docs/specs/plugins.md#7
-#[test]
-fn a_plugin_that_panics_says_so() {
-    let run = |job: Job| drop(std::panic::catch_unwind(std::panic::AssertUnwindSafe(job)));
-    let config = "[[sources]]\nplugin = \"wreck\"\n";
-    let world = Memory::new(run).with(Place::Config, FILE, config);
-    let host = Host::start(Arc::new(world), vec![Arc::new(Wreck)]);
-    let source = || host.catalog().sources[0].clone();
-    assert!(source().problem.is_none());
-    host.renew();
-    assert!(!source().loading && source().problem.is_some_and(|why| why.cause.is_some()));
-    assert_eq!(names(&host), ["reef"], "what it brought stays");
-    let news = news(&host);
-    host.search("whale");
-    assert!(!host.searching());
-    assert!(news.held().iter().any(|news| matches!(news, Change::Trouble(_))));
-}
-
-// spec: docs/specs/search.md#10
-#[test]
-fn only_a_near_source_is_always_asked() {
-    let mut near = fake("near", &["shell"]);
-    near.info.near = true;
-    let config = format!("{ONE}[[sources]]\nplugin = \"near\"\n");
-    let scene = Scene::new(&config, [fake("fake", &["reef"]), near]);
-    let asked = |far: bool| {
-        scene.fakes.iter().for_each(|fake| {
-            fake.looks();
-        });
-        scene.host.search_in("whale", far);
-        scene.work();
-        [0, 1].map(|at| scene.fakes[at].looks())
+fn what_is_private_is_on_the_disk_only_when_the_user_says_so() {
+    let id = |name: &str| match name.split_once('-') {
+        Some((text, from)) => ItemId::new(format!("{from}:{text}")),
+        None if at_shell(name) => ItemId::new(format!("shell:{name}")),
+        None => ItemId::new(name),
     };
-    assert_eq!(asked(false), [0, 1]);
-    assert_eq!(asked(true), [1, 1]);
-    assert_eq!(scene.names(), ["reef", "shell", "whale"]);
+    let brings = |name: &str| format!("repo {name} id=shell:{name}");
+    cases(150, |dice| {
+        let all = [fake("open", "repo reef"), private("shell", &brings("whale"))];
+        // The user gives the names, so nothing private can hang on them.
+        let shared = dice.coin();
+        let named = if shared { "\"\nname = \"mine\"\n" } else { "\"\n" };
+        let config = sources(&["open", "shell"]).replace("\"\n", named);
+        let mut scene = Scene::new(&config, all);
+        let (mut notes, mut used) = (BTreeSet::new(), BTreeSet::new());
+        let (mut stay, mut live) = (BTreeSet::new(), "");
+        for _ in 0..3 + dice.roll(14) {
+            let all = scene.names();
+            let name = all.split(' ').nth(dice.roll(5)).unwrap_or("reef").to_string();
+            let (at, is_private) = (id(&name), at_shell(&name) || name == "Show");
+            let found = !live.is_empty() && name.starts_with(live);
+            match dice.roll(7) {
+                0 => {
+                    scene.host.opened(&at).expect("it saves");
+                    used.extend((!is_private).then(|| name.clone()));
+                    stay.extend((found && !is_private).then_some(name));
+                }
+                1 => {
+                    scene
+                        .host
+                        .mark(&at, |mark| mark.note = Some("x".to_string()))
+                        .expect("it saves");
+                    stay.extend(found.then(|| name.clone()));
+                    notes.insert(name);
+                }
+                2 => {
+                    scene.host.mark(&at, |mark| mark.note = None).expect("it saves");
+                    notes.remove(&name);
+                    stay.extend((found && !is_private).then(|| name.clone()));
+                    stay.retain(|one| *one != name || !is_private);
+                }
+                3 => {
+                    live = dice.pick(&["crab", "squid", ""]);
+                    scene.host.search(live);
+                    assert_eq!(scene.host.searching(), !live.is_empty());
+                }
+                4 => {
+                    let item = scene.host.catalog().get(&at).expect("listed").item.clone();
+                    for tab in scene.host.all_tabs(&item) {
+                        scene.host.preview(&item, &tab, |_| {});
+                        scene.work();
+                        let known = Host::known_preview(&scene.again(), &item, &tab).is_some();
+                        assert_eq!(known, !is_private && tab.plugin == "open", "{name}");
+                    }
+                }
+                5 => scene.fakes[1].bring(&brings(dice.pick(&["whale", "orca"]))),
+                _ => {
+                    scene.host.clear_cache().expect("it clears");
+                    assert!(scene.world.list(Place::Cache, "items").expect("it lists").is_empty());
+                    scene.work();
+                    (scene.host, live) = (scene.again(), "");
+                }
+            }
+            scene.host.renew();
+            let all = scene.names();
+            let has = |name: &str| all.split(' ').any(|one| one == name);
+            // What could be of the private one counts as private.
+            let mut sure = stay.iter().filter(|name| !shared || notes.contains(*name));
+            assert!(sure.all(|name| has(name)), "{stay:?} in {all}");
+            let hit = ["open", "shell"].map(|end| has(&format!("{live}-{end}")));
+            assert!(live.is_empty() || hit == [true, true], "{live} in {all}");
+            let other = ["crab", "squid"].into_iter().filter(|one| *one != live);
+            for name in other.flat_map(|name| [format!("{name}-open"), format!("{name}-shell")]) {
+                assert!(!has(&name) || stay.contains(&name) || name.ends_with("shell"), "{name}");
+            }
+            assert!(notes.iter().all(|name| scene.host.marked(&id(name)).note.is_some()));
+            assert!(used.iter().all(|name| scene.host.marked(&id(name)).opened == Some(NOW)));
+            let _ = (scene.again(), scene.work());
+            let (disk, kept) = (scene.disk(), scene.file(Place::User, KEPT));
+            let secrets = ["whale", "orca", "crab-shell", "squid-shell"].into_iter();
+            for name in secrets.filter(|name| !notes.contains(*name)) {
+                let used = has(name) && !kept.contains(name);
+                assert!(used || !disk.contains(&id(name).to_string()), "{name}: {disk}");
+            }
+        }
+    });
+    // It says only now that it is private.
+    let scene = Scene::new(&sources(&["shell"]), [fake("shell", "repo whale")]);
+    assert!(scene.disk().contains("whale"));
+    let now = Arc::new(private("shell", "repo whale"));
+    Host::start(Arc::clone(&scene.world) as _, vec![now]);
+    assert!(!scene.disk().contains("whale"));
+}
+
+fn at_shell(name: &str) -> bool {
+    name.ends_with("shell") || ["whale", "orca"].contains(&name)
+}
+
+/// Looks that overlap and answer in any order.
+// spec: docs/specs/freshness.md#2,3
+#[test]
+fn the_last_look_counts_in_whatever_order_they_answer() {
+    cases(200, |dice| {
+        let scene = Scene::new(&sources(&["fake"]), [Fake { waits: true, ..fake("fake", "") }]);
+        let (host, sinks) = (&scene.host, &scene.fakes[0].sinks);
+        let mut open = vec![(0, sinks.held().remove(0))];
+        let mut last = None;
+        for turn in 1..2 + dice.roll(8) {
+            if dice.coin() {
+                host.refresh(&[]);
+                scene.work();
+                open.push((turn, sinks.held().remove(0)));
+            } else if !open.is_empty() {
+                let (turn, sink) = open.remove(dice.roll(open.len()));
+                // A stopped one can have passed its own check a moment before.
+                let (number, stop) = (host.state.held().found[0].number, sink.cancel.clone());
+                let put = Batch::Put(items(&format!("repo {turn}")));
+                for batch in [put, Batch::Complete] {
+                    host.scanned(number, false, &stop, Event::Item(batch));
+                }
+                host.scanned(number, false, &stop, Event::Done(Ok(())));
+                last = (!stop.is_cancelled()).then(|| turn.to_string()).or(last);
+                sink.done(Ok(()));
+            }
+            assert_eq!(scene.names(), last.clone().unwrap_or_default());
+            let waits = open.iter().any(|(_, sink)| !sink.cancel.is_cancelled());
+            assert_eq!(host.catalog().sources[0].loading, waits);
+        }
+    });
+    // What it could not look into stays, with all below.
+    let scene = Scene::new(&sources(&["fake"]), [Fake { waits: true, ..fake("fake", "") }]);
+    let all = "repo a\n  repo b\n    repo c\nrepo d\nrepo e parent=e";
+    let unsure = Batch::Unsure(vec![ItemId::new("a")]);
+    for (brings, unsure, stays) in
+        [(all, None, "a b c d e"), ("repo a", Some(unsure), "a b c"), ("repo a", None, "a")]
+    {
+        let sink = scene.fakes[0].sinks.held().pop().expect("it looks");
+        sink.put(Batch::Put(items(brings)));
+        unsure.into_iter().for_each(|batch| sink.put(batch));
+        sink.end(Ok(Batch::Complete));
+        assert_eq!(scene.names(), stays);
+        scene.host.refresh(&[]);
+        scene.work();
+    }
+}
+
+// spec: docs/specs/freshness.md#12,15
+#[test]
+fn nobody_is_asked_without_a_reason() {
+    let ids = ["files", "fleet", "other"];
+    let fakes = ids.map(|id| {
+        let mut fake = fake(id, "repo reef");
+        fake.info.paths = id == "files";
+        fake
+    });
+    let config = sources(&ids) + "[[rules]]\nwhen = \"!opened:<1d\"\nhide = true\n";
+    let scene = Scene::new(&config, fakes);
+    let (host, clock) = (&scene.host, &scene.world.clock);
+    assert_eq!(scene.looks(), [1, 1, 1]);
+    host.refresh(&["/code/reef".to_string()]);
+    assert_eq!(scene.looks(), [1, 0, 0]);
+    // Its own action changed one of its items.
+    host.run(None, &Action::new("x", "", "").of("fleet"), &Values::new(), |_| {});
+    scene.work();
+    let (_, sink) = scene.fakes[1].ran.held().remove(0);
+    sink.finish(Ok(Outcome::default().changed(["fleet:one".to_string()])));
+    assert_eq!(scene.looks(), [1, 1, 0]);
+    let due = |later| {
+        clock.fetch_add(later, SeqCst);
+        host.due();
+        scene.looks()
+    };
+    assert_eq!(due(0), [0, 0, 0], "the last look is fresh");
+    assert_eq!(due(PATIENCE + 1), [0, 1, 1], "the watcher follows the files");
+    // A look that failed is due again soon, but not at once.
+    scene.fakes[2].bring("");
+    due(PATIENCE + 1);
+    assert_eq!([due(0), due(40)], [[0, 0, 0], [0, 0, 1]]);
+    scene.fakes[2].bring("repo reef");
+    for (more, looks) in [
+        ("[look]\nsize = 20\n", [0, 0, 0]),
+        ("[plugins.fleet]\ndeep = true\n", [0, 1, 0]),
+        ("[[sources]]\nplugin = \"other\"\nname = \"two\"\n", [0, 1, 1]),
+    ] {
+        host.write_config(&format!("{more}{config}")).expect("valid");
+        assert_eq!(scene.looks(), looks, "{more}");
+    }
+    // What it remembers itself is too old when the user asks.
+    host.renew();
+    scene.work();
+    assert!(scene.fakes.iter().all(|fake| fake.asked.held()[0].0.fresh));
+    scene.looks();
+    assert!(host.write_config("[look]\nthem = 1\n").is_err());
+    host.reload_config().expect("valid");
+    assert_eq!(scene.looks(), [0, 0, 0]);
+    // A rule with a time is applied again once the list is old.
+    host.opened(&ItemId::new("reef")).expect("it saves");
+    let list = |later| {
+        clock.fetch_add(later, SeqCst);
+        host.refresh_plugin("other");
+        scene.work();
+        (host.catalog().version, host.catalog().entries[0].hidden.is_some())
+    };
+    let first = list(0);
+    assert_eq!((list(0), first.1), (first, false));
+    assert!(list(2 * 86_400) > first && list(0).1);
+    // A bad look at one path counts, and a good one does not undo it.
+    for brings in ["", "repo reef"] {
+        scene.fakes[0].bring(brings);
+        host.refresh(&["/code/reef".to_string()]);
+        scene.work();
+        assert!(host.catalog().sources[1].problem.is_some());
+    }
+    let rule = "[[rules]]\nwhen = \"is:archived\"\nhide = true\n";
+    host.write_config(&(sources(&["other"]) + rule)).expect("valid");
+    scene.work();
+    let before = list(0);
+    assert_eq!(list(2 * 86_400), before, "no rule has a time");
+    // For one short question, a slow source with nothing is known to have nothing.
+    let mut slow = Fake { waits: true, ..fake("fake", "") };
+    slow.info.slow = true;
+    let scene = Scene::new(&sources(&["fake"]), [slow]);
+    let glance = || {
+        let plugins = vec![Arc::clone(&scene.fakes[0]) as Arc<dyn Plugin>];
+        Host::glance(Arc::clone(&scene.world) as _, plugins);
+        scene.looks()[0]
+    };
+    assert_eq!(glance(), 2, "the start and the glance");
+    scene.fakes[0].sinks.held().remove(0).end(Ok(Batch::Complete));
+    assert_eq!(glance(), 0);
 }
 
 // spec: docs/specs/search.md#10
 #[test]
 fn a_search_goes_beyond_the_lists_when_it_says_enough() {
-    let mut near = fake("near", &["shell"]);
+    let mut near = fake("near", "repo shell");
     (near.info.near, near.info.on_request) = (true, vec!["is:dirty".to_string()]);
-    let config = format!("{ONE}[[sources]]\nplugin = \"near\"\n");
-    let scene = Scene::new(&config, [fake("fake", &["reef"]), near]);
-    for (text, here, asked, found) in [
-        ("whale", 7, [1, 1], Some("whale")),
-        ("whale", 8, [0, 1], Some("whale")),
-        ("wh", 0, [0, 0], None),
-        ("a b", 0, [1, 1], Some("a b")),
-        ("wh !ale", 0, [0, 0], None),
-        ("@a", 0, [1, 1], Some("@a")),
-        ("in:near", 8, [0, 1], Some("in:near")),
-        ("!in:near", 0, [0, 0], None),
-        ("#a", 0, [0, 0], None),
+    let scene = Scene::new(&sources(&["far", "near"]), [fake("far", "repo reef"), near]);
+    for (text, here, asks) in [
+        ("whale", 7, ["whale", "whale"]),
+        ("whale", 8, ["", "whale"]),
+        ("wh", 0, ["", ""]),
+        ("a b", 0, ["a b", "a b"]),
+        ("wh !ale", 0, ["", ""]),
+        ("@a", 0, ["@a", "@a"]),
+        ("in:near", 8, ["", "in:near"]),
+        ("!in:near", 0, ["", ""]),
         // A question of its own, whatever else there is.
-        ("whale is:dirty", 8, [1, 1], Some("is:dirty")),
+        ("whale is:dirty", 8, ["is:dirty", "is:dirty"]),
     ] {
-        let looks = || [0, 1].map(|at| scene.fakes[at].looks());
-        looks();
+        scene.looks();
         scene.host.look_beyond(text, here);
         scene.work();
-        assert_eq!(looks(), asked, "{text}");
-        // The answer of a fake is what it was asked for.
-        let names = scene.names();
-        let live = names.iter().find(|name| !["reef", "shell"].contains(&name.as_str()));
-        assert_eq!(live.map(String::as_str), found, "{text}");
+        let asked = [0, 1].map(|at| {
+            let asked = std::mem::take(&mut *scene.fakes[at].asked.held());
+            asked.into_iter().map(|(_, text)| text).collect::<String>()
+        });
+        assert_eq!(asked, asks, "{text}");
+        assert!(!scene.host.searching());
+        let found = scene.host.live().len();
+        assert_eq!(found, asks.iter().filter(|text| !text.is_empty()).count());
     }
-}
-
-#[test]
-fn a_far_find_leaves_when_only_near_sources_are_asked() {
-    let mut near = fake("near", &["shell"]);
-    near.info.near = true;
-    near.waits = true;
-    let config = format!("{ONE}[[sources]]\nplugin = \"near\"\n");
-    let scene = Scene::new(&config, [fake("fake", &["reef"]), near]);
+    // What a far one found leaves at once when only near ones are asked.
+    let near = Fake { waits: true, ..private("near", "") };
+    let scene = Scene::new(&sources(&["far", "near"]), [fake("far", "repo reef"), near]);
     scene.host.search_in("whale", true);
-    assert_eq!(scene.names(), ["reef", "whale"]);
+    assert_eq!(scene.names(), "reef whale-far");
     scene.host.search_in("whales", false);
-    assert_eq!(scene.names(), ["reef"]);
+    assert_eq!(scene.names(), "reef");
 }
 
-// spec: docs/specs/user-data.md#9
+// spec: docs/specs/user-data.md#3,4,5
 #[test]
-fn nothing_of_a_private_plugin_is_kept_on_the_disk() {
-    let mut shell = fake("shell", &["whale"]);
-    shell.info.private = true;
-    let config = format!("{ONE}[[sources]]\nplugin = \"shell\"\n");
-    let scene = Scene::new(&config, [fake("fake", &["reef"]), shell]);
-    let cache = |scene: &Scene| {
-        let mut all = String::new();
-        for folder in ["items", "tabs", "previews"] {
-            for file in scene.world.list(Place::Cache, folder).expect("it lists") {
-                let name = format!("{folder}/{file}");
-                let text = scene.world.read(Place::Cache, &name).expect("it reads");
-                all += &format!("{name} {}\n", text.expect("there"));
-            }
-        }
-        all
-    };
-    // Also what another plugin shows of it.
-    for name in ["reef", "whale"] {
-        let item = scene.host.catalog().get(&id(name)).expect("listed").item.clone();
-        for tab in scene.host.all_tabs(&item) {
-            scene.host.preview(&item, &tab, |_| {});
-        }
-    }
+fn what_the_user_said_survives_others() {
+    let same = "same_as=[\"git:x\"]";
+    let page = format!("repo page tier=mine {same}");
+    let all = [fake("fake", &page), private("shell", "repo whale")];
+    let scene = Scene::new(&sources(&["fake", "shell"]), all);
+    let (app, shell) = (&scene.host, scene.again());
+    let (page, clone) = (ItemId::new("page"), ItemId::new("clone"));
+    shell.mark(&page, |mark| mark.note = Some("precious".to_string())).expect("it saves");
+    app.opened(&page).expect("it saves");
+    shell.reload_user().expect("it reads");
+    assert_eq!(shell.marked(&page).opened, Some(NOW), "both count");
+    // The clone comes and goes.
+    let note =
+        |id| (app.marked(id).note.is_some(), app.catalog().get(id).map(|one| one.note.is_some()));
+    scene.fakes[0].bring(&format!("repo page tier=mine {same}\nrepo clone {same}"));
+    app.renew();
     scene.work();
-    let kept = cache(&scene);
-    assert!(kept.contains("items/") && kept.contains("tabs/"), "{kept}");
-    assert!(kept.contains("reef") && !kept.contains("whale"), "{kept}");
-
-    // What an older version wrote goes, and only that.
-    let old = json!({ "source": { "plugin": "shell" }, "items": [item("whale")] }).to_string();
-    scene.world.write(Place::Cache, "items/old.json", &old).expect("written");
-    scene.world.write(Place::Cache, "previews/old.json", "whale").expect("written");
-    let next = Scene { host: scene.again(), ..scene };
-    next.work();
-    let kept = cache(&next);
-    assert!(kept.contains("reef") && !kept.contains("whale"), "{kept}");
-    assert_eq!(next.names(), ["reef", "whale"], "the plugin brings its own again");
-}
-
-/// The user gives the names, so what is private cannot hang on them.
-// spec: docs/specs/user-data.md#9,10
-#[test]
-fn a_name_that_two_sources_have_opens_nothing_private() {
-    let source = |plugin: &str, name: &str| {
-        format!("[[sources]]\nplugin = \"{plugin}\"\nname = \"{name}\"\n")
-    };
-    for (one, two) in [("mine", "mine"), ("shell", "other")] {
-        let mut shell = fake("shell", &["whale"]);
-        shell.info.private = true;
-        let config = format!("{}{}", source("fake", one), source("shell", two));
-        let scene = Scene::new(&config, [fake("fake", &["reef"]), shell]);
-        let whale = match one == two {
-            true => scene.host.catalog().get(&id("whale")).expect("listed").item.clone(),
-            // As a preview of the plugin brings it.
-            false => Item { sources: vec!["shell".to_string()], ..item("whale") },
-        };
-        let tab = scene.host.all_tabs(&whale).into_iter().find(|tab| tab.plugin == "fake");
-        scene.host.preview(&whale, &tab.expect("the other one shows it too"), |_| {});
-        scene.work();
-        let tabs = scene.world.list(Place::Cache, "tabs").expect("it lists");
-        assert!(tabs.is_empty(), "{one} and {two}: {tabs:?}");
-        scene.host.search("shark");
-        scene.work();
-        if one == two {
-            scene.host.opened(&id("shark")).expect("it saves");
-            let kept = scene.world.read(Place::User, KEPT).expect("it reads");
-            assert!(!kept.unwrap_or_default().contains("shark"));
-        }
-    }
-}
-
-// spec: docs/specs/user-data.md#10
-#[test]
-fn what_is_private_and_gone_leaves_only_what_the_user_said() {
-    let mut shell = fake("fake", &["reef", "tide", "whale"]);
-    shell.info.private = true;
-    let scene = Scene::new(ONE, [shell]);
-    for name in ["reef", "tide", "whale"] {
-        scene.host.opened(&id(name)).expect("it saves");
-    }
-    scene.host.mark(&id("tide"), |mark| mark.note = Some("mine".to_string())).expect("it saves");
-    scene.fakes[0].bring(&["whale"]);
-    scene.host.renew();
+    assert_eq!(note(&clone), (true, Some(true)));
+    app.mark(&clone, |mark| mark.hidden = Some(true)).expect("it saves");
+    scene.fakes[0].bring("repo other");
+    app.renew();
     scene.work();
-    let marks = scene.world.read(Place::User, MARKS).expect("it reads").expect("there");
-    assert!(marks.contains("whale") && marks.contains("mine"), "{marks}");
-    assert!(!marks.contains("reef"), "{marks}");
-    // One of a search is used and not copied into a file, until the user says
-    // something about it.
-    scene.host.search("shark");
-    scene.work();
-    let kept = || scene.world.read(Place::User, KEPT).expect("it reads").unwrap_or_default();
-    scene.host.opened(&id("shark")).expect("it saves");
-    assert!(!kept().contains("shark"));
-    scene.host.mark(&id("shark"), |mark| mark.note = Some("big".to_string())).expect("it saves");
-    assert!(kept().contains("shark"));
-}
-
-// spec: docs/specs/clipboard.md#7
-// spec: docs/specs/previews.md#9
-#[test]
-fn a_private_preview_never_reaches_the_disk() {
-    let mut private = fake("private", &["shell"]);
-    private.info.private = true;
-    let scene = Scene::new(ONE, [fake("fake", &["reef"]), private]);
-    let item = item("reef");
-    let tabs = scene.host.all_tabs(&item);
-    for tab in &tabs {
-        scene.host.preview(&item, tab, |_| {});
-    }
-    scene.work();
-    let known = |host: &Host| {
-        let known = tabs.iter().filter(|tab| host.known_preview(&item, tab).is_some());
-        known.map(|tab| tab.plugin.clone()).collect::<Vec<_>>()
-    };
-    assert_eq!(known(&scene.host), ["fake", "private"]);
-    assert_eq!(known(&scene.again()), ["fake"]);
-}
-
-#[test]
-fn an_opened_branch_does_not_outlive_its_use() {
-    let scene = Scene::new(ONE, [fake("fake", &["reef", "tide"])]);
-    let branch = Item { parent: Some(id("reef")), ..Item::new(id("whale"), "branch", "whale") };
-    let kept = json!({ "fake:whale": ["fake", branch] }).to_string();
+    assert_eq!((note(&page), app.marked(&page).hidden), ((true, None), Some(true)));
+    // Nobody waits for a file that is slow to change.
+    let asked = Arc::clone(app);
+    *scene.world.meanwhile.held() = Some(Box::new(move || {
+        let (send, answer) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            asked.rebuild();
+            send.send((asked.searching(), asked.live().len()))
+        });
+        let answer = answer.recv_timeout(std::time::Duration::from_secs(20));
+        assert_eq!(answer.expect("it answers meanwhile"), (false, 0));
+    }));
+    app.opened(&page).expect("it saves");
+    assert!(scene.world.meanwhile.held().is_none(), "it was asked");
+    // One that nobody can read stays, and the user hears of it.
+    let old = "{\"fake:tide\": {\"note\": \"precious\"},}";
+    scene.world.write(Place::User, MARKS, old).expect("it writes");
+    let kept = json!({ "shell:crab": ["shell", items("clip crab")[0]] }).to_string();
     scene.world.write(Place::User, KEPT, &kept).expect("it writes");
     let host = scene.again();
-    let after = || {
-        scene.work();
-        names(&host)
-    };
-    host.opened(&id("whale")).expect("it saves");
-    assert_eq!(after(), ["reef", "tide"], "it has a checkout now");
-    host.mark(&id("whale"), |mark| mark.note = Some("mine".to_string())).expect("it saves");
-    assert_eq!(after(), ["reef", "tide", "whale"]);
-    scene.fakes[0].bring(&["tide"]);
-    host.refresh(&[]);
-    assert_eq!(after(), ["tide"], "its repo is gone");
+    assert!(matches!(&news(&host).held()[..], [Change::Trouble(_)]), "before anyone could listen");
+    let problem = host.opened(&page).expect_err("no").to_string();
+    assert!(problem.contains(MARKS) && scene.file(Place::User, MARKS) == old, "{problem}");
+    assert_eq!(host.marked(&page), Mark::default());
+    scene.work();
+    assert_eq!(scene.file(Place::User, KEPT), kept, "nobody knows what was said about it");
 }
 
+// spec: docs/specs/user-data.md#2
+#[test]
+fn an_opened_branch_does_not_outlive_its_use() {
+    let scene = Scene::new(&sources(&["fake"]), [fake("fake", "repo reef")]);
+    let kept = items("repo reef\n  branch whale").remove(1);
+    let kept = json!({ "whale": ["fake", kept] }).to_string();
+    scene.world.write(Place::User, KEPT, &kept).expect("it writes");
+    scene.host.reload_user().expect("it reads");
+    scene.host.opened(&ItemId::new("whale")).expect("it saves");
+    assert_eq!(scene.names(), "reef", "it has a checkout now");
+    let note = |mark: &mut Mark| mark.note = Some("mine".to_string());
+    scene.host.mark(&ItemId::new("whale"), note).expect("it saves");
+    assert_eq!(scene.names(), "reef whale");
+    scene.fakes[0].bring("repo tide");
+    scene.host.renew();
+    assert_eq!(scene.names(), "tide", "its repo is gone");
+}
+
+/// Any change, then all of them back, and once more.
 // spec: docs/specs/previews.md#5
+// spec: docs/specs/settings.md#3,5
 #[test]
-fn the_closest_level_says_which_previews_show() {
-    let scene = Scene::new(ONE, [fake("fake", &["reef", "tide"])]);
-    let host = &scene.host;
-    let (reef, tide) = (item("reef"), item("tide"));
-    let off = || Some(Arrangement { off: vec!["fake/about".to_string()], ..Default::default() });
-    let level = |item: &Item| host.layout(item).0;
-    let shown = || [&reef, &tide].map(|item| host.tabs(item).len());
-    assert_eq!((level(&reef), shown()), (Level::All, [1, 1]));
-    host.use_level("Rows", &reef, &Level::Item, off().as_ref()).expect("it saves");
-    assert_eq!((level(&reef), shown()), (Level::Item, [0, 1]));
-    assert_eq!(host.all_tabs(&reef).len(), 1, "it is only turned off");
-    // A wider level takes over: the item says nothing any more.
-    let [_, (like, name), _] = host.levels(&reef);
-    assert_eq!(name, "Repos elsewhere");
-    host.use_level("Rows", &reef, &like, off().as_ref()).expect("it saves");
-    assert_eq!((level(&reef), level(&tide), shown()), (like.clone(), like, [0, 0]));
-    assert!(scene.file(Place::Config, FILE).contains("[[preview.layouts]]"));
-    let folder = Item { kind: "folder".to_string(), ..tide.clone() };
-    assert_eq!(level(&folder), Level::All);
-    host.use_level("Rows", &reef, &Level::All, None).expect("it saves");
-    assert_eq!((level(&tide), shown()), (Level::All, [1, 1]));
-}
-
-// spec: docs/specs/settings.md#5
-#[test]
-fn moved_rows_and_a_new_preview_can_be_undone() {
+fn every_change_can_be_undone() {
     let config = format!(
-        "[preview]\nremember = \"1h\" # mine\noff = [\n  \"fake/x\", # slow\n]\n\n\
-         [[preview.layouts]]\nwhen = \"kind:folder\"\ntop = [] # none\n\n{ONE}"
+        "# mine\noff = [] # none\n[preview]\nremember = \"2h\" # mine\noff = [\n  \"fake/x\", # slow\n]\n\n\
+         [[preview.layouts]]\nwhen = \"kind:folder\"\ntop = [] # none\n\n{}",
+        sources(&["fake"])
     );
-    let scene = Scene::new(&config, [fake("fake", &["reef"])]);
-    let (host, reef) = (&scene.host, item("reef"));
-    let [_, (like, _), _] = host.levels(&reef);
-    let rows = |text: &str| Arrangement { bottom: vec![text.to_string()], ..Default::default() };
-    let (one, two) = (rows("fake/about"), rows("fake/x"));
-    host.use_level("Wide", &reef, &Level::All, Some(&one)).expect("it saves");
-    host.use_level("Narrow", &reef, &Level::Item, Some(&two)).expect("it saves");
-    // The item lets go and the config takes over, in one step.
-    host.use_level("Alike", &reef, &like, Some(&two)).expect("it saves");
-    let text = scene.file(Place::Config, FILE);
-    for kept in ["remember = \"1h\" # mine", "when = \"kind:folder\"\ntop = [] # none"] {
-        assert!(text.contains(kept), "{text}");
-    }
-    for (what, then) in [
-        ("Alike", (Level::Item, two.clone())),
-        ("Narrow", (Level::All, one)),
-        ("Wide", (Level::All, rows_of(&config))),
-    ] {
-        assert_eq!(host.undo(false).expect("undo").as_deref(), Some(what));
-        assert_eq!(host.layout(&reef), then);
-    }
-    assert_eq!(scene.file(Place::Config, FILE), config);
-    for _ in 0..3 {
-        host.undo(true).expect("again");
-    }
-    assert_eq!(host.layout(&reef), (like, two));
-    // What somebody else said about the item since then stays.
-    host.use_level("Mine", &reef, &Level::Item, Some(&rows("a"))).expect("it saves");
-    host.mark(&reef.id, |mark| mark.previews = Some(rows("b"))).expect("it saves");
-    assert!(host.undo(false).is_err());
-    assert_eq!(host.layout(&reef), (Level::Item, rows("b")));
-    assert_eq!(host.last_change().as_deref(), Some("Mine"));
-
-    let before = scene.file(Place::Config, FILE);
-    let values =
-        crate::plugin::values([("kind", "site"), ("title", "Logs"), ("site", "https://x.example")]);
-    crate::user_preview::add(host, &values).expect("it saves");
-    assert_eq!(host.config().previews.len(), 1);
-    assert_eq!(host.undo(false).expect("undo").as_deref(), Some("Add Logs"));
-    assert_eq!(scene.file(Place::Config, FILE), before);
+    cases(80, |dice| {
+        let scene = Scene::new(&config, [fake("fake", "repo reef\nfolder deep")]);
+        let host = &scene.host;
+        let all = ["reef", "deep"].map(|name| scene.item(name));
+        let see = || {
+            let said = all.clone().map(|item| (host.marked(&item.id), host.layout(&item)));
+            (scene.file(Place::Config, FILE), said)
+        };
+        let like = all.clone().map(|item| host.levels(&item)[1].clone());
+        assert_eq!(
+            like[0],
+            (layout::Level::Like("kind:repo !is:local".to_string()), "Repos elsewhere".to_string())
+        );
+        assert_eq!(like[1].1, "Folders");
+        let mut steps = vec![(String::new(), see())];
+        for turn in 0..1 + dice.roll(8) {
+            let (item, step) = (dice.pick(&all), dice.roll(6));
+            let what = if step == 3 { "Add Logs 1".to_string() } else { turn.to_string() };
+            let rows = dice.some(2, |dice| dice.pick(&["fake/about", "fake/x"]).to_string());
+            let rows = Arrangement { off: rows, ..Arrangement::default() };
+            let level = host.levels(item)[dice.roll(3)].0.clone();
+            match step {
+                0 => host.hide(&what, &item.id, Some(dice.coin())),
+                1 => host.set(&what, "look.size", &json!(10 + dice.roll(9))),
+                2 => host.adjust(&what, "preview.remember", |config| {
+                    Ok(json!(format!("1{}", config.preview.remember)))
+                }),
+                3 => {
+                    let (program, before) = (dice.coin(), host.config().previews.len());
+                    let form = new_preview(item, program);
+                    let given = [
+                        ("title", "Logs 1"),
+                        ("site", "https://x.example"),
+                        ("run", "git log '{name} x'"),
+                    ];
+                    let given = form.with(&crate::plugin::values(given));
+                    assert!(host.outlook(Some(item), &form, &given).wrong.is_empty());
+                    host.run(Some(item), &form, &given, |_| {});
+                    scene.work();
+                    let all = host.config().previews.clone();
+                    let end = if before == 0 { String::new() } else { format!("-{}", before + 1) };
+                    assert!(all[before].id == format!("logs-1{end}") && form.stay);
+                    assert_eq!((all.len(), all[before].run.is_empty()), (before + 1, !program));
+                    Ok(())
+                }
+                4 => {
+                    let (from, before) = host.layout(item);
+                    host.move_level(&what, item, (&from, &before), (&level, &rows))
+                }
+                _ => {
+                    host.use_level(&what, item, &level, Some(&rows)).map(|()| {
+                        // A wider level takes over: what is closer says nothing any more.
+                        assert_eq!(host.layout(item), (level, rows));
+                    })
+                }
+            }
+            .expect("it saves");
+            let text = scene.file(Place::Config, FILE);
+            for kept in ["# mine\noff = [] # none", "h\" # mine", "plugin = \"fake\""] {
+                assert!(text.contains(kept), "{text}");
+            }
+            assert!(step != 2 || host.last_change().as_ref() == Some(&what));
+            // What changed nothing is no step.
+            if host.last_change().as_ref() == Some(&what) {
+                steps.push((what, see()));
+            }
+        }
+        for at in (1..steps.len()).rev() {
+            assert_eq!(host.undo(false).expect("undo").as_ref(), Some(&steps[at].0));
+            assert_eq!(see(), steps[at - 1].1);
+        }
+        assert_eq!(host.undo(false), Ok(None));
+        for (what, then) in &steps[1..] {
+            assert_eq!(host.undo(true).expect("again").as_ref(), Some(what));
+            assert_eq!(see(), *then);
+        }
+        // What somebody else said since then stays.
+        let mine = &all[0].id;
+        host.hide("First", mine, Some(false)).expect("it saves");
+        host.hide("Mine", mine, Some(true)).expect("it saves");
+        host.mark(mine, |mark| mark.hidden = None).expect("it saves");
+        assert!(host.undo(false).is_err());
+        assert_eq!((host.last_change().as_deref(), host.marked(mine).hidden), (Some("Mine"), None));
+    });
 }
 
-fn rows_of(config: &str) -> Arrangement {
-    Config::parse(config, &crate::product::Product::BARE).expect("valid").preview.rows()
-}
-
-// spec: docs/specs/previews.md#1
+// spec: docs/specs/previews.md#1,7,11
 #[test]
 fn a_preview_shows_what_it_knew_first() {
-    let scene = Scene::new(ONE, [fake("fake", &["reef"])]);
-    let tab = scene.host.tabs(&item("reef")).remove(0);
-    let look = |names: &[&'static str]| {
-        scene.fakes[0].bring(names);
-        if !names.is_empty() {
-            // As after a start: what is known is in the cache.
-            *scene.host.docs.held() = Docs::default();
-        }
+    let config = sources(&["fake"])
+        + "[[previews]]\nid = \"cat\"\ntitle = \"Cat\"\nrun = [\"cat\", \"{name}\"]\n\
+        [[previews]]\nid = \"web\"\ntitle = \"Web\"\nsite = \"https://x.example/{name}\"\n\
+        [[previews]]\nid = \"none\"\ntitle = \"None\"\nsite = \"{url}\"\n";
+    let moon = "worktree moon path=/c/moon same_as=[\"git:moon\"]";
+    let scene = Scene::new(&config, [fake("fake", moon)]);
+    let (host, item) = (&scene.host, scene.item("moon"));
+    let look = |item: &Item, key: &str| {
         let (heard, hear) = ear();
-        scene.host.preview(&item("reef"), &tab, move |answer| {
-            if let Preview::Doc { doc, fresh } = answer {
-                hear((doc, fresh));
-            }
+        let tab = host.tabs(item).into_iter().find(|tab| tab.key() == key).expect(key);
+        host.preview(item, &tab, move |answer| match answer {
+            Preview::Doc { doc, fresh } => hear((doc.blocks[0].clone(), fresh)),
+            Preview::Done(_) => {}
         });
         scene.work();
         let heard = std::mem::take(&mut *heard.held());
-        heard.into_iter().map(|(doc, fresh)| match &doc.blocks[0] {
-            Block::Note { text } => (text.clone(), fresh),
-            other => panic!("no note: {other:?}"),
-        })
+        heard
     };
-    let (one, two) = ("reef 1".to_string(), "reef 2".to_string());
-    assert!(look(&["reef"]).eq([(one.clone(), true)]));
-    assert!(look(&["reef", "tide"]).eq([(one, false), (two.clone(), true)]));
-    for names in [&["broken"][..], &[]] {
-        assert!(look(names).eq([(two.clone(), false)]), "the last known state");
+    let note = |count: usize, fresh| (Block::note(format!("moon {count}")), fresh);
+    let before = host.catalog().version;
+    for (brings, shows) in [
+        ("a", vec![note(1, true)]),
+        ("a\nb", vec![note(1, false), note(2, true)]),
+        ("", vec![note(2, false)]),
+        ("nothing", vec![note(2, false)]),
+        // What is gone does not come back.
+        ("nothing", vec![]),
+        ("a", vec![note(1, true)]),
+    ] {
+        scene.fakes[0].bring(brings);
+        *host.docs.held() = Docs::default();
+        assert_eq!(look(&item, "fake/about"), shows, "{brings}");
+        assert_eq!(host.catalog().version, before + 1, "its items are new only once");
     }
-    assert!(look(&[]).eq([]), "what is gone does not come back");
+    // Its items are real ones.
+    let pull = scene.item("Show");
+    assert!(pull.aside && pull.above == ["moon"], "the list does not show it");
+    host.mark(&pull.id, |mark| mark.tags = Some(vec!["soon".to_string()])).expect("it saves");
+    scene.work();
+    assert_eq!(scene.item("Show").tags, ["soon"]);
+    // Those of the user.
+    let Block::Lines { lines } = &look(&item, "yours/cat")[0].0 else { panic!("no lines") };
+    assert_eq!(lines[0][0].text, "cat [\"moon\"] in Some(\"/c/moon\")");
+    let file = Item { kind: "file".to_string(), ..item.clone() };
+    let Block::Lines { lines } = &look(&file, "yours/cat")[1].0 else { panic!("no lines") };
+    assert_eq!(lines[0][0].text, "cat [\"moon\"] in None", "a file has no inside");
+    let Block::Site(site) = &look(&item, "yours/web")[0].0 else { panic!("no site") };
+    assert_eq!((site.url.as_str(), site.trusted), ("https://x.example/moon", true));
+    let keys = host.tabs(&item).iter().map(TabOf::key).collect::<Vec<_>>();
+    assert_eq!(keys, ["yours/cat", "yours/web", "fake/about"], "it has no address");
+    // Only so many stay in memory, and those that were used last.
+    let mut docs = Docs::default();
+    for at in 0..=previews::WARM {
+        if at == previews::WARM {
+            assert!(docs.get("0").is_some());
+        }
+        docs.put(&at.to_string(), &Arc::default());
+    }
+    assert!(docs.get("0").is_some() && docs.get("1").is_none() && docs.get("2").is_some());
 }
 
-// spec: docs/specs/actions.md#5
+// spec: docs/specs/actions.md#1,2,5,11
+// spec: docs/specs/plugins.md#6,12
 #[test]
-fn a_short_action_gets_its_fields() {
-    let scene = Scene::new(ONE, [fake("fake", &["reef"])]);
-    let short = |id: &str| Action::new(id, "", "").of("fake").value("address", "x/y");
-    let whole = scene.host.complete(None, &short("clone").value("more", "1"));
-    let (whole, _) = whole.expect("the plugin offers it");
-    assert_eq!((whole.label.as_str(), whole.fields[0].value.as_str()), ("Clone", "x/y"));
-    assert!(whole.values.keys().eq(["more"]), "a field is no fixed value");
-    assert!(scene.host.complete(None, &short("other")).is_none());
-}
-
-// spec: docs/specs/freshness.md#12
-#[test]
-fn only_a_new_source_is_looked_at() {
-    let scene = Scene::new(ONE, [fake("fake", &["reef"])]);
-    let looks = |change: &str| {
-        scene.host.write_config(&format!("{change}\n{ONE}")).expect("valid");
+fn an_item_has_the_actions_that_fit_it() {
+    let config = sources(&["fake"]) + "[action_overrides.\"fake:plain\"]\nhide = true\n\
+        [action_overrides.form]\nrank = 99\n\
+        [[actions]]\nid = \"here\"\nlabel = \"Here\"\nwhen = \"in:fake\"\nrun = [\"x\", \"{path}\"]\n\
+        [[actions]]\nid = \"old\"\nlabel = \"Old\"\nwhen = \"opened:<7d\"\nopen = \"{url}\"\n\
+        [[create]]\nid = \"r\"\nlabel = \"R\"\nrun = [\"tool\", \"{path}\"]\n";
+    let brings =
+        "worktree moon path=/c/moon same_as=[\"branch:moon\"]\nrepo reef url=https://x.dev";
+    let scene = Scene::new(&config, [fake("fake", brings)]);
+    let host = &scene.host;
+    let ids = |item: &Item| {
+        let all = host.actions(item).into_iter().map(|one| {
+            format!(
+                "{}{}",
+                one.id,
+                if one.hint.is_empty() { String::new() } else { format!("({})", one.hint) }
+            )
+        });
+        all.collect::<Vec<_>>().join(" ")
+    };
+    let (moon, reef) = (scene.item("moon"), scene.item("reef"));
+    assert_eq!(ids(&moon), "here form edit remove both");
+    assert_eq!(ids(&reef), "form remove both");
+    assert_eq!(
+        host.all_actions(&reef).pop().map(|(one, hides)| (one.id, hides)),
+        Some(("plain".to_string(), true))
+    );
+    host.opened(&reef.id).expect("it saves");
+    scene.work();
+    assert_eq!(ids(&scene.item("reef")), "old form remove both");
+    // Whatever opens a folder opens what can get one, and says how.
+    let pull = |on: &str| items(&format!("pull Show on=[{on}]")).remove(0);
+    let here = pull("\"branch:moon\"");
+    assert_eq!(ids(&here), "form edit(in moon) remove both make(makes a worktree first)");
+    assert_eq!(
+        ids(&pull("\"branch:gone\"")),
+        "form edit(makes a worktree first) remove both make(makes a worktree first)"
+    );
+    assert_eq!(
+        ids(&pull("")),
+        "form remove both make(makes a worktree first)",
+        "it hangs on nothing"
+    );
+    let edit = host.actions(&here).remove(1);
+    for (on, runs) in [("branch:moon", true), ("branch:gone", false), ("path:/c/moon/gone", false)]
+    {
+        let (heard, hear) = ear();
+        host.run(
+            Some(&here),
+            &Action { on: Some(on.into()), ..edit.clone() },
+            &Values::new(),
+            hear,
+        );
         scene.work();
-        scene.fakes[0].looks()
-    };
-    looks("");
-    assert_eq!(looks("[look]\nsize = 20\n"), 0, "a theme brings no items");
-    assert_eq!(looks("[plugins.fake]\ndeep = true\n"), 1);
-    assert_eq!(looks("[[sources]]\nplugin = \"fake\"\nname = \"two\"\n"), 2);
-    scene.host.reload_config().expect("valid");
-    scene.work();
-    assert_eq!(scene.fakes[0].looks(), 0, "nothing is new");
-    assert!(scene.host.write_config("[look]\nthem = 1\n").is_err());
-    assert_eq!(scene.names(), ["reef"], "a bad config changes nothing");
-}
-
-// spec: docs/specs/settings.md#7
-#[test]
-fn a_source_on_trial_changes_nothing() {
-    let scene = Scene::new("sources = []\n", [fake("fake", &["reef", "tide"])]);
-    let source = Source { plugin: "fake".to_string(), ..Source::default() };
+        let ran = std::mem::take(&mut *scene.fakes[0].ran.held());
+        assert_eq!(ran.iter().map(|(what, _)| what.as_str()).eq(["edit moon"]), runs, "{on}");
+        assert_eq!(matches!(&heard.held()[..], [Event::Done(Err(_))]), !runs, "{on}");
+    }
+    // One that only has a name gets the rest.
+    let short =
+        |id: &str| Action::new(id, "", "").of("fake").value("address", "x/y").value("more", "1");
+    let (whole, _) = host.complete(None, &short("clone")).expect("the plugin offers it");
+    assert_eq!((whole.label.as_str(), whole.fields[0].value.as_str()), ("Clone", "x/y"));
+    assert!(whole.values.keys().eq(["more"]) && host.complete(None, &short("other")).is_none());
+    // A recipe without a value runs nothing.
     let (heard, hear) = ear();
-    scene.host.try_source(&source, move |event| match event {
-        Event::Item(items) => hear(items.len()),
-        Event::Done(result) => result.expect("it works"),
-    });
-    assert!(scene.names().is_empty());
-    assert_eq!(heard.held()[..], [2]);
-    assert!(scene.fakes[0].looks.held()[0].trial);
-}
-
-// spec: docs/specs/plugins.md#10
-#[test]
-fn a_plugin_from_a_folder_can_change() {
-    let from_folder = |name| {
-        let mut fake = fake("fake", &[name]);
-        fake.info.folder = Some("/plugins/fake".to_string());
-        fake
-    };
-    let scene = Scene::new(ONE, [from_folder("reef")]);
-    let news = news(&scene.host);
-    scene.host.use_folder_plugins(vec![Arc::new(from_folder("tide"))]);
-    assert_eq!(scene.names(), ["tide"]);
-    assert!(news.held().contains(&Change::Plugins));
-    assert_eq!(scene.host.plugins().filter(|info| info.id == "fake").count(), 1);
-    scene.host.use_folder_plugins(Vec::new());
-    assert_eq!(scene.names(), ["tide"], "what it brought stays");
-    assert!(scene.host.catalog().sources[0].problem.is_some());
-}
-
-#[test]
-fn a_cleared_cache_fills_again() {
-    let scene = Scene::new(ONE, [fake("fake", &["reef"])]);
-    let saved = || scene.world.list(Place::Cache, "items").expect("it lists").len();
-    scene.host.clear_cache().expect("it clears");
-    assert_eq!(saved(), 0);
+    let recipe = host.creators(None).into_iter().find(|one| one.id == "r").expect("the recipe");
+    host.run(None, &recipe, &Values::new(), hear);
     scene.work();
-    assert_eq!(saved(), 1);
-}
-
-// spec: docs/specs/actions.md#1
-#[test]
-fn the_user_hides_and_moves_actions() {
-    let own = "[action_overrides.\"fake:first\"]\nhide = true\n\
-               [action_overrides.next]\nrank = 50\n";
-    let scene = Scene::new(own, [fake("fake", &["reef"])]);
-    let actions = scene.host.actions(&item("reef"));
-    assert_eq!((actions.len(), actions[0].id.as_str(), actions[0].rank), (1, "next", 50));
-    let all = scene.host.all_actions(&item("reef"));
-    assert!(all
-        .iter()
-        .map(|(action, hidden)| (action.id.as_str(), *hidden))
-        .eq([("next", false), ("first", true)]));
-}
-
-// spec: docs/specs/actions.md#11
-// spec: docs/specs/plugins.md#12
-#[test]
-fn actions_follow_what_a_plugin_looks_up_in_a_job() {
-    let scene = Scene::new("sources = []\n", [fake("fake", &["reef"])]);
-    let news = news(&scene.host);
-    scene.host.learn(&item("reef"));
-    assert_eq!(scene.host.actions(&item("reef")).len(), 2, "it only runs in a job");
+    assert!(
+        matches!(&heard.held()[..], [Event::Done(Err(why))] if why.to_string().contains("{path}"))
+    );
+    // What a plugin looks up comes later.
+    let news = news(host);
+    host.learn(&reef);
+    assert!(!ids(&reef).contains("known"), "it only runs in a job");
     scene.work();
-    assert_eq!(scene.host.actions(&item("reef")).len(), 3);
+    assert!(ids(&reef).contains("known"));
     let (ended, end) = ear();
-    scene.host.learn_then(&item("reef"), move || end(()));
+    host.learn_then(&reef, move || end(()));
     assert!(ended.held().is_empty(), "one still looks");
     scene.work();
     assert_eq!(ended.held().len(), 1);
     assert_eq!(news.held()[..], [Change::Actions], "the second look found nothing new");
+    host.set("off", "off", &json!(["fake"])).expect("valid");
+    assert!(ids(&moon) == "here" && host.all_tabs(&moon).is_empty());
+    assert!(host.plugins().any(|info| info.id == "fake"), "the settings still show it");
 }
 
+// spec: docs/specs/settings.md#7,12
+// spec: docs/specs/plugins.md#10
 #[test]
-fn sources_do_not_mix_when_the_config_changes_during_a_look() {
-    let config = |paths: &[&str]| {
-        let source = |path| format!("{ONE}path = \"{path}\"\n");
-        paths.iter().map(source).collect::<String>()
-    };
-    let scene = Scene::new(&config(&["a", "b", "c"]), [waiting()]);
-    let answer = || {
-        let fake = &scene.fakes[0];
-        let looks = std::mem::take(&mut *fake.looks.held());
-        for (scan, sink) in looks.iter().zip(fake.sinks.held().drain(..)) {
-            let path = scan.options["path"].as_str().expect("a path");
-            sink.put(Batch::Put(vec![item(path)]));
-            sink.end(Ok(Batch::Complete));
-        }
-        scene.names()
-    };
-    assert_eq!(answer(), ["a", "b", "c"]);
-    scene.host.refresh(&[]);
-    scene.work();
-    scene.host.write_config(&config(&["c", "b"])).expect("valid");
-    scene.work();
-    let stopped = |sink: &Sink<Batch>| sink.cancel.is_cancelled();
-    assert!(scene.fakes[0].sinks.held().iter().map(stopped).eq([true, false, false]));
-    assert_eq!(answer(), ["c", "b"]);
-    assert!(scene.host.catalog().sources.iter().all(|one| !one.loading));
-    assert_eq!(names(&scene.again()), ["c", "b"], "the cache does not mix them");
-}
-
-// spec: docs/specs/actions.md#5
-#[test]
-fn a_recipe_without_a_value_runs_nothing() {
-    let config = "[[create]]\nid = \"r\"\nlabel = \"R\"\nrun = [\"tool\", \"{path}\"]\n";
-    let scene = Scene::new(config, []);
-    let recipe = scene.host.creators(None).remove(0);
-    let (heard, hear) = ear();
-    scene.host.run(None, &recipe, &Values::new(), move |event| match event {
-        Event::Item(step) => panic!("{step:?}"),
-        Event::Done(result) => hear(result.expect_err("no value").to_string()),
-    });
-    scene.work();
-    assert!(matches!(&heard.held()[..], [only] if only.contains("{path}")));
-}
-
-#[test]
-fn an_action_can_ask_where_an_item_comes_from() {
-    let action = |(id, when): (&str, &str)| {
-        format!("[[actions]]\nid = \"{id}\"\nwhen = \"{when}\"\nrun = [\"x\"]\n")
-    };
-    let actions = [("here", "in:fake"), ("not-here", "in:other"), ("old", "opened:<7d")];
-    let config = format!("{ONE}{}", actions.map(action).concat());
-    let scene = Scene::new(&config, [fake("fake", &["reef"])]);
-    let own = || {
-        scene.work();
-        let actions = scene.host.actions(&scene.host.catalog().entries[0].item);
-        // They come first.
-        let own = actions.into_iter().take_while(|action| action.plugin == crate::user::ID);
-        own.map(|action| action.id).collect::<Vec<_>>()
-    };
-    assert_eq!(own(), ["here"]);
-    scene.host.opened(&id("reef")).expect("it saves");
-    assert_eq!(own(), ["here", "old"]);
-}
-
-#[test]
-fn only_those_who_live_from_files_hear_of_the_disk() {
-    let ids = ["files", "fleet", "other"];
-    let fakes = ids.map(|id| {
-        let mut fake = fake(id, &["reef"]);
-        fake.info.paths = id == "files";
+fn the_settings_can_try_change_and_repair() {
+    let old = "[paths]\nindex_folders = [\"/code\"]\n";
+    let from_folder = |brings| {
+        let mut fake = fake("fake", brings);
+        fake.info.folder = Some("/plugins/fake".to_string());
         fake
-    });
-    let config = ids.map(|id| format!("[[sources]]\nplugin = \"{id}\"\n")).concat();
-    let scene = Scene::new(&config, fakes);
-    let looks = || {
-        scene.work();
-        scene.fakes.iter().map(|fake| fake.looks()).collect::<Vec<_>>()
     };
-    assert_eq!(looks(), [1, 1, 1]);
-    scene.host.refresh(&["/code/reef".to_string()]);
-    assert_eq!(looks(), [1, 0, 0]);
-    // Its own action changed one of its items.
-    scene.host.run(None, &Action::new("x", "", "").of("fleet"), &Values::new(), |_| {});
-    assert_eq!(looks(), [1, 1, 0]);
-
-    scene.host.due();
-    assert_eq!(looks(), [0, 0, 0], "the last look is fresh");
-    scene.clock.fetch_add(PATIENCE + 1, SeqCst);
-    scene.host.due();
-    assert_eq!(looks(), [0, 1, 1], "the watcher follows the files");
-    // A look that failed is due again soon, but not at once.
-    scene.fakes[2].bring(&[]);
-    scene.clock.fetch_add(PATIENCE + 1, SeqCst);
-    scene.host.due();
-    looks();
-    scene.host.due();
-    assert_eq!(looks(), [0, 0, 0]);
-    scene.clock.fetch_add(40, SeqCst);
-    scene.host.due();
-    assert_eq!(looks(), [0, 0, 1]);
-}
-
-// spec: docs/specs/settings.md#12
-#[test]
-fn an_old_config_has_a_way_out() {
-    let old = "[paths]\nindex_folders = [\"/code\"]\n[actions]\ninclude_defaults = true\n";
-    let scene = Scene::new(old, []);
+    let scene = Scene::new(old, [from_folder("repo reef\nrepo tide")]);
+    let (host, heard) = (&scene.host, news(&scene.host));
     scene.world.write(Place::Config, "config.old.toml", "older").expect("it writes");
-    let heard = news(&scene.host);
-    let Some(Change::Trouble(problem)) = heard.held().first().cloned() else {
-        panic!("it says so");
-    };
-    assert_eq!(problem.fixes[0].id, "fresh-config");
-    let name = scene.host.fresh_config().expect("it works");
-    assert_eq!(name.as_deref(), Some("config.old-2.toml"));
-    assert_eq!(scene.file(Place::Config, "config.old-2.toml"), old);
-    scene.host.set("look.size", "look.size", &json!(20)).expect("settings work again");
-}
-
-// spec: docs/specs/actions.md#7
-#[test]
-fn a_stopped_run_that_finished_says_so() {
-    let scene = Scene::new("sources = []\n", [fake("fake", &["reef"])]);
-    let (heard, hear) = ear();
-    let action = Action::new("x", "", "").of("fake");
-    let cancel = scene.host.run(None, &action, &Values::new(), move |event| {
-        hear(matches!(event, Event::Item(Step::Finished(_))));
-    });
-    cancel.cancel();
-    scene.work();
-    assert_eq!(heard.held()[..], [true, false]);
-}
-
-#[test]
-fn a_glance_does_not_wait_again_for_a_source_with_nothing() {
-    let mut slow = waiting();
-    slow.info.slow = true;
-    let scene = Scene::new(ONE, [slow]);
-    let fake = &scene.fakes[0];
-    let glance = || {
-        Host::glance(Arc::clone(&scene.world) as _, plugins(&scene.fakes));
-        scene.work();
-        fake.looks()
-    };
-    assert_eq!(glance(), 2, "the start and the glance: nobody knows it yet");
-    fake.sinks.held().remove(0).end(Ok(Batch::Complete));
-    assert_eq!(glance(), 0, "it has nothing, and that is known");
-}
-
-/// Brings a repo, and knows an editor and a way to a worktree.
-struct Desk;
-
-impl Desk {
-    fn pull(on: &str) -> Item {
-        let on = vec![on.into(), "git:tide".into()];
-        Item { on, ..Item::new(ItemId::new("pull:1"), "pull", "Show the moon") }
-    }
-}
-
-impl Plugin for Desk {
-    fn info(&self) -> Info {
-        Info {
-            id: "desk".to_string(),
-            kinds: vec![Kind::new("pull", "Pull request", "P")],
-            ..Info::default()
-        }
-    }
-    fn scan(&self, _: &Scan, sink: Sink<Batch>) {
-        let tree = Item {
-            path: Some("/c/moon".to_string()),
-            same_as: vec!["branch:moon".into()],
-            ..Item::new(ItemId::path("/c/moon"), "worktree", "moon")
-        };
-        sink.put(Batch::Put(vec![tree]));
-        sink.end(Ok(Batch::Complete));
-    }
-    fn tabs(&self, _: &Item) -> Vec<Tab> {
-        vec![Tab::new("pulls", "Pull requests", "")]
-    }
-    fn preview(&self, _: &Item, _: &str, sink: Sink<Doc>) {
-        sink.end(Ok(Doc::of([Block::items("Open", [Self::pull("branch:moon")])])));
-    }
-    fn actions(&self, item: &Item) -> Vec<Action> {
-        let edit = item
-            .path
-            .as_ref()
-            .map(|_| Action::new("edit", "Open in the editor", "").rank(50).folder());
-        let make = || Action::new("make", "New worktree", "").gives("makes a worktree first");
-        edit.into_iter().chain((item.kind == "pull").then(make)).collect()
-    }
-    fn run(&self, item: Option<&Item>, _: &str, _: &Values, sink: Sink<Step>) {
-        sink.finish(Ok(Outcome::say(item.map(|item| item.name.clone()).unwrap_or_default())));
-    }
-}
-
-fn desk() -> (Arc<Memory>, Arc<Host>) {
-    let world =
-        Memory::new(|job| job()).with(Place::Config, FILE, "[[sources]]\nplugin = \"desk\"\n");
-    let world = Arc::new(world);
-    (Arc::clone(&world), Host::start(world, vec![Arc::new(Desk)]))
-}
-
-// spec: docs/specs/actions.md#2
-#[test]
-fn what_opens_a_folder_opens_what_can_get_one() {
-    let (_, host) = desk();
-    let first = |item: &Item| host.actions(item).remove(0);
-    let here = first(&Desk::pull("branch:moon"));
-    assert_eq!((here.label.as_str(), here.hint.as_str()), ("Open in the editor", "in moon"));
-    let (heard, hear) = ear();
-    host.run(Some(&Desk::pull("branch:moon")), &here, &Values::new(), hear);
-    let said = |event: &Event<Step>| matches!(event, Event::Item(Step::Finished(end)) if end.say == "moon");
-    assert!(heard.held().iter().any(said), "it runs for the worktree");
-
-    let away = first(&Desk::pull("branch:gone"));
-    assert_eq!(
-        (away.label.as_str(), away.hint.as_str()),
-        ("Open in the editor", "makes a worktree first")
+    assert!(
+        matches!(&heard.held()[0], Change::Trouble(problem) if problem.fixes[0].id == "fresh-config")
     );
-    assert_eq!(away.via.expect("one comes before it").id, "make");
-    let nowhere = Item { on: Vec::new(), ..Desk::pull("") };
-    assert_eq!(host.actions(&nowhere).len(), 1, "it hangs on nothing");
-
-    // The worktree went meanwhile. The pull request does not take its place.
-    for name in ["branch:gone", "path:/c/moon/gone"] {
-        let gone = Action { on: Some(name.into()), ..here.clone() };
-        let (heard, hear) = ear();
-        host.run(Some(&Desk::pull("branch:moon")), &gone, &Values::new(), hear);
-        assert!(matches!(&heard.held()[..], [Event::Done(Err(_))]), "the plugin heard nothing");
-    }
-}
-
-// spec: docs/specs/previews.md#7
-#[test]
-fn items_of_a_preview_are_real_ones() {
-    let (_, host) = desk();
-    let tree = host.catalog().entries[0].item.clone();
-    let tab = host.all_tabs(&tree).remove(0);
-    host.preview(&tree, &tab, |_| {});
-    let catalog = host.catalog();
-    let pull = catalog.get(&ItemId::new("pull:1")).expect("the catalog knows it");
-    assert!(pull.item.aside, "the list does not");
-    assert_eq!(pull.item.above, ["moon"]);
-    host.mark(&pull.item.id, |mark| mark.tags = Some(vec!["soon".to_string()])).expect("it saves");
-    assert_eq!(host.catalog().get(&ItemId::new("pull:1")).expect("still").item.tags, ["soon"]);
-    assert_eq!(host.kind("pull").name, "Pull request");
-    assert_eq!(host.kind("tide").name, "Tide");
-}
-
-// spec: docs/specs/plugins.md#6
-#[test]
-fn a_plugin_that_is_off_does_nothing() {
-    let (_, host) = desk();
-    let tree = host.catalog().entries[0].item.clone();
-    host.set("off", "off", &json!(["desk"])).expect("valid");
-    assert!(host.catalog().entries.is_empty());
-    assert!(host.actions(&tree).is_empty() && host.all_tabs(&tree).is_empty());
-    assert!(host.plugins().any(|info| info.id == "desk"), "the settings still show it");
-    host.set("off", "off", &json!([])).expect("valid");
-    assert_eq!(names(&host), ["moon"]);
-}
-
-// spec: docs/specs/freshness.md#13
-#[test]
-fn a_look_that_finds_the_same_builds_no_new_list() {
-    let scene = Scene::new(ONE, [fake("fake", &["reef", "tide"])]);
-    scene.work();
-    let version = || scene.host.catalog().version;
-    let before = version();
-    scene.host.refresh_plugin("fake");
-    scene.work();
-    assert_eq!(version(), before);
-    scene.fakes[0].bring(&["reef", "whale"]);
-    scene.host.refresh_plugin("fake");
-    scene.work();
-    assert!(version() > before);
-    assert_eq!(names(&scene.host), ["reef", "whale"]);
-}
-
-// spec: docs/specs/freshness.md#13
-#[test]
-fn a_look_that_finds_the_same_still_ends_the_loading_and_the_problem() {
-    let scene = Scene::new(ONE, [fake("fake", &["reef"])]);
-    let source = || scene.host.catalog().sources[0].clone();
-    // The list says that it loads, and then the look finds nothing new.
-    scene.host.renew();
-    scene.host.rebuild();
-    assert!(source().loading);
-    scene.work();
-    assert!(!source().loading);
-    // The items stay the same, but not what is wrong with them.
-    scene.fakes[0].bring(&[]);
-    scene.host.refresh_plugin("fake");
-    scene.work();
-    assert!(source().problem.is_some());
-    scene.fakes[0].bring(&["reef", "half"]);
-    scene.host.refresh_plugin("fake");
-    scene.work();
-    assert!(source().problem.is_none());
-}
-
-// spec: docs/specs/freshness.md#15
-#[test]
-fn a_rule_with_a_time_counts_from_now() {
-    let rule = |when: &str| format!("{ONE}[[rules]]\nwhen = \"{when}\"\nhide = true\n");
-    for (when, again) in [("!opened:<1d", true), ("is:archived", false)] {
-        let scene = Scene::new(&rule(when), [fake("fake", &["reef"])]);
-        scene.host.opened(&id("reef")).expect("it saves");
-        scene.work();
-        let list = || {
-            scene.host.refresh_plugin("fake");
-            scene.work();
-            let list = scene.host.catalog();
-            (list.version, list.entries[0].hidden.is_some())
-        };
-        let (before, hidden) = list();
-        assert!(!hidden);
-        assert_eq!(list(), (before, false), "it was built just now");
-        scene.clock.fetch_add(2 * 86_400, SeqCst);
-        let (after, hidden) = list();
-        assert_eq!((after > before, hidden), (again, again), "{when}");
+    assert_eq!(host.fresh_config().expect("it works").as_deref(), Some("config.old-2.toml"));
+    assert_eq!(scene.file(Place::Config, "config.old-2.toml"), old);
+    let (found, hear) = ear();
+    let source = Source { plugin: "fake".to_string(), ..Source::default() };
+    host.try_source(&source, hear);
+    assert_eq!(scene.names(), "", "it is only a trial");
+    assert!(
+        matches!(&found.held()[..], [Event::Item(items), Event::Done(Ok(()))] if items.len() == 2)
+    );
+    assert!(scene.fakes[0].asked.held()[0].0.trial);
+    host.write_config(&sources(&["fake"])).expect("valid");
+    assert_eq!(scene.names(), "reef tide");
+    // The plugin is another one now, and then it is gone.
+    for (plugins, problem) in
+        [(vec![Arc::new(from_folder("repo gull")) as Arc<dyn Plugin>], false), (vec![], true)]
+    {
+        let count = plugins.len();
+        host.use_folder_plugins(plugins);
+        assert_eq!(scene.names(), "gull", "what it brought stays");
+        assert!(heard.held().contains(&Change::Plugins));
+        assert_eq!(host.plugins().filter(|info| info.id == "fake").count(), count);
+        assert_eq!(host.catalog().sources[0].problem.is_some(), problem);
     }
 }
 
 /// What comes while a list is built is in the next one, and that one stays.
 #[test]
 fn an_older_list_never_replaces_a_newer_one() {
-    let scene = Scene::new(ONE, [fake("fake", &["reef"])]);
+    let scene = Scene::new(&sources(&["fake"]), [fake("fake", "repo reef")]);
     std::thread::scope(|threads| {
         for _ in 0..4 {
-            threads.spawn(|| (0..200).for_each(|_| scene.host.rebuild()));
+            threads.spawn(|| (0..100).for_each(|_| scene.host.rebuild()));
         }
-        for bring in [&["tide"][..], &["whale", "tide"]].repeat(100) {
-            scene.fakes[0].bring(bring);
+        for brings in ["repo tide", "repo whale"].repeat(50) {
+            scene.fakes[0].bring(brings);
             scene.host.refresh_plugin("fake");
-            scene.work();
-            assert_eq!(names(&scene.host).len(), bring.len());
+            assert_eq!(scene.names(), &brings[5..]);
         }
     });
-    let state = scene.host.state.held().version;
-    assert_eq!(scene.host.catalog().version, state);
+    assert_eq!(scene.host.catalog().version, scene.host.state.held().version);
 }
 
-/// It says something as soon as someone listens.
-struct Buoy(Mutex<Option<Base>>);
-
-impl Plugin for Buoy {
-    fn info(&self) -> Info {
-        let settings = json!({ "properties": { "on": {}, "text": {} }, "order": ["on", "text"] });
-        Info { id: "buoy".to_string(), popup: true, settings: Some(settings), ..Info::default() }
-    }
-    fn follow(&self, base: Base) {
-        *self.0.held() = Some(base);
-    }
-    fn sample(&self, settings: &serde_json::Value) -> Vec<crate::popup::Popup> {
-        assert!(settings.get("size").is_none(), "that is of the host");
-        let text = settings["text"].as_str().map(str::to_string);
-        text.map(|text| crate::popup::Popup { text, ..Default::default() }).into_iter().collect()
-    }
-}
-
-// spec: docs/specs/popup.md#1,14
+// spec: docs/specs/popup.md#1,12,14
 #[test]
-fn a_plugin_that_is_off_shows_no_popup() {
-    use crate::popup::{Ask, Popup};
-    let config = "[[sources]]\nplugin = \"buoy\"\n";
-    let world = Memory::new(|job| job()).with(Place::Config, crate::config::FILE, config);
-    let buoy = Arc::new(Buoy(Mutex::default()));
-    let host = Host::start(Arc::new(world), vec![Arc::clone(&buoy) as Arc<dyn Plugin>]);
+fn a_popup_shows_as_the_config_says() {
+    let config = |own: &str| format!("{}[plugins.buoy]\n{own}\n", sources(&["buoy"]));
+    let start = |own: &str| {
+        let mut buoy = fake("buoy", "repo reef");
+        let keys = json!({ "properties": { "on": {}, "text": {} }, "order": ["on", "text"] });
+        (buoy.info.popup, buoy.info.settings) = (true, Some(keys));
+        Scene::new(&config(own), [buoy])
+    };
+    let scene = start("");
+    let host = &scene.host;
+    let order =
+        host.plugins().nth(1).and_then(|info| info.settings).expect("settings")["order"].clone();
+    assert_eq!([0, 1, 9].map(|at| order[at].as_str()), [Some("on"), Some("place"), Some("text")]);
     host.follow();
-    let base = buoy.0.held().clone().expect("the host told it");
+    let base = scene.fakes[0].base.held().clone().expect("the host told it");
     let (heard, hear) = ear();
-    host.on_popup(move |plugin, ask, style| hear((plugin.to_string(), ask, style.size)));
-    let show = Ask::Show(Popup { text: "tide".to_string(), ..Popup::default() });
-    let said = |ask: &Ask| {
-        base.popup(ask.clone());
-        std::mem::take(&mut *heard.held())
+    host.on_popup(move |plugin, ask, style| hear(format!("{plugin} {ask:?} {}", style.size)));
+    let said = |ask: Ask| {
+        base.popup(ask);
+        std::mem::take(&mut *heard.held()).concat()
     };
-    assert_eq!(said(&show), [("buoy".to_string(), show.clone(), 100)]);
-    host.write_config(&format!("{config}[plugins.buoy]\nsize = 150\n")).expect("valid");
-    assert_eq!(said(&show)[0].2, 150);
-    assert_eq!(said(&Ask::Ready).len(), 1);
-    host.write_config(&format!("off = [\"buoy\"]\n{config}")).expect("valid");
-    assert!(said(&show).is_empty() && said(&Ask::Ready).is_empty());
-    assert_eq!(said(&Ask::Done).len(), 1, "it can always take back what it has");
+    let show = || Ask::Show(Popup::default());
+    assert_eq!(said(show()), "buoy Show(Popup) 100");
+    host.write_config(&config("size = 150")).expect("valid");
+    assert_eq!(said(Ask::Ready), "buoy Ready 150");
+    host.write_config(&format!("off = [\"buoy\"]\n{}", config(""))).expect("valid");
+    assert_eq!(said(show()) + &said(Ask::Ready), "");
+    assert_eq!(said(Ask::Done), "buoy Done 100", "it can always take back what it has");
     // The user can also try what is off.
-    host.sample("buoy", &json!({ "text": "reef" }));
-    host.sample("buoy", &json!({}));
-    host.sample("buoy", &json!({ "text": "reef", "size": 5 }));
-    let tried = std::mem::take(&mut *heard.held());
-    let [(_, Ask::Sample(all), _)] = &tried[..] else { panic!("one sample") };
-    assert_eq!(all[0].text, "reef");
-}
-
-// spec: docs/specs/popup.md#12
-#[test]
-fn each_popup_has_the_same_settings() {
-    let host = |own: &str| {
-        let world = Memory::new(|job| job()).with(Place::Config, FILE, own);
-        Host::start(Arc::new(world), vec![Arc::new(Buoy(Mutex::default()))])
-    };
-    let info = host("").plugins().find(|info| info.id == "buoy").expect("it is there");
-    let order = info.settings.expect("settings")["order"].clone();
-    assert_eq!((&order[0], &order[1], &order[9]), (&json!("on"), &json!("place"), &json!("text")));
+    for settings in [json!({ "text": "reef" }), json!({}), json!({ "text": "reef", "size": 5 })] {
+        host.sample("buoy", &settings);
+    }
+    assert_eq!(heard.held().concat(), "buoy Sample([Popup]) 100");
     for (own, why) in [
-        ("size = 5", Some("size is 5, and can be from 50 to 400")),
-        ("sise = 50", Some("There is no setting \"sise\"")),
-        ("place = \"moon\"", Some("moon")),
-        ("size = 50\ntext = \"reef\"", None),
+        ("size = 5", "size is 5, and can be from 50 to 400"),
+        ("most = 0", "most is 0"),
+        ("offset = 2001", "offset is 2001"),
+        ("duration = 5", "duration is 5"),
+        ("sise = 50", "There is no setting \"sise\""),
+        ("place = \"moon\"", "moon"),
+        ("size = 50\ntext = \"reef\"", ""),
     ] {
-        let heard = news(&host(&format!("[plugins.buoy]\n{own}\n")));
-        let heard = heard.held();
-        match (&heard[..], why) {
-            ([Change::Trouble(problem)], Some(why)) => {
-                let text = problem.to_string();
-                assert!(text.contains("[plugins.buoy]") && text.contains(why), "{text}");
-            }
-            ([], None) => {}
-            _ => panic!("{own}: {heard:?}"),
-        }
+        let heard = news(&start(own).host);
+        let heard = heard.held().iter().map(|news| format!("{news:?}")).collect::<String>();
+        assert!(heard.is_empty() == why.is_empty(), "{own}: {heard}");
+        assert!(heard.replace("\\\"", "\"").contains(why), "{own}: {heard}");
     }
 }

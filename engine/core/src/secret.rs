@@ -23,20 +23,3 @@ impl std::fmt::Debug for Secret {
         out.write_str("Secret")
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::plugin::{Effect, Hand, Outcome, Step};
-    use serde_json::json;
-
-    // spec: docs/specs/clipboard.md#14
-    #[test]
-    fn a_secret_is_in_no_log_and_a_text_for_a_plugin() {
-        let what = Hand::Secret(Secret::new("reef"));
-        assert_eq!(serde_json::to_value(&what).unwrap(), json!({ "secret": "reef" }));
-        assert_eq!(serde_json::from_value::<Hand>(json!({ "secret": "reef" })).unwrap(), what);
-        let step = Step::Finished(Outcome::default().then(Effect::Hand { what, paste: true }));
-        assert!(!format!("{step:?} {step:#?}").contains("reef"));
-    }
-}

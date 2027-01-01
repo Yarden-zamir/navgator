@@ -85,24 +85,3 @@ fn tone(color: u16) -> Tone {
         _ => Tone::Plain,
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn colors_become_tones() {
-        assert_eq!(lines("plain"), None);
-        let text = "\u{1b}[1;33mabc\u{1b}[22md\u{1b}[m e\u{1b}[90mf\u{1b}[38;5;2m\nok\u{1b}[0m \u{1b}]8;;http://x\u{7}link\u{1b}]8;;\u{7}\u{1b}[2K";
-        let span = |text: &str, tone| Span::new(text, tone);
-        let first = vec![
-            span("abc", Tone::Yellow).bold(),
-            span("d", Tone::Yellow),
-            span(" e", Tone::Plain),
-            span("f", Tone::Quiet),
-        ];
-        let second =
-            vec![span("ok", Tone::Green), span(" ", Tone::Plain), span("link", Tone::Plain)];
-        assert_eq!(lines(text), Some(vec![first, second]));
-    }
-}
