@@ -249,21 +249,26 @@ unsafe extern "C-unwind" fn called(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::dice::cases;
+    use std::cell::Cell;
 
     // spec: docs/specs/shortcuts.md#10
     /// macOS answers each `off` with a message that the tap is off.
     #[test]
-    fn only_a_wanted_tap_comes_back() {
-        let is_on = std::cell::Cell::new(false);
-        let (wanted, turn) = (Wanted::default(), |on| is_on.set(on));
-        wanted.set(true, turn);
-        is_on.set(false);
-        wanted.went_off(turn);
-        assert!(is_on.get(), "it was slow");
-        wanted.set(false, turn);
-        wanted.went_off(turn);
-        assert!(!is_on.get(), "nobody wants it");
-        wanted.set(true, turn);
-        assert!(is_on.get());
+    fn a_tap_is_on_as_long_as_someone_wants_it() {
+        cases(50, |dice| {
+            let (wanted, is_on, mut wish) = (Wanted::default(), Cell::new(false), false);
+            for _ in 0..8 {
+                match dice.roll(2) {
+                    0 => {
+                        wish = dice.coin();
+                        wanted.set(wish, |on| is_on.set(on));
+                    }
+                    _ => is_on.set(false),
+                }
+                wanted.went_off(|on| is_on.set(on));
+                assert_eq!(is_on.get(), wish);
+            }
+        });
     }
 }

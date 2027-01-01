@@ -69,23 +69,19 @@ mod tests {
 
     // spec: docs/specs/look.md#5
     #[test]
-    fn zoom_goes_in_steps_and_ends() {
+    fn zoom_goes_in_steps_and_odd_sizes_do_not_break_the_panel() {
         let mut saved = Saved::default();
-        saved.bigger();
-        assert_eq!(saved.zoom, 1.1);
-        for _ in 0..20 {
-            saved.bigger();
+        let mut seen = Vec::new();
+        for step in [Saved::bigger, Saved::smaller] {
+            (0..ZOOMS.len()).for_each(|_| {
+                step(&mut saved);
+                seen.push(saved.zoom);
+            });
         }
-        assert_eq!(saved.zoom, 2.);
-        for _ in 0..20 {
-            saved.smaller();
-        }
-        assert_eq!(saved.zoom, 0.7);
-    }
-
-    #[test]
-    fn odd_sizes_do_not_break_the_panel() {
+        assert_eq!((seen[0], seen[8], seen[9], seen[17]), (1.1, 2., 1.75, 0.7));
         let odd = Saved { zoom: 90., list: Some(4.), rows: Some(f32::NAN) };
         assert_eq!(odd.checked(), Saved { zoom: 2., list: None, rows: None });
+        let good = Saved { zoom: 1.5, list: Some(0.3), rows: Some(0.9) };
+        assert_eq!(good.checked(), good);
     }
 }

@@ -257,22 +257,7 @@ fn system_hotkey(chord: &Chord) -> Result<HotKey, String> {
 mod tests {
     use super::*;
 
-    fn hotkey(text: &str) -> Result<HotKey, String> {
-        match Key::of(&text.parse().expect("a key"))? {
-            Key::System(key) => Ok(key),
-            Key::Lone(_) | Key::Touch(_) => Err("no key of the system".to_string()),
-        }
-    }
-
-    #[test]
-    fn keys_become_system_keys() {
-        assert_eq!(hotkey("alt+space"), Ok("alt+Space".parse().expect("valid")));
-        assert_eq!(hotkey("cmd+shift+k"), Ok("shift+super+KeyK".parse().expect("valid")));
-        assert!(hotkey("f13").is_ok());
-        assert!(hotkey("alt+f").is_ok());
-        assert!(hotkey("cmd+menu").is_err());
-    }
-
+    // spec: docs/specs/shortcuts.md#5
     /// `config check` has no Mac to ask, so it must know what this Mac takes.
     #[test]
     fn each_key_that_the_check_takes_is_one() {
@@ -280,17 +265,20 @@ mod tests {
                      a z 0 9 banana menu home pageup f99 left-cmd right-shift force-click mouse-4";
         for key in names.split_whitespace() {
             for text in [key.to_string(), format!("cmd+{key}"), format!("shift+{key}")] {
-                let chord = text.parse::<Chord>().expect("a key");
+                let chord = text.parse::<Chord>().unwrap();
                 assert_eq!(Key::of(&chord).is_ok(), chord.deaf().is_none(), "{text}");
             }
         }
-    }
-
-    // spec: docs/specs/shortcuts.md#5
-    #[test]
-    fn a_plain_key_stays_with_the_other_apps() {
-        assert!(hotkey("j").is_err());
-        assert!(hotkey("f").is_err());
-        assert!(hotkey("shift+j").is_err());
+        for (ours, system) in [
+            ("alt+space", "alt+Space"),
+            ("cmd+shift+k", "shift+super+KeyK"),
+            ("ctrl+9", "control+Digit9"),
+        ] {
+            let is = system_hotkey(&ours.parse().unwrap());
+            assert_eq!(is, Ok(system.parse().unwrap()), "{ours}");
+        }
+        for plain in ["j", "shift+j", "9", "cmd+menu"] {
+            assert!(Key::of(&plain.parse().unwrap()).is_err(), "{plain}");
+        }
     }
 }

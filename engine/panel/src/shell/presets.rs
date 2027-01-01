@@ -1,14 +1,18 @@
 //! What the product is for: the first question it asks, and a way to change that.
 
-use super::{form::recorder::refused_everywhere, Overlay, Shell};
+use super::{
+    cards::{ends, use_it},
+    form::recorder::refused_everywhere,
+    Overlay, Record, Shell,
+};
 use crate::{
-    components::{glyph, icon, row, Button, Dialog, Kind},
+    components::{glyph, icon, row, Dialog},
     theme::Shapes,
     ui::Ui,
 };
 use gpui::{div, prelude::*, rems, AnyElement, Context, Window};
 use navgator_core::{
-    command::{Chord, Command},
+    command::Chord,
     config::{Doing, Shortcut},
     item::Item,
     plugin::Action,
@@ -53,10 +57,10 @@ impl Shell {
         cx: &mut Context<Self>,
     ) {
         let run = action.name().to_string();
-        self.records = Some(Doing { run, on: item.map(|item| item.id.to_string()) });
+        let doing = Doing { run, on: item.map(|item| item.id.to_string()) };
         let name = item.map(|item| format!("{} \u{b7} {}", action.label, item.name));
         let name = name.unwrap_or_else(|| action.label.clone());
-        self.show_overlay(Overlay::Record(name), window, cx);
+        self.show_overlay(Overlay::Record(Record { name, doing }), window, cx);
     }
 
     pub(super) fn recorded(
@@ -65,9 +69,11 @@ impl Shell {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let Some(chord) = chords.first() else { return };
+        let (Some(chord), Some(Overlay::Record(record))) = (chords.first(), &self.overlay) else {
+            return;
+        };
+        let doing = record.doing.clone();
         if chord.to_string() == "escape" {
-            self.records = None;
             return self.close(window, cx);
         }
         let refused = refused_everywhere(&self.config, chord);
@@ -75,7 +81,6 @@ impl Shell {
         if let Some(problem) = refused {
             return self.say(problem.to_string(), cx);
         }
-        let Some(doing) = self.records.take() else { return };
         self.close(window, cx);
         let key = chord.to_string();
         let what = format!("{} in every app", chord.signs());
@@ -119,17 +124,9 @@ impl Shell {
         let first = self.host.config().off.is_empty();
         let note = "Nothing of yours is lost, whatever you choose";
         let title = format!("What do you want {} for?", self.host.world().product().id);
-        Dialog::new(title, 54.)
-            .note(note)
-            .child(body)
-            .footer(div().flex_1())
-            .footer(super::cards::leave(if first { "Decide later" } else { "Keep it as it is" }))
-            .footer(
-                Button::of(Command::MenuPick, Kind::Primary).label("Use it").icon(None).on_click(
-                    cx.listener(move |this, _, window, cx| this.use_preset(at, window, cx)),
-                ),
-            )
-            .into_any_element()
+        let back = if first { "Decide later" } else { "Keep it as it is" };
+        let does = cx.listener(move |this, _, window, cx| this.use_preset(at, window, cx));
+        ends(Dialog::new(title, 54.).note(note).child(body), back, Some(use_it().on_click(does)))
     }
 
     fn about_preset(&self, preset: &Preset, ui: &Ui) -> gpui::Div {
@@ -159,7 +156,7 @@ impl Shell {
                 Shortcut::Run(doing) => doing.run.clone(),
                 Shortcut::Press(keys) => format!("presses {}", keys.press),
             };
-            let signs = key.parse::<navgator_core::command::Chord>().map(|chord| chord.signs());
+            let signs = key.parse::<Chord>().map(|chord| chord.signs());
             div()
                 .across(0.5)
                 .child(div().code().w(rems(4.)).child(signs.unwrap_or_else(|_| key.clone())))

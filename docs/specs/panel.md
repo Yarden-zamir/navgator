@@ -25,3 +25,4 @@ One panel over all other windows. It comes with a key, takes the keyboard, and l
 13. It comes and goes at once. It hides before anything is cleared up, and waits for no timer.
 14. A hotkey that is pressed again in a hurry counts: twice is as before, three times is once.
 15. macOS adds no animation of its own when it comes or goes, and the first frame shows nothing of a search that is over. (untested: it needs the real window)
+16. An app that is not in a bundle, such as a build in `target/` or a copy of the program, never reaches the installed one or its files. It starts only with a folder of its own (`NAVGATOR_HOME`). Else it ends and says both ways on, without a notification.

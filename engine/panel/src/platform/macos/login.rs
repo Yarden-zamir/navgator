@@ -86,30 +86,28 @@ fn plist(name: &str, app: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::desk::Desk;
 
     #[test]
     fn the_file_comes_and_goes() {
-        let folder = tempfile::tempdir().expect("a folder");
-        let file = folder.path().join("LaunchAgents/nav.plist");
-        write(&file, "reef", Some(Path::new("/Apps/R&D <new>/Reef.app"))).expect("it writes");
-        let text = fs::read_to_string(&file).expect("it is there");
-        assert!(text.contains("<string>/Apps/R&amp;D &lt;new&gt;/Reef.app</string>"));
-        let read = |key: &str| {
-            let mut plutil = std::process::Command::new("/usr/bin/plutil");
-            let said = plutil.args(["-extract", key, "raw"]).arg(&file).output();
-            String::from_utf8(said.expect("plutil runs").stdout).expect("a text").trim().to_string()
-        };
+        let (desk, app) = (Desk::new(), "/Apps/R&D <new>/Reef.app");
+        let file = desk.path("LaunchAgents/nav.plist");
+        write(&file, "reef", Some(Path::new(app))).unwrap();
         for (key, value) in [
             ("ProgramArguments", "5"),
             ("ProgramArguments.0", "/usr/bin/open"),
-            ("ProgramArguments.2", "/Apps/R&D <new>/Reef.app"),
+            ("ProgramArguments.2", app),
             ("ProgramArguments.4", "start"),
             ("RunAtLoad", "true"),
         ] {
-            assert_eq!(read(key), value, "{key}");
+            let mut plutil = std::process::Command::new("/usr/bin/plutil");
+            let said = plutil.args(["-extract", key, "raw"]).arg(&file).output().unwrap();
+            assert_eq!(String::from_utf8(said.stdout).unwrap().trim(), value, "{key}");
         }
-        write(&file, "reef", None).expect("it goes");
-        write(&file, "reef", None).expect("it may be gone already");
-        assert!(!file.exists());
+        // The second time, it is gone already.
+        for _ in 0..2 {
+            write(&file, "reef", None).unwrap();
+            assert!(!file.exists());
+        }
     }
 }

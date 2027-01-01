@@ -18,6 +18,13 @@ pub mod tap;
 pub mod watch;
 pub mod world;
 
+#[cfg(test)]
+#[path = "../tests/desk/mod.rs"]
+mod desk;
+#[cfg(test)]
+#[path = "../../core/tests/dice/mod.rs"]
+mod dice;
+
 use navgator_core::{
     config::FILE,
     host::{Change, Host},
@@ -49,8 +56,6 @@ pub fn start(world: Arc<world::Mac>, mut plugins: Vec<Arc<dyn Plugin>>) -> Arc<H
     let first = first_config(&world);
     plugins.extend(external::find(&world, &plugins));
     let config = world.folder(Place::Config).to_path_buf();
-    let mac = Arc::clone(&world);
-    world.spawn(false, Box::new(move || mac.close_folders()));
     let host = Host::start(world, plugins);
     match first {
         Ok(true) => host.welcome(),

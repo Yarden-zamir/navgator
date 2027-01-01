@@ -61,27 +61,21 @@ fn attributes(html: &str, from: usize) -> (Vec<Attribute>, usize) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::{sync::mpsc, thread, time::Duration};
 
     // spec: docs/specs/strangers.md#6
     #[test]
-    fn odd_tags_come_to_an_end() {
-        let read = |html: &str| {
-            let all = tags(html, "").flatten();
-            all.map(|(name, value)| format!("{name}:{}", &html[value])).collect::<Vec<_>>()
-        };
-        assert_eq!(read("<a = \"x\" b='>' / C=d>e=f"), ["a:x", "b:>", "c:d"]);
-        assert_eq!(read("<=\"x\" é \"=y"), [":x", "é:", "\":y"]);
-        assert_eq!(read("<a b=\"x"), ["a:", "b:x"]);
-        assert_eq!(read("< a <"), ["a:", "<:"]);
-    }
-
-    // spec: docs/specs/strangers.md#6
-    #[test]
-    fn a_page_full_of_tags_holds_up_nobody() {
-        let (send, done) = mpsc::channel();
-        thread::spawn(move || send.send(tags(&"<link ".repeat(500_000), "link").count()));
+    fn odd_and_endless_tags_come_to_an_end() {
+        for (html, all) in [
+            ("<a = \"x\" b='>' / C=d>e=f", "a:x b:> c:d"),
+            ("<=\"x\" é \"=y", ":x é: \":y"),
+            ("<a b=\"x", "a: b:x"),
+            ("< a <", "a: <:"),
+        ] {
+            let found = tags(html, "").flatten();
+            let found = found.map(|(name, value)| format!("{name}:{}", &html[value]));
+            assert_eq!(found.collect::<Vec<_>>().join(" "), all);
+        }
         // Each tag to the end of the page would take hours.
-        assert_eq!(done.recv_timeout(Duration::from_secs(20)), Ok(1));
+        assert_eq!(tags(&"<link ".repeat(500_000), "link").count(), 1);
     }
 }

@@ -19,7 +19,7 @@ mod state;
 
 pub use form::{schema::in_words as schema_in_words, Form};
 pub use menu::Menu;
-pub use overlay::{Failure, Overlay};
+pub use overlay::{Failure, Overlay, Record};
 pub use panel::{Lead, Toast};
 pub use presets::Presets;
 pub use runs::{Question, Run};
@@ -189,8 +189,6 @@ pub struct Shell {
     hold: Hold,
     runs: BTreeMap<u64, Run>,
     caller: Option<Caller>,
-    /// The next key is a shortcut for this.
-    records: Option<Doing>,
     /// What waits until the plugins know what they can do with an item.
     opening: BTreeMap<u64, (Arc<Item>, Opens)>,
     /// The app ends as soon as its runs have.
@@ -288,7 +286,6 @@ impl Shell {
             hold: Hold::default(),
             runs: BTreeMap::new(),
             caller: None,
-            records: None,
             opening: BTreeMap::new(),
             quitting: false,
             counter: 0,

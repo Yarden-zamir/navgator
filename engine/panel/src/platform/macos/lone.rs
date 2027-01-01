@@ -131,84 +131,54 @@ pub fn want(codes: BTreeSet<u16>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::dice::cases;
 
-    const LEFT: (u16, u64) = (55, 0x8);
-    const RIGHT: (u16, u64) = (54, 0x10);
-    const SHIFT: (u16, u64) = (56, 0x2);
-
-    /// What came of these: a modifier with all that is down after it, or
-    /// `None` for any other key. Each comes `step` after the one before.
-    fn tapped(events: &[Option<(u16, u64)>], step: u64) -> Vec<u16> {
-        let (mut taps, mut now) = (Taps::default(), Instant::now());
-        let one = |event: &Option<(u16, u64)>| {
-            now += Duration::from_millis(step);
-            match event {
-                Some((code, held)) => taps.change(*code, *held, now, Count::default()),
-                None => {
-                    taps.other();
-                    None
+    // spec: docs/specs/shortcuts.md#6,16
+    #[test]
+    fn a_tap_is_one_modifier_that_comes_and_goes_alone() {
+        let (down, up) = ((55, 0x8), (55, 0));
+        for (events, step, taps) in [
+            (&[down, up, down, up][..], 50, &[55, 55][..]),
+            (&[(54, 0x10), (54, 0)], 50, &[54]),
+            // Caps Lock is on, which has a bit of its own.
+            (&[(55, 0x1_0008), (55, 0x1_0000)], 50, &[55]),
+            (&[down, up], 400, &[55]),
+            (&[down, up], 401, &[]),
+            // Any other key, such as in cmd+c.
+            (&[down, (0, 0), up], 50, &[]),
+            // With Shift, before and after, the other Command and fn.
+            (&[down, (56, 0xa), (56, 0x8), up], 50, &[]),
+            (&[(56, 0x2), (55, 0xa), (55, 0x2), (56, 0)], 50, &[]),
+            (&[down, (54, 0x18), (55, 0x10), (54, 0)], 50, &[]),
+            (&[(63, 0x80_0000), (55, 0x80_0008), (55, 0x80_0000)], 50, &[]),
+        ] {
+            let (mut all, mut now) = (Taps::default(), Instant::now());
+            let found = events.iter().filter_map(|(code, held)| {
+                now += Duration::from_millis(step);
+                if *code == 0 {
+                    all.other();
+                    return None;
                 }
-            }
-        };
-        events.iter().filter_map(one).collect()
-    }
-
-    // spec: docs/specs/shortcuts.md#6
-    #[test]
-    fn a_modifier_alone_is_a_tap() {
-        assert_eq!(tapped(&[Some(LEFT), Some((55, 0))], 50), [55]);
-        assert_eq!(tapped(&[Some(RIGHT), Some((54, 0))], 50), [54]);
-        // Caps Lock is on, which has a bit of its own.
-        assert_eq!(tapped(&[Some((55, 0x1_0008)), Some((55, 0x1_0000))], 50), [55]);
-        let twice = [Some(LEFT), Some((55, 0)), Some(LEFT), Some((55, 0))];
-        assert_eq!(tapped(&twice, 50), [55, 55]);
-    }
-
-    // spec: docs/specs/shortcuts.md#6
-    #[test]
-    fn a_shortcut_is_no_tap() {
-        assert!(tapped(&[Some(LEFT), None, Some((55, 0))], 50).is_empty(), "cmd+c, cmd+click");
-        assert!(tapped(&[Some(LEFT), Some((55, 0))], 500).is_empty(), "held for long");
-        let with_shift = [Some(LEFT), Some((56, 0xa)), Some((56, 0x8)), Some((55, 0))];
-        assert!(tapped(&with_shift, 50).is_empty());
-        let after_shift = [Some(SHIFT), Some((55, 0xa)), Some((55, 0x2)), Some((56, 0))];
-        assert!(tapped(&after_shift, 50).is_empty());
-        let both = [Some(LEFT), Some((54, 0x18)), Some((55, 0x10)), Some((54, 0))];
-        assert!(tapped(&both, 50).is_empty());
-        let fn_first = [Some((63, 0x80_0000)), Some((55, 0x80_0008)), Some((55, 0x80_0000))];
-        assert!(tapped(&fn_first, 50).is_empty());
-    }
-
-    /// Cmd goes down and up 50 ms later, with these counts.
-    fn tap(taps: &mut Taps, now: &mut Instant, down: Count, up: Count) -> Option<u16> {
-        *now += Duration::from_millis(50);
-        assert_eq!(taps.change(LEFT.0, LEFT.1, *now, down), None);
-        *now += Duration::from_millis(50);
-        taps.change(LEFT.0, 0, *now, up)
-    }
-
-    // spec: docs/specs/shortcuts.md#16
-    #[test]
-    fn a_press_that_nobody_lets_us_hear_is_no_tap() {
-        let before: Count = [7, 1, u32::MAX, 90, 3];
-        for hidden in 0..PRESSES.len() {
-            let (mut taps, mut now) = (Taps::default(), Instant::now());
-            let mut after = before;
-            // The count starts again at zero after the highest number.
-            after[hidden] = after[hidden].wrapping_add(1);
-            assert_eq!(tap(&mut taps, &mut now, before, after), None, "{:?}", PRESSES[hidden]);
-            // The next one is clean, and so is the one right after it.
-            assert_eq!(tap(&mut taps, &mut now, after, after), Some(55));
-            assert_eq!(tap(&mut taps, &mut now, after, after), Some(55));
+                all.change(*code, *held, now, Count::default())
+            });
+            assert_eq!(found.collect::<Vec<_>>(), taps, "{events:?}");
         }
-    }
-
-    // spec: docs/specs/shortcuts.md#16
-    #[test]
-    fn a_press_between_two_taps_spoils_none() {
-        let (mut taps, mut now) = (Taps::default(), Instant::now());
-        let (first, second) = ([0, 0, 1, 0, 0], [0, 0, 2, 0, 0]);
-        assert_eq!(tap(&mut taps, &mut now, first, first), Some(55));
-        assert_eq!(tap(&mut taps, &mut now, second, second), Some(55));
+        // What nobody lets us hear is counted. The count starts again at zero
+        // after the highest number.
+        cases(200, |dice| {
+            let (mut taps, now) = (Taps::default(), Instant::now());
+            let mut count = [u32::MAX; PRESSES.len()];
+            for _ in 0..5 {
+                let mut press = || {
+                    let hidden = dice.coin();
+                    let at = dice.roll(PRESSES.len());
+                    count[at] = count[at].wrapping_add(u32::from(hidden));
+                    (hidden, count)
+                };
+                let ((_, before), (hidden, after)) = (press(), press());
+                assert_eq!(taps.change(55, 0x8, now, before), None);
+                assert_eq!(taps.change(55, 0, now, after), (!hidden).then_some(55));
+            }
+        });
     }
 }

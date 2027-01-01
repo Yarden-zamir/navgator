@@ -31,7 +31,7 @@ use std::{
     hash::{Hash, Hasher},
     path::{Path, PathBuf},
     sync::{Arc, Mutex},
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 const DAY: u64 = 24 * 60 * 60;
@@ -47,7 +47,10 @@ const RETRY: i64 = 5 * 60;
 const LARGEST: u64 = 32 << 20;
 /// Pictures in memory. What nobody asked for the longest goes first, and comes
 /// back from the disk.
-const MOST_BYTES: usize = 64 << 20;
+const MOST_BYTES: usize = 128 << 20;
+/// What was drawn so recently is still on the screen. A text with more
+/// pictures than that would load them for ever.
+const SEEN: Duration = Duration::from_secs(5);
 
 /// Something that has a picture.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
@@ -113,123 +116,112 @@ impl Want {
     }
 }
 
-enum Known {
+enum Known<T> {
     /// Someone works on it.
     Busy,
     Here {
-        picture: Arc<Picture>,
-        /// The turn of the last question for it.
-        used: u64,
+        picture: T,
+        bytes: usize,
+        /// The last question for it.
+        used: Instant,
     },
     /// There was none at this time.
     Missing(i64),
 }
 
-impl Known {
-    fn picture(&self) -> Option<&Arc<Picture>> {
-        match self {
-            Self::Here { picture, .. } => Some(picture),
-            _ => None,
-        }
-    }
-
-    fn bytes(&self) -> usize {
-        self.picture().map_or(0, |picture| picture.rgba.len())
-    }
-}
-
-#[derive(Default)]
-struct Memory {
-    all: HashMap<Want, BTreeMap<u32, Known>>,
-    turn: u64,
+struct Memory<T> {
+    all: HashMap<Want, BTreeMap<u32, Known<T>>>,
     /// Of all pictures.
     bytes: usize,
 }
 
-impl Memory {
-    fn put(&mut self, want: Want, px: u32, known: Known) {
-        self.remove(&want, px);
-        self.bytes += known.bytes();
-        self.all.entry(want).or_default().insert(px, known);
+impl<T> Memory<T> {
+    /// Gives those that had to go.
+    fn put(&mut self, want: Want, px: u32, known: Known<T>, now: Instant) -> Vec<T> {
+        if let Known::Here { bytes, .. } = &known {
+            self.bytes += bytes;
+        }
+        let before = self.all.entry(want).or_default().insert(px, known);
+        let mut gone = before.and_then(|before| self.left(before)).into_iter().collect::<Vec<_>>();
         while self.bytes > MOST_BYTES {
-            let Some((want, px)) = self.oldest() else { return };
-            self.remove(&want, px);
+            let Some((want, px)) = self.oldest(now) else { break };
+            let known = self.all.get_mut(&want).and_then(|sizes| sizes.remove(&px));
+            gone.extend(known.and_then(|known| self.left(known)));
         }
+        gone
     }
 
-    fn remove(&mut self, want: &Want, px: u32) {
-        let Some(sizes) = self.all.get_mut(want) else { return };
-        self.bytes -= sizes.remove(&px).map_or(0, |known| known.bytes());
-        if sizes.is_empty() {
-            self.all.remove(want);
-        }
+    fn left(&mut self, known: Known<T>) -> Option<T> {
+        let Known::Here { picture, bytes, .. } = known else { return None };
+        self.bytes -= bytes;
+        Some(picture)
     }
 
-    fn oldest(&self) -> Option<(Want, u32)> {
+    fn oldest(&self, now: Instant) -> Option<(Want, u32)> {
         let all = self.all.iter().flat_map(|(want, sizes)| {
             sizes.iter().filter_map(move |(px, known)| match known {
                 Known::Here { used, .. } => Some((*used, want, *px)),
                 _ => None,
             })
         });
-        let (_, want, px) = all.min_by_key(|(used, ..)| *used)?;
-        Some((want.clone(), px))
+        let (used, want, px) = all.min_by_key(|(used, ..)| *used)?;
+        (now.duration_since(used) > SEEN).then(|| (want.clone(), px))
     }
 }
 
-pub struct Icons {
-    world: Arc<dyn World>,
-    folder: PathBuf,
-    known: Mutex<Memory>,
-    /// A picture arrived: draw again.
-    news: Box<dyn Fn() + Send + Sync>,
+/// What the panel does with a picture: make one of its own, and let go of it.
+pub trait Draws: Send + Sync + 'static {
+    type Own: Clone + Send;
+    fn own(&self, picture: Picture) -> Option<Self::Own>;
+    fn gone(&self, own: Self::Own);
+    /// A picture arrived: draw again. It comes from a worker.
+    fn news(&self);
 }
 
-impl Icons {
-    /// `cache` is the cache folder. `news` runs on a worker thread
-    /// each time that a new picture is there.
-    pub fn new(
-        world: Arc<dyn World>,
-        cache: &Path,
-        news: impl Fn() + Send + Sync + 'static,
-    ) -> Arc<Self> {
+/// One that only wants to know of the news, and takes the pictures as they are.
+impl<F: Fn() + Send + Sync + 'static> Draws for F {
+    type Own = Arc<Picture>;
+
+    fn own(&self, picture: Picture) -> Option<Self::Own> {
+        Some(Arc::new(picture))
+    }
+
+    fn gone(&self, _: Self::Own) {}
+
+    fn news(&self) {
+        self();
+    }
+}
+
+pub struct Icons<D: Draws> {
+    world: Arc<dyn World>,
+    folder: PathBuf,
+    known: Mutex<Memory<D::Own>>,
+    draws: D,
+}
+
+impl<D: Draws> Icons<D> {
+    /// `cache` is the cache folder.
+    pub fn new(world: Arc<dyn World>, cache: &Path, draws: D) -> Arc<Self> {
         let folder = cache.join("drawn");
-        // Older versions also kept small copies of the files of the user, under
-        // names that do not tell which.
-        let (own, before) = (folder.clone(), cache.join("icons"));
-        let work = move || {
-            // Without it, there is nothing to forget.
-            let _ = fs::remove_dir_all(before);
-            forget_old(&own);
-        };
-        world.spawn(false, Box::new(work));
-        Arc::new(Self { world, folder, known: Mutex::default(), news: Box::new(news) })
+        let own = folder.clone();
+        world.spawn(false, Box::new(move || forget_old(&own)));
+        let known = Mutex::new(Memory { all: HashMap::new(), bytes: 0 });
+        Arc::new(Self { world, folder, known, draws })
     }
 
     /// The best picture that is in memory. It never waits; what is missing
     /// comes with the news. `px` is the size on the screen: twice the points.
-    pub fn get(self: &Arc<Self>, wants: &[Want], px: u32) -> Option<Arc<Picture>> {
-        self.find(wants, px).map(|(_, picture)| picture)
-    }
-
-    /// As [`Self::get`], with the place in `wants` of the one that it shows.
-    pub fn find(self: &Arc<Self>, wants: &[Want], px: u32) -> Option<(usize, Arc<Picture>)> {
+    pub fn get(self: &Arc<Self>, wants: &[Want], px: u32) -> Option<D::Own> {
         let now = self.world.now();
         let mut start = Vec::new();
         let mut found = None;
         let mut known = self.known.held();
-        known.turn += 1;
-        let turn = known.turn;
-        for (at, want) in wants.iter().enumerate() {
+        for want in wants {
             let sizes = known.all.entry(want.clone()).or_default();
-            let ask = match sizes.get_mut(&px) {
-                Some(Known::Here { picture, used }) => {
-                    *used = turn;
-                    found = Some((at, Arc::clone(picture)));
-                    break;
-                }
+            let ask = match sizes.get(&px) {
                 Some(Known::Missing(at)) if now - *at < RETRY => continue,
-                Some(Known::Busy) => false,
+                Some(Known::Here { .. } | Known::Busy) => false,
                 Some(Known::Missing(_)) | None => true,
             };
             if ask {
@@ -237,10 +229,20 @@ impl Icons {
                 start.push(want.clone());
             }
             // After a zoom, the old size is better than nothing.
-            let other = sizes.values().find_map(Known::picture).cloned();
+            let mut here = |px: Option<u32>| {
+                let mut sizes =
+                    sizes.iter_mut().filter(|(size, _)| px.is_none_or(|px| px == **size));
+                sizes.find_map(|(_, known)| match known {
+                    Known::Here { picture, used, .. } => {
+                        *used = Instant::now();
+                        Some(picture.clone())
+                    }
+                    _ => None,
+                })
+            };
+            found = here(Some(px)).or_else(|| here(None));
             // Do not show the second best for the blink until this one is here.
-            if other.is_some() || want.is_near() {
-                found = other.map(|picture| (at, picture));
+            if found.is_some() || want.is_near() {
                 break;
             }
         }
@@ -250,12 +252,6 @@ impl Icons {
             self.world.spawn(false, Box::new(move || icons.load(want, px)));
         }
         found
-    }
-
-    /// The caller keeps the picture itself from now on. The next question reads
-    /// it from the disk.
-    pub fn release(&self, want: &Want, px: u32) {
-        self.known.held().remove(want, px);
     }
 
     fn load(&self, want: Want, px: u32) {
@@ -268,15 +264,15 @@ impl Icons {
     }
 
     fn learn(&self, want: Want, px: u32, picture: Option<Picture>) {
-        let mut memory = self.known.held();
-        let known = match picture {
-            Some(picture) => Known::Here { picture: Arc::new(picture), used: memory.turn },
+        let bytes = picture.as_ref().map_or(0, |picture| picture.rgba.len());
+        let known = match picture.and_then(|picture| self.draws.own(picture)) {
+            Some(picture) => Known::Here { picture, bytes, used: Instant::now() },
             None => Known::Missing(self.world.now()),
         };
-        memory.put(want, px, known);
-        drop(memory);
+        let gone = self.known.held().put(want, px, known, Instant::now());
+        gone.into_iter().for_each(|own| self.draws.gone(own));
         // A miss is news too: the next best can show now.
-        (self.news)();
+        self.draws.news();
     }
 
     fn make(&self, want: &Want, px: u32) -> Option<Picture> {

@@ -228,16 +228,14 @@ mod tests {
 
     #[test]
     fn a_key_for_the_sound_counts_once() {
-        let down = |key: isize, again: isize| (key << 16) | 0x0a00 | again;
-        assert!(media(8, down(0, 0)) == Some(What::Media { key: 0, again: false }));
-        assert!(media(8, down(16, 1)) == Some(What::Media { key: 16, again: true }));
-        assert!(media(8, (16 << 16) | 0x0b00).is_none(), "it goes up");
-        assert!(media(7, down(0, 0)).is_none(), "no key");
-    }
-
-    #[test]
-    fn a_keyboard_that_is_gone_has_no_name() {
-        assert_eq!(board(0), None);
-        assert_eq!(board(1), None);
+        let heard = |kind, key: isize, state: isize| match media(kind, (key << 16) | state) {
+            Some(What::Media { key, again }) => Some((key, again)),
+            _ => None,
+        };
+        assert_eq!(heard(8, 0, 0x0a00), Some((0, false)));
+        assert_eq!(heard(8, 16, 0x0a01), Some((16, true)));
+        assert_eq!(heard(8, 16, 0x0b00), None, "it goes up");
+        assert_eq!(heard(7, 0, 0x0a00), None, "no key");
+        assert_eq!((board(0), board(1)), (None, None), "no keyboard");
     }
 }

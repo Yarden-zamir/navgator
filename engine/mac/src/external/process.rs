@@ -138,19 +138,28 @@ impl External {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::dice::cases;
 
     // spec: docs/specs/plugins.md#7
     /// A long line comes in many parts, and each part is searched once.
     #[test]
-    fn a_line_is_not_searched_from_its_start_again() {
+    fn answers_do_not_depend_on_how_they_come() {
+        let out = b"\"complete\"\n{\"say\":\"tide\"}\n\"done\"";
+        cases(50, |dice| {
+            let mut reader = Reader::new(Some);
+            let mut at = 0;
+            while at < out.len() {
+                at = (at + 1 + dice.roll(9)).min(out.len());
+                reader.read(&out[..at], false);
+            }
+            assert_eq!((reader.answers.len(), reader.done), (2, false));
+            reader.read(out, true);
+            assert!(reader.wrong.is_none() && reader.done);
+        });
+        // Only the new part is searched, so an end in the old one is not seen.
         let mut reader = Reader::new(Some);
         reader.read(b"\"comp", false);
-        // Only here can the part before be another one.
         reader.read(b"\"co\np", false);
-        assert!(reader.wrong.is_none() && !reader.done);
-        reader.read(b"\"complete\"\n\"done\"", false);
-        assert!(reader.wrong.is_none() && reader.answers.len() == 1);
-        reader.read(b"\"complete\"\n\"done\"", true);
-        assert!(reader.wrong.is_none() && reader.done);
+        assert!(reader.wrong.is_none());
     }
 }

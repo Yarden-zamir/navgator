@@ -247,40 +247,30 @@ pub fn media(key: Media) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::collections::HashSet;
+    use std::collections::BTreeMap;
 
-    #[test]
-    fn a_key_has_one_place_and_a_place_one_key() {
-        let names = KEYS.iter().map(|key| key.0).collect::<HashSet<_>>();
-        let codes = KEYS.iter().map(|key| key.1).collect::<HashSet<_>>();
-        assert_eq!((names.len(), codes.len()), (KEYS.len(), KEYS.len()));
-        for letter in ('a'..='z').chain('0'..='9') {
-            assert!(code(&letter.to_string()).is_some(), "{letter}");
-        }
-        assert!((1..=20).all(|number| code(&format!("f{number}")).is_some()));
-        assert!(press(&"cmd+moon".parse().unwrap()).is_err());
-    }
-
-    #[test]
-    fn modifiers_have_the_bits_of_macos() {
-        let of = |text: &str| flags(&text.parse().unwrap()).0;
-        assert_eq!(of("cmd+["), 0x10_0000);
-        assert_eq!(of("ctrl+alt+shift+cmd+a"), 0x1e_0000);
-        assert_eq!(of("a"), 0);
-    }
     // spec: docs/specs/keys-on-screen.md#9
     /// It only makes them, and sends none.
     #[test]
-    fn what_we_press_has_our_mark() {
-        let paste = flags(&"cmd+v".parse().unwrap());
-        let strokes = [
-            Stroke::key(9, true, paste),
+    fn what_we_press_is_what_was_asked_and_has_our_mark() {
+        let places = KEYS.iter().map(|key| (key.1, key.0)).collect::<BTreeMap<_, _>>();
+        assert!(KEYS.iter().all(|key| places[&key.1] == key.0 && code(key.0) == Some(key.1)));
+        let named = ('a'..='z').chain('0'..='9').map(String::from);
+        for key in named.chain((1..=20).map(|number| format!("f{number}"))) {
+            assert!(code(&key).is_some(), "{key}");
+        }
+        assert!(press(&"cmd+moon".parse().unwrap()).is_err());
+        let of = |text: &str| flags(&text.parse().unwrap());
+        for (text, bits) in [("cmd+[", 0x10_0000), ("ctrl+alt+shift+cmd+a", 0x1e_0000), ("a", 0)] {
+            assert_eq!(of(text).0, bits, "{text}");
+        }
+        for stroke in [
+            Stroke::key(9, true, of("cmd+v")),
             Stroke::mouse(CGEventType::LeftMouseUp, NSPoint::ZERO, 0),
             Stroke::media(Media::Play, true),
-        ];
-        for stroke in strokes {
-            assert!(Stroke::is(stroke.expect("an event").event()));
+        ] {
+            assert!(Stroke::is(stroke.unwrap().event()));
         }
-        assert!(!Stroke::is(&CGEvent::new(None).expect("an event")), "one of the user");
+        assert!(!Stroke::is(&CGEvent::new(None).unwrap()), "one of the user");
     }
 }

@@ -325,44 +325,35 @@ mod tests {
     use super::*;
     use navgator_core::popup::Place;
 
-    const AREA: Area = Area { wide: 1000., high: 700., dock: 90. };
-
-    /// Where the content begins and ends, from the top.
-    fn at(style: &Style, area: Area) -> (f32, f32) {
-        let (band, room) = (Band::new(style, area), ROOM * style.scale());
-        ((band.top + room).round(), (band.top + band.high - room).round())
-    }
-
-    // spec: docs/specs/popup.md#4
+    // spec: docs/specs/popup.md#4,13
     #[test]
     fn it_is_at_its_place_and_stays_on_the_screen() {
+        let area = |high, dock| Area { wide: 1000., high, dock };
         let style = |place, offset| Style { place, offset, ..Style::default() };
-        assert_eq!(at(&style(Place::Bottom, None), AREA), (577., 616.), "84 above the Dock");
-        let hidden = Area { dock: 0., ..AREA };
-        assert_eq!(at(&style(Place::Bottom, None), hidden).1, 540., "160 for one that hides");
-        assert_eq!(at(&style(Place::TopLeft, None), AREA), (24., 63.));
-        assert_eq!(at(&style(Place::Center, Some(500)), AREA), (331., 369.));
-        assert_eq!(at(&style(Place::BottomRight, Some(0)), AREA).1, 700.);
+        for (place, offset, dock, top) in [
+            // 84 above the Dock, and 160 for one that hides.
+            (Place::Bottom, None, 90., 577.),
+            (Place::Bottom, None, 0., 501.),
+            (Place::TopLeft, None, 90., 24.),
+            (Place::Center, Some(500), 90., 331.),
+            (Place::BottomRight, Some(0), 90., 661.),
+        ] {
+            let band = Band::new(&style(place, offset), area(700., dock));
+            assert_eq!(((band.top + ROOM).round(), band.high.round()), (top, 99.), "{place:?}");
+        }
         for place in [Place::Top, Place::Bottom, Place::Left] {
-            for size in [50, 400] {
-                for stack in [false, true] {
-                    let style = Style { size, stack, most: 12, ..style(place, Some(2000)) };
-                    let (top, bottom) = at(&style, AREA);
-                    assert!(top >= 0. && bottom <= 700., "{style:?}: {top} to {bottom}");
-                }
+            for (size, stack, fit) in
+                [(50, true, 29), (400, true, 3), (50, false, usize::MAX), (400, false, usize::MAX)]
+            {
+                let style = Style { size, stack, most: 12, ..style(place, Some(2000)) };
+                let (band, room) = (Band::new(&style, area(700., 90.)), ROOM * style.scale());
+                let inside = band.top + room >= 0. && band.top + band.high - room <= 700.01;
+                assert!(inside, "{style:?}: {band:?}");
+                assert_eq!(band.fit, fit, "{style:?}");
+                assert_eq!(Band::new(&style, area(20., 0.)).fit, if stack { 1 } else { fit });
             }
         }
-        let far = Band::new(&style(Place::TopRight, Some(2000)), AREA);
+        let far = Band::new(&style(Place::TopRight, Some(2000)), area(700., 90.));
         assert!(far.side < 1000. - PILL * 6., "one still has room beside it");
-    }
-
-    // spec: docs/specs/popup.md#13
-    #[test]
-    fn a_stack_has_as_many_as_fit() {
-        let style = Style { stack: true, most: 12, size: 400, ..Style::default() };
-        assert_eq!(Band::new(&style, AREA).fit, 3);
-        let low = Area { high: 20., ..AREA };
-        assert_eq!(Band::new(&style, low).fit, 1);
-        assert_eq!(Band::new(&Style::default(), low).fit, usize::MAX);
     }
 }

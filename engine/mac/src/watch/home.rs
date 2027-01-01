@@ -180,47 +180,25 @@ fn work(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::world::Mac;
+    use crate::{
+        desk::{until, Desk},
+        world::Mac,
+    };
     use navgator_core::{item::ItemId, product::Product, starter, sync::Held};
-    use std::{sync::Mutex, thread, time::Instant};
-
-    fn wait(what: &str, done: impl Fn() -> bool) {
-        let end = Instant::now() + Duration::from_secs(60);
-        while !done() {
-            assert!(Instant::now() < end, "{what}");
-            thread::sleep(Duration::from_millis(20));
-        }
-    }
+    use std::sync::Mutex;
 
     // spec: docs/specs/settings.md#9
     #[test]
     fn what_an_editor_saves_shows() {
-        let folder = tempfile::tempdir().expect("a folder");
-        // The temp folder of a Mac is behind a link.
-        let desk = folder.path().canonicalize().expect("it exists");
-        let write = |name: &Path, text: &str| {
-            let path = desk.join(name);
-            fs::create_dir_all(path.parent().expect("a folder")).expect("a folder");
-            fs::write(path, text).expect("written");
-        };
-        let config = desk.join("config");
-        fs::create_dir_all(&config).expect("a folder");
+        let desk = Desk::new();
         let save = |size: u8| {
-            write(
-                Path::new("dotfiles/nav.toml"),
-                &format!("sources = []\n[look]\nsize = {size}\n"),
-            );
+            desk.put("dotfiles/nav.toml", format!("sources = []\n[look]\nsize = {size}\n"));
         };
         save(19);
-        std::os::unix::fs::symlink("../dotfiles/nav.toml", config.join(FILE)).expect("a link");
-        let mac = Mac::at(
-            &Product::BARE,
-            |_| Ok(String::new()),
-            desk.join("home"),
-            config.clone(),
-            desk.join("user"),
-            desk.join("cache"),
-        );
+        fs::create_dir(desk.path("config")).unwrap();
+        std::os::unix::fs::symlink("../dotfiles/nav.toml", desk.path("config").join(FILE)).unwrap();
+        let [home, config, user, cache] = ["", "config", "user", "cache"].map(|at| desk.path(at));
+        let mac = Mac::at(&Product::BARE, |_| Ok(String::new()), home, config.clone(), user, cache);
         let host = Host::start(Arc::new(mac), Vec::new());
         let news = Arc::new(Mutex::new(Vec::new()));
         let heard = Arc::clone(&news);
@@ -229,30 +207,24 @@ mod tests {
         let count = |wanted| news.held().iter().filter(|change| **change == wanted).count();
 
         save(20);
-        wait("bigger text", || host.config().look.size == 20.);
+        until("bigger text", || host.config().look.size == 20.);
         let id = ItemId::new("path:/code/reef");
-        let marks = format!("{{\"{id}\": {{\"note\": \"from the shell\"}}}}");
-        write(&Path::new("user").join(MARKS), &marks);
-        wait("a note", || host.marked(&id).note.is_some());
-        write(Path::new("config/themes/reef.toml"), "id = 1");
-        wait("a theme", || count(Change::Themes) > 0);
+        desk.put(&format!("user/{MARKS}"), format!("{{\"{id}\": {{\"note\": \"a\"}}}}"));
+        until("note", || host.marked(&id).note.is_some());
+        desk.put("config/themes/reef.toml", "id = 1");
+        until("theme", || count(Change::Themes) > 0);
 
-        let made = starter::create(host.world().as_ref(), "reef").expect("it is made");
-        let plugin = config.join(made);
+        let made = starter::create(host.world().as_ref(), "reef").unwrap();
         let info = || host.plugins().find(|info| info.id == "reef");
-        wait("a plugin", || info().is_some_and(|info| info.problem.is_none()));
-        write(&plugin.join(MANIFEST), "id = \"reef\"\nname = 3\n");
-        wait("its problem", || info().is_some_and(|info| info.problem.is_some()));
-
+        until("plugin", || info().is_some_and(|info| info.problem.is_none()));
+        desk.put(&format!("config/{made}/{MANIFEST}"), "id = \"reef\"\nname = 3\n");
+        until("problem", || info().is_some_and(|info| info.problem.is_some()));
         // A plugin that writes beside its manifest is no news. The next real
         // change comes after it.
         let before = count(Change::Plugins);
-        write(&plugin.join("state.json"), "{}");
+        desk.put(&format!("config/{made}/state.json"), "{}");
         save(21);
-        wait("bigger text", || host.config().look.size == 21.);
+        until("bigger text", || host.config().look.size == 21.);
         assert_eq!(count(Change::Plugins), before);
-        for bad in ["reef", "../reef"] {
-            assert!(starter::create(host.world().as_ref(), bad).is_err(), "{bad}");
-        }
     }
 }

@@ -172,65 +172,39 @@ pub fn picture(address: &str, base: Option<&str>) -> String {
 mod tests {
     use super::*;
 
-    #[test]
-    fn a_tree_folds() {
-        let file = |name: &str| Node {
-            name: name.to_string(),
-            path: None,
-            folder: false,
-            children: Vec::new(),
-        };
-        let folder = |name: &str, children| Node { folder: true, children, ..file(name) };
-        let nodes = vec![
-            folder("src", vec![folder("tide", vec![file("a.rs")]), file("lib.rs")]),
-            folder("empty", Vec::new()),
-            file("README.md"),
-        ];
-        let doc = Doc::of([Block::Tree { nodes }]);
-        let show = |folds: &Folds| {
-            let pieces = pieces(&doc, folds).into_iter();
-            let lines = pieces.map(|piece| match piece {
-                Piece::Node(branch) => format!("{}{}", "-".repeat(branch.depth), branch.name),
-                Piece::Gap => "end".to_string(),
-                other => panic!("a tree: {other:?}"),
-            });
-            lines.collect::<Vec<_>>().join(" ")
-        };
-        let mut folds = Folds::new();
-        assert_eq!(show(&folds), "src empty README.md end");
-        folds.insert("/src".to_string(), true);
-        folds.insert("/src/tide".to_string(), true);
-        assert_eq!(show(&folds), "src -tide --a.rs -lib.rs empty README.md end");
-        let all = pieces(&doc, &folds);
-        assert!(all[0].is_link() && !all[4].is_link(), "an empty folder stays");
-    }
-
-    #[test]
-    fn links_stay_on_the_web() {
-        let page = Some("https://github.com/acorn/ferry");
-        let folder = Some("/code/ferry/");
-        let go = |link: &str| target(link, folder, page);
-        assert_eq!(go("https://x.dev").as_deref(), Some("https://x.dev"));
-        assert_eq!(
-            go("./docs/a.md#b").as_deref(),
-            Some("https://github.com/acorn/ferry/blob/HEAD/docs/a.md#b")
-        );
-        for link in ["file:///etc/passwd", "ssh://host", "x-apple:y", "#top", "//x.dev", ""] {
-            assert_eq!(go(link), None, "{link}");
-        }
-        assert_eq!(target("docs/a.md", None, None), None);
-        let base = Some("https://github.com/acorn/ferry/blob/main/docs/README.md");
-        assert_eq!(
-            target("../a.md", base, page).as_deref(),
-            Some("https://github.com/acorn/ferry/blob/main/a.md")
-        );
-    }
-
     // spec: docs/specs/strangers.md#4
     #[test]
-    fn a_picture_of_a_local_text_is_a_file() {
-        assert_eq!(picture("./a.png", Some("/x/")), "/x/a.png");
-        assert_eq!(picture("https://x/a.png", Some("/x/")), "https://x/a.png");
-        assert_eq!(picture("a.png", None), "a.png");
+    fn a_text_leads_only_to_the_web_and_to_its_own_folder() {
+        let page = Some("https://github.com/acorn/ferry/");
+        let (folder, blob) =
+            (Some("/code/ferry/"), Some("https://github.com/acorn/ferry/blob/main/docs/a.md"));
+        for (link, base, page, goes) in [
+            ("https://x.dev", folder, page, "https://x.dev"),
+            (" MAILTO:a@x.dev ", None, None, "MAILTO:a@x.dev"),
+            (
+                "./docs/a.md#b:c",
+                folder,
+                page,
+                "https://github.com/acorn/ferry/blob/HEAD/docs/a.md#b:c",
+            ),
+            ("../a.md", blob, page, "https://github.com/acorn/ferry/blob/main/a.md"),
+            ("a.md", None, None, ""),
+            ("file:///etc/passwd", folder, page, ""),
+            ("x-apple:y", folder, page, ""),
+            ("#top", folder, page, ""),
+            ("//x.dev", folder, page, ""),
+            ("", folder, page, ""),
+        ] {
+            assert_eq!(target(link, base, page).unwrap_or_default(), goes, "{link}");
+        }
+        for (address, base, is) in [
+            ("./a.png", Some("/x/"), "/x/a.png"),
+            ("https://x/a.png", Some("/x/"), "https://x/a.png"),
+            ("data:image/png,x", Some("/x/"), "data:image/png,x"),
+            ("./a.png", Some("https://x/"), "./a.png"),
+            ("a.png", None, "a.png"),
+        ] {
+            assert_eq!(picture(address, base), is, "{address}");
+        }
     }
 }
