@@ -258,6 +258,8 @@ pub const STEPS: &[Step] = &[
     ("plugins say what they bring and what is wrong", settings::plugins),
     // spec: docs/specs/settings.md#21
     ("a plugin shows its keys, on and off", settings::keys_of_a_plugin),
+    // spec: docs/specs/settings.md#22
+    ("everything opens in its file, at its line", settings::in_its_file),
     // spec: docs/specs/list.md#14
     ("Enter adds the first source", settings::first_source),
     // spec: docs/specs/user-data.md#1

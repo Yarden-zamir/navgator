@@ -15,16 +15,18 @@ mod parts;
 mod plugins;
 mod rules;
 mod sources;
+mod spot;
 mod trial;
 
 pub use editor::{Edit, Editor, EditorEvent, ShowKeys};
 pub use keys::Took;
 pub use known::{Known, Shared};
 pub use parts::{Control, Part, Row};
+pub use spot::Spot;
 
 use crate::later::Later;
 use gpui::{
-    prelude::*, Context, Entity, EventEmitter, FocusHandle, ScrollHandle, SharedString, Window,
+    prelude::*, App, Context, Entity, EventEmitter, FocusHandle, ScrollHandle, SharedString, Window,
 };
 use gpui_component::input::{InputEvent, InputState};
 use keymap::Recording;
@@ -38,7 +40,6 @@ use navgator_core::{
     item::{Item, ItemId},
     plugin::Effect,
     problem::Problem,
-    world::Place,
 };
 use parts::{act, entry_key, Entry, Parts};
 use serde_json::Value;
@@ -503,10 +504,33 @@ impl Page {
 
     /// Open one of our files in the editor for texts.
     fn open_file(&self, name: &str, cx: &mut Context<Self>) {
-        cx.emit(match open_effect(&self.host, name) {
-            Some(effect) => SettingsEvent::Do(effect),
-            None => SettingsEvent::Say("There are no files here".to_string()),
-        });
+        self.open_spot(&Spot::File(name.to_string()), cx);
+    }
+
+    fn open_spot(&self, spot: &Spot, cx: &mut Context<Self>) {
+        spot.open(&self.host).into_iter().for_each(|event| cx.emit(event));
+    }
+
+    /// Open what the selected row or the open form is about in its file.
+    pub fn open_in_file(&mut self, cx: &mut Context<Self>) {
+        match self.spot(cx) {
+            Some(spot) => self.open_spot(&spot, cx),
+            None => cx.emit(SettingsEvent::Say("This is in no file".to_string())),
+        }
+    }
+
+    /// Where the selected row or the open form stands.
+    pub(super) fn spot(&self, cx: &App) -> Option<Spot> {
+        let row = self.row()?;
+        match self.editor.as_ref().map(|editor| &editor.read(cx).edit) {
+            Some(Edit::New(..) | Edit::NewPlugin | Edit::Lookup) => None,
+            Some(Edit::Plugin(id)) => Some(Spot::config(["plugins", id])),
+            _ => self.spot_of(row),
+        }
+    }
+
+    pub fn spot_of(&self, row: &Row) -> Option<Spot> {
+        Spot::of(row, &self.host)
     }
 
     // -------------------------------------------------------------- editor
@@ -555,6 +579,7 @@ impl Page {
             EditorEvent::Focus => {}
             EditorEvent::Tell(event) => cx.emit(event.clone()),
             EditorEvent::Sources => self.open(Section::Sources, window, cx),
+            EditorEvent::InFile => self.open_in_file(cx),
             EditorEvent::Keys(show) => self.show_keys(show, window, cx),
         }
         self.focus(window, cx);
@@ -573,14 +598,6 @@ impl Page {
     }
 }
 
-const OPEN: &str = "/usr/bin/open";
-
 fn open_folder(path: String) -> Effect {
-    Effect::launch(OPEN, [path])
-}
-
-/// What opens one of our files, such as the config.
-pub fn open_effect(host: &Host, name: &str) -> Option<Effect> {
-    let path = host.world().path(Place::Config, name)?;
-    Some(Effect::launch(OPEN, ["-t", &*path]))
+    Effect::launch("/usr/bin/open", [path])
 }

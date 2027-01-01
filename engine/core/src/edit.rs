@@ -6,7 +6,9 @@
 use crate::problem::Problem;
 use serde_json::{json, Map, Value};
 use std::fmt::Display;
-use toml_edit::{Array, ArrayOfTables, Decor, DocumentMut, InlineTable, Item, Table, TableLike};
+use toml_edit::{
+    Array, ArrayOfTables, Decor, Document, DocumentMut, InlineTable, Item, Table, TableLike,
+};
 
 fn not_toml(error: impl Display) -> Problem {
     Problem::new("The config file is not valid TOML").because(error)
@@ -58,6 +60,26 @@ pub fn set_path(text: &str, path: &str, value: &Value) -> Result<String, Problem
 
 fn find<'a>(document: &'a DocumentMut, path: &[&str]) -> Option<&'a Item> {
     path.iter().try_fold(document.as_item(), |table, key| table.get(*key))
+}
+
+/// The line of this value, table or entry, from 1. A number is a place in a
+/// list. `None` when the text does not have it.
+pub fn line_of(text: &str, path: &[String]) -> Option<usize> {
+    let document = Document::parse(text).ok()?;
+    let (mut item, mut at) = (document.as_item(), Some(0));
+    for part in path {
+        (item, at) = match part.parse::<usize>() {
+            Ok(place) if !item.is_table_like() => {
+                let one = item.get(place)?;
+                (one, one.span().map(|span| span.start))
+            }
+            _ => {
+                let (key, one) = item.as_table_like()?.get_key_value(part)?;
+                (one, key.span().or(one.span()).map(|span| span.start))
+            }
+        };
+    }
+    Some(text.get(..at?)?.matches('\n').count() + 1)
 }
 
 /// It has a `[header]` of its own and is no value behind a `=`.
@@ -349,6 +371,28 @@ fn new_value(value: &Value) -> Result<toml_edit::Value, Problem> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // spec: docs/specs/settings.md#22
+    #[test]
+    fn every_entry_has_a_line() {
+        let text = "a = 1\nlist = [\n  { b = 1 },\n  { b = 2 },\n]\n\n[look]\nmode = \"dark\"\n\n\
+                    [[rules]]\nwhen = \"x\"\n[[rules]]\nwhen = \"y\"\n[plugins.\"a.b\"]\nc = 1\n";
+        for (path, line) in [
+            ("a", Some(1)),
+            ("list 1", Some(4)),
+            ("look", Some(7)),
+            ("look mode", Some(8)),
+            ("rules 0", Some(10)),
+            ("rules 1 when", Some(13)),
+            ("plugins a.b", Some(14)),
+            ("rules 2", None),
+            ("look size", None),
+        ] {
+            let parts = path.split(' ').map(str::to_string).collect::<Vec<_>>();
+            assert_eq!(line_of(text, &parts), line, "{path}");
+        }
+        assert_eq!(line_of("not = toml = x", &["not".to_string()]), None);
+    }
 
     const CONFIG: &str = r#"# My navgator config
 [look]

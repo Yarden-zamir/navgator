@@ -16,7 +16,7 @@ use navgator_demo::{Demo, Memory, NOW};
 use navgator_panel::{
     platform::asked_hotkey,
     shell::{
-        settings::{Control, Editor, Row},
+        settings::{Control, Editor, Row, Spot},
         Overlay, Page, Section,
     },
     ui::Ui as Look,
@@ -805,7 +805,7 @@ pub fn theme_files(_: &mut Ui) {
 /// This file, and nothing else, opened in the editor of the user.
 fn assert_opens(page: &mut Settings, file: &str) {
     let opened = page.effects();
-    let fits = matches!(&opened[..], [Effect::Launch { args, .. }] if args[1].ends_with(file));
+    let fits = matches!(&opened[..], [Effect::Edit { path, .. }] if path.ends_with(file));
     assert!(fits, "{opened:?}");
 }
 
@@ -877,6 +877,74 @@ pub fn plugins(_: &mut Ui) {
     page.text("tide-table");
     page.keys("enter");
     assert!(page.edits(), "there is one with this name");
+}
+
+pub fn in_its_file(_: &mut Ui) {
+    let more = "\n[shortcuts]\n\"alt+h\" = \"lang:rust\"\n\n[look]\nmode = \"dark\"\n\n\
+                [plugins.harbor]\nquiet = true\n\n[[preview.layouts]]\nwhen = \"is:worktree\"\n";
+    let text = format!("{CONFIG}{more}").replace("when = \"lang:rust\"\n", "");
+    let mut page = with(&text, Section::Look);
+    let opened = |page: &mut Settings| match &page.effects()[..] {
+        [Effect::Edit { path, line }] => {
+            let name = path.rsplit('/').next().unwrap_or_default();
+            format!("{name}:{}", line.map_or("", |line| text.lines().nth(line - 1).unwrap_or("?")))
+        }
+        other => panic!("{other:?}"),
+    };
+    for (section, row, at) in [
+        (Section::Look, "look.mode", "config.toml:mode = \"dark\""),
+        (Section::Sources, "source:1", "config.toml:[[sources]]"),
+        (Section::Rules, "rule:0", "config.toml:[[rules]]"),
+        (Section::Actions, "action:0", "config.toml:[[actions]]"),
+        (Section::Previews, "layout:0", "config.toml:[[preview.layouts]]"),
+        (Section::Plugins, "plugin:harbor", "config.toml:[plugins.harbor]"),
+        (Section::Plugins, "plugin:raft", "plugin.toml:"),
+        (Section::Keys, "yours:key:action/tests", "config.toml:\"cmd+j\" = \"tests\""),
+        (Section::Keys, "shortcut:alt+h", "config.toml:\"alt+h\" = \"lang:rust\""),
+        // These have their default.
+        (Section::App, "app.hotkey", "config.toml:"),
+        (Section::List, "views", "config.toml:"),
+    ] {
+        page.open(section);
+        page.go(row, "cmd-o");
+        assert_eq!(opened(&mut page), at, "{row}");
+    }
+    let said = page.toast();
+    assert_eq!(said, "views is not in the config file, so it has its default");
+    page.shot("settings-in-its-file");
+    // In a form too, and not for what no file says.
+    page.open(Section::Plugins);
+    page.go("plugin:harbor", "enter cmd-o");
+    assert_eq!(opened(&mut page), "config.toml:[plugins.harbor]");
+    page.keys("escape");
+    page.go("add:plugin", "cmd-o");
+    assert!(page.effects().is_empty());
+    page.open(Section::App);
+    page.go("app.cache", "cmd-o");
+    assert!(page.effects().is_empty());
+    // Each row that could, has its place in the config.
+    let schema = Config::json_schema();
+    for section in Section::ALL {
+        page.open(section);
+        page.keys("cmd-shift-right");
+        let rows = page.update(|page, _, _| {
+            page.parts.iter().filter_map(|part| part.row().cloned()).collect::<Vec<_>>()
+        });
+        for row in rows {
+            if let Some(Spot::Config(path)) = page.update(|page, _, _| page.spot_of(&row)) {
+                let known = path.first().is_none_or(|part| !schema["properties"][part].is_null());
+                assert!(known, "{} is in no part of the config", row.key);
+            }
+        }
+    }
+    // The menu of all actions: one of the user, a built-in one, one of a folder.
+    page.keys("escape cmd-k cmd-o");
+    assert_eq!(opened(&mut page), "config.toml:[[actions]]");
+    page.shot("actions-in-its-file");
+    page.keys("down cmd-o");
+    assert!(page.effects().is_empty() && page.toast().contains("built in"), "{}", page.toast());
+    page.keys("down cmd-o");
+    assert_eq!(opened(&mut page), "plugin.toml:");
 }
 
 pub fn keys_of_a_plugin(_: &mut Ui) {
@@ -1231,7 +1299,9 @@ pub fn by_keyboard(_: &mut Ui) {
     page.go("look.theme", "cmd-k");
     assert_eq!(page.picked(), "Copy as a new theme");
     page.keys("right");
-    assert_eq!(page.picked(), "Copy as a new theme", "there is only one");
+    assert_eq!(page.picked(), "Open in its file");
+    page.keys("right");
+    assert_eq!(page.picked(), "Copy as a new theme", "and round at the end");
     page.keys("d");
     assert!(page.picked().is_empty() && page.update(|page, _, _| page.searches()));
 
@@ -1463,7 +1533,7 @@ pub fn hints_of_a_form(_: &mut Ui) {
     page.open(Section::Actions);
     page.go("action:0", "enter");
     page.field("#keys");
-    assert_eq!(hints(&mut page), "Record a key, Next field, Cancel");
+    assert_eq!(hints(&mut page), "Record a key, Next field, Cancel, In its file");
     page.keys("enter");
     assert_eq!(hints(&mut page), "Stop", "each key is recorded");
 }

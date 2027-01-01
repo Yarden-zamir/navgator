@@ -365,7 +365,10 @@ impl Page {
         }
         if let Some(editor) = &self.editor {
             let all = hinted_in(editor.read(cx), cx).into_iter();
-            return all.map(|(command, label)| (command, label.into())).collect();
+            // While a key is recorded, this one would be it.
+            let in_file = editor.read(cx).fields.asks.is_none() && self.spot(cx).is_some();
+            let in_file = in_file.then_some((Command::OpenInFile, "In its file"));
+            return all.chain(in_file).map(|(command, label)| (command, label.into())).collect();
         }
         if self.picked.is_some() {
             return vec![
@@ -406,6 +409,8 @@ impl Page {
             hints.extend(removes.then_some((Command::Remove, "Remove".into())));
             hints.extend(row.reset.is_some().then_some((Command::Reset, "Built-in keys".into())));
             hints.extend(row.entry.is_some().then_some((Command::MoveUp, "Move".into())));
+            let in_file = self.spot(cx).is_some();
+            hints.extend(in_file.then_some((Command::OpenInFile, "In its file".into())));
             hints.extend((!self.offers().is_empty()).then_some((Command::Actions, "More".into())));
         }
         hints.extend(self.pressed.is_some().then_some((Command::Back, "All keys".into())));
@@ -419,7 +424,12 @@ impl Page {
         let palette = ui.palette;
         let places = self.places();
         let hints = self.hinted(cx).into_iter().map(|(command, label)| {
-            let places = if command.place() == Where::List { WITH_THE_LIST } else { places };
+            let places = match command {
+                // Also in a form, which takes no other key of a menu.
+                Command::OpenInFile => IN_SETTINGS,
+                _ if command.place() == Where::List => WITH_THE_LIST,
+                _ => places,
+            };
             Button::of(command, Kind::Hint).within(places).label(label)
         });
         let last = self.host.last_change().map(|last| {

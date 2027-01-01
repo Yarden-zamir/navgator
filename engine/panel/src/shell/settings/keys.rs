@@ -95,6 +95,7 @@ impl Page {
             Command::UnfoldAll => self.fold_all(true, cx),
             Command::MenuPick => self.run(row.main(), window, cx),
             Command::Actions => self.show_offers(cx),
+            Command::OpenInFile => self.open_in_file(cx),
             Command::Undo => self.step(false, cx),
             Command::Redo => self.step(true, cx),
             // In a search the key belongs to the text.

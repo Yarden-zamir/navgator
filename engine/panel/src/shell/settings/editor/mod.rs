@@ -30,7 +30,7 @@ use gpui::{App, Context, Entity, EventEmitter, ScrollHandle, Task, Window};
 use gpui_component::input::InputState;
 use navgator_core::{
     catalog::Catalog,
-    command::{Bound, Chord, Command},
+    command::{Bound, Chord, Command, Where},
     config::{change::entries, Config, UserAction},
     host::Host,
     item::{Item, ItemId},
@@ -96,6 +96,11 @@ impl Edit {
         .unwrap_or_default()
     }
 
+    /// The own action that it is about.
+    pub fn action_id(&self) -> Option<&str> {
+        matches!(self, Self::Entry("actions", _)).then(|| self.id())
+    }
+
     /// The id that it has in the config.
     fn id(&self) -> &str {
         match self {
@@ -127,6 +132,8 @@ pub enum EditorEvent {
     /// Show where the items come from.
     Sources,
     Keys(ShowKeys),
+    /// Open the entry in its file.
+    InFile,
 }
 
 /// What of the keys page to show.
@@ -271,6 +278,10 @@ impl Editor {
             }
             (_, Some(Command::RemoveEntry)) if matches!(self.edit, Edit::Entry(..)) => {
                 self.remove(cx);
+            }
+            _ if command_at(&[Where::Menu], chords, cx) == Some(Command::OpenInFile) => {
+                self.write(cx);
+                cx.emit(EditorEvent::InFile);
             }
             (_, Some(Command::RemoveEntry)) if self.can_discard(cx) => self.discard(window, cx),
             // Nothing to fill in, so there is nothing to save.
