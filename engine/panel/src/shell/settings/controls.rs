@@ -79,7 +79,12 @@ impl Page {
                 button.into_any_element()
             }
             Control::Keys(_) if at == self.at && self.waits() => {
-                recorder::waiting(ui).into_any_element()
+                let stop = cx.listener(|page, _, window, cx| {
+                    page.stop_recording(cx);
+                    page.focus(window, cx);
+                    cx.notify();
+                });
+                recorder::waiting(false, false, stop, ui).into_any_element()
             }
             Control::Keys(keys) => {
                 let caps = keys.iter().enumerate().map(|(index, key)| {

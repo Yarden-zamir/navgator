@@ -1,27 +1,25 @@
 //! The cards that lie above the panes.
 
 use super::{
-    form::recorder,
+    form::recorder::{self, IN_SETTINGS},
+    menu::{tools, Tool},
     runs::{told, Question},
     Failure, Menu, Shell,
 };
 use crate::{
-    choice::{self, ActionDo, Pick},
+    choice::{self, Pick},
     components::{
-        glyph, keycap, menu, problem_card, segments, spinner, theme_tile, tip, Button, Dialog,
-        Kind, MenuRow, ROW,
+        glyph, keycap, menu, problem_card, ring, segments, spinner, theme_tile, tip, Button,
+        Dialog, Kind, MenuRow, ROW,
     },
     preview, setting,
     theme::Shapes,
-    ui::{Does, Ui},
+    ui::Ui,
 };
 use gpui::{
     anchored, div, prelude::*, px, rems, AnyElement, App, Context, CursorStyle, MouseButton, Window,
 };
-use navgator_core::{
-    command::{Bound, Chord, Command, Where},
-    user,
-};
+use navgator_core::command::{Bound, Chord, Command, Where};
 
 /// What some keys do, and the keys.
 type KeyLine = (String, Vec<Chord>);
@@ -55,7 +53,8 @@ impl Shell {
         let tools = |index: usize| {
             open.acting.as_ref()?;
             let pick = &open.choices[open.shown[index]].pick;
-            Some(self.action_tools(index, pick, index == open.at, ui, cx))
+            let here = index == open.at;
+            Some(self.action_tools(index, pick, here, open.tool.filter(|_| here), ui, cx))
         };
         menu(&rows, open.at, empty, &self.overlay_scroll, ui, tools, move |at, window, cx| {
             let _ = this.update(cx, |this, cx| this.pick_at(at, window, cx));
@@ -69,37 +68,19 @@ impl Shell {
         index: usize,
         pick: &Pick,
         selected: bool,
+        at: Option<usize>,
         ui: &Ui,
         cx: &Context<Self>,
     ) -> AnyElement {
         let palette = ui.palette;
         let quiet = palette.quiet(selected);
-        let (action, hidden) = match pick {
-            Pick::Does(Does::Action(action, _)) => (&**action, false),
-            Pick::Action(ActionDo::Hide(action, _)) => (action, true),
-            _ => return div().into_any_element(),
-        };
-        let tools = if action.plugin == user::ID {
-            let edit = ActionDo::Edit(Some(action.id.clone()));
-            let key = ActionDo::Shortcut(action.clone());
-            vec![
-                ("\u{f11c}", "A key for it in every app", None, key),
-                ("\u{f044}", "Edit action", Some(Command::EditEntry.into()), edit),
-            ]
-        } else if hidden {
-            vec![("\u{f06e}", "Show again", None, ActionDo::Hide(action.clone(), false))]
-        } else {
-            let up = ActionDo::MoveUp(action.clone());
-            let hide = ActionDo::Hide(action.clone(), true);
-            let key = ActionDo::Shortcut(action.clone());
-            vec![
-                ("\u{f11c}", "A key for it in every app", None, key),
-                ("\u{f062}", "Move up", None, up),
-                ("\u{f070}", "Hide action", None, hide),
-            ]
-        };
-        let tool = |(sign, name, key, what): (&'static str, _, _, ActionDo)| {
-            div()
+        let all = tools(pick);
+        let hidden = matches!(pick, Pick::Action(_));
+        let stops = all.iter().enumerate().filter(|(_, tool)| tool.key.is_none());
+        let here = at.and_then(|at| stops.map(|(index, _)| index).nth(at));
+        let name = here.map(|at| div().small(ui).child(all[at].name));
+        let tool = |(at, Tool { sign, name, key, does: what }): (usize, Tool)| {
+            let tool = div()
                 .id((sign, index))
                 .px(rems(0.25))
                 .rounded(palette.corner())
@@ -108,12 +89,13 @@ impl Shell {
                 .text_color(quiet)
                 .cursor(CursorStyle::PointingHand)
                 .hover(move |style| style.bg(palette.accent).text_color(palette.accent_ink))
-                .tooltip(tip(name, key))
+                .tooltip(tip(name, key.map(Into::into)))
                 .child(sign)
                 .on_click(cx.listener(move |this, _, window, cx| {
                     cx.stop_propagation();
                     this.do_action(what.clone(), window, cx);
-                }))
+                }));
+            ring(tool, here == Some(at), ui)
         };
         div()
             .flex_none()
@@ -121,7 +103,8 @@ impl Shell {
             .when(!selected && !hidden, |tools| {
                 tools.invisible().group_hover(ROW, |style| style.visible())
             })
-            .children(tools.into_iter().map(tool))
+            .children(name)
+            .children(all.into_iter().enumerate().map(tool))
             .into_any_element()
     }
 
@@ -139,13 +122,25 @@ impl Shell {
             let card = Dialog::new(title, 42.).note(open.title.clone()).child(page);
             return card.footer(editor.read(cx).buttons(editor, cx)).into_any_element();
         }
-        let key = |command| ui.keymap.chord(command).filter(|_| open.acting.is_some());
-        let (edit, file) = (key(Command::EditEntry), key(Command::OpenInFile));
         let palette = ui.palette;
-        Dialog::new(open.title.clone(), if open.acting.is_some() { 36. } else { 32. })
-            .note(edit.zip(file).map_or_else(String::new, |(edit, file)| {
-                format!("{} edit, {} in its file", edit.signs(), file.signs())
-            }))
+        let own = open.acting.is_some().then(|| {
+            let hint = |command, label: &'static str| {
+                Button::of(command, Kind::Hint).within(IN_SETTINGS).label(label)
+            };
+            let all = open.shown.get(open.at).map(|&at| tools(&open.choices[at].pick));
+            let all = all.unwrap_or_default();
+            let keys = all.iter().filter_map(|tool| Some(hint(tool.key?, tool.name)));
+            let more = (all.len() > keys.clone().count()).then(|| hint(Command::NextPane, "More"));
+            let file = hint(Command::OpenInFile, "In its file");
+            // A place for them also where a row has none, so that nothing moves.
+            div().min_h(rems(1.3)).across(0.9).children(keys).children(more).child(file)
+        });
+        let card = Dialog::new(open.title.clone(), if own.is_some() { 36. } else { 32. });
+        let card = match own {
+            Some(own) => card.footer(own),
+            None => card,
+        };
+        card
             // A short list is faster to read than to search.
             .child(div().when(open.choices.len() > 6 || !open.text.is_empty(), |line| {
                 let text = match open.text.as_str() {
@@ -258,14 +253,16 @@ impl Shell {
                 lines.children(said.iter().map(|line| div().child(line.clone()))),
             )
         };
+        let here = (self.stop == 1).then_some(Command::MenuPick);
         let stop = Button::new("stop", "Stop", Kind::Plain)
+            .pressed_by(here)
             .on_click(cx.listener(|this, _, window, cx| this.stop_shown(window, cx)));
         let body = div().p(rems(0.9)).flex().gap(rems(0.6)).child(spinner("progress", cx));
         let card = Dialog::new(first.flow.job().action.label.clone(), 34.)
             .note(note)
             .child(body.child(says))
             .footer(div().flex_1())
-            .footer(stop)
+            .footer(ring(stop, self.stop == 1, ui))
             .footer(leave("Go on without me"));
         Some(card.into_any_element())
     }
@@ -287,7 +284,8 @@ impl Shell {
         });
         let body = div().id("problem").p(rems(0.8)).overflow_y_scroll();
         let body = body.track_scroll(&self.overlay_scroll);
-        let card = problem_card(&failure.problem, failure.item.as_ref(), again, ui);
+        let card =
+            problem_card(&failure.problem, failure.item.as_ref(), again, Some(self.stop), ui);
         Dialog::new("That did not work", 38.).child(body.child(card)).into_any_element()
     }
 
@@ -326,7 +324,7 @@ impl Shell {
         Dialog::new("Themes", 62.)
             .note(selected.about.clone())
             .child(tiles.flex().flex_wrap().gap(rems(0.2)))
-            .footer(self.modes(ui, cx))
+            .footer(ring(self.modes(ui, cx), self.stop == 1, ui))
             .footer(div().flex_1())
             .footer(leave("Keep the old one"))
             .footer(
@@ -407,6 +405,13 @@ impl Shell {
         Dialog::new("Keys", 62.)
             .note("hold ⌘, ⌥ or ⌃ to see them in place")
             .child(page.p(rems(0.9)).flex().flex_wrap().gap(rems(1.4)).children(groups))
+            .footer(Button::of(Command::MenuUp, Kind::Hint).within(IN_SETTINGS).label(""))
+            .footer(Button::of(Command::MenuDown, Kind::Hint).within(IN_SETTINGS).label("Scroll"))
+            .footer(div().flex_1())
+            .footer(
+                Button::new("change-keys", "Change them in the settings", Kind::Hint)
+                    .on_click(|_, window, cx| Ui::run(&Command::Settings.into(), window, cx)),
+            )
             .into_any_element()
     }
 }

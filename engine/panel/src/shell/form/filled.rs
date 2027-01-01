@@ -33,6 +33,14 @@ pub enum Did {
     /// Do what the field is for.
     Press(usize),
     Submit,
+    /// A digit for a number, or away with the last one.
+    Digit(usize, Option<char>),
+    /// A page up or down, without another field.
+    Page(isize),
+    /// To the first or the last field.
+    Edge(isize),
+    /// The mouse is over this field, or not any more.
+    Over(usize, bool),
 }
 
 /// Something with a form. It gets one behavior for keys and mouse.
@@ -66,6 +74,7 @@ pub trait Filled: Sized + 'static {
         | Did::Next(at)
         | Did::Insert(at, _)
         | Did::Drop(at, _)
+        | Did::Digit(at, _)
         | Did::Press(at) = did
         {
             fields.active = at;
@@ -86,8 +95,21 @@ pub trait Filled: Sized + 'static {
                 self.press(at, window, cx);
                 cx.notify();
             }
-            Did::Go(by) => {
-                fields.walk(by, cx);
+            Did::Over(at, over) => {
+                if over || fields.over == Some(at) {
+                    fields.over = over.then_some(at);
+                    cx.notify();
+                }
+            }
+            Did::Page(by) => {
+                fields.page(by);
+                cx.notify();
+            }
+            Did::Go(by) | Did::Edge(by) => {
+                match did {
+                    Did::Go(_) => fields.walk(by, cx),
+                    _ => fields.edge(by, cx),
+                }
                 self.ask(false, window, cx);
                 self.refocus(window, cx);
             }
@@ -96,6 +118,7 @@ pub trait Filled: Sized + 'static {
                 let field = &mut fields.all[active];
                 match edit {
                     Did::Turn(_, by) => field.turn(by),
+                    Did::Digit(_, digit) => field.digit(digit),
                     Did::Flip(_, index) => field.flip(index),
                     Did::Insert(_, more) => {
                         let apart = text.is_empty() || text.ends_with([' ', '/', '=', '"', '\'']);

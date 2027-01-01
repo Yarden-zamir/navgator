@@ -337,7 +337,7 @@ pub fn make(ui: &mut Ui) {
     let kind = |ui: &mut Ui| ui.form(|form, _| form.job.action.id.clone());
     let to = |ui: &mut Ui, wanted: &str| {
         while kind(ui) != wanted {
-            ui.keys("tab");
+            ui.keys("ctrl-tab");
         }
     };
     let made = |path: &str| Ok(Reply::Made(path.to_string()));

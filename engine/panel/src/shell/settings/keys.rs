@@ -1,9 +1,13 @@
 //! What a key does in the settings.
 
-use super::{keymap::Recording, parts::Act, Page, Section};
-use crate::{shell::form::recorder, ui::Ui};
+use super::{
+    keymap::Recording,
+    parts::{Act, Control},
+    Page, Section,
+};
+use crate::shell::form::recorder::{self, command_at};
 use gpui::{App, Context, Window};
-use navgator_core::command::{Bound, Chord, Command, Where};
+use navgator_core::command::{Chord, Command, Where};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Took {
@@ -14,17 +18,6 @@ pub enum Took {
     No,
 }
 
-/// The command of a key. The first place that knows it wins.
-pub(super) fn command_at(places: &[Where], chords: &[Chord], cx: &App) -> Option<Command> {
-    let keymap = &Ui::get(cx).keymap;
-    places.iter().find_map(|place| {
-        chords.iter().find_map(|chord| match keymap.find(*place, chord) {
-            Some(Bound::Command(command)) if command.place() == *place => Some(*command),
-            _ => None,
-        })
-    })
-}
-
 impl Page {
     pub fn on_key(
         &mut self,
@@ -32,6 +25,21 @@ impl Page {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Took {
+        self.over = None;
+        let records = match &self.editor {
+            Some(editor) => editor.read(cx).fields.asks.is_some(),
+            None => self.recording.is_some(),
+        };
+        let section = match command_at(&[Where::Always], chords, cx) {
+            Some(Command::NextTab) if !records => 1,
+            Some(Command::PreviousTab) if !records => -1,
+            _ => 0,
+        };
+        if section != 0 {
+            self.next_section(section, window, cx);
+            self.focus(window, cx);
+            return Took::Yes;
+        }
         if let (Some(editor), None) = (self.editor.clone(), &self.recording) {
             return editor.update(cx, |editor, cx| editor.on_key(chords, window, cx));
         }
@@ -59,7 +67,9 @@ impl Page {
     fn command_of_the_list(&self, chords: &[Chord], cx: &App) -> Option<Command> {
         let command = command_at(&[Where::List], chords, cx)?;
         let fits = match command {
-            Command::PageUp | Command::PageDown | Command::First | Command::Last => true,
+            Command::PageUp | Command::PageDown => true,
+            // Alone, it goes to the start of the text.
+            Command::First | Command::Last => !self.searches() || chords[0].mods.cmd,
             // In a search nothing folds, and the key selects its text.
             Command::FoldAll | Command::UnfoldAll => !self.searches(),
             _ => false,
@@ -94,6 +104,13 @@ impl Page {
             Command::FoldAll => self.fold_all(false, cx),
             Command::UnfoldAll => self.fold_all(true, cx),
             Command::MenuPick => self.run(row.main(), window, cx),
+            // It types only where a text has begun.
+            Command::Press if self.searches() => return Took::Text,
+            Command::Press => match &row.control {
+                Control::Step { .. } | Control::Themes => {}
+                Control::Switch { turn, .. } => self.run(Some(turn.clone()), window, cx),
+                _ => self.run(row.main(), window, cx),
+            },
             Command::Actions => self.show_offers(cx),
             Command::OpenInFile => self.open_in_file(cx),
             Command::Undo => self.step(false, cx),
@@ -104,8 +121,8 @@ impl Page {
             Command::Reset => self.run(row.reset, window, cx),
             Command::MoveUp => self.shift(-1, cx),
             Command::MoveDown => self.shift(1, cx),
-            Command::NextPane => self.next_section(1, window, cx),
-            Command::PreviousPane => self.next_section(-1, window, cx),
+            Command::NextPane => self.next_stop(1, cx),
+            Command::PreviousPane => self.next_stop(-1, cx),
             Command::Less | Command::More => {
                 let by = if command == Command::Less { -1 } else { 1 };
                 match (row.turn(by), row.within) {
@@ -165,7 +182,7 @@ impl Page {
         self.walk_to(to, cx);
     }
 
-    fn walk_to(&mut self, to: Option<usize>, cx: &mut Context<Self>) {
+    pub(super) fn walk_to(&mut self, to: Option<usize>, cx: &mut Context<Self>) {
         if let Some(to) = to {
             self.at = to;
             // The title above the first row belongs to it.

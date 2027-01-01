@@ -387,8 +387,8 @@ pub fn beside(_: &mut Ui) {
     page.text(">rules");
     for (keys, section) in [
         ("enter", Section::Rules),
-        ("tab", Section::Actions),
-        ("shift-tab shift-tab", Section::Sources),
+        ("ctrl-tab", Section::Actions),
+        ("ctrl-shift-tab ctrl-shift-tab", Section::Sources),
     ] {
         page.keys(keys);
         assert_eq!(page.section(), section);
@@ -460,7 +460,7 @@ pub fn search(_: &mut Ui) {
     page.shot("settings-search");
     page.keys("cmd-a backspace");
     page.text("whale");
-    assert!(page.rows().is_empty());
+    assert_eq!(page.rows(), ["found.clear", "found.file"], "only ways on");
     page.keys("escape");
     assert!(!page.update(|page, _, _| page.searches()), "first the search goes");
     page.keys("escape");
@@ -739,7 +739,7 @@ pub fn find_key(_: &mut Ui) {
     page.shot("settings-find-key");
     page.keys("escape");
     assert!(page.rows().len() > 20);
-    page.keys("enter enter tab shift-tab");
+    page.keys("enter enter ctrl-tab ctrl-shift-tab");
     assert!(page.rows().len() > 20, "another section forgets the key");
 }
 
@@ -828,7 +828,9 @@ pub fn plugins(_: &mut Ui) {
     assert_eq!(set(&page)["quiet"], true);
     page.shot("settings-plugin-changed");
     // What does not fit is not saved, and the field says why.
-    for (key, text, why) in [("crew", "12", "The most is 9"), ("first", "wreck", "cannot come")] {
+    for (key, text, why) in
+        [("crew", "12", "a whole number from 1 up to 9"), ("first", "wreck", "cannot come")]
+    {
         page.field(key);
         page.keys("cmd-a");
         page.text(text);
@@ -1032,7 +1034,7 @@ pub fn keys_of_a_plugin(_: &mut Ui) {
             "⌘H: Sound the horn, in the panel",
             "⌥H: Sound the horn: boat:x, in every app",
             "force click: Search in:harbor, in every app",
-            "Add a key…: For an action of this plugin (in [keys])",
+            "Add a key…: For an action of this plugin, in the panel or in every app",
         ];
         let count = if off.is_empty() { 4 } else { 3 };
         assert_eq!(keys(&mut page), wanted[..count], "a plugin that is off gets no new key");
@@ -1060,6 +1062,16 @@ pub fn keys_of_a_plugin(_: &mut Ui) {
     page.shot("settings-plugin-add-key");
     page.keys("enter cmd-h");
     assert_eq!(page.bound(), ["cmd+h horn", "cmd+j tests"]);
+    // The other answer to the one question: in every app, on the selected item.
+    page.go("key:action/horn", "cmd-k");
+    assert_eq!(page.picked(), "Key for every app…");
+    page.keys("enter");
+    page.keys("cmd-alt-h");
+    let on = page.update(|page, _, _| page.item.as_ref().expect("a repo").id.to_string());
+    let does = json!(page.config().shortcuts);
+    assert_eq!(does, json!({ "cmd+alt+h": { "run": "horn", "on": on } }));
+    assert_eq!(page.selected(), "shortcut:cmd+alt+h");
+    page.shot("settings-plugin-every-app");
     page.keys("escape");
     assert_eq!(page.selected(), "plugin:harbor", "back where it began");
 
@@ -1612,7 +1624,7 @@ pub fn low_sidebar(_: &mut Ui) {
         page.shot(&format!("settings-{width}"));
         page.keys(&["cmd-="; 12].join(" "));
         for _ in Section::ALL {
-            page.keys("tab");
+            page.keys("ctrl-tab");
             let (at, list, one) = page.update(|page, _, _| {
                 let one = page.sidebar.bounds_for_item(page.section as usize);
                 let one = one.expect("it is drawn") + page.sidebar.offset();
@@ -1658,4 +1670,92 @@ pub fn pictures(look: &str, name: &str) {
         page.picture(&format!("{name}-open"));
         page.keys("escape");
     }
+}
+
+/// Space, Tab, Home and End mean the same on the page and in a form.
+pub fn one_meaning(_: &mut Ui) {
+    let mut page = at(Section::List);
+    page.go("list.group", "space");
+    assert!(page.config().list.group, "Space switches");
+    page.keys("space");
+    assert!(!page.config().list.group);
+    page.keys("home");
+    assert_eq!(page.selected(), "list.sort");
+    page.keys("end");
+    assert_eq!(page.selected(), "views");
+    page.keys("tab");
+    assert_eq!(page.selected(), "list.sort", "round at the end");
+    page.text("row");
+    page.keys("space");
+    page.text("h");
+    assert!(page.update(|page, _, cx| page.search.read(cx).value() == "row h"), "a text goes on");
+    page.keys("escape");
+
+    // The buttons of a row are stops between it and the next one.
+    page.open(Section::Plugins);
+    page.go("plugin:harbor", "tab");
+    assert_eq!((page.selected(), page.picked()), ("plugin:harbor".into(), "Turn off".into()));
+    page.keys("space");
+    assert_eq!(page.config().off, ["harbor"]);
+    page.keys("shift-tab shift-tab");
+    let before = page.selected();
+    page.keys("tab");
+    assert!(before != "plugin:harbor" && page.selected() != before || !page.picked().is_empty());
+
+    // A number takes the arrows and digits.
+    page.open(Section::Sources);
+    page.go("add:harbor", "enter");
+    page.field("depth");
+    let depth = |page: &mut Settings| page.form(|form| form.fields.field().unwrap().value.clone());
+    for (keys, want) in [
+        ("1 2", json!(12)),
+        ("right", json!(13)),
+        ("backspace", json!(1)),
+        ("7", json!(17)),
+        ("left 4", json!(4)),
+        ("backspace", Value::Null),
+    ] {
+        page.keys(keys);
+        assert_eq!(depth(&mut page), want, "{keys}");
+    }
+    page.keys("ctrl-tab");
+    assert_eq!(page.section(), Section::Rules, "also out of a form");
+
+    // What was not found leaves two ways on.
+    page.text("zzqx");
+    page.shot("settings-not-found");
+    page.keys("enter");
+    assert!(!page.update(|page, _, _| page.searches()));
+}
+
+/// A row says what it does. How stands below the rows, for the one that counts.
+pub fn says_how(_: &mut Ui) {
+    let mut page = at(Section::Look);
+    let how = |page: &mut Settings| {
+        page.update(|page, _, cx| page.how(cx).unwrap_or_default().to_string())
+    };
+    page.go("look.mode", "");
+    assert_eq!(how(&mut page), "NSAppearance");
+    let row = page.row("look.mode").expect("it is there");
+    assert_eq!(row.says().0, "Like the system follows the appearance of the window");
+    // The mouse asks without taking the keyboard, until the next key.
+    let over = |page: &mut Settings, key: Option<&str>| {
+        page.update(|page, _, cx| {
+            page.over = page
+                .parts
+                .iter()
+                .position(|part| part.row().is_some_and(|row| Some(&*row.key) == key));
+            cx.notify();
+        });
+    };
+    page.go("look.density", "");
+    assert_eq!(how(&mut page), "");
+    over(&mut page, Some("look.mode"));
+    assert_eq!((how(&mut page), page.selected()), ("NSAppearance".into(), "look.density".into()));
+    page.keys("down");
+    assert_ne!(how(&mut page), "NSAppearance");
+    page.open(Section::Plugins);
+    page.go("plugin:harbor", "enter");
+    page.field("berth");
+    assert!(how(&mut page).contains("Pier: At the shore."), "{}", how(&mut page));
 }

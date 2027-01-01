@@ -102,7 +102,7 @@ impl Editor {
         if !matches!(self.edit, Edit::Plugin(_)) {
             return;
         }
-        let types = self.fields.field().is_some_and(Field::is_typed);
+        let types = self.fields.field().is_some_and(Field::is_begun);
         if !changed || !types {
             return self.write(cx);
         }
@@ -133,11 +133,13 @@ impl Editor {
         });
         match written {
             Ok(now) => {
-                self.known = now;
                 for at in taken {
                     self.fields.saved(at, cx);
-                    self.wrote.insert(self.fields.all[at].plan.key.clone());
+                    let key = &self.fields.all[at].plan.key;
+                    let was = self.known.get(key).cloned().unwrap_or_default();
+                    self.wrote.entry(key.clone()).or_insert(was);
                 }
+                self.known = now;
             }
             Err(problem) => {
                 // The plugin must not have what the config has not.
@@ -154,11 +156,11 @@ impl Editor {
         };
         self._wait = None;
         let result = change_plugin(&self.host, &format!("{id}: as before"), id, |entry| {
-            for key in &self.wrote {
-                match self.began.get(key) {
+            for (key, was) in &self.wrote {
+                match was {
                     _ if entry.get(key) != self.known.get(key) => None,
-                    Some(value) => entry.insert(key.clone(), value.clone()),
-                    None => entry.remove(key),
+                    Value::Null => entry.remove(key),
+                    was => entry.insert(key.clone(), was.clone()),
                 };
             }
         });

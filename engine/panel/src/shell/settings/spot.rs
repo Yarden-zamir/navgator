@@ -21,7 +21,7 @@ pub enum Spot {
 }
 
 /// What the page has beside the config.
-const NO_SETTING: [&str; 8] = [
+const NO_SETTING: [&str; 9] = [
     "app.login",
     "app.cache",
     "app.sites",
@@ -30,6 +30,7 @@ const NO_SETTING: [&str; 8] = [
     "actions.keys",
     "keys.find",
     "found.more",
+    "found.clear",
 ];
 
 impl Spot {
@@ -61,7 +62,7 @@ impl Spot {
             None if key == "look.theme" && !theme::is_builtin(&config.look.theme) => {
                 Self::File(theme::file(&config.look.theme))
             }
-            None if key == "app.config" => Self::config([]),
+            None if matches!(key, "app.config" | "found.file") => Self::config([]),
             None if NO_SETTING.contains(&key) || key == "lookup" => return None,
             None => Self::Config(key.split('.').map(str::to_string).collect()),
         })

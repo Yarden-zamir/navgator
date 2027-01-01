@@ -245,7 +245,7 @@ impl PreviewPane {
             // The pane goes only with its window.
             let _ = this.update(cx, |this, cx| this.reload(cx));
         };
-        problem_card(problem, self.item.as_ref(), Some(Box::new(again)), ui)
+        problem_card(problem, self.item.as_ref(), Some(Box::new(again)), None, ui)
     }
 
     /// Where it is, and what the user said about it.

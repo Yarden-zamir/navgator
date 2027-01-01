@@ -58,7 +58,9 @@ pub fn segments(
                 }
             }))
     };
-    div().flex().children(labels.iter().enumerate().map(part)).into_any_element()
+    // In a narrow pane they go on below, in place of being cut off.
+    let parts = labels.iter().enumerate().map(part);
+    div().flex().flex_wrap().gap_y(rems(0.2)).children(parts).into_any_element()
 }
 
 /// On or off, readable without colors: the knob moves and the track fills.
@@ -127,4 +129,16 @@ pub fn held<F: Fn(&ClickEvent, &mut Window, &mut App) + 'static>(
             .on_click(drop)
     });
     div().across(0.).child(one).children(drop)
+}
+
+/// A frame around the one of several that the keyboard is at. Nothing moves when
+/// it comes or goes.
+pub fn ring(control: impl IntoElement, on: bool, ui: &Ui) -> Div {
+    let palette = ui.palette;
+    div()
+        .p(rems(0.1))
+        .border_2()
+        .rounded(palette.corner())
+        .border_color(if on { palette.accent } else { gpui::transparent_black() })
+        .child(control)
 }

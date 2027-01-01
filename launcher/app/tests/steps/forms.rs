@@ -74,11 +74,11 @@ pub fn smart_input(ui: &mut Ui) {
     ui.text("https://github.com/acorn/tidepool");
     assert_eq!((kind(ui).as_str(), outlook(ui).as_str()), ("clone", "/code/tidepool"));
     ui.shot("create-url");
-    // Tab goes through the kinds and changes nothing that the user typed.
+    // The key of the tabs goes through the kinds and changes nothing that the user typed.
     ui.keys("cmd-a backspace");
     ui.text("my-tool");
     while kind(ui) != "scratch" {
-        ui.keys("tab");
+        ui.keys("ctrl-tab");
     }
     assert_eq!(ui.form(|form, cx| form.fields.all[0].text(cx)), "my-tool");
     assert_eq!(outlook(ui), "/scratch/my-tool");
@@ -102,9 +102,9 @@ pub fn dependent_field(ui: &mut Ui) {
     assert_eq!(value(ui, "branch").as_deref(), Some("y"));
     assert_eq!(value(ui, "remote").as_deref(), Some("originx"));
     // Each kind keeps what the user said.
-    ui.keys("up up tab");
+    ui.keys("up up ctrl-tab");
     assert_eq!(value(ui, "from"), None, "another kind has other fields");
-    ui.keys("shift-tab");
+    ui.keys("ctrl-shift-tab");
     assert_eq!(value(ui, "from").as_deref(), Some("remote"));
 }
 
@@ -121,11 +121,14 @@ pub fn past_the_suggestions(ui: &mut Ui) {
     assert_eq!(at(ui), (1, None));
     let before = kind(ui);
     ui.keys("tab");
-    assert_eq!((at(ui).0, kind(ui)), (0, before.clone()), "only the first field switches");
+    assert_eq!((at(ui).0, kind(ui)), (0, before.clone()), "Tab never leaves the kind");
+    ui.keys("tab");
+    assert_eq!((at(ui).0, kind(ui)), (1, before.clone()), "and always the field");
+    ui.keys("shift-tab");
     // Up from the text is the last field, and then the text again.
     ui.keys("up down");
     assert_eq!(at(ui).0, 0);
-    ui.keys("tab");
+    ui.keys("ctrl-tab");
     assert_ne!(kind(ui), before);
 }
 
@@ -264,4 +267,56 @@ pub fn hide(ui: &mut Ui) {
         assert_eq!(shows(ui), !hides);
     }
     assert!(ui.effects().iter().all(|effect| !matches!(effect, Effect::Launch { .. })));
+}
+
+/// A choice shows the keyboard as plainly as a text does.
+pub fn shows_the_keyboard(ui: &mut Ui) {
+    ui.start("worktree");
+    ui.keys("tab right");
+    let choice = ui.image();
+    ui.keys("tab");
+    let text = ui.image();
+    let changed = choice.pixels().zip(text.pixels()).filter(|(a, b)| a != b).count();
+    assert!(changed > 60_000, "the light goes from one field to the other: {changed}");
+}
+
+/// Each way out of a dialog, and each tool of a menu, without the mouse.
+pub fn every_button(ui: &mut Ui) {
+    let stop = |ui: &mut Ui| ui.with(|shell, _, _| shell.stop);
+    ui.start("fail");
+    ui.ran();
+    ui.keys("tab");
+    assert_eq!(stop(ui), 1, "the second way out");
+    ui.shot("problem-second");
+    ui.keys("space");
+    assert!(ui.ran()[0].starts_with("fail"), "it tries again");
+    ui.keys("shift-tab shift-tab right left escape");
+
+    // The tools of an action are stops between two rows.
+    ui.keys("cmd-k tab");
+    assert_eq!(ui.menu(|menu, _| (menu.at, menu.tool)), (0, Some(0)));
+    ui.shot("actions-tool");
+    ui.keys("enter");
+    assert_eq!(ui.above(), "record", "a key for it in every app");
+    ui.keys("escape");
+    ui.fresh();
+    ui.keys("cmd-k tab tab tab");
+    assert_eq!(ui.menu(|menu, _| (menu.at, menu.tool)), (1, None));
+    ui.keys("shift-tab");
+    assert_eq!(ui.menu(|menu, _| (menu.at, menu.tool)), (0, Some(1)));
+    ui.keys("down alt-up");
+    let first = ui.menu(|menu, _| menu.choices[0].row.label.to_string());
+    assert_eq!(first, "Open a terminal", "it moved up");
+    ui.keys("end");
+    let (at, count) = ui.menu(|menu, _| (menu.at, menu.shown.len()));
+    assert_eq!(at + 1, count);
+    ui.keys("home");
+    assert_eq!(ui.menu(|menu, _| menu.at), 0);
+
+    // Light and dark are the second stop of the themes, and Tab comes back.
+    ui.fresh();
+    ui.keys("cmd-t tab right");
+    assert_eq!(ui.host.config().look.mode, navgator_core::config::Mode::Light);
+    ui.keys("shift-tab");
+    assert_eq!((stop(ui), ui.above()), (0, "themes"));
 }

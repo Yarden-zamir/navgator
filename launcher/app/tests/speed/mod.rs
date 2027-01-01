@@ -191,7 +191,7 @@ fn walk_settings(ui: &mut Ui) {
     both("a step with every key in sight", 40, |_| press(ui, "down"));
     both("a page with every key in sight", 10, |_| press(ui, "pagedown"));
     press(ui, "cmd-shift-left");
-    both("to the next section", 45, |_| press(ui, "tab"));
+    both("to the next section", 45, |_| press(ui, "ctrl-tab"));
     for letter in ["o", "p", "e", "n"] {
         both(&format!("the letter {letter}"), 1, |_| press(ui, letter));
         let rows = page(ui, |page, _| page.parts.len());

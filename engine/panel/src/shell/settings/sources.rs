@@ -68,23 +68,22 @@ impl Page {
                 .icon(offer.one.icon.clone())
                 .about(offer.one.about.clone())
                 .words("add new found folder")
-                .button(
-                    "Add",
-                    act(move |page, cx| {
-                        if let Some(at) = page.add(&what, "sources", &source, cx) {
-                            page.select(&entry_key("sources", at), cx);
-                        }
-                    }),
-                )
+                .button("Add", act(move |page, cx| page.add_source(&what, &source, cx)))
         });
         parts.group("Found on this Mac", "places that a plugin knows", offers);
         let new = self.host.plugins().filter(|info| info.source.is_some()).map(|info| {
-            Row::new(format!("add:{}", info.id), info.name)
+            let asks = !plans(&info.source.unwrap_or_default()).is_empty();
+            let row = Row::new(format!("add:{}", info.id), info.name.clone())
                 .sign("\u{f1c0}")
                 .icon(info.icon)
                 .about(info.about)
-                .words("add new plugin")
-                .button("Add…", edit(Edit::source(&info.id)))
+                .words("add new plugin");
+            if asks {
+                return row.button("Add…", edit(Edit::source(&info.id)));
+            }
+            // There is nothing to ask, and its name can change later.
+            let (what, source) = (format!("Add {}", info.name), json!({ "plugin": info.id }));
+            row.button("Add", act(move |page, cx| page.add_source(&what, &source, cx)))
         });
         let new = new.collect::<Vec<_>>();
         let group = Group {
@@ -101,8 +100,9 @@ impl Page {
         let info = self.host.plugins().find(|info| info.id == source.plugin).unwrap_or_default();
         let plugin = if info.name.is_empty() { source.plugin.clone() } else { info.name };
         let options = told(&source.options);
+        let ours = source.name.is_none() && options.is_empty();
         let about = match &source.name {
-            None if options.is_empty() => info.about,
+            None if ours => info.about,
             Some(_) if !options.is_empty() => format!("{plugin} · {options}"),
             Some(_) => plugin.clone(),
             None => options,
@@ -138,9 +138,16 @@ impl Page {
             .switch(!off, turn);
         Row {
             off,
+            ours,
             loading: status.is_some_and(|status| status.loading),
             problem: status.and_then(|status| status.problem.clone()),
             ..row
+        }
+    }
+
+    fn add_source(&mut self, what: &str, source: &Value, cx: &mut Context<Self>) {
+        if let Some(at) = self.add(what, "sources", source, cx) {
+            self.select(&entry_key("sources", at), cx);
         }
     }
 

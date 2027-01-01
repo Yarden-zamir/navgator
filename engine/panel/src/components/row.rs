@@ -1,7 +1,11 @@
 //! The frame of a row in a list or a menu.
 
 use crate::{theme::Shapes, ui::Ui};
-use gpui::{div, prelude::*, px, rems, Div, ElementId, Hsla, Stateful};
+use gpui::{
+    canvas, div, prelude::*, px, rems, App, Bounds, Div, ElementId, Hsla, Pixels, ScrollHandle,
+    Stateful, Window,
+};
+use std::{cell::Cell, rc::Rc};
 
 /// `strong` is false while another pane has the keyboard: the eye must never
 /// find two bright selections.
@@ -42,4 +46,30 @@ pub fn still_row(id: impl Into<ElementId>, ui: &Ui) -> Stateful<Div> {
 /// The line at the start of what is selected.
 pub fn mark(width: f32, color: Hsla) -> Div {
     div().absolute().left_0().top_0().bottom_0().w(px(width)).bg(color)
+}
+
+/// Lies over a part of something that scrolls, and brings it into sight once
+/// `wanted`. Only the layout knows where it is. So many rems of what is next to
+/// it show too.
+pub fn into_sight(wanted: Rc<Cell<bool>>, scroll: ScrollHandle, more: f32) -> impl IntoElement {
+    let bring = move |part: Bounds<Pixels>, window: &mut Window, _: &mut App| {
+        if !wanted.take() {
+            return;
+        }
+        let (view, more) = (scroll.bounds(), window.rem_size() * more);
+        let fits = part.size.height + more <= view.size.height;
+        let more = if fits { more.min((view.size.height - part.size.height) / 2.) } else { more };
+        let by = if !fits || part.top() - more < view.top() {
+            view.top() - part.top() + more
+        } else if part.bottom() + more > view.bottom() {
+            view.bottom() - part.bottom() - more
+        } else {
+            return;
+        };
+        let mut offset = scroll.offset();
+        offset.y = (offset.y + by).clamp(-scroll.max_offset().y, px(0.));
+        scroll.set_offset(offset);
+        window.refresh();
+    };
+    canvas(bring, |_, _, _, _| {}).cover()
 }

@@ -222,7 +222,14 @@ pub fn tries(ui: &mut Ui) {
     own.keys(&["down"; 8].join(" "));
     own.keys("enter");
     own.shot("keys-form-records");
-    own.keys("escape enter cmd-k enter tab backspace");
+    // Esc gives up, and only twice it is the key.
+    let never = |host: &Host| host.config().plugins["keys"]["never"].clone();
+    own.keys("escape");
+    own.wait(Duration::from_secs(2));
+    assert!(never(&host).is_null(), "nothing was recorded");
+    own.keys("enter escape a enter");
+    assert!(never(&host).is_null(), "another key only ends the wait");
+    own.keys("escape escape enter cmd-k enter tab backspace");
     own.shot("keys-form-recorded");
     own.keys("down down");
     own.text("calculat");
@@ -271,14 +278,14 @@ pub fn keeps(ui: &mut Ui) {
         own.text("urandom");
         own.keys("down down enter");
     };
-    for way in ["escape", "another row", "the cross", "hidden"] {
+    for way in ["escape", "another row", "the cross", "hidden", "quit"] {
         let generator = Arc::new(navgator_plugins::tools::generator::Generator::default());
         let mut own = with(generator, "[[sources]]\nplugin = \"generator\"\n");
         open(&mut own);
         own.text("30");
         own.keys("tab");
         own.shot("keys-before-leaving");
-        // From here on no time passes until the form is gone.
+        // No time passes until the form is out of sight.
         let window = own.window;
         own.cx.simulate_keystrokes(window, "cmd-a");
         own.cx.simulate_input(window, "!?");
@@ -299,11 +306,17 @@ pub fn keeps(ui: &mut Ui) {
                 own.cx.simulate_click(window, at, gpui::Modifiers::default());
             }
             "the cross" => own.with(|shell, window, cx| shell.command(Command::Back, window, cx)),
-            _ => own.with(|shell, window, cx| shell.command(Command::Leave, window, cx)),
+            "hidden" => own.with(|shell, window, cx| shell.command(Command::Leave, window, cx)),
+            _ => own.cx.update(gpui::App::shutdown),
         }
-        own.cx.run_until_parked();
+        if way != "quit" {
+            own.settle();
+        }
         let wanted = serde_json::json!({ "length": 30, "signs": "!?" });
         assert_eq!(saved(&own), wanted, "{way}");
+        if way == "quit" {
+            break;
+        }
         if way == "hidden" {
             own.show();
         }

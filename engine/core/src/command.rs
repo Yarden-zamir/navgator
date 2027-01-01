@@ -87,8 +87,14 @@ const NAMED: [(&str, &str); 8] = [
     ("right", "→"),
 ];
 /// Those that work only in the app.
-const INSIDE: [(&str, &str); 4] =
-    [("backspace", "⌫"), ("delete", "⌦"), ("pageup", "⇞"), ("pagedown", "⇟")];
+const INSIDE: [(&str, &str); 6] = [
+    ("backspace", "⌫"),
+    ("delete", "⌦"),
+    ("pageup", "⇞"),
+    ("pagedown", "⇟"),
+    ("home", "↖"),
+    ("end", "↘"),
+];
 /// Those that work in every app, and alone.
 const ALONE: [(&str, &str); 12] = [
     ("force-click", "force click"),
@@ -208,8 +214,8 @@ commands! {
     StepOut "step-out" "Step out again" "\u{f08b}" Always ["alt+left"];
     PageUp "page-up" "Page up" "\u{f102}" List ["pageup"];
     PageDown "page-down" "Page down" "\u{f103}" List ["pagedown"];
-    First "first" "First" "\u{f102}" List ["cmd+up"];
-    Last "last" "Last" "\u{f103}" List ["cmd+down"];
+    First "first" "First" "\u{f102}" List ["cmd+up", "home"];
+    Last "last" "Last" "\u{f103}" List ["cmd+down", "end"];
     NextPane "next-pane" "Next pane" "\u{f061}" Always ["tab"];
     PreviousPane "previous-pane" "Previous pane" "\u{f060}" Always ["shift+tab"];
     FocusList "focus-list" "Go to the list" "\u{f03a}" Always ["cmd+1", "cmd+f", "cmd+l"];
@@ -236,7 +242,7 @@ commands! {
     Commands "commands" "Search commands and settings" "\u{f120}" Always ["cmd+shift+p"];
     Themes "themes" "Themes" "\u{f1fc}" Always ["cmd+t"];
     Settings "settings" "Settings" "\u{f013}" Always ["cmd+,"];
-    OpenConfig "open-config" "Open the config file" "\u{f0f6}" Always [];
+    OpenConfig "open-config" "Open the config file" "\u{f0f6}" Always ["cmd+shift+,"];
     Sources "sources" "Add a source" "\u{f1c0}" Always [];
     Keys "keys" "Keys" "\u{f11c}" Always ["f1", "cmd+/"];
     Bigger "bigger" "Bigger" "\u{f00e}" Always ["cmd+=", "cmd++"];
@@ -255,6 +261,7 @@ commands! {
     MenuUp "menu-up" "Up" "\u{f062}" Menu ["up"];
     MenuDown "menu-down" "Down" "\u{f063}" Menu ["down"];
     MenuPick "menu-pick" "Choose" "\u{f00c}" Menu ["enter"];
+    Press "press" "Switch or press this" "\u{f046}" Menu ["space"];
     Undo "undo" "Undo the last change" "\u{f0e2}" Settings ["cmd+z"];
     Redo "redo" "Do it again" "\u{f01e}" Settings ["cmd+shift+z"];
     Less "less" "The value before" "\u{f060}" Settings ["left"];

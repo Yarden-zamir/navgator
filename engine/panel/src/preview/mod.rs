@@ -49,7 +49,7 @@ const REST: Duration = Duration::from_millis(120);
 pub const KEYS: &[(&str, &[&str])] = &[
     ("Next or last row, or scroll", &["up", "down"]),
     ("Scroll by a page", &["pageup", "pagedown", "space"]),
-    ("Go to the start or the end", &["cmd+up", "cmd+down"]),
+    ("Go to the start or the end", &["cmd+up", "home", "cmd+down", "end"]),
     ("Open the row, use the website, or open the item", &["enter"]),
     ("Unfold, or go to the next preview", &["right"]),
     ("Fold, or go to the previous preview and the list", &["left"]),

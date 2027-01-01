@@ -1,6 +1,6 @@
 //! Fields from a JSON schema, for the sources and the settings of a plugin.
 
-use super::plan::{on_off, Pair, Plan, Shape};
+use super::plan::{on_off, Pair, Plan, Shape, ENDLESS};
 use gpui::SharedString;
 use serde_json::{json, Map, Value};
 
@@ -139,15 +139,24 @@ impl Part {
         self.keys.get(key)?.as_f64()
     }
 
-    /// A number that says how far one step goes, and where it ends.
+    /// A whole number, or one that says how far one step goes and where it ends.
+    /// A big one goes in bigger steps.
     fn steps(&self) -> Option<Shape> {
         let number = |key: &str| self.number(key).map(|value| value as i64);
-        let by = number("step").filter(|by| *by > 0)?;
-        let (least, most) = (number("minimum")?, number("maximum")?);
+        let by = number("step").filter(|by| *by > 0);
+        let (least, most) = (number("minimum"), number("maximum"));
+        let (by, least, most) = match self.text("type").as_deref() {
+            Some("integer") => {
+                let big = number("default").is_some_and(|now| now >= 50);
+                let by = by.unwrap_or(if big { 10 } else { 1 });
+                (by, least.unwrap_or(-ENDLESS), most.unwrap_or(ENDLESS))
+            }
+            _ => (by?, least?, most?),
+        };
         (least <= most).then_some(Shape::Step { least, most, by })
     }
 
-    /// What it is, and what each of its values means.
+    /// What it is, and in lines of their own what each of its values means.
     fn hint(&self) -> String {
         let about = self.text("description").unwrap_or_default();
         let values = self.values.iter().filter(|(_, about)| !about.is_empty());
@@ -156,7 +165,7 @@ impl Part {
             .chain(values)
             .filter(|text| !text.is_empty())
             .collect::<Vec<_>>()
-            .join(" ")
+            .join("\n")
     }
 }
 
@@ -219,6 +228,7 @@ pub fn in_words(schema: &Value) -> Vec<String> {
     let shape = |shape: &Shape| match shape {
         Shape::One(all) => format!("one of {}", all.len()),
         Shape::Many(all) => format!("any of {}", all.len()),
+        Shape::Step { most: ENDLESS, by, .. } => format!("number by {by}"),
         Shape::Step { least, most, by } => format!("{least} to {most} by {by}"),
         shape => format!("{shape:?}").to_lowercase(),
     };
@@ -268,7 +278,7 @@ mod tests {
             "wide: 0 to 50 by 10",
             "maybe: one of 3",
             "deep: one of 2",
-            "endless: number",
+            "endless: number by 1",
             "hide: list",
             "layout: one of 2",
             "loop: text",
@@ -280,6 +290,6 @@ mod tests {
         assert_eq!(in_words(&schema), want);
         let plans = plans(&schema);
         assert!(plans[0].required && plans[0].suggests);
-        assert_eq!(plans[6].hint, "How. Clone: Files and .git. Bare: One folder for each.");
+        assert_eq!(plans[6].hint, "How.\nClone: Files and .git.\nBare: One folder for each.");
     }
 }

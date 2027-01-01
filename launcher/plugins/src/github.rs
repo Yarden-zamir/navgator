@@ -43,6 +43,7 @@ const ID: &str = "github";
 #[serde(default, deny_unknown_fields)]
 struct Settings {
     /// The path of the GitHub CLI (gh), when it is not found by itself
+    #[schemars(title = "Where gh is")]
     program: Option<String>,
 }
 

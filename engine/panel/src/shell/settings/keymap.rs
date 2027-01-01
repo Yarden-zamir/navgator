@@ -2,7 +2,7 @@
 
 use super::{
     parts::{act, adjust, Act, Control, Group, Key, Parts, Row},
-    Page, Section, ShowKeys,
+    Page, Section,
 };
 use crate::{
     platform,
@@ -16,10 +16,10 @@ use navgator_core::{
     command::{Bound, Chord, Command, Keymap, Mods, Where},
     config::{
         change::{lost, Now},
-        Config, Shortcut, Source,
+        Config, Doing, Shortcut, Source,
     },
     host::Brings,
-    item::ItemId,
+    item::{Item, ItemId},
     name::ActionName,
     problem::Problem,
     rebind::{self, Owner},
@@ -30,6 +30,9 @@ use std::collections::BTreeMap;
 
 /// More actions of one plugin than anybody reads through.
 const MANY: usize = 20;
+
+/// Items of a plugin that are asked for an action, while the user waits.
+const MOST_TRIED: usize = 300;
 
 /// The row that finds what a key does.
 const FIND: &str = "keys.find";
@@ -50,8 +53,8 @@ pub enum Recording {
     For(Bound),
     /// The key from everywhere.
     Hotkey,
-    /// Another key for this, which works in every app and has that one so far.
-    Shortcut(String, Shortcut),
+    /// A key for this in every app, in place of the one that it has so far.
+    Shortcut(Option<String>, Shortcut),
     /// Show what a key does.
     Find,
     /// It belongs to something else: take it, or leave it there?
@@ -164,25 +167,23 @@ impl Page {
         all
     }
 
-    /// Show this key, or with the name of a plugin all that could have one.
+    /// Show this row, or all that the plugin of the open form could have.
     pub(super) fn show_keys(
         &mut self,
-        show: &ShowKeys,
+        row: Option<&str>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let from = self.edited.key.clone();
+        let from = self.edited.clone();
         self.open(Section::Keys, window, cx);
-        self.came_from = Some(from);
-        match show {
-            ShowKeys::One(row) => self.select(row, cx),
-            ShowKeys::Of(plugin) => {
-                let text = format!("keys {plugin}").to_lowercase();
-                self.search.update(cx, |input, cx| input.set_value(text.clone(), window, cx));
-                self.text = text;
-                self.start_over(cx);
-            }
+        self.came_from = Some(from.key);
+        if let Some(row) = row {
+            return self.select(row, cx);
         }
+        self.text = format!("keys {}", from.label).to_lowercase();
+        let text = self.text.clone();
+        self.search.update(cx, |input, cx| input.set_value(text, window, cx));
+        self.refresh(cx);
     }
 
     pub(super) fn keys(&mut self, parts: &mut Parts) {
@@ -223,7 +224,9 @@ impl Page {
         let action = |(name, label): (&ActionName, &String)| {
             let bound = Bound::Action(name.clone());
             let row = self.key_row(&owners, &keymap, &format!("action/{name}"), label, bound)?;
-            Some(row.sign("\u{f0e7}"))
+            let (name, owner) = (name.clone(), owners.of(name.as_str()).map(|(id, _)| id.clone()));
+            let everywhere = act(move |page, cx| page.everywhere(&name, owner.as_deref(), cx));
+            Some(row.sign("\u{f0e7}").more("Key for every app…", everywhere))
         };
         if !self.searches() && self.pressed.is_none() {
             // They stand below too, so that nothing jumps when it changes.
@@ -373,7 +376,7 @@ impl Page {
             });
             let keys = vec![Key { chord, remove: Some(remove.clone()) }];
             let row = Row::new(format!("shortcut:{key}"), label).sign(sign).words(words);
-            let again = record(Recording::Shortcut(key.clone(), does.clone()));
+            let again = record(Recording::Shortcut(Some(key.clone()), does.clone()));
             Some(row.control(Control::Keys(keys)).enter(again).remove(remove))
         });
         rows.collect()
@@ -430,6 +433,30 @@ impl Page {
         cx.notify();
     }
 
+    /// Record a key for an action in every app. There it has no selection, so the
+    /// shortcut keeps its item: the selected one, or the only one that has it.
+    fn everywhere(&mut self, name: &ActionName, plugin: Option<&str>, cx: &mut Context<Self>) {
+        let has = |item: &Item| name.find(&self.host.actions(item)).is_some();
+        let (config, catalog) = (self.host.config(), self.host.catalog());
+        let mine = |item: &&Item| {
+            let mut all = config.sources.iter().filter(|one| Some(&*one.plugin) == plugin);
+            all.any(|source| item.sources.iter().any(|have| have == source.name()))
+        };
+        let on = self.item.as_deref().filter(|item| has(item)).cloned().or_else(|| {
+            let all = catalog.entries.iter().map(|entry| &entry.item).filter(mine);
+            let mut all = all.take(MOST_TRIED).filter(|item| has(item));
+            all.next().filter(|_| all.next().is_none()).cloned()
+        });
+        if on.is_none() && name.find(&self.host.creators(None)).is_none() {
+            let problem = Problem::new("In every app, this needs an item to work on");
+            let why = "Select one in the list that has this action, and come back.";
+            return self.fail(problem.because(why), cx);
+        }
+        let on = on.map(|item| item.id.to_string());
+        let does = Shortcut::Run(Doing { run: name.to_string(), on });
+        self.record(Recording::Shortcut(None, does), cx);
+    }
+
     /// The next key is recorded.
     pub(super) fn waits(&self) -> bool {
         !matches!(self.recording, None | Some(Recording::Taken { .. }))
@@ -474,7 +501,7 @@ impl Page {
                 self.recording = None;
                 match recorder::refused_everywhere(&self.host.config(), chord) {
                     Some(problem) => self.fail(problem, cx),
-                    None => self.move_shortcut(&was, &does, chord, cx),
+                    None => self.set_shortcut(was.as_ref(), &does, chord, cx),
                 }
             }
             _ => {
@@ -514,12 +541,19 @@ impl Page {
         self.set(&what, "app.hotkey", chord.to_string().into(), cx);
     }
 
-    /// Give what a shortcut does to another key.
-    fn move_shortcut(&mut self, was: &str, does: &Shortcut, chord: &Chord, cx: &mut Context<Self>) {
+    /// Give this key to a shortcut, in place of the one that it `was`.
+    fn set_shortcut(
+        &mut self,
+        was: Option<&String>,
+        does: &Shortcut,
+        chord: &Chord,
+        cx: &mut Context<Self>,
+    ) {
         let what = format!("{} in every app", chord.signs());
         let result = self.host.adjust(&what, "shortcuts", |config| {
             let mut all = config.shortcuts.clone();
-            if all.remove(was).as_ref() != Some(does) || all.contains_key(&chord.to_string()) {
+            let moved = was.is_none_or(|was| all.remove(was).as_ref() == Some(does));
+            if !moved || all.contains_key(&chord.to_string()) {
                 return Err(lost());
             }
             all.insert(chord.to_string(), does.clone());

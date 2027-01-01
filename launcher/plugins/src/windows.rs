@@ -84,6 +84,7 @@ const ALL: &[Command] = &[
 #[serde(default, deny_unknown_fields)]
 struct Settings {
     /// Space around each window and between two of them, in points
+    #[schemars(title = "Space between windows")]
     gap: u16,
 }
 
