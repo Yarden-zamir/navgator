@@ -4,7 +4,7 @@
 // spec: docs/specs/settings.md
 
 use super::{
-    parts::{does, Act, Control},
+    parts::{act, does, Act, Control},
     Page, SettingsEvent,
 };
 use crate::ui::{Does, Ui};
@@ -12,6 +12,10 @@ use gpui::{Context, SharedString, Window};
 use navgator_core::command::Command;
 
 pub type Offer = (SharedString, Act);
+
+/// These have a key of their own, which shows.
+const IN_ITS_FILE: &str = "Open in its file";
+const BUILT_IN: &str = "Built-in keys";
 
 /// Leave it to the shell, once the page is done with its own work.
 pub(super) fn run(does: impl Into<Does>, window: &mut Window, cx: &mut Context<Page>) {
@@ -35,7 +39,10 @@ impl Page {
             }
         }
         all.extend(row.more.iter().cloned());
-        all.extend(row.reset.clone().map(|reset| ("Built-in keys".into(), reset)));
+        if self.spot_of(row).is_some() {
+            all.push((IN_ITS_FILE.into(), act(Self::open_in_file)));
+        }
+        all.extend(row.reset.clone().map(|reset| (BUILT_IN.into(), reset)));
         // The key for one key is the last one, and in a search that key belongs
         // to the text.
         let keys = row.chords();
@@ -63,6 +70,34 @@ impl Page {
         cx.notify();
     }
 
+    /// The buttons of the selected row that have no key of their own.
+    fn stops(&self) -> Vec<SharedString> {
+        let names = self.offers().into_iter().map(|(name, _)| name);
+        names.filter(|name| ![IN_ITS_FILE, BUILT_IN].contains(&name.as_ref())).collect()
+    }
+
+    /// From a row to its buttons, then to the next row, and round at the end.
+    pub(super) fn next_stop(&mut self, by: isize, cx: &mut Context<Self>) {
+        let all = self.stops();
+        let at = all.iter().position(|name| Some(name) == self.picked.as_ref());
+        // The row itself stands before its buttons.
+        let to = at.map_or(0, |at| at + 1).checked_add_signed(by);
+        if let Some(to) = to.filter(|to| *to <= all.len()) {
+            self.picked = to.checked_sub(1).map(|at| all[at].clone());
+            return cx.notify();
+        }
+        self.picked = None;
+        let next = self.next(self.at + usize::from(by > 0), by);
+        let round = || match by > 0 {
+            true => self.next(0, 1),
+            false => self.next(self.parts.len(), -1),
+        };
+        self.walk_to(next.or_else(round), cx);
+        if by < 0 {
+            self.picked = self.stops().pop();
+        }
+    }
+
     /// A key while a button is picked. `None` when it is for the page.
     pub(super) fn picked_key(
         &mut self,
@@ -72,10 +107,12 @@ impl Page {
     ) -> Option<()> {
         let picked = self.picked.clone()?;
         match command {
-            Some(Command::Actions | Command::More | Command::NextPane) => self.pick(1, cx),
-            Some(Command::Less | Command::PreviousPane) => self.pick(-1, cx),
+            Some(Command::Actions | Command::More) => self.pick(1, cx),
+            Some(Command::Less) => self.pick(-1, cx),
+            Some(Command::NextPane) => self.next_stop(1, cx),
+            Some(Command::PreviousPane) => self.next_stop(-1, cx),
             Some(Command::Back) => self.picked = None,
-            Some(Command::MenuPick) => {
+            Some(Command::MenuPick | Command::Press) => {
                 self.picked = None;
                 // It can be gone by now, and then nothing else happens.
                 if let Some((_, act)) = self.offers().into_iter().find(|(name, _)| *name == picked)

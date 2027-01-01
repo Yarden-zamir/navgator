@@ -74,10 +74,13 @@ pub const CHECKS: &[Check] = &[
         ("cmd-d", "paints~', no'"),
         // The answer holds until the user clears the data.
         ("to:lantern to:tidepool tab tab:Stranger until:paints^yes", ""),
-        ("escape to:'>clear web' enter until:toast~fresh 'tidepool' tab tab:Stranger", "body^asks"),
-        // That signs the user out everywhere, so in the settings one press only asks.
-        ("wait:11000 cmd-, 'website data' down enter pump:1000", "toast!fresh about:app.sites~'cannot be undone'"),
-        ("enter until:toast~fresh", ""),
+        // That signs the user out everywhere, so in the settings one press only
+        // asks. This comes first: each row says that it is done, and the second
+        // one can be late.
+        ("cmd-, 'website data' down enter pump:1000", "toast!fresh about:app.sites~'cannot be undone'"),
+        ("enter until:toast~fresh escape escape to:tidepool tab tab:Stranger", "body^asks"),
+        ("enter until:paints^yes", ""),
+        ("escape to:'>clear web' enter until:body^asks tab tab:Stranger", "body^asks"),
     ]),
     // Walking past an item must not reach its server.
     Site("a server waits until the user looks", &[

@@ -31,6 +31,8 @@ pub struct Taken {
 #[derive(Clone, Debug, PartialEq)]
 pub enum Ask {
     Press,
+    /// Esc gives up, unless it comes once more where it can be a key.
+    Escape,
     Taken(Taken),
 }
 
@@ -55,6 +57,35 @@ pub fn place(place: Where) -> &'static str {
 
 /// Where a key counts in a form and in the settings, the inner place first.
 pub const IN_FORMS: &[Where] = &[Where::Form, Where::Always];
+/// The command of a key. The first place that knows it wins.
+pub fn command_at(places: &[Where], chords: &[Chord], cx: &App) -> Option<Command> {
+    let keymap = &Ui::get(cx).keymap;
+    places.iter().find_map(|place| {
+        chords.iter().find_map(|chord| match keymap.find(*place, chord) {
+            Some(Bound::Command(command)) if command.place() == *place => Some(*command),
+            _ => None,
+        })
+    })
+}
+
+/// The same in a form, where some keys of the settings and the list work too.
+pub fn command_in_form(chords: &[Chord], cx: &App) -> Option<Command> {
+    command_at(IN_FORMS, chords, cx).or_else(|| {
+        let more = command_at(&[Where::Settings, Where::Menu, Where::List], chords, cx)?;
+        matches!(
+            more,
+            Command::Less
+                | Command::More
+                | Command::Press
+                | Command::First
+                | Command::Last
+                | Command::PageUp
+                | Command::PageDown
+        )
+        .then_some(more)
+    })
+}
+
 pub const IN_SETTINGS: &[Where] = &[Where::Settings, Where::Menu, Where::Always];
 
 /// Where the owner has the key, and what becomes of it when `mine` gets it.
@@ -81,7 +112,8 @@ pub fn name_of(host: &Host, brings: &BTreeMap<String, Brings>, bound: &Bound) ->
             let own = config.actions.iter().find(|action| name.fits(user::ID, &action.id));
             let brought = || {
                 let all = brings.iter().flat_map(|(plugin, one)| {
-                    one.actions.iter().map(move |(id, label)| (plugin, id, label))
+                    let all = one.actions.iter().chain(&one.asleep);
+                    all.map(move |(id, label)| (plugin, id, label))
                 });
                 let mut all = all.filter(|(plugin, id, _)| name.fits(plugin, id));
                 all.next().map(|(_, _, label)| label.clone())
@@ -189,17 +221,31 @@ pub fn question(taken: &Taken, yes: Command, take: Click, leave: Click, ui: &Ui)
         .child(div().wrap(0.4).child(take).child(leave))
 }
 
-/// Stands where the key will be.
-pub fn waiting(ui: &Ui) -> Div {
+/// Stands where the key will be, with the way out: the same for every recorder.
+/// With `twice`, Esc can be the key itself, and after the first one `again` says
+/// so.
+pub fn waiting(
+    twice: bool,
+    again: bool,
+    stop: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+    ui: &Ui,
+) -> Div {
     let palette = ui.palette;
-    div()
+    let asks = div()
         .flex_none()
         .pad(0.5, 0.1)
         .rounded(palette.corner())
         .bg(palette.accent)
         .text_color(palette.accent_ink)
         .text_size(rems(ui.size.small + 0.04))
-        .child("Press the keys")
+        .child(if again { "Once more to record it" } else { "Press the keys" });
+    let label = match (twice, again) {
+        (_, true) => "stops in a moment",
+        (true, _) => "stops, twice records it",
+        _ => "stops",
+    };
+    let stop = Button::of(Command::Back, Kind::Hint).within(IN_FORMS).label(label).on_click(stop);
+    div().across(0.5).child(asks).child(stop)
 }
 
 #[cfg(test)]

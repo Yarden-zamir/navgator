@@ -8,12 +8,16 @@ use crate::{
     world::{self, Kind, HARBOR},
     Ui, PAGE,
 };
+use gpui::{px, size};
 use navgator_core::{
     config::Config,
     host::Change,
     world::{Job, Place},
 };
-use navgator_panel::shell::{settings::Control, Section};
+use navgator_panel::shell::{
+    settings::{Control, Spot},
+    Section,
+};
 use serde_json::Value;
 use std::sync::{Arc, Mutex};
 
@@ -23,10 +27,10 @@ pub const CHECKS: &[Check] = &[
         // The list is still there, and a click on it goes back to it.
         ("click:200,300", "above=nothing pane=list"),
         ("'>rules' enter", "section=rules"),
-        ("tab", "section=actions"),
-        ("shift-tab shift-tab", "section=sources"),
+        ("ctrl-tab", "section=actions"),
+        ("ctrl-shift-tab ctrl-shift-tab", "section=sources"),
         // The section with the sources, in the column on the left.
-        ("tab click:546.4,113.2", "section=sources"),
+        ("ctrl-tab click:546.4,113.2", "section=sources"),
         ("'row'", "row=look.density searches=yes"),
         ("escape escape", "above=nothing"),
     ]),
@@ -54,7 +58,10 @@ pub const CHECKS: &[Check] = &[
         ("cmd-a 'key everywhere'", "row=app.hotkey"),
         ("cmd-a 'launchagent'", "row=app.login"),
         ("cmd-a 'keyboard hide' enter shot:01-settings-search", "app.hide_on_blur=false"),
-        ("cmd-a 'whale'", "shows="),
+        // What was not found leaves two ways on.
+        ("cmd-a 'whale' shot:02-settings-not-found", "shows=found.clear shows=found.file"),
+        ("enter", "searches=no"),
+        ("'whale'", "searches=yes"),
         ("escape", "searches=no"),
         ("escape", "above=nothing"),
     ]),
@@ -77,11 +84,11 @@ pub const CHECKS: &[Check] = &[
     Page("a new source shows what it finds first", "sources", &[
         // A source has that one already.
         ("", "shows!offer:harbor:~/harbor"),
-        ("go:add:harbor enter", "trial= hints='Save, Next field, Cancel'"),
+        ("go:add:harbor enter", "trial= hints='Save, Next field, Close'"),
         ("enter", "edits=yes"),
         ("'~/nowhere' shot:01-settings-source-fails", "trial~'failed yes'"),
         ("cmd-a backspace 'doc' down", "hints='Take it, Back to the text'"),
-        ("enter", "trial^'6 repos' trial~harbor-labs/gull trial~'failed no' file=same"),
+        ("enter", "hints='Save, Next field, Discard, Close' trial^'6 repos' trial~harbor-labs/gull trial~'failed no' file=same"),
         ("tab right right space shot:02-settings-source-new enter", "row=source:2 sources.2.path=~/docks"),
         ("", "sources.2.show='[\"sail\",\"motor\",\"sunk\"]' sources.2.depth="),
         // One click takes what the plugin found.
@@ -138,7 +145,7 @@ pub const CHECKS: &[Check] = &[
         // What cannot be undone asks first, also when the user only tries it.
         ("theirs:'terminal = true>confirm = \"Sure?\"' hear: section:actions go:action:0 enter field:#try enter", "did="),
         ("enter", "did~cargo"),
-        ("escape enter field:#keys", "hints='Record a key, Next field, Cancel'"),
+        ("escape enter field:#keys", "hints='Record a key, Next field, Close, In its file'"),
         // Each key is recorded.
         ("enter", "hints=Stop"),
     ]),
@@ -199,7 +206,7 @@ pub const CHECKS: &[Check] = &[
         ("go:keys.find enter cmd-shift-=", "rows-shown='keys.find, key:bigger'"),
         ("escape", "shows=fold:list"),
         // Another section forgets the key.
-        ("go:keys.find enter enter tab shift-tab", "shows=fold:list"),
+        ("go:keys.find enter enter ctrl-tab ctrl-shift-tab", "shows=fold:list"),
     ]),
     // spec: docs/specs/settings.md#16,17
     Do("every button of a row has a way by keyboard", by_keyboard),
@@ -231,17 +238,62 @@ pub const CHECKS: &[Check] = &[
     // spec: docs/specs/look.md#3
     Do("a theme of the user is a file", theme_files),
     // spec: docs/specs/plugins.md#3
+    // spec: docs/specs/settings.md#20
     Page("plugins say what they bring and what is wrong", "plugins", &[
         ("shot:01-settings-plugins", "broken:plugin:raft=yes value:plugin:harbor='1 source · 2 previews · 1 action'"),
-        ("go:plugin:harbor enter 'gull, \"a, b\"' tab space shot:02-settings-plugin enter", "edits=no"),
-        ("", "plugins.harbor='{\"first\":[\"gull\",\"a, b\"],\"quiet\":true}'"),
-        ("enter field:berth right field:run 'tow --rope `3 m` {boat}' shot:03-settings-plugin-command enter", "plugins.harbor.berth=buoy"),
+        // Nothing to discard, and nothing to remove.
+        ("go:plugin:harbor enter cmd-alt-z", "edits=yes"),
+        // A text is saved when the user rests, and a choice at once.
+        ("'gull, \"a, b\"' wait:700", "plugins.harbor='{\"first\":[\"gull\",\"a, b\"]}'"),
+        ("tab space shot:02-settings-plugin", "plugins.harbor.quiet=true"),
+        // What does not fit is not saved, and the field says why.
+        ("field:crew cmd-a '12' tab", "wrong~'a whole number from 1 up to 9' plugins.harbor.crew="),
+        ("field:first cmd-a 'wreck' tab shot:03-settings-plugin-wrong", "wrong~'cannot come' plugins.harbor.first~gull"),
+        ("enter", "edits=yes"),
+        // Discard is one change more, which can be undone too.
+        ("cmd-alt-z", "file=same wrong="),
+        ("enter cmd-z", "plugins.harbor.quiet=true"),
+        ("cmd-z", "plugins.harbor='{\"first\":[\"gull\",\"a, b\"]}'"),
+        // Also the last text, before the user rests.
+        ("enter field:berth right field:run 'tow --rope `3 m` {boat}' shot:04-settings-plugin-command escape", "plugins.harbor.berth=buoy"),
         ("", "plugins.harbor.run='[\"tow\",\"--rope\",\"3 m\",\"{boat}\"]'"),
-        // Nothing is left behind.
-        ("enter cmd-a backspace tab space tab left tab cmd-a backspace enter", "file=same"),
+        // Another program changes it while the form is open. Discard leaves that.
+        ("enter field:quiet space theirs:'berth = \"buoy\">berth = \"pier\"' hear: cmd-alt-z enter", "plugins.harbor.berth=pier plugins.harbor.quiet="),
         ("go:add:plugin enter 'Tide table' enter", "written:plugins/tide-table/plugin.toml~id did~tide-table"),
         // There is one with this name.
         ("enter 'tide-table' enter", "edits=yes"),
+    ]),
+    // spec: docs/specs/settings.md#21
+    Do("a plugin shows its keys, on and off", keys_of_a_plugin),
+    // spec: docs/specs/settings.md#22
+    Do("everything opens in its file, at its line", in_its_file),
+    // spec: docs/specs/settings.md#23
+    Do("what is not saved waits in its form", drafts),
+    // spec: docs/specs/keys.md#14,15
+    // spec: docs/specs/forms.md#10
+    Page("a key means the same on the page and in a form", "list", &[
+        ("go:list.group space", "list.group=true"),
+        ("space home", "list.group=false row=list.sort"),
+        ("end", "row=views"),
+        ("tab", "row=list.sort"),
+        // A text goes on, and Space belongs to it.
+        ("'row' space 'h'", "searches=yes list.group=false"),
+        // The buttons of a row are stops between it and the next one.
+        ("escape section:plugins go:plugin:harbor tab", "row=plugin:harbor picked='Turn off'"),
+        ("space", "off='[\"harbor\"]'"),
+        // A number takes the arrows and digits.
+        ("cmd-z section:sources go:add:harbor enter field:depth 1 2", "typed~'12'"),
+        ("right", "typed~'13'"),
+        ("backspace 7", "typed~'17'"),
+        ("left 4", "typed~'4'"),
+        // Also out of a form.
+        ("ctrl-tab", "section=rules"),
+    ]),
+    // spec: docs/specs/settings.md#24
+    Page("a setting says what it does, and how once it counts", "look", &[
+        ("go:look.mode", "how=NSAppearance"),
+        ("go:look.density", "how="),
+        ("section:plugins go:plugin:harbor enter field:berth", "how~'Pier: At the shore.'"),
     ]),
     // spec: docs/specs/list.md#14
     Do("Enter adds the first source", first_source),
@@ -315,6 +367,147 @@ fn shortcuts(_: &mut Ui) {
         // Pressing it says so too.
         ("go:keys.find enter alt-h", "rows-shown='keys.find, shortcut:alt+h'"),
     ]);
+}
+
+/// Every form that keeps "Add" or "Save".
+fn drafts(_: &mut Ui) {
+    let more = "\n[[previews]]\nid = \"log\"\ntitle = \"Log\"\nrun = [\"log\"]\n";
+    let config = format!("{HARBOR}{more}");
+    for (section, row, field) in [
+        ("sources", "add:harbor", "path"),
+        ("sources", "source:1", "path"),
+        ("rules", "add:rule", "when"),
+        ("rules", "rule:0", "tags"),
+        ("actions", "add:action", "run"),
+        ("actions", "action:0", "label"),
+        ("previews", "add:preview", "title"),
+        ("previews", "preview:0", "title"),
+        ("plugins", "add:plugin", "id"),
+        ("app", "app.terminal", "terminal"),
+    ] {
+        let mut ui = harbor(&config, section);
+        let open = format!("section:{section} go:{row} enter");
+        ui.keys(&open);
+        let first = ui.tell("typed");
+        ui.keys(&format!("field:{field} cmd-a 'reef'"));
+        let changed = ui.tell("typed");
+        assert_ne!(changed, first, "{row}");
+        // It waits after Esc, in another section and with the page closed.
+        for way in ["escape", "section:look", "do:back"] {
+            ui.keys(way);
+            assert!(way == "do:back" || ui.tell("toast").contains("Not saved yet"), "{row}, {way}");
+            ui.keys(&open);
+            assert_eq!(ui.tell("typed"), changed, "{row}, {way}");
+        }
+        assert_eq!(ui.tell("file"), "same", "{row}: nothing is saved");
+        ui.keys("cmd-alt-z");
+        assert_eq!(ui.tell("typed"), first, "{row}");
+        ui.keys("escape enter");
+        assert_eq!(ui.tell("typed"), first, "{row}: what is discarded is gone");
+    }
+    // What is saved is no draft, and the keys of an action wait too.
+    harbor(HARBOR, "actions").walk(&[
+        ("go:action:0 enter field:#keys enter cmd-u escape enter field:#keys cmd-enter", ""),
+        ("field:label enter", "bound='cmd+j tests, cmd+u tests'"),
+        ("enter", "hints!Discard"),
+    ]);
+}
+
+fn in_its_file(_: &mut Ui) {
+    let more = "\n[shortcuts]\n\"alt+h\" = \"lang:rust\"\n\n[look]\nmode = \"dark\"\n\n\
+                [plugins.harbor]\nquiet = true\n\n[[preview.layouts]]\nwhen = \"is:worktree\"\n";
+    let text = format!("{HARBOR}{more}").replace("when = \"lang:rust\"\n", "");
+    let mut ui = harbor(&text, "look");
+    let line = |of: &str| text.lines().position(|line| line == of).map_or(0, |at| at + 1);
+    let opens = |ui: &mut Ui, file: &str, of: &str| {
+        let did = ui.tell("did");
+        assert!(did.ends_with(&format!("{file}:{}", line(of))), "{of}: {did}");
+    };
+    for (section, row, of) in [
+        ("look", "look.mode", "mode = \"dark\""),
+        ("rules", "rule:0", "[[rules]]"),
+        ("actions", "action:0", "[[actions]]"),
+        ("previews", "layout:0", "[[preview.layouts]]"),
+        ("plugins", "plugin:harbor", "[plugins.harbor]"),
+        ("keys", "yours:key:action/tests", "\"cmd+j\" = \"tests\""),
+        ("keys", "shortcut:alt+h", "\"alt+h\" = \"lang:rust\""),
+        // These have their default.
+        ("app", "app.hotkey", ""),
+        ("list", "views", ""),
+    ] {
+        ui.keys(&format!("section:{section} go:{row} cmd-o"));
+        let of = if of.is_empty() { "nowhere" } else { of };
+        opens(&mut ui, "config.toml", of);
+    }
+    ui.walk(&[
+        ("", "toast='views is not in the config file, so it has its default'"),
+        ("section:plugins go:plugin:raft cmd-o", "did~plugin.toml"),
+        // In a form too, and not for what no file says.
+        ("go:plugin:harbor enter cmd-o", "did~config.toml"),
+        ("escape go:add:plugin cmd-o", "did="),
+        ("section:app go:app.cache cmd-o", "did="),
+        // The menu of all actions: one of the user, and one that is built in.
+        ("escape cmd-k cmd-o shot:01-actions-in-its-file", "did~config.toml"),
+        ("down cmd-o", "did= toast~'built in'"),
+        ("down cmd-o", "did~plugin.toml"),
+    ]);
+    // Each row that could, has its place in the config.
+    let schema = Config::json_schema();
+    for section in Section::ALL {
+        ui.section(&section.title().to_lowercase());
+        ui.keys("cmd-shift-right");
+        let spots = ui.settings(|page, _| {
+            let rows = page.parts.iter().filter_map(|part| part.row());
+            rows.filter_map(|row| page.spot_of(row)).collect::<Vec<_>>()
+        });
+        for spot in spots {
+            if let Spot::Config(path) = spot {
+                let known = path.first().is_none_or(|part| !schema["properties"][part].is_null());
+                assert!(known, "{path:?} is no part of the config");
+            }
+        }
+    }
+}
+
+fn keys_of_a_plugin(_: &mut Ui) {
+    let more = "\"cmd+h\" = \"horn\"\n\n[shortcuts]\n\"force-click\" = \"in:harbor\"\n\
+                \"alt+h\" = { run = \"harbor:horn\", on = \"boat:x\" }\n\"alt+t\" = \"lang:rust\"\n";
+    let keys = "⌘H: Sound the horn, in the panel, ⌥H: Sound the horn: boat:x, in every app, \
+                force click: Search in:harbor, in every app";
+    let add = ", Add a key…: For an action of this plugin, in the panel or in every app";
+    // A plugin that is off gets no new key.
+    for (off, more_keys) in [("", add), ("off = [\"harbor\"]\n", "")] {
+        let mut ui = harbor(&format!("{off}{HARBOR}{more}"), "plugins");
+        ui.keys("go:plugin:harbor enter field:#key-0 shot:01-settings-plugin-keys");
+        assert_eq!(ui.tell("keys"), format!("{keys}{more_keys}"));
+        ui.walk(&[
+            // Enter leads to the row of the key, where it can change and go.
+            ("enter", "section=keys row=yours:key:action/horn"),
+            ("escape", "section=plugins row=plugin:harbor"),
+            ("section:keys 'keys harbor'", "shows=key:action/horn shows=shortcut:force-click"),
+            ("", "shows=shortcut:alt+h shows!shortcut:alt+t"),
+        ]);
+    }
+    let mut ui = harbor(HARBOR, "plugins");
+    ui.walk(&[
+        ("go:plugin:harbor enter field:#key-0 enter", "rows-shown=key:action/horn"),
+        ("shot:01-settings-plugin-add-key enter cmd-h", "bound='cmd+h horn, cmd+j tests'"),
+        // The other answer: in every app, on the selected item.
+        ("go:key:action/horn cmd-k", "picked='Key for every app…'"),
+        ("enter cmd-alt-h", "shortcuts=cmd+alt+h row=shortcut:cmd+alt+h"),
+        ("", "shortcuts.cmd+alt+h.run=horn shortcuts.cmd+alt+h.on!null"),
+        ("escape", "row=plugin:harbor"),
+    ]);
+    // Tab goes to each field and round.
+    let mut ui = Ui::open(Kind::Harbor, HARBOR, size(px(1000.), px(460.)));
+    ui.keys("section:plugins go:plugin:harbor enter");
+    let first = ui.tell("field");
+    let count = (1..20).find(|_| {
+        ui.keys("tab");
+        ui.tell("field") == first
+    });
+    assert_eq!(count, Some(6), "five settings and a new key");
+    ui.walk(&[("up", "field=#key-0"), ("escape", "row=plugin:harbor")]);
 }
 
 fn theme_files(_: &mut Ui) {
@@ -392,11 +585,12 @@ fn by_keyboard(_: &mut Ui) {
         // A plugin without settings says so, and Enter leaves it.
         (
             "go:plugin:raft enter shot:03-settings-configure-nothing",
-            "says~'This plugin has none' hints=Done",
+            "says~'This plugin has none' hints^'Show it'",
         ),
-        ("enter", "edits=no"),
+        ("escape", "edits=no"),
         // The arrows go around, and a letter goes on with the search.
-        ("section:look go:look.theme cmd-k right", "picked='Copy as a new theme'"),
+        ("section:look go:look.theme cmd-k right", "picked='Open in its file'"),
+        ("right", "picked='Copy as a new theme'"),
         ("d", "picked= searches=yes"),
         ("escape", ""),
     ]);
@@ -521,7 +715,7 @@ fn low_sidebar(_: &mut Ui) {
         ui.keys(&format!("size:{width},{height} cmd-, shot:01-settings-{width}"));
         ui.keys(&["cmd-="; 12].join(" "));
         for _ in Section::ALL {
-            ui.keys("tab");
+            ui.keys("ctrl-tab");
             let (list, one) = ui.with(|shell, _, cx| {
                 let Some(navgator_panel::shell::Overlay::Settings(page)) = &shell.overlay else {
                     panic!("the settings are open")

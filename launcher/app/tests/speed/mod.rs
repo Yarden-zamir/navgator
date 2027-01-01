@@ -84,7 +84,10 @@ fn settings(ui: &mut Ui) {
         ui.settle();
         let name = format!("{}, {} parts", section.title(), parts(ui));
         both(&format!("{name}, read"), 20, |_| page(ui, Page::refresh));
-        both(&format!("{name}, news of a plugin"), 5, |_| page(ui, |page, cx| page.news(true, cx)));
+        both(&format!("{name}, news of a plugin"), 5, |_| {
+            let page = ui.page().expect("the settings are open");
+            ui.with(|_, window, cx| page.update(cx, |page, cx| page.news(true, window, cx)));
+        });
         std::thread::sleep(Duration::from_millis(500));
         ui.settle();
         both(&format!("{name}, a step"), 40, |at| press(ui, if at < 30 { "down" } else { "up" }));
@@ -103,7 +106,7 @@ fn settings(ui: &mut Ui) {
     both("a step with every key in sight", 40, |_| press(ui, "down"));
     both("a page with every key in sight", 10, |_| press(ui, "pagedown"));
     press(ui, "cmd-shift-left");
-    both("to the next section", 45, |_| press(ui, "tab"));
+    both("to the next section", 45, |_| press(ui, "ctrl-tab"));
     for letter in ["o", "p", "e", "n"] {
         both(&format!("the letter {letter}"), 1, |_| press(ui, letter));
         let found = parts(ui);

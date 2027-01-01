@@ -1,10 +1,10 @@
-//! What was pressed, as an item that the rules can ask about.
+//! What was pressed, how it shows, and of which sort it is.
 
 use crate::{
-    hear::{Board, Heard, What, FN, HELD, MODIFIERS},
+    hear::{Heard, What, FN, HELD, MODIFIERS},
     layout::{Layout, Writes},
 };
-use navgator_core::item::{Item, ItemId};
+use navgator_core::command::{Chord, Mods};
 
 const CTRL: u64 = 0x2001;
 const ALT: u64 = 0x0060;
@@ -13,16 +13,10 @@ const CMD: u64 = 0x0018;
 const CAPS_LOCK: u16 = 57;
 
 /// In the order of the menus of macOS.
-const KINDS: [(u64, &str, &str); 5] = [
-    (FN.1, "fn", "fn"),
-    (CTRL, "ctrl", "⌃"),
-    (ALT, "alt", "⌥"),
-    (SHIFT, "shift", "⇧"),
-    (CMD, "cmd", "⌘"),
-];
+const KINDS: [(u64, &str); 5] = [(FN.1, "fn"), (CTRL, "⌃"), (ALT, "⌥"), (SHIFT, "⇧"), (CMD, "⌘")];
 
 /// The keys that write nothing, or nothing that one sees: the place, the name
-/// for the rules, and what shows.
+/// in the settings, and what shows.
 const NAMED: &[(u16, &str, &str)] = &[
     (36, "enter", "Enter"),
     (48, "tab", "Tab"),
@@ -33,10 +27,10 @@ const NAMED: &[(u16, &str, &str)] = &[
     (76, "enter", "Enter"),
     (114, "insert", "Insert"),
     (115, "home", "Home"),
-    (116, "page-up", "Page up"),
+    (116, "pageup", "Page up"),
     (117, "delete", "Delete"),
     (119, "end", "End"),
-    (121, "page-down", "Page down"),
+    (121, "pagedown", "Page down"),
     (123, "left", "←"),
     (124, "right", "→"),
     (125, "down", "↓"),
@@ -48,61 +42,66 @@ const FUNCTION: [u16; 20] =
     [122, 120, 99, 118, 96, 97, 98, 100, 101, 109, 103, 111, 105, 107, 113, 106, 64, 79, 80, 90];
 
 /// The numbers that macOS has for the keys of sound, light and music.
-const MEDIA: &[(u8, &str, &str)] = &[
-    (0, "volume-up", "Volume up"),
-    (1, "volume-down", "Volume down"),
-    (2, "brightness-up", "Brightness up"),
-    (3, "brightness-down", "Brightness down"),
-    (7, "mute", "Mute"),
-    (16, "play", "Play"),
-    (17, "next", "Next track"),
-    (18, "previous", "Previous track"),
-    (19, "next", "Next track"),
-    (20, "previous", "Previous track"),
-    (21, "light-up", "Key light up"),
-    (22, "light-down", "Key light down"),
+const MEDIA: &[(u8, &str)] = &[
+    (0, "Volume up"),
+    (1, "Volume down"),
+    (2, "Brightness up"),
+    (3, "Brightness down"),
+    (7, "Mute"),
+    (16, "Play"),
+    (17, "Next track"),
+    (18, "Previous track"),
+    (19, "Next track"),
+    (20, "Previous track"),
+    (21, "Key light up"),
+    (22, "Key light down"),
 ];
 
 /// The places of a keyboard of the US, until macOS told the layout.
 const US: &str = "asdfhgzxcv\0bqweryt123465=97-80]ou[ip\0lj'k;\\,/nm.\0\0`";
 
+/// What the user thinks of a key as. Each one is of one sort.
+#[derive(Clone, Copy, PartialEq)]
+pub enum Sort {
+    /// With Command, Control or Option.
+    Shortcut,
+    /// It writes no sign.
+    Special,
+    /// Modifiers without a key.
+    Alone,
+    Media,
+    Mouse,
+    Letter,
+    Capital,
+    Sign,
+}
+
 /// It has no `Debug`, so that no log can have it.
 pub struct Press {
-    pub item: Item,
+    pub sort: Sort,
     pub signs: Vec<String>,
     pub text: String,
+    /// What the recorder of the panel can call it.
+    names: Vec<Chord>,
 }
 
 impl Press {
-    fn new(name: &str, text: &str, held: u64) -> Self {
-        let mut item = Item::new(ItemId::new("key"), "key", name);
-        item.facts.insert("key".to_string(), name.to_string());
-        let kinds = KINDS.iter().filter(|(bits, ..)| held & bits != 0);
-        let mut signs = Vec::new();
-        for (_, flag, sign) in kinds {
-            item.flags.insert((*flag).to_string());
-            signs.push((*sign).to_string());
-        }
-        let plain = held & !SHIFT == 0;
-        item.flags.extend(plain.then(|| "plain".to_string()));
-        item.flags.extend((held == 0).then(|| "alone".to_string()));
-        Self { item, signs, text: text.to_string() }
+    fn new(sort: Sort, text: &str, held: u64) -> Self {
+        let signs = KINDS.iter().filter(|(bits, _)| held & bits != 0);
+        let signs = signs.map(|(_, sign)| sign.to_string()).collect();
+        Self { sort, signs, text: text.to_string(), names: Vec::new() }
     }
 
-    fn is(mut self, flag: &str, yes: bool) -> Self {
-        self.item.flags.extend(yes.then(|| flag.to_string()));
+    fn named(mut self, key: &str, held: u64) -> Self {
+        let is = |bits: u64| held & bits != 0;
+        let mods = Mods { cmd: is(CMD), ctrl: is(CTRL), alt: is(ALT), shift: is(SHIFT) };
+        self.names.push(Chord { mods, key: key.to_lowercase() });
         self
     }
 
-    pub fn app(&mut self, name: Option<String>) {
-        self.item.facts.extend(name.map(|name| ("app".to_string(), name)));
-    }
-
-    pub fn board(&mut self, board: Option<Board>) {
-        let Some(board) = board else { return };
-        let kind = if board.built_in { "built-in" } else { "external" };
-        self.item.flags.insert(kind.to_string());
-        self.item.facts.insert("keyboard".to_string(), board.name);
+    /// Whether the user recorded this key in the settings.
+    pub fn is_in(&self, chords: &[Chord]) -> bool {
+        self.names.iter().any(|name| chords.contains(name))
     }
 }
 
@@ -125,14 +124,13 @@ impl Hands {
         self.used = true;
         let held = self.held(heard.held);
         match heard.what {
-            What::Key { code, again } => Some(key(code, held, layout).is("repeat", again)),
-            What::Media { key, again } => {
-                let (_, name, text) = MEDIA.iter().find(|one| one.0 == key)?;
-                Some(Press::new(name, text, held).is("media", true).is("repeat", again))
+            What::Key { code } => Some(key(code, held, layout)),
+            What::Media { key } => {
+                let (_, text) = MEDIA.iter().find(|one| one.0 == key)?;
+                Some(Press::new(Sort::Media, text, held))
             }
             What::Button(number @ 3..) => {
-                let (name, text) = (format!("mouse-{number}"), format!("Mouse {number}"));
-                Some(Press::new(&name, &text, held).is("mouse", true))
+                Some(Press::new(Sort::Mouse, &format!("Mouse {number}"), held))
             }
             What::Button(_) | What::Scroll | What::Modifier { .. } => None,
         }
@@ -147,7 +145,7 @@ impl Hands {
         if code == CAPS_LOCK {
             // It says only that the light goes on or off.
             self.used = true;
-            return Some(Press::new("caps-lock", "Caps Lock", self.held(bits)));
+            return Some(Press::new(Sort::Special, "Caps Lock", self.held(bits)));
         }
         if code == FN.0 {
             self.globe = bits & FN.1 != 0;
@@ -167,30 +165,23 @@ impl Hands {
 
 /// Modifiers that were pressed and let go without anything else.
 fn tap(together: u64) -> Press {
-    let mut press = Press::new("", "", together).is("tap", true);
     let one = MODIFIERS.iter().find(|one| one.2 == together);
-    let name = match one {
-        Some((name, ..)) => (*name).to_string(),
-        None => {
-            let kinds = KINDS.iter().filter(|(bits, ..)| together & bits != 0);
-            kinds.map(|(_, name, _)| *name).collect::<Vec<_>>().join("+")
-        }
-    };
-    if name.starts_with("right-") {
-        press.text = "right".to_string();
-    }
-    press.item.facts.insert("key".to_string(), name.clone());
-    press.item.name = name;
-    press
+    let is_right = one.is_some_and(|(name, ..)| name.starts_with("right-"));
+    Press::new(Sort::Alone, if is_right { "right" } else { "" }, together)
 }
 
 fn key(code: u16, held: u64, layout: Option<&Layout>) -> Press {
+    let command = held & (CMD | CTRL | ALT) != 0;
+    let special = |name: &str, text: &str| {
+        let sort = if command { Sort::Shortcut } else { Sort::Special };
+        Press::new(sort, text, held).named(name, held)
+    };
     if let Some((_, name, text)) = NAMED.iter().find(|one| one.0 == code) {
-        return Press::new(name, text, held);
+        return special(name, text);
     }
     if let Some(at) = FUNCTION.iter().position(|one| *one == code) {
-        let number = at + 1;
-        return Press::new(&format!("f{number}"), &format!("F{number}"), held).is("function", true);
+        let name = format!("F{}", at + 1);
+        return special(&name, &name);
     }
     let us = || {
         let sign = US.chars().nth(usize::from(code)).filter(|sign| *sign != '\0');
@@ -199,22 +190,32 @@ fn key(code: u16, held: u64, layout: Option<&Layout>) -> Press {
     let writes = layout.and_then(|layout| layout.0.get(&code)).copied().unwrap_or_else(us);
     let is_ascii = |sign: &char| sign.is_ascii();
     let latin = writes.latin.or(writes.plain);
-    let command = held & (CMD | CTRL | ALT) != 0;
     let name = match (command, held & CMD != 0) {
         (_, true) => writes.cmd.filter(is_ascii).or(latin),
         (true, _) => writes.plain.filter(is_ascii).or(latin),
         _ => writes.plain.or(latin),
     };
     let Some(name) = name else {
-        return Press::new(&format!("key-{code}"), &format!("Key {code}"), held);
+        return special(&format!("key-{code}"), &format!("Key {code}"));
     };
     // What it writes, and not what the key is called: ! is a sign and no digit.
     let shifted = writes.shift.filter(|_| held & SHIFT != 0);
     let sign = shifted.or(writes.plain).unwrap_or(name);
-    let (letter, digit) = (sign.is_alphabetic(), sign.is_numeric());
-    let name = name.to_lowercase().to_string();
-    Press::new(&name, &name.to_uppercase(), held)
-        .is("letter", letter)
-        .is("digit", digit)
-        .is("punctuation", !letter && !digit && !sign.is_whitespace())
+    let sort = match sign {
+        // With the globe, macOS opens something in place of a letter.
+        _ if command || held & FN.1 != 0 => Sort::Shortcut,
+        sign if sign.is_whitespace() => Sort::Special,
+        sign if !sign.is_alphabetic() => Sort::Sign,
+        _ if held & SHIFT != 0 => Sort::Capital,
+        _ => Sort::Letter,
+    };
+    let text = name.to_lowercase().to_string();
+    let press = Press::new(sort, &text.to_uppercase(), held).named(&text, held);
+    match shifted {
+        // The panel has the Latin letter of another alphabet.
+        _ if sign.is_alphabetic() => press.named(&writes.cmd.unwrap_or(name).to_string(), held),
+        // It takes Shift into the sign.
+        Some(sign) => press.named(&sign.to_string(), held & !SHIFT),
+        None => press,
+    }
 }

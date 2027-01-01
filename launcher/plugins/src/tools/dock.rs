@@ -89,6 +89,12 @@ impl Default for Settings {
     }
 }
 
+fn schema() -> Value {
+    let mut schema = json!(schemars::schema_for!(Settings));
+    schema["order"] = json!(["popup", "duration", "theme", "css"]);
+    schema
+}
+
 impl Settings {
     fn read(value: &Value) -> Result<Self, Problem> {
         let bad = |why: String| Problem::new("[plugins.dock] is wrong").because(why);
@@ -229,7 +235,7 @@ impl Plugin for Dock {
             about: "Goes to the apps of the Dock by their place (dockctl switch)".to_string(),
             icon: Some(Icon::App("com.apple.dock".to_string())),
             source: Info::no_options(),
-            settings: Some(json!(schemars::schema_for!(Settings))),
+            settings: Some(schema()),
             kinds: vec![Kind::new(PLACE, "Place in the Dock", "")],
             ..Info::default()
         }

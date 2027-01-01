@@ -14,8 +14,8 @@
 
 use crate::run;
 use navgator_core::{
-    item::Icon,
-    plugin::{self, Base, Cancel, Info, Plugin},
+    item::{Icon, Item},
+    plugin::{self, Base, Cancel, Info, Plugin, Sink, Suggestion, Values},
     problem::Problem,
     sync::Held,
 };
@@ -95,7 +95,44 @@ const NAMED: &[(&str, u64)] = &[
     ("right-cmd", 0xe7),
 ];
 
+/// A name as people read it: `Caps Lock`.
+fn title(name: &str) -> String {
+    let words = name.split('-').map(|word| match word.chars().next() {
+        Some(first) => format!("{}{}", first.to_uppercase(), &word[first.len_utf8()..]),
+        None => "-".to_string(),
+    });
+    if name == "-" {
+        name.to_string()
+    } else {
+        words.collect::<Vec<_>>().join(" ")
+    }
+}
+
+/// The first key of a swap, then the second one. What ends with a space waits
+/// for that.
+fn offers(typed: &str) -> Vec<Suggestion> {
+    let (from, text) = match typed.split_once('>') {
+        Some((from, text)) => (Some(from.trim()), text),
+        None => (None, typed),
+    };
+    let text = text.trim().to_lowercase();
+    let often = ["caps-lock", "fn"].into_iter().filter(|name| *name != "fn" || from.is_none());
+    let (held, named) = NAMED.split_at(NAMED.len() - 8);
+    let named = named.iter().chain(held).map(|one| one.0).filter(|name| *name != "caps-lock");
+    let more = (1..=24).map(|at| format!("f{at}"));
+    let more = more.chain(('a'..='z').chain('0'..='9').map(String::from));
+    let all = often.chain(named).map(ToString::to_string).chain(more).map(|name| title(&name));
+    let fits = all.filter(|name| name.to_lowercase().contains(&text));
+    let offer = |name: String| match from {
+        Some(from) => Suggestion::new(format!("{from} > {name}")).label(name),
+        None => Suggestion::new(format!("{name} > ")).label(name).about("is to be…"),
+    };
+    fits.map(offer).collect()
+}
+
+/// As [`title`] says it, or with lines.
 fn number(name: &str) -> Option<u64> {
+    let name = &*name.to_lowercase().replace(' ', "-");
     let one = match name.as_bytes() {
         [letter @ b'a'..=b'z'] => Some(0x04 + u64::from(letter - b'a')),
         b"0" => Some(0x27),
@@ -111,11 +148,10 @@ fn number(name: &str) -> Option<u64> {
     one.or_else(function).or_else(named).map(|number| KEYS | number)
 }
 
-/// Lists of texts, so that the page of the settings can edit them.
 #[derive(Clone, Debug, Default, PartialEq, Deserialize, JsonSchema)]
 #[serde(default, deny_unknown_fields)]
 struct Settings {
-    /// On every keyboard: the key that you press and the one that it is, such as caps-lock > escape. Written again after a restart, sleep or a new keyboard
+    /// On every keyboard: choose the key that you press, then the one that it is. Written again after a restart, sleep or a new keyboard
     #[schemars(title = "Swapped keys (hidutil UserKeyMapping)")]
     all: Vec<String>,
     /// The same, only on the keyboard of the Mac itself. It wins over the one for all
@@ -124,6 +160,14 @@ struct Settings {
     /// The same, only on other keyboards, by USB or Bluetooth. It wins over the one for all
     #[schemars(title = "Swapped keys, other keyboards")]
     external: Vec<String>,
+}
+
+fn schema() -> Value {
+    let mut schema = json!(schemars::schema_for!(Settings));
+    for (_, field) in schema["properties"].as_object_mut().into_iter().flatten() {
+        field["suggest"] = json!(true);
+    }
+    schema
 }
 
 type Table = BTreeMap<u64, u64>;
@@ -388,7 +432,7 @@ impl Plugin for Keyboard {
             about: "Keys that act as other keys, on the keyboards that you choose (hidutil UserKeyMapping: macOS swaps them, also for passwords)".to_string(),
             icon: Icon::glyph("\u{f11c}"),
             source: Info::no_options(),
-            settings: Some(json!(schemars::schema_for!(Settings))),
+            settings: Some(schema()),
             ..Info::default()
         }
     }
@@ -399,6 +443,17 @@ impl Plugin for Keyboard {
         *self.wanted.held() = tables(&settings)?;
         self.ring();
         Ok(())
+    }
+
+    fn suggest(
+        &self,
+        _: Option<&Item>,
+        _: &str,
+        field: &str,
+        values: &Values,
+        sink: Sink<Vec<Suggestion>>,
+    ) {
+        sink.end(Ok(offers(values.get(field).map(String::as_str).unwrap_or_default())));
     }
 
     fn follow(&self, base: Base) {
@@ -451,6 +506,23 @@ mod tests {
 
     fn of(text: &str) -> Result<Tables, Problem> {
         tables(&toml::from_str(text).expect("a config"))
+    }
+
+    /// What the form offers needs no typing and is no mistake.
+    // spec: docs/specs/shortcuts.md#11
+    // spec: docs/specs/forms.md#9
+    #[test]
+    fn every_offer_is_a_swap() {
+        let firsts = offers("");
+        assert_eq!((firsts.len(), &*firsts[0].value), (101, "Caps Lock > "));
+        for first in &firsts {
+            let second = offers(&format!("{}esc", first.value));
+            assert!(table(&[second[0].value.clone()]).is_ok(), "{}", first.value);
+        }
+        let all = offers("Caps Lock > ").into_iter().map(|one| one.value);
+        let of = |swap: String| table(&[swap]).expect("a swap").into_values().next();
+        let numbers = all.map(of).collect::<std::collections::BTreeSet<_>>();
+        assert_eq!(numbers.len(), firsts.len() - 1, "every key but the globe");
     }
 
     #[test]

@@ -2,7 +2,7 @@
 //! actions, which can also be changed there.
 
 use super::{
-    settings::{Edit, Editor, EditorEvent, SettingsEvent},
+    settings::{Edit, Editor, EditorEvent, SettingsEvent, Shared, Spot},
     Overlay, Shell,
 };
 use crate::{
@@ -11,8 +11,7 @@ use crate::{
     ui::{Does, Ui},
 };
 use gpui::{
-    prelude::*, Context, Entity, Keystroke, Pixels, Point, ScrollHandle, SharedString,
-    Subscription, Window,
+    Context, Entity, Keystroke, Pixels, Point, ScrollHandle, SharedString, Subscription, Window,
 };
 use navgator_core::{
     command::{Chord, Command},
@@ -32,6 +31,8 @@ pub struct Menu {
     /// The choices that fit the text.
     pub shown: Vec<usize>,
     pub at: usize,
+    /// The button of that row that has the keyboard.
+    pub tool: Option<usize>,
     /// The items that the menu is about. News can change the selection below it.
     pub about: Vec<ItemId>,
     /// At the pointer. Without it, it is a dialog.
@@ -83,7 +84,7 @@ pub(super) fn parts(parts: impl IntoIterator<Item = Vec<Choice>>) -> Vec<Choice>
 }
 
 /// The action that a choice starts, or shows again when it is hidden.
-pub(super) fn action_of(pick: &Pick) -> Option<(&Action, bool)> {
+fn action_of(pick: &Pick) -> Option<(&Action, bool)> {
     match pick {
         Pick::Does(Does::Action(action, _)) => Some((action, false)),
         Pick::Action(ActionDo::Hide(action, _)) => Some((action, true)),
@@ -104,6 +105,35 @@ fn words(choice: &Choice) -> String {
     }
 }
 
+/// What can be done with an action beside starting it.
+pub(super) struct Tool {
+    pub sign: &'static str,
+    pub name: &'static str,
+    pub key: Option<Command>,
+    pub does: ActionDo,
+}
+
+pub(super) fn tools(pick: &Pick) -> Vec<Tool> {
+    let Some((action, hidden)) = action_of(pick) else { return Vec::new() };
+    let tool = |sign, name, key, does| Tool { sign, name, key, does };
+    let shortcut =
+        || tool("\u{f11c}", "A key for it in every app", None, ActionDo::Shortcut(action.clone()));
+    if action.plugin == user::ID {
+        let edit = ActionDo::Edit(Some(action.id.clone()));
+        vec![shortcut(), tool("\u{f044}", "Edit action", Some(Command::EditEntry), edit)]
+    } else if hidden {
+        vec![tool("\u{f06e}", "Show again", None, ActionDo::Hide(action.clone(), false))]
+    } else {
+        let up = ActionDo::MoveUp(action.clone());
+        let hide = ActionDo::Hide(action.clone(), true);
+        vec![
+            shortcut(),
+            tool("\u{f062}", "Move up", Some(Command::MoveUp), up),
+            tool("\u{f070}", "Hide action", None, hide),
+        ]
+    }
+}
+
 impl Menu {
     pub(super) fn new(title: impl Into<SharedString>, choices: Vec<Choice>) -> Self {
         let on = choices.iter().position(|choice| choice.row.on);
@@ -119,8 +149,28 @@ impl Menu {
         self.shown.get(self.at).map(|&at| &self.choices[at])
     }
 
+    /// The buttons of the row at this place that have no key of their own.
+    fn stops(&self) -> Vec<Tool> {
+        let pick = self.choice().filter(|_| self.acting.is_some()).map(|choice| &choice.pick);
+        let all = pick.map(tools).unwrap_or_default();
+        all.into_iter().filter(|tool| tool.key.is_none()).collect()
+    }
+
+    /// From a row to its buttons, then to the next row, and round at the end.
+    fn next_stop(&mut self, by: isize) {
+        let to = self.tool.map_or(0, |at| at + 1).checked_add_signed(by);
+        match to.filter(|to| *to <= self.stops().len()) {
+            Some(to) => self.tool = to.checked_sub(1),
+            None => {
+                let count = self.shown.len().max(1) as isize;
+                self.at = (self.at as isize + by).rem_euclid(count) as usize;
+                self.tool = if by < 0 { self.stops().len().checked_sub(1) } else { None };
+            }
+        }
+    }
+
     fn find(&mut self) {
-        self.at = 0;
+        (self.at, self.tool) = (0, None);
         if self.acting.is_none() {
             self.shown = choice::find(&self.choices, &self.text);
             return;
@@ -194,7 +244,44 @@ impl Shell {
     ) {
         let Some(menu) = self.menu() else { return };
         let count = menu.shown.len();
+        if !matches!(command, Some(Command::NextPane | Command::PreviousPane)) {
+            let tool = menu.tool.take().and_then(|at| menu.stops().into_iter().nth(at));
+            let presses = matches!(command, Some(Command::MenuPick | Command::Press));
+            if let Some(tool) = tool.filter(|_| presses) {
+                return self.do_action(tool.does, window, cx);
+            }
+        }
+        let Some(menu) = self.menu() else { return };
         match command {
+            Some(Command::NextPane | Command::PreviousPane) => {
+                menu.next_stop(if command == Some(Command::NextPane) { 1 } else { -1 });
+                let at = menu.at;
+                self.overlay_scroll.scroll_to_item(at);
+            }
+            Some(edge @ (Command::PageUp | Command::PageDown | Command::First | Command::Last)) => {
+                /// About as many as show at once.
+                const PAGE: usize = 12;
+                let last = count.saturating_sub(1);
+                menu.at = match edge {
+                    Command::PageUp => menu.at.saturating_sub(PAGE),
+                    Command::PageDown => (menu.at + PAGE).min(last),
+                    Command::First => 0,
+                    _ => last,
+                };
+                let at = menu.at;
+                self.overlay_scroll.scroll_to_item(at);
+            }
+            Some(Command::MoveUp) if menu.acting.is_some() => {
+                let up = menu.choice().map(|choice| tools(&choice.pick)).unwrap_or_default();
+                if let Some(up) = up.into_iter().find(|tool| tool.key == Some(Command::MoveUp)) {
+                    return self.do_action(up.does, window, cx);
+                }
+            }
+            // It types only where a text has begun.
+            Some(Command::Press) if menu.text.is_empty() => {
+                let at = menu.at;
+                return self.pick_at(at, window, cx);
+            }
             Some(Command::MenuUp | Command::MenuDown) if count > 0 => {
                 let by = if command == Some(Command::MenuUp) { count - 1 } else { 1 };
                 menu.at = (menu.at + by) % count;
@@ -210,6 +297,16 @@ impl Shell {
                 return match own.map(|own| own.id.clone()) {
                     Some(id) => self.do_action(ActionDo::Edit(Some(id)), window, cx),
                     None => self.say("Only your own actions can be edited here", cx),
+                };
+            }
+            Some(Command::OpenInFile) if menu.acting.is_some() => {
+                let action = menu
+                    .choice()
+                    .and_then(|one| action_of(&one.pick))
+                    .map(|(action, _)| action.clone());
+                return match action {
+                    Some(action) => self.open_action(&action.plugin, &action.id, cx),
+                    None => self.say("This is in no file", cx),
                 };
             }
             _ if chord.key == "backspace" => {
@@ -405,6 +502,20 @@ impl Shell {
         }
     }
 
+    /// Open what an action comes from: its entry in the config, or the manifest
+    /// of its plugin.
+    fn open_action(&mut self, plugin: &str, id: &str, cx: &mut Context<Self>) {
+        let own = self.config.actions.iter().position(|one| plugin == user::ID && one.id == id);
+        let spot = match own {
+            Some(at) => Spot::config(["actions", &at.to_string()]),
+            None => Spot::plugin(plugin, &self.host),
+        };
+        if own.is_none() && !matches!(spot, Spot::Manifest(_)) {
+            return self.say("It is built in, so no file has it", cx);
+        }
+        self.open_spot(&spot, cx);
+    }
+
     /// The menu hears of it as of every change of the config.
     fn override_action(
         &mut self,
@@ -430,10 +541,10 @@ impl Shell {
     /// new one.
     fn edit_action(&mut self, id: Option<&str>, window: &mut Window, cx: &mut Context<Self>) {
         let edit = Edit::action(&self.host.config(), id);
-        let host = Arc::clone(&self.host);
+        let (host, known) = (Arc::clone(&self.host), Shared::clone(&self.known));
         let Some(acting) = self.menu().and_then(|menu| menu.acting.as_mut()) else { return };
         let (item, scroll) = (Some(Arc::clone(&acting.item)), acting.scroll.clone());
-        let editor = cx.new(|cx| Editor::new(host, edit, item, scroll, window, cx));
+        let editor = Editor::open(host, &known, edit, item, scroll, window, cx);
         // They stand in the footer of the dialog.
         editor.update(cx, |editor, _| editor.has_buttons = false);
         let events = cx.subscribe_in(&editor, window, Self::on_action_editor);
@@ -468,7 +579,10 @@ impl Shell {
                 }
             }
             // An action leads nowhere else.
-            EditorEvent::Focus | EditorEvent::Tell(_) | EditorEvent::Sources => {}
+            EditorEvent::Focus
+            | EditorEvent::Tell(_)
+            | EditorEvent::Sources
+            | EditorEvent::Keys(_) => {}
         }
         self.apply_focus(window, cx);
         cx.notify();

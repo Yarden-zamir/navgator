@@ -23,6 +23,6 @@ A few words over all apps that go away by themselves, such as what a key just di
 11. The same one again counts up. The user can also have it without a number, or each one by itself.
 12. How it looks and where it is are settings with the same names and limits in every plugin that has a popup. A number out of its limits is named, with the limits.
 13. They can be a stack, with the newest next to the edge. What has no room on the screen goes, the oldest first, and the newest always shows.
-14. While the user changes these settings, a made-up sample shows each change at once, also for a plugin that is off. It is saved only when the user saves it.
+14. While the user changes these settings, a made-up sample shows each change at once, also for a plugin that is off. It is saved with the change, like every setting of a plugin. A change of what shows brings the whole sample, and a change of the look as many as have a place.
 15. Over the open panel it is at the same place, whole and in front. Its window has nothing but the popup: macOS draws no frame and no line around it.
 16. It is on the screen with the keyboard. The user can have it on the one with the pointer, the main one or all of them. (untested: it needs several screens)

@@ -1,6 +1,11 @@
 //! The apps of this Mac themselves: start one, go to it, or end it.
 
-use crate::{awake::Awake, paths, run, spotlight::last_used};
+use crate::{
+    awake::Awake,
+    installed::{bundles, FOLDERS},
+    paths, run,
+    spotlight::last_used,
+};
 use navgator_core::{
     doc::{Block, Doc, Fact, Link, Row, Tone},
     item::{Icon, Item, ItemId},
@@ -17,7 +22,6 @@ use objc2_app_kit::{NSRunningApplication, NSWorkspace};
 use objc2_foundation::{NSBundle, NSString};
 use std::{
     collections::{BTreeMap, BTreeSet},
-    fs,
     path::{Path, PathBuf},
     sync::{Arc, Mutex},
     thread,
@@ -35,45 +39,11 @@ const BEAT: Duration = Duration::from_secs(2);
 /// How long an app gets to save its work before it starts again.
 const GOODBYE: Duration = Duration::from_secs(20);
 
-const FOLDERS: &[&str] = &[
-    "/Applications",
-    "~/Applications",
-    "/System/Applications",
-    "/System/Library/CoreServices/Finder.app",
-];
-
 #[derive(Default)]
 pub struct Launcher {
     awake: Awake,
     /// What ran when the list was made.
     last: Arc<Mutex<Option<BTreeSet<PathBuf>>>>,
-}
-
-fn is_app(path: &Path) -> bool {
-    path.extension().is_some_and(|end| end == "app")
-}
-
-/// Apps can lie in a folder of their maker, and no deeper.
-fn bundles() -> Vec<PathBuf> {
-    let mut found = BTreeSet::new();
-    for folder in FOLDERS.iter().filter_map(|text| paths::full(text)) {
-        if is_app(&folder) {
-            found.insert(folder);
-            continue;
-        }
-        let list = |folder: &Path| {
-            let entries = fs::read_dir(folder).into_iter().flatten().flatten();
-            entries.map(|entry| entry.path()).collect::<Vec<_>>()
-        };
-        for path in list(&folder) {
-            if is_app(&path) {
-                found.insert(path);
-            } else if path.is_dir() {
-                found.extend(list(&path).into_iter().filter(|path| is_app(path)));
-            }
-        }
-    }
-    found.into_iter().collect()
 }
 
 fn place(app: &NSRunningApplication) -> Option<PathBuf> {

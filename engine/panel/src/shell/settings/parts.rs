@@ -6,7 +6,7 @@ use super::{
     offers::run,
     open_folder, Page, Section, SettingsEvent,
 };
-use crate::{choice::Pick, setting::Setting, ui::Does};
+use crate::{choice::Pick, setting::Setting, shell::form::words::plain, ui::Does};
 use gpui::{Context, SharedString, Window};
 use navgator_core::{
     command::{Chord, Command},
@@ -229,6 +229,8 @@ pub fn entry_key(list: &str, at: usize) -> String {
 
 #[derive(Clone, Default)]
 pub struct Row {
+    /// The text is of the plugin, also where the row is an entry of the user.
+    pub ours: bool,
     /// It keeps the selection on the row when others come and go.
     pub key: SharedString,
     /// The selection follows the entry when the list around it changes. It can
@@ -399,6 +401,14 @@ impl Row {
             Control::Choice { all, on } => Some(all[(on + 1) % all.len()].1.clone()),
             _ => None,
         })
+    }
+
+    /// What it does in one sentence, and how. What the user wrote stays as it is.
+    pub fn says(&self) -> (String, String) {
+        match self.entry.is_some() && !self.ours {
+            true => (self.about.to_string(), String::new()),
+            false => plain(&self.about),
+        }
     }
 
     /// What left and right do.

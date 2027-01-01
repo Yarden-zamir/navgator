@@ -3,8 +3,8 @@
 
 // spec: docs/specs/settings.md
 
-use super::Page;
-use gpui::{Context, SharedString};
+use super::{Editor, Page};
+use gpui::{Context, Entity, SharedString};
 use navgator_core::{
     catalog::Catalog,
     config::{Config, Rule},
@@ -30,6 +30,8 @@ pub struct Known {
     /// By the id of the plugin.
     pub brings: AllBrings,
     pub counts: Counts,
+    /// The open form, and those that have something which is not saved.
+    pub forms: Vec<Entity<Editor>>,
 }
 
 pub type Shared = Rc<RefCell<Known>>;

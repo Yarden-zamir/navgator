@@ -197,6 +197,8 @@ pub struct Shell {
     /// The last width of the window, for the drag of the line.
     page: Pixels,
     pub overlay_scroll: ScrollHandle,
+    /// What of a dialog has the keyboard, where more than one thing can.
+    pub stop: usize,
     live: Option<Task<()>>,
     /// The live search goes on when the panel shows.
     live_later: bool,
@@ -290,6 +292,7 @@ impl Shell {
             quitting: false,
             counter: 0,
             page: gpui::px(0.),
+            stop: 0,
             overlay_scroll: ScrollHandle::new(),
             live: None,
             live_later: false,
@@ -386,7 +389,7 @@ impl Shell {
             self.list.update(cx, |list, cx| list.refresh(cx));
         }
         if let Some(page) = self.settings() {
-            page.update(cx, |page, cx| page.news(plugins || has(Change::Actions), cx));
+            page.update(cx, |page, cx| page.news(plugins || has(Change::Actions), window, cx));
         }
     }
 

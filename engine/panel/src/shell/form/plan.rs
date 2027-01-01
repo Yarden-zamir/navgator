@@ -29,11 +29,18 @@ pub enum Shape {
     Many(Vec<Pair>),
     /// A text, or one of the signs to choose from.
     Icon,
-    /// Keys, recorded one after the other.
+    /// Keys of an action, recorded one after the other.
     Keys,
+    /// Any keys as the value itself. None of them has to be free.
+    Pressed,
+    /// Some of what the plugin offers, found by typing.
+    Picked,
     /// No value but something to do now.
     Press,
 }
+
+/// Stands for no limit of a step.
+pub const ENDLESS: i64 = 1_000_000_000;
 
 /// What a field is before it has a value.
 #[derive(Clone, Debug)]
@@ -49,6 +56,8 @@ pub struct Plan {
     pub columns: usize,
     /// What holds without a value.
     pub default: Value,
+    /// What a number has to be: whole, and not below or above these.
+    pub limits: (bool, Option<f64>, Option<f64>),
     /// Stands in the empty text field.
     pub empty: SharedString,
     /// The field counts only while another one has this value.
@@ -72,6 +81,7 @@ impl Plan {
             shape,
             columns: 0,
             default: Value::Null,
+            limits: (false, None, None),
             empty: SharedString::default(),
             only: None,
             inserts: false,
@@ -86,6 +96,28 @@ impl Plan {
     pub fn inserts(mut self) -> Self {
         self.inserts = true;
         self
+    }
+
+    /// Why this value is none for the field.
+    pub(super) fn refuses(&self, value: &Value) -> Option<String> {
+        let (whole, least, most) = match self.shape {
+            _ if value.is_null() => return None,
+            Shape::Step { least, most, .. } => {
+                let limit = |limit: i64| (limit.abs() != ENDLESS).then_some(limit as f64);
+                (true, limit(least), limit(most))
+            }
+            Shape::Number => self.limits,
+            _ => return None,
+        };
+        let fits = value.as_f64().is_some_and(|number| {
+            (!whole || number.fract() == 0.)
+                && least.is_none_or(|least| number >= least)
+                && most.is_none_or(|most| number <= most)
+        });
+        let from = least.map_or(String::new(), |least| format!(" from {least}"));
+        let to = most.map_or(String::new(), |most| format!(" up to {most}"));
+        let what = if whole { "whole number" } else { "number" };
+        (!fits).then(|| format!("This has to be a {what}{from}{to}"))
     }
 
     pub(super) fn is_own(&self) -> bool {

@@ -6,7 +6,10 @@ use crate::{
     ui::{Does, Ui},
 };
 use gpui::{div, prelude::*, rems, App, ClickEvent, SharedString, Window};
-use navgator_core::{command::Where, item::Icon};
+use navgator_core::{
+    command::{Command, Where},
+    item::Icon,
+};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Kind {
@@ -35,8 +38,12 @@ pub struct Button {
     title: SharedString,
     label: Option<SharedString>,
     on: bool,
+    /// There is nothing to do with it now.
+    off: bool,
     click: Option<Click>,
     within: Option<&'static [Where]>,
+    /// This key presses it now, whatever it does.
+    pressed_by: Option<Command>,
 }
 
 impl Button {
@@ -89,8 +96,18 @@ impl Button {
         self
     }
 
+    pub fn pressed_by(mut self, command: Option<Command>) -> Self {
+        self.pressed_by = command;
+        self
+    }
+
     pub fn on(mut self, on: bool) -> Self {
         self.on = on;
+        self
+    }
+
+    pub fn off(mut self, off: bool) -> Self {
+        self.off = off;
         self
     }
 
@@ -107,14 +124,19 @@ impl RenderOnce for Button {
     fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
         let ui = Ui::get(cx);
         let palette = ui.palette;
-        let key = self.does.as_ref().and_then(|does| match self.within {
+        let pressed_by = self.pressed_by.and_then(|command| ui.key(&command.into()));
+        let key = self.does.as_ref().filter(|_| !self.off).and_then(|does| match self.within {
             Some(places) => ui.key_within(does, places),
             None => ui.key(does),
         });
+        let key = pressed_by.or(key);
         let lit = key.as_ref().is_some_and(|key| ui.lit(key));
         let cap = key.map(|key| keycap(&key, lit, ui));
         let sign = self.icon.as_ref().map(|own| icon(own, &self.title, ui));
-        let (does, click) = (self.does.clone(), self.click);
+        let (does, click) = match self.off {
+            true => (None, None),
+            false => (self.does.clone(), self.click),
+        };
         let base = div()
             .id(self.id)
             .relative()
@@ -123,7 +145,8 @@ impl RenderOnce for Button {
             .items_center()
             .whitespace_nowrap()
             .small(ui)
-            .cursor_pointer()
+            .when(!self.off, |button| button.cursor_pointer())
+            .when(self.off, |button| button.opacity(0.5))
             .on_click(move |event, window, cx| {
                 cx.stop_propagation();
                 match (&click, &does) {

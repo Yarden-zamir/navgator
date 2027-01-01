@@ -52,6 +52,8 @@ pub enum Kind {
     Many(usize),
     /// The real plugin that shows the keys, which nobody told to listen.
     Keys,
+    /// The real one that makes passwords.
+    Generator,
 }
 
 /// What the checks steer and look at.
@@ -105,9 +107,12 @@ pub fn open(
         Kind::Looks => vec![Arc::new(looks::Looks(of))],
         Kind::Many(count) => vec![Arc::new(Many(count))],
         Kind::Keys => vec![Arc::new(navgator_plugins::keys::Keys::default())],
+        Kind::Generator => {
+            vec![Arc::new(navgator_plugins::tools::generator::Generator::default())]
+        }
     };
     let mut plugins: Vec<Arc<dyn Plugin>> = vec![Arc::new(Demo::default())];
-    if matches!(kind, Kind::Many(_) | Kind::Keys) {
+    if matches!(kind, Kind::Many(_) | Kind::Keys | Kind::Generator) {
         plugins.clear();
     }
     plugins.extend(more);

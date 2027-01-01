@@ -26,10 +26,15 @@ impl Page {
         if let Some(folder) = world.path(Place::Config, FOLDER).filter(|_| some) {
             new = new.more("Open the plugins folder", show_folder(folder));
         }
+        let keys = self.keys_of_plugins();
+        let row = |info: Info| {
+            let keys = keys.get(&info.id).map_or(0, Vec::len);
+            self.plugin_row(info, keys)
+        };
         parts.title("Your plugins", "");
-        yours.into_iter().for_each(|info| parts.row(self.plugin_row(info)));
+        yours.into_iter().for_each(|info| parts.row(row(info)));
         parts.row(new);
-        let ours = ours.into_iter().map(|info| self.plugin_row(info)).collect::<Vec<_>>();
+        let ours = ours.into_iter().map(row).collect::<Vec<_>>();
         let group = Group {
             key: "fold:plugins".into(),
             title: "Built in",
@@ -40,7 +45,7 @@ impl Page {
         parts.fold(group, ours);
     }
 
-    fn plugin_row(&self, info: Info) -> Row {
+    fn plugin_row(&self, info: Info, keys: usize) -> Row {
         let config = self.host.config();
         let brings = self.brings().get(&info.id).cloned().unwrap_or_default();
         let sources = config.sources.iter().filter(|source| source.plugin == info.id).count();
@@ -48,14 +53,13 @@ impl Page {
             (sources, "source"),
             (brings.previews.len(), "preview"),
             (brings.actions.len(), "action"),
+            (keys, "key"),
         ];
         let has = has.into_iter().filter(|(some, _)| *some > 0);
-        let mut has = has.map(|(some, word)| count(some, word)).collect::<Vec<_>>();
+        let has = has.map(|(some, word)| count(some, word)).collect::<Vec<_>>();
         let lacks_source = sources == 0 && info.source.is_some();
-        if lacks_source {
-            has.insert(0, "no source yet".to_string());
-        }
-        let names = brings.actions.into_values().collect::<Vec<_>>();
+        let names =
+            brings.actions.into_values().chain(brings.asleep.into_values()).collect::<Vec<_>>();
         let mut row = Row::new(format!("plugin:{}", info.id), info.name)
             .sign("\u{f1e6}")
             .icon(info.icon)

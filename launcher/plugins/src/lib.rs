@@ -14,6 +14,7 @@ pub mod first;
 pub mod folders;
 pub mod git;
 pub mod github;
+mod installed;
 pub mod keyboard;
 pub mod keys;
 pub mod launcher;

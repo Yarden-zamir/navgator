@@ -234,17 +234,38 @@ pub const CHECKS: &[Check] = &[
         ("cmd-a backspace 'my-tool' kind:scratch", "given:name=my-tool result=/scratch/my-tool"),
         ("escape cmd-n 'y' down right", "fields=3"),
         ("down 'x'", "given:branch=y given:remote=originx"),
-        ("up up tab", "given:from="),
-        ("shift-tab", "given:from=remote"),
+        ("up up ctrl-tab", "given:from="),
+        ("ctrl-shift-tab", "given:from=remote"),
         // Past the last of the three suggestions is the next field.
         ("fresh: cmd-n wait:0 down", "active='0 Some(0)'"),
         ("down down shot:24-create-suggestions", "active='0 Some(2)'"),
         ("down", "active='1 None' kind=worktree"),
-        // Only the first field switches the kind.
+        // Tab never leaves the kind, and always the field.
         ("tab", "active^0 kind=worktree"),
+        ("tab", "active^1 kind=worktree"),
         // Up from the text is the last field, and then the text again.
-        ("up down tab", "kind!worktree"),
+        ("shift-tab up down", "active^0"),
+        ("ctrl-tab", "kind!worktree"),
     ]),
+    // spec: docs/specs/keys.md#1,15
+    Walk("every button of a dialog and a menu has a way by keyboard", &[
+        ("start:fail tab shot:01-problem-second", "stop=1 ran^fail"),
+        ("space", "ran^fail"),
+        ("shift-tab shift-tab right left escape", "above=nothing"),
+        // The tools of an action are stops between two rows.
+        ("cmd-k tab shot:02-actions-tool", "tool='0 Some(0)'"),
+        ("enter", "above=record"),
+        ("fresh: cmd-k tab tab tab", "tool='1 None'"),
+        ("shift-tab", "tool='0 Some(1)'"),
+        ("down alt-up", "menu^'Open a terminal'"),
+        ("end", "tool!'0 '"),
+        ("home", "tool='0 None'"),
+        // Light and dark are the second stop of the themes, and Tab comes back.
+        ("fresh: cmd-t tab right", "look.mode=light"),
+        ("shift-tab", "stop=0 above=themes"),
+    ]),
+    // spec: docs/specs/forms.md#9
+    Do("each field shows that it has the keyboard", shows_the_keyboard),
     // spec: docs/specs/user-data.md#8
     Walk("tags, notes and names save", &[
         ("'kettle' ctrl-t 'nope' escape", "tags:acorn/kettle=mac"),
@@ -275,6 +296,16 @@ pub const CHECKS: &[Check] = &[
         ("escape", "has=gravel"),
     ]),
 ];
+
+/// A choice shows the keyboard as plainly as a text does.
+fn shows_the_keyboard(ui: &mut Ui) {
+    let [choice, text] = ["start:worktree tab right", "tab"].map(|keys| {
+        ui.keys(keys);
+        ui.image()
+    });
+    let changed = choice.pixels().zip(text.pixels()).filter(|(a, b)| a != b).count();
+    assert!(changed > 60_000, "the light goes from one field to the other: {changed}");
+}
 
 fn changed_action(ui: &mut Ui) {
     let own = |ui: &mut Ui, program: &str, asks: &str| {

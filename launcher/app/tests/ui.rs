@@ -277,7 +277,7 @@ impl Ui {
             }
             "kind" => {
                 let to = |ui: &mut Self| ui.tell("kind") == what;
-                self.until_key("tab", to);
+                self.until_key("ctrl-tab", to);
             }
             "to" => self.keys(&format!("cmd-1 cmd-a backspace '{what}'")),
             "site" => walks::serve(self, what),
@@ -295,7 +295,7 @@ impl Ui {
     }
 
     fn until_key(&mut self, key: &str, done: impl Fn(&mut Self) -> bool) {
-        for _ in 0..14 {
+        for _ in 0..40 {
             if done(self) {
                 return;
             }

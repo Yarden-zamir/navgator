@@ -1,6 +1,7 @@
 //! What can lie above the panes, and how it opens and closes.
 
 use super::{Form, Menu, Page, Presets, Question, Shell};
+use crate::setting;
 use gpui::{point, px, App, Context, Entity, Window};
 use gpui_component::input::InputState;
 use navgator_core::{
@@ -29,6 +30,17 @@ pub struct Failure {
 pub struct Record {
     pub name: String,
     pub doing: Doing,
+}
+
+impl Failure {
+    /// How many buttons it has.
+    fn ways_out(&self) -> usize {
+        self.problem.fixes.len() + usize::from(self.problem.again && !self.again.is_empty())
+    }
+}
+
+fn is_up_or_down(command: Option<Command>) -> bool {
+    matches!(command, Some(Command::MenuUp | Command::MenuDown))
 }
 
 pub enum Overlay {
@@ -84,6 +96,7 @@ impl Shell {
             self.behind = None;
         }
         self.overlay = Some(overlay);
+        self.stop = 0;
         self.overlay_scroll.set_offset(point(px(0.), px(0.)));
         self.overlay_changed(window, cx);
     }
@@ -135,11 +148,30 @@ impl Shell {
             (Some(Command::MenuDown), _) => 1,
             // The themes stand side by side.
             (_, "left") => -1,
-            (_, "right" | "tab") => 1,
+            (_, "right") => 1,
+            (Some(Command::PreviousPane), _) => -1,
+            (Some(Command::NextPane), _) => 1,
             _ => 0,
         };
+        let tab = matches!(command, Some(Command::NextPane | Command::PreviousPane));
         let pick = command == Some(Command::MenuPick);
+        let press = pick || command == Some(Command::Press);
         match &mut self.overlay {
+            // From the themes to light and dark, and back.
+            Some(Overlay::Themes(_)) if tab => self.stop = 1 - self.stop.min(1),
+            Some(Overlay::Themes(_)) if by != 0 && self.stop == 1 => {
+                let all = setting::MODE.choices(&self.config);
+                let on = all.iter().position(|choice| choice.row.on).unwrap_or(0);
+                if let Some(to) = on.checked_add_signed(by).and_then(|at| all.get(at)) {
+                    self.pick(to.pick.clone(), window, cx);
+                }
+            }
+            Some(Overlay::Problem(failure)) if by != 0 && !is_up_or_down(command) => {
+                let count = failure.ways_out().max(1) as isize;
+                self.stop = (self.stop as isize + by).rem_euclid(count) as usize;
+            }
+            Some(Overlay::Progress(_)) if tab => self.stop = 1 - self.stop.min(1),
+            Some(Overlay::Progress(_)) if press && self.stop == 1 => self.stop_shown(window, cx),
             Some(Overlay::Themes(id)) if by != 0 => {
                 id.clone_from(&self.host.themes().beside(id, by).id);
                 self.apply_look(cx);
@@ -157,22 +189,31 @@ impl Shell {
                 self.use_preset(at, window, cx);
             }
             Some(Overlay::Confirm(_)) if pick => self.confirm(window, cx),
-            Some(Overlay::Problem(failure)) if pick => {
+            Some(Overlay::Problem(failure)) if press => {
+                let at = self.stop;
                 let Failure { problem, item, again, together } = failure.clone();
                 self.close(window, cx);
-                match problem.fixes.into_iter().next() {
+                match problem.fixes.into_iter().nth(at) {
                     Some(fix) => self.start(Job::new(fix, item), window, cx),
                     None if problem.again => self.try_again(again, together, window, cx),
                     None => {}
                 }
             }
-            _ if matches!(command, Some(Command::MenuUp | Command::MenuDown)) => {
+            _ => {
+                let most = self.overlay_scroll.max_offset().y;
+                let page = self.overlay_scroll.bounds().size.height * 0.85;
+                let far = match command {
+                    Some(Command::MenuUp | Command::MenuDown) => window.rem_size() * 3. * by as f32,
+                    Some(Command::PageUp) => -page,
+                    Some(Command::PageDown) => page,
+                    Some(Command::First) => -most,
+                    Some(Command::Last) => most,
+                    _ => return,
+                };
                 let mut offset = self.overlay_scroll.offset();
-                offset.y = (offset.y - window.rem_size() * (3. * by as f32))
-                    .clamp(-self.overlay_scroll.max_offset().y, px(0.));
+                offset.y = (offset.y - far).clamp(-most, px(0.));
                 self.overlay_scroll.set_offset(offset);
             }
-            _ => {}
         }
         cx.notify();
     }

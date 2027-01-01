@@ -15,21 +15,24 @@ mod parts;
 mod plugins;
 mod rules;
 mod sources;
+mod spot;
 mod trial;
 
 pub use editor::{Edit, Editor, EditorEvent};
 pub use keys::Took;
 pub use known::{Known, Shared};
 pub use parts::{Control, Part, Row};
+pub use spot::Spot;
 
 use crate::later::Later;
 use gpui::{
-    prelude::*, Context, Entity, EventEmitter, FocusHandle, ScrollHandle, SharedString, Window,
+    prelude::*, App, Context, Entity, EventEmitter, FocusHandle, ScrollHandle, SharedString,
+    Subscription, Window,
 };
 use gpui_component::input::{InputEvent, InputState};
 use keymap::Recording;
 use navgator_core::{
-    command::Chord,
+    command::{Chord, Command},
     config::{
         change::{entries, is_same, Now},
         Config,
@@ -38,11 +41,10 @@ use navgator_core::{
     item::{Item, ItemId},
     plugin::Effect,
     problem::Problem,
-    world::Place,
 };
-use parts::{act, entry_key, Entry, Parts};
+use parts::{act, does, entry_key, Entry, Parts};
 use serde_json::Value;
-use std::sync::Arc;
+use std::{cell::Cell, rc::Rc, sync::Arc};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Section {
@@ -122,6 +124,7 @@ pub struct Page {
     /// The part with the selected row.
     pub at: usize,
     pub editor: Option<Entity<Editor>>,
+    hears: Option<Subscription>,
     /// The row that the editor hangs below, with the entry as it was then.
     edited: Row,
     /// What the user can try an action on.
@@ -132,6 +135,8 @@ pub struct Page {
     pub picked: Option<SharedString>,
     /// Show only what this key does.
     pressed: Option<Chord>,
+    /// The row whose form led to the keys. Back goes there.
+    pub(super) came_from: Option<SharedString>,
     /// What went wrong, and at which row.
     pub problem: Option<(SharedString, Problem)>,
     known: Shared,
@@ -145,6 +150,12 @@ pub struct Page {
     /// The user pressed once on something that cannot be undone.
     sure: bool,
     later: Later<Self>,
+    /// There is no room below the rows, so each one says all that it has to say.
+    low: bool,
+    /// The row under the mouse.
+    pub over: Option<usize>,
+    /// The form that just opened may be out of sight.
+    bring: Rc<Cell<bool>>,
     scroll: ScrollHandle,
     pub sidebar: ScrollHandle,
     /// Has the keyboard while no text field needs it.
@@ -166,6 +177,7 @@ impl Page {
             InputEvent::Change => {
                 let text = input.read(cx).value().trim().to_lowercase();
                 if text != this.text {
+                    this.came_from = None;
                     this.text = text;
                     this.start_over(cx);
                 }
@@ -188,11 +200,13 @@ impl Page {
             shown: Arc::default(),
             at: 0,
             editor: None,
+            hears: None,
             edited: Row::default(),
             item: None,
             recording: None,
             picked: None,
             pressed: None,
+            came_from: None,
             problem: None,
             known,
             asked: known::Asked::default(),
@@ -201,6 +215,9 @@ impl Page {
             layouts: None,
             sure: false,
             later: Later::new(cx),
+            low: false,
+            over: None,
+            bring: Rc::default(),
             scroll: ScrollHandle::new(),
             sidebar: ScrollHandle::new(),
             root: cx.focus_handle(),
@@ -210,9 +227,12 @@ impl Page {
     }
 
     /// Something changed outside of the page.
-    pub fn news(&mut self, plugins: bool, cx: &mut Context<Self>) {
+    pub fn news(&mut self, plugins: bool, window: &mut Window, cx: &mut Context<Self>) {
         if plugins {
             self.asked.plugins_changed();
+        }
+        if let Some(editor) = self.editor.clone() {
+            editor.update(cx, |editor, cx| editor.follow(window, cx));
         }
         self.refresh(cx);
     }
@@ -228,6 +248,7 @@ impl Page {
     /// Another section, from the top.
     pub fn open(&mut self, section: Section, window: &mut Window, cx: &mut Context<Self>) {
         self.section = section;
+        self.came_from = None;
         self.stop_recording(cx);
         self.clear_search(window, cx);
         self.start_over(cx);
@@ -246,7 +267,7 @@ impl Page {
 
     /// Other rows, without what the user began in the old ones.
     fn start_over(&mut self, cx: &mut Context<Self>) {
-        self.editor = None;
+        self.leave_editor(cx);
         self.pressed = None;
         self.problem = None;
         self.sure = false;
@@ -311,6 +332,13 @@ impl Page {
         }
         if found.all.is_empty() {
             found.note("No setting has these words. The config file may know more.");
+            let clear = Rc::new(|page: &mut Self, window: &mut Window, cx: &mut Context<Self>| {
+                page.clear_search(window, cx);
+                page.start_over(cx);
+            });
+            found.row(Row::new("found.clear", "All settings").button("Clear the search", clear));
+            let file = does(Command::OpenConfig);
+            found.row(Row::new("found.file", "Config file").button("Open it", file));
         }
         found
     }
@@ -495,10 +523,31 @@ impl Page {
 
     /// Open one of our files in the editor for texts.
     fn open_file(&self, name: &str, cx: &mut Context<Self>) {
-        cx.emit(match open_effect(&self.host, name) {
-            Some(effect) => SettingsEvent::Do(effect),
-            None => SettingsEvent::Say("There are no files here".to_string()),
-        });
+        self.open_spot(&Spot::File(name.to_string()), cx);
+    }
+
+    fn open_spot(&self, spot: &Spot, cx: &mut Context<Self>) {
+        spot.open(&self.host).into_iter().for_each(|event| cx.emit(event));
+    }
+
+    /// Open what the selected row is about in its file.
+    pub fn open_in_file(&mut self, cx: &mut Context<Self>) {
+        match self.spot(cx) {
+            Some(spot) => self.open_spot(&spot, cx),
+            None => cx.emit(SettingsEvent::Say("This is in no file".to_string())),
+        }
+    }
+
+    /// Where the open form or the selected row stands.
+    pub(super) fn spot(&self, cx: &App) -> Option<Spot> {
+        match &self.editor {
+            Some(editor) => editor.read(cx).edit.spot(&self.host),
+            None => self.spot_of(self.row()?),
+        }
+    }
+
+    pub fn spot_of(&self, row: &Row) -> Option<Spot> {
+        Spot::of(row, &self.host)
     }
 
     // -------------------------------------------------------------- editor
@@ -513,13 +562,31 @@ impl Page {
         let about = self.brought(&edit);
         let host = Arc::clone(&self.host);
         let (item, scroll) = (self.item.clone(), self.scroll.clone());
-        let editor = cx.new(|cx| Editor::new(host, edit, item, scroll, window, cx));
-        let brings = self.brings();
-        editor.update(cx, |editor, _| (editor.about, editor.brings) = (about, brings));
-        cx.subscribe_in(&editor, window, Self::on_editor).detach();
+        self.leave_editor(cx);
+        let editor = Editor::open(host, &self.known, edit, item, scroll, window, cx);
+        let keys = match &editor.read(cx).edit {
+            Edit::Plugin(id) => self.keys_of_plugins().remove(id).unwrap_or_default(),
+            _ => Vec::new(),
+        };
+        editor.update(cx, |editor, cx| {
+            (editor.about, editor.keys) = (about, keys);
+            editor.add_keys(window, cx);
+        });
+        // The line below the rows says how the field with the keyboard works.
+        editor.update(cx, |editor, _| editor.fields.brief = !self.low);
+        let hears = cx.subscribe_in(&editor, window, Self::on_editor);
+        self.hears = Some(Subscription::join(hears, cx.observe(&editor, |_, _, cx| cx.notify())));
         self.editor = Some(editor);
-        self.scroll.scroll_to_item(self.at);
+        self.bring.set(true);
         cx.notify();
+    }
+
+    /// Another row, another section or a key to record takes its place.
+    pub(super) fn leave_editor(&mut self, cx: &mut Context<Self>) {
+        if let Some(editor) = self.editor.take() {
+            let waits = editor.update(cx, |editor, cx| editor.leave(cx));
+            waits.into_iter().for_each(|event| cx.emit(event));
+        }
     }
 
     fn on_editor(
@@ -540,6 +607,7 @@ impl Page {
             EditorEvent::Focus => {}
             EditorEvent::Tell(event) => cx.emit(event.clone()),
             EditorEvent::Sources => self.open(Section::Sources, window, cx),
+            EditorEvent::Keys(row) => self.show_keys(row.as_deref(), window, cx),
         }
         self.focus(window, cx);
     }
@@ -557,14 +625,6 @@ impl Page {
     }
 }
 
-const OPEN: &str = "/usr/bin/open";
-
 fn open_folder(path: String) -> Effect {
-    Effect::launch(OPEN, [path])
-}
-
-/// What opens one of our files, such as the config.
-pub fn open_effect(host: &Host, name: &str) -> Option<Effect> {
-    let path = host.world().path(Place::Config, name)?;
-    Some(Effect::launch(OPEN, ["-t", &*path]))
+    Effect::launch("/usr/bin/open", [path])
 }

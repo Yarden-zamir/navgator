@@ -10,9 +10,12 @@ use serde_json::{json, Map, Value};
 
 /// How far "earlier" moves an item. Opened today counts about as much.
 const FAR: i32 = 5;
+const RANK: Shape = Shape::Step { least: -1000, most: 1000, by: 10 };
 const WHEN: &str = "As in the search box, such as lang:rust or has:package.json. Empty means all.";
 /// The keys of an action are in another part of the config.
 const KEYS: &str = "#keys";
+/// Runs an action as it is in the form.
+pub(super) const TRY: &str = "#try";
 /// Which of two things an entry does. The form asks; the config shows it by the
 /// key that is there.
 const DOES: &str = "#does";
@@ -66,11 +69,11 @@ fn action_plans(tries: bool) -> Vec<Plan> {
         Plan::new("folder", "Folder to run in", Shape::Text)
             .only(DOES, "run")
             .hint("Empty means {path}"),
-        Plan::new("rank", "Rank", Shape::Number)
+        Plan::new("rank", "Rank", RANK)
             .hint("Higher comes first. Without it, yours come first in the order of this list."),
     ];
     if tries {
-        plans.push(Plan::new("#try", "Try it", Shape::Press).hint("On the selected item, unsaved"));
+        plans.push(Plan::new(TRY, "Try it", Shape::Press).hint("On the selected item, unsaved"));
     }
     plans
 }
@@ -86,7 +89,7 @@ fn preview_plans() -> Vec<Plan> {
             .hint("Such as https://grafana.local/d/{name}. A { offers the values of the item."),
         when(),
         icon("Zed.app"),
-        Plan::new("rank", "Rank", Shape::Number).hint("Higher comes first. The README has 50."),
+        Plan::new("rank", "Rank", RANK).hint("Higher comes first. The README has 50."),
     ]
 }
 

@@ -111,6 +111,7 @@ pub fn perform(
                 false => "Copied".to_string(),
             }
         }
+        Effect::Edit { path, .. } => format!("Demo: this would open {path}"),
         Effect::Launch { program, args, .. } => would(&program, &args),
         Effect::Terminal { program: Some(program), args, .. } => {
             format!("{} in a terminal", would(&program, &args))

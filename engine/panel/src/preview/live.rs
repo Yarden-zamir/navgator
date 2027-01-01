@@ -175,7 +175,7 @@ impl PreviewPane {
             }
             (_, Some(Ok(page))) => page,
             (_, Some(Err(problem))) => {
-                problem_card(&problem, self.item.as_ref(), None, ui).into_any_element()
+                problem_card(&problem, self.item.as_ref(), None, None, ui).into_any_element()
             }
             (_, None) => waiting(&url, ui, cx).into_any_element(),
         };

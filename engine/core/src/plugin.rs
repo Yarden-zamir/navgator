@@ -196,6 +196,8 @@ pub fn settings<T: Default + DeserializeOwned>(id: &str, value: &Value) -> Resul
 /// The `action` of [`Plugin::suggest`] for a field of a `[[sources]]` entry.
 /// The settings ask for the fields whose schema says `"suggest": true`.
 pub const SOURCE: &str = "source";
+/// The same for a field of `[plugins.<id>]`.
+pub const SETTINGS: &str = "settings";
 
 /// A look at one `[[sources]]` entry of the config.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -626,6 +628,13 @@ pub enum Effect {
         #[serde(default)]
         args: Vec<String>,
         folder: Option<String>,
+    },
+    /// Open a file in the editor of the user, at this line where it can. The
+    /// first line is 1.
+    Edit {
+        path: String,
+        #[serde(default)]
+        line: Option<usize>,
     },
     /// Show the list with this search.
     Search(String),

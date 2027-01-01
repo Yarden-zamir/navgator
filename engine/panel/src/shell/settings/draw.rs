@@ -8,7 +8,8 @@ use super::{
 };
 use crate::{
     components::{
-        close, glyph, icon, input, mark, problem_card, row as list_row, spinner, tip, Button, Kind,
+        close, glyph, icon, input, into_sight, mark, problem_card, row as list_row, spinner, tip,
+        Button, Kind,
     },
     shell::form::recorder::{Ask, IN_FORMS, IN_SETTINGS},
     theme::{Shapes, MONO},
@@ -20,9 +21,12 @@ use gpui::{
 };
 use gpui_component::{h_flex, v_flex};
 use navgator_core::command::{Command, Where};
+use std::rc::Rc;
 
 /// Below this width in rems the sections are icons.
 const NARROW: f32 = 40.;
+/// Below this height in rems nothing but the rows has room.
+const LOW: f32 = 34.;
 
 /// Some keys of the list work here too, after those of the page.
 const WITH_THE_LIST: &[Where] = &[Where::Settings, Where::Menu, Where::Always, Where::List];
@@ -58,6 +62,12 @@ impl Render for Page {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let ui = Ui::get(cx).clone();
         let narrow = window.viewport_size().width < px(ui.rem * NARROW * 1.2);
+        let low = window.viewport_size().height < px(ui.rem * LOW);
+        if std::mem::replace(&mut self.low, low) != low {
+            if let Some(editor) = &self.editor {
+                editor.update(cx, |editor, _| editor.fields.brief = !low);
+            }
+        }
         let parts = (0..self.parts.len()).map(|at| self.part(at, &ui, cx)).collect::<Vec<_>>();
         let rows = v_flex()
             .id("setting-rows")
@@ -85,6 +95,7 @@ impl Render for Page {
             }))
             .child(self.header(&ui))
             .child(div().flex_1().min_h_0().flex().child(sections).child(rows))
+            .children((!low).then(|| self.how_it_works(&ui, cx)))
             .child(self.footer(&ui, cx))
             .text_color(ui.palette.ink)
     }
@@ -168,6 +179,47 @@ impl Page {
             .children(rows)
     }
 
+    /// The mechanism behind the row or the field with the keyboard, or under the
+    /// mouse. It has a place of its own, so that nothing moves when it changes.
+    /// What needs more lines grows over the rows.
+    fn how_it_works(&self, ui: &Ui, cx: &App) -> Div {
+        const LINES: f32 = 2.;
+        let palette = ui.palette;
+        let line = ui.size.small * 1.4;
+        let text = self.how(cx).map(|how| {
+            let sign = glyph("\u{f05a}", ui).flex_none().text_color(palette.accent);
+            div().flex().items_start().gap(rems(0.5)).child(sign).child(div().rest().child(how))
+        });
+        div().relative().flex_none().h(rems(line * LINES + 0.6)).child(
+            div()
+                .absolute()
+                .left_0()
+                .right_0()
+                .bottom_0()
+                .min_h_full()
+                .px(rems(ui.size.pane + 0.1))
+                .py(rems(0.25))
+                .border_t_1()
+                .border_color(palette.hairline)
+                .bg(palette.surface)
+                .quiet(ui)
+                .line_height(rems(line))
+                .children(text),
+        )
+    }
+
+    /// How what the user looks at works, without what its row says already.
+    pub fn how(&self, cx: &App) -> Option<SharedString> {
+        let row = |at: usize| {
+            let row = self.parts.get(at)?.row()?;
+            Some(row.says().1).filter(|how| !how.is_empty()).map(SharedString::from)
+        };
+        let editor = self.editor.as_ref().map(|editor| &editor.read(cx).fields);
+        // The form has the keyboard, and it lies in a row that the mouse is on.
+        let over = self.over.filter(|at| editor.is_none() || *at != self.at);
+        over.and_then(row).or_else(|| editor?.how()).or_else(|| row(self.at))
+    }
+
     // --------------------------------------------------------------- parts
 
     fn part(&self, at: usize, ui: &Ui, cx: &mut Context<Self>) -> AnyElement {
@@ -213,7 +265,8 @@ impl Page {
             .when(row.code, |label| label.font_family(MONO).text_size(rems(ui.size.text * 0.92)))
             .when(row.off, |label| label.text_color(muted))
             .child(row.label.clone());
-        let about = div().quiet(ui).line_height(rems(ui.size.small * 1.4)).child(row.about.clone());
+        let about = if self.low { row.about.clone() } else { row.says().0.into() };
+        let about = div().quiet(ui).line_height(rems(ui.size.small * 1.4)).child(about);
         let has_about = !row.about.is_empty();
         let value = div().quiet(ui).flex_none().child(row.value.clone());
         h_flex()
@@ -273,7 +326,7 @@ impl Page {
             let again = |window: &mut Window, cx: &mut App| {
                 Ui::run(&Command::Refresh.into(), window, cx);
             };
-            let card = problem_card(problem, None, Some(Box::new(again)), ui);
+            let card = problem_card(problem, None, Some(Box::new(again)), None, ui);
             div().pt(rems(0.25)).pb(rems(0.3)).child(card)
         });
         let editor = self.editor.clone().filter(|_| self.edited.key == row.key);
@@ -294,6 +347,12 @@ impl Page {
                 false => part.hover(move |style| style.bg(palette.raised.opacity(0.5))),
             })
             .when(enter.is_some(), |part| part.cursor(CursorStyle::PointingHand))
+            .on_hover(cx.listener(move |this, on: &bool, _, cx| {
+                if *on || this.over == Some(at) {
+                    this.over = on.then_some(at);
+                    cx.notify();
+                }
+            }))
             .on_click(cx.listener(move |this, _, window, cx| {
                 cx.stop_propagation();
                 match &enter {
@@ -307,6 +366,11 @@ impl Page {
                     }
                 }
             }))
+            .children(
+                editor
+                    .is_some()
+                    .then(|| into_sight(Rc::clone(&self.bring), self.scroll.clone(), 1.75)),
+            )
             .child(self.line(at, row, ui, cx))
             .children(themes.then(|| self.theme_tiles(at, ui, cx)))
             .when(!more.is_empty(), |part| {
@@ -364,8 +428,11 @@ impl Page {
             None => {}
         }
         if let Some(editor) = &self.editor {
-            let all = hinted_in(editor.read(cx)).into_iter();
-            return all.map(|(command, label)| (command, label.into())).collect();
+            let all = hinted_in(editor.read(cx), cx).into_iter();
+            // While a key is recorded, this one would be it.
+            let in_file = editor.read(cx).fields.asks.is_none() && self.spot(cx).is_some();
+            let in_file = in_file.then_some((Command::OpenInFile, "In its file"));
+            return all.chain(in_file).map(|(command, label)| (command, label.into())).collect();
         }
         if self.picked.is_some() {
             return vec![
@@ -406,10 +473,14 @@ impl Page {
             hints.extend(removes.then_some((Command::Remove, "Remove".into())));
             hints.extend(row.reset.is_some().then_some((Command::Reset, "Built-in keys".into())));
             hints.extend(row.entry.is_some().then_some((Command::MoveUp, "Move".into())));
+            let in_file = self.spot(cx).is_some();
+            hints.extend(in_file.then_some((Command::OpenInFile, "In its file".into())));
             hints.extend((!self.offers().is_empty()).then_some((Command::Actions, "More".into())));
         }
         hints.extend(self.pressed.is_some().then_some((Command::Back, "All keys".into())));
-        hints.push((Command::NextPane, "Next section".into()));
+        let back = self.came_from.is_some();
+        hints.extend(back.then_some((Command::Back, "Back to the plugin".into())));
+        hints.push((Command::NextTab, "Next section".into()));
         hints
     }
 
@@ -417,7 +488,13 @@ impl Page {
         let palette = ui.palette;
         let places = self.places();
         let hints = self.hinted(cx).into_iter().map(|(command, label)| {
-            let places = if command.place() == Where::List { WITH_THE_LIST } else { places };
+            let places = match command {
+                Command::Less | Command::More | Command::Press => IN_SETTINGS,
+                // Also in a form, which takes no other key of a menu.
+                Command::OpenInFile => IN_SETTINGS,
+                _ if command.place() == Where::List => WITH_THE_LIST,
+                _ => places,
+            };
             Button::of(command, Kind::Hint).within(places).label(label)
         });
         let last = self.host.last_change().map(|last| {
@@ -449,31 +526,35 @@ impl Page {
                     .children(hints),
             )
             .children(last)
-            .child(Button::of(Command::OpenConfig, Kind::Plain).label("Config file"))
+            .child(Button::of(Command::OpenConfig, Kind::Plain).icon(None).label("Config file"))
     }
 }
 
 /// The keys that do something in the open form.
-fn hinted_in(editor: &super::Editor) -> Vec<(Command, &'static str)> {
+fn hinted_in(editor: &super::Editor, cx: &App) -> Vec<(Command, &'static str)> {
     let fields = &editor.fields;
     if fields.all.is_empty() {
         return vec![(Command::Back, "Done")];
     }
+    let at_once = matches!(editor.edit, Edit::Plugin(_));
     let done = match fields.enters() {
         _ if editor.edit == Edit::Lookup => "Do this",
         Some(other) => other,
+        None if at_once => "Done",
         None => "Save",
     };
     match &fields.asks {
-        Some(Ask::Press) => vec![(Command::Back, "Stop")],
+        Some(Ask::Press | Ask::Escape) => vec![(Command::Back, "Stop")],
         Some(Ask::Taken(_)) => Vec::new(),
         None if fields.suggestions.picked.is_some() => {
             vec![(Command::Confirm, done), (Command::Back, "Back to the text")]
         }
-        None => vec![
-            (Command::Confirm, done),
-            (Command::Accept, "Next field"),
-            (Command::Back, "Cancel"),
-        ],
+        None => {
+            let mut all = fields.hints();
+            all.extend([(Command::Confirm, done), (Command::Accept, "Next field")]);
+            all.extend(editor.can_discard(cx).then_some((Command::Discard, "Discard")));
+            all.extend((!at_once).then_some((Command::Back, "Close")));
+            all
+        }
     }
 }

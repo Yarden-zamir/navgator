@@ -40,7 +40,7 @@ fn no_built_in_schema_ends_as_a_field_without_a_form() {
                 let text = word.contains("string") && keys[key]["enum"].is_null();
                 assert_eq!(takes == "text", text, "{} {field}: {}", info.id, keys[key]);
                 assert_eq!(
-                    takes == "list" || takes == "words",
+                    matches!(takes, "list" | "words" | "picked" | "pressed"),
                     takes != "text" && word.contains("array") && !takes.starts_with("any of"),
                     "{field}"
                 );

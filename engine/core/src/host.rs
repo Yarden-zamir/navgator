@@ -83,6 +83,8 @@ pub struct Host {
     shower: RwLock<Option<Shower>>,
     /// How the popup of each plugin looks.
     styles: RwLock<BTreeMap<String, Style>>,
+    /// The plugin whose popup the user tried last, and its own settings.
+    sampled: Mutex<Option<(String, serde_json::Value)>>,
     /// A rebuild is on its way, so more news needs no other one.
     building: AtomicBool,
     /// Held while a catalog is built, so that the last one is the newest.
@@ -140,6 +142,7 @@ impl Host {
                 listeners: RwLock::default(),
                 shower: RwLock::default(),
                 styles: RwLock::default(),
+                sampled: Mutex::default(),
                 building: AtomicBool::default(),
                 builds: Mutex::default(),
                 early: Mutex::default(),
@@ -320,6 +323,18 @@ impl Host {
     pub fn plugins(&self) -> impl Iterator<Item = Info> {
         let all = self.every_plugin();
         (0..all.len()).map(move |at| all[at].0.clone())
+    }
+
+    /// The id and the name of each, without the rest of its description.
+    pub fn plugin_names(&self) -> Vec<(String, String)> {
+        let all = self.every_plugin();
+        all.iter().map(|(info, _)| (info.id.clone(), info.name.clone())).collect()
+    }
+
+    /// Where the files of this plugin are, for one in a folder.
+    pub fn plugin_folder(&self, id: &str) -> Option<String> {
+        let all = self.every_plugin();
+        all.iter().find(|(info, _)| info.id == id)?.0.folder.clone()
     }
 
     /// Whether the plugin with this id wants nothing of its items on the disk.

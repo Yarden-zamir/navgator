@@ -5,23 +5,24 @@ use super::{
     filled::{hear, Did, Filled, Hear},
     plan::{is_switch, Pair, Shape},
     recorder::{self, Ask},
+    words::plain,
     Form,
 };
 use crate::{
     components::{
-        field as frame, glyph, held_key, icon, problem_card, row, segments, spinner, stepper,
-        switch, tip, Button, Dialog, Field as Frame, Kind,
+        field as frame, field_beside, glyph, held, held_key, icon, into_sight, keycap,
+        problem_card, ring, row, segments, spinner, stepper, switch, tip, Button, Dialog,
+        Field as Frame, Kind,
     },
     shell::{cards::leave, Shell},
     theme::Shapes,
     ui::Ui,
 };
 use gpui::{
-    canvas, div, prelude::*, rems, AnyElement, App, Context, CursorStyle, Div, SharedString,
-    Stateful,
+    div, prelude::*, rems, AnyElement, App, Context, CursorStyle, Div, SharedString, Stateful,
 };
 use navgator_core::{
-    command::{Chord, Command},
+    command::{Chord, Command, Mods},
     config,
 };
 
@@ -40,10 +41,16 @@ pub fn all(
     for at in 0..fields.all.len() {
         if fields.shows(at, cx) {
             let active = at == fields.active;
+            let (wanted, scroll) = (fields.follow.clone(), fields.scroll.clone());
+            let over = hear.clone();
             let part = div()
+                .id(("field", at))
                 .relative()
+                .on_hover(move |on, window, cx| over.tell(Did::Over(at, *on), window, cx))
                 .child(one(fields, at, hear, ui, cx))
-                .children(active.then(|| follow(fields)));
+                // Another field shows a little too, or the title above the first
+                // one and the buttons below the last one.
+                .children(active.then(|| into_sight(wanted, scroll, 3.5)));
             parts.push(part.into_any_element());
         }
         parts.extend(after(at));
@@ -51,36 +58,20 @@ pub fn all(
     parts
 }
 
-/// Scrolls until the field with the keyboard is in sight. Only the layout
-/// knows where it is.
-fn follow(fields: &Fields) -> impl IntoElement {
-    let (wanted, scroll) = (fields.follow.clone(), fields.scroll.clone());
-    canvas(
-        move |field, window, _| {
-            if !wanted.take() {
-                return;
-            }
-            let view = scroll.bounds();
-            let by = if field.bottom() > view.bottom() {
-                view.bottom() - field.bottom()
-            } else if field.top() < view.top() {
-                view.top() - field.top()
-            } else {
-                return;
-            };
-            let mut offset = scroll.offset();
-            offset.y += by;
-            scroll.set_offset(offset);
-            window.refresh();
-        },
-        |_, _, _, _| {},
-    )
-    .cover()
-}
-
 fn one(fields: &Fields, at: usize, hear: &Hear, ui: &Ui, cx: &App) -> AnyElement {
     let own = &fields.all[at];
     let active = at == fields.active;
+    let about = Frame {
+        label: own.plan.label.clone(),
+        hint: match fields.brief {
+            true => plain(&own.plan.hint).0.into(),
+            false => own.plan.hint.clone(),
+        },
+        wrong: fields.wrong(at, cx),
+        required: own.plan.required,
+        active,
+        short: own.plan.shape == Shape::Number,
+    };
     let control = match (&own.plan.shape, own.control()) {
         (Shape::Icon, Some(input)) => {
             let text = own.text(cx);
@@ -89,10 +80,11 @@ fn one(fields: &Fields, at: usize, hear: &Hear, ui: &Ui, cx: &App) -> AnyElement
             let line = div().flex_1().across(0.3).children(shown);
             line.child(div().flex_1().child(input)).into_any_element()
         }
+        (Shape::Picked, Some(input)) => picked(own, at, input, hear, ui).into_any_element(),
         (_, Some(input)) => input.into_any_element(),
         // A switch says it all in one line.
         (Shape::One(all), _) if is_switch(all) => {
-            return switch_line(own, at, active, hear, ui).into_any_element();
+            return switch_line(own, at, about, hear, ui).into_any_element();
         }
         (Shape::One(all), _) => {
             let labels = all.iter().map(|(_, label)| label.clone()).collect::<Vec<_>>();
@@ -115,20 +107,13 @@ fn one(fields: &Fields, at: usize, hear: &Hear, ui: &Ui, cx: &App) -> AnyElement
         }
         (Shape::Step { .. }, _) => steps(own, at, hear).into_any_element(),
         (Shape::Many(all), _) => many(own, all, at, active, hear, ui).into_any_element(),
-        (Shape::Keys, _) => keys(fields, at, hear, ui).into_any_element(),
-        (Shape::Press, _) => return press(own, at, active, hear, ui).into_any_element(),
+        (Shape::Keys | Shape::Pressed, _) => keys(fields, at, hear, ui).into_any_element(),
+        (Shape::Press, _) => return press(at, about, hear, ui).into_any_element(),
         _ => div().into_any_element(),
     };
     let taken = match &fields.asks {
         Some(Ask::Taken(taken)) if active && own.plan.shape == Shape::Keys => Some(taken),
         _ => None,
-    };
-    let about = Frame {
-        label: own.plan.label.clone(),
-        hint: own.plan.hint.clone(),
-        wrong: fields.wrong(at, cx),
-        required: own.plan.required,
-        active,
     };
     frame(about, control, own.input.is_some(), ui)
         .children((own.plan.inserts && active).then(|| values(at, hear, ui)))
@@ -139,11 +124,6 @@ fn one(fields: &Fields, at: usize, hear: &Hear, ui: &Ui, cx: &App) -> AnyElement
         }))
         .children(active.then(|| suggestions(fields, hear, ui)).flatten())
         .into_any_element()
-}
-
-/// Quiet words in the rest of a line.
-fn aside(text: &SharedString, ui: &Ui) -> Div {
-    div().rest().quiet(ui).child(text.clone())
 }
 
 /// The names of the values, to click them into the text.
@@ -167,29 +147,17 @@ fn values(at: usize, hear: &Hear, ui: &Ui) -> Div {
     div().wrap(0.25).children(chips)
 }
 
-fn switch_line(own: &Field, at: usize, active: bool, hear: &Hear, ui: &Ui) -> Stateful<Div> {
-    let palette = ui.palette;
+fn switch_line(own: &Field, at: usize, about: Frame, hear: &Hear, ui: &Ui) -> Stateful<Div> {
     let on = own.value == true;
-    let label = div()
-        .text_size(rems(ui.size.small + 0.04))
-        .when(active, |label| label.font_weight(palette.strong()))
-        .child(own.plan.label.clone());
-    div()
+    field_beside(about, switch(on, ui), ui)
         .id(("form-switch", at))
-        .py(rems(0.15))
-        .across(0.6)
-        .rounded(palette.corner())
         .cursor(CursorStyle::PointingHand)
-        .when(active, |line| line.bg(palette.raised))
-        .child(switch(on, ui))
-        .child(label)
-        .child(aside(&own.plan.hint, ui))
         .on_click(hear.on(Did::Turn(at, if on { 1 } else { -1 })))
 }
 
 /// A number with a step to each side.
 fn steps(own: &Field, at: usize, hear: &Hear) -> Div {
-    let now = match &own.value {
+    let now = match own.number() {
         serde_json::Value::Null => "Auto".to_string(),
         value => value.to_string(),
     };
@@ -207,7 +175,7 @@ fn many(own: &Field, all: &[Pair], at: usize, active: bool, hear: &Hear, ui: &Ui
             true => ("\u{f046}", palette.select_ink),
             false => ("\u{f096}", palette.muted),
         };
-        div()
+        let chip = div()
             .id((SharedString::from(format!("many-{at}")), index))
             .h(rems(1.7))
             .px(rems(0.55))
@@ -216,50 +184,73 @@ fn many(own: &Field, all: &[Pair], at: usize, active: bool, hear: &Hear, ui: &Ui
             .outlined(&palette)
             .cursor(CursorStyle::PointingHand)
             .when(on, |chip| chip.bg(palette.select).text_color(ink))
-            .when(active && index == own.at, |chip| chip.border_color(palette.accent))
             .child(glyph(sign, ui).text_color(ink))
             .child(label.clone())
-            .on_click(hear.on(Did::Flip(at, index)))
+            .on_click(hear.on(Did::Flip(at, index)));
+        ring(chip, active && index == own.at, ui)
     };
-    div().wrap(0.35).children(all.iter().enumerate().map(chip))
+    // The frames lie outside of the line where the fields begin.
+    div().ml(rems(-0.22)).wrap(0.1).children(all.iter().enumerate().map(chip))
 }
 
-/// The keys of an action, and the recorder.
+/// What is in the list, and the text that finds more.
+fn picked(own: &Field, at: usize, input: Div, hear: &Hear, ui: &Ui) -> Div {
+    let palette = ui.palette;
+    let have = own.value.as_array().into_iter().flatten().filter_map(serde_json::Value::as_str);
+    let chip = |(index, name): (usize, &str)| {
+        let name = div().small(ui).text_color(palette.ink).child(name.to_string());
+        let drop = (
+            (SharedString::from(format!("drop-{at}")), index).into(),
+            hear.on(Did::Drop(at, index)),
+        );
+        held(name, Some(drop), ui).pl(rems(0.35)).outlined(&palette).bg(palette.raised)
+    };
+    let chips = have.enumerate().map(chip).collect::<Vec<_>>();
+    div()
+        .w_full()
+        .across(0.35)
+        .flex_wrap()
+        .when(!chips.is_empty(), |line| line.py(rems(0.15)))
+        .children(chips)
+        .child(div().flex_1().min_w(rems(9.)).child(input))
+}
+
+/// Some keys, and the recorder.
 fn keys(fields: &Fields, at: usize, hear: &Hear, ui: &Ui) -> Div {
     let active = at == fields.active;
     let have = fields.all[at].value.as_array().into_iter().flatten();
     let chords = have.filter_map(|key| key.as_str()?.parse::<Chord>().ok());
     let cap = |(index, chord): (usize, Chord)| {
-        let drop = (("drop-key", index).into(), hear.on(Did::Drop(at, index)));
+        let id = (SharedString::from(format!("drop-key-{at}")), index);
+        let drop = (id.into(), hear.on(Did::Drop(at, index)));
         held_key(&chord, Some(drop), ui)
     };
-    let record = if active && fields.asks == Some(Ask::Press) {
-        recorder::waiting(ui).into_any_element()
-    } else {
-        let record = Button::new("record-key", "Record a key", Kind::Plain).on(active);
-        record.on_click(hear.on(Did::Press(at))).into_any_element()
+    let pressed = fields.all[at].plan.shape == Shape::Pressed;
+    let record = match &fields.asks {
+        Some(asks @ (Ask::Press | Ask::Escape)) if active => {
+            let stop = hear.on(Did::Press(at));
+            recorder::waiting(pressed, *asks == Ask::Escape, stop, ui).into_any_element()
+        }
+        _ => {
+            let record = Button::new(format!("record-key-{at}"), "Record a key", Kind::Plain);
+            record.on_click(hear.on(Did::Press(at))).into_any_element()
+        }
     };
-    div().across(0.4).children(chords.enumerate().map(cap)).child(focused(record, active, ui))
+    let some = fields.all[at].value.as_array().is_some_and(|all| !all.is_empty());
+    let help = (pressed && active && some && fields.asks.is_none()).then(|| {
+        let back = Chord { mods: Mods::default(), key: "backspace".to_string() };
+        let words = div().quiet(ui).child("takes the last one out");
+        div().across(0.3).child(keycap(&back, false, ui)).child(words)
+    });
+    div().across(0.4).flex_wrap().children(chords.enumerate().map(cap)).child(record).children(help)
 }
 
-/// Something to do now. It is a stop of Tab like a field.
-fn press(own: &Field, at: usize, active: bool, hear: &Hear, ui: &Ui) -> Div {
-    let button = Button::new(format!("press-{at}"), own.plan.label.clone(), Kind::Plain);
+/// Something to do now. It is a stop of Tab like a field. The button has its
+/// name, so only the hint stands beside it.
+fn press(at: usize, about: Frame, hear: &Hear, ui: &Ui) -> Div {
+    let button = Button::new(format!("press-{at}"), about.label.clone(), Kind::Plain);
     let button = button.on_click(hear.on(Did::Press(at)));
-    div().across(0.6).child(focused(button, active, ui)).child(aside(&own.plan.hint, ui))
-}
-
-/// A frame that says who has the keyboard, for what has no text field.
-fn focused(control: impl IntoElement, active: bool, ui: &Ui) -> Div {
-    let palette = ui.palette;
-    div()
-        // The frame lies outside of the line where the fields begin.
-        .ml(rems(-0.22))
-        .p(rems(0.1))
-        .border_2()
-        .rounded(palette.corner())
-        .border_color(if active { palette.accent } else { gpui::transparent_black() })
-        .child(control)
+    field_beside(Frame { label: SharedString::default(), ..about }, button, ui)
 }
 
 fn suggestions(fields: &Fields, hear: &Hear, ui: &Ui) -> Option<AnyElement> {
@@ -305,6 +296,7 @@ fn suggestions(fields: &Fields, hear: &Hear, ui: &Ui) -> Option<AnyElement> {
         .max_h(rems(ui.size.row * 7.))
         .overflow_y_scroll()
         .track_scroll(&list.scroll)
+        .bg(palette.surface)
         .outlined(&palette)
         .border_color(palette.hairline)
         .children(rows);
@@ -340,7 +332,7 @@ impl Shell {
         });
         let problem = form.problem.as_ref();
         let problem =
-            problem.map(|problem| problem_card(problem, form.job.item.as_ref(), None, ui));
+            problem.map(|problem| problem_card(problem, form.job.item.as_ref(), None, None, ui));
         let run = form.running.and_then(|id| self.runs.get(&id));
         let running = run.map(|run| {
             let last = run.tasks.first().and_then(|task| task.messages.last());
@@ -360,7 +352,10 @@ impl Shell {
             .children(problem)
             .children(running);
         let (width, does) = if form.kinds.is_some() { (42., "Create") } else { (38., "Do it") };
-        let hints = div().flex_1().across(0.75).children(self.kind_hints(form, cx));
+        let hints = form.fields.hints().into_iter().map(|(command, label)| {
+            Button::of(command, Kind::Hint).within(recorder::IN_SETTINGS).label(label)
+        });
+        let hints = div().flex_1().across(0.75).children(self.kind_hints(form, cx)).children(hints);
         let send = Button::of(Command::Confirm, Kind::Primary)
             .within(form.fields.sends())
             .label(does)

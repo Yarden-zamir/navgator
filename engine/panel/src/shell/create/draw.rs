@@ -52,26 +52,20 @@ impl Shell {
 
     /// The keys that a create sheet has more than a form.
     pub(in crate::shell) fn kind_hints(&self, form: &Form, cx: &Context<Self>) -> Vec<Button> {
-        let fields = &form.fields;
-        let kinds = form.kinds.as_ref().filter(|_| fields.active == 0);
-        let Some(kinds) = kinds else { return Vec::new() };
+        let Some(kinds) = form.kinds.as_ref().filter(|kinds| kinds.all.len() > 1) else {
+            return Vec::new();
+        };
         let next = (kinds.at + 1) % kinds.all.len();
-        let switch = (kinds.all.len() > 1).then(|| {
-            Button::of(Command::Accept, Kind::Hint).label("Switch kind").on_click(
-                cx.listener(move |this, _, window, cx| this.choose_kind(next, true, window, cx)),
-            )
+        let switch = Button::of(Command::NextTab, Kind::Hint).label("Switch kind").on_click(
+            cx.listener(move |this, _, window, cx| this.choose_kind(next, true, window, cx)),
+        );
+        let more = (1..form.fields.all.len()).any(|at| form.fields.shows(at, cx)).then(|| {
+            Button::of(Command::Accept, Kind::Hint).label("Next field").on_click(cx.listener(
+                |this, _, window, cx| {
+                    this.did(Did::Go(1), window, cx);
+                },
+            ))
         });
-        let more = (1..fields.all.len()).any(|at| fields.shows(at, cx)).then(|| {
-            // Down walks through the suggestions first, so it is no key for the
-            // options while there are any.
-            let options = match fields.suggestions.all.is_empty() {
-                true => Button::of(Command::Down, Kind::Hint).label("Options"),
-                false => Button::new("options", "Options", Kind::Hint),
-            };
-            options.on_click(cx.listener(|this, _, window, cx| {
-                this.did(Did::Go(1), window, cx);
-            }))
-        });
-        switch.into_iter().chain(more).collect()
+        [switch].into_iter().chain(more).collect()
     }
 }

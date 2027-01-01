@@ -9,8 +9,10 @@ use crate::{
     Ui, PAGE,
 };
 use gpui::{
-    div, prelude::*, px, rgb, size, AnyWindowHandle, Context, Entity, Pixels, Size, Window,
+    div, point, prelude::*, px, rgb, size, AnyWindowHandle, Context, Entity, Pixels, ScrollDelta,
+    ScrollEvent, Size, Window,
 };
+use navgator_core::command::Command;
 use navgator_core::popup::{Ask, Named, Place as At, Popup, Style};
 use navgator_panel::popup::{Area, Band, PopupView};
 use std::{
@@ -25,9 +27,12 @@ pub const CHECKS: &[Check] = &[
     // spec: docs/specs/popup.md#4,15
     Do("a popup over the panel changes nothing else", over_the_panel),
     // spec: docs/specs/popup.md#14
+    // spec: docs/specs/forms.md#11
     // spec: docs/specs/actions.md#15
     // spec: docs/specs/keys-on-screen.md#10
     Do("the keys on the screen turn on and off, and their settings show at once", keys),
+    // spec: docs/specs/settings.md#20
+    Do("the form of a plugin loses nothing, however it goes", keeps),
 ];
 
 /// A screen of 13 inches or so, with a Dock.
@@ -158,26 +163,85 @@ fn keys(_: &mut Ui) {
         assert!(matches!(ask, Ask::Sample(all) if !all.is_empty()));
         send.lock().expect("one thread").send(style).expect("the check waits");
     });
-    // Each change shows before it is saved, and the first look with the form.
-    let steps = [
-        "do:settings 'hid level' down down enter shot:01-keys-form",
-        "down right",
-        "down right right",
-        "down right right",
-    ];
-    let tried = steps.map(|keys| {
+    let tried = |ui: &mut Ui, keys: &str| {
         ui.keys(keys);
-        heard.try_iter().last().expect("a sample")
-    });
-    assert_eq!(tried[0], Style::default());
-    let now = |style: &Style| (style.place, style.size, style.offset);
-    assert_eq!(now(&tried[1]), (At::BottomRight, 100, None));
-    assert_eq!(now(&tried[2]), (At::BottomRight, 150, None));
-    assert_eq!(now(&tried[3]), (At::BottomRight, 150, Some(10)));
+        let style = heard.try_iter().last().expect("a sample");
+        (style.place, style.size, style.offset, style.most)
+    };
+    let open = "do:settings 'hid level' down down enter shot:01-keys-form";
+    assert_eq!(tried(&mut ui, open), (At::Bottom, 100, None, 4), "with the form");
+    // What the switch is for is missing at once, and the rest shows as a whole.
+    assert_eq!(tried(&mut ui, "down space").3, 7);
     ui.walk(&[
-        ("shot:02-keys-form-changed", "plugins.keys="),
-        ("enter", "plugins.keys='{\"offset\":10,\"place\":\"bottom-right\",\"size\":150}'"),
+        // Esc gives up, and only twice it is the key. Another key ends the wait.
+        ("field:never enter shot:02-keys-form-records escape wait:2000", "plugins.keys.never="),
+        ("enter escape a enter", "plugins.keys.never="),
+        (
+            "escape escape enter cmd-k enter tab backspace",
+            "plugins.keys.never='[\"escape\",\"cmd+k\"]'",
+        ),
+        // An app is no text that waits for an end.
+        (
+            "field:not_in 'calculat' shot:03-keys-form-apps enter",
+            "plugins.keys.not_in='[\"Calculator\"]'",
+        ),
+        ("field:place", ""),
     ]);
+    assert_eq!(tried(&mut ui, "right").0, At::BottomRight);
+    assert_eq!(tried(&mut ui, "down right right").1, 150);
+    assert_eq!(tried(&mut ui, "down right right").2, Some(10));
+    ui.walk(&[
+        ("shot:04-keys-form-changed", "plugins.keys.place=bottom-right plugins.keys.size=150"),
+        ("", "plugins.keys.offset=10 plugins.keys.shortcuts=false"),
+        ("cmd-alt-z", "plugins.keys="),
+        // What only looked for an app is no value, so nothing of it stays.
+        ("field:not_in 'calculat' escape escape", "toast= plugins.keys="),
+    ]);
+}
+
+/// However the form goes, all that was changed is in the file and in the form
+/// the next time, also the text that nobody waited for.
+fn keeps(_: &mut Ui) {
+    let open = "do:settings cmd-a 'urandom' down down enter";
+    for way in ["escape", "another row", "the cross", "hidden", "quit"] {
+        let config = "[[sources]]\nplugin = \"generator\"\n";
+        let mut ui = Ui::open(Kind::Generator, config, PAGE);
+        ui.keys(&format!("{open} '30' tab"));
+        // No time passes until the form is out of sight.
+        let window = ui.window;
+        ui.cx.simulate_keystrokes(window, "cmd-a");
+        ui.cx.simulate_input(window, "!?");
+        assert_eq!(ui.tell("plugins.generator.signs"), "", "{way}: the text still waits");
+        let before = ui.tell("typed");
+        match way {
+            "escape" => ui.cx.simulate_keystrokes(window, "escape"),
+            "another row" => {
+                let delta = ScrollDelta::Pixels(point(px(0.), px(4000.)));
+                let position = point(px(900.), px(400.));
+                let scroll = ScrollEvent { position, delta, ..ScrollEvent::default() };
+                ui.cx.simulate_event(window, scroll);
+                ui.image();
+                ui.cx.simulate_click(window, point(px(900.), px(90.)), Default::default());
+            }
+            "quit" => ui.cx.update(gpui::App::shutdown),
+            _ => ui.with(|shell, window, cx| {
+                let command = if way == "hidden" { Command::Leave } else { Command::Back };
+                shell.command(command, window, cx);
+            }),
+        }
+        let saved = |ui: &mut Ui| {
+            ["length", "signs"].map(|key| ui.tell(&format!("plugins.generator.{key}")))
+        };
+        if way == "quit" {
+            assert_eq!(saved(&mut ui), ["30", "!?"], "{way}");
+            break;
+        }
+        ui.settle();
+        assert_eq!(saved(&mut ui), ["30", "!?"], "{way}");
+        ui.keys(if way == "hidden" { "show: section:look" } else { "section:look" });
+        ui.keys(open);
+        assert_eq!(ui.tell("typed"), before, "{way}");
+    }
 }
 
 /// Panel and popup together, as the user has them: what is clear in the window

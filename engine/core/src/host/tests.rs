@@ -1046,7 +1046,7 @@ fn a_popup_shows_as_the_config_says() {
     let host = &scene.host;
     let order =
         host.plugins().nth(1).and_then(|info| info.settings).expect("settings")["order"].clone();
-    assert_eq!([0, 1, 9].map(|at| order[at].as_str()), [Some("on"), Some("place"), Some("text")]);
+    assert_eq!([0, 1, 2].map(|at| order[at].as_str()), [Some("on"), Some("text"), Some("place")]);
     host.follow();
     let base = scene.fakes[0].base.held().clone().expect("the host told it");
     let (heard, hear) = ear();
@@ -1063,10 +1063,17 @@ fn a_popup_shows_as_the_config_says() {
     assert_eq!(said(show()) + &said(Ask::Ready), "");
     assert_eq!(said(Ask::Done), "buoy Done 100", "it can always take back what it has");
     // The user can also try what is off.
-    for settings in [json!({ "text": "reef" }), json!({}), json!({ "text": "reef", "size": 5 })] {
+    // All that a popup can hold, or one of each when the user changes what shows.
+    for (settings, shows) in [
+        (json!({ "text": "reef" }), 13),
+        (json!({}), 0),
+        (json!({ "text": "reef", "size": 5 }), 0),
+        (json!({ "text": "tide" }), 1),
+    ] {
         host.sample("buoy", &settings);
+        let said = std::mem::take(&mut *heard.held()).concat();
+        assert_eq!(said.matches("Popup").count(), shows, "{settings}: {said}");
     }
-    assert_eq!(heard.held().concat(), "buoy Sample([Popup]) 100");
     for (own, why) in [
         ("size = 5", "size is 5, and can be from 50 to 400"),
         ("most = 0", "most is 0"),

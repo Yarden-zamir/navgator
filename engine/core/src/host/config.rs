@@ -4,7 +4,7 @@ use super::{Change, Host};
 use crate::{
     config::{Config, Source, FILE},
     plugin::{Info, Plugin},
-    popup::{Ask, Style},
+    popup::{Ask, Style, MOST},
     problem::Problem,
     sync::{Held, Shared},
     world::{Place, World},
@@ -110,6 +110,19 @@ impl Host {
         }
     }
 
+    /// Whether a plugin takes these settings. It has them then, so write them.
+    /// When it does not, it goes back to those of the config.
+    pub fn try_settings(&self, plugin: &str, settings: &Value) -> Result<(), Problem> {
+        let plugins = self.every_plugin();
+        let Some(found) = plugins.iter().find(|(info, _)| info.id == plugin) else { return Ok(()) };
+        let own = own_settings(&found.0, settings.clone());
+        let result = own.and_then(|(_, own)| found.1.configure(&own));
+        if result.is_err() {
+            self.configure(&self.config(), std::slice::from_ref(found));
+        }
+        result
+    }
+
     /// Show what the popup of a plugin would be with these settings. They stay
     /// unsaved.
     pub fn sample(&self, plugin: &str, settings: &Value) {
@@ -117,11 +130,21 @@ impl Host {
         let found = plugins.iter().find(|(info, _)| info.id == plugin);
         let Some((info, found)) = found else { return };
         // The form says what is wrong.
-        let Ok((style, own)) = own_settings(info, settings.clone()) else { return };
-        let sample = found.sample(&own);
-        if !sample.is_empty() {
-            self.show_popup(plugin, Ask::Sample(sample), style);
+        let Ok((mut style, own)) = own_settings(info, settings.clone()) else { return };
+        let mut sample = found.sample(&own);
+        if sample.is_empty() {
+            return;
         }
+        let now = Some((plugin.to_string(), own));
+        let before = std::mem::replace(&mut *self.sampled.held(), now.clone());
+        if before.as_ref().is_some_and(|(id, _)| id == plugin) && before != now {
+            // The user changes what shows, so nothing of it is cut off.
+            style.most = sample.len() as u32;
+        } else {
+            let times = MOST as usize / sample.len() + 1;
+            sample = vec![sample; times].concat();
+        }
+        self.show_popup(plugin, Ask::Sample(sample), style);
     }
 
     /// Use these plugins in place of all that came from a folder before. The

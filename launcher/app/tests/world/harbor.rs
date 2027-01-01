@@ -6,7 +6,7 @@ use navgator_core::{
     problem::Problem,
 };
 use navgator_demo::NOW;
-use serde_json::json;
+use serde_json::{json, Value};
 
 pub const CONFIG: &str = r#"# Mine
 [[sources]]
@@ -74,7 +74,8 @@ impl Plugin for Harbor {
                     "run": {
                         "type": "array", "items": { "type": "string" },
                         "command": true, "description": "Such as tow {boat}"
-                    }
+                    },
+                    "crew": { "type": "integer", "minimum": 1, "maximum": 9 }
                 },
                 "definitions": { "Berth": { "oneOf": [
                     { "description": "At the shore.", "enum": ["pier"] },
@@ -82,6 +83,14 @@ impl Plugin for Harbor {
                 ] } }
             })),
             ..Info::default()
+        }
+    }
+
+    fn configure(&self, settings: &Value) -> Result<(), Problem> {
+        let first = settings["first"].as_array().into_iter().flatten();
+        match first.filter_map(Value::as_str).any(|boat| boat == "wreck") {
+            true => Err(Problem::new("The wreck cannot come first")),
+            false => Ok(()),
         }
     }
 

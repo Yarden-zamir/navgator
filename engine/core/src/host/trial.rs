@@ -21,6 +21,8 @@ pub struct Brings {
     /// The names by the ids.
     pub actions: BTreeMap<String, String>,
     pub creators: BTreeMap<String, String>,
+    /// The actions that it would have if it were not off.
+    pub asleep: BTreeMap<String, String>,
 }
 
 /// One item of each kind in the list.
@@ -75,7 +77,12 @@ impl Host {
     pub fn brings(&self) -> BTreeMap<String, Brings> {
         let catalog = self.catalog();
         let mut all = BTreeMap::<String, Brings>::new();
+        let (every, config) = (self.every_plugin(), self.config());
         for item in samples(&catalog) {
+            for (info, plugin) in every.iter().filter(|(info, _)| config.off.contains(&info.id)) {
+                let asleep = &mut all.entry(info.id.clone()).or_default().asleep;
+                asleep.extend(plugin.actions(item).into_iter().map(|one| (one.id, one.label)));
+            }
             for tab in self.all_tabs(item) {
                 let key = tab.key();
                 let previews = &mut all.entry(tab.plugin).or_default().previews;

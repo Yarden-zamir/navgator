@@ -108,8 +108,8 @@ hotkey = "left-cmd"                 # one modifier, pressed and let go alone
 input = "com.apple.keylayout.ABC"   # the keyboard layout while it is open
 
 [plugins.keyboard]                  # macOS does it, so it works everywhere
-all = ["caps-lock > escape"]
-built_in = ["left-ctrl > left-cmd", "left-cmd > left-ctrl"]
+all = ["Caps Lock > Escape"]
+built_in = ["Left Ctrl > Left Cmd", "Left Cmd > Left Ctrl"]
 
 [[views]]                           # view:needs-me
 name = "Needs me"
@@ -123,7 +123,9 @@ size = 100                          # in percent, 50 to 400
 offset = 84                         # from the edge, in points
 most = 4                            # so many at once; stack = true puts them below each other
 duration = 1500                     # in milliseconds
-rules = ["show", "hide is:letter is:alone", "hide is:digit|punctuation is:plain", "off hide is:letter is:plain"]
+letters = true                      # also shortcuts, special, alone, media, mouse, capitals, digits
+never = ["cmd+space"]               # and always = [...]
+not_in = ["Keynote"]                # apps in which nothing shows
 
 [plugins.clipboard]                 # 0 is no limit
 most = 0

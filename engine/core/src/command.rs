@@ -87,8 +87,14 @@ const NAMED: [(&str, &str); 8] = [
     ("right", "→"),
 ];
 /// Those that work only in the app.
-const INSIDE: [(&str, &str); 4] =
-    [("backspace", "⌫"), ("delete", "⌦"), ("pageup", "⇞"), ("pagedown", "⇟")];
+const INSIDE: [(&str, &str); 6] = [
+    ("backspace", "⌫"),
+    ("delete", "⌦"),
+    ("pageup", "⇞"),
+    ("pagedown", "⇟"),
+    ("home", "↖"),
+    ("end", "↘"),
+];
 /// Those that work in every app, and alone.
 const ALONE: [(&str, &str); 12] = [
     ("force-click", "force click"),
@@ -208,8 +214,8 @@ commands! {
     StepOut "step-out" "Step out again" "\u{f08b}" Always ["alt+left"];
     PageUp "page-up" "Page up" "\u{f102}" List ["pageup"];
     PageDown "page-down" "Page down" "\u{f103}" List ["pagedown"];
-    First "first" "First" "\u{f102}" List ["cmd+up"];
-    Last "last" "Last" "\u{f103}" List ["cmd+down"];
+    First "first" "First" "\u{f102}" List ["cmd+up", "home"];
+    Last "last" "Last" "\u{f103}" List ["cmd+down", "end"];
     NextPane "next-pane" "Next pane" "\u{f061}" Always ["tab"];
     PreviousPane "previous-pane" "Previous pane" "\u{f060}" Always ["shift+tab"];
     FocusList "focus-list" "Go to the list" "\u{f03a}" Always ["cmd+1", "cmd+f", "cmd+l"];
@@ -236,7 +242,7 @@ commands! {
     Commands "commands" "Search commands and settings" "\u{f120}" Always ["cmd+shift+p"];
     Themes "themes" "Themes" "\u{f1fc}" Always ["cmd+t"];
     Settings "settings" "Settings" "\u{f013}" Always ["cmd+,"];
-    OpenConfig "open-config" "Open the config file" "\u{f0f6}" Always [];
+    OpenConfig "open-config" "Open the config file" "\u{f0f6}" Always ["cmd+shift+,"];
     Sources "sources" "Add a source" "\u{f1c0}" Always [];
     Keys "keys" "Keys" "\u{f11c}" Always ["f1", "cmd+/"];
     Bigger "bigger" "Bigger" "\u{f00e}" Always ["cmd+=", "cmd++"];
@@ -251,9 +257,11 @@ commands! {
     Confirm "confirm" "Do it" "\u{f00c}" Form ["enter"];
     Accept "accept" "Take the suggestion" "\u{f054}" Form ["tab"];
     RemoveEntry "remove-entry" "Remove this entry" "\u{f1f8}" Form ["cmd+shift+backspace"];
+    Discard "discard" "Discard the changes" "\u{f0e2}" Form ["cmd+alt+z"];
     MenuUp "menu-up" "Up" "\u{f062}" Menu ["up"];
     MenuDown "menu-down" "Down" "\u{f063}" Menu ["down"];
     MenuPick "menu-pick" "Choose" "\u{f00c}" Menu ["enter"];
+    Press "press" "Switch or press this" "\u{f046}" Menu ["space"];
     Undo "undo" "Undo the last change" "\u{f0e2}" Settings ["cmd+z"];
     Redo "redo" "Do it again" "\u{f01e}" Settings ["cmd+shift+z"];
     Less "less" "The value before" "\u{f060}" Settings ["left"];
@@ -262,6 +270,7 @@ commands! {
     Reset "reset" "Back to the default" "\u{f0e2}" Settings ["cmd+shift+backspace"];
     MoveUp "move-up" "Move up" "\u{f062}" Settings ["alt+up"];
     MoveDown "move-down" "Move down" "\u{f063}" Settings ["alt+down"];
+    OpenInFile "open-in-file" "Open in its file" "\u{f0f6}" Menu ["cmd+o"];
     EditEntry "edit-entry" "Edit this entry" "\u{f044}" Menu ["cmd+e"];
 }
 

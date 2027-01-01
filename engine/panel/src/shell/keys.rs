@@ -2,7 +2,7 @@
 
 // spec: docs/specs/keys.md
 
-use super::{settings::Took, Overlay, PaneId, Shell};
+use super::{form::recorder, settings::Took, Overlay, PaneId, Shell};
 use crate::{keys, ui::Ui};
 use gpui::{Context, Keystroke, Subscription, WeakEntity, Window};
 use gpui_base::TextSelection;
@@ -122,8 +122,8 @@ impl Shell {
             "down" => 2.,
             "pageup" => -20.,
             "pagedown" => 20.,
-            "cmd+up" => -1e6,
-            "cmd+down" => 1e6,
+            "cmd+up" | "home" => -1e6,
+            "cmd+down" | "end" => 1e6,
             side @ ("left" | "right") => {
                 let by = if side == "left" { -1 } else { 1 };
                 preview.update(cx, |preview, cx| preview.turn(by, cx));
@@ -160,9 +160,11 @@ impl Shell {
         if took != Took::No {
             return took == Took::Yes;
         }
-        let command = match self.bound(place, chords, cx) {
-            Some(Bound::Command(command)) => Some(command),
-            _ => None,
+        let command = match (self.bound(place, chords, cx), place) {
+            (Some(Bound::Command(command)), _) => Some(command),
+            (_, Where::Form) => recorder::command_in_form(chords, cx),
+            // What is above the panes scrolls and moves with the keys of the list.
+            _ => recorder::command_at(&[Where::Settings, Where::List], chords, cx),
         };
         match (command, &self.overlay) {
             // These work in every dialog.

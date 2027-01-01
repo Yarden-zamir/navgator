@@ -1,6 +1,6 @@
 //! Fields from a JSON schema, for the sources and the settings of a plugin.
 
-use super::plan::{on_off, Pair, Plan, Shape};
+use super::plan::{on_off, Pair, Plan, Shape, ENDLESS};
 use gpui::SharedString;
 use serde_json::{json, Map, Value};
 
@@ -125,6 +125,8 @@ impl Part {
                 match items.text("type").as_deref() {
                     _ if !items.values.is_empty() => Shape::Many(items.pairs()),
                     None | Some("string") if self.is("command") => Shape::Words,
+                    None | Some("string") if self.is("keys") => Shape::Pressed,
+                    None | Some("string") if self.is("suggest") => Shape::Picked,
                     None | Some("string") => Shape::List,
                     _ => return None,
                 }
@@ -133,18 +135,28 @@ impl Part {
         })
     }
 
-    /// A number that says how far one step goes, and where it ends.
+    fn number(&self, key: &str) -> Option<f64> {
+        self.keys.get(key)?.as_f64()
+    }
+
+    /// A whole number, or one that says how far one step goes and where it ends.
+    /// A big one goes in bigger steps.
     fn steps(&self) -> Option<Shape> {
-        let number = |key: &str| {
-            let value = self.keys.get(key)?;
-            value.as_i64().or_else(|| value.as_f64().map(|value| value as i64))
+        let number = |key: &str| self.number(key).map(|value| value as i64);
+        let by = number("step").filter(|by| *by > 0);
+        let (least, most) = (number("minimum"), number("maximum"));
+        let (by, least, most) = match self.text("type").as_deref() {
+            Some("integer") => {
+                let big = number("default").is_some_and(|now| now >= 50);
+                let by = by.unwrap_or(if big { 10 } else { 1 });
+                (by, least.unwrap_or(-ENDLESS), most.unwrap_or(ENDLESS))
+            }
+            _ => (by?, least?, most?),
         };
-        let by = number("step").filter(|by| *by > 0)?;
-        let (least, most) = (number("minimum")?, number("maximum")?);
         (least <= most).then_some(Shape::Step { least, most, by })
     }
 
-    /// What it is, and what each of its values means.
+    /// What it is, and in lines of their own what each of its values means.
     fn hint(&self) -> String {
         let about = self.text("description").unwrap_or_default();
         let values = self.values.iter().filter(|(_, about)| !about.is_empty());
@@ -153,7 +165,7 @@ impl Part {
             .chain(values)
             .filter(|text| !text.is_empty())
             .collect::<Vec<_>>()
-            .join(" ")
+            .join("\n")
     }
 }
 
@@ -194,6 +206,11 @@ pub fn plans(schema: &Value) -> Vec<Plan> {
                 required,
                 suggests: part.is("suggest"),
                 default: part.unset(),
+                limits: (
+                    part.text("type").as_deref() == Some("integer"),
+                    part.number("minimum"),
+                    part.number("maximum"),
+                ),
                 columns: part.keys.get("columns").and_then(Value::as_u64).unwrap_or(0) as usize,
                 ..Plan::new(key, "", shape)
             })
@@ -211,6 +228,7 @@ pub fn in_words(schema: &Value) -> Vec<String> {
     let shape = |shape: &Shape| match shape {
         Shape::One(all) => format!("one of {}", all.len()),
         Shape::Many(all) => format!("any of {}", all.len()),
+        Shape::Step { most: ENDLESS, by, .. } => format!("number by {by}"),
         Shape::Step { least, most, by } => format!("{least} to {most} by {by}"),
         shape => format!("{shape:?}").to_lowercase(),
     };
@@ -221,8 +239,7 @@ pub fn in_words(schema: &Value) -> Vec<String> {
 mod tests {
     use super::*;
 
-    // spec: docs/specs/forms.md#6
-    // spec: docs/specs/forms.md#8
+    // spec: docs/specs/forms.md#6,8,9
     #[test]
     fn a_schema_becomes_fields_in_its_order() {
         let layout = json!({ "$ref": "#/definitions/Layout" });
@@ -248,6 +265,8 @@ mod tests {
                 "name": { "type": "string" },
                 "numbers": { "type": "array", "items": { "type": "integer" } },
                 "path": { "type": "string", "suggest": true },
+                "pick": { "type": "array", "items": { "type": "string" }, "suggest": true },
+                "press": { "type": "array", "items": { "type": "string" }, "keys": true },
                 "run": { "type": "array", "items": { "type": "string" }, "command": true },
                 "table": { "type": "object" },
                 "wide": { "type": ["integer", "null"], "step": 10, "minimum": 0.0, "maximum": 50 }
@@ -259,16 +278,18 @@ mod tests {
             "wide: 0 to 50 by 10",
             "maybe: one of 3",
             "deep: one of 2",
-            "endless: number",
+            "endless: number by 1",
             "hide: list",
             "layout: one of 2",
             "loop: text",
             "many: any of 2",
+            "pick: picked",
+            "press: pressed",
             "run: words",
         ];
         assert_eq!(in_words(&schema), want);
         let plans = plans(&schema);
         assert!(plans[0].required && plans[0].suggests);
-        assert_eq!(plans[6].hint, "How. Clone: Files and .git. Bare: One folder for each.");
+        assert_eq!(plans[6].hint, "How.\nClone: Files and .git.\nBare: One folder for each.");
     }
 }

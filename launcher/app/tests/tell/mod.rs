@@ -31,6 +31,7 @@ fn effect(one: &Effect) -> String {
         Effect::Terminal { program: None, .. } => "terminal".to_string(),
         Effect::Copy(text) => format!("copy {text}"),
         Effect::OpenUrl(url) => format!("open {url}"),
+        Effect::Edit { path, line } => format!("edit {path}:{}", line.unwrap_or(0)),
         other => format!("{other:?}"),
     }
 }
@@ -160,6 +161,12 @@ impl Ui {
                 }
                 _ => String::new(),
             }),
+            // The button of a dialog that has the keyboard, and that of a row.
+            "stop" => self.with(|shell, _, _| shell.stop.to_string()),
+            "tool" => self.with(|shell, _, _| match &shell.overlay {
+                Some(Overlay::Menu(menu)) => format!("{} {:?}", menu.at, menu.tool),
+                _ => String::new(),
+            }),
             "about" if of.is_empty() => self.with(|shell, _, _| match &shell.overlay {
                 Some(Overlay::Menu(menu)) => {
                     menu.acting.as_ref().expect("actions").item.name.clone()
@@ -187,6 +194,13 @@ impl Ui {
                 let editor = self.editor();
                 yes(editor.is_some())
             }
+            "wrong" => self.edited(|editor, _| all(editor.fields.wrong.iter().map(|one| &one.1))),
+            "typed" => self.edited(|editor, cx| format!("{:?}", editor.fields.typed(cx))),
+            // The keys of a plugin in its form.
+            "keys" => self.edited(|editor, _| {
+                let all_ = editor.fields.all.iter().filter(|one| one.plan.key.starts_with("#key-"));
+                all(all_.map(|one| format!("{}: {}", one.plan.label, one.plan.hint)))
+            }),
             "says" => self.edited(|editor, _| {
                 all(editor.about.iter().map(|(name, text)| format!("{name}: {text}")))
             }),
@@ -212,6 +226,7 @@ impl Ui {
             "picked" => {
                 self.settings(|page, _| page.picked.clone().unwrap_or_default().to_string())
             }
+            "how" => self.settings(|page, cx| page.how(cx).unwrap_or_default().to_string()),
             "searches" => self.settings(|page, _| yes(page.searches())),
             "about" => self.setting(of, |row| row.about.to_string()),
             "label" => self.setting(of, |row| row.label.to_string()),
