@@ -234,11 +234,12 @@ fn commits_without_a_branch_stay_after_the_worktree() {
         desk.sh(".", "rm -r other");
         keeps(&[b]);
         if table == "files" {
-            // The last line broke off behind its two ids, as after a crash.
+            // One line broke off behind its two ids and one within them, as after
+            // a crash.
             let log = "$(git rev-parse --git-dir)/logs/HEAD";
             let broken = format!(
                 "save x; git rev-parse HEAD; git checkout -q --detach main
-                L={log}; sed '$d' $L | cut -c1-90 >x; cat x >$L; rm -r ../broken"
+                L={log}; sed '$d' $L | cut -c1-90 >x; echo 'dead beef' | cat x - >$L; rm -r ../broken"
             );
             keeps(&[&lost("broken", &broken)]);
             lost("closed", &format!("save y; chmod 0 {log}; rm -r ../closed"));
@@ -360,6 +361,9 @@ fn a_fetch_never_writes_over_commits_that_are_only_here() {
     fetch().expect("it stays");
     desk.sh(&mirror, "git config fetch.prune true");
     stays("here");
+    // What navgator fetched itself is no work of anyone here.
+    desk.sh(&mirror, "git update-ref refs/navgator/followed/9 here; git branch -qD here");
+    fetch().expect("only a copy goes");
 }
 
 // spec: docs/specs/checkouts.md#7
