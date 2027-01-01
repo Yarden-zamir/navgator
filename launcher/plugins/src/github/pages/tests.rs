@@ -287,6 +287,11 @@ test · 2m 5s · u\nlint · 2m 5s · u\nfmt · 2m 5s · u\ndeploy · ok\ndocs ·
     ] {
         room.wait(100);
         match answer.as_u64() {
+            // Half an answer keeps its good half.
+            None if answer.is_object() => {
+                let errors = json!([{"type": "NOT_FOUND", "message": "no c"}]);
+                room.says("graphql", json!({"data": {"repository": answer}, "errors": errors}));
+            }
             None => room.says("graphql", json!({"data": {"repository": answer}})),
             Some(1) => {}
             Some(2) => [RUNS, STATES].into_iter().for_each(|path| room.says(path, json!({}))),

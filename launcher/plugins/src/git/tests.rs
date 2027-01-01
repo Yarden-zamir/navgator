@@ -32,10 +32,11 @@ fn each_kind_of_repo_has_its_facts_actions_and_preview() {
     desk.sh(".", "git init -qb main --bare naked.git; git init -qb start empty
         git init -qb start --ref-format=reftable table; mkdir -p hollow/.git lost
         echo 'gitdir: /no/such/place' >lost/.git
-        cd code/acorn/tidepool; git worktree add -qb fix ../fix; git config status.showUntrackedFiles no
+        cd code/acorn/tidepool; git worktree add -qb fix ../fix; git checkout -qb mine-too; save theirs; git checkout -q main; git config status.showUntrackedFiles no
         git -c protocol.file.allow=always submodule --quiet add $OLDPWD/origin/acorn/lantern lib
         git reset -q; rm .gitmodules; save mine; printf 'a\\nb\\n' >file.txt; echo >'ein neuer.txt'
-        rm README.md; git config core.ignorecase true");
+        rm README.md; git config core.ignorecase true
+        cd ../fix; save ours; git merge mine-too || true");
     let mut branch = Item::new(ItemId::new("branch:x"), kind::BRANCH, "feat/reef");
     branch.facts = values([("repo", &*bare.to_string_lossy()), ("remote", "origin")]);
     let mut own = item(&clone, kind::REPO);
@@ -64,6 +65,12 @@ fn each_kind_of_repo_has_its_facts_actions_and_preview() {
             "worktree fetch switch remove",
             "main",
             &["start"],
+        ),
+        (
+            &item(&desk.path("code/acorn/fix"), kind::WORKTREE),
+            "worktree fetch switch remove",
+            "in the middle of a merge",
+            &["1 in conflict", "follows no remote branch"],
         ),
         (&branch, "open", "on origin", &["1 ahead of origin/main", "\"reef\""]),
         (&item(&desk.path("naked.git"), kind::REPO), usual, "no worktree yet", &["No commits yet"]),
@@ -326,6 +333,16 @@ fn a_new_repo_is_there_as_a_whole_or_not_at_all() {
         assert_eq!(desk.sh(&files, "git status -sb; cat file.txt"), "## main...origin/main\nstart");
         assert_eq!(repo(&path).refs("refs/heads/"), ["refs/heads/main"]);
         assert!(repo(&path).has_ref("refs/remotes/origin/feat/reef"));
+        // Another program can take the name while it loads.
+        desk.sh(".", "mv code/tidepool code/first");
+        let ask =
+            values([("url", &*url), ("inside", &inside.to_string_lossy()), ("layout", layout)]);
+        let meanwhile = |_: &str| drop(desk.sh("code", "mkdir -p tidepool"));
+        let (usual, cancel) = (Settings::default(), Cancel::default());
+        let taken = new::clone(&usual, None, &ask, &cancel, &meanwhile).expect_err("it is taken");
+        assert!(taken.to_string().contains("is already there"), "{taken}");
+        let all = format!("{there}\nfirst\ntidepool");
+        assert_eq!(desk.sh("code", "ls -A | sort; rmdir tidepool; mv first tidepool"), all);
         let again = make("clone", "url", &url).expect_err("it is there").to_string();
         assert!(again.contains("already") && files.join("README.md").is_file(), "{again}");
 
