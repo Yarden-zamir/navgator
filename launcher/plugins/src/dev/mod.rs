@@ -17,6 +17,7 @@ use navgator_core::{
 };
 use navgator_product::kind;
 use scripts::Script;
+use servers::Server;
 use std::{
     collections::{HashMap, HashSet},
     path::{Path, PathBuf},
@@ -38,9 +39,6 @@ struct Known {
     /// user allows it, and one reader who waits is enough.
     busy: HashSet<PathBuf>,
 }
-
-/// Its port and its folder.
-type Server = (u16, PathBuf);
 
 #[derive(Default)]
 pub struct Dev {

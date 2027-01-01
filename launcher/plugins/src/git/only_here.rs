@@ -9,13 +9,13 @@
 use super::{
     read::{Checkout, Repo},
     run::{go_on, Failed, Git},
+    scratch::Scratch,
 };
 use navgator_core::plugin::Cancel;
 use std::{
     collections::HashSet,
     fs,
     path::{Path, PathBuf},
-    sync::atomic::{AtomicU64, Ordering},
 };
 
 /// Paths are relative to the checkout, except for `inside`.
@@ -131,8 +131,11 @@ fn hidden(checkout: &Checkout, cancel: &Cancel) -> Result<Vec<String>, Failed> {
     if marked.is_empty() {
         return Ok(Vec::new());
     }
-    // Take the marks off in a copy of the index. Then git compares as always.
-    let copy = Copy::of(&checkout.gitdir.join("index"))?;
+    // Take the marks off in a copy of the index. Then git compares as always. It
+    // stands beside the original, because an index can name another file there.
+    let index = checkout.gitdir.join("index");
+    let copy = Scratch::beside(&index, "navgator-index-");
+    fs::copy(index, &copy.0)?;
     let git = git.with_index(&copy.0);
     for mark in ["--no-skip-worktree", "--no-assume-unchanged"] {
         git.given(&marked.join("\0")).set(&["update-index", mark, "-z", "--stdin"])?;
@@ -163,26 +166,4 @@ fn repos_below(path: PathBuf, found: &mut Vec<PathBuf>, cancel: &Cancel) -> Resu
         }
     }
     Ok(())
-}
-
-/// A copy of a file that goes with this value. It stands beside the original,
-/// because an index can name another file next to it.
-struct Copy(PathBuf);
-
-impl Copy {
-    fn of(file: &Path) -> std::io::Result<Self> {
-        static NEXT: AtomicU64 = AtomicU64::new(0);
-        let number = NEXT.fetch_add(1, Ordering::Relaxed);
-        let name = format!("navgator-index-{}-{number}", std::process::id());
-        let copy = Self(file.with_file_name(name));
-        fs::copy(file, &copy.0)?;
-        Ok(copy)
-    }
-}
-
-impl Drop for Copy {
-    fn drop(&mut self) {
-        // It is only a copy, so a failure loses nothing.
-        let _ = fs::remove_file(&self.0);
-    }
 }

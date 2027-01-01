@@ -274,13 +274,8 @@ fn work(base: &Base, flags: &Flags, desk: &Mutex<Desk>) {
 
 fn look(task: &Task, flags: &Flags) -> Option<(bool, bool)> {
     let before = flags.is_dirty(&task.path);
-    let began = paths::now();
-    flags.begin(&task.path);
-    let Ok(dirty) = dirty::look(Path::new(&task.path), &Cancel::default()) else {
-        flags.still_old(&task.path);
-        return None;
-    };
-    flags.learn(&task.path, dirty, task.changed, began);
+    let ask = || dirty::look(Path::new(&task.path), &Cancel::default()).map(Some);
+    let dirty = flags.look(&task.path, task.changed, ask).ok()??;
     Some((dirty, dirty != before))
 }
 

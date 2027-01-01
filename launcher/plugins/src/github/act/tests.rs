@@ -19,7 +19,7 @@ fn item(local: bool) -> Item {
 
 /// What follows when git gets this value for its form.
 fn git(id: &str, field: &str, value: &str) -> Option<Effect> {
-    Some(hand_over(id, field, value.to_string()))
+    Some(Effect::Action(Box::new(hand_over(id, field, value.to_string()))))
 }
 
 #[test]

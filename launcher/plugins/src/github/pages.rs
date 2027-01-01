@@ -219,7 +219,7 @@ impl Desk<'_> {
 }
 
 /// A GraphQL question about a repo, or about one branch of it.
-fn about_repo(full: &str, tab: &str, what: &str, query: &str, branch: Option<&str>) -> Ask {
+fn about_repo(full: &str, tab: &str, query: &str, branch: Option<&str>) -> Ask {
     let (owner, name) = full.split_once('/').unwrap_or_default();
     let mut variables = json!({ "owner": owner, "name": name });
     if tab == PULLS {
@@ -227,10 +227,19 @@ fn about_repo(full: &str, tab: &str, what: &str, query: &str, branch: Option<&st
         variables["one"] = branch.is_some().into();
     }
     Ask {
-        title: format!("No {what} of {full}"),
+        title: format!("No {} of {full}", words(tab)),
         name: format!("{tab} {full} {}", branch.unwrap_or_default()),
         graph: Some((query.to_string(), variables, "/repository")),
         or_nothing: false,
+    }
+}
+
+/// What a tab has, for a person.
+fn words(tab: &str) -> &'static str {
+    if tab == PULLS {
+        "pull requests"
+    } else {
+        "issues"
     }
 }
 

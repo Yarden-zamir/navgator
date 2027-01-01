@@ -83,13 +83,26 @@ impl Flags {
         self.get(checkout).is_some_and(|known| known.dirty)
     }
 
-    /// A look starts now. What is edited from here on needs another one.
-    pub fn begin(&self, checkout: &str) {
+    /// Keep what `ask` says about a checkout whose files of git had changed last
+    /// at `changed`. What is edited meanwhile needs another look, and so does one
+    /// without an answer.
+    pub fn look<E>(
+        &self,
+        checkout: &str,
+        changed: Option<i64>,
+        ask: impl FnOnce() -> Result<Option<bool>, E>,
+    ) -> Result<Option<bool>, E> {
+        let began = paths::now();
         self.lock().edited.remove(checkout);
+        let dirty = ask();
+        match dirty {
+            Ok(Some(dirty)) => self.learn(checkout, dirty, changed, began),
+            _ => drop(self.lock().edited.insert(checkout.to_string())),
+        }
+        dirty
     }
 
-    /// The answer of a look that began at `began`, when the files of git had
-    /// changed last at `changed`.
+    /// The answer of a look that began at `began`.
     pub fn learn(&self, checkout: &str, dirty: bool, changed: Option<i64>, began: i64) {
         let changed = changed.unwrap_or(0);
         // A change in the same second can be before or after the look. A time
@@ -104,11 +117,6 @@ impl Flags {
         if before.is_some_and(|before| before.dirty) != dirty {
             self.ring();
         }
-    }
-
-    /// The look that began gave no answer.
-    pub fn still_old(&self, checkout: &str) {
-        self.lock().edited.insert(checkout.to_string());
     }
 
     pub fn is_unsaved(&self) -> bool {
@@ -240,11 +248,10 @@ mod tests {
 
         flags.edited(there);
         assert!(flags.is_dirty(there) && changed().is_none(), "the old flag stays");
-        flags.begin(there);
-        flags.edited(there);
-        flags.learn(there, false, Some(10), 100);
+        let ask = || Ok::<_, ()>(Some(false)).inspect(|_| flags.edited(there));
+        flags.look(there, Some(10), ask).expect("an answer");
         assert_eq!(changed(), None, "someone wrote during the look");
-        flags.begin(there);
+        flags.look(there, Some(10), || Ok::<_, ()>(Some(false))).expect("an answer");
         for (time, known, why) in [
             (10, Some(10), "from before the look"),
             (100, None, "the same second"),

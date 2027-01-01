@@ -98,7 +98,16 @@ impl<'a> Git<'a> {
 
     /// What git prints.
     pub fn read(&self, args: &[&str]) -> Result<String, Failed> {
-        let task = task(self.command(args), QUICK, self.cancel, &|_| {});
+        self.print(args, QUICK, &|_| {})
+    }
+
+    /// The same when it can take long, and each line of news.
+    pub fn long(&self, args: &[&str], say: &dyn Fn(&str)) -> Result<String, Failed> {
+        self.print(args, LONG, say)
+    }
+
+    fn print(&self, args: &[&str], limit: Duration, say: &dyn Fn(&str)) -> Result<String, Failed> {
+        let task = task(self.command(args), limit, self.cancel, say);
         let out = run(Task { input: self.input.into(), ..task })?;
         Ok(String::from_utf8_lossy(&out).into_owned())
     }
@@ -143,8 +152,7 @@ impl<'a> Git<'a> {
 
     /// Do something that can take long, and tell each line of news.
     pub fn work(&self, args: &[&str], say: &dyn Fn(&str)) -> Result<(), Failed> {
-        let task = task(self.command(args), LONG, self.cancel, say);
-        run(Task { input: self.input.into(), ..task }).map(drop)
+        self.long(args, say).map(drop)
     }
 }
 

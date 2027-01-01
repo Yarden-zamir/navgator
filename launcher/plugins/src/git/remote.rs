@@ -49,13 +49,16 @@ impl Remote {
     }
 
     pub fn branch_page(&self, branch: &str) -> Option<String> {
-        let between = if self.host.contains("gitlab") { "/-/tree/" } else { "/tree/" };
-        Some(format!("{}{between}{}", self.page()?, web(branch)))
+        self.below(&format!("tree/{}", web(branch)))
     }
 
     pub fn commit_page(&self, id: &str) -> Option<String> {
-        let between = if self.host.contains("gitlab") { "/-/commit/" } else { "/commit/" };
-        Some(format!("{}{between}{id}", self.page()?))
+        self.below(&format!("commit/{id}"))
+    }
+
+    fn below(&self, place: &str) -> Option<String> {
+        let between = if self.host.contains("gitlab") { "/-/" } else { "/" };
+        Some(format!("{}{between}{place}", self.page()?))
     }
 
     /// Where the host keeps the commits of a pull request.

@@ -4,9 +4,10 @@
 
 use super::{
     place::{NewLayout, Settings},
-    read::{branch_ref, Repo},
+    read::{branch_ref, name, Repo},
     remote::Remote,
     run::{Failed, Git},
+    scratch::Scratch,
     worktree::done,
 };
 use crate::paths;
@@ -19,7 +20,6 @@ use std::{
     fs,
     io::{self, ErrorKind},
     path::{Path, PathBuf},
-    sync::atomic::{AtomicU64, Ordering},
 };
 
 /// The address that git gets, and the owner and name in it.
@@ -124,14 +124,15 @@ pub const UNFINISHED: &str = ".navgator-new-";
 /// Fill a hidden folder beside `path`, and give it its name at the end. So
 /// there is a whole repo or none, also when the Mac loses its power.
 fn fill(path: &Path, work: impl FnOnce(&Path) -> Result<(), Failed>) -> Result<PathBuf, Failed> {
-    let (Some(parent), Some(name)) = (path.parent(), path.file_name()) else {
+    let (Some(parent), Some(file)) = (path.parent(), path.file_name()) else {
         return Err(format!("{} is no name for it", paths::show(path)).into());
     };
     fs::create_dir_all(parent)?;
     let parent = paths::real(parent);
     clean_up(&parent);
-    let path = parent.join(name);
-    let new = Unfinished::beside(&path)?;
+    let path = parent.join(file);
+    let new = Scratch::beside(&path, &format!(".{}{UNFINISHED}", name(&path)));
+    fs::create_dir(&new.0)?;
     work(&new.0)?;
     if path.symlink_metadata().is_ok() {
         return Err(already(&path).into());
@@ -141,27 +142,6 @@ fn fill(path: &Path, work: impl FnOnce(&Path) -> Result<(), Failed>) -> Result<P
         _ => Failed::from(error),
     })?;
     Ok(path)
-}
-
-/// A folder that goes with this value, unless it got another name.
-struct Unfinished(PathBuf);
-
-impl Unfinished {
-    fn beside(path: &Path) -> io::Result<Self> {
-        static NEXT: AtomicU64 = AtomicU64::new(0);
-        let (number, maker) = (NEXT.fetch_add(1, Ordering::Relaxed), std::process::id());
-        let name = super::read::name(path);
-        let new = path.with_file_name(format!(".{name}{UNFINISHED}{maker}-{number}"));
-        fs::create_dir(&new)?;
-        Ok(Self(new))
-    }
-}
-
-impl Drop for Unfinished {
-    fn drop(&mut self) {
-        // What stays is hidden, and `clean_up` tries again.
-        let _ = fs::remove_dir_all(&self.0);
-    }
 }
 
 /// Throw away what an earlier run could not finish. Only a folder with our
@@ -218,15 +198,14 @@ pub fn clone(
         if layout(settings, values) == NewLayout::Clone {
             return git.work(&["clone", "--progress", "--", &url, "."], say);
         }
-        git.set(&["init", "--bare", ".bare"])?;
+        // One connection brings all of it, so it comes as a whole or not.
+        let apart = ["--no-checkout", "--separate-git-dir=.bare", "--origin=origin"];
+        git.work(&[&["clone", "--progress"], &apart[..], &["--", &url, "."]].concat(), say)?;
+        fs::remove_file(path.join(".git"))?;
         let bare = path.join(".bare");
         let git = Git::at(&bare).until(cancel);
-        git.set(&["remote", "add", "--", "origin", &url])?;
-        git.work(&["fetch", "--progress", "origin"], say)?;
-        match default_branch(&git)? {
-            Some(branch) => first_worktree(&git, &branch, Some(&format!("origin/{branch}")), say),
-            None => first_worktree(&git, &first_branch(&git), None, say),
-        }
+        git.set(&["config", "core.bare", "true"])?;
+        first_worktree(&git, say)
     });
     let made = made.map_err(|failed| failed.so(format!("Cannot clone {name}")))?;
     finish(&made, "Cloned into")
@@ -243,64 +222,38 @@ pub fn create(
     say(&format!("Making {}", paths::show(&path)));
     let made = fill(&path, |path| {
         let git = Git::at(path);
-        let branch = first_branch(&git);
+        // What the user calls the first branch.
+        let branch = git.line(&["config", "init.defaultBranch"]).unwrap_or_default();
+        let branch = if branch.is_empty() { "main" } else { &branch };
         if layout(settings, values) == NewLayout::Clone {
-            return git.set(&["init", "-b", &branch]);
+            return git.set(&["init", "-b", branch]);
         }
-        git.set(&["init", "--bare", "-b", &branch, ".bare"])?;
-        first_worktree(&Git::at(&path.join(".bare")), &branch, None, say)
+        git.set(&["init", "--bare", "-b", branch, ".bare"])?;
+        first_worktree(&Git::at(&path.join(".bare")), say)
     });
     let made = made.map_err(|failed| failed.so("Cannot make the repo"))?;
     finish(&made, "Made")
 }
 
-/// The branch to start with after a fetch. An empty repo has none.
-fn default_branch(git: &Git) -> Result<Option<String>, Failed> {
-    let list = git.read(&["for-each-ref", "--format=%(refname)", "refs/remotes/origin/"])?;
-    let short = |name| str::strip_prefix(name, "refs/remotes/origin/");
-    let names = list.lines().filter_map(short).filter(|name| *name != "HEAD").collect::<Vec<_>>();
-    let Some(first) = names.first() else {
-        return Ok(None);
-    };
-    let failed = git.set(&["remote", "set-head", "origin", "--auto"]).err();
-    if let Some(failed) = failed.clone().filter(|failed| failed.cancelled) {
-        return Err(failed);
-    }
-    // Without an answer, the fetch can have said it already.
-    let head = git.line(&["symbolic-ref", "refs/remotes/origin/HEAD"]).unwrap_or_default();
-    let usual = [short(&head), Some("main"), Some("master")];
-    let found = usual.into_iter().flatten().find(|name| names.contains(name));
-    match (found, failed) {
-        (Some(name), _) => Ok(Some(name.to_string())),
-        // Only a remote that answered can have no default branch.
-        (None, Some(failed))
-            if names.len() > 1 && !failed.cause.contains("determine remote HEAD") =>
-        {
-            Err(failed)
-        }
-        (None, _) => Ok(Some((*first).to_string())),
-    }
-}
-
-/// What the user calls the first branch.
-fn first_branch(git: &Git) -> String {
-    let name = git.line(&["config", "init.defaultBranch"]).ok();
-    name.filter(|name| !name.is_empty()).unwrap_or_else(|| "main".to_string())
-}
-
-/// Beside `.bare`. Without a `start` it has no commit, so that work can begin.
-fn first_worktree(
-    git: &Git,
-    branch: &str,
-    start: Option<&str>,
-    say: &dyn Fn(&str),
-) -> Result<(), Failed> {
+/// Beside `.bare`, on the default branch. The HEAD of a remote can name a branch
+/// that is not there. Without any branch it has no commit, so that work can begin.
+fn first_worktree(git: &Git, say: &dyn Fn(&str)) -> Result<(), Failed> {
+    let list = ["for-each-ref", "--format=%(refname:lstrip=3)", "refs/remotes/origin/"];
+    let list = git.read(&list)?;
+    let names = list.lines().filter(|name| *name != "HEAD").collect::<Vec<_>>();
+    let head = git.line(&["symbolic-ref", "--short", "HEAD"]).unwrap_or_default();
+    let usual = [&*head, "main", "master"].into_iter().find(|name| names.contains(name));
+    let branch = usual.or(names.first().copied()).unwrap_or(&head);
     git.set(&["symbolic-ref", "HEAD", &branch_ref(branch)])?;
-    let folder = format!("../{}", branch.replace('/', "-"));
-    let kind = if start.is_some() { "--track" } else { "--orphan" };
-    let mut args = vec!["worktree", "add", kind, "-b", branch, "--", &folder];
-    args.extend(start);
-    git.work(&args, say)
+    let (folder, start) = (format!("../{}", branch.replace('/', "-")), format!("origin/{branch}"));
+    let args = if names.is_empty() {
+        vec!["--orphan", "-b", branch, "--", &folder]
+    } else if git.commit(&branch_ref(branch)).is_ok() {
+        vec!["--", &folder, branch]
+    } else {
+        vec!["--track", "-b", branch, "--", &folder, &start]
+    };
+    git.work(&[&["worktree", "add"], &args[..]].concat(), say)
 }
 
 fn finish(path: &Path, what: &str) -> Result<Outcome, Problem> {
@@ -389,33 +342,6 @@ mod tests {
             assert!(again.to_string().contains("already"));
             assert!(files.join("README.md").is_file(), "it is untouched");
         }
-    }
-
-    // spec: docs/specs/checkouts.md#8
-    #[test]
-    fn a_connection_that_breaks_after_the_download_makes_no_empty_clone() {
-        let desk = Desk::new();
-        let origin = desk.origin("acorn/tidepool");
-        desk.git(".", "init -q --bare bare");
-        let bare = desk.path("bare");
-        let run = |line: &str| desk.git(&bare, line);
-        run(&format!("remote add origin {}", origin.display()));
-        let git = Git::at(&bare);
-        let is = |name: Option<&str>, why: &str| {
-            assert_eq!(default_branch(&git), Ok(name.map(str::to_string)), "{why}");
-        };
-        is(None, "nothing is there");
-        run("fetch -q origin");
-        is(Some("main"), "the remote says it");
-        desk.remove(&origin);
-        is(Some("main"), "the fetch said it");
-        run("remote set-head origin --delete");
-        is(Some("main"), "the usual name");
-        run("update-ref refs/remotes/origin/tide refs/remotes/origin/main");
-        run("update-ref -d refs/remotes/origin/main");
-        assert!(default_branch(&git).is_err(), "nobody can say which");
-        run("update-ref -d refs/remotes/origin/feat/reef");
-        is(Some("tide"), "the only one");
     }
 
     /// The server works, but its HEAD names a branch that is not there.

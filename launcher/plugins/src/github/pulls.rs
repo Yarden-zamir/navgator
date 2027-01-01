@@ -9,7 +9,7 @@ use super::{
 use navgator_core::{
     doc::Tone,
     item::{Icon, Item, ItemId, State},
-    plugin::{Action, Cancel, Kind},
+    plugin::{values, Action, Cancel, Kind},
 };
 use navgator_product::{flag, kind};
 use serde_json::{json, Value};
@@ -53,8 +53,7 @@ fn numbered(node: &Value, full: &str, kind: &str) -> Option<Item> {
     item.changed = node["updatedAt"].time();
     item.created = node["createdAt"].time();
     item.icon = node["author"]["avatarUrl"].text().map(|url| Icon::Url(url.to_string()));
-    item.facts.insert("number".to_string(), number.to_string());
-    item.facts.insert("repo".to_string(), full.to_string());
+    item.facts = values([("number", &*number.to_string()), ("repo", full)]);
     if let Some(author) = node["author"]["login"].text() {
         item.facts.insert("author".to_string(), author.to_string());
         item.about = Some(format!("by {author} in {full}"));
@@ -122,26 +121,17 @@ pub fn issue(node: &Value, full: &str) -> Option<Item> {
 
 /// The way to a folder for one of these.
 pub fn actions(item: &Item) -> Option<Action> {
-    let (id, icon, hint) = match item.kind.as_str() {
-        PULL => (FROM_PULL, "\u{f407}", "makes a worktree first"),
-        ISSUE => (FROM_ISSUE, "\u{f41b}", "makes a worktree first"),
+    let (id, icon) = match item.kind.as_str() {
+        PULL => (FROM_PULL, "\u{f407}"),
+        ISSUE => (FROM_ISSUE, "\u{f41b}"),
         _ => return None,
     };
-    let number = item.fact("number")?;
-    Some(
-        Action::new(id, "New worktree for it", icon)
-            .rank(30)
-            .stay()
-            .gives(hint)
-            .value(NUMBER, number),
-    )
+    let action = Action::new(id, "New worktree for it", icon).rank(30).stay();
+    Some(action.gives("makes a worktree first").value(NUMBER, item.fact("number")?))
 }
 
 /// The open pull requests of the user, wherever they are.
 pub fn mine(api: &Api, cancel: &Cancel) -> Result<Vec<Item>, Fault> {
-    let read = |body: &Value| {
-        body["nodes"].list().iter().filter_map(|node| pull(node, "")).collect::<Vec<_>>()
-    };
     if let Some(body) = api.young::<Value>(MINE, YOUNG) {
         return Ok(read(&body));
     }
@@ -157,9 +147,11 @@ pub fn mine(api: &Api, cancel: &Cancel) -> Result<Vec<Item>, Fault> {
 
 /// What was known last, for the time until GitHub answers.
 pub fn known(api: &Api) -> Vec<Item> {
-    let kept = api.kept::<Value>(MINE);
-    let nodes = kept.iter().flat_map(|kept| kept.body["nodes"].list());
-    nodes.filter_map(|node| pull(node, "")).collect()
+    api.kept(MINE).map(|kept| read(&kept.body)).unwrap_or_default()
+}
+
+fn read(body: &Value) -> Vec<Item> {
+    body["nodes"].list().iter().filter_map(|node| pull(node, "")).collect()
 }
 
 #[cfg(test)]

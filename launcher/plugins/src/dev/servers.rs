@@ -25,15 +25,12 @@ pub(super) const SHORT: Duration = Duration::from_secs(1);
 /// How soon it notices that nobody waits any more.
 const BLINK: Duration = Duration::from_millis(100);
 
-#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
-struct Listener {
-    port: u16,
-    folder: PathBuf,
-}
+/// Its port and its folder.
+pub(super) type Server = (u16, PathBuf);
 
 #[derive(Default)]
 pub(super) struct Servers {
-    seen: Mutex<Option<(Instant, Vec<Listener>)>>,
+    seen: Mutex<Option<(Instant, Vec<Server>)>>,
 }
 
 impl Servers {
@@ -42,12 +39,9 @@ impl Servers {
     pub fn sites(&self, folder: &Path, cancel: &Cancel) -> Result<Vec<String>, Problem> {
         // The kernel knows a folder by its real path.
         let folder = fs::canonicalize(folder).unwrap_or_else(|_| folder.to_path_buf());
-        let mut ports = self
-            .listeners()?
-            .into_iter()
-            .filter(|server| server.folder.starts_with(&folder))
-            .map(|server| server.port)
-            .collect::<Vec<_>>();
+        let mut mine = self.listeners()?;
+        mine.retain(|(_, at)| at.starts_with(&folder));
+        let mut ports = mine.iter().map(|(port, _)| *port).collect::<Vec<_>>();
         ports.dedup();
         let answers = pages(&ports, PATIENCE, cancel);
         let pages = ports.iter().zip(answers).filter(|(_, answer)| *answer == Some(true));
@@ -57,18 +51,14 @@ impl Servers {
 
     /// The programs that listen in a folder of the home folder, by their port.
     /// Those of macOS have no folder of the user.
-    pub fn running(&self, home: &Path) -> Result<Vec<(u16, PathBuf)>, Problem> {
-        let mine = self
-            .listeners()?
-            .into_iter()
-            .filter(|server| server.folder != home && server.folder.starts_with(home));
-        let mut mine = mine.map(|server| (server.port, server.folder)).collect::<Vec<_>>();
-        mine.sort();
+    pub fn running(&self, home: &Path) -> Result<Vec<Server>, Problem> {
+        let mut mine = self.listeners()?;
+        mine.retain(|(_, folder)| folder != home && folder.starts_with(home));
         mine.dedup_by_key(|(port, _)| *port);
         Ok(mine)
     }
 
-    fn listeners(&self) -> Result<Vec<Listener>, Problem> {
+    fn listeners(&self) -> Result<Vec<Server>, Problem> {
         let mut seen = self.seen.held();
         if let Some((_, listeners)) = seen.as_ref().filter(|(at, _)| at.elapsed() < FRESH) {
             return Ok(listeners.clone());
@@ -184,7 +174,8 @@ const STATE_LISTEN: i32 = 1;
 const ASK_SOCKET: c_int = 3;
 const FILE_IS_SOCKET: u32 = 2;
 
-fn listeners() -> std::io::Result<Vec<Listener>> {
+/// Sorted by their port.
+fn listeners() -> std::io::Result<Vec<Server>> {
     // SAFETY: without a buffer the call only counts.
     let count = unsafe { libc::proc_listallpids(std::ptr::null_mut(), 0) };
     if count <= 0 {
@@ -207,7 +198,7 @@ fn listeners() -> std::io::Result<Vec<Listener>> {
             continue;
         }
         if let Some(folder) = folder(pid).filter(|folder| folder != Path::new("/")) {
-            found.extend(ports.into_iter().map(|port| Listener { port, folder: folder.clone() }));
+            found.extend(ports.into_iter().map(|port| (port, folder.clone())));
         }
     }
     found.sort();
@@ -297,7 +288,7 @@ mod tests {
         let found = listeners().expect("the kernel answers");
         println!("{} servers in {:?}", found.len(), start.elapsed());
         let here = std::env::current_dir().expect("a folder");
-        let mine = Listener { port, folder: here };
+        let mine = (port, here);
         assert!(found.contains(&mine), "{found:?}");
         drop(listener);
         // A program that another test starts now holds a copy for a moment.

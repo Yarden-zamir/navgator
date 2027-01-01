@@ -39,14 +39,14 @@ pub struct Node {
     pub kind: Kind,
     /// Why nobody could look inside.
     pub unread: Option<String>,
+    depth: usize,
 }
 
-/// A folder to look at.
-struct Stop {
-    path: PathBuf,
-    name: String,
-    parent: Option<usize>,
-    depth: usize,
+impl Node {
+    /// One that nobody looked at yet.
+    fn new(path: PathBuf, name: String, parent: Option<usize>, depth: usize) -> Self {
+        Self { path, name, parent, kind: Kind::Folder, unread: None, depth }
+    }
 }
 
 #[derive(Debug, Default)]
@@ -78,19 +78,14 @@ impl Walk {
         let deepest = options.depth.unwrap_or(DEPTH);
         let mut walk = Self::default();
         let mut seen = HashSet::new();
-        let mut next = VecDeque::from([Stop {
-            name: read::name(&root),
-            path: root.clone(),
-            parent: None,
-            depth: 0,
-        }]);
+        let mut next = VecDeque::from([Node::new(root.clone(), read::name(&root), None, 0)]);
         // Links come last, so a repo has its real place when it has one here.
         let mut links = VecDeque::new();
-        while let Some(stop) = next.pop_front().or_else(|| links.pop_front()) {
+        while let Some(mut node) = next.pop_front().or_else(|| links.pop_front()) {
             if cancel.is_cancelled() {
                 break;
             }
-            if !seen.insert(stop.path.clone()) {
+            if !seen.insert(node.path.clone()) {
                 continue;
             }
             if walk.nodes.len() == MOST {
@@ -99,19 +94,19 @@ impl Walk {
             }
             let at = walk.nodes.len();
             let mut children = Vec::new();
-            let looked = look(&stop.path).and_then(|kind| {
-                if matches!(kind, Kind::Folder) && stop.depth < deepest {
-                    children = folders(&stop.path, options)?;
+            let looked = look(&node.path).and_then(|kind| {
+                if matches!(kind, Kind::Folder) && node.depth < deepest {
+                    children = folders(&node.path, options)?;
                 }
                 Ok(kind)
             });
-            let (kind, unread) = match looked {
-                Ok(kind) => (kind, None),
+            match looked {
+                Ok(kind) => node.kind = kind,
                 Err(error) if at == 0 => return Err(error),
-                Err(error) => (Kind::Folder, Some(error.to_string())),
-            };
+                Err(error) => node.unread = Some(error.to_string()),
+            }
             for (name, is_link) in children {
-                let mut path = stop.path.join(&name);
+                let mut path = node.path.join(&name);
                 if is_link {
                     // One to somewhere above would lead around in circles.
                     match path.canonicalize() {
@@ -120,15 +115,9 @@ impl Walk {
                     }
                 }
                 let queue = if is_link { &mut links } else { &mut next };
-                queue.push_back(Stop { path, name, parent: Some(at), depth: stop.depth + 1 });
+                queue.push_back(Node::new(path, name, Some(at), node.depth + 1));
             }
-            walk.nodes.push(Node {
-                path: stop.path,
-                name: stop.name,
-                parent: stop.parent,
-                kind,
-                unread,
-            });
+            walk.nodes.push(node);
         }
         walk.sort_out(options.depth);
         Ok(walk)
