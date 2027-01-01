@@ -3,7 +3,7 @@
 use super::{EditKind, Line, ListEvent, ListPane};
 use crate::{
     components::{
-        calls, face, glyph, icon, keycap, row, spinner, tag, tip, Button, Kind, Pane, Sight,
+        calls, face, glyph, icon, keycap, pane, row, spinner, tag, tip, Button, Kind, Sight,
     },
     context::Spot,
     setting,
@@ -63,7 +63,7 @@ impl Render for ListPane {
             .on_right(cx.listener(|_, place, _, cx| {
                 cx.emit(ListEvent::Menu(Spot::List, *place));
             }))
-            .child(Pane::new("list-pane", self.focused, header, body))
+            .child(pane("list-pane", self.focused, header, body, &ui))
     }
 }
 

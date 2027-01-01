@@ -1,6 +1,6 @@
 //! What each form asks, and the values that it starts with.
 
-use super::Edit;
+use super::{address, Edit};
 use crate::shell::form::{
     plan::{on_off, Pair, Plan, Shape},
     schema::plans,
@@ -136,7 +136,7 @@ impl Edit {
             Self::New("rules", was) | Self::Entry("rules", was) => rule_plans(&was["boost"]),
             Self::New(list, was) | Self::Entry(list, was) => {
                 let is_action = *list == "actions";
-                let address = if is_action { "open" } else { "site" };
+                let address = address(list).unwrap_or_default();
                 if was.get("id").is_some() {
                     // An address wins, as when it runs.
                     let does = if was.get(address).is_some() { address } else { "run" };

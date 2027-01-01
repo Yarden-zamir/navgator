@@ -22,14 +22,14 @@ mod toast;
 
 pub use button::{Button, Kind};
 pub use controls::{click, held_key, segments, stepper, switch};
-pub use dialog::{scrim, Dialog};
+pub use dialog::{close, scrim, Dialog};
 pub use eyes::{Eyes, Mood, Sight};
 pub use face::{calls, face};
 pub use field::{field, input, wrong_text, Field};
 pub use icon::{file_language, glyph, icon, item_icon};
 pub use keycap::{keycap, tip};
 pub use menu::{menu, MenuRow, ROW};
-pub use pane::Pane;
+pub use pane::pane;
 pub use problem::problem_card;
 pub use row::{mark, row, still_row};
 pub use spinner::spinner;

@@ -17,11 +17,6 @@ use gpui::{
 use gpui_component::h_flex;
 use navgator_core::command::Command;
 
-/// Small and muted, for what explains something else.
-pub fn quiet(ui: &Ui) -> Div {
-    div().text_size(rems(ui.size.small)).text_color(ui.palette.muted)
-}
-
 /// A click that does this with the row at `at`.
 pub(super) fn does(
     at: usize,
@@ -56,12 +51,11 @@ impl Page {
             Control::None | Control::Themes | Control::Fold { .. } => return None,
             Control::Choice { all, on } => {
                 let labels = all.iter().map(|(label, _)| label.clone()).collect::<Vec<_>>();
-                let (all, on, page) = (all.clone(), *on, cx.weak_entity());
-                let turn = move |by: isize, window: &mut Window, cx: &mut App| {
-                    let act = &all[on.saturating_add_signed(by)].1;
-                    let _ = page.update(cx, |page, cx| page.press(at, act, window, cx));
+                let (all, page) = (all.clone(), cx.weak_entity());
+                let pick = move |to: usize, window: &mut Window, cx: &mut App| {
+                    let _ = page.update(cx, |page, cx| page.press(at, &all[to].1, window, cx));
                 };
-                let all = segments(300 + at, &labels, Some(on), None, ui, turn);
+                let all = segments(300 + at, &labels, Some(*on), None, ui, pick);
                 div().flex_none().child(all).into_any_element()
             }
             Control::Switch { on, turn } => {
