@@ -818,7 +818,7 @@ pub fn plugins(_: &mut Ui) {
     let set = |page: &Settings| page.config().plugins.get("harbor").cloned().unwrap_or_default();
     page.go("plugin:harbor", "enter");
     page.shot("settings-plugin");
-    page.keys("cmd-shift-backspace");
+    page.keys("cmd-alt-z");
     assert!(page.edits(), "nothing to discard, and nothing to remove");
     // A text is saved when the user rests, and a choice at once.
     page.text("gull, \"a, b\"");
@@ -840,7 +840,7 @@ pub fn plugins(_: &mut Ui) {
     page.keys("enter");
     assert!(page.edits(), "the form stays for what is wrong");
     // Discard is one change more, which can be undone too.
-    page.keys("cmd-shift-backspace");
+    page.keys("cmd-alt-z");
     assert_eq!(page.file(), CONFIG);
     assert_eq!(page.form(|form| form.fields.wrong.len()), 0);
     page.keys("enter cmd-z");
@@ -864,7 +864,7 @@ pub fn plugins(_: &mut Ui) {
     page.keys("space");
     let theirs = page.file().replace("berth = \"buoy\"", "berth = \"pier\"");
     page.saved_elsewhere(&theirs, true);
-    page.keys("cmd-shift-backspace enter");
+    page.keys("cmd-alt-z enter");
     assert_eq!((&set(&page)["berth"], &set(&page)["quiet"]), (&json!("pier"), &Value::Null));
 
     page.go("add:plugin", "enter");
@@ -877,6 +877,72 @@ pub fn plugins(_: &mut Ui) {
     page.text("tide-table");
     page.keys("enter");
     assert!(page.edits(), "there is one with this name");
+}
+
+/// Every form that keeps "Add" or "Save".
+pub fn drafts(_: &mut Ui) {
+    let config =
+        format!("{CONFIG}\n[[previews]]\nid = \"log\"\ntitle = \"Log\"\nrun = [\"log\"]\n");
+    let saved = |page: &Settings| page.file();
+    for (section, row, field) in [
+        (Section::Sources, "add:harbor", "path"),
+        (Section::Sources, "source:1", "path"),
+        (Section::Rules, "add:rule", "when"),
+        (Section::Rules, "rule:0", "tags"),
+        (Section::Actions, "add:action", "run"),
+        (Section::Actions, "action:0", "label"),
+        (Section::Previews, "add:preview", "title"),
+        (Section::Previews, "preview:0", "title"),
+        (Section::Plugins, "add:plugin", "id"),
+        (Section::App, "app.terminal", "terminal"),
+    ] {
+        let mut page = with(&config, section);
+        page.go(row, "enter");
+        let typed = |page: &mut Settings| {
+            page.update(|page, _, cx| {
+                page.editor.as_ref().expect("a form").read(cx).fields.typed(cx)
+            })
+        };
+        let first = typed(&mut page);
+        page.field(field);
+        page.keys("cmd-a");
+        page.text("reef");
+        let changed = typed(&mut page);
+        // It waits after Esc, in another section and with the page closed.
+        for way in ["escape", "section", "close"] {
+            match way {
+                "escape" => page.keys("escape"),
+                "section" => page.open(Section::Look),
+                _ => page.command(Command::Back),
+            }
+            assert!(way == "close" || page.toast().contains("Not saved yet"), "{row}, {way}");
+            page.open(section);
+            page.go(row, "enter");
+            assert_eq!(typed(&mut page), changed, "{row}, {way}");
+        }
+        if row == "action:0" {
+            page.shot("settings-draft");
+        }
+        assert_eq!(saved(&page), config, "{row}: nothing is saved");
+        page.keys("cmd-alt-z");
+        assert_eq!(typed(&mut page), first, "{row}");
+        page.keys("escape enter");
+        assert_eq!(typed(&mut page), first, "{row}: what is discarded is gone");
+    }
+    // What is saved is no draft, and the keys of an action wait too.
+    let mut page = at(Section::Actions);
+    page.go("action:0", "enter");
+    page.field("#keys");
+    page.keys("enter cmd-u escape enter");
+    page.field("#keys");
+    page.keys("cmd-enter");
+    page.field("label");
+    page.keys("enter");
+    assert_eq!(page.bound(), ["cmd+j tests", "cmd+u tests"]);
+    page.keys("enter");
+    assert!(!page.update(|page, _, cx| {
+        page.hinted(cx).iter().any(|(command, _)| *command == Command::Discard)
+    }));
 }
 
 pub fn in_its_file(_: &mut Ui) {
@@ -1523,17 +1589,17 @@ pub fn hints_of_a_form(_: &mut Ui) {
     let mut page = at(Section::Sources);
     page.go("add:harbor", "enter");
     page.text("doc");
-    assert_eq!(hints(&mut page), "Save, Next field, Cancel");
+    assert_eq!(hints(&mut page), "Save, Next field, Discard, Close");
     page.keys("down");
     assert_eq!(hints(&mut page), "Take it, Back to the text");
     page.shot("settings-hint-suggestion");
     page.keys("enter");
-    assert_eq!(hints(&mut page), "Save, Next field, Cancel");
+    assert_eq!(hints(&mut page), "Save, Next field, Discard, Close");
     page.keys("escape");
     page.open(Section::Actions);
     page.go("action:0", "enter");
     page.field("#keys");
-    assert_eq!(hints(&mut page), "Record a key, Next field, Cancel, In its file");
+    assert_eq!(hints(&mut page), "Record a key, Next field, Close, In its file");
     page.keys("enter");
     assert_eq!(hints(&mut page), "Stop", "each key is recorded");
 }

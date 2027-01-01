@@ -419,7 +419,7 @@ impl Page {
 
     /// The next key is for this and must not land in a text.
     pub(super) fn record(&mut self, recording: Recording, cx: &mut Context<Self>) {
-        self.editor = None;
+        self.leave_editor(cx);
         self.problem = None;
         // The key of now would hide the panel in place of being recorded.
         if recording == Recording::Hotkey {

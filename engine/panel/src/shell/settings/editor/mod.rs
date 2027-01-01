@@ -2,18 +2,20 @@
 //! settings of a plugin. It is a view of its own, so the settings page and the
 //! action menu have the same one.
 
+mod draft;
 mod draw;
 mod find;
 mod forms;
 mod save;
 
+pub(super) use draft::{Draft, WAITS};
 use forms::TRY;
 pub(super) use save::remove;
 
 use super::{
     keymap::PluginKey,
     keys::{command_at, Took},
-    known::AllBrings,
+    known::Shared,
     trial::Trial,
     SettingsEvent,
 };
@@ -43,6 +45,7 @@ use navgator_core::{
 use serde_json::{json, Map, Value};
 use std::{
     collections::{BTreeMap, BTreeSet},
+    rc::Rc,
     sync::Arc,
 };
 
@@ -159,8 +162,8 @@ pub struct Editor {
     item: Option<Arc<Item>>,
     /// Quiet lines above the fields.
     pub about: Vec<(&'static str, String)>,
-    /// What the plugins bring, for the names of their actions.
-    pub(super) brings: AllBrings,
+    /// What the plugins bring, for the names of their actions, and the drafts.
+    shared: Shared,
     /// The keys of a plugin.
     pub(super) keys: Vec<PluginKey>,
     pub problem: Option<Problem>,
@@ -173,6 +176,10 @@ pub struct Editor {
     pub has_buttons: bool,
     /// The user pressed "Try it" once on something that asks first.
     sure: bool,
+    /// What stood in the fields when the form opened, or was saved last.
+    opened: Vec<(String, Value)>,
+    /// What stands in them is from before, and not saved.
+    pub(super) is_draft: bool,
     /// The settings of the plugin when the form opened, and as the form knows
     /// them now.
     began: Map<String, Value>,
@@ -188,6 +195,7 @@ impl EventEmitter<EditorEvent> for Editor {}
 impl Editor {
     pub fn new(
         host: Arc<Host>,
+        shared: Shared,
         edit: Edit,
         item: Option<Arc<Item>>,
         scroll: ScrollHandle,
@@ -195,8 +203,13 @@ impl Editor {
         cx: &mut Context<Self>,
     ) -> Self {
         let (plans, old) = edit.form(&host, item.is_some());
-        // The page can go while a text waits to be written.
-        cx.on_release(|this, cx| this.write(cx)).detach();
+        // However it goes, nothing of it is lost.
+        cx.on_release(|this, cx| _ = this.leave(cx)).detach();
+        cx.on_app_quit(|this, cx| {
+            this.leave(cx);
+            async {}
+        })
+        .detach();
         let mut fields = Fields::new(plans, &old, scroll, window, cx);
         if matches!(edit, Edit::Plugin(_)) {
             fields.all_saved(cx);
@@ -211,7 +224,7 @@ impl Editor {
             saved: None,
             item,
             about: Vec::new(),
-            brings: AllBrings::default(),
+            shared,
             keys: Vec::new(),
             problem: None,
             trial: None,
@@ -219,12 +232,16 @@ impl Editor {
             matches: None,
             has_buttons: true,
             sure: false,
+            opened: Vec::new(),
+            is_draft: false,
             began: old.clone(),
             known: old,
             wrote: BTreeSet::new(),
             later: Later::new(cx),
             _wait: None,
         };
+        editor.opened = editor.fields.typed(cx);
+        editor.take_draft(window, cx);
         editor.ask(true, window, cx);
         editor
     }
@@ -232,7 +249,8 @@ impl Editor {
     /// A row for each key of the plugin, and one for another key.
     pub(super) fn add_keys(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Edit::Plugin(id) = &self.edit else { return };
-        let brings = self.brings.get(id);
+        let brings = Rc::clone(&self.shared.borrow().brings);
+        let brings = brings.get(id);
         // While it is off, a new key would do nothing.
         let acts = brings.is_some_and(|one| !one.actions.is_empty());
         let keys = self.keys.iter().map(|key| (key.signs.clone(), key.does.clone()));
@@ -272,8 +290,7 @@ impl Editor {
             ) => return Took::No,
             (_, Some(Command::Back)) => {
                 if !self.fields.suggestions.leave() {
-                    self.write(cx);
-                    cx.emit(EditorEvent::Closed);
+                    self.close(cx);
                 }
             }
             (_, Some(Command::RemoveEntry)) if matches!(self.edit, Edit::Entry(..)) => {
@@ -283,7 +300,7 @@ impl Editor {
                 self.write(cx);
                 cx.emit(EditorEvent::InFile);
             }
-            (_, Some(Command::RemoveEntry)) if self.can_discard(cx) => self.discard(window, cx),
+            (_, Some(Command::Discard)) if self.can_discard(cx) => self.discard(window, cx),
             // Nothing to fill in, so there is nothing to save.
             (_, Some(Command::Confirm)) if self.fields.all.is_empty() => {
                 cx.emit(EditorEvent::Closed);
@@ -323,7 +340,8 @@ impl Editor {
         };
         // A new action has no id yet, and so no keys.
         let action = Bound::Action(ActionName::short(user::ID, self.edit.id()));
-        match recorder::hear(&self.host, &self.brings, chords, &action, &name) {
+        let brings = Rc::clone(&self.shared.borrow().brings);
+        match recorder::hear(&self.host, &brings, chords, &action, &name) {
             Heard::Stop => {}
             Heard::Refused(problem) => self.problem = Some(problem),
             Heard::Free(chord) => self.add_key(chord, Vec::new()),
@@ -400,7 +418,10 @@ impl Filled for Editor {
         self.write(cx);
         if self.fields.check(cx) {
             match self.save(cx) {
-                Ok(id) => cx.emit(EditorEvent::Saved(id)),
+                Ok(id) => {
+                    self.settled(cx);
+                    cx.emit(EditorEvent::Saved(id));
+                }
                 Err(problem) => self.problem = Some(problem),
             }
         }

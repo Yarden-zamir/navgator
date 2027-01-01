@@ -2,7 +2,7 @@
 
 use super::{super::parts::entry_key, address, Edit, Editor, EditorEvent, SettingsEvent};
 use crate::shell::{
-    form::{plan::Shape, recorder::name_of, words::slug, Fields},
+    form::{plan::Shape, recorder::name_of, words::slug, Fields, Filled},
     settings::open_folder,
 };
 use gpui::{App, Context, Window};
@@ -16,7 +16,7 @@ use navgator_core::{
     world::Place,
 };
 use serde_json::{json, Map, Value};
-use std::{sync::Arc, time::Duration};
+use std::{rc::Rc, sync::Arc, time::Duration};
 
 /// So long without a letter, a text is finished.
 const REST: Duration = Duration::from_millis(600);
@@ -146,16 +146,11 @@ impl Editor {
         }
     }
 
-    /// Something is other than when the form of a plugin opened.
-    pub(in crate::shell) fn can_discard(&self, cx: &App) -> bool {
-        matches!(self.edit, Edit::Plugin(_))
-            && (self.wrote.iter().any(|key| self.began.get(key) != self.known.get(key))
-                || self.fields.all.iter().any(|field| field.is_edited(cx)))
-    }
-
     /// Put back what the form changed, and nothing that others did meanwhile.
     pub(super) fn discard(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Edit::Plugin(id) = &self.edit else { return };
+        let Edit::Plugin(id) = &self.edit else {
+            return self.fill_again(window, cx);
+        };
         self._wait = None;
         let result = change_plugin(&self.host, &format!("{id}: as before"), id, |entry| {
             for key in &self.wrote {
@@ -168,8 +163,6 @@ impl Editor {
         });
         self.fill_again(window, cx);
         self.problem = result.err();
-        cx.emit(EditorEvent::Focus);
-        cx.notify();
     }
 
     /// The config has other settings of the plugin by now, as after an undo.
@@ -187,13 +180,19 @@ impl Editor {
     }
 
     fn fill_again(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let (plans, old) = self.edit.form(&self.host, false);
+        let (plans, old) = self.edit.form(&self.host, self.item.is_some());
         let (active, scroll) = (self.fields.active, self.fields.scroll.clone());
         self.fields = Fields::new(plans, &old, scroll, window, cx);
         self.add_keys(window, cx);
-        self.fields.all_saved(cx);
+        if matches!(self.edit, Edit::Plugin(_)) {
+            self.fields.all_saved(cx);
+        }
         self.fields.active = active;
         self.known = old;
+        self.seen.clear();
+        self.settled(cx);
+        self.ask(true, window, cx);
+        cx.emit(EditorEvent::Focus);
     }
 
     fn make_plugin(&self, cx: &mut Context<Self>) -> Result<(), Problem> {
@@ -213,7 +212,10 @@ impl Editor {
         let Edit::Entry(list, was) = &self.edit else { return };
         let what = format!("Remove {}", name(&self.edit.entry()));
         match remove(&self.host, &what, list, was) {
-            Ok(()) => cx.emit(EditorEvent::Removed),
+            Ok(()) => {
+                self.settled(cx);
+                cx.emit(EditorEvent::Removed);
+            }
             Err(problem) => self.problem = Some(problem),
         }
         cx.notify();
@@ -237,9 +239,10 @@ impl Editor {
                 now.keys(|keys| rebind::unbind(keys, &chord, &bound));
             }
         }
+        let brings = Rc::clone(&self.shared.borrow().brings);
         for chord in only_in(&field.value, &self.had) {
             let seen = self.seen.get(&chord).map_or(&[][..], Vec::as_slice);
-            now.bind(&chord, &bound, seen, |bound| name_of(&self.host, &self.brings, bound))?;
+            now.bind(&chord, &bound, seen, |bound| name_of(&self.host, &brings, bound))?;
         }
         Ok(())
     }

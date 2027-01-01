@@ -296,6 +296,7 @@ impl Page {
             .when(enter.is_some(), |part| part.cursor(CursorStyle::PointingHand))
             .on_click(cx.listener(move |this, _, window, cx| {
                 cx.stop_propagation();
+                this.keep_editor(cx);
                 match &enter {
                     // A click into the open form is no click on its row.
                     Some(act) if this.editor.is_none() || this.at != at => {
@@ -484,15 +485,11 @@ fn hinted_in(editor: &super::Editor, cx: &App) -> Vec<(Command, &'static str)> {
         None if fields.suggestions.picked.is_some() => {
             vec![(Command::Confirm, done), (Command::Back, "Back to the text")]
         }
-        None if at_once => {
+        None => {
             let mut all = vec![(Command::Confirm, done), (Command::Accept, "Next field")];
-            all.extend(editor.can_discard(cx).then_some((Command::RemoveEntry, "Discard")));
+            all.extend(editor.can_discard(cx).then_some((Command::Discard, "Discard")));
+            all.extend((!at_once).then_some((Command::Back, "Close")));
             all
         }
-        None => vec![
-            (Command::Confirm, done),
-            (Command::Accept, "Next field"),
-            (Command::Back, "Cancel"),
-        ],
     }
 }

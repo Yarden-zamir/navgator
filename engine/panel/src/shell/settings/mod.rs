@@ -255,7 +255,7 @@ impl Page {
 
     /// Other rows, without what the user began in the old ones.
     fn start_over(&mut self, cx: &mut Context<Self>) {
-        self.editor = None;
+        self.leave_editor(cx);
         self.pressed = None;
         self.problem = None;
         self.sure = false;
@@ -545,20 +545,36 @@ impl Page {
         let about = self.brought(&edit);
         let host = Arc::clone(&self.host);
         let (item, scroll) = (self.item.clone(), self.scroll.clone());
-        let editor = cx.new(|cx| Editor::new(host, edit, item, scroll, window, cx));
-        let brings = self.brings();
+        let known = Shared::clone(&self.known);
+        self.leave_editor(cx);
+        let editor = cx.new(|cx| Editor::new(host, known, edit, item, scroll, window, cx));
         let keys = match &editor.read(cx).edit {
             Edit::Plugin(id) => self.keys_of_plugins().remove(id).unwrap_or_default(),
             _ => Vec::new(),
         };
         editor.update(cx, |editor, cx| {
-            (editor.about, editor.brings, editor.keys) = (about, brings, keys);
+            (editor.about, editor.keys) = (about, keys);
             editor.add_keys(window, cx);
         });
         cx.subscribe_in(&editor, window, Self::on_editor).detach();
         self.editor = Some(editor);
         self.scroll.scroll_to_item(self.at);
         cx.notify();
+    }
+
+    /// Another row, another section or a key to record takes its place.
+    pub(super) fn leave_editor(&mut self, cx: &mut Context<Self>) {
+        if self.keep_editor(cx) {
+            cx.emit(SettingsEvent::Say(editor::WAITS.to_string()));
+        }
+        self.editor = None;
+    }
+
+    /// Nobody may come back to the open form. `true` when something of it is not
+    /// saved.
+    pub fn keep_editor(&mut self, cx: &mut Context<Self>) -> bool {
+        let editor = self.editor.as_ref();
+        editor.is_some_and(|editor| editor.update(cx, |editor, cx| editor.leave(cx)))
     }
 
     fn on_editor(

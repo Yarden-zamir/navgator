@@ -14,6 +14,7 @@ use navgator_core::{
     world::Place,
 };
 use navgator_panel::popup::{Area, Band, PopupView};
+use navgator_panel::shell::{Overlay, Section};
 use std::{
     cell::Cell,
     rc::Rc,
@@ -220,6 +221,82 @@ pub fn tries(ui: &mut Ui) {
     let saved = serde_json::json!({ "place": "bottom-right", "size": 150, "offset": 10 });
     assert_eq!(host.config().plugins["keys"], saved);
     ui.fresh();
+}
+
+/// However the form goes, all that was changed is in the file and in the form
+/// the next time, also the text that nobody waited for.
+pub fn keeps(ui: &mut Ui) {
+    let typed = |own: &mut Ui| {
+        own.with(|shell, _, cx| match &shell.overlay {
+            Some(Overlay::Settings(page)) => {
+                let editor = page.read(cx).editor.clone().expect("the form is open");
+                editor.read(cx).fields.typed(cx)
+            }
+            _ => panic!("the settings are open"),
+        })
+    };
+    let open = |own: &mut Ui| {
+        own.command(Command::Settings);
+        own.keys("cmd-a");
+        own.text("hid level");
+        own.keys("down down enter");
+    };
+    for way in ["escape", "another row", "the cross", "hidden"] {
+        let mut own = with_keys("[[sources]]\nplugin = \"keys\"\n");
+        open(&mut own);
+        own.keys("down right down right right");
+        while !at_rules(&mut own) {
+            own.keys("tab");
+        }
+        own.shot("keys-before-leaving");
+        // From here on no time passes until the form is gone.
+        let window = own.window;
+        own.cx.simulate_keystrokes(window, "cmd-a");
+        own.cx.simulate_input(window, "hide is:letter");
+        let saved = |own: &Ui| own.host.config().plugins["keys"].clone();
+        assert!(saved(&own)["rules"].is_null(), "{way}: the text still waits");
+        let before = typed(&mut own);
+        match way {
+            "escape" => own.cx.simulate_keystrokes(window, "escape"),
+            "another row" => {
+                let scroll = gpui::ScrollEvent {
+                    position: gpui::point(px(900.), px(400.)),
+                    delta: gpui::ScrollDelta::Pixels(gpui::point(px(0.), px(4000.))),
+                    ..gpui::ScrollEvent::default()
+                };
+                own.cx.simulate_event(window, scroll);
+                own.image();
+                let at = gpui::point(px(900.), px(90.));
+                own.cx.simulate_click(window, at, gpui::Modifiers::default());
+            }
+            "the cross" => own.with(|shell, window, cx| shell.command(Command::Back, window, cx)),
+            _ => own.with(|shell, window, cx| shell.command(Command::Leave, window, cx)),
+        }
+        own.cx.run_until_parked();
+        let wanted = serde_json::json!({
+            "place": "bottom-right", "size": 150, "rules": ["hide is:letter"]
+        });
+        assert_eq!(saved(&own), wanted, "{way}");
+        if way == "hidden" {
+            own.show();
+        }
+        own.with(|shell, window, cx| {
+            shell.open_settings(Section::Look, window, cx);
+        });
+        open(&mut own);
+        assert_eq!(typed(&mut own), before, "{way}");
+    }
+    ui.fresh();
+}
+
+fn at_rules(own: &mut Ui) -> bool {
+    own.with(|shell, _, cx| match &shell.overlay {
+        Some(Overlay::Settings(page)) => {
+            let editor = page.read(cx).editor.as_ref().expect("the form is open").read(cx);
+            editor.fields.field().is_some_and(|field| field.plan.key == "rules")
+        }
+        _ => false,
+    })
 }
 
 /// The popup alone, on this color.

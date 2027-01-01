@@ -2,7 +2,7 @@
 //! actions, which can also be changed there.
 
 use super::{
-    settings::{Edit, Editor, EditorEvent, SettingsEvent, Spot},
+    settings::{Edit, Editor, EditorEvent, SettingsEvent, Shared, Spot},
     Overlay, Shell,
 };
 use crate::{
@@ -455,10 +455,10 @@ impl Shell {
     /// new one.
     fn edit_action(&mut self, id: Option<&str>, window: &mut Window, cx: &mut Context<Self>) {
         let edit = Edit::action(&self.host.config(), id);
-        let host = Arc::clone(&self.host);
+        let (host, known) = (Arc::clone(&self.host), Shared::clone(&self.known));
         let Some(acting) = self.menu().and_then(|menu| menu.acting.as_mut()) else { return };
         let (item, scroll) = (Some(Arc::clone(&acting.item)), acting.scroll.clone());
-        let editor = cx.new(|cx| Editor::new(host, edit, item, scroll, window, cx));
+        let editor = cx.new(|cx| Editor::new(host, known, edit, item, scroll, window, cx));
         // They stand in the footer of the dialog.
         editor.update(cx, |editor, _| editor.has_buttons = false);
         let events = cx.subscribe_in(&editor, window, Self::on_action_editor);

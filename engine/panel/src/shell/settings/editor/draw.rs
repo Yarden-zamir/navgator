@@ -1,6 +1,6 @@
 //! Draw the form with what its values lead to, and the buttons that end it.
 
-use super::{Edit, Editor, EditorEvent};
+use super::{Edit, Editor};
 use crate::{
     components::{glyph, problem_card, spinner, Button, Kind},
     shell::{
@@ -46,6 +46,10 @@ impl Render for Editor {
             // It is not the row around it that the user clicks.
             .on_click(|_, _, cx| cx.stop_propagation())
             .children(about)
+            .children((self.is_draft && self.has_unsaved(cx)).then(|| {
+                let text = "Not saved yet: these are your changes from before";
+                div().small(&ui).text_color(ui.palette.accent).child(text)
+            }))
             .children(fields)
             .children(self.problem.as_ref().map(|one| problem_card(one, None, None, &ui)))
             .children(self.has_buttons.then(|| self.buttons(&cx.entity(), cx)))
@@ -114,7 +118,7 @@ impl Editor {
         let at_once = matches!(self.edit, Edit::Plugin(_)) && verb.is_some();
         let (remove, close, save) = (editor.clone(), editor.clone(), editor.clone());
         let discard = editor.clone();
-        let discard = Button::of(Command::RemoveEntry, Kind::Plain)
+        let discard = Button::of(Command::Discard, Kind::Plain)
             .within(IN_FORMS)
             .icon(None)
             .label("Discard")
@@ -129,8 +133,8 @@ impl Editor {
             .on_click(move |_, _, cx| remove.update(cx, |editor, cx| editor.remove(cx)));
         let close = Button::of(Command::Back, Kind::Plain)
             .icon(None)
-            .label(if verb.is_some() { "Cancel" } else { "Done" })
-            .on_click(move |_, _, cx| close.update(cx, |_, cx| cx.emit(EditorEvent::Closed)));
+            .label(if verb.is_some() { "Close" } else { "Done" })
+            .on_click(move |_, _, cx| close.update(cx, |editor, cx| editor.close(cx)));
         let save = verb.map(|verb| {
             Button::of(Command::Confirm, Kind::Primary)
                 .within(self.fields.sends())
@@ -144,7 +148,7 @@ impl Editor {
             .flex_1()
             .gap(rems(0.5))
             .children(there.then_some(remove))
-            .children(at_once.then_some(discard))
+            .children(verb.is_some().then_some(discard))
             .child(div().flex_1())
             .children((!at_once).then_some(close))
             .children(save)
