@@ -1,13 +1,16 @@
 use super::*;
 use crate::{
-    dice::{cases, Dice},
+    dice::Dice,
     git::{
         fixture::{add, open, remove, repo, switch, work, Desk},
         kept::KEPT,
     },
 };
 use navgator_core::plugin::values;
-use std::collections::BTreeSet;
+use std::{
+    collections::BTreeSet,
+    sync::atomic::{AtomicUsize, Ordering},
+};
 
 const REEF: &str = "refs/heads/feat/reef";
 const PULL: &str = "refs/pull/7/head";
@@ -40,7 +43,7 @@ fn texts(desk: &Desk, common: &Path) -> BTreeSet<String> {
 /// Random work of people and agents, and every action of navgator in between.
 #[test]
 fn nothing_that_exists_only_here_is_ever_gone_without_a_yes() {
-    let removed = std::cell::Cell::new(0);
+    let removed = AtomicUsize::new(0);
     let play = |dice: &mut Dice| {
         let desk = Desk::new();
         let name = "acorn/tidepool";
@@ -65,12 +68,13 @@ fn nothing_that_exists_only_here_is_ever_gone_without_a_yes() {
                 ),
                 format!("git checkout -q --detach; save {mine}; git checkout -q -"),
                 format!("git update-index --skip-worktree file.txt; echo {mine} >file.txt"),
-                "git update-index --no-skip-worktree file.txt; git checkout -qf .; git clean -qfd"
-                    .into(),
-                "git reset -q --hard origin/main".into(),
             ];
+            // Often someone tidies up, or hardly anything could ever be removed.
+            let tidy = "git update-index --no-skip-worktree file.txt
+                git reset -q --hard origin/main; git clean -qfd";
+            let edit = if dice.roll(3) == 0 { tidy } else { dice.pick(&edit) };
             // A switch of the user can be refused, such as for a changed file.
-            desk.sh(&tree, &format!("{{ {}; }} || true", dice.pick(&edit)));
+            desk.sh(&tree, &format!("{{ {edit}; }} || true"));
             if dice.roll(3) == 0 {
                 let (to, from) = *dice.pick(&[(REEF, "main"), (PULL, PULL), (PULL, "main")]);
                 desk.push(
@@ -97,14 +101,23 @@ fn nothing_that_exists_only_here_is_ever_gone_without_a_yes() {
                     remove(&tree, &fix.values)
                 }),
             };
-            removed.set(removed.get() + usize::from(!tree.exists()));
+            removed.fetch_add(usize::from(!tree.exists()), Ordering::Relaxed);
             let after = texts(&desk, &common);
             let gone = before.difference(&after).filter(|text| **text != agreed);
             assert_eq!(gone.collect::<Vec<_>>(), [""; 0], "step {step}");
         }
     };
-    cases(5, play);
-    assert!(removed.get() > 1, "it also does what it is for: {}", removed.get());
+    // Each waits for git, so they go side by side.
+    thread::scope(|scope| {
+        let play = &play;
+        for seed in 1000..1006 {
+            thread::Builder::new()
+                .name(format!("history {seed}"))
+                .spawn_scoped(scope, move || play(&mut Dice::new(seed, 9)))
+                .expect("a thread");
+        }
+    });
+    assert!(removed.into_inner() > 3, "it also does what it is for");
 }
 
 fn open_at(repo: &Repo, tree: &Path) -> Checkout {
