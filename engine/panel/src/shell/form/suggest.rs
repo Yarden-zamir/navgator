@@ -93,5 +93,16 @@ mod tests {
         list.hear(new, vec![Suggestion::new("b")]);
         list.ask(1);
         assert_eq!(list.all.len(), 1, "no gap while the user types on");
+        // At both ends, the arrow is for the next field or for the one before.
+        for (by, took, picked) in [
+            (-1, false, None),
+            (1, true, Some(0)),
+            (1, false, None),
+            (1, true, Some(0)),
+            (-1, true, None),
+            (-1, false, None),
+        ] {
+            assert_eq!((list.step(by), list.picked), (took, picked));
+        }
     }
 }

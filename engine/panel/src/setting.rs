@@ -169,6 +169,7 @@ mod tests {
                 let text = with_value("", path, &value, &Product::BARE).expect("a known key");
                 let config = Config::parse(&text, &Product::BARE).expect("a known value");
                 assert_eq!((setting.now)(&config), value, "{path}");
+                assert_eq!(setting.is_on(&config), value.as_bool(), "{path}");
                 let on = setting.choices(&config).iter().position(|one| one.row.on);
                 assert!(value == false || on == Some(at), "{path}");
             }
