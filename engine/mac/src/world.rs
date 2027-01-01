@@ -55,10 +55,13 @@ pub struct Mac {
 impl Mac {
     /// `NAME_HOME` moves all files of a product into one folder, for tests and
     /// experiments.
+    pub fn own_home(product: &Product) -> String {
+        format!("{}_HOME", product.id.to_uppercase())
+    }
+
     pub fn new(product: &'static Product, first: First) -> Self {
         let home = PathBuf::from(env::var_os("HOME").unwrap_or_default());
-        let own = format!("{}_HOME", product.id.to_uppercase());
-        if let Some(all) = env::var_os(own).map(PathBuf::from) {
+        if let Some(all) = env::var_os(Self::own_home(product)).map(PathBuf::from) {
             return Self::at(
                 product,
                 first,

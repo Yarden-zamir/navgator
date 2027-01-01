@@ -14,6 +14,7 @@ use navgator_core::{
 };
 use navgator_mac::world::Mac;
 use std::{
+    ffi::OsStr,
     io::Write,
     os::unix::fs::OpenOptionsExt,
     path::{Path, PathBuf},
@@ -125,11 +126,37 @@ pub fn run(mac: Mac, start: fn(Arc<Mac>) -> Arc<Host>) -> ExitCode {
             return ExitCode::from(2);
         }
     };
+    let program = std::env::current_exe().and_then(|program| program.canonicalize());
+    let home = std::env::var_os(Mac::own_home(product));
+    if let Err(problem) = is_meant(product, program.ok().as_deref(), home.as_deref()) {
+        // Without a notification: nobody asked for this one.
+        return ended(product, Err(problem));
+    }
     let end = begin(mac, start, &args, request);
     if let Err(problem) = &end {
         alert(product, problem);
     }
     ended(product, end)
+}
+
+/// A build or a copy that a tool starts must not open the panel of the app that
+/// the user works with, or write into its files.
+fn is_meant(
+    product: &Product,
+    program: Option<&Path>,
+    home: Option<&OsStr>,
+) -> Result<(), Problem> {
+    if program.is_some_and(|program| bundle_of(program).is_some())
+        || home.is_some_and(|home| !home.is_empty())
+    {
+        return Ok(());
+    }
+    Err(Problem::new("This is not the installed app, so it leaves that one and its files alone")
+        .because(format!(
+            "Set {}=<folder> to try it with files of its own, or install it with {}.",
+            Mac::own_home(product),
+            product.install
+        )))
 }
 
 fn ended(product: &Product, end: Result<(), Problem>) -> ExitCode {
@@ -347,6 +374,24 @@ fn alert(product: &Product, problem: &Problem) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // spec: docs/specs/panel.md#16
+    #[test]
+    fn only_the_installed_app_or_one_with_its_own_files_starts() {
+        let (app, build) = ("/x/Reef.app/Contents/MacOS/reef-app", "/x/target/debug/reef-app");
+        for (program, home, starts) in [
+            (Some(app), None, true),
+            (Some(build), Some("/tmp/reef"), true),
+            (Some(build), None, false),
+            (Some(build), Some(""), false),
+            (Some("/tmp/reef-app"), None, false),
+            (None, None, false),
+        ] {
+            let end = is_meant(&Product::BARE, program.map(Path::new), home.map(OsStr::new));
+            assert_eq!(end.is_ok(), starts, "{program:?} {home:?}");
+            assert!(end.err().is_none_or(|why| why.to_string().contains("ENGINE_HOME=<folder>")));
+        }
+    }
 
     #[test]
     fn the_command_line_becomes_a_request() {

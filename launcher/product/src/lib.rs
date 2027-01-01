@@ -15,6 +15,7 @@ pub const PRODUCT: Product = Product {
     id: "navgator",
     bundle: "com.yarden-zamir.navgator",
     version: env!("CARGO_PKG_VERSION"),
+    install: "scripts/install-app.sh",
     about: "everything you can open, one key away",
     defaults: include_str!("default.toml"),
     presets: &[
