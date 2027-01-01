@@ -388,41 +388,63 @@ fn paint(palette: Palette, pose: Pose, place: Bounds<Pixels>, window: &mut Windo
 mod tests {
     use super::*;
 
-    /// Everything that can happen to them, in any order.
     #[test]
-    fn they_follow_the_user_and_rest_in_between() {
-        crate::dice::cases(300, |dice| {
-            let (mut mind, mut now, mut pokes) = (Mind::new(), 0., 0);
-            for _ in 0..60 {
-                let next = mind.next(now);
-                assert!(next > now, "no drawing for nothing");
-                let soon = now + 0.1 * (1 + dice.roll(20)) as f64;
-                now = if dice.coin() { soon } else { next };
-                if now - mind.poked >= SOON {
-                    pokes = 0;
-                }
-                match dice.roll(5) {
-                    0 => {
-                        mind.poke(now);
-                        pokes = (pokes + 1) % TOO_MANY;
-                        let want = if pokes == 0 { Mood::Dizzy } else { Mood::Wince };
-                        assert!([want, Mood::Dizzy].contains(&mind.mood(now)));
-                        assert_eq!(mind.mood(now + DIZZY), Mood::Curious);
-                    }
-                    1 => {
-                        let text = dice.text("ab", 2);
-                        let (lost, busy) = (dice.coin(), dice.coin());
-                        mind.see(Sight { at: (0., 1.), text, lost, busy }, now);
-                    }
-                    _ => {}
-                }
-                let (mouse, pose) = ([(0.3, 0.6); 2], mind.pose(now, [(0.3, 0.6); 2], false));
-                let (mood, idle) = (mind.mood(now), now - mind.stirred);
-                assert_eq!(mood == Mood::Curious, pose.pupils == mouse);
-                assert!(mood != Mood::Asleep || idle >= ASLEEP && pose.open == 1.);
-                assert!(mood != Mood::Calm || idle < DROWSY && !mind.sight.busy);
-                assert_eq!(mood == Mood::Reading, pose.open == 0., "they blink only with motion");
+    fn they_follow_the_user_and_doze_off() {
+        let see = |down: f32, text: &str, lost, busy| {
+            Some(Sight { at: (0., down), text: text.to_string(), lost, busy })
+        };
+        let (mouse, calm, glance) = ([(0.3, 0.6); 2], (0., 1.), (1., 0.));
+        let click = Mood::Wince;
+        let later = 4. + CURIOUS;
+        let mut mind = Mind::new();
+        mind.blink = 1000.;
+        // When, what they see or a click, how they feel, where they look, and how
+        // wide they are open with motion and without.
+        for (now, sees, mood, look, open) in [
+            (0., see(1., "", false, false), Mood::Calm, calm, [1., 1.]),
+            (1., see(1., "ti", false, false), Mood::Calm, glance, [1., 1.]),
+            (1. + GLANCE, None, Mood::Calm, calm, [1., 1.]),
+            (3., see(1., "tix", true, false), Mood::Lost, (1., -0.3), [1., 1.]),
+            (4., None, click, glance, [0.12, 0.12]),
+            (5., None, Mood::Curious, mouse[0], [1., 1.]),
+            (later, see(1., "", false, false), Mood::Calm, glance, [1., 1.]),
+            (later + DROWSY, None, Mood::Drowsy, calm, [0.4, 1.]),
+            (later + ASLEEP, None, Mood::Asleep, calm, [0., 1.]),
+            (later + ASLEEP, see(1., "", false, true), Mood::Reading, calm, [0.75, 0.]),
+            (later + ASLEEP, see(1., "", false, false), Mood::Asleep, calm, [0., 1.]),
+            (later + ASLEEP, see(-1., "", false, false), Mood::Calm, (0., -1.), [1., 1.]),
+        ] {
+            if mood == click {
+                mind.poke(now);
             }
-        });
+            sees.into_iter().for_each(|sight| mind.see(sight, now));
+            assert_eq!(mind.mood(now), mood, "{now}");
+            let [moving, still] = [true, false].map(|motion| mind.pose(now, mouse, motion));
+            let look = if mood == click { calm } else { look };
+            assert_eq!((still.pupils[0], [moving.open, still.open]), (look, open), "{now}");
+        }
+        for (apart, dizzy) in [(0.2, true), (1., false)] {
+            let mut mind = Mind::new();
+            for click in 1..=TOO_MANY {
+                let now = f64::from(click) * apart;
+                mind.poke(now);
+                assert_eq!(mind.mood(now) == Mood::Dizzy, dizzy && click == TOO_MANY);
+            }
+            assert_eq!(mind.mood(f64::from(TOO_MANY) * apart + DIZZY), Mood::Curious);
+        }
+    }
+
+    #[test]
+    fn they_blink_now_and_then_and_rest_in_between() {
+        let (mut mind, mut now, mut blinks, mut wakes) = (Mind::new(), 0., 0, 0);
+        while now < 50. {
+            let next = mind.next(now);
+            assert!(next > now);
+            now = next;
+            wakes += 1;
+            blinks += u32::from(mind.pose(now, [(0., 0.); 2], true).open == 0.);
+            assert_eq!(mind.pose(now, [(0., 0.); 2], false).open, 1.);
+        }
+        assert!((6..20).contains(&blinks) && wakes <= 2 * blinks + 2, "{wakes} for {blinks}");
     }
 }

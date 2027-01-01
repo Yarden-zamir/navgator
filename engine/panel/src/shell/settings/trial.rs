@@ -146,3 +146,27 @@ impl Editor {
         }));
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_trial_tells_what_is_new() {
+        let item = |name: &str, kind: &str| Item::new(ItemId::new(name), kind, name);
+        let mut trial = Trial::new(BTreeSet::from([ItemId::new("reef")]));
+        let mut tree = item("main", "worktree");
+        tree.parent = Some(ItemId::new("tide"));
+        let first = vec![item("reef", "repo"), item("tide", "repo"), tree];
+        let more = vec![item("tide", "repo"), item("tide", "group")];
+        for (event, found, news) in [
+            (Event::Item(Vec::new()), "Looking", ""),
+            (Event::Item(first), "2 repos, 1 worktree so far", "2 new, such as tide"),
+            (Event::Item(more), "2 repos, 1 group, 1 worktree so far", "2 new, such as tide"),
+            (Event::Done(Ok(())), "2 repos, 1 group, 1 worktree", "2 new, such as tide"),
+        ] {
+            trial.hear(event);
+            assert_eq!((&*trial.found(), &*trial.news()), (found, news));
+        }
+    }
+}

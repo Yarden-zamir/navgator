@@ -466,9 +466,14 @@ mod tests {
             before: Value::Null,
         };
         let mut wide = field(Shape::Step { least: 0, most: 25, by: 10 }, json!(12));
-        for (by, want) in
-            [(1, json!(22)), (1, json!(25)), (-3, json!(0)), (-1, Value::Null), (1, json!(0))]
-        {
+        for (by, want) in [
+            (1, json!(22)),
+            (1, json!(25)),
+            (-3, json!(0)),
+            (-1, Value::Null),
+            (-1, Value::Null),
+            (1, json!(0)),
+        ] {
             wide.turn(by);
             assert_eq!(wide.value, want);
         }
@@ -478,6 +483,7 @@ mod tests {
         let all = ["a", "b", "c"].map(|name| (json!(name), name.into())).to_vec();
         let mut show = field(Shape::Many(all), json!(["c"]));
         show.flip(0);
-        assert_eq!(show.value, json!(["a", "c"]));
+        show.turn(1);
+        assert_eq!((show.value, show.at), (json!(["a", "c"]), 1));
     }
 }

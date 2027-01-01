@@ -115,3 +115,18 @@ impl Page {
         );
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_rule_says_what_it_does() {
+        let (hide, tags) = (Some(true), vec!["old".to_string()]);
+        let rule = Rule { hide, boost: Some(-2), tags, ..Rule::default() };
+        assert_eq!(effect(&rule), "Hide · Later in the list · Tag old");
+        assert_eq!(effect(&Rule::default()), "Changes nothing");
+        let found = Matches { count: 5, names: vec!["reef".to_string(), "tide".to_string()] };
+        assert_eq!(names(&found), "reef, tide and 3 more");
+    }
+}

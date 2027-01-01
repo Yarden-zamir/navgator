@@ -177,6 +177,9 @@ mod tests {
         item.path = Some("/c/tide".to_string());
         let all = insert("code {pa --new", "code {pa".len(), Some(&item));
         assert_eq!((&*all[0].value, &*all[0].about), ("code {path} --new", "/c/tide"));
+        item.facts = [("files", "x"), ("lang", "Rust")].map(|(a, b)| (a.into(), b.into())).into();
+        let names = insert("{", 1, Some(&item)).into_iter().map(|one| one.label);
+        assert_eq!(names.last().as_deref(), Some("{lang}"));
         assert!(insert("echo {path}", 11, Some(&item)).is_empty());
     }
 }
