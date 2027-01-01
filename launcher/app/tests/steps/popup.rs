@@ -241,7 +241,7 @@ pub fn keeps(ui: &mut Ui) {
         own.text("hid level");
         own.keys("down down enter");
     };
-    for way in ["escape", "another row", "the cross", "hidden"] {
+    for way in ["escape", "another row", "the cross", "hidden", "quit"] {
         let mut own = with_keys("[[sources]]\nplugin = \"keys\"\n");
         open(&mut own);
         own.keys("down right down right right");
@@ -249,7 +249,7 @@ pub fn keeps(ui: &mut Ui) {
             own.keys("tab");
         }
         own.shot("keys-before-leaving");
-        // From here on no time passes until the form is gone.
+        // No time passes until the form is out of sight.
         let window = own.window;
         own.cx.simulate_keystrokes(window, "cmd-a");
         own.cx.simulate_input(window, "hide is:letter");
@@ -270,13 +270,19 @@ pub fn keeps(ui: &mut Ui) {
                 own.cx.simulate_click(window, at, gpui::Modifiers::default());
             }
             "the cross" => own.with(|shell, window, cx| shell.command(Command::Back, window, cx)),
-            _ => own.with(|shell, window, cx| shell.command(Command::Leave, window, cx)),
+            "hidden" => own.with(|shell, window, cx| shell.command(Command::Leave, window, cx)),
+            _ => own.cx.update(gpui::App::shutdown),
         }
-        own.cx.run_until_parked();
+        if way != "quit" {
+            own.settle();
+        }
         let wanted = serde_json::json!({
             "place": "bottom-right", "size": 150, "rules": ["hide is:letter"]
         });
         assert_eq!(saved(&own), wanted, "{way}");
+        if way == "quit" {
+            break;
+        }
         if way == "hidden" {
             own.show();
         }

@@ -18,7 +18,7 @@ mod sources;
 mod spot;
 mod trial;
 
-pub use editor::{Edit, Editor, EditorEvent, ShowKeys};
+pub use editor::{Edit, Editor, EditorEvent};
 pub use keys::Took;
 pub use known::{Known, Shared};
 pub use parts::{Control, Part, Row};
@@ -26,7 +26,8 @@ pub use spot::Spot;
 
 use crate::later::Later;
 use gpui::{
-    prelude::*, App, Context, Entity, EventEmitter, FocusHandle, ScrollHandle, SharedString, Window,
+    prelude::*, App, Context, Entity, EventEmitter, FocusHandle, ScrollHandle, SharedString,
+    Subscription, Window,
 };
 use gpui_component::input::{InputEvent, InputState};
 use keymap::Recording;
@@ -123,6 +124,7 @@ pub struct Page {
     /// The part with the selected row.
     pub at: usize,
     pub editor: Option<Entity<Editor>>,
+    hears: Option<Subscription>,
     /// The row that the editor hangs below, with the entry as it was then.
     edited: Row,
     /// What the user can try an action on.
@@ -192,6 +194,7 @@ impl Page {
             shown: Arc::default(),
             at: 0,
             editor: None,
+            hears: None,
             edited: Row::default(),
             item: None,
             recording: None,
@@ -511,7 +514,7 @@ impl Page {
         spot.open(&self.host).into_iter().for_each(|event| cx.emit(event));
     }
 
-    /// Open what the selected row or the open form is about in its file.
+    /// Open what the selected row is about in its file.
     pub fn open_in_file(&mut self, cx: &mut Context<Self>) {
         match self.spot(cx) {
             Some(spot) => self.open_spot(&spot, cx),
@@ -519,13 +522,11 @@ impl Page {
         }
     }
 
-    /// Where the selected row or the open form stands.
+    /// Where the open form or the selected row stands.
     pub(super) fn spot(&self, cx: &App) -> Option<Spot> {
-        let row = self.row()?;
-        match self.editor.as_ref().map(|editor| &editor.read(cx).edit) {
-            Some(Edit::New(..) | Edit::NewPlugin | Edit::Lookup) => None,
-            Some(Edit::Plugin(id)) => Some(Spot::config(["plugins", id])),
-            _ => self.spot_of(row),
+        match &self.editor {
+            Some(editor) => editor.read(cx).edit.spot(&self.host),
+            None => self.spot_of(self.row()?),
         }
     }
 
@@ -545,9 +546,8 @@ impl Page {
         let about = self.brought(&edit);
         let host = Arc::clone(&self.host);
         let (item, scroll) = (self.item.clone(), self.scroll.clone());
-        let known = Shared::clone(&self.known);
         self.leave_editor(cx);
-        let editor = cx.new(|cx| Editor::new(host, known, edit, item, scroll, window, cx));
+        let editor = Editor::open(host, &self.known, edit, item, scroll, window, cx);
         let keys = match &editor.read(cx).edit {
             Edit::Plugin(id) => self.keys_of_plugins().remove(id).unwrap_or_default(),
             _ => Vec::new(),
@@ -556,7 +556,7 @@ impl Page {
             (editor.about, editor.keys) = (about, keys);
             editor.add_keys(window, cx);
         });
-        cx.subscribe_in(&editor, window, Self::on_editor).detach();
+        self.hears = Some(cx.subscribe_in(&editor, window, Self::on_editor));
         self.editor = Some(editor);
         self.scroll.scroll_to_item(self.at);
         cx.notify();
@@ -564,17 +564,10 @@ impl Page {
 
     /// Another row, another section or a key to record takes its place.
     pub(super) fn leave_editor(&mut self, cx: &mut Context<Self>) {
-        if self.keep_editor(cx) {
-            cx.emit(SettingsEvent::Say(editor::WAITS.to_string()));
+        if let Some(editor) = self.editor.take() {
+            let waits = editor.update(cx, |editor, cx| editor.leave(cx));
+            waits.into_iter().for_each(|event| cx.emit(event));
         }
-        self.editor = None;
-    }
-
-    /// Nobody may come back to the open form. `true` when something of it is not
-    /// saved.
-    pub fn keep_editor(&mut self, cx: &mut Context<Self>) -> bool {
-        let editor = self.editor.as_ref();
-        editor.is_some_and(|editor| editor.update(cx, |editor, cx| editor.leave(cx)))
     }
 
     fn on_editor(
@@ -595,8 +588,7 @@ impl Page {
             EditorEvent::Focus => {}
             EditorEvent::Tell(event) => cx.emit(event.clone()),
             EditorEvent::Sources => self.open(Section::Sources, window, cx),
-            EditorEvent::InFile => self.open_in_file(cx),
-            EditorEvent::Keys(show) => self.show_keys(show, window, cx),
+            EditorEvent::Keys(row) => self.show_keys(row.as_deref(), window, cx),
         }
         self.focus(window, cx);
     }

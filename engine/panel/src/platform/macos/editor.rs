@@ -46,7 +46,7 @@ fn choose(
             let args = before.iter().map(ToString::to_string).chain([at]);
             (app.join(program), args.collect())
         }
-        (None, Some(app)) => open(&["-a", &app.to_string_lossy(), path]),
+        (None, Some(_)) => open(&[path]),
         (None, None) => open(&["-t", path]),
     }
 }
@@ -63,7 +63,7 @@ mod tests {
         for (usual, here, says) in [
             (Some("/Apps/Boat.app"), vec![reef(), boat()], "/Apps/Boat.app/bin/boat -g /a.toml:7"),
             (Some("/Apps/TextEdit.app"), vec![reef()], "/Apps/Reef.app/bin/reef /a.toml:7"),
-            (Some("/Apps/Tide.app"), vec![reef()], "/usr/bin/open -a /Apps/Tide.app /a.toml"),
+            (Some("/Apps/Tide.app"), vec![reef()], "/usr/bin/open /a.toml"),
             (None, vec![], "/usr/bin/open -t /a.toml"),
         ] {
             let (program, args) = choose("/a.toml", Some(7), usual.map(Path::new), &here);
