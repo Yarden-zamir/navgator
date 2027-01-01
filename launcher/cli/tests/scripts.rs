@@ -516,14 +516,14 @@ fn hold(name: &str) -> String {
 #[test]
 fn one_build_goes_at_a_time_and_main_before_pull_requests() {
     // The third sleep lets the other one go, and waits until its lock is free.
-    let end = "touch \"$HOME/gone\"; /bin/sleep 0.5";
     for (held, who, says, sleeps) in [
         ("lock", PULL_REQUEST, "It builds another commit", 3),
         ("lock", MAIN, "It builds another commit", 3),
         ("first", PULL_REQUEST, "A check of main or a release goes first", 3),
         ("first", MAIN, "It starts after 0 minutes", 0),
     ] {
-        let desk = mac(end);
+        let free = format!("lockf -s -k -t 0 \"$HOME/Library/Caches/navgator-build/{held}\" true");
+        let desk = mac(&format!("touch \"$HOME/gone\"; until {free}; do /bin/sleep 0.05; done"));
         let (code, _, said) = mac_build(&desk, &format!("{} {who}", hold(held)));
         desk.ok("touch gone");
         assert_eq!(code, 9, "{held} {who}: {said}");
