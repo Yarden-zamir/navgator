@@ -110,6 +110,19 @@ impl Host {
         }
     }
 
+    /// Whether a plugin takes these settings. It has them then, so write them.
+    /// When it does not, it goes back to those of the config.
+    pub fn try_settings(&self, plugin: &str, settings: &Value) -> Result<(), Problem> {
+        let plugins = self.every_plugin();
+        let Some(found) = plugins.iter().find(|(info, _)| info.id == plugin) else { return Ok(()) };
+        let own = own_settings(&found.0, settings.clone());
+        let result = own.and_then(|(_, own)| found.1.configure(&own));
+        if result.is_err() {
+            self.configure(&self.config(), std::slice::from_ref(found));
+        }
+        result
+    }
+
     /// Show what the popup of a plugin would be with these settings. They stay
     /// unsaved.
     pub fn sample(&self, plugin: &str, settings: &Value) {

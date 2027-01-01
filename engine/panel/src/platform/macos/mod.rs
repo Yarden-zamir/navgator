@@ -1,5 +1,6 @@
 //! The panel of macOS and what belongs to it.
 
+mod editor;
 mod effects;
 mod hotkey;
 mod input;

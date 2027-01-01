@@ -50,7 +50,7 @@ pub trait Filled: Sized + 'static {
         if let Some(fields) = self.fields() {
             let one = fields.suggestions.all.get(at);
             if let Some(value) = one.map(|one| one.value.clone()) {
-                fields.take(&value, window, cx);
+                fields.accept(&value, window, cx);
             }
         }
         self.ask(true, window, cx);

@@ -16,7 +16,7 @@ use navgator_demo::{Demo, Memory, NOW};
 use navgator_panel::{
     platform::asked_hotkey,
     shell::{
-        settings::{Control, Editor, Row},
+        settings::{Control, Editor, Row, Spot},
         Overlay, Page, Section,
     },
     ui::Ui as Look,
@@ -25,6 +25,7 @@ use serde_json::{json, Value};
 use std::{
     ops::{Deref, DerefMut},
     sync::{Arc, Mutex},
+    time::Duration,
 };
 
 const CONFIG: &str = r#"# Mine
@@ -95,7 +96,8 @@ impl Plugin for Harbor {
                     "run": {
                         "type": "array", "items": { "type": "string" },
                         "command": true, "description": "Such as tow {boat}"
-                    }
+                    },
+                    "crew": { "type": "integer", "minimum": 1, "maximum": 9 }
                 },
                 "definitions": { "Berth": { "oneOf": [
                     { "description": "At the shore.", "enum": ["pier"] },
@@ -103,6 +105,16 @@ impl Plugin for Harbor {
                 ] } }
             })),
             ..Info::default()
+        }
+    }
+
+    fn configure(&self, settings: &Value) -> Result<(), Problem> {
+        let first = settings["first"].as_array().into_iter().flatten();
+        let sunk = first.filter_map(Value::as_str).any(|boat| boat == "wreck");
+        if sunk {
+            Err(Problem::new("The wreck cannot come first"))
+        } else {
+            Ok(())
         }
     }
 
@@ -793,7 +805,7 @@ pub fn theme_files(_: &mut Ui) {
 /// This file, and nothing else, opened in the editor of the user.
 fn assert_opens(page: &mut Settings, file: &str) {
     let opened = page.effects();
-    let fits = matches!(&opened[..], [Effect::Launch { args, .. }] if args[1].ends_with(file));
+    let fits = matches!(&opened[..], [Effect::Edit { path, .. }] if path.ends_with(file));
     assert!(fits, "{opened:?}");
 }
 
@@ -803,24 +815,57 @@ pub fn plugins(_: &mut Ui) {
     let harbor = page.row("plugin:harbor").expect("it is there");
     assert_eq!(harbor.value, "1 source · 2 previews · 1 action");
     page.shot("settings-plugins");
+    let set = |page: &Settings| page.config().plugins.get("harbor").cloned().unwrap_or_default();
     page.go("plugin:harbor", "enter");
-    page.text("gull, \"a, b\"");
-    page.keys("tab space");
     page.shot("settings-plugin");
+    page.keys("cmd-alt-z");
+    assert!(page.edits(), "nothing to discard, and nothing to remove");
+    // A text is saved when the user rests, and a choice at once.
+    page.text("gull, \"a, b\"");
+    page.wait(Duration::from_millis(700));
+    assert_eq!(set(&page), json!({ "first": ["gull", "a, b"] }));
+    page.keys("tab space");
+    assert_eq!(set(&page)["quiet"], true);
+    page.shot("settings-plugin-changed");
+    // What does not fit is not saved, and the field says why.
+    for (key, text, why) in [("crew", "12", "The most is 9"), ("first", "wreck", "cannot come")] {
+        page.field(key);
+        page.keys("cmd-a");
+        page.text(text);
+        page.keys("tab");
+        assert!(page.form(|form| form.fields.wrong.iter().any(|(_, text)| text.contains(why))));
+    }
+    page.shot("settings-plugin-wrong");
+    assert_eq!(set(&page), json!({ "first": ["gull", "a, b"], "quiet": true }));
     page.keys("enter");
-    let set = |page: &Settings| page.config().plugins.get("harbor").cloned();
-    assert_eq!(set(&page), Some(json!({ "first": ["gull", "a, b"], "quiet": true })));
-    page.keys("enter");
+    assert!(page.edits(), "the form stays for what is wrong");
+    // Discard is one change more, which can be undone too.
+    page.keys("cmd-alt-z");
+    assert_eq!(page.file(), CONFIG);
+    assert_eq!(page.form(|form| form.fields.wrong.len()), 0);
+    page.keys("enter cmd-z");
+    assert_eq!(set(&page)["quiet"], true);
+    page.keys("cmd-z");
+    assert_eq!(set(&page), json!({ "first": ["gull", "a, b"] }), "each change is a step");
+
+    page.go("plugin:harbor", "enter");
     page.field("berth");
     page.keys("right");
     page.fill("run", "tow --rope '3 m' {boat}");
     page.shot("settings-plugin-command");
-    page.keys("enter");
-    let harbor = set(&page).expect("it has settings");
+    // Also the last text, before the user rests.
+    page.keys("escape");
+    let harbor = set(&page);
     assert_eq!(harbor["berth"], "buoy", "a choice, also behind a reference");
     assert_eq!(harbor["run"], json!(["tow", "--rope", "3 m", "{boat}"]));
-    page.keys("enter cmd-a backspace tab space tab left tab cmd-a backspace enter");
-    assert_eq!(page.file(), CONFIG, "nothing is left behind");
+    // Another program changes it while the form is open. Discard leaves that.
+    page.keys("enter");
+    page.field("quiet");
+    page.keys("space");
+    let theirs = page.file().replace("berth = \"buoy\"", "berth = \"pier\"");
+    page.saved_elsewhere(&theirs, true);
+    page.keys("cmd-alt-z enter");
+    assert_eq!((&set(&page)["berth"], &set(&page)["quiet"]), (&json!("pier"), &Value::Null));
 
     page.go("add:plugin", "enter");
     page.text("Tide table");
@@ -832,6 +877,206 @@ pub fn plugins(_: &mut Ui) {
     page.text("tide-table");
     page.keys("enter");
     assert!(page.edits(), "there is one with this name");
+}
+
+/// Every form that keeps "Add" or "Save".
+pub fn drafts(_: &mut Ui) {
+    let config =
+        format!("{CONFIG}\n[[previews]]\nid = \"log\"\ntitle = \"Log\"\nrun = [\"log\"]\n");
+    let saved = |page: &Settings| page.file();
+    for (section, row, field) in [
+        (Section::Sources, "add:harbor", "path"),
+        (Section::Sources, "source:1", "path"),
+        (Section::Rules, "add:rule", "when"),
+        (Section::Rules, "rule:0", "tags"),
+        (Section::Actions, "add:action", "run"),
+        (Section::Actions, "action:0", "label"),
+        (Section::Previews, "add:preview", "title"),
+        (Section::Previews, "preview:0", "title"),
+        (Section::Plugins, "add:plugin", "id"),
+        (Section::App, "app.terminal", "terminal"),
+    ] {
+        let mut page = with(&config, section);
+        page.go(row, "enter");
+        let typed = |page: &mut Settings| {
+            page.update(|page, _, cx| {
+                page.editor.as_ref().expect("a form").read(cx).fields.typed(cx)
+            })
+        };
+        let first = typed(&mut page);
+        page.field(field);
+        page.keys("cmd-a");
+        page.text("reef");
+        let changed = typed(&mut page);
+        // It waits after Esc, in another section and with the page closed.
+        for way in ["escape", "section", "close"] {
+            match way {
+                "escape" => page.keys("escape"),
+                "section" => page.open(Section::Look),
+                _ => page.command(Command::Back),
+            }
+            assert!(way == "close" || page.toast().contains("Not saved yet"), "{row}, {way}");
+            page.open(section);
+            page.go(row, "enter");
+            assert_eq!(typed(&mut page), changed, "{row}, {way}");
+        }
+        if row == "action:0" {
+            page.shot("settings-draft");
+        }
+        assert_eq!(saved(&page), config, "{row}: nothing is saved");
+        page.keys("cmd-alt-z");
+        assert_eq!(typed(&mut page), first, "{row}");
+        page.keys("escape enter");
+        assert_eq!(typed(&mut page), first, "{row}: what is discarded is gone");
+    }
+    // What is saved is no draft, and the keys of an action wait too.
+    let mut page = at(Section::Actions);
+    page.go("action:0", "enter");
+    page.field("#keys");
+    page.keys("enter cmd-u escape enter");
+    page.field("#keys");
+    page.keys("cmd-enter");
+    page.field("label");
+    page.keys("enter");
+    assert_eq!(page.bound(), ["cmd+j tests", "cmd+u tests"]);
+    page.keys("enter");
+    assert!(!page.update(|page, _, cx| {
+        page.hinted(cx).iter().any(|(command, _)| *command == Command::Discard)
+    }));
+}
+
+pub fn in_its_file(_: &mut Ui) {
+    let more = "\n[shortcuts]\n\"alt+h\" = \"lang:rust\"\n\n[look]\nmode = \"dark\"\n\n\
+                [plugins.harbor]\nquiet = true\n\n[[preview.layouts]]\nwhen = \"is:worktree\"\n";
+    let text = format!("{CONFIG}{more}").replace("when = \"lang:rust\"\n", "");
+    let mut page = with(&text, Section::Look);
+    let opened = |page: &mut Settings| match &page.effects()[..] {
+        [Effect::Edit { path, line }] => {
+            let name = path.rsplit('/').next().unwrap_or_default();
+            format!("{name}:{}", line.map_or("", |line| text.lines().nth(line - 1).unwrap_or("?")))
+        }
+        other => panic!("{other:?}"),
+    };
+    for (section, row, at) in [
+        (Section::Look, "look.mode", "config.toml:mode = \"dark\""),
+        (Section::Sources, "source:1", "config.toml:[[sources]]"),
+        (Section::Rules, "rule:0", "config.toml:[[rules]]"),
+        (Section::Actions, "action:0", "config.toml:[[actions]]"),
+        (Section::Previews, "layout:0", "config.toml:[[preview.layouts]]"),
+        (Section::Plugins, "plugin:harbor", "config.toml:[plugins.harbor]"),
+        (Section::Plugins, "plugin:raft", "plugin.toml:"),
+        (Section::Keys, "yours:key:action/tests", "config.toml:\"cmd+j\" = \"tests\""),
+        (Section::Keys, "shortcut:alt+h", "config.toml:\"alt+h\" = \"lang:rust\""),
+        // These have their default.
+        (Section::App, "app.hotkey", "config.toml:"),
+        (Section::List, "views", "config.toml:"),
+    ] {
+        page.open(section);
+        page.go(row, "cmd-o");
+        assert_eq!(opened(&mut page), at, "{row}");
+    }
+    let said = page.toast();
+    assert_eq!(said, "views is not in the config file, so it has its default");
+    page.shot("settings-in-its-file");
+    // In a form too, and not for what no file says.
+    page.open(Section::Plugins);
+    page.go("plugin:harbor", "enter cmd-o");
+    assert_eq!(opened(&mut page), "config.toml:[plugins.harbor]");
+    page.keys("escape");
+    page.go("add:plugin", "cmd-o");
+    assert!(page.effects().is_empty());
+    page.open(Section::App);
+    page.go("app.cache", "cmd-o");
+    assert!(page.effects().is_empty());
+    // Each row that could, has its place in the config.
+    let schema = Config::json_schema();
+    for section in Section::ALL {
+        page.open(section);
+        page.keys("cmd-shift-right");
+        let rows = page.update(|page, _, _| {
+            page.parts.iter().filter_map(|part| part.row().cloned()).collect::<Vec<_>>()
+        });
+        for row in rows {
+            if let Some(Spot::Config(path)) = page.update(|page, _, _| page.spot_of(&row)) {
+                let known = path.first().is_none_or(|part| !schema["properties"][part].is_null());
+                assert!(known, "{} is in no part of the config", row.key);
+            }
+        }
+    }
+    // The menu of all actions: one of the user, a built-in one, one of a folder.
+    page.keys("escape cmd-k cmd-o");
+    assert_eq!(opened(&mut page), "config.toml:[[actions]]");
+    page.shot("actions-in-its-file");
+    page.keys("down cmd-o");
+    assert!(page.effects().is_empty() && page.toast().contains("built in"), "{}", page.toast());
+    page.keys("down cmd-o");
+    assert_eq!(opened(&mut page), "plugin.toml:");
+}
+
+pub fn keys_of_a_plugin(_: &mut Ui) {
+    let more = "\"cmd+h\" = \"horn\"\n\n[shortcuts]\n\"force-click\" = \"in:harbor\"\n\
+                \"alt+h\" = { run = \"harbor:horn\", on = \"boat:x\" }\n\"alt+t\" = \"lang:rust\"\n";
+    let keys = |page: &mut Settings| {
+        page.form(|form| {
+            let all = form.fields.all.iter().filter(|field| field.plan.key.starts_with("#key-"));
+            let all = all.map(|field| format!("{}: {}", field.plan.label, field.plan.hint));
+            all.collect::<Vec<_>>()
+        })
+    };
+    for off in ["", "off = [\"harbor\"]\n"] {
+        let mut page = with(&format!("{off}{CONFIG}{more}"), Section::Plugins);
+        page.go("plugin:harbor", "enter");
+        page.field("#key-0");
+        page.shot(if off.is_empty() { "settings-plugin-keys" } else { "settings-plugin-keys-off" });
+        let wanted = [
+            "⌘H: Sound the horn, in the panel",
+            "⌥H: Sound the horn: boat:x, in every app",
+            "force click: Search in:harbor, in every app",
+            "Add a key…: For an action of this plugin (in [keys])",
+        ];
+        let count = if off.is_empty() { 4 } else { 3 };
+        assert_eq!(keys(&mut page), wanted[..count], "a plugin that is off gets no new key");
+        // Enter leads to the row of the key, where it can change and go.
+        page.keys("enter");
+        assert_eq!(
+            (page.section(), page.selected()),
+            (Section::Keys, "yours:key:action/horn".into())
+        );
+        page.keys("escape");
+        assert_eq!((page.section(), page.selected()), (Section::Plugins, "plugin:harbor".into()));
+        page.open(Section::Keys);
+        page.text("keys harbor");
+        let rows = page.rows();
+        for key in ["key:action/horn", "shortcut:force-click", "shortcut:alt+h"] {
+            assert!(rows.iter().any(|row| row == key), "{key} is not in {rows:?}");
+        }
+        assert!(!rows.iter().any(|row| row == "shortcut:alt+t"), "{rows:?}");
+    }
+    let mut page = at(Section::Plugins);
+    page.go("plugin:harbor", "enter");
+    page.field("#key-0");
+    page.keys("enter");
+    assert_eq!(page.rows(), ["key:action/horn"], "what can get one");
+    page.shot("settings-plugin-add-key");
+    page.keys("enter cmd-h");
+    assert_eq!(page.bound(), ["cmd+h horn", "cmd+j tests"]);
+    page.keys("escape");
+    assert_eq!(page.selected(), "plugin:harbor", "back where it began");
+
+    // Tab goes to each field and round, and each one is in sight.
+    let mut page = sized(CONFIG, 1000., 460.);
+    page.open(Section::Plugins);
+    page.go("plugin:harbor", "enter");
+    let count = page.form(|form| form.fields.all.len());
+    for at in (1..count).chain([0]) {
+        page.keys("tab");
+        assert_eq!(page.form(|form| form.fields.active), at);
+        page.shot(&format!("settings-plugin-tab-{at}"));
+    }
+    page.keys("up");
+    assert_eq!(page.form(|form| form.fields.active), count - 1);
+    page.keys("escape");
+    assert_eq!(page.selected(), "plugin:harbor");
 }
 
 pub fn app(_: &mut Ui) {
@@ -1111,16 +1356,18 @@ pub fn by_keyboard(_: &mut Ui) {
     let about = page.form(|form| form.about.clone());
     assert_eq!(about[0], ("Settings", "This plugin has none".to_string()));
     let hints = page.update(|page, _, cx| page.hinted(cx));
-    assert_eq!(hints, [(Command::Back, "Done".into())], "there is nothing to save");
+    assert_eq!(hints[0], (Command::Confirm, "Show it".into()), "only a new key is left to add");
     page.shot("settings-configure-nothing");
-    page.keys("enter");
+    page.keys("escape");
     assert!(!page.edits());
     // The arrows go around, and a letter goes on with the search.
     page.open(Section::Look);
     page.go("look.theme", "cmd-k");
     assert_eq!(page.picked(), "Copy as a new theme");
     page.keys("right");
-    assert_eq!(page.picked(), "Copy as a new theme", "there is only one");
+    assert_eq!(page.picked(), "Open in its file");
+    page.keys("right");
+    assert_eq!(page.picked(), "Copy as a new theme", "and round at the end");
     page.keys("d");
     assert!(page.picked().is_empty() && page.update(|page, _, _| page.searches()));
 
@@ -1342,17 +1589,17 @@ pub fn hints_of_a_form(_: &mut Ui) {
     let mut page = at(Section::Sources);
     page.go("add:harbor", "enter");
     page.text("doc");
-    assert_eq!(hints(&mut page), "Save, Next field, Cancel");
+    assert_eq!(hints(&mut page), "Save, Next field, Discard, Close");
     page.keys("down");
     assert_eq!(hints(&mut page), "Take it, Back to the text");
     page.shot("settings-hint-suggestion");
     page.keys("enter");
-    assert_eq!(hints(&mut page), "Save, Next field, Cancel");
+    assert_eq!(hints(&mut page), "Save, Next field, Discard, Close");
     page.keys("escape");
     page.open(Section::Actions);
     page.go("action:0", "enter");
     page.field("#keys");
-    assert_eq!(hints(&mut page), "Record a key, Next field, Cancel");
+    assert_eq!(hints(&mut page), "Record a key, Next field, Close, In its file");
     page.keys("enter");
     assert_eq!(hints(&mut page), "Stop", "each key is recorded");
 }

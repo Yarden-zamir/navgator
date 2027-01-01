@@ -10,10 +10,12 @@ use navgator_core::{
     config::FILE,
     host::Host,
     item::ItemId,
+    plugin::Plugin,
     popup::{Ask, Named, Place as At, Popup, Style},
     world::Place,
 };
 use navgator_panel::popup::{Area, Band, PopupView};
+use navgator_panel::shell::{Overlay, Section};
 use std::{
     cell::Cell,
     rc::Rc,
@@ -142,9 +144,12 @@ pub fn comes_and_goes(ui: &mut Ui) {
 
 /// The app with the real plugin, which nobody told to listen.
 fn with_keys(config: &str) -> Ui {
+    with(Arc::new(navgator_plugins::keys::Keys::default()), config)
+}
+
+fn with(plugin: Arc<dyn Plugin>, config: &str) -> Ui {
     let world = navgator_demo::Memory::new(|job| job()).with(Place::Config, FILE, config);
-    let host =
-        Host::start(Arc::new(world), vec![Arc::new(navgator_plugins::keys::Keys::default())]);
+    let host = Host::start(Arc::new(world), vec![plugin]);
     Ui::on(host, demo::Handle::default(), PAGE)
 }
 
@@ -191,7 +196,7 @@ pub fn speed() {
     report("a popup", times);
 }
 
-/// The settings of the keys show what each change does, before it is saved.
+/// The settings of the keys show what each change does.
 pub fn tries(ui: &mut Ui) {
     let config =
         "[look]\ntheme = \"neo-brutalism\"\nmode = \"dark\"\n[[sources]]\nplugin = \"keys\"\n";
@@ -215,10 +220,16 @@ pub fn tries(ui: &mut Ui) {
     assert_eq!(tried().most, 7);
     // Any key counts as a value, also those that do something in a form.
     own.keys(&["down"; 8].join(" "));
-    own.keys("enter escape enter cmd-k enter tab backspace down down");
+    own.keys("enter");
+    own.shot("keys-form-records");
+    own.keys("escape enter cmd-k enter tab backspace");
+    own.shot("keys-form-recorded");
+    own.keys("down down");
     own.text("calculat");
     own.shot("keys-form-apps");
     own.keys("enter");
+    let now = host.config().plugins["keys"]["not_in"].clone();
+    assert_eq!(now, serde_json::json!(["Calculator"]), "it is no text that waits for an end");
     own.shot("keys-form-lists");
     own.keys("tab tab right");
     assert_eq!(tried().place, At::BottomRight);
@@ -227,13 +238,81 @@ pub fn tries(ui: &mut Ui) {
     own.keys("down right right");
     assert_eq!(tried().offset, Some(10));
     own.shot("keys-form-changed");
-    assert!(!host.config().plugins.contains_key("keys"), "nothing is saved yet");
-    own.keys("enter");
     let saved = serde_json::json!({
         "shortcuts": false, "never": ["escape", "cmd+k"], "not_in": ["Calculator"],
         "place": "bottom-right", "size": 150, "offset": 10
     });
     assert_eq!(host.config().plugins["keys"], saved);
+    own.keys("cmd-alt-z");
+    assert!(!host.config().plugins.contains_key("keys"), "all of it goes back");
+    // What only looked for an app is no value, so nothing of it stays.
+    own.keys("shift-tab shift-tab shift-tab shift-tab");
+    own.text("calculat");
+    own.keys("escape escape");
+    assert_eq!((own.toast().as_str(), host.config().plugins.get("keys")), ("", None));
+    ui.fresh();
+}
+
+/// However the form goes, all that was changed is in the file and in the form
+/// the next time, also the text that nobody waited for.
+pub fn keeps(ui: &mut Ui) {
+    let typed = |own: &mut Ui| {
+        own.with(|shell, _, cx| match &shell.overlay {
+            Some(Overlay::Settings(page)) => {
+                let editor = page.read(cx).editor.clone().expect("the form is open");
+                editor.read(cx).fields.typed(cx)
+            }
+            _ => panic!("the settings are open"),
+        })
+    };
+    let open = |own: &mut Ui| {
+        own.command(Command::Settings);
+        own.keys("cmd-a");
+        own.text("urandom");
+        own.keys("down down enter");
+    };
+    for way in ["escape", "another row", "the cross", "hidden"] {
+        let generator = Arc::new(navgator_plugins::tools::generator::Generator::default());
+        let mut own = with(generator, "[[sources]]\nplugin = \"generator\"\n");
+        open(&mut own);
+        own.text("30");
+        own.keys("tab");
+        own.shot("keys-before-leaving");
+        // From here on no time passes until the form is gone.
+        let window = own.window;
+        own.cx.simulate_keystrokes(window, "cmd-a");
+        own.cx.simulate_input(window, "!?");
+        let saved = |own: &Ui| own.host.config().plugins["generator"].clone();
+        assert!(saved(&own)["signs"].is_null(), "{way}: the text still waits");
+        let before = typed(&mut own);
+        match way {
+            "escape" => own.cx.simulate_keystrokes(window, "escape"),
+            "another row" => {
+                let scroll = gpui::ScrollEvent {
+                    position: gpui::point(px(900.), px(400.)),
+                    delta: gpui::ScrollDelta::Pixels(gpui::point(px(0.), px(4000.))),
+                    ..gpui::ScrollEvent::default()
+                };
+                own.cx.simulate_event(window, scroll);
+                own.image();
+                let at = gpui::point(px(900.), px(90.));
+                own.cx.simulate_click(window, at, gpui::Modifiers::default());
+            }
+            "the cross" => own.with(|shell, window, cx| shell.command(Command::Back, window, cx)),
+            _ => own.with(|shell, window, cx| shell.command(Command::Leave, window, cx)),
+        }
+        own.cx.run_until_parked();
+        let wanted = serde_json::json!({ "length": 30, "signs": "!?" });
+        assert_eq!(saved(&own), wanted, "{way}");
+        if way == "hidden" {
+            own.show();
+        }
+        own.with(|shell, window, cx| {
+            shell.open_settings(Section::Look, window, cx);
+        });
+        open(&mut own);
+        assert_eq!(typed(&mut own), before, "{way}");
+    }
     ui.fresh();
 }
 

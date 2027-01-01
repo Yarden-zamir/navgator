@@ -1,6 +1,10 @@
 //! What each command does.
 
-use super::{menu::is_about_items, settings, Menu, Overlay, PaneId, Section, Shell};
+use super::{
+    menu::is_about_items,
+    settings::{SettingsEvent, Spot},
+    Menu, Overlay, PaneId, Section, Shell,
+};
 use crate::{
     choice::Pick,
     list::{EditKind, Line},
@@ -10,7 +14,6 @@ use crate::{
 use gpui::{Context, Window};
 use navgator_core::{
     command::Command,
-    config::FILE,
     flow::Job,
     item::kind,
     plugin::{Action, Effect},
@@ -112,6 +115,11 @@ impl Shell {
             Command::Settings => self.open_settings(Section::Look, window, cx),
             Command::Sources => self.open_settings(Section::Sources, window, cx),
             Command::OpenConfig => self.open_config(cx),
+            Command::OpenInFile => {
+                if let Some(page) = self.settings() {
+                    page.update(cx, |page, cx| page.open_in_file(cx));
+                }
+            }
             Command::Undo | Command::Redo => {
                 if let Some(page) = self.settings() {
                     page.update(cx, |page, cx| page.step(command == Command::Redo, cx));
@@ -286,9 +294,16 @@ impl Shell {
     /// once.
     fn open_config(&mut self, cx: &mut Context<Self>) {
         if self.check(self.host.ensure_config(), cx) {
-            match settings::open_effect(&self.host, FILE) {
-                Some(effect) => self.perform(effect, cx),
-                None => self.say("There are no files here", cx),
+            self.open_spot(&Spot::config([]), cx);
+        }
+    }
+
+    pub(super) fn open_spot(&mut self, spot: &Spot, cx: &mut Context<Self>) {
+        for event in spot.open(&self.host) {
+            match event {
+                SettingsEvent::Do(effect) => self.perform(effect, cx),
+                SettingsEvent::Say(text) => self.say(text, cx),
+                SettingsEvent::Go(_) => {}
             }
         }
     }

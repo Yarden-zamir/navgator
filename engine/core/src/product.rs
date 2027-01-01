@@ -26,7 +26,13 @@ pub struct Product {
     pub takes: &'static str,
     /// The same behind the name of a field that wants something else first.
     pub pastes: &'static str,
+    /// Editors that open a file at a line, the best first.
+    pub editors: &'static [Editor],
 }
+
+/// The bundle id of an editor, the program inside that takes `file:line`, and
+/// what that wants before it.
+pub type Editor = (&'static str, &'static str, &'static [&'static str]);
 
 impl Product {
     /// The engine alone: no sources, no rules and no presets.
@@ -41,5 +47,6 @@ impl Product {
         ideas: &[],
         takes: "a name or an address",
         pastes: "an address",
+        editors: &[],
     };
 }

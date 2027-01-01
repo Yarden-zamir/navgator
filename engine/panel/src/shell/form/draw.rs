@@ -9,8 +9,8 @@ use super::{
 };
 use crate::{
     components::{
-        field as frame, glyph, held, held_key, icon, problem_card, row, segments, spinner, stepper,
-        switch, tip, Button, Dialog, Field as Frame, Kind,
+        field as frame, glyph, held, held_key, icon, keycap, problem_card, row, segments, spinner,
+        stepper, switch, tip, Button, Dialog, Field as Frame, Kind,
     },
     shell::{cards::leave, Shell},
     theme::Shapes,
@@ -21,7 +21,7 @@ use gpui::{
     Stateful,
 };
 use navgator_core::{
-    command::{Chord, Command},
+    command::{Chord, Command, Mods},
     config,
 };
 
@@ -119,6 +119,14 @@ fn one(fields: &Fields, at: usize, hear: &Hear, ui: &Ui, cx: &App) -> AnyElement
         (Shape::Keys | Shape::Pressed, _) => keys(fields, at, hear, ui).into_any_element(),
         (Shape::Press, _) => return press(own, at, active, hear, ui).into_any_element(),
         _ => div().into_any_element(),
+    };
+    // A text field has its own frame, and the keys and the chips show where they
+    // are.
+    let control = match own.plan.shape {
+        Shape::One(_) | Shape::Step { .. } => {
+            div().flex().child(focused(control, active, ui)).into_any_element()
+        }
+        _ => control,
     };
     let taken = match &fields.asks {
         Some(Ask::Taken(taken)) if active && own.plan.shape == Shape::Keys => Some(taken),
@@ -257,7 +265,34 @@ fn keys(fields: &Fields, at: usize, hear: &Hear, ui: &Ui) -> Div {
         let drop = (id.into(), hear.on(Did::Drop(at, index)));
         held_key(&chord, Some(drop), ui)
     };
-    let record = if active && fields.asks == Some(Ask::Press) {
+    let pressed = fields.all[at].plan.shape == Shape::Pressed;
+    let waits = active && fields.asks == Some(Ask::Press);
+    let words = |text: &'static str| div().quiet(ui).child(text);
+    // Every key is a value here, so none of them can be the way out.
+    let help = match fields.all[at].value.as_array() {
+        _ if !pressed || !active => None,
+        _ if waits => {
+            let stop = Button::new(format!("stop-key-{at}"), "Stop", Kind::Plain);
+            let stop = stop.on_click(hear.on(Did::Press(at)));
+            Some(
+                div()
+                    .across(0.5)
+                    .child(stop)
+                    .child(words("One key, also Esc, and it stops by itself")),
+            )
+        }
+        Some(all) if !all.is_empty() => {
+            let back = Chord { mods: Mods::default(), key: "backspace".to_string() };
+            Some(
+                div()
+                    .across(0.3)
+                    .child(keycap(&back, false, ui))
+                    .child(words("takes the last one out")),
+            )
+        }
+        _ => None,
+    };
+    let record = if waits {
         recorder::waiting(ui).into_any_element()
     } else {
         let record = Button::new(format!("record-key-{at}"), "Record a key", Kind::Plain);
@@ -269,6 +304,7 @@ fn keys(fields: &Fields, at: usize, hear: &Hear, ui: &Ui) -> Div {
         .flex_wrap()
         .children(chords.enumerate().map(cap))
         .child(focused(record, active, ui))
+        .children(help)
 }
 
 /// Something to do now. It is a stop of Tab like a field.

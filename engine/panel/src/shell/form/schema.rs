@@ -135,12 +135,13 @@ impl Part {
         })
     }
 
+    fn number(&self, key: &str) -> Option<f64> {
+        self.keys.get(key)?.as_f64()
+    }
+
     /// A number that says how far one step goes, and where it ends.
     fn steps(&self) -> Option<Shape> {
-        let number = |key: &str| {
-            let value = self.keys.get(key)?;
-            value.as_i64().or_else(|| value.as_f64().map(|value| value as i64))
-        };
+        let number = |key: &str| self.number(key).map(|value| value as i64);
         let by = number("step").filter(|by| *by > 0)?;
         let (least, most) = (number("minimum")?, number("maximum")?);
         (least <= most).then_some(Shape::Step { least, most, by })
@@ -196,6 +197,11 @@ pub fn plans(schema: &Value) -> Vec<Plan> {
                 required,
                 suggests: part.is("suggest"),
                 default: part.unset(),
+                limits: (
+                    part.text("type").as_deref() == Some("integer"),
+                    part.number("minimum"),
+                    part.number("maximum"),
+                ),
                 columns: part.keys.get("columns").and_then(Value::as_u64).unwrap_or(0) as usize,
                 ..Plan::new(key, "", shape)
             })
