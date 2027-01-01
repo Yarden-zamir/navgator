@@ -82,7 +82,7 @@ mod tests {
 
     // spec: docs/specs/checkouts.md#12
     #[test]
-    fn one_repo_has_one_name() {
+    fn one_repo_has_one_name_and_its_pages() {
         for url in [
             "https://github.com/Acorn/tidepool.git",
             "https://me:secret@github.com/acorn/tidepool",
@@ -97,19 +97,13 @@ mod tests {
         for url in ["/code/tidepool", "../tidepool", "file:///code/x", "", "./a:b/c"] {
             assert_eq!(Remote::parse(url), None, "{url}");
         }
-    }
-
-    #[test]
-    fn pages_follow_the_host() {
-        let remote = Remote::parse("git@github.com:acorn/tidepool.git").expect("valid");
-        assert_eq!(
-            remote.branch_page("fix/#12").as_deref(),
-            Some("https://github.com/acorn/tidepool/tree/fix/%2312")
-        );
+        let page = |url: &str| Remote::parse(url)?.branch_page("fix/#12");
+        let hub = "https://github.com/acorn/tidepool/tree/fix/%2312";
+        assert_eq!(page("git@github.com:acorn/tidepool.git").as_deref(), Some(hub));
         let lab = Remote::parse("https://gitlab.com/a/b/c.git").expect("valid");
         assert_eq!((lab.owner(), lab.name()), (Some("a/b"), "c"));
-        assert!(lab.commit_page("1f").is_some_and(|page| page.contains("/-/commit/1f")));
-        let short = Remote::parse("git@work:acorn/tidepool").expect("valid");
-        assert_eq!(short.page(), None);
+        assert_eq!(lab.commit_page("1f").as_deref(), Some("https://gitlab.com/a/b/c/-/commit/1f"));
+        assert_eq!(lab.pull_ref(7), "refs/merge-requests/7/head");
+        assert_eq!(page("git@work:acorn/tidepool"), None, "a short name of the ssh config");
     }
 }

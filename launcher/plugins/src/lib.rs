@@ -8,6 +8,9 @@ pub mod atuin;
 mod awake;
 pub mod clipboard;
 pub mod dev;
+#[cfg(test)]
+#[path = "../../../engine/core/tests/dice/mod.rs"]
+mod dice;
 pub mod files;
 pub mod finder;
 pub mod first;

@@ -215,49 +215,34 @@ fn doc(sites: &[String]) -> Option<Doc> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use navgator_core::{item::ItemId, memory::hear, plugin::Cancel};
+    use crate::git::fixture::{item, Desk};
+    use navgator_core::{memory::hear, plugin::Cancel};
     use std::{
         fs,
         io::{Read, Write},
-        process::{Command, Stdio},
-        thread,
-        time::{Duration, Instant},
+        process::{Child, Command, Stdio},
     };
-
-    fn item(folder: &Path, kind: &str) -> Item {
-        let path = folder.to_string_lossy();
-        Item { path: Some(path.to_string()), ..Item::new(ItemId::path(&path), kind, "acorn") }
-    }
-
-    fn look(dev: &Dev, item: &Item) -> Vec<Doc> {
-        let heard = hear(&Cancel::default(), |sink| dev.preview(item, SERVER, sink));
-        assert_eq!(heard.end(), &Ok(()));
-        heard.items
-    }
 
     #[test]
     fn a_script_runs_in_the_folder_of_the_project() {
-        let folder = tempfile::tempdir().expect("a folder");
-        fs::write(folder.path().join("justfile"), "build:\n  true\n").expect("writable");
-        let (dev, item) = (Dev::default(), item(folder.path(), kind::REPO));
-        assert!(dev.actions(&item).is_empty(), "nobody read the files yet");
-        let look = dev.look(&item).expect("there is something to read");
-        assert!(dev.look(&item).is_none(), "one reader is enough");
+        let desk = Desk::new();
+        desk.sh(".", "printf 'build:\\n  true\\n' >justfile");
+        let (dev, repo) = (Dev::default(), item(&desk.path("."), kind::REPO));
+        assert!(dev.actions(&repo).is_empty(), "nobody read the files yet");
+        let look = dev.look(&repo).expect("there is something to read");
+        assert!(dev.look(&repo).is_none(), "one reader is enough");
         assert!(look(), "there is news");
-        assert!(!dev.look(&item).expect("the files can change")());
-        let action = dev.actions(&item).remove(0);
+        assert!(!dev.look(&repo).expect("the files can change")());
+        let action = dev.actions(&repo).remove(0);
         assert_eq!(action.label, "just build");
         let run = |id: &str| {
-            hear(&Cancel::default(), |sink| dev.run(Some(&item), id, &Values::new(), sink)).last()
+            hear(&Cancel::default(), |sink| dev.run(Some(&repo), id, &Values::new(), sink)).last()
         };
-        let then = Effect::Terminal {
-            program: Some("just".to_string()),
-            args: vec!["build".to_string()],
-            folder: item.path.clone(),
-        };
+        let (program, args) = (Some("just".to_string()), vec!["build".to_string()]);
+        let then = Effect::Terminal { program, args, folder: repo.path.clone() };
         assert_eq!(run(&action.id), Ok(Step::Finished(Outcome::default().then(then))));
         assert!(run("run:just gone").is_err());
-        let group = self::item(folder.path(), kind::GROUP);
+        let group = item(&desk.path("."), kind::GROUP);
         assert!(dev.actions(&group).is_empty() && dev.tabs(&group).is_empty());
         assert!(dev.look(&group).is_none());
     }
@@ -270,7 +255,8 @@ mod tests {
         };
         let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("a port");
         let port = listener.local_addr().expect("an address").port();
-        fs::write("port", port.to_string()).expect("writable");
+        fs::write("new", port.to_string()).expect("writable");
+        fs::rename("new", "port").expect("writable");
         for stream in listener.incoming().take(20) {
             let mut stream = stream.expect("a caller");
             let _ = stream.read(&mut [0; 1024]);
@@ -278,58 +264,45 @@ mod tests {
         }
     }
 
-    struct Server(std::process::Child);
+    struct Running(Child);
 
-    impl Drop for Server {
+    impl Drop for Running {
         fn drop(&mut self) {
             let _ = self.0.kill();
             let _ = self.0.wait();
         }
     }
 
-    fn serve_in(folder: &Path, answer: &str) -> (Server, String) {
-        let child = Command::new(std::env::current_exe().expect("this program"))
-            .args(["--exact", "dev::tests::serve"])
-            .env("NAVGATOR_TEST_SERVER", answer)
-            .current_dir(folder)
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .spawn()
-            .expect("it starts");
-        let server = Server(child);
-        let start = Instant::now();
-        loop {
-            match fs::read_to_string(folder.join("port")) {
-                Ok(port) if !port.is_empty() => return (server, port),
-                _ => {
-                    assert!(start.elapsed() < Duration::from_secs(20), "it listens");
-                    thread::sleep(Duration::from_millis(10));
-                }
-            }
-        }
-    }
-
     #[test]
     fn the_server_of_a_folder_is_a_live_preview() {
-        let root = tempfile::tempdir().expect("a folder");
-        let make = |name: &str| {
-            let path = root.path().join(name);
-            fs::create_dir_all(&path).expect("a folder");
-            path
+        let desk = Desk::new();
+        desk.sh(".", "mkdir -p acorn/web acorn/api acorn-two");
+        let serve_in = |folder: &str, kind: &str| {
+            let mut server = Command::new(std::env::current_exe().expect("this program"));
+            server.args(["--exact", "dev::tests::serve"]).current_dir(desk.path(folder));
+            let answer = format!("HTTP/1.1 200 OK\r\nContent-Type: {kind}\r\n\r\n<title>x</title>");
+            server.env("NAVGATOR_TEST_SERVER", answer).stdout(Stdio::null()).stderr(Stdio::null());
+            let server = Running(server.spawn().expect("it starts"));
+            (
+                server,
+                desk.sh(
+                    folder,
+                    "for i in $(seq 2000); do [ -f port ] && break; sleep 0.01; done; cat port",
+                ),
+            )
         };
-        let (web, api, other) = (make("acorn/web"), make("acorn/api"), make("acorn-two"));
-        let page = "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\n\r\n<title>x</title>";
-        let json = "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n\r\n{}";
-        let (server, port) = serve_in(&web, page);
-        let _api = serve_in(&api, json);
+        let (server, port) = serve_in("acorn/web", "text/html");
+        let _api = serve_in("acorn/api", "application/json");
+        let look = |dev: &Dev, name: &str| {
+            let item = item(&desk.path(name), kind::REPO);
+            assert!(dev.tabs(&item)[0].maybe);
+            hear(&Cancel::default(), |sink| dev.preview(&item, SERVER, sink)).items
+        };
         let dev = Dev::default();
-        let acorn = item(&root.path().join("acorn"), kind::REPO);
-        assert!(dev.tabs(&acorn)[0].maybe);
         let site = Block::Site(Site { url: format!("http://localhost:{port}/"), trusted: true });
-        assert_eq!(look(&dev, &acorn), [Doc::of([site])]);
-        let two = item(&other, kind::REPO);
-        assert!(look(&dev, &two).is_empty(), "a name that only starts alike");
+        assert_eq!(look(&dev, "acorn"), [Doc::of([site])]);
+        assert!(look(&dev, "acorn-two").is_empty(), "a name that only starts alike");
         drop(server);
-        assert!(look(&Dev::default(), &acorn).is_empty());
+        assert!(look(&Dev::default(), "acorn").is_empty());
     }
 }

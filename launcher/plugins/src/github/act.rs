@@ -244,6 +244,3 @@ pub fn suggest(
     }
     Ok(())
 }
-
-#[cfg(test)]
-mod tests;

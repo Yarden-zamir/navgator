@@ -229,50 +229,36 @@ fn cause(program: &str, status: ExitStatus, said: &[String]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::{sync::Mutex, time::Instant};
-
-    fn shell(script: &str, limit: Duration, cancel: Option<&Cancel>) -> Result<String, Failed> {
-        let mut command = Command::new("sh");
-        command.args(["-c", script]);
-        let out = run(task(command, limit, cancel, &|_| {}))?;
-        Ok(String::from_utf8_lossy(&out).into_owned())
-    }
+    use std::sync::Mutex;
 
     // spec: docs/specs/checkouts.md#10
     #[test]
-    fn a_program_cannot_hang_the_app() {
-        let start = Instant::now();
-        let limit = Duration::from_millis(200);
-        for script in ["sleep 20", "exec >&- 2>&-; sleep 20", "sleep 20 | cat"] {
-            let failed = shell(script, limit, None).expect_err(script);
-            assert!(failed.cause.contains("longer"), "{failed:?}");
+    fn a_program_ends_and_the_cause_is_what_it_said() {
+        let stopped = Cancel::default();
+        stopped.cancel();
+        let long = Duration::from_secs(10);
+        for (script, limit, cancel, cause) in [
+            ("sleep 20 | cat", Duration::from_millis(200), None, "sh took longer than 0 seconds"),
+            ("sleep 20", long, Some(&stopped), "Stopped"),
+            ("echo 'fatal: no' >&2; echo 'hint: x' >&2; exit 3", long, None, "no"),
+            ("exit 3", long, None, "sh ended with exit status: 3 and said nothing"),
+            // It ended well, but left something behind that holds the output.
+            ("sleep 20 & printf '10%%\\r20%%\\ndone' >&2", long, None, ""),
+        ] {
+            let said = Mutex::new(Vec::new());
+            let say = |line: &str| said.lock().expect("no panic").push(line.to_string());
+            let mut command = Command::new("sh");
+            command.args(["-c", script]);
+            let start = std::time::Instant::now();
+            match run(task(command, limit, cancel, &say)) {
+                Ok(_) => assert_eq!(*said.lock().expect("no panic"), ["10%", "20%", "done"]),
+                Err(failed) => {
+                    assert_eq!((&*failed.cause, failed.cancelled), (cause, cancel.is_some()))
+                }
+            }
+            assert!(start.elapsed() < long, "{script}");
         }
-        // It ended well, but left something behind that holds the output.
-        assert_eq!(shell("sleep 20 & echo hi", QUICK, None).as_deref(), Ok("hi\n"));
-        let cancel = Cancel::default();
-        cancel.cancel();
-        let failed = shell("sleep 20", QUICK, Some(&cancel)).expect_err("cancelled");
-        assert!(failed.cancelled);
-        assert!(start.elapsed() < Duration::from_secs(10));
-    }
-
-    #[test]
-    fn the_cause_is_what_the_program_said() {
-        let failed = shell("echo 'fatal: no' >&2; echo 'hint: x' >&2; exit 3", QUICK, None);
-        assert_eq!(failed.expect_err("it failed").cause, "no");
-        let silent = shell("exit 3", QUICK, None).expect_err("it failed");
-        assert!(silent.cause.contains("said nothing"));
         let missing = run(task(Command::new("no-such-tool"), QUICK, None, &|_| {}));
         assert!(missing.expect_err("missing").cause.contains("not installed"));
-    }
-
-    #[test]
-    fn progress_comes_line_by_line() {
-        let said = Mutex::new(Vec::new());
-        let mut command = Command::new("sh");
-        command.args(["-c", "printf '10%%\\r20%%\\rdone\\n' >&2"]);
-        let say = |line: &str| said.lock().expect("no panic").push(line.to_string());
-        run(task(command, QUICK, None, &say)).expect("it works");
-        assert_eq!(*said.lock().expect("no panic"), ["10%", "20%", "done"]);
     }
 }

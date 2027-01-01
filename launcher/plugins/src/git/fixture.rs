@@ -1,21 +1,25 @@
-//! Real repos in a temp folder, for the tests.
+//! Real repos in a temp folder, for the tests. A shell says what people and
+//! other programs do there, as they would type it.
 
 use super::{
     place::Settings,
-    read::{Checkout, Repo},
+    read::Repo,
     worktree::{self, Work},
 };
 use navgator_core::{
     item::{Item, ItemId},
-    plugin::{Cancel, Outcome, Values},
+    plugin::{values, Cancel, Outcome, Values},
     problem::Problem,
 };
 use std::{
-    fs,
-    os::unix::fs::PermissionsExt,
     path::{Path, PathBuf},
-    process::{Command, Output, Stdio},
+    process::Command,
 };
+
+/// `save TEXT` is a commit with this text in `file.txt`.
+const WORDS: &str = r#"set -e
+save() { echo "$1" >file.txt; git add file.txt; git commit -qm "$1"; }
+"#;
 
 pub struct Desk {
     _folder: tempfile::TempDir,
@@ -35,174 +39,72 @@ impl Desk {
         self.root.join(name).components().collect()
     }
 
-    // --------------------------------------------------------------- files
-
-    /// Write a file, with the folders around it.
-    pub fn write(&self, name: impl AsRef<Path>, text: &str) -> PathBuf {
-        let path = self.path(name);
-        fs::create_dir_all(path.parent().expect("a folder")).expect("a folder");
-        fs::write(&path, text).expect("written");
-        path
-    }
-
-    pub fn read(&self, name: impl AsRef<Path>) -> String {
-        fs::read_to_string(self.path(name)).expect("a file")
-    }
-
-    pub fn folder(&self, name: impl AsRef<Path>) -> PathBuf {
-        let path = self.path(name);
-        fs::create_dir_all(&path).expect("a folder");
-        path
-    }
-
-    pub fn remove(&self, name: impl AsRef<Path>) {
-        let path = self.path(name);
-        let gone = if path.is_dir() { fs::remove_dir_all(path) } else { fs::remove_file(path) };
-        gone.expect("removed");
-    }
-
-    pub fn rename(&self, from: impl AsRef<Path>, to: impl AsRef<Path>) {
-        fs::rename(self.path(from), self.path(to)).expect("moved");
-    }
-
-    // ----------------------------------------------------------------- git
-
-    /// Run git with the words of `line`, without the config of the user.
-    pub fn git(&self, folder: impl AsRef<Path>, line: &str) -> String {
-        let output = self.try_git(folder, line);
+    /// What a script prints, without the git config of the user. No sample hooks
+    /// and no housekeeping: a test makes many small repos.
+    pub fn sh(&self, folder: impl AsRef<Path>, script: &str) -> String {
+        let settings = [("init.templateDir", ""), ("gc.auto", "0"), ("maintenance.auto", "false")];
+        let mut shell = Command::new("/bin/sh");
+        shell.args(["-c", &format!("{WORDS}{script}")]).current_dir(self.path(folder));
+        for (at, (key, value)) in settings.iter().enumerate() {
+            shell.env(format!("GIT_CONFIG_KEY_{at}"), key);
+            shell.env(format!("GIT_CONFIG_VALUE_{at}"), value);
+        }
+        let who = ["AUTHOR", "COMMITTER"].map(|who| [who, "x@example.invalid"]);
+        for [who, mail] in who {
+            shell.env(format!("GIT_{who}_NAME"), "Ada").env(format!("GIT_{who}_EMAIL"), mail);
+        }
+        let more = [("COUNT", "3"), ("GLOBAL", "/dev/null"), ("NOSYSTEM", "1")];
+        shell.envs(more.map(|(key, value)| (format!("GIT_CONFIG_{key}"), value)));
+        let output = shell.output().expect("it runs");
         let error = String::from_utf8_lossy(&output.stderr);
-        assert!(output.status.success(), "git {line}: {error}");
+        assert!(output.status.success(), "{script}: {error}");
         String::from_utf8_lossy(&output.stdout).trim_end().to_string()
     }
 
-    pub fn try_git(&self, folder: impl AsRef<Path>, line: &str) -> Output {
-        let mut git = self.command(folder.as_ref());
-        git.args(line.split_whitespace()).output().expect("git runs")
-    }
-
-    fn command(&self, folder: &Path) -> Command {
-        let folder = self.path(folder);
-        let bare = folder.join(".bare");
-        let mut command = Command::new("git");
-        command
-            .args(["-c", "user.name=Navgator Test"])
-            .args(["-c", "user.email=navgator@example.invalid"])
-            .args(["-c", "commit.gpgsign=false"])
-            // No sample hooks and no housekeeping: a test makes many small repos.
-            .args(["-c", "init.templateDir=", "-c", "gc.auto=0", "-c", "maintenance.auto=false"])
-            .current_dir(if bare.is_dir() { bare } else { folder })
-            .env("GIT_CONFIG_GLOBAL", "/dev/null")
-            .env("GIT_CONFIG_NOSYSTEM", "1")
-            .env_remove("GIT_DIR")
-            .env_remove("GIT_WORK_TREE")
-            .env_remove("GIT_INDEX_FILE");
-        command
-    }
-
-    /// The commit that a name leads to.
-    pub fn id(&self, folder: impl AsRef<Path>, name: &str) -> String {
-        self.git(folder, &format!("rev-parse {name}"))
-    }
-
-    /// Change a file and commit it. The result is the commit.
-    pub fn commit(&self, checkout: impl AsRef<Path>, text: &str) -> String {
-        let checkout = checkout.as_ref();
-        self.write(checkout.join("file.txt"), text);
-        self.git(checkout, "add file.txt");
-        self.git(checkout, &format!("commit -q -m {}", text.replace(' ', "-")));
-        self.id(checkout, "HEAD")
-    }
-
-    /// Something that git runs after each checkout. It has to be a shell script.
-    pub fn hook(&self, clone: &Path, script: &str) {
-        let hook = self.write(clone.join(".git/hooks/post-checkout"), script);
-        fs::set_permissions(hook, fs::Permissions::from_mode(0o755)).expect("changed");
-    }
-
-    // ---------------------------------------------------------- the remote
-
-    /// The server side: `main`, `feat/reef`, and pull request 7. One git
-    /// process makes all of it, because the tests make many.
+    /// The server side: `main`, `feat/reef` and pull request 7.
     pub fn origin(&self, name: &str) -> PathBuf {
         let path = self.path("origin").join(name);
-        if path.exists() {
-            return path;
+        if !path.exists() {
+            let make = "git init -q -b main $0 && cd $0 && touch Cargo.toml README.md
+                printf 'target*\\n.env\\nlink\\n' >.gitignore
+                git add . && save start && git checkout -qb feat/reef && save reef
+                git checkout -q --detach main && save proposal && git update-ref refs/pull/7/head HEAD
+                git checkout -q main && git config core.bare true";
+            self.sh(".", &make.replace("$0", &path.to_string_lossy()));
         }
-        self.git(self.folder(&path), "init -q --bare -b main");
-        let title = format!("# {name}\n");
-        let first = [
-            ("README.md", title.as_str()),
-            ("Cargo.toml", ""),
-            (".gitignore", "target\n.env\nlink\n"),
-            ("file.txt", "start"),
-        ];
-        let main = "refs/heads/main";
-        self.import(
+        path
+    }
+
+    /// Someone else pushes a new version of a branch there, made from `from`.
+    pub fn push(&self, origin: &Path, name: &str, from: &str, script: &str) {
+        let script = format!(
+            "git worktree add -q --detach ../push {from} && cd ../push && {script}
+             git update-ref {name} HEAD && git worktree remove -f ."
+        );
+        self.sh(origin.join(".git"), &script);
+    }
+
+    /// A plain clone in `code/<name>`. Its remote has the name of a repo on
+    /// GitHub and the content of `origin`, so a test needs no network.
+    pub fn clone_of(&self, name: &str) -> PathBuf {
+        let (path, origin) = (self.path("code").join(name), self.origin(name));
+        let url = format!("https://github.com/{name}.git");
+        let (origin, folder) = (origin.display(), path.display());
+        self.sh(".", &format!("git clone -qc url.{origin}.insteadOf={url} {url} {folder}"));
+        path
+    }
+
+    /// The same with `.bare` and the worktree `main`.
+    pub fn container_of(&self, name: &str) -> PathBuf {
+        let path = self.clone_of(name);
+        self.sh(
             &path,
-            &[
-                commit(main, "", "start", &first),
-                commit("refs/heads/feat/reef", main, "reef", &[("file.txt", "reef")]),
-                commit("refs/pull/7/head", main, "proposal", &[("file.txt", "proposal")]),
-            ],
+            "git checkout -q --detach && mv .git .bare && rm -r * .gitignore
+             git -C .bare config core.bare true && git -C .bare symbolic-ref HEAD refs/heads/main
+             git -C .bare worktree add -q ../main main",
         );
         path
     }
-
-    /// Someone else pushes a new version of `name`, made from the commit
-    /// `from`, with this text in `file.txt`.
-    pub fn push(&self, origin: &Path, name: &str, from: &str, text: &str) {
-        self.push_files(origin, name, from, &[("file.txt", text)]);
-    }
-
-    pub fn push_files(&self, origin: &Path, name: &str, from: &str, files: &[(&str, &str)]) {
-        self.import(origin, &[commit(name, &self.id(origin, from), "new", files)]);
-    }
-
-    fn import(&self, origin: &Path, commits: &[String]) {
-        let stream = self.write("stream", &commits.concat());
-        let mut git = self.command(origin);
-        git.args(["fast-import", "--quiet", "--force"]);
-        git.stdin(Stdio::from(fs::File::open(stream).expect("readable")));
-        assert!(git.status().expect("git runs").success());
-    }
-
-    /// The remote has the name of a repo on GitHub and the content of
-    /// `origin`, so a test needs no network.
-    fn names(&self, name: &str) -> (String, String) {
-        let origin = self.origin(name);
-        let key = format!("url.{}.insteadOf", origin.display());
-        (key, format!("https://github.com/{name}.git"))
-    }
-
-    /// A plain clone in `code/<name>`.
-    pub fn clone_of(&self, name: &str) -> PathBuf {
-        let path = self.path("code").join(name);
-        let (key, url) = self.names(name);
-        self.git(".", &format!("clone -q -c {key}={url} {url} {}", path.display()));
-        path
-    }
-
-    /// `code/<name>` with `.bare` and the worktree `main`.
-    pub fn container_of(&self, name: &str) -> PathBuf {
-        let path = self.folder(self.path("code").join(name));
-        self.git(&path, "init -q --bare -b main .bare");
-        let (key, url) = self.names(name);
-        self.git(&path, &format!("config {key} {url}"));
-        self.git(&path, &format!("remote add origin {url}"));
-        self.git(&path, "fetch -q origin");
-        self.git(&path, "worktree add -q --track -b main ../main origin/main");
-        path
-    }
-}
-
-fn commit(to: &str, from: &str, text: &str, files: &[(&str, &str)]) -> String {
-    let who = "Navgator Test <navgator@example.invalid> 1700000000 +0000";
-    let from = if from.is_empty() { String::new() } else { format!("from {from}\n") };
-    let file = |(name, text): &(&str, &str)| {
-        format!("M 100644 inline {name}\ndata {}\n{text}\n", text.len())
-    };
-    let files = files.iter().map(file).collect::<String>();
-    format!("commit {to}\ncommitter {who}\ndata {}\n{text}\n{from}{files}\n", text.len())
 }
 
 pub fn repo(path: &Path) -> Repo {
@@ -216,69 +118,27 @@ pub fn item(path: &Path, kind: &str) -> Item {
     Item { path: Some(text.into_owned()), ..item }
 }
 
-/// A plain clone, and what the actions of git do with it.
-pub struct Project {
-    pub desk: Desk,
-    pub path: PathBuf,
-    pub origin: PathBuf,
+/// Do something with a repo. `say` hears what happens.
+pub fn work<T>(path: &Path, cancel: &Cancel, say: &dyn Fn(&str), work: impl Fn(&Work) -> T) -> T {
+    work(&Work { repo: &repo(path), cancel, say })
 }
 
-impl Project {
-    pub fn new() -> Self {
-        let desk = Desk::new();
-        let (path, origin) = (desk.clone_of("acorn/tidepool"), desk.origin("acorn/tidepool"));
-        Self { desk, path, origin }
-    }
-
-    pub fn repo(&self) -> Repo {
-        repo(&self.path)
-    }
-
-    pub fn git(&self, line: &str) -> String {
-        self.desk.git(&self.path, line)
-    }
-
-    /// The checkout in the folder of the clone.
-    pub fn own(&self) -> Checkout {
-        self.repo().own().expect("a checkout")
-    }
-
-    /// Someone else pushes a new version. See [`Desk::push`].
-    pub fn push(&self, name: &str, from: &str, text: &str) {
-        self.desk.push(&self.origin, name, from, text);
-    }
-
-    /// "New worktree". It says something, and leads to a folder.
-    pub fn open(&self, branch: &str) -> (String, PathBuf) {
-        open(&self.path, branch)
-    }
-
-    pub fn tree(&self, branch: &str) -> PathBuf {
-        self.open(branch).1
-    }
-
-    /// "Switch branch" of the clone itself.
-    pub fn switch(&self, branch: &str) -> Result<String, Problem> {
-        self.work(&Cancel::default(), &|_| {}, |work| work.switch(&self.own(), branch))
-            .map(|outcome| outcome.say)
-    }
-
-    /// Do something with the repo, and hear what it says meanwhile.
-    pub fn work<T>(&self, cancel: &Cancel, say: &dyn Fn(&str), work: impl FnOnce(&Work) -> T) -> T {
-        work(&Work { repo: &self.repo(), cancel, say })
-    }
+pub fn add(path: &Path, settings: &Settings, ask: &Values) -> Result<Outcome, Problem> {
+    work(path, &Cancel::default(), &|_| {}, |work| work.add(settings, ask))
 }
 
-pub fn add(path: &Path, settings: &Settings, values: &Values) -> Result<Outcome, Problem> {
-    let (repo, cancel) = (repo(path), Cancel::default());
-    Work { repo: &repo, cancel: &cancel, say: &|_| {} }.add(settings, values)
-}
-
-pub fn open(path: &Path, branch: &str) -> (String, PathBuf) {
-    let values = navgator_core::plugin::values([("branch", branch)]);
-    let outcome = add(path, &Settings::default(), &values).expect(branch);
+/// "New worktree". It says something, and leads to a folder.
+pub fn open(path: &Path, branch: &str) -> Result<(String, PathBuf), Problem> {
+    let outcome = add(path, &Settings::default(), &values([("branch", branch)]))?;
     let id = outcome.select.expect("it selects the worktree");
-    (outcome.say, id.on_disk().expect("a folder").into())
+    Ok((outcome.say, id.on_disk().expect("a folder").into()))
+}
+
+/// "Switch branch" of a clone itself.
+pub fn switch(path: &Path, branch: &str) -> Result<String, Problem> {
+    let own = repo(path).own().expect("a checkout");
+    let done = work(path, &Cancel::default(), &|_| {}, |work| work.switch(&own, branch));
+    done.map(|outcome| outcome.say)
 }
 
 pub fn remove(path: &Path, values: &Values) -> Result<String, Problem> {
