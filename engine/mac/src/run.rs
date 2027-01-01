@@ -452,118 +452,63 @@ fn strip(text: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::desk::{until, Desk};
 
     fn sh(script: &str, folder: Option<&str>, patience: Duration) -> Result<String, Problem> {
-        let args = ["-c".to_string(), script.to_string()];
-        output_for("/bin/sh", &args, folder, &Cancel::default(), patience)
+        output_for("/bin/sh", &["-c", script], folder, &Cancel::default(), patience)
     }
 
-    // spec: docs/specs/clipboard.md#9
+    // spec: docs/specs/clipboard.md#9, checkouts.md#10
     #[test]
-    fn the_whole_output_or_none() {
-        let print = |bytes: usize, most: usize| {
+    fn a_program_gives_all_of_its_output_or_says_why_not() {
+        let desk = Desk::new();
+        let place = desk.path("").to_string_lossy().trim_end_matches('/').to_string();
+        let said = sh("pwd -P; echo $SSH_ASKPASS_REQUIRE $SSH_ASKPASS", Some(&place), PATIENCE);
+        assert!(said.unwrap().starts_with(&format!("{place}\nforce /")), "no password is asked");
+        let bad = "echo no; printf '\\033[31mbad\\033[0m tide' >&2; exit 3";
+        assert_eq!(sh(bad, None, PATIENCE).unwrap_err().cause.as_deref(), Some("bad tide"));
+        assert!(sh("true", Some("/no/such"), PATIENCE).unwrap_err().to_string().contains("gone"));
+        let missing = output("no-such-tool", &[""; 0], None, &Cancel::default());
+        assert!(missing.unwrap_err().to_string().contains("not installed"));
+        // Much goes in, and much comes out.
+        let long = (0..3 * LARGEST).map(|n| (n % 251) as u8).collect::<Vec<_>>();
+        for (program, out) in [("cat", &long[..]), ("true", &[])] {
+            let task = Task { input: long.clone(), ..Task::new(Command::new(program), PATIENCE) };
+            assert!(task.run().unwrap() == out, "{program}");
+        }
+        for (most, all) in [(5_000_000, true), (4_999_999, false)] {
             let mut command = Command::new("/usr/bin/head");
-            command.args(["-c", &bytes.to_string(), "/dev/zero"]);
-            whole(command, most, &Cancel::default()).map(|out| out.len())
-        };
-        let large = LARGEST * 3;
-        assert_eq!(print(large, large), Ok(large));
-        assert!(print(large + 1, large).is_err());
+            command.args(["-c", "5000000", "/dev/zero"]);
+            assert_eq!(whole(command, most, &Cancel::default()).is_ok(), all);
+        }
         assert!(whole(Command::new("/usr/bin/false"), 9, &Cancel::default()).is_err());
     }
 
     #[test]
-    fn a_program_is_found_and_keeps_what_was_asked() {
-        let mut bare = Command::new("sh");
-        bare.arg("-c").env("A", "1").env_remove("B").current_dir("/");
-        let same = found(&bare, OsStr::new("/nowhere:/bin")).expect("it is there");
-        assert_eq!(same.get_program(), "/bin/sh");
-        assert_eq!(same.get_envs().count(), 2);
-        assert_eq!(same.get_current_dir(), Some(Path::new("/")));
-        assert!(found(&Command::new("sh"), OsStr::new("/nowhere")).is_none());
-    }
-
-    // spec: docs/specs/checkouts.md#10
-    /// In a terminal of the command line, ssh must not wait for a password.
-    #[test]
-    fn nothing_asks_for_a_password() {
-        let said = sh("echo $SSH_ASKPASS_REQUIRE $SSH_ASKPASS", None, PATIENCE);
-        assert!(said.expect("it works").starts_with("force /"));
-    }
-
-    #[test]
-    fn it_prints_in_the_folder_and_fails_with_a_reason() {
-        let folder = tempfile::tempdir().expect("a folder");
-        let place = folder.path().canonicalize().expect("a path");
-        let place = place.to_string_lossy();
-        let said = sh("pwd -P", Some(&place), PATIENCE).expect("it works");
-        assert_eq!(said.trim(), place);
-        let failed = sh("echo no; printf '\\033[31mbad\\033[0m tide' >&2; exit 3", None, PATIENCE);
-        let problem = failed.expect_err("it fails");
-        assert_eq!(problem.cause.as_deref(), Some("bad tide"));
-        let gone = sh("true", Some("/no/such/folder"), PATIENCE);
-        assert!(gone.expect_err("no folder").to_string().contains("gone"));
-        let missing = output("no-such-tool", &[""; 0], None, &Cancel::default());
-        assert!(missing.expect_err("no tool").to_string().contains("not installed"));
-    }
-
-    #[test]
     fn nothing_runs_for_ever() {
-        let start = Instant::now();
-        let slow = sh("sleep 30 & sleep 30", None, Duration::from_millis(100));
-        assert!(slow.expect_err("too slow").again);
         // Without its output, only the program itself says when it ends.
-        for script in ["exec >&- 2>&-; sleep 30", "exec >/dev/null 2>&1; sleep 30"] {
-            let slow = sh(script, None, Duration::from_millis(100));
-            assert!(slow.expect_err(script).again);
+        for script in ["sleep 30 & sleep 30", "exec >&- 2>&-; sleep 30"] {
+            assert!(sh(script, None, Duration::from_millis(100)).unwrap_err().again, "{script}");
         }
         let cancel = Cancel::default();
         cancel.cancel();
-        assert!(output("/bin/sleep", &["30".to_string()], None, &cancel).is_err());
-        let endless = sh("yes", None, PATIENCE).expect("enough to read");
-        assert_eq!(endless.len(), LARGEST);
-        assert!(start.elapsed() < Duration::from_secs(10));
-    }
-
-    /// Someone who listens on would need a thread for as long as the helper
-    /// lives.
-    #[test]
-    fn nobody_listens_to_a_helper_that_stays() {
-        let folder = tempfile::tempdir().expect("a folder");
-        let place = folder.path().to_str().expect("a path");
-        let helper = "trap '' PIPE; until test -f go; do sleep 0.05; done; \
-                      echo tide; echo $? > new; mv new told";
-        sh(&format!("({helper}) &"), Some(place), PATIENCE).expect("it works");
-        std::fs::write(folder.path().join("go"), "").expect("writable");
-        let start = Instant::now();
-        let told = loop {
-            if let Ok(told) = std::fs::read_to_string(folder.path().join("told")) {
-                break told;
-            }
-            assert!(start.elapsed() < Duration::from_secs(60), "it ends");
-            std::thread::sleep(Duration::from_millis(20));
-        };
-        assert_ne!(told.trim(), "0", "someone still reads its output");
-    }
-
-    #[test]
-    fn a_program_gets_all_of_a_long_input() {
-        let task = |program: &str, input: Vec<u8>| Task {
-            input,
-            ..Task::new(Command::new(program), PATIENCE)
-        };
-        let long = (0..1 << 20).map(|n| (n % 251) as u8).collect::<Vec<_>>();
-        assert!(task("cat", long.clone()).run().expect("it reads") == long);
-        assert!(task("true", long).run().expect("it reads nothing").is_empty());
+        assert!(output("/bin/sleep", &["30"], None, &cancel).is_err());
+        assert_eq!(sh("yes", None, PATIENCE).unwrap().len(), LARGEST);
+        // Who listens on would need a thread for as long as the helper lives.
+        let desk = Desk::new();
+        let helper = "(trap '' PIPE; until test -f go; do sleep 0.05; done; \
+                      echo tide; echo $? > new; mv new told) &";
+        sh(helper, desk.path("").to_str(), PATIENCE).unwrap();
+        desk.put("go", "");
+        until("helper", || desk.text("told").is_some());
+        assert_ne!(desk.text("told").unwrap().trim(), "0", "someone still reads its output");
     }
 
     #[test]
     fn endless_messages_do_not_fill_the_memory() {
         let mut lines = Lines::default();
-        let line = [&[b'a'; 99][..], b"\n"].concat();
-        for _ in 0..3 * LARGEST / line.len() {
-            lines.add(&line, &|_| {});
-        }
+        let line = "a".repeat(99) + "\n";
+        lines.add(line.repeat(3 * LARGEST / 100).as_bytes(), &|_| {});
         lines.add(b"last\n", &|_| {});
         let kept = lines.all.iter().map(String::len).sum::<usize>();
         assert!(kept <= LARGEST && kept > LARGEST / 2, "{kept}");

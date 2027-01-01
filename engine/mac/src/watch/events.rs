@@ -178,24 +178,19 @@ unsafe extern "C-unwind" fn heard(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::fs;
+    use crate::desk::{until, Desk};
 
     // spec: docs/specs/files.md#8
     #[test]
     fn the_past_has_an_end() {
-        let folder = tempfile::tempdir().expect("a folder");
-        let root = folder.path().canonicalize().expect("a path");
-        fs::create_dir_all(root.join("a/b")).expect("a folder");
+        let (desk, long) = (Desk::new(), Duration::from_secs(60));
+        desk.put("a/b/old", "");
         let before = last();
-        fs::write(root.join("a/b/x"), "").expect("written");
-        let long = Duration::from_secs(60);
+        desk.put("a/b/x", "");
+        let past = |since| past(&desk.path(""), since, long);
+        let is_it = |event: &Event| event.path == desk.path("a/b") && event.id > before;
         // The system writes it down a moment later.
-        let mut tries = 0..100;
-        let is_it = |event: &Event| event.path == root.join("a/b") && event.id > before;
-        while !past(&root, before, long).expect("an end").iter().any(is_it) {
-            tries.next().expect("it never came");
-            std::thread::sleep(Duration::from_millis(100));
-        }
-        assert!(past(&root, u64::MAX - 1, long).is_none(), "from the future");
+        until("event", || past(before).expect("an end").iter().any(is_it));
+        assert!(past(u64::MAX - 1).is_none(), "from the future");
     }
 }

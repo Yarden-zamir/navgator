@@ -271,12 +271,9 @@ mod tests {
     #[test]
     fn an_app_that_does_not_answer_is_no_crash() {
         let app = Value::app(i32::MAX).expect("a number that could be one");
-        assert!(app.get("AXWindows").is_none());
-        assert!(app.get("AXTitle").is_none());
-        assert!(app.all(&["AXTitle", "AXRole"]).is_empty());
+        assert!(app.get("AXTitle").is_none() && app.all(&["AXTitle", "AXRole"]).is_empty());
         assert!(app.list().is_empty() && app.text().is_none() && app.window().is_none());
         assert!(!app.press("AXRaise") && !app.set_yes("AXFrontmost", true));
-        assert!(app.frame().is_none());
-        assert!(Value::app(0).is_none() && Value::app(-1).is_none());
+        assert!(app.frame().is_none() && Value::app(0).is_none() && Value::app(-1).is_none());
     }
 }

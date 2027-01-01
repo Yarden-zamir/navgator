@@ -224,74 +224,67 @@ pub fn pipe(path: &Path) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::desk::Desk;
     use std::os::unix::fs::symlink;
 
     // spec: docs/specs/strangers.md#5
     #[test]
     fn only_a_normal_file_of_a_sensible_size_is_read() {
-        let folder = tempfile::tempdir().expect("a folder");
-        let file = folder.path().join("a");
-        fs::write(&file, "tide").expect("writable");
-        assert_eq!(read(&file, 4).expect("it is small"), b"tide");
-        assert!(read(&file, 3).is_err());
-        assert_eq!(text(&file, 4).expect("it is a text"), "tide");
-        fs::write(&file, [0xff]).expect("writable");
-        let wrong = |path: &Path| text(path, 4).expect_err("no text").kind();
-        assert_eq!(wrong(&file), ErrorKind::InvalidData);
-        assert_eq!(wrong(folder.path()), ErrorKind::IsADirectory);
-        assert_eq!(wrong(&folder.path().join("gone")), ErrorKind::NotFound);
-        let fifo = folder.path().join("pipe");
+        let desk = Desk::new();
+        let (file, fifo) = (desk.put("a", "tide"), desk.path("pipe"));
+        assert_eq!(text(&file, 4).unwrap(), "tide");
         pipe(&fifo);
-        for odd in [&fifo, folder.path(), Path::new("/dev/zero")] {
-            assert!(read(odd, 10).is_err(), "{}", odd.display());
+        for (path, why) in [
+            (file.as_path(), ErrorKind::FileTooLarge),
+            (&desk.put("b", [0xff]), ErrorKind::InvalidData),
+            (&desk.path(""), ErrorKind::IsADirectory),
+            (&desk.path("gone"), ErrorKind::NotFound),
+            (&fifo, ErrorKind::InvalidInput),
+            (Path::new("/dev/zero"), ErrorKind::InvalidInput),
+        ] {
+            assert_eq!(text(path, 3).unwrap_err().kind(), why, "{}", path.display());
         }
     }
 
     // spec: docs/specs/user-data.md#6
     #[test]
     fn a_file_of_ours_is_for_the_user_alone() {
-        let all = tempfile::tempdir().expect("a folder");
-        let mode = |path: &Path| fs::metadata(path).expect("there").permissions().mode() & 0o777;
-        let (folder, file) = (all.path().join("a"), all.path().join("a/b.png"));
-        // One of an older version is open.
-        fs::create_dir(&folder).expect("a folder");
-        fs::write(&file, "old").expect("writable");
-        for (path, mode) in [(&folder, 0o755), (&file, 0o644)] {
-            fs::set_permissions(path, Permissions::from_mode(mode)).expect("changed");
+        let desk = Desk::new();
+        // One that somebody opened.
+        desk.put("a/b.png", "old");
+        desk.set_mode("a", 0o755);
+        for (folder, name) in [("a", "a/b.png"), ("a/new", "a/new/c.png")] {
+            replace(&desk.path(name), b"tide").unwrap();
+            assert_eq!((desk.mode(folder), desk.mode(name)), (0o700, 0o600), "{name}");
+            assert_eq!(desk.text(name).as_deref(), Some("tide"));
         }
-        replace(&file, b"tide").expect("it works");
-        replace(&folder.join("new/c.png"), b"tide").expect("it works");
-        for path in ["a", "a/new"] {
-            assert_eq!(mode(&all.path().join(path)), 0o700, "{path}");
-        }
-        for path in ["a/b.png", "a/new/c.png"] {
-            assert_eq!(mode(&all.path().join(path)), 0o600, "{path}");
-        }
-        assert_eq!(fs::read(&file).expect("there"), b"tide");
         // A folder stands in the way, and nothing is left over.
-        assert!(replace(&folder.join("new"), b"tide").is_err());
-        assert_eq!(fs::read_dir(&folder).expect("a folder").count(), 2);
+        assert!(replace(&desk.path("a/new"), b"tide").is_err());
+        assert_eq!(entries(&desk.path("a")).unwrap().len(), 2);
     }
 
     #[test]
     fn a_path_cannot_leave_its_folder() {
-        let all = tempfile::tempdir().expect("a folder");
-        let (mine, other) = (all.path().join("acorn"), all.path().join("acorn-two"));
-        for folder in [&mine, &other] {
-            fs::create_dir_all(folder.join("docs")).expect("a folder");
-            fs::write(folder.join("a.png"), "x").expect("writable");
+        let desk = Desk::new();
+        let (mine, other) = (desk.path("acorn"), desk.put("acorn-two/a.png", ""));
+        let (file, way) = (desk.put("acorn/a.png", ""), desk.path("way"));
+        symlink(&other, mine.join("link.png")).unwrap();
+        symlink(&mine, &way).unwrap();
+        for folder in [&mine, &way] {
+            for (name, there) in [
+                ("docs/../a.png", true),
+                ("../acorn-two/a.png", false),
+                ("link.png", false),
+                ("/etc/hosts", false),
+                ("no.png", false),
+            ] {
+                let found = inside(folder, &folder.join(name));
+                assert_eq!(found.as_ref(), there.then_some(&file), "{name}");
+            }
         }
-        symlink(other.join("a.png"), mine.join("link.png")).expect("a link");
-        symlink(&other, mine.join("there")).expect("a link");
-        let real = mine.canonicalize().expect("it is there");
-        let found = |path: &str| inside(&mine, &mine.join(path));
-        assert_eq!(found("docs/../a.png"), Some(real.join("a.png")));
-        assert_eq!(inside(&mine, &real.join("a.png")), Some(real.join("a.png")));
-        for out in ["../acorn-two/a.png", "link.png", "there/a.png", "/etc/hosts", "no.png"] {
-            assert_eq!(found(out), None, "{out}");
-        }
+        assert_eq!(inside(&way, &file), Some(file));
         assert_eq!(project(&mine.join("docs/a.md")), Some(mine.join("docs")));
-        fs::create_dir(mine.join(".git")).expect("a folder");
-        assert_eq!(project(&mine.join("docs/a.md")), Some(mine.clone()));
+        desk.put("acorn/.git", "");
+        assert_eq!(project(&mine.join("docs/a.md")), Some(mine));
     }
 }

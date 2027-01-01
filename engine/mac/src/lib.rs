@@ -18,6 +18,13 @@ pub mod tap;
 pub mod watch;
 pub mod world;
 
+#[cfg(test)]
+#[path = "../tests/desk/mod.rs"]
+mod desk;
+#[cfg(test)]
+#[path = "../../core/tests/dice/mod.rs"]
+mod dice;
+
 use navgator_core::{
     config::FILE,
     host::{Change, Host},

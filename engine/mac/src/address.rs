@@ -93,39 +93,18 @@ mod tests {
     // spec: docs/specs/strangers.md#9
     #[test]
     fn private_places_are_known_in_any_spelling() {
-        for private in [
-            "http://localhost:3000/",
-            "http://app.localhost/",
-            "http://printer.local/",
-            "http://router/",
-            "http://127.0.0.1/",
-            "http://0x7f.1/",
-            "http://2130706433/",
-            "http://10.1.2.3/",
-            "http://172.20.0.1/",
-            "http://192.168.1.1/",
-            "http://169.254.169.254/latest",
-            "http://100.100.1.1/",
-            "http://[::1]:8080/",
-            "http://[::ffff:10.0.0.1]/",
-            "http://[fd00::1]/",
-        ] {
-            assert!(is_private(&web(private).expect(private)), "{private}");
+        let private = "localhost:3000 localhost. app.localhost printer.local a.internal a.lan \
+            a.home.arpa router 127.0.0.1 0x7f.1 2130706433 0.0.0.1 10.1.2.3 172.20.0.1 192.168.1.1 \
+            169.254.169.254 255.255.255.255 100.64.0.1 100.127.9.9 [::] [::1]:8080 \
+            [::ffff:10.0.0.1] [fd00::1] [fe80::1]";
+        let public = "example.com 172.32.0.1 99.100.0.1 101.100.0.1 100.63.0.1 100.128.0.1 \
+            locals.example notlocalhost.com [2606:4700::1111] [fec0::1]";
+        for (hosts, is) in [(private, true), (public, false)] {
+            for host in hosts.split_whitespace() {
+                let url = web(&format!("http://{host}/x")).expect(host);
+                assert_eq!(is_private(&url), is, "{host}");
+            }
         }
-        for public in [
-            "https://example.com/",
-            "http://172.32.0.1/",
-            "http://100.128.0.1/",
-            "https://locals.example/",
-            "https://notlocalhost.com/",
-            "https://[2606:4700::1111]/",
-        ] {
-            assert!(!is_private(&web(public).expect(public)), "{public}");
-        }
-    }
-
-    #[test]
-    fn only_the_web_is_a_website() {
         for bad in ["file:///etc/hosts", "javascript:alert(1)", "example.com", ""] {
             assert!(web(bad).is_none(), "{bad}");
         }
