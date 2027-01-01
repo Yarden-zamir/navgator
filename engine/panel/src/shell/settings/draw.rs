@@ -11,10 +11,7 @@ use crate::{
         close, glyph, icon, input, into_sight, mark, problem_card, row as list_row, spinner, tip,
         Button, Kind,
     },
-    shell::form::{
-        plan::Shape,
-        recorder::{Ask, IN_FORMS, IN_SETTINGS},
-    },
+    shell::form::recorder::{Ask, IN_FORMS, IN_SETTINGS},
     theme::{Shapes, MONO},
     ui::Ui,
 };

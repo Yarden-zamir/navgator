@@ -222,7 +222,14 @@ pub fn tries(ui: &mut Ui) {
     own.keys(&["down"; 8].join(" "));
     own.keys("enter");
     own.shot("keys-form-records");
-    own.keys("escape enter cmd-k enter tab backspace");
+    // Esc gives up, and only twice it is the key.
+    let never = |host: &Host| host.config().plugins["keys"]["never"].clone();
+    own.keys("escape");
+    own.wait(Duration::from_secs(2));
+    assert!(never(&host).is_null(), "nothing was recorded");
+    own.keys("enter escape a enter");
+    assert!(never(&host).is_null(), "another key only ends the wait");
+    own.keys("escape escape enter cmd-k enter tab backspace");
     own.shot("keys-form-recorded");
     own.keys("down down");
     own.text("calculat");
