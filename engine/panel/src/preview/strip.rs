@@ -291,185 +291,154 @@ mod tests {
     use super::*;
     use navgator_core::plugin::Tab;
 
-    fn tab(id: &str) -> TabOf {
-        TabOf {
-            plugin: "p".to_string(),
-            tab: Tab {
-                id: id.to_string(),
-                maybe: id.starts_with("maybe"),
-                promote: id.contains("site"),
-                ..Tab::default()
-            },
-            fixed: id.ends_with("fixed"),
-        }
+    /// `maybe` hides while it has nothing, a `site` wants to the front, and the
+    /// user put a `fixed` one in its place.
+    fn tabs(ids: &str) -> Vec<TabOf> {
+        let tab = |id: &str| {
+            let (maybe, promote) = (id.starts_with("maybe"), id.contains("site"));
+            let tab = Tab { id: id.to_string(), maybe, promote, ..Tab::default() };
+            TabOf { plugin: "p".to_string(), tab, fixed: id.ends_with("fixed") }
+        };
+        ids.split_whitespace().map(tab).collect()
     }
 
-    fn strip(ids: &[&str]) -> Strip {
-        let mut strip = Strip::new(ids.iter().map(|id| tab(id)).collect());
-        strip.change(|_| ());
-        strip
+    fn doc(what: &str) -> Arc<Doc> {
+        let url = "http://localhost:1/".to_string();
+        Arc::new(Doc::of(match what {
+            "site" | "old" => Some(Block::Site(Site { url, trusted: true })),
+            "note" => Some(Block::Note { text: "x".to_string() }),
+            _ => None,
+        }))
     }
 
     fn show(strip: &Strip) -> String {
-        let at = strip.at();
-        let shown = strip.visible().into_iter().enumerate().map(|(index, slot)| {
-            let mark = if index == at { "*" } else { "" };
-            let news = if slot.news { "!" } else { "" };
-            format!("{mark}{}{news}", slot.of.tab.id)
+        let shown = strip.visible().into_iter().enumerate().map(|(at, slot)| {
+            let mark = if at == strip.at() { "*" } else { "" };
+            format!("{mark}{}{}", slot.of.tab.id, if slot.news { "!" } else { "" })
         });
         shown.collect::<Vec<_>>().join(" ")
     }
 
-    fn answer(strip: &mut Strip, key: &str, block: Option<Block>, fresh: bool) {
-        strip.change_slot(key, |slot| {
-            slot.doc = block.map(|block| Arc::new(Doc::of([block])));
-            slot.fresh = fresh;
-        });
-    }
-
-    fn note() -> Option<Block> {
-        let text = "x".to_string();
-        Some(Block::Note { text })
-    }
-
-    fn site() -> Option<Block> {
-        let url = "http://localhost:1/".to_string();
-        Some(Block::Site(Site { url, trusted: true }))
-    }
-
-    // spec: docs/specs/previews.md#2
+    // spec: docs/specs/previews.md#2,3,4
     #[test]
-    fn a_ready_site_comes_to_the_front_once() {
-        let mut strip = strip(&["readme", "git", "site", "site2"]);
-        assert_eq!(show(&strip), "*readme git site site2");
-        strip.ready("p/site");
-        assert_eq!(show(&strip), "*site readme git site2");
-        strip.ready("p/site2");
-        assert_eq!(show(&strip), "*site site2! readme git");
-        strip.ready("p/readme");
-        assert_eq!(show(&strip), "*site site2! readme git", "it never asked");
-        strip.pick(1);
-        assert_eq!(show(&strip), "site *site2 readme git");
-    }
-
-    // spec: docs/specs/previews.md#2
-    #[test]
-    fn nothing_moves_once_the_user_chose() {
-        let mut strip = strip(&["readme", "git", "site"]);
-        strip.step(1);
-        strip.ready("p/site");
-        assert_eq!(show(&strip), "readme *git site!");
-        strip.step(1);
-        assert_eq!(show(&strip), "readme git *site");
-        strip.step(1);
-        assert_eq!(show(&strip), "*readme git site");
-    }
-
-    #[test]
-    fn a_wish_waits_for_its_tab() {
-        let mut strip = strip(&["readme", "git", "maybe-site"]);
-        strip.wish("p/maybe-site");
-        assert_eq!(show(&strip), "*readme git");
-        answer(&mut strip, "p/maybe-site", site(), true);
-        assert_eq!(show(&strip), "readme git *maybe-site");
-        strip.wish("p/gone");
-        strip.pick(1);
-        assert_eq!(show(&strip), "readme *git maybe-site");
-        answer(&mut strip, "p/maybe-site", None, true);
-        strip.wish("p/maybe-site");
-        strip.stay();
-        answer(&mut strip, "p/maybe-site", site(), true);
-        assert_eq!(show(&strip), "readme *git maybe-site", "they read by now");
-    }
-
-    // spec: docs/specs/previews.md#4
-    #[test]
-    fn the_order_of_the_user_holds() {
-        let mut first = strip(&["maybe-site-fixed", "readme"]);
-        assert_eq!(show(&first), "*readme");
-        answer(&mut first, "p/maybe-site-fixed", site(), true);
-        first.ready("p/maybe-site-fixed");
-        assert_eq!(show(&first), "*maybe-site-fixed readme");
-        let mut last = strip(&["readme", "site-fixed"]);
-        last.ready("p/site-fixed");
-        assert_eq!(show(&last), "*readme site-fixed!");
-        assert!(last.turn(1) && !last.turn(1), "it has an end");
-        assert!(last.turn(-1) && !last.turn(-1));
-        // One that came to the front goes where the user puts it.
-        let mut moved = strip(&["readme", "git", "site"]);
-        moved.ready("p/site");
-        assert_eq!(show(&moved), "*site readme git");
-        let mut fixed = tab("site");
-        fixed.fixed = true;
-        moved.update(vec![tab("readme"), fixed, tab("git")]);
-        assert_eq!(show(&moved), "readme *site git");
-    }
-
-    // spec: docs/specs/previews.md#3
-    #[test]
-    fn a_tab_with_nothing_comes_and_goes_without_moving_the_user() {
-        let mut strip = strip(&["maybe", "readme", "maybe2"]);
-        assert_eq!(show(&strip), "*readme");
-        answer(&mut strip, "p/maybe", note(), false);
-        assert_eq!(show(&strip), "maybe *readme");
-        answer(&mut strip, "p/maybe2", site(), false);
-        assert_eq!(show(&strip), "maybe *readme", "an old address is no site");
-        answer(&mut strip, "p/maybe2", site(), true);
-        assert_eq!(show(&strip), "maybe *readme maybe2");
-        answer(&mut strip, "p/maybe", None, true);
-        assert_eq!(show(&strip), "*readme maybe2");
-        strip.pick(1);
-        answer(&mut strip, "p/maybe2", None, true);
-        assert_eq!(show(&strip), "*readme", "the neighbor of a tab that is gone");
-    }
-
-    // spec: docs/specs/previews.md#3
-    #[test]
-    fn a_known_tab_does_not_take_the_place_of_the_first_one() {
-        let mut strip = Strip::new(["maybe", "maybe2", "readme"].map(tab).into());
-        strip.know(|of| Some(Arc::new(Doc::of(note().filter(|_| of.tab.id == "maybe2")))));
+    fn the_tabs_move_for_what_is_ready_and_never_for_a_user_who_chose() {
+        for (ids, steps) in [
+            (
+                "readme git site site2",
+                &[("step 0", "*readme git site site2"), ("ready readme", "*readme git site site2")]
+                    [..],
+            ),
+            (
+                "readme git site site2",
+                &[
+                    ("ready site", "*site readme git site2"),
+                    ("ready site2", "*site site2! readme git"),
+                    ("ready readme", "*site site2! readme git"),
+                    ("pick 1", "site *site2 readme git"),
+                    ("ready site", "site *site2 readme git"),
+                ],
+            ),
+            (
+                "readme git site",
+                &[
+                    ("step 1", "readme *git site"),
+                    ("ready site", "readme *git site!"),
+                    ("step 1", "readme git *site"),
+                    ("step 1", "*readme git site"),
+                    ("step -1", "readme git *site"),
+                    ("turn 1", "readme git *site"),
+                    ("turn -2", "*readme git site"),
+                    ("turn -1", "*readme git site"),
+                ],
+            ),
+            (
+                "readme git maybe-site",
+                &[
+                    ("wish maybe-site", "*readme git"),
+                    ("site maybe-site", "readme git *maybe-site"),
+                    ("wish gone", "readme git *maybe-site"),
+                    ("pick 1", "readme *git maybe-site"),
+                    ("none maybe-site", "readme *git"),
+                    ("wish maybe-site", "readme *git"),
+                    // They read by now.
+                    ("stay", "readme *git"),
+                    ("site maybe-site", "readme *git maybe-site"),
+                ],
+            ),
+            (
+                "maybe-site-fixed readme",
+                &[
+                    ("site maybe-site-fixed", "maybe-site-fixed *readme"),
+                    ("ready maybe-site-fixed", "*maybe-site-fixed readme"),
+                ],
+            ),
+            ("readme site-fixed", &[("ready site-fixed", "*readme site-fixed!")]),
+            (
+                "maybe readme maybe2",
+                &[
+                    ("note maybe", "maybe *readme"),
+                    // An old address is no site.
+                    ("old maybe2", "maybe *readme"),
+                    ("site maybe2", "maybe *readme maybe2"),
+                    ("none maybe", "*readme maybe2"),
+                    ("pick 1", "readme *maybe2"),
+                    ("none maybe2", "*readme"),
+                    // What is known about a tab stays with it.
+                    ("note maybe", "maybe *readme"),
+                    ("tabs issues maybe", "issues *maybe"),
+                    ("tabs", ""),
+                ],
+            ),
+        ] {
+            let mut strip = Strip::new(tabs(ids));
+            strip.change(|_| ());
+            for (step, shows) in steps {
+                let (what, of) = step.split_once(' ').unwrap_or((step, ""));
+                let (key, number) = (format!("p/{of}"), of.parse().unwrap_or(0));
+                match what {
+                    "ready" => strip.ready(&key),
+                    "pick" => strip.pick(number as usize),
+                    "step" => strip.step(number),
+                    "turn" => {
+                        let moves = show(&strip) != *shows;
+                        assert_eq!(strip.turn(number), moves, "{step}");
+                    }
+                    "wish" => strip.wish(&key),
+                    "stay" => strip.stay(),
+                    "tabs" => strip.update(tabs(of)),
+                    _ => strip.change_slot(&key, |slot| {
+                        (slot.doc, slot.fresh) = (Some(doc(what)), what != "old");
+                    }),
+                }
+                assert_eq!(show(&strip), *shows, "{ids}: {step}");
+            }
+        }
+        // One that is known comes beside the first one, and not in its place.
+        let mut strip = Strip::new(tabs("maybe maybe2 readme"));
+        strip.know(|of| Some(doc(if of.tab.id == "maybe2" { "note" } else { "" })));
         assert_eq!(show(&strip), "maybe2 *readme");
+        // One that came to the front goes where the user puts it.
+        let mut strip = Strip::new(tabs("readme git site"));
+        strip.ready("p/site");
+        let mut moved = tabs("readme site git");
+        moved[1].fixed = true;
+        strip.update(moved);
+        assert_eq!(show(&strip), "readme *site git");
     }
 
     #[test]
     fn a_load_that_nobody_has_any_more_stops_and_says_nothing() {
-        let doc = |fresh| Preview::Doc { doc: Arc::new(Doc::of(note())), fresh };
-        let looks = [(); 4].map(|()| Cancel::default());
-        let mut strip = strip(&["readme", "git"]);
-        let mut take = |turn, answer| {
-            let mut took = false;
-            strip.change_slot("p/git", |slot| {
-                slot.load(turn, looks[turn as usize].clone());
-                slot.take(turn, doc(false));
-                // The one before it.
-                took = turn > 0 && slot.take(turn - 1, doc(true));
-                slot.take(turn, answer);
-            });
-            let git = strip.slot("p/git").expect("it is there");
-            (
-                took,
-                git.is_done(),
-                git.is_empty(),
-                looks.iter().filter(|one| one.is_cancelled()).count(),
-            )
-        };
-        assert_eq!(take(0, doc(true)), (false, false, false, 0));
-        assert_eq!(take(1, Preview::Done(Ok(()))), (false, true, true, 2), "nothing came");
-        assert_eq!(take(2, doc(true)), (false, false, false, 2));
-        strip.update(vec![tab("readme")]);
-        assert!(looks[2].is_cancelled(), "its tab is gone");
-        assert!(!looks[3].is_cancelled());
-    }
-
-    #[test]
-    fn new_tabs_of_an_item_keep_what_is_known() {
-        let mut strip = strip(&["readme", "git"]);
-        answer(&mut strip, "p/git", note(), true);
-        strip.pick(1);
-        strip.update(vec![tab("issues"), tab("git")]);
-        assert_eq!(show(&strip), "issues *git");
-        assert!(strip.active().is_some_and(|slot| slot.fresh));
-        strip.update(Vec::new());
-        assert!(strip.active().is_none());
+        let news = |fresh| Preview::Doc { doc: doc("note"), fresh };
+        let looks = [(); 2].map(|()| Cancel::default());
+        let mut slot = Slot::default();
+        slot.load(0, looks[0].clone());
+        assert!(slot.take(0, news(true)) && slot.fresh && !slot.is_empty());
+        slot.load(1, looks[1].clone());
+        assert!(looks[0].is_cancelled() && !looks[1].is_cancelled());
+        assert!(!slot.take(0, Preview::Done(Ok(()))) && slot.is_loading(), "an old answer");
+        // What is on the screen is newer, and then nothing came.
+        assert!(slot.take(1, news(false)) && slot.fresh);
+        assert!(slot.take(1, Preview::Done(Ok(()))) && slot.is_done() && slot.is_empty());
+        assert!(looks[1].is_cancelled());
     }
 }

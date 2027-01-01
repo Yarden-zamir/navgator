@@ -161,21 +161,20 @@ mod tests {
         let mut shelf = Shelf { kept: HashMap::new(), gone };
         let one =
             icons::Picture { width: 1, height: 1, rgba: vec![0; 4], shade: icons::Shade::Any };
-        let mut keep = |n: usize, now: Instant| {
-            let key = (Want::InText(n.to_string(), None), 100);
-            shelf.keep(key, picture(&one).expect("a picture"), now);
-            shelf.kept.len()
-        };
-        let start = Instant::now();
-        let many = MOST_PHOTOS + 10;
-        for n in 0..many {
-            assert_eq!(keep(n, start), n + 1, "all of them are on the screen");
+        let (start, many) = (Instant::now(), MOST_PHOTOS + 10);
+        let later = start + SEEN * 2;
+        let mut dropped = || std::iter::from_fn(|| old.try_recv().ok()).count();
+        // All are on the screen, then a new one comes, and that one once more.
+        for (names, now, left, drops) in [
+            (0..many, start, many, 0),
+            (many..many + 1, later, MOST_PHOTOS, many + 1 - MOST_PHOTOS),
+            (many..many + 1, later, MOST_PHOTOS, 1),
+        ] {
+            for name in names {
+                let key = (Want::InText(name.to_string(), None), 100);
+                shelf.keep(key, picture(&one).unwrap(), now);
+            }
+            assert_eq!((shelf.kept.len(), dropped()), (left, drops));
         }
-        assert!(old.try_recv().is_err());
-        assert_eq!(keep(many, start + SEEN * 2), MOST_PHOTOS);
-        let dropped = std::iter::from_fn(|| old.try_recv().ok()).count();
-        assert_eq!(dropped, many + 1 - MOST_PHOTOS);
-        assert_eq!(keep(many, start + SEEN * 2), MOST_PHOTOS);
-        assert!(old.try_recv().is_ok(), "the same picture again");
     }
 }

@@ -161,14 +161,15 @@ mod tests {
     // spec: docs/specs/panel.md#1
     #[test]
     fn the_panel_fills_its_screen_below_a_notch() {
-        let screen = NSRect::new(NSPoint::new(100., 50.), NSSize::new(1000., 600.));
-        assert_eq!(usable(screen, screen, 0.), screen);
+        let rect = |y, high| NSRect::new(NSPoint::new(100., y), NSSize::new(1000., high));
         // The origin is the lower left corner, so only the top edge moves. The
         // Dock at the bottom does not count: the panel covers it.
-        let below_menu = NSRect::new(NSPoint::new(100., 120.), NSSize::new(1000., 505.));
-        let frame = usable(screen, below_menu, 0.);
-        assert_eq!((frame.origin.y, frame.size.height), (50., 575.));
-        let frame = usable(screen, screen, 32.);
-        assert_eq!((frame.origin.y, frame.size.height), (50., 568.));
+        for (visible, notch, high) in [
+            (rect(50., 600.), 0., 600.),
+            (rect(120., 505.), 0., 575.),
+            (rect(50., 600.), 32., 568.),
+        ] {
+            assert_eq!(usable(rect(50., 600.), visible, notch), rect(50., high));
+        }
     }
 }

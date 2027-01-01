@@ -371,31 +371,31 @@ mod tests {
 
     #[test]
     fn the_command_line_becomes_a_request() {
-        let parse = |line: &str| {
-            let args = line.split_whitespace().map(str::to_string);
-            parse(&args.collect::<Vec<_>>())
-        };
-        assert_eq!(parse(""), Ok(remote::Request::Show));
-        assert_eq!(parse("toggle"), Ok(remote::Request::Toggle));
-        assert_eq!(
-            parse("create worktree /"),
-            Ok(remote::Request::Create {
-                recipe: Some("worktree".to_string()),
-                path: Some("/".to_string()),
-            })
-        );
-        assert!(parse("dance").is_err());
-        assert!(parse("quit now").is_err());
-        let Ok(remote::Request::Actions { path: Some(path) }) = parse("actions not/there") else {
-            panic!("a path");
-        };
+        use remote::Request::*;
+        let text = |text: &str| Some(text.to_string());
+        for (line, request) in [
+            ("", Some(Show)),
+            ("start", Some(Show)),
+            ("toggle", Some(Toggle)),
+            ("search tide", Some(Search { text: "tide".to_string() })),
+            ("search", None),
+            ("actions /", Some(Actions { path: text("/") })),
+            ("create worktree /", Some(Create { recipe: text("worktree"), path: text("/") })),
+            ("settings", Some(Settings)),
+            ("quit", Some(Quit)),
+            ("quit now", None),
+            ("dance", None),
+        ] {
+            let args = line.split_whitespace().map(str::to_string).collect::<Vec<_>>();
+            assert_eq!(parse(&args).ok(), request, "{line}");
+        }
+        let path = absolute("not/there");
         assert!(path.starts_with('/') && path.ends_with("/not/there"), "{path}");
-    }
-
-    #[test]
-    fn only_an_installed_app_relaunches() {
-        let installed = Path::new("/x/Reef.app/Contents/MacOS/reef-app");
-        assert_eq!(bundle_of(installed), Some(Path::new("/x/Reef.app")));
-        assert_eq!(bundle_of(Path::new("/x/target/release/reef-app")), None);
+        for (program, app) in [
+            ("/x/Reef.app/Contents/MacOS/reef-app", Some("/x/Reef.app")),
+            ("/x/target/release/reef-app", None),
+        ] {
+            assert_eq!(bundle_of(Path::new(program)), app.map(Path::new));
+        }
     }
 }

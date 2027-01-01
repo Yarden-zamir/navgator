@@ -24,20 +24,20 @@ mod tests {
 
     #[test]
     fn ages_are_short() {
-        let day = 86_400;
+        const DAY: i64 = 86_400;
         for (seconds, text) in [
             (-5, "now"),
             (59, "now"),
-            (61, "1m"),
-            (3 * 3_600, "3h"),
-            (day, "1d"),
-            (13 * day, "13d"),
-            (20 * day, "2w"),
-            (90 * day, "3mo"),
-            (800 * day, "2y"),
+            (60, "1m"),
+            (3_600, "1h"),
+            (DAY, "1d"),
+            (14 * DAY, "2w"),
+            (60 * DAY, "2mo"),
+            (365 * DAY, "1y"),
+            (800 * DAY, "2y"),
         ] {
-            assert_eq!(age(1_000_000_000, 1_000_000_000 - seconds), text);
+            assert_eq!(age(DAY, DAY - seconds), text);
         }
-        assert!(age(100 * day, i64::MIN).ends_with('y'), "a plugin can send any number");
+        assert!(age(DAY, i64::MIN).ends_with('y'), "a plugin can send any number");
     }
 }

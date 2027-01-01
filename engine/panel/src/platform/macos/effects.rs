@@ -267,95 +267,71 @@ fn script(command: &str, args: &[String], dir: Option<&str>) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::{os::unix::fs::PermissionsExt, time::SystemTime};
+    use crate::desk::{until, Desk};
+    use std::time::SystemTime;
 
     // spec: docs/specs/user-data.md#11
     #[test]
     fn a_script_that_no_terminal_opened_goes_in_time() {
-        let folder = std::env::temp_dir().join(format!("engine scripts {}", process::id()));
-        let write = |text: &str| write_script_in(&folder, text).expect("written");
-        let (old, new) = (write("echo lantern"), write("echo tide"));
-        let other = folder.join("notes.txt");
-        fs::write(&other, "not ours").expect("written");
-        let mode = |path: &Path| fs::metadata(path).expect("there").permissions().mode() & 0o777;
-        assert_eq!((mode(&folder), mode(&old)), (0o700, 0o700));
-        let age = |path: &Path, age: Duration| {
-            let file = File::options().write(true).open(path).expect("a file");
-            file.set_modified(SystemTime::now() - age).expect("a date");
-        };
-        let minute = Duration::from_secs(60);
-        age(&old, OPENS + minute);
-        age(&other, OPENS + minute);
-        age(&new, OPENS - minute);
+        let desk = Desk::new();
+        let (folder, minute) = (desk.path("scripts"), Duration::from_secs(60));
+        let write = || write_script_in(&folder, "echo lantern").unwrap();
+        let (old, new, other) = (write(), write(), desk.put("scripts/notes.txt", "not ours"));
+        assert_eq!((desk.mode("scripts"), desk.mode(old.to_str().unwrap())), (0o700, 0o700));
+        for (path, age) in
+            [(&old, OPENS + minute), (&other, OPENS + minute), (&new, OPENS - minute)]
+        {
+            let file = File::options().write(true).open(path).unwrap();
+            file.set_modified(SystemTime::now() - age).unwrap();
+        }
         forget_scripts_in(&folder);
-        assert!(!old.exists() && new.exists() && other.exists());
-        fs::remove_dir_all(&folder).expect("clean up");
-        forget_scripts_in(&folder);
+        assert_eq!([&old, &new, &other].map(|path| path.exists()), [false, true, true]);
     }
 
     // spec: docs/specs/strangers.md#7
     #[test]
-    fn terminal_scripts_quote_every_part() {
-        let text = script("claude", &["it's", "$(rm -rf x)"].map(str::to_string), Some("/tmp/a b"));
-        assert!(text.contains("cd -- '/tmp/a b' || "));
-        assert!(text.contains("\n'claude' 'it'\\''s' '$(rm -rf x)'\ncode=$?\n"), "{text}");
+    fn a_terminal_gets_each_part_as_one_word() {
+        let desk = Desk::new();
+        let folder = desk.put("it's $(x)/shell", "#!/bin/sh\npwd -P\n");
+        desk.set_mode("it's $(x)/shell", 0o700);
+        let folder = folder.parent().unwrap().to_str().unwrap();
+        let args = ["%s|", "it's", "$(rm -rf x)"].map(str::to_string);
+        for (text, says) in [
+            (script("printf", &args, Some(folder)), "it's|$(rm -rf x)|"),
+            (script("pwd", &[], Some(folder)), folder),
+            (script("/bin/sh", &["-c".into(), "exit 7".into()], None), "Exited with 7"),
+            (script("pwd", &[], Some("/no/such")), ""),
+            // A shell that only says where it is.
+            (shell_script(folder), folder),
+        ] {
+            let path = desk.put("go.command", text);
+            let mut zsh = process::Command::new("/bin/zsh");
+            zsh.arg("-f").arg(&path).env("SHELL", format!("{folder}/shell")).stdin(Stdio::null());
+            let said = String::from_utf8(zsh.output().unwrap().stdout).unwrap();
+            assert!(said.trim().starts_with(says) && said.is_empty() == says.is_empty(), "{said}");
+            assert!(!path.exists(), "the script removes itself");
+        }
     }
 
     #[test]
-    fn navigate_leaves_a_shell_in_the_folder() {
-        let folder = std::env::temp_dir().join(format!("engine it's {}", process::id()));
-        fs::create_dir_all(&folder).expect("a folder");
-        let script = folder.join("go.command");
-        fs::write(&script, shell_script(&folder.to_string_lossy())).expect("the script");
-        // A shell that only says where it is.
-        let shell = folder.join("shell");
-        fs::write(&shell, "#!/bin/sh\npwd -P\n").expect("the shell");
-        fs::set_permissions(&shell, fs::Permissions::from_mode(0o700)).expect("runnable");
-        let output = process::Command::new("/bin/zsh")
-            .arg("-f")
-            .arg(&script)
-            .env("SHELL", &shell)
-            .output()
-            .expect("zsh runs");
-        let real = fs::canonicalize(&folder).expect("the folder");
-        assert_eq!(String::from_utf8_lossy(&output.stdout).trim(), real.to_string_lossy());
-        assert!(!script.exists(), "the script removes itself");
-        fs::remove_dir_all(&folder).expect("clean up");
-    }
-
-    #[test]
-    fn a_failure_says_what_the_program_said() {
-        let sh = |text: &str| launch("/bin/sh", &["-c".to_string(), text.to_string()], None);
-        assert!(sh("exit 0").is_ok());
-        let problem = sh("echo no such tool >&2; exit 3").expect_err("it fails");
-        assert_eq!(problem.cause.as_deref(), Some("no such tool"));
-        let problem = launch("no-such-program", &[], None).expect_err("it is missing");
-        assert!(problem.title.contains("not installed"), "{problem}");
-        let problem = launch("/bin/ls", &[], Some("/no/such/folder")).expect_err("no folder");
-        assert!(problem.to_string().contains("gone"), "{problem}");
-    }
-
-    /// The program ends before the helper that it leaves behind, and the helper
-    /// can still write when the app is gone.
-    #[test]
-    fn a_helper_that_stays_holds_up_nobody() {
-        let folder = std::env::temp_dir().join(format!("engine helper {}", process::id()));
-        fs::create_dir_all(&folder).expect("a folder");
+    fn a_program_says_why_it_failed_and_its_helper_holds_up_nobody() {
+        let run = |text: &str, folder| launch("/bin/sh", &["-c".into(), text.into()], folder);
+        for (end, why) in [
+            (run("echo no such tool >&2; exit 3", None), "no such tool"),
+            (run("echo out; exit 3", None), "out"),
+            (launch("no-such-program", &[], None), "not installed"),
+            (run("true", Some("/no/such/folder")), "gone"),
+        ] {
+            assert!(end.unwrap_err().to_string().contains(why), "{why}");
+        }
+        // It can still write when the program ended and the app is gone.
+        let desk = Desk::new();
         let text = "(until test -f go; do sleep 0.05; done; echo tide; echo $? > new; \
                     mv new told) & exit 0";
-        let args = ["-c".to_string(), text.to_string()];
-        launch("/bin/sh", &args, folder.to_str()).expect("the program itself ended well");
-        assert!(!folder.join("told").exists(), "the helper still waits");
-        fs::write(folder.join("go"), "").expect("writable");
-        let start = std::time::Instant::now();
-        let told = loop {
-            if let Ok(told) = fs::read_to_string(folder.join("told")) {
-                break told;
-            }
-            assert!(start.elapsed().as_secs() < 60, "it ends");
-            std::thread::sleep(std::time::Duration::from_millis(20));
-        };
-        assert_eq!(told.trim(), "0", "nothing breaks when it writes");
-        fs::remove_dir_all(&folder).expect("clean up");
+        run(text, desk.path("").to_str()).expect("the program itself ended well");
+        assert_eq!(desk.text("told"), None, "the helper still waits");
+        desk.put("go", "");
+        until("helper", || desk.text("told").is_some());
+        assert_eq!(desk.text("told").unwrap().trim(), "0", "nothing breaks when it writes");
     }
 }

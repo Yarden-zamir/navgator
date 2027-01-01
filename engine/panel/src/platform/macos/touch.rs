@@ -247,65 +247,76 @@ mod tests {
     use Heard::*;
     use Verdict::*;
 
-    fn all(wanted: &[&str], heard: &[Heard]) -> Vec<Verdict> {
-        let wanted = wanted.iter().map(|name| code(name).expect("a name")).collect();
-        let mut fingers = Fingers { wanted, ..Fingers::default() };
-        heard.iter().map(|one| fingers.hear(*one)).collect()
-    }
-
     // spec: docs/specs/shortcuts.md#7,8,10
     #[test]
-    fn a_deep_press_is_taken_and_a_click_is_not() {
-        let deep = [
-            Press(1),
-            LeftDown,
-            Press(1),
-            Press(2),
-            Press(2),
-            LeftDragged,
-            Press(1),
-            Press(0),
-            LeftUp,
-        ];
-        let taken = [Pass, Pass, Pass, Take(200), Drop, Drop, Drop, Pass, Drop];
-        assert_eq!(all(&["force-click"], &deep), taken);
-        let click = [Press(1), LeftDown, Press(1), LeftDragged, Press(0), LeftUp];
-        assert_eq!(all(&["force-click"], &click), [Pass; 6]);
-        assert_eq!(all(&["mouse-4"], &deep), [Pass; 9], "nobody wants it");
-    }
-
-    #[test]
-    fn the_next_click_is_whole_whatever_got_lost() {
-        let lost = [LeftDown, Press(2), LeftDown, LeftDragged, LeftUp, LeftDown, Press(2), LeftUp];
-        let verdicts = [Pass, Take(200), Pass, Pass, Pass, Pass, Take(200), Drop];
-        assert_eq!(all(&["force-click"], &lost), verdicts);
-        // A press without a click under it is none of ours.
-        assert_eq!(all(&["force-click"], &[Press(2), Press(0)]), [Pass, Pass]);
-    }
-
-    // spec: docs/specs/shortcuts.md#8
-    #[test]
-    fn a_click_ends_as_its_place_needs_it() {
-        assert_eq!(End::on(Some("AXButton")), End::Moved);
-        assert_eq!(End::on(Some("AXTextArea")), End::Here);
-        for role in [None, Some("AXLink"), Some("AXStaticText"), Some("AXWebArea")] {
-            assert_eq!(End::on(role), End::Away, "{role:?}");
+    fn what_became_a_shortcut_reaches_no_app() {
+        const DEEP: &str = "force-click";
+        let (take, run) = (Take(200), Run(203));
+        for (wanted, steps) in [
+            (
+                &[DEEP][..],
+                &[
+                    (Press(1), Pass),
+                    (LeftDown, Pass),
+                    (Press(1), Pass),
+                    (Press(2), take),
+                    (Press(2), Drop),
+                    (LeftDragged, Drop),
+                    (Press(1), Drop),
+                    (Press(0), Pass),
+                    (LeftUp, Drop),
+                    // The next click is whole, and this press has none below it.
+                    (LeftDown, Pass),
+                    (LeftDragged, Pass),
+                    (LeftUp, Pass),
+                    (Press(2), Pass),
+                    // Its end got lost.
+                    (LeftDown, Pass),
+                    (Press(2), take),
+                    (LeftDown, Pass),
+                    (LeftUp, Pass),
+                ][..],
+            ),
+            (
+                &["mouse-4"],
+                &[(LeftDown, Pass), (Press(2), Pass), (LeftDragged, Pass), (LeftUp, Pass)],
+            ),
+            (
+                &["mouse-4", DEEP],
+                &[
+                    (OtherDown(3), run),
+                    (OtherUp(3), Drop),
+                    (OtherDown(4), Pass),
+                    (OtherUp(4), Pass),
+                    (OtherUp(3), Pass),
+                    (OtherDown(-1), Pass),
+                    // What was held before a gap belongs to the app.
+                    (OtherDown(3), run),
+                    (Gap, Pass),
+                    (OtherUp(3), Pass),
+                    (LeftDown, Pass),
+                    (Press(2), take),
+                    (Gap, Pass),
+                    (LeftDragged, Pass),
+                    (LeftUp, Pass),
+                    (OtherDown(3), run),
+                ],
+            ),
+        ] {
+            let wanted = wanted.iter().map(|name| code(name).unwrap()).collect();
+            let mut fingers = Fingers { wanted, ..Fingers::default() };
+            for (at, (heard, verdict)) in steps.iter().enumerate() {
+                assert_eq!(fingers.hear(*heard), *verdict, "{at}: {heard:?}");
+            }
         }
-    }
-
-    // spec: docs/specs/shortcuts.md#7
-    #[test]
-    fn an_extra_button_goes_as_a_whole() {
-        let heard = [OtherDown(3), OtherUp(3), OtherDown(4), OtherUp(4), OtherUp(3), OtherDown(-1)];
-        assert_eq!(all(&["mouse-4"], &heard), [Run(203), Drop, Pass, Pass, Pass, Pass]);
-    }
-
-    // spec: docs/specs/shortcuts.md#7
-    #[test]
-    fn what_was_held_before_a_gap_belongs_to_the_app() {
-        let heard = [OtherDown(3), Gap, OtherUp(3), LeftDown, Press(2), Gap, LeftDragged, LeftUp];
-        let verdicts = [Run(203), Pass, Pass, Pass, Take(200), Pass, Pass, Pass];
-        assert_eq!(all(&["mouse-4", "force-click"], &heard), verdicts);
-        assert_eq!(all(&["mouse-4"], &[Gap, OtherDown(3)]), [Pass, Run(203)], "still wanted");
+        for (role, end) in [
+            (Some("AXButton"), End::Moved),
+            (Some("AXTextArea"), End::Here),
+            (Some("AXLink"), End::Away),
+            (Some("AXWebArea"), End::Away),
+            (None, End::Away),
+        ] {
+            assert_eq!(End::on(role), end, "{role:?}");
+        }
     }
 }

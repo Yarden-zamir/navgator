@@ -309,17 +309,17 @@ mod tests {
     // spec: docs/specs/search.md#7
     #[test]
     fn finished_filters_become_chips() {
-        let parts = |text: &str| {
-            let (chips, rest) = split(text);
-            (chips.join(" "), rest)
-        };
-        let same = |chips: &str, rest: &str| (chips.to_string(), rest.to_string());
-        assert_eq!(parts("#maps"), same("", "#maps"));
-        assert_eq!(parts("#maps "), same("#maps", ""));
-        assert_eq!(parts("tide #maps x"), same("#maps", "tide x"));
-        assert_eq!(parts("lang: x"), same("", "lang: x"));
-        assert_eq!(parts("@\"two words\" !is:fork "), same("@\"two words\" !is:fork", ""));
-        assert_eq!(parts("@\"two words"), same("", "@\"two words"));
-        assert_eq!(parts("tide pool "), same("", "tide pool "));
+        for (text, chips, rest) in [
+            ("#maps", "", "#maps"),
+            ("#maps ", "#maps", ""),
+            ("tide #maps x", "#maps", "tide x"),
+            ("lang: x", "", "lang: x"),
+            ("@\"two words\" !is:fork ", "@\"two words\" !is:fork", ""),
+            ("@\"two words", "", "@\"two words"),
+            ("tide pool ", "", "tide pool "),
+        ] {
+            let (found, left) = split(text);
+            assert_eq!((found.join(" ").as_str(), left.as_str()), (chips, rest), "{text}");
+        }
     }
 }

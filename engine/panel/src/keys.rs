@@ -63,31 +63,23 @@ pub fn types(keystroke: &Keystroke) -> bool {
 mod tests {
     use super::*;
 
-    fn names(source: &'static str, typed: Option<&str>) -> Vec<String> {
-        let mut keystroke = Keystroke::parse(source).expect("a keystroke");
-        keystroke.key_char = typed.map(str::to_string);
-        chords(&keystroke).iter().map(Chord::to_string).collect()
-    }
-
     #[test]
-    fn keystrokes_have_the_names_of_the_config() {
-        assert_eq!(names("cmd-shift-k", None), ["cmd+shift+k"]);
-        assert_eq!(names("alt-up", None), ["alt+up"]);
-        assert_eq!(names("escape", None), ["escape"]);
-        assert_eq!(names("cmd-shift-=", None), ["cmd+shift+=", "cmd++"]);
-        assert_eq!(names("shift-/", Some("?")), ["shift+/", "?"]);
-    }
-
-    #[test]
-    fn commands_type_nothing() {
-        let types = |source: &'static str, typed: Option<&str>| {
-            let mut keystroke = Keystroke::parse(source).expect("a keystroke");
-            keystroke.key_char = typed.map(str::to_string);
-            types(&keystroke)
-        };
-        assert!(types("a", Some("a")));
-        assert!(types("alt-a", Some("å")));
-        assert!(!types("cmd-a", Some("a")));
-        assert!(!types("enter", None));
+    fn keystrokes_have_the_names_of_the_config_and_commands_type_nothing() {
+        for (source, typed, names, text) in [
+            ("cmd-shift-k", None, "cmd+shift+k", false),
+            ("escape", None, "escape", false),
+            ("cmd-shift-=", None, "cmd+shift+= cmd++", false),
+            ("shift-/", Some("?"), "shift+/ ?", true),
+            ("a", Some("a"), "a", true),
+            ("alt-a", Some("å"), "alt+a", true),
+            ("cmd-a", Some("a"), "cmd+a", false),
+            ("ctrl-a", Some("a"), "ctrl+a", false),
+            ("tab", Some("\t"), "tab", false),
+        ] {
+            let mut key = Keystroke::parse(source).unwrap();
+            key.key_char = typed.map(str::to_string);
+            let all = chords(&key).iter().map(Chord::to_string).collect::<Vec<_>>();
+            assert_eq!((all.join(" ").as_str(), types(&key)), (names, text), "{source}");
+        }
     }
 }

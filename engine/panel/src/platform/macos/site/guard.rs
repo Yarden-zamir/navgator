@@ -57,39 +57,33 @@ pub(super) fn judge(ask: &Ask) -> Verdict {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use Frame::*;
+    use Verdict::*;
 
-    fn of(url: &str, frame: Frame, click: bool, from_private: bool) -> Verdict {
-        judge(&Ask { url, frame, click, download: false, from_private })
-    }
-
-    // spec: docs/specs/strangers.md#2
+    // spec: docs/specs/strangers.md#2,8
     #[test]
-    fn a_public_page_never_reaches_the_own_network() {
-        for url in ["http://localhost:3000/", "http://192.168.1.1/reboot"] {
-            for frame in [Frame::Main, Frame::Inner, Frame::New] {
-                assert_eq!(of(url, frame, true, false), Verdict::Block, "{url}");
+    fn a_page_reaches_only_its_own_world_and_leaves_it_with_a_click() {
+        let of = |url, frame, click, download, from_private| {
+            judge(&Ask { url, frame, click, download, from_private })
+        };
+        for frame in [Main, Inner, New] {
+            for url in ["http://localhost:3000/", "http://192.168.1.1/reboot"] {
+                assert_eq!(of(url, frame, true, false, false), Block, "{url}");
+                assert_eq!(of(url, frame, false, false, true), Allow, "{url}");
             }
-            assert_eq!(of(url, Frame::Main, false, true), Verdict::Allow);
-        }
-        assert_eq!(of("https://a.example/", Frame::Main, false, false), Verdict::Allow);
-    }
-
-    // spec: docs/specs/strangers.md#8
-    #[test]
-    fn only_a_click_leaves_the_preview() {
-        let url = "https://a.example/";
-        assert_eq!(of(url, Frame::New, true, false), Verdict::Outside);
-        assert_eq!(of(url, Frame::New, false, false), Verdict::Allow);
-        assert_eq!(of("mailto:a@b.example", Frame::Main, true, false), Verdict::Outside);
-        assert_eq!(of("mailto:a@b.example", Frame::Main, false, false), Verdict::Block);
-        for click in [true, false] {
-            for url in ["vscode://x", "file:///etc/hosts", "data:text/html,x"] {
-                assert_eq!(of(url, Frame::Main, click, true), Verdict::Block, "{url}");
+            for url in ["vscode://x", "file:///etc/hosts", "no address"] {
+                assert_eq!(of(url, frame, true, false, true), Block, "{url}");
             }
-        }
-        for (click, verdict) in [(true, Verdict::Outside), (false, Verdict::Block)] {
-            let ask = Ask { url, frame: Frame::Main, click, download: true, from_private: false };
-            assert_eq!(judge(&ask), verdict);
+            assert_eq!(of("about:blank", frame, false, false, false), Allow);
+            let data = of("data:text/html,x", frame, true, false, true);
+            assert_eq!(data == Allow, frame == Inner);
+            for (click, verdict) in [(true, Outside), (false, Block)] {
+                assert_eq!(of("mailto:a@b.example", frame, click, false, false), verdict);
+                assert_eq!(of("https://a.example/", frame, click, true, false), verdict);
+            }
+            let click = of("https://a.example/", frame, true, false, false);
+            assert_eq!(click, if frame == New { Outside } else { Allow });
+            assert_eq!(of("https://a.example/", frame, false, false, false), Allow);
         }
     }
 }
