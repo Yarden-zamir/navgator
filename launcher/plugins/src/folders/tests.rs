@@ -168,7 +168,7 @@ fn a_source_can_be_one_thing_and_its_files_tell_the_language() {
     let desk = Desk::new();
     desk.clone_of("acorn/tidepool");
     desk.container_of("acorn/lantern");
-    desk.sh(".", "mkdir -p downloads/a/b/c; touch downloads/x.txt");
+    desk.sh(".", "mkdir -p downloads/a/b/c odd/node_modules/a odd/.cache/b; touch downloads/x.txt; git init -q odd/.github");
     for (path, more, all, lang) in [
         ("code/acorn/tidepool", json!({}), "repo tidepool", Some("Rust")),
         ("downloads", json!({}), "folder downloads", None),
@@ -177,6 +177,8 @@ fn a_source_can_be_one_thing_and_its_files_tell_the_language() {
         ("downloads", json!({ "depth": 1 }), "folder a", None),
         ("code/acorn", json!({ "hide": ["lan*"] }), "repo tidepool", None),
         ("code", json!({ "hide": [desk.path("code/*/l*n")] }), "group acorn, repo tidepool", None),
+        // A repo can have any name, and the others are no project of anyone.
+        ("odd", json!({ "depth": 2 }), "repo .github", None),
         // The repo is not in this source.
         ("code/acorn/lantern/main", json!({}), "worktree main", Some("Rust")),
         ("package.json", json!({}), "folder package.json", Some("JavaScript")),
