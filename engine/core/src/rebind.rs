@@ -135,111 +135,150 @@ pub fn is_changed(keymap: &Keymap, bound: &Bound) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::name::ActionName;
+    use crate::{dice::cases, name::ActionName, plugin::Action};
 
     fn chord(text: &str) -> Chord {
         text.parse().expect("a key")
     }
 
-    fn shown(keys: &Keys, command: Command) -> Vec<String> {
-        let keymap = Keymap::with(keys).expect("valid keys");
-        let chords = keymap.chords(&Bound::Command(command));
-        chords.into_iter().map(Chord::to_string).collect()
-    }
-
-    /// Who has the key, and whether it stays there.
-    fn who(keys: &Keys, key: &str, wanted: &Bound) -> Vec<(String, bool)> {
-        let owners = taken(keys, &chord(key), wanted).into_iter();
-        owners.map(|owner| (owner.bound.to_string(), owner.stays)).collect()
-    }
-
+    // spec: docs/specs/keys.md#1,2,7
     #[test]
-    fn a_key_moves_and_comes_back() {
-        let mut keys = Keys::new();
-        let themes = Bound::Command(Command::Themes);
-        bind(&mut keys, &chord("cmd+k"), &themes);
-        assert_eq!(shown(&keys, Command::Themes), ["cmd+k", "cmd+t"]);
-        assert_eq!(shown(&keys, Command::Actions), ["ctrl+enter"]);
-        assert!(is_changed(&Keymap::with(&keys).expect("valid"), &themes));
-        reset(&mut keys, &Bound::Command(Command::Actions));
-        assert!(keys.is_empty(), "{keys:?}");
-        assert!(!is_changed(&Keymap::default(), &themes));
+    fn a_key_does_what_it_was_given_to_last() {
+        let commands = Command::ALL.iter().map(|command| Bound::Command(*command));
+        let built_ins = commands.clone().map(|bound| built_in(&bound).len()).sum::<usize>();
+        assert_eq!(Keymap::default().all().count(), built_ins, "no two share one in one place");
+        let best = Keymap::default().chord(Command::Actions).map(Chord::to_string);
+        assert_eq!(best.as_deref(), Some("cmd+k"), "people expect cmd");
+        // Many ids are those of commands.
+        let actions = Command::ALL.iter().map(|command| command.id());
+        let actions = actions.chain(["off", "fetch", "run:dev", "app:copy"]);
+        let all = commands.chain(actions.map(|id| Bound::Action(ActionName::short("clips", id))));
+        let all = all.collect::<Vec<_>>();
+        let keys = ["cmd+k", "enter", "cmd+t", "cmd+z", "cmd+e", "cmd+-", "cmd+f12", "left"];
+        cases(300, |dice| {
+            let mut now = Keys::from([("Command+K".to_string(), "themes".to_string())]);
+            for _ in 0..1 + dice.roll(6) {
+                let (chord, wanted) = (chord(dice.pick(&keys)), dice.pick(&all));
+                let before = Keymap::with(&now).expect("valid keys");
+                let held = before.all().filter(|(_, have, _)| **have == chord);
+                let held = held.map(|(_, _, bound)| bound).collect::<Vec<_>>();
+                if dice.coin() && !held.is_empty() {
+                    let from = *dice.pick(&held);
+                    unbind(&mut now, &chord, from);
+                    let keymap = Keymap::with(&now).expect("valid keys");
+                    let has = *from != Bound::Off && keymap.chords(from).contains(&&chord);
+                    assert_eq!(has, !can_unbind(&chord, from), "{chord} {from} {now:?}");
+                    let panes = Command::ALL.iter().filter(|command| !command.place().is_above());
+                    let comes_back =
+                        panes.flat_map(|one| Keymap::built_in(*one)).any(|one| one == chord);
+                    let says = !from.place().is_above() && comes_back;
+                    assert_eq!(now.contains_key(&chord.to_string()), says, "{now:?}");
+                    continue;
+                }
+                let owners = taken(&now, &chord, wanted);
+                bind(&mut now, &chord, wanted);
+                let keymap = Keymap::with(&now).expect("valid keys");
+                assert_eq!(keymap.find(wanted.place(), &chord), Some(wanted), "{now:?}");
+                for (at, _, bound) in before.all().filter(|(_, have, _)| **have == chord) {
+                    let stays = keymap.all().any(|one| one == (at, &chord, bound));
+                    let owner = owners.iter().find(|owner| (owner.at, &owner.bound) == (at, bound));
+                    let is_told = owner.is_some_and(|owner| owner.stays == stays);
+                    let says = bound == wanted || *bound == Bound::Off || is_told;
+                    assert!(says || stays && owner.is_none(), "{chord} {wanted} {bound}");
+                }
+                let changed = !built_in(wanted).contains(&chord);
+                assert!(!changed || is_changed(&keymap, wanted), "{chord} {wanted}");
+                assert!(!is_changed(&Keymap::default(), wanted));
+            }
+            let mut some = now.values().map(|name| Bound::from(name.as_str()));
+            if let Some(bound) = some.find(|bound| *bound != Bound::Off) {
+                reset(&mut now, &bound);
+                assert!(!is_changed(&Keymap::with(&now).expect("valid keys"), &bound));
+            }
+            all.iter().for_each(|bound| reset(&mut now, bound));
+            assert!(now.is_empty(), "{now:?}");
+        });
     }
 
+    // spec: docs/specs/keys.md#7
     #[test]
-    fn a_built_in_key_goes_only_with_a_word() {
-        let (actions, themes) = (Command::Actions, Bound::Command(Command::Themes));
-        let mut keys = Keys::from([("Command+J".to_string(), "actions".to_string())]);
-        unbind(&mut keys, &chord("cmd+j"), &Bound::Command(actions));
-        assert!(keys.is_empty(), "it was only in the config");
-        unbind(&mut keys, &chord("cmd+t"), &themes);
-        assert_eq!(keys["cmd+t"], "off");
-        assert!(shown(&keys, Command::Themes).is_empty());
-        bind(&mut keys, &chord("cmd+t"), &themes);
-        assert!(keys.is_empty(), "the built-in key needs no word");
-        let menu = Bound::Command(Command::MenuPick);
-        assert!(!can_unbind(&chord("enter"), &menu) && can_unbind(&chord("ctrl+m"), &menu));
+    fn a_key_says_who_is_in_the_way() {
+        let command = Bound::Command;
+        for (key, wanted, owners) in [
+            ("cmd+k", command(Command::Themes), "actions false"),
+            ("enter", Bound::Action("open-t3".into()), "open false"),
+            // Places that never meet share a key.
+            ("cmd+k", command(Command::MenuPick), ""),
+            // The settings take the keys of a menu, and theirs win.
+            ("cmd+z", command(Command::MenuUp), "undo true"),
+            ("cmd+e", command(Command::Undo), "edit-entry true"),
+            // The zoom works above the panes too.
+            ("cmd+-", command(Command::MenuUp), "smaller true"),
+            ("cmd+z", command(Command::Bigger), "undo true"),
+        ] {
+            let who = taken(&Keys::new(), &chord(key), &wanted).into_iter();
+            let who = who.map(|owner| format!("{} {}", owner.bound, owner.stays));
+            assert_eq!(who.collect::<Vec<_>>().join(", "), owners, "{key} for {wanted}");
+        }
+        let off = Keys::from([("Shift+Cmd+=".to_string(), "off".to_string())]);
+        for (keys, names, picked, owners) in [
+            (&Keys::new(), ["cmd+shift+=", "cmd++"], "cmd++", 1),
+            (&off, ["cmd+shift+=", "cmd++"], "cmd+shift+=", 0),
+            (&Keys::new(), ["cmd+shift+8", "cmd+*"], "cmd+shift+8", 0),
+        ] {
+            let (key, taken) =
+                pick(keys, &names.map(chord), &command(Command::Themes)).expect("one");
+            assert_eq!((key, taken.len()), (chord(picked), owners));
+        }
     }
 
     // spec: docs/specs/keys.md#1
     #[test]
-    fn a_new_key_does_what_it_was_given_to() {
-        let commands = Command::ALL.iter().map(|command| Bound::Command(*command));
-        // Many ids are those of commands.
-        let actions = Command::ALL.iter().map(|command| command.id());
-        let actions = actions.chain(["off", "fetch", "run:dev", "app:copy"]);
-        let actions = actions.map(|id| Bound::Action(ActionName::short("clips", id)));
-        for wanted in commands.chain(actions) {
-            let mut keys = Keys::new();
-            bind(&mut keys, &chord("cmd+f12"), &wanted);
-            let keymap = Keymap::with(&keys).expect("valid keys");
-            assert_eq!(keymap.at(&[wanted.place()], &chord("cmd+f12")), Some(&wanted), "{keys:?}");
-            reset(&mut keys, &wanted);
-            assert!(keys.is_empty(), "{keys:?}");
-        }
-    }
-
-    // spec: docs/specs/keys.md#7
-    #[test]
-    fn a_key_says_who_loses_it_and_who_stays() {
-        let command = Bound::Command;
-        let undo = Keys::from([("cmd+t".to_string(), "undo".to_string())]);
-        let none = Keys::new();
-        for (keys, key, wanted, owners) in [
-            (&none, "cmd+k", command(Command::Themes), vec![("actions", false)]),
-            (&none, "enter", Bound::Action("open-t3".into()), vec![("open", false)]),
-            // Places that never meet share a key.
-            (&none, "cmd+k", command(Command::MenuPick), vec![]),
-            // The settings take the keys of a menu, and theirs win.
-            (&none, "cmd+z", command(Command::MenuUp), vec![("undo", true)]),
-            (&none, "cmd+e", command(Command::Undo), vec![("edit-entry", true)]),
-            // The zoom works above the panes too.
-            (&none, "cmd+-", command(Command::MenuUp), vec![("smaller", true)]),
-            (&none, "cmd+z", command(Command::Bigger), vec![("undo", true)]),
-            // The config has one word for a key, so the one before loses it.
-            (&undo, "cmd+t", command(Command::Sort), vec![("themes", false), ("undo", false)]),
+    fn a_name_means_one_key_and_one_action() {
+        for (text, back, signs) in [
+            ("shift+cmd+k", "cmd+shift+k", "⇧⌘K"),
+            ("Option+Up", "alt+up", "⌥↑"),
+            ("ctrl++", "ctrl++", "⌃+"),
+            ("esc", "escape", "esc"),
+            ("+", "+", "+"),
+            ("pagedown", "pagedown", "⇟"),
+            ("left-cmd", "left-cmd", "left ⌘"),
         ] {
-            let owners = owners.into_iter().map(|(name, stays)| (name.to_string(), stays));
-            assert!(who(keys, key, &wanted).into_iter().eq(owners), "{key} for {wanted:?}");
+            let chord = chord(text);
+            assert_eq!((chord.to_string().as_str(), chord.signs().as_str()), (back, signs));
         }
-        // Taking it away again leaves the panes their key.
-        let mut keys = undo;
-        unbind(&mut keys, &chord("cmd+t"), &command(Command::Undo));
-        assert!(keys.is_empty(), "{keys:?}");
-    }
-
-    // spec: docs/specs/keys.md#7
-    #[test]
-    fn a_keystroke_counts_under_each_of_its_names() {
-        let off = Keys::from([("cmd+shift+=".to_string(), Bound::Off.to_string())]);
-        for (keys, names, picked, owners) in [
-            (Keys::new(), ["cmd+shift+=", "cmd++"], "cmd++", 1),
-            (off, ["cmd+shift+=", "cmd++"], "cmd+shift+=", 0),
-            (Keys::new(), ["cmd+shift+8", "cmd+*"], "cmd+shift+8", 0),
+        for bad in ["", "cmd", "a+b", "cmd+"] {
+            assert!(bad.parse::<Chord>().is_err(), "{bad}");
+        }
+        for (key, works) in [
+            ("cmd+,", true),
+            ("f24", true),
+            ("ctrl+up", true),
+            ("mouse-4", true),
+            ("shift+a", false),
+            ("f25", false),
+            ("cmd+pageup", false),
+            ("cmd+left-cmd", false),
+            ("cmd+é", false),
         ] {
-            let themes = Bound::Command(Command::Themes);
-            let (key, taken) = pick(&keys, &names.map(chord), &themes).expect("a name");
-            assert_eq!((key, taken.len()), (chord(picked), owners));
+            assert_eq!(chord(key).deaf().is_none(), works, "{key}");
+        }
+        let all = [("clips", "copy"), ("dev", "run:dev"), ("tools", "copy"), ("run", "dev")];
+        let all = all.map(|(plugin, id)| Action::new(id, "", "").of(plugin));
+        for (name, found) in [
+            ("copy", "clips tools"),
+            ("tools:copy", "tools"),
+            // The plugin `run` has an action `dev`, and that is its whole name.
+            ("run:dev", "run"),
+            ("dev:run:dev", "dev"),
+            ("dev:copy", ""),
+            ("cop", ""),
+        ] {
+            let name = ActionName::from(name);
+            let plugins = name.all(&all).into_iter().map(|one| one.plugin.as_str());
+            assert_eq!(plugins.collect::<Vec<_>>().join(" "), found);
+            assert_eq!(name.find(&all), name.all(&all).first().copied());
+            assert!(name.all(&all).iter().all(|one| name.fits(&one.plugin, &one.id)));
         }
     }
 }

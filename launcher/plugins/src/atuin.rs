@@ -5,14 +5,14 @@ use crate::{
     paths,
     run::{End, Task},
     spotlight::time,
-    tools::asked,
+    tools::{asked, unknown},
 };
 use navgator_core::{
     doc::{Block, Doc, Tone},
     item::{Icon, Item, ItemId, State, Tier},
     plugin::{
-        Action, Batch, Cancel, Effect, Hand, Info, Kind, Load, Outcome, Plugin, Scan, Sink, Step,
-        Tab, Values,
+        Action, Batch, Cancel, Effect, Hand, Info, Kind, Load, Plugin, Scan, Sink, Step, Tab,
+        Values,
     },
     problem::Problem,
 };
@@ -136,7 +136,7 @@ impl Thread {
         item.tier = Tier::Mine;
         if let Some(folder) = &self.cwd {
             item.on = vec![format!("path:{folder}").into()];
-            item.facts.insert("folder".to_string(), folder.clone());
+            item.add_fact("folder", folder.clone());
         }
         let count = self.message_count.map(|count| count.to_string());
         for (key, value) in [
@@ -147,7 +147,7 @@ impl Thread {
             ("messages", count),
         ] {
             if let Some(value) = value.filter(|value| !value.is_empty()) {
-                item.facts.insert(key.to_string(), value);
+                item.add_fact(key, value);
             }
         }
         let quiet = item.changed.map_or(i64::MAX, |changed| now.saturating_sub(changed));
@@ -179,7 +179,7 @@ impl Line {
             ("exit", self.exit.to_string()),
             ("seconds", seconds.to_string()),
         ] {
-            item.facts.insert(key.to_string(), value);
+            item.add_fact(key, value);
         }
         if self.exit != 0 {
             item.state = Some(State { tone: Tone::Bad, text: "failed".to_string() });
@@ -225,7 +225,7 @@ fn search(text: &str, cancel: &Cancel) -> Result<Vec<Item>, Problem> {
     let found = ask::<Found>(&args, cancel)?;
     items.extend(found.iter().filter_map(|one| one.session.item(now)).map(|mut item| {
         // It fits because of what was said in it.
-        item.facts.insert("holds".to_string(), text.to_string());
+        item.add_fact("holds", text);
         Item { aside: true, part: false, ..item }
     }));
     Ok(items)
@@ -284,19 +284,12 @@ fn resume(item: &Item) -> Option<Effect> {
 
 impl Plugin for Atuin {
     fn info(&self) -> Info {
-        Info {
-            id: ID.to_string(),
-            name: "Atuin".to_string(),
-            about: "Your shell history and the threads of coding agents, each with its project (atuin search and atuin threads)"
-                .to_string(),
-            icon: Icon::glyph("\u{f1da}"),
-            source: Info::no_options(),
-            kinds: vec![Kind::new(AGENT, "Agent", ""), Kind::new(SHELL, "Shell command", "")],
-            near: true,
+        Info::new(ID, "Atuin", Icon::glyph("\u{f1da}"))
+            .about("Your shell history and the threads of coding agents, each with its project (atuin search and atuin threads)")
+            .brings([Kind::new(AGENT, "Agent", ""), Kind::new(SHELL, "Shell command", "")])
+            .near()
             // Commands can hold secrets, so no preview of them is kept.
-            private: true,
-            ..Info::default()
-        }
+            .private()
     }
 
     fn scan(&self, _: &Scan, sink: Sink<Batch>) {
@@ -376,8 +369,7 @@ impl Plugin for Atuin {
                 _ => Effect::Hand { what: Hand::Text(command), paste: action == "paste" },
             })
         });
-        let gone = || Problem::new("This cannot be done with it");
-        sink.finish(effect.map(|effect| Outcome::default().then(effect)).ok_or_else(gone));
+        sink.finish(effect.ok_or_else(unknown));
     }
 }
 
@@ -385,32 +377,30 @@ impl Plugin for Atuin {
 mod tests {
     use super::*;
 
-    fn thread(text: &str) -> Thread {
-        serde_json::from_str(text).expect("a thread")
-    }
-
     // spec: docs/specs/items.md#4
     #[test]
-    fn a_thread_belongs_to_its_folder() {
+    fn a_thread_and_a_command_belong_to_their_folder() {
         let now = time("2026-12-30T11:04:00Z").expect("a time");
         let text = r##"{"session_id":"a1","harness":"claude-code","cwd":"/c/tide/moon","title":null,
             "preview":"\n# Fix the moon tests\nplease","last_reply":"Done.","new_field":1,
             "updated_at":"2026-12-30T11:02:09.5Z","message_count":7}"##;
-        let item = thread(text).item(now).expect("an item");
-        assert_eq!(item.name, "Fix the moon tests");
-        assert_eq!(item.on, ["path:/c/tide/moon"]);
+        let thread = serde_json::from_str::<Thread>(text).expect("a thread");
+        let item = thread.item(now).expect("an item");
+        assert_eq!(
+            (item.name.as_str(), item.on[0].as_ref()),
+            ("Fix the moon tests", "path:/c/tide/moon")
+        );
         assert!(item.part && !item.aside && item.is("active"));
-        let old = thread(text).item(now + 2 * DAY).expect("an item");
+        let old = thread.item(now + 2 * DAY).expect("an item");
         assert!(old.aside && !old.part && old.state.is_none());
-        assert!(thread("{}").item(now).is_none());
-        let Some(Effect::Terminal { program, args, .. }) = resume(&item) else {
-            panic!("it goes on in a terminal")
-        };
-        assert_eq!((program.as_deref(), args.len()), (Some("claude"), 2));
-    }
+        assert!(Thread::default().item(now).is_none());
+        let args = vec!["--resume".to_string(), "a1".to_string()];
+        let claude = Effect::Terminal { program: Some("claude".to_string()), args, folder: None };
+        assert_eq!(
+            crate::tests::runs(&Atuin, Some(&item), "resume").expect("it goes on").then,
+            Some(claude)
+        );
 
-    #[test]
-    fn a_command_says_where_it_ran_and_how_it_ended() {
         let text = r#"{"id":"x","timestamp":"2026-12-29 11:39:33","duration_ns":9000000000,
             "exit":1,"command":"just test\n","cwd":"/c/tide"}"#;
         let item = serde_json::from_str::<Line>(text).expect("a line").item();

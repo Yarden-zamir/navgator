@@ -118,12 +118,6 @@ struct Live {
     items: BTreeMap<ItemId, Far>,
 }
 
-/// The start of a [`Snapshot`], to see whose it is.
-#[derive(Deserialize)]
-struct Whose {
-    source: Source,
-}
-
 /// The items of a source from the last time, in the cache.
 #[derive(Serialize, Deserialize)]
 struct Snapshot {
@@ -202,6 +196,8 @@ impl Host {
     /// A source with the items of the last time.
     pub(super) fn last_known(&self, number: u64, source: &Source) -> Found {
         if self.is_private_plugin(&source.plugin) {
+            // It can have said only now that it is private.
+            self.or_tell(self.world.remove(Place::Cache, &snapshot_name(source)));
             return Found { number, source: source.clone(), ..Found::default() };
         }
         // A cache that cannot be read is no cache.
@@ -383,26 +379,6 @@ impl Host {
         let mut named = state.found.iter().filter(|found| found.source.name() == name);
         named.any(|found| self.is_private_plugin(&found.source.plugin))
             || self.is_private_plugin(name)
-    }
-
-    /// Clean up what older versions wrote, and what is of a plugin that is
-    /// private now.
-    pub(super) fn forget_private(self: &Arc<Self>) {
-        let host = Arc::clone(self);
-        let work = move || {
-            let world = &host.world;
-            host.or_tell(world.remove(Place::Cache, super::previews::OLD_TABS));
-            for file in host.or_tell(world.list(Place::Cache, ITEMS)).unwrap_or_default() {
-                let name = format!("{ITEMS}/{file}");
-                let text = world.read(Place::Cache, &name).ok().flatten().unwrap_or_default();
-                let whose = serde_json::from_str::<Whose>(&text);
-                if whose.is_ok_and(|whose| host.is_private_plugin(&whose.source.plugin)) {
-                    host.or_tell(world.remove(Place::Cache, &name));
-                }
-            }
-            host.or_tell(host.let_go_of_private());
-        };
-        self.world.spawn(false, Box::new(work));
     }
 
     /// Search beyond the lists, for example on GitHub. What it finds joins the

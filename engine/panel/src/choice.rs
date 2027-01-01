@@ -196,35 +196,27 @@ pub fn find(choices: &[Choice], text: &str) -> Vec<usize> {
 mod tests {
     use super::*;
     use crate::theme::Palette;
-    use navgator_core::{command::Keymap, theme};
+    use navgator_core::{command::Keymap, config::Density, theme};
 
     #[test]
     fn commands_are_found_by_any_of_their_words() {
-        let ui = Ui::new(
-            Palette::new(&theme::builtin()[0], false),
-            navgator_core::config::Density::Normal,
-            Keymap::default(),
-        );
+        let palette = Palette::new(&theme::builtin()[0], false);
+        let ui = Ui::new(palette, Density::Normal, Keymap::default());
         let choices = commands(&Config::default(), &Themes::default(), &[], None, &ui);
-        let first = |text: &str| {
-            let found = find(&choices, text);
-            found.first().map(|&at| choices[at].row.label.to_string())
-        };
-        assert_eq!(first("settings").as_deref(), Some("Settings"));
-        assert_eq!(first("theme tokyo").as_deref(), Some("Tokyo Night"));
-        assert_eq!(first("sort name").as_deref(), Some("Name"));
-        assert_eq!(first("compa").as_deref(), Some("Compact"));
-        // Each setting of the table, or a command for it.
-        for setting in Setting::ALL {
-            assert!(first(setting.title).is_some(), "{}", setting.path);
+        let first = |text: &str| Some(&choices[*find(&choices, text).first()?].row);
+        for (text, label) in [
+            ("settings", Some("Settings")),
+            ("theme tokyo", Some("Tokyo Night")),
+            ("sort name", Some("Name")),
+            ("compa", Some("Compact")),
+            ("nothing like it", None),
+        ] {
+            assert_eq!(first(text).map(|row| row.label.as_ref()), label, "{text}");
         }
-        assert_eq!(first("nothing like it"), None);
+        // Each setting of the table, or a command for it.
+        assert!(Setting::ALL.iter().all(|setting| first(setting.title).is_some()));
         assert_eq!(find(&choices, "").len(), choices.len());
-        let key = |command| {
-            let title = Command::title(command);
-            let choice = choices.iter().find(|choice| choice.row.label == title);
-            choice.and_then(|choice| choice.row.key.clone()).map(|key| key.signs())
-        };
-        assert_eq!(key(Command::Themes).as_deref(), Some("⌘T"));
+        let themes = first(Command::Themes.title()).and_then(|row| row.key.clone());
+        assert_eq!(themes.map(|key| key.signs()).as_deref(), Some("⌘T"));
     }
 }

@@ -89,18 +89,12 @@ mod tests {
     #[test]
     fn folders_with_repos_come_with_their_count() {
         let home = Desk::new();
-        for path in [
-            "code/acorn/tide",
-            "code/acorn/reef",
-            "code/ferry/kelp",
-            "work/src/lamp",
-            "Documents/secret",
-            "alone",
-        ] {
-            home.git(home.folder(path), "init -q");
-        }
-        home.folder("work/drawings");
-        home.folder("photos/2020");
+        home.sh(
+            ".",
+            "mkdir -p work/drawings photos/2020; git init -q alone; git init -q Documents/secret
+             for path in acorn/tide acorn/reef ferry/kelp; do git init -q code/$path; done
+             git init -q work/src/lamp",
+        );
         let found = with_repos(&home.path("."), &Cancel::default());
         let told = found.iter().map(|one| (one.value.as_str(), one.about.as_str()));
         let [code, src] = ["code", "work/src"].map(|name| paths::show(&home.path(name)));

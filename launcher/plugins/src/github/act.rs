@@ -110,55 +110,43 @@ pub fn run(
             let what = Numbered::of(action);
             let node = what.find(api, &full, typed(values, NUMBER), &out.cancel)?;
             let branch = what.branch(&node);
-            Ok(Outcome::default().then(match hand_over(git::WORKTREE, git::BRANCH, branch) {
-                // The worktree is for the repo, whatever this began with.
-                Effect::Action(action) => {
-                    let on = format!("git:github.com/{}", full.to_lowercase()).into();
-                    Effect::Action(Box::new(Action { on: Some(on), ..*action }))
-                }
-                effect => effect,
-            }))
+            // The worktree is for the repo, whatever this began with.
+            let on = Some(format!("git:github.com/{}", full.to_lowercase()).into());
+            let action = Action { on, ..hand_over(git::WORKTREE, git::BRANCH, branch) };
+            Ok(Outcome::default().then(Effect::Action(Box::new(action))))
         }
         other => Err(Problem::new(format!("GitHub knows no action {other:?}")).into()),
     }
 }
 
 /// Git knows where a clone or a worktree goes, so it shows its own form.
-pub fn hand_over(id: &str, field: &str, value: String) -> Effect {
+pub fn hand_over(id: &str, field: &str, value: String) -> Action {
     let action = Action { id: id.to_string(), ..Action::default() };
-    Effect::Action(Box::new(action.of(git::PLUGIN).value(field, value)))
+    action.of(git::PLUGIN).value(field, value)
 }
 
-/// Pull requests and issues.
-#[derive(Clone, Copy, PartialEq)]
-enum Numbered {
-    Pull,
-    Issue,
-}
+/// What a person calls it, and what the paths of GitHub call it.
+#[derive(PartialEq)]
+struct Numbered(&'static str, &'static str);
+
+const PULL: Numbered = Numbered("pull request", "pulls");
+const ISSUE: Numbered = Numbered("issue", "issues");
 
 impl Numbered {
     fn of(action: &str) -> Self {
-        match action {
-            FROM_PULL => Self::Pull,
-            _ => Self::Issue,
+        if action == FROM_PULL {
+            PULL
+        } else {
+            ISSUE
         }
     }
 
-    /// For a person, and in the paths of GitHub.
-    fn names(self) -> (&'static str, &'static str) {
-        match self {
-            Self::Pull => ("pull request", "pulls"),
-            Self::Issue => ("issue", "issues"),
-        }
+    fn list(&self, full: &str) -> String {
+        format!("repos/{}/{}?state=open&per_page=100", full.to_lowercase(), self.1)
     }
 
-    fn list(self, full: &str) -> String {
-        let (_, path) = self.names();
-        format!("repos/{}/{path}?state=open&per_page=100", full.to_lowercase())
-    }
-
-    fn find(self, api: &Api, full: &str, text: &str, cancel: &Cancel) -> Result<Value, Fault> {
-        let (word, path) = self.names();
+    fn find(&self, api: &Api, full: &str, text: &str, cancel: &Cancel) -> Result<Value, Fault> {
+        let Self(word, path) = self;
         // `#12`, `12`, its address, or the text of a suggestion.
         let text = text.trim_start_matches('#');
         let end = text.rsplit('/').next().unwrap_or(text);
@@ -177,9 +165,9 @@ impl Numbered {
     }
 
     /// The branch of the worktree, in the words of git.
-    fn branch(self, node: &Value) -> String {
+    fn branch(&self, node: &Value) -> String {
         let number = node["number"].count();
-        if self == Self::Issue {
+        if *self == ISSUE {
             return branch_name(number, node["title"].text().unwrap_or_default());
         }
         let head = &node["head"];
@@ -232,7 +220,7 @@ pub fn suggest(
     let show = |list: &Value| {
         // For GitHub, a pull request is an issue too.
         let is_pull = |node: &Value| !node["pull_request"].is_null();
-        let nodes = list.list().iter().filter(|node| what == Numbered::Pull || !is_pull(node));
+        let nodes = list.list().iter().filter(|node| what == PULL || !is_pull(node));
         let all = nodes.map(|node| {
             let title = node["title"].text().unwrap_or_default();
             Suggestion::new(node["number"].to_string())
@@ -249,13 +237,10 @@ pub fn suggest(
             return Ok(());
         }
     }
-    let title = format!("No list of the {}s of {full}", what.names().0);
+    let title = format!("No list of the {}s of {full}", what.0);
     let list = api.about(&title, &out.cancel).get(&path)?;
     if known.is_none_or(|kept| kept.body != list) {
         show(&list);
     }
     Ok(())
 }
-
-#[cfg(test)]
-mod tests;

@@ -140,7 +140,7 @@ impl Git {
                 _ => Tone::Wait,
             };
             vec![
-                Span::new(format!("{state}  "), tone).bold(),
+                Span { bold: true, ..Span::new(format!("{state}  "), tone) },
                 Span::new(format!("{file:<20}"), Tone::Plain),
                 Span::new(format!("+{plus:<5}"), Tone::Good),
                 Span::new(format!("-{minus}"), Tone::Bad),

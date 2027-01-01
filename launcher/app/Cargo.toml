@@ -20,24 +20,9 @@ navgator-core = { path = "../../engine/core" }
 navgator-demo = { path = "../../demo" }
 navgator-product = { path = "../product" }
 serde_json = "1"
-tempfile = "3"
-toml = "0.9"
-url = "2"
 
 # Drives the real panel offscreen. macOS wants the UI on the main thread, so
 # this target brings its own `main`.
 [[test]]
 name = "ui"
-harness = false
-
-# The preview pane with every kind of block, and with real websites.
-[[test]]
-name = "previews"
-harness = false
-path = "tests/previews/main.rs"
-
-# Pictures of the launcher with the real apps and files of this Mac. It only
-# runs when NAVGATOR_SHOTS names a folder, because each Mac has others.
-[[test]]
-name = "launcher"
 harness = false

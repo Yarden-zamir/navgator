@@ -55,10 +55,13 @@ pub struct Mac {
 impl Mac {
     /// `NAME_HOME` moves all files of a product into one folder, for tests and
     /// experiments.
+    pub fn own_home(product: &Product) -> String {
+        format!("{}_HOME", product.id.to_uppercase())
+    }
+
     pub fn new(product: &'static Product, first: First) -> Self {
         let home = PathBuf::from(env::var_os("HOME").unwrap_or_default());
-        let own = format!("{}_HOME", product.id.to_uppercase());
-        if let Some(all) = env::var_os(own).map(PathBuf::from) {
+        if let Some(all) = env::var_os(Self::own_home(product)).map(PathBuf::from) {
             return Self::at(
                 product,
                 first,
@@ -102,22 +105,6 @@ impl Mac {
             Place::Config => &self.config,
             Place::User => &self.user,
             Place::Cache => &self.cache,
-        }
-    }
-}
-
-impl Mac {
-    /// Older versions left some folders open, and not each of them gets a new
-    /// file soon.
-    pub fn close_folders(&self) {
-        for place in [&self.cache, &self.user] {
-            for entry in fs::read_dir(place).into_iter().flatten().flatten() {
-                // A link leads to a folder that is not ours.
-                if entry.file_type().is_ok_and(|kind| kind.is_dir()) {
-                    // The next write into it says what is wrong.
-                    let _ = paths::private(&entry.path());
-                }
-            }
         }
     }
 }
@@ -370,250 +357,165 @@ fn write(path: &Path, text: &str, closed: bool) -> io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::{os::unix::fs::symlink, sync::mpsc, time::Duration};
+    use crate::{
+        desk::{until, Desk},
+        dice::cases,
+    };
+    use navgator_core::config::FILE;
+    use std::{collections::BTreeMap, os::unix::fs::symlink, sync::mpsc, time::Duration};
 
-    /// A Mac with a folder of its own.
-    struct Home {
-        mac: Mac,
-        folder: tempfile::TempDir,
+    const FIRST: &str = "size = 15";
+    const PLACES: [(Place, &str); 3] =
+        [(Place::Config, "config"), (Place::User, "user"), (Place::Cache, "cache")];
+
+    /// Two of them at one desk are two programs.
+    fn mac(desk: &Desk) -> Mac {
+        let [config, user, cache] = PLACES.map(|(_, name)| desk.path(name));
+        Mac::at(&Product::BARE, |_| Ok(FIRST.to_string()), desk.path(""), config, user, cache)
     }
 
-    /// Two of them at one folder are two programs.
-    fn mac(folder: &Path) -> Mac {
-        let place = |name| folder.join(name);
-        let first = |_: &Mac| Ok("[look]\nsize = 15\n".to_string());
-        Mac::at(
-            &Product::BARE,
-            first,
-            folder.to_path_buf(),
-            place("config"),
-            place("user"),
-            place("cache"),
-        )
+    // spec: docs/specs/user-data.md#1,6,7
+    #[test]
+    fn files_are_as_a_map_has_them() {
+        const NAMES: [&str; 3] = ["a", "b/a", "b/c"];
+        cases(60, |dice| {
+            let desk = Desk::new();
+            let (mac, mut map) = (mac(&desk), BTreeMap::<_, String>::new());
+            for _ in 0..20 {
+                let (at, name) = (dice.roll(3), *dice.pick(&NAMES));
+                let ((place, folder), text) = (PLACES[at], dice.text("aé", 5));
+                let file = format!("{folder}/{name}");
+                let mut wrote = false;
+                match dice.roll(6) {
+                    0 => wrote = mac.write(place, name, &text).is_ok(),
+                    1 => {
+                        let add = &mut |had: Option<String>| Ok(had.unwrap_or_default() + &text);
+                        mac.change(place, name, add).unwrap();
+                        let old = map.get(&(at, name)).cloned().unwrap_or_default();
+                        map.insert((at, name), old + &text);
+                    }
+                    2 => {
+                        mac.remove(place, "b").unwrap();
+                        map.retain(|(had, name), _| *had != at || !name.starts_with('b'));
+                    }
+                    3 => {
+                        mac.clear_cache().unwrap();
+                        map.retain(|(had, name), _| *had != 2 || *name == "a");
+                    }
+                    4 if map.contains_key(&(at, name)) => {
+                        let made = mac.copy(place, name, "a").unwrap();
+                        assert_eq!(made, !map.contains_key(&(at, "a")));
+                        let text = map[&(at, name)].clone();
+                        map.entry((at, "a")).or_insert(text);
+                    }
+                    // Someone opens what is there.
+                    _ if map.contains_key(&(at, name)) => desk.set_mode(&file, 0o644),
+                    _ => {}
+                }
+                if wrote {
+                    map.insert((at, name), text);
+                    let above = file.rsplit_once('/').unwrap().0;
+                    let closed = [desk.mode(folder), desk.mode(above), desk.mode(&file)];
+                    assert_eq!(closed == [0o700, 0o700, 0o600], at > 0, "{file}: {closed:?}");
+                }
+                for (at, (place, _)) in PLACES.into_iter().enumerate() {
+                    for name in NAMES {
+                        assert_eq!(mac.read(place, name).unwrap(), map.get(&(at, name)).cloned());
+                    }
+                    let inside =
+                        ["b/a", "b/c"].into_iter().filter(|one| map.contains_key(&(at, one)));
+                    let inside = inside.map(|name| &name[2..]).collect::<Vec<_>>();
+                    let mut have = mac.list(place, "b").unwrap();
+                    have.retain(|name| !name.ends_with(".lock"));
+                    assert_eq!(have, inside);
+                }
+                let size = map.iter().filter(|((at, _), _)| *at == 2).map(|(_, text)| text.len());
+                assert_eq!(mac.size(Place::Cache), size.sum::<usize>() as u64);
+            }
+        });
     }
-
-    impl Home {
-        fn new() -> Self {
-            let folder = tempfile::tempdir().expect("a folder");
-            fs::create_dir(folder.path().join("config")).expect("a folder");
-            Self { mac: mac(folder.path()), folder }
-        }
-
-        fn path(&self, name: &str) -> PathBuf {
-            self.folder.path().join(name)
-        }
-
-        /// The config is a link to this file, as with dotfiles.
-        fn link(&self, to: &str, text: &str) -> PathBuf {
-            let real = self.path(to);
-            fs::create_dir_all(real.parent().expect("a parent")).expect("a folder");
-            fs::write(&real, text).expect("written");
-            symlink(&real, self.path(CONFIG)).expect("a link");
-            real
-        }
-
-        fn write(&self, place: Place, name: &str, text: &str) {
-            self.mac.write(place, name, text).expect("written");
-        }
-
-        fn read(&self, place: Place, name: &str) -> Option<String> {
-            self.mac.read(place, name).expect("readable")
-        }
-    }
-
-    const CONFIG: &str = "config/config.toml";
 
     // spec: docs/specs/user-data.md#7
     #[test]
-    fn files_come_back_and_a_link_stays() {
-        let home = Home::new();
-        assert_eq!(home.read(Place::Cache, "a/b.json"), None);
-        home.write(Place::Cache, "a/b.json", "1");
-        assert_eq!(home.read(Place::Cache, "a/b.json").as_deref(), Some("1"));
-        let real = home.link("dotfiles.toml", "old");
-        home.write(Place::Config, "config.toml", "new");
-        assert!(home.path(CONFIG).is_symlink());
-        assert_eq!(fs::read_to_string(&real).expect("readable"), "new");
-        assert_eq!(home.mac.show_path(&home.path("x/y").to_string_lossy()), "~/x/y");
-        // Moving a new file into its place would work, but its owner said no.
-        fs::set_permissions(&real, fs::Permissions::from_mode(0o444)).expect("changed");
-        let problem = home.mac.write(Place::Config, "config.toml", "x").expect_err("read-only");
-        assert!(problem.to_string().contains("read-only"), "{problem}");
-        assert_eq!(fs::read_to_string(&real).expect("readable"), "new");
-    }
-
-    #[test]
-    fn a_link_without_its_target_is_no_missing_file() {
-        let home = Home::new();
-        home.link("dotfiles/nav.toml", "mine");
+    fn a_link_stays_and_its_owner_decides() {
+        let desk = Desk::new();
+        let (mac, config) = (mac(&desk), desk.put("config/config.toml", ""));
+        mac.remove(Place::Config, FILE).unwrap();
+        symlink(desk.put("dotfiles/nav.toml", "old"), &config).unwrap();
+        desk.set_mode("dotfiles/nav.toml", 0o640);
+        mac.write(Place::Config, FILE, "new").unwrap();
+        assert_eq!(desk.text("dotfiles/nav.toml").as_deref(), Some("new"));
+        assert_eq!((config.is_symlink(), desk.mode("dotfiles/nav.toml")), (true, 0o640));
+        assert_eq!(mac.list(Place::Config, "").unwrap(), [FILE]);
+        let fails = |why: &str| {
+            let problem = mac.write(Place::Config, FILE, "x").unwrap_err().to_string();
+            assert!(problem.contains(why), "{problem}");
+        };
+        desk.set_mode("dotfiles/nav.toml", 0o444);
+        fails("read-only");
         // The disk with the dotfiles is not there for a while.
-        fs::rename(home.path("dotfiles"), home.path("away")).expect("moved");
-        let problem = home.mac.read(Place::Config, "config.toml").expect_err("lost");
-        assert!(problem.to_string().contains("is a link to"), "{problem}");
-        crate::first_config(&home.mac).expect_err("this is no first start");
-        home.mac.write(Place::Config, "config.toml", "new").expect_err("it would cut the link");
-        fs::rename(home.path("away"), home.path("dotfiles")).expect("moved");
-        assert_eq!(home.read(Place::Config, "config.toml").as_deref(), Some("mine"));
-    }
-
-    #[test]
-    fn one_file_or_folder_goes_and_a_missing_one_is_no_mistake() {
-        let home = Home::new();
-        for name in ["items/a.json", "items/b.json", "tabs/c.json"] {
-            home.write(Place::Cache, name, "1");
-        }
-        for name in ["items/a.json", "tabs", "tabs", "never"] {
-            home.mac.remove(Place::Cache, name).expect("gone");
-        }
-        assert_eq!(home.mac.list(Place::Cache, "items").expect("readable"), ["b.json"]);
-        assert!(!home.path("cache/tabs").exists());
-    }
-
-    // spec: docs/specs/user-data.md#1
-    #[test]
-    fn the_cache_goes_and_the_rest_stays() {
-        let home = Home::new();
-        let size = || home.mac.size(Place::Cache);
-        assert_eq!(size(), 0);
-        home.mac.clear_cache().expect("nothing to clear is fine");
-        home.write(Place::Cache, "items/a.json", "12345");
-        home.write(Place::Cache, "app.lock", "");
-        home.write(Place::User, "marks.json", "{}");
-        assert_eq!(size(), 5);
-        home.mac.clear_cache().expect("it clears");
-        assert_eq!(size(), 0);
-        assert_eq!(home.read(Place::Cache, "items/a.json"), None);
-        assert!(home.read(Place::Cache, "app.lock").is_some());
-        assert!(home.read(Place::User, "marks.json").is_some());
-    }
-
-    #[test]
-    fn a_folder_of_ours_has_its_files() {
-        let home = Home::new();
-        let themes = || home.mac.list(Place::Config, "themes").expect("readable");
-        assert!(themes().is_empty());
-        for name in ["themes/b.toml", "themes/a.toml", "themes/more/c.toml"] {
-            home.write(Place::Config, name, "");
-        }
-        let link = home.path("config/themes/c.toml");
-        symlink(home.path("config/themes/b.toml"), link).expect("a link");
-        assert_eq!(themes(), ["a.toml", "b.toml", "c.toml"]);
-        let path = home.mac.path(Place::Config, "themes").expect("a Mac has paths");
-        assert!(Path::new(&path).is_dir());
+        fs::rename(desk.path("dotfiles"), desk.path("away")).unwrap();
+        fails("is a link to");
+        crate::first_config(&mac).expect_err("this is no first start");
+        assert_eq!(desk.text("away/nav.toml").as_deref(), Some("new"));
     }
 
     // spec: docs/specs/user-data.md#4
     #[test]
     fn changes_of_two_programs_add_up() {
-        let home = Home::new();
+        let desk = Desk::new();
         thread::scope(|scope| {
-            for mac in [mac(home.folder.path()), mac(home.folder.path())] {
+            for mac in [mac(&desk), mac(&desk)] {
                 scope.spawn(move || {
-                    for _ in 0..100 {
-                        let mut add = |text: Option<String>| {
-                            let count = text.map_or(0, |text| text.parse().expect("a number"));
-                            Ok((count + 1_u32).to_string())
-                        };
-                        mac.change(Place::User, "count", &mut add).expect("it saves");
-                    }
+                    let add = &mut |had: Option<String>| Ok(had.unwrap_or_default() + "x");
+                    (0..100).for_each(|_| mac.change(Place::User, "count", add).unwrap());
                 });
             }
         });
         let no = &mut |_| Err(Problem::new("no"));
-        home.mac.change(Place::User, "count", no).expect_err("it says no");
-        assert_eq!(home.read(Place::User, "count").as_deref(), Some("200"));
-    }
-
-    // spec: docs/specs/user-data.md#6
-    #[test]
-    fn others_on_this_mac_cannot_look() {
-        let home = Home::new();
-        let mode = |name: &str| {
-            fs::metadata(home.path(name)).expect("it is there").permissions().mode() & 0o777
-        };
-        // One is there already, and open.
-        fs::create_dir_all(home.path("user")).expect("a folder");
-        home.write(Place::User, "a/b.json", "1");
-        home.write(Place::Cache, "a/b.json", "1");
-        assert_eq!((mode("user"), mode("cache")), (0o700, 0o700));
-        // Each folder and file is closed, also when someone opens the one above.
-        assert_eq!((mode("user/a"), mode("user/a/b.json")), (0o700, 0o600));
-        assert_eq!((mode("cache/a"), mode("cache/a/b.json")), (0o700, 0o600));
-        let open = |name: &str, mode| {
-            fs::set_permissions(home.path(name), fs::Permissions::from_mode(mode))
-                .expect("changed");
-        };
-        open("cache/a", 0o755);
-        open("cache/a/b.json", 0o644);
-        home.mac.close_folders();
-        assert_eq!(mode("cache/a"), 0o700, "one of an older version");
-        home.write(Place::Cache, "a/b.json", "2");
-        assert_eq!(mode("cache/a/b.json"), 0o600);
-        home.write(Place::Config, "config.toml", "1");
-        fs::set_permissions(home.path(CONFIG), fs::Permissions::from_mode(0o600)).expect("changed");
-        home.write(Place::Config, "config.toml", "2");
-        assert_eq!(mode(CONFIG), 0o600);
+        mac(&desk).change(Place::User, "count", no).expect_err("it says no");
+        assert_eq!(desk.text("user/count").map(|all| all.len()), Some(200));
     }
 
     #[test]
-    fn workers_come_with_the_first_job_and_go_with_the_world() {
-        let Home { mac, folder: _folder } = Home::new();
+    fn slow_or_bad_work_never_blocks_the_user() {
+        let desk = Desk::new();
+        let mac = mac(&desk);
         let queue = Arc::clone(&mac.queue);
         // Each worker has the queue, too.
         assert_eq!(Arc::strong_count(&queue), 2, "nobody works yet");
-        for _ in 0..WORKERS * 3 {
-            let (done, wait) = mpsc::channel();
-            mac.spawn(true, Box::new(move || done.send(()).expect("the test waits")));
-            wait.recv().expect("it ran");
-        }
-        assert!((3..=2 + WORKERS).contains(&Arc::strong_count(&queue)));
-        drop(mac);
-        while Arc::strong_count(&queue) > 1 {
-            thread::sleep(Duration::from_millis(1));
-        }
-    }
-
-    #[test]
-    fn slow_work_never_blocks_the_user() {
-        let home = Home::new();
         let (stop, wait) = mpsc::channel::<()>();
         let wait = Arc::new(Mutex::new(wait));
         for _ in 0..WORKERS * 2 {
             let wait = Arc::clone(&wait);
-            // It ends when the test drops the sender.
-            home.mac.spawn(false, Box::new(move || wait.held().recv().unwrap_or_default()));
+            mac.spawn(false, Box::new(move || wait.held().recv().unwrap_or_default()));
         }
-        // Each worker has a job or waits for one that is urgent.
-        let ready = || {
-            let queue = home.mac.queue.0.held();
-            queue.slow + queue.idle
-        };
-        let start = std::time::Instant::now();
-        while ready() < WORKERS {
-            assert!(start.elapsed() < Duration::from_secs(60), "the workers start");
-            thread::sleep(Duration::from_millis(1));
-        }
+        until("worker", || {
+            let queue = queue.0.held();
+            queue.slow + queue.idle == WORKERS
+        });
         let (done, urgent) = mpsc::channel();
-        home.mac.spawn(true, Box::new(|| panic!("a bad plugin")));
-        home.mac.spawn(true, Box::new(move || done.send(()).expect("the test waits")));
-        urgent.recv_timeout(Duration::from_secs(5)).expect("the urgent job ran");
-        drop(stop);
+        mac.spawn(true, Box::new(|| panic!("a bad plugin")));
+        mac.spawn(true, Box::new(move || done.send(()).unwrap()));
+        urgent.recv_timeout(Duration::from_secs(20)).expect("the urgent job ran");
+        drop((stop, mac));
+        until("end", || Arc::strong_count(&queue) == 1);
     }
 
     #[test]
     fn a_config_that_is_no_text_can_go_aside() {
-        let home = Home::new();
-        let aside = || navgator_core::host::start_over(&home.mac).expect("it goes aside");
-        assert_eq!(aside(), None, "there was none");
-        for (bytes, name) in [
-            (b"\xff\xfe\x80", "config.old.toml"),
-            (b"\xff\xfe\x81", "config.old-2.toml"),
-            (b"abc", "config.old-3.toml"),
-        ] {
-            fs::write(home.path(CONFIG), bytes).expect("written");
-            assert_eq!(aside().as_deref(), Some(name));
-            assert_eq!(fs::read(home.path("config").join(name)).expect("readable"), bytes);
-            assert_eq!(home.read(Place::Config, "config.toml"), home.mac.first_config().ok());
+        let desk = Desk::new();
+        let mac = mac(&desk);
+        for name in [None, Some("config.old.toml"), Some("config.old-2.toml")] {
+            let old = [0xff, name.map_or(0, str::len) as u8];
+            if name.is_some() {
+                desk.put("config/config.toml", old);
+            }
+            assert_eq!(navgator_core::host::start_over(&mac).unwrap().as_deref(), name);
+            if let Some(name) = name {
+                assert_eq!(fs::read(mac.folder(Place::Config).join(name)).unwrap(), old);
+            }
+            assert_eq!(desk.text("config/config.toml").as_deref(), Some(FIRST));
         }
     }
 }

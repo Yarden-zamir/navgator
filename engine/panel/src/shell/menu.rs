@@ -83,30 +83,26 @@ pub(super) fn parts(parts: impl IntoIterator<Item = Vec<Choice>>) -> Vec<Choice>
     all
 }
 
-/// The action that a choice starts.
-fn action_of(choice: &Choice) -> Option<&Action> {
-    match &choice.pick {
-        Pick::Does(Does::Action(action, _)) => Some(action),
-        // The row of a hidden one shows it again.
-        Pick::Action(ActionDo::Hide(action, _)) => Some(action),
+/// The action that a choice starts, or shows again when it is hidden.
+fn action_of(pick: &Pick) -> Option<(&Action, bool)> {
+    match pick {
+        Pick::Does(Does::Action(action, _)) => Some((action, false)),
+        Pick::Action(ActionDo::Hide(action, _)) => Some((action, true)),
         _ => None,
     }
 }
 
-/// The same for one of the user.
 fn own_action(choice: &Choice) -> Option<&Action> {
-    action_of(choice).filter(|action| action.plugin == user::ID)
+    action_of(&choice.pick).map(|(action, _)| action).filter(|action| action.plugin == user::ID)
 }
 
 /// What finds a choice in the menu of actions.
 fn words(choice: &Choice) -> String {
-    let action = match &choice.pick {
-        Pick::Does(Does::Action(action, _)) => action,
-        Pick::Action(ActionDo::Hide(action, _)) => action,
-        Pick::Action(ActionDo::Edit(None)) => return "add an action new".to_string(),
-        _ => return String::new(),
-    };
-    format!("{} {}", action.label, action.plugin).to_lowercase()
+    match action_of(&choice.pick) {
+        Some((action, _)) => format!("{} {}", action.label, action.plugin).to_lowercase(),
+        None if choice.pick == Pick::Action(ActionDo::Edit(None)) => "add an action new".into(),
+        None => String::new(),
+    }
 }
 
 /// What can be done with an action beside starting it.
@@ -118,11 +114,7 @@ pub(super) struct Tool {
 }
 
 pub(super) fn tools(pick: &Pick) -> Vec<Tool> {
-    let (action, hidden) = match pick {
-        Pick::Does(Does::Action(action, _)) => (&**action, false),
-        Pick::Action(ActionDo::Hide(action, _)) => (action, true),
-        _ => return Vec::new(),
-    };
+    let Some((action, hidden)) = action_of(pick) else { return Vec::new() };
     let tool = |sign, name, key, does| Tool { sign, name, key, does };
     let shortcut =
         || tool("\u{f11c}", "A key for it in every app", None, ActionDo::Shortcut(action.clone()));
@@ -308,7 +300,10 @@ impl Shell {
                 };
             }
             Some(Command::OpenInFile) if menu.acting.is_some() => {
-                let action = menu.choice().and_then(action_of).cloned();
+                let action = menu
+                    .choice()
+                    .and_then(|one| action_of(&one.pick))
+                    .map(|(action, _)| action.clone());
                 return match action {
                     Some(action) => self.open_action(&action.plugin, &action.id, cx),
                     None => self.say("This is in no file", cx),

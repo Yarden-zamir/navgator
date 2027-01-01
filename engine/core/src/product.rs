@@ -13,6 +13,8 @@ pub struct Product {
     /// The name of its bundle, for macOS.
     pub bundle: &'static str,
     pub version: &'static str,
+    /// What puts its app on a Mac, as people type it.
+    pub install: &'static str,
     /// What it is, in a few words.
     pub about: &'static str,
     /// The config that counts where that of the user says nothing: its sources
@@ -41,6 +43,7 @@ impl Product {
         id: "engine",
         bundle: "engine",
         version: env!("CARGO_PKG_VERSION"),
+        install: "a script of its own",
         about: "a list with previews, one key away",
         defaults: "",
         presets: &[],

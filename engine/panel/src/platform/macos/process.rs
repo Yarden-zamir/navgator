@@ -14,6 +14,7 @@ use navgator_core::{
 };
 use navgator_mac::world::Mac;
 use std::{
+    ffi::OsStr,
     io::Write,
     os::unix::fs::OpenOptionsExt,
     path::{Path, PathBuf},
@@ -125,11 +126,37 @@ pub fn run(mac: Mac, start: fn(Arc<Mac>) -> Arc<Host>) -> ExitCode {
             return ExitCode::from(2);
         }
     };
+    let program = std::env::current_exe().and_then(|program| program.canonicalize());
+    let home = std::env::var_os(Mac::own_home(product));
+    if let Err(problem) = is_meant(product, program.ok().as_deref(), home.as_deref()) {
+        // Without a notification: nobody asked for this one.
+        return ended(product, Err(problem));
+    }
     let end = begin(mac, start, &args, request);
     if let Err(problem) = &end {
         alert(product, problem);
     }
     ended(product, end)
+}
+
+/// A build or a copy that a tool starts must not open the panel of the app that
+/// the user works with, or write into its files.
+fn is_meant(
+    product: &Product,
+    program: Option<&Path>,
+    home: Option<&OsStr>,
+) -> Result<(), Problem> {
+    if program.is_some_and(|program| bundle_of(program).is_some())
+        || home.is_some_and(|home| !home.is_empty())
+    {
+        return Ok(());
+    }
+    Err(Problem::new("This is not the installed app, so it leaves that one and its files alone")
+        .because(format!(
+            "Set {}=<folder> to try it with files of its own, or install it with {}.",
+            Mac::own_home(product),
+            product.install
+        )))
 }
 
 fn ended(product: &Product, end: Result<(), Problem>) -> ExitCode {
@@ -182,7 +209,8 @@ fn begin(
         return if quiet { Ok(()) } else { hand_over(&socket, &request) };
     };
     note_crashes(product);
-    extend_path();
+    // The workers of the world wait for their first job and read no variables.
+    std::env::set_var("PATH", navgator_mac::run::path());
 
     // Listen first: the first look at the folders can wait for a permission of
     // macOS, and a later process must find this one meanwhile.
@@ -343,59 +371,55 @@ fn alert(product: &Product, problem: &Problem) {
     }
 }
 
-/// launchd starts apps with a bare PATH. Add the folders where git, gh and the
-/// user's own tools live.
-fn extend_path() {
-    let current = std::env::var("PATH").unwrap_or_default();
-    let mut parts =
-        current.split(':').filter(|part| !part.is_empty()).map(str::to_string).collect::<Vec<_>>();
-    let home = std::env::var("HOME").unwrap_or_default();
-    for extra in [
-        "/opt/homebrew/bin".to_string(),
-        "/usr/local/bin".to_string(),
-        format!("{home}/.local/bin"),
-        format!("{home}/.cargo/bin"),
-        format!("{home}/.bun/bin"),
-    ] {
-        if !parts.contains(&extra) {
-            parts.push(extra);
-        }
-    }
-    // The workers of the world wait for their first job and read no variables.
-    std::env::set_var("PATH", parts.join(":"));
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
 
+    // spec: docs/specs/panel.md#16
     #[test]
-    fn the_command_line_becomes_a_request() {
-        let parse = |line: &str| {
-            let args = line.split_whitespace().map(str::to_string);
-            parse(&args.collect::<Vec<_>>())
-        };
-        assert_eq!(parse(""), Ok(remote::Request::Show));
-        assert_eq!(parse("toggle"), Ok(remote::Request::Toggle));
-        assert_eq!(
-            parse("create worktree /"),
-            Ok(remote::Request::Create {
-                recipe: Some("worktree".to_string()),
-                path: Some("/".to_string()),
-            })
-        );
-        assert!(parse("dance").is_err());
-        assert!(parse("quit now").is_err());
-        let Ok(remote::Request::Actions { path: Some(path) }) = parse("actions not/there") else {
-            panic!("a path");
-        };
-        assert!(path.starts_with('/') && path.ends_with("/not/there"), "{path}");
+    fn only_the_installed_app_or_one_with_its_own_files_starts() {
+        let (app, build) = ("/x/Reef.app/Contents/MacOS/reef-app", "/x/target/debug/reef-app");
+        for (program, home, starts) in [
+            (Some(app), None, true),
+            (Some(build), Some("/tmp/reef"), true),
+            (Some(build), None, false),
+            (Some(build), Some(""), false),
+            (Some("/tmp/reef-app"), None, false),
+            (None, None, false),
+        ] {
+            let end = is_meant(&Product::BARE, program.map(Path::new), home.map(OsStr::new));
+            assert_eq!(end.is_ok(), starts, "{program:?} {home:?}");
+            assert!(end.err().is_none_or(|why| why.to_string().contains("ENGINE_HOME=<folder>")));
+        }
     }
 
     #[test]
-    fn only_an_installed_app_relaunches() {
-        let installed = Path::new("/x/Reef.app/Contents/MacOS/reef-app");
-        assert_eq!(bundle_of(installed), Some(Path::new("/x/Reef.app")));
-        assert_eq!(bundle_of(Path::new("/x/target/release/reef-app")), None);
+    fn the_command_line_becomes_a_request() {
+        use remote::Request::*;
+        let text = |text: &str| Some(text.to_string());
+        for (line, request) in [
+            ("", Some(Show)),
+            ("start", Some(Show)),
+            ("toggle", Some(Toggle)),
+            ("search tide", Some(Search { text: "tide".to_string() })),
+            ("search", None),
+            ("actions /", Some(Actions { path: text("/") })),
+            ("create worktree /", Some(Create { recipe: text("worktree"), path: text("/") })),
+            ("settings", Some(Settings)),
+            ("quit", Some(Quit)),
+            ("quit now", None),
+            ("dance", None),
+        ] {
+            let args = line.split_whitespace().map(str::to_string).collect::<Vec<_>>();
+            assert_eq!(parse(&args).ok(), request, "{line}");
+        }
+        let path = absolute("not/there");
+        assert!(path.starts_with('/') && path.ends_with("/not/there"), "{path}");
+        for (program, app) in [
+            ("/x/Reef.app/Contents/MacOS/reef-app", Some("/x/Reef.app")),
+            ("/x/target/release/reef-app", None),
+        ] {
+            assert_eq!(bundle_of(Path::new(program)), app.map(Path::new));
+        }
     }
 }

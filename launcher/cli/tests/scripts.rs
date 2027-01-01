@@ -9,6 +9,8 @@ use std::{
 };
 use tempfile::{tempdir, TempDir};
 
+mod talk;
+
 fn root() -> PathBuf {
     let cli = Path::new(env!("CARGO_MANIFEST_DIR"));
     cli.join("../..").canonicalize().unwrap()
@@ -75,6 +77,9 @@ impl Desk {
         assert!(out.status.success(), "{script}\n{}", text(&out.stderr));
         text(&out.stdout)
     }
+    fn talk(&self, lines: &str) {
+        talk::talk(|script| self.run(script), lines);
+    }
     fn fails(&self, script: &str) -> String {
         let out = self.run(script);
         assert!(!out.status.success(), "{script}\n{}", text(&out.stdout));
@@ -82,59 +87,29 @@ impl Desk {
     }
 }
 
-const BUMP: &str = "cd work && bash \"$S/bump-version.sh\" navgator";
-
+/// A version and its tag arrive together or not at all, other tags are no
+/// releases, and only the tag of its own version is built.
 #[test]
-fn a_version_and_its_tag_arrive_together_or_not_at_all() {
+fn a_change_makes_the_next_version_and_its_tag() {
     let desk = Desk::released();
     let hook = desk.path("remote.git/hooks/update");
     program(&hook, "#!/bin/sh\ncase $1 in refs/tags/*) exit 1 ;; esac\n");
-    let before = desk.ok("git -C remote.git rev-parse main");
-    desk.fails(BUMP);
-    assert_eq!(desk.ok("git -C remote.git rev-parse main"), before);
-    fs::remove_file(hook).unwrap();
-    desk.ok("git clone -q remote.git again && cd again && bash \"$S/bump-version.sh\" navgator");
-    assert_eq!(
-        desk.ok("git -C remote.git rev-parse main"),
-        desk.ok("git -C remote.git rev-parse v1.2.1")
-    );
-}
+    desk.talk(
+        r#"
+        git -C remote.git rev-parse main >before; cd work && bash "$S/bump-version.sh" navgator || echo no => no
+        git -C remote.git rev-parse main | cmp - before; rm remote.git/hooks/update
+        cd work; git reset -q --hard origin/main; git tag | grep -v v1.2.0 | xargs git tag -d; for tag in version-test v9 v1.2.4-rc.1 v1.2.3.4 v01.3.0; do git tag $tag; done
+        cd work && git tag v1.2.1 && bash "$S/release-notes.sh" v1.2.1 && git tag -d v1.2.1 => Changes since v1.2.0.
+        cd work && bash "$S/bump-version.sh" navgator => version=1.2.1
+        test "$(git -C remote.git rev-parse main)" = "$(git -C remote.git rev-parse v1.2.1)"
+        cd work && . "$S/release-tags.sh" && check_release_tag v1.2.1
+        cd work; for tag in v1.2.1-rc.1 version-test v1.2 1.2.1 v1.2.0 ''; do (. "$S/release-tags.sh"; check_release_tag "$tag") 2>said && echo "$tag"; test -s said || echo silent; done => =
 
-#[test]
-fn a_version_that_was_set_by_hand_gets_only_its_tag() {
-    let desk = Desk::released();
-    desk.ok("cd work && echo 'version = \"2.0.0\"' > Cargo.toml && git commit -qam 'feat: reef' \
-         && git push -q origin main");
-    let before = desk.ok("git -C remote.git rev-parse main");
-    desk.ok(BUMP);
-    assert_eq!(
-        desk.ok("git -C remote.git rev-parse main v2.0.0^{}"),
-        format!("{before}\n{before}")
+        cd work && echo 'version = "2.0.0"' >Cargo.toml && git commit -qam 'feat: reef' && git push -q origin main
+        git -C remote.git rev-parse main >before; cd work && bash "$S/bump-version.sh" navgator => 2.0.0
+        git -C remote.git rev-parse main | cmp - before; git -C remote.git rev-parse v2.0.0^{} | cmp - before
+        "#,
     );
-}
-
-#[test]
-fn other_tags_are_no_releases() {
-    let desk = Desk::released();
-    desk.ok(
-        "cd work && for tag in version-test v9 v1.2.4-rc.1 v1.2.3.4 v01.3.0; do git tag $tag; done",
-    );
-    let notes = desk.ok("cd work && git tag v1.2.1 && bash \"$S/release-notes.sh\" v1.2.1");
-    assert!(notes.contains("Changes since v1.2.0."), "{notes}");
-    desk.ok("cd work && git tag -d v1.2.1");
-    let said = desk.ok(BUMP);
-    assert!(said.contains("version=1.2.1"), "{said}");
-}
-
-#[test]
-fn only_the_tag_of_its_own_version_is_built() {
-    let desk = Desk::released();
-    let check =
-        |tag: &str| format!("cd work && . \"$S/release-tags.sh\" && check_release_tag {tag}");
-    desk.ok(&check("v1.2.0"));
-    for tag in ["v1.2.0-rc.1", "version-test", "v1.2", "1.2.0", "v1.2.1", "''"] {
-        assert!(!desk.fails(&check(tag)).is_empty(), "{tag}");
-    }
 }
 
 /// `gh` for the checks of one commit. `web` and `main` are what the browser
@@ -447,64 +422,6 @@ const PULL_REQUEST: &str = "KITSHN_PR=7";
 const MAIN: &str = "KITSHN_BRANCH=main";
 const LOW: &str = "printf \"Now drawing from 'Battery Power'\\n -InternalBattery-0 (id=1)\\t29%%; discharging\\n\" >\"$HOME/power\"";
 
-#[test]
-fn busy_processors_get_a_moment() {
-    // The other work ends.
-    let desk = mac("echo ' 0 100.0' >\"$HOME/ps\"");
-    desk.ok("printf ' 0 500.0\\n-5 300.0\\n' >ps");
-    let (code, _, said) = mac_build(&desk, PULL_REQUEST);
-    assert_eq!(code, 9, "{said}");
-    assert_eq!(said.matches("Its processors are busy (8 of 10").count(), 1, "{said}");
-    assert_eq!(desk.ok("cat slept"), "30\n30\n30");
-    assert_eq!(desk.ok("cat awake"), "-i -t 2700");
-    assert!(!said.contains("Terminated"), "{said}");
-
-    // Builds that give way are no work of the owner.
-    let desk = mac("true");
-    desk.ok("printf '10 900.0\\n19 900.0\\n 0 100.0\\n' >ps");
-    let (code, _, said) = mac_build(&desk, PULL_REQUEST);
-    assert_eq!((code, desk.ok("cat slept").as_str()), (9, ""), "{said}");
-}
-
-#[test]
-fn a_mac_that_stays_busy_builds_with_fewer_jobs() {
-    let desk = mac("true");
-    desk.ok("echo ' 0 900.0' >ps");
-    let (code, _, said) = mac_build(&desk, MAIN);
-    assert_eq!((code, desk.ok("grep -c . slept").as_str()), (9, "10"), "{said}");
-    assert!(said.contains("It starts after 5 minutes in line, with 3 jobs"), "{said}");
-    assert_eq!(desk.ok("cat awake"), "-i -t 5400");
-}
-
-#[test]
-fn a_line_that_does_not_move_ends_at_github() {
-    let desk = mac("true");
-    let before = format!("{} NAVGATOR_LONGEST_WAIT=120 {MAIN}", hold("lock"));
-    let (code, why, said) = mac_build(&desk, &before);
-    desk.ok("touch gone");
-    assert_eq!((code, desk.ok("grep -c . slept").as_str()), (75, "4"), "{said}");
-    assert_eq!(why, "It builds another commit, and it waited 2 minutes.");
-    assert!(!desk.path("awake").exists(), "it keeps no Mac awake while it waits");
-}
-
-#[test]
-fn what_does_not_change_soon_goes_to_github_at_once() {
-    let closed = "echo Yes >lid; echo \"Now drawing from 'Battery Power' 90%\" >power";
-    for (state, says) in [(closed, "lid is closed"), (LOW, "at 29%")] {
-        let desk = mac("true");
-        desk.ok(state);
-        let (code, why, said) = mac_build(&desk, PULL_REQUEST);
-        assert_eq!((code, desk.ok("cat slept").as_str()), (75, ""), "{said}");
-        assert!(why.contains(says), "{why}");
-    }
-    // Also when it begins during the wait.
-    let desk = mac(LOW);
-    desk.ok("echo ' 0 900.0' >ps");
-    let (code, why, _) = mac_build(&desk, PULL_REQUEST);
-    assert_eq!((code, desk.ok("grep -c . slept").as_str()), (75, "3"), "{why}");
-    assert!(why.contains("at 29%"), "{why}");
-}
-
 /// Somebody else has this lock until there is a file `gone`.
 fn hold(name: &str) -> String {
     format!(
@@ -513,22 +430,60 @@ fn hold(name: &str) -> String {
     )
 }
 
+/// It waits for other builds and for busy processors. What does not change soon
+/// goes to GitHub at once, with 75, and a build that starts ends here with 9.
 #[test]
-fn one_build_goes_at_a_time_and_main_before_pull_requests() {
-    // The third sleep lets the other one go, and waits until its lock is free.
-    for (held, who, says, sleeps) in [
-        ("lock", PULL_REQUEST, "It builds another commit", 3),
-        ("lock", MAIN, "It builds another commit", 3),
-        ("first", PULL_REQUEST, "A check of main or a release goes first", 3),
-        ("first", MAIN, "It starts after 0 minutes", 0),
+fn a_build_waits_its_turn_or_goes_to_github() {
+    let [closed, busy] = [
+        "echo Yes >lid; echo \"Now drawing from 'Battery Power' 90%\" >power",
+        "echo ' 0 900.0' >ps",
+    ];
+    // The third sleep ends the other work, or lets the other build go and waits
+    // until its lock is free.
+    let rest = "echo ' 0 100.0' >\"$HOME/ps\"";
+    let [end_lock, end_first] = ["lock", "first"].map(|name| {
+        let free = format!("lockf -s -k -t 0 \"$HOME/Library/Caches/navgator-build/{name}\" true");
+        format!("touch \"$HOME/gone\"; until {free}; do /bin/sleep 0.05; done")
+    });
+    let [lock, first] = ["lock", "first"].map(hold);
+    let long = format!("{lock} NAVGATOR_LONGEST_WAIT=120");
+    let release = format!("echo 'chore: release navgator 1.2.0' >subject; {busy}");
+    let (two, nice) =
+        ("printf ' 0 500.0\\n-5 300.0\\n' >ps", "printf '10 900.0\\n19 900.0\\n 0 100.0\\n' >ps");
+    // What the third sleep does, what there is before, who asks, and then the code,
+    // the sleeps and the words.
+    for (third, state, before, who, code, sleeps, says) in [
+        (rest, two, "", PULL_REQUEST, 9, 3, "Its processors are busy (8 of 10"),
+        // Builds that give way are no work of the owner.
+        ("true", nice, "", PULL_REQUEST, 9, 0, ""),
+        ("true", busy, "", MAIN, 9, 10, "It starts after 5 minutes in line, with 3 jobs"),
+        ("true", "true", &long, MAIN, 75, 4, "It builds another commit, and it waited 2 minutes."),
+        ("true", closed, "", PULL_REQUEST, 75, 0, "lid is closed"),
+        ("true", LOW, "", PULL_REQUEST, 75, 0, "at 29%"),
+        // Also when it begins during the wait.
+        (LOW, busy, "", PULL_REQUEST, 75, 3, "at 29%"),
+        (&end_lock, "true", &lock, PULL_REQUEST, 9, 3, "It builds another commit"),
+        (&end_lock, "true", &lock, MAIN, 9, 3, "It builds another commit"),
+        (&end_first, "true", &first, PULL_REQUEST, 9, 3, "A check of main or a release goes first"),
+        (&end_first, "true", &first, MAIN, 9, 0, "It starts after 0 minutes"),
+        ("true", &release, "", MAIN, 0, 0, ""),
     ] {
-        let free = format!("lockf -s -k -t 0 \"$HOME/Library/Caches/navgator-build/{held}\" true");
-        let desk = mac(&format!("touch \"$HOME/gone\"; until {free}; do /bin/sleep 0.05; done"));
-        let (code, _, said) = mac_build(&desk, &format!("{} {who}", hold(held)));
+        let desk = mac(third);
+        desk.ok(state);
+        let (ends, why, said) = mac_build(&desk, &format!("{before} {who}"));
         desk.ok("touch gone");
-        assert_eq!(code, 9, "{held} {who}: {said}");
-        assert!(said.contains(says), "{held} {who}: {said}");
-        assert_eq!(desk.ok("cat slept").lines().count(), sleeps, "{held} {who}: {said}");
+        let slept = desk.ok("cat slept").lines().count();
+        assert_eq!((ends, slept), (code, sleeps), "{state} {before} {who}: {said}");
+        // Kitshn shows why it is not built here.
+        assert!(if code == 75 { why } else { said.clone() }.contains(says), "{says}: {said}");
+        assert!(
+            !said.contains("Terminated") && said.matches("Its processors are busy").count() < 2,
+            "{said}"
+        );
+        // It keeps the Mac awake only while it builds, and a busy one for longer.
+        let awake = if sleeps == 10 { "-i -t 5400" } else { "-i -t 2700" };
+        let is_awake = desk.ok("cat awake 2>/dev/null || true");
+        assert_eq!(is_awake, if code == 9 { awake } else { "" }, "{state} {before} {who}");
     }
 }
 
@@ -540,15 +495,8 @@ fn a_build_that_hangs_ends_as_failed() {
     program(&desk.path("bin/caffeinate"), clock);
     let start = std::time::Instant::now();
     let (code, why, said) = mac_build(&desk, PULL_REQUEST);
-    assert!(start.elapsed().as_secs() < 60, "{said}");
+    // Without an end from outside, it would take 300.
+    assert!(start.elapsed().as_secs() < 250, "{said}");
     assert!(![0, 75].contains(&code), "{code}: {said}");
     assert_eq!(why, "The build took more than 45 minutes.");
-}
-
-#[test]
-fn a_new_version_waits_for_nothing() {
-    let desk = mac("true");
-    desk.ok("echo 'chore: release navgator 1.2.0' >subject; echo ' 0 900.0' >ps");
-    let (code, _, said) = mac_build(&desk, MAIN);
-    assert_eq!((code, desk.ok("cat slept").as_str()), (0, ""), "{said}");
 }

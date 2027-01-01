@@ -770,6 +770,12 @@ impl PreviewPane {
         }
     }
 
+    fn go_to_row(&mut self, at: usize, cx: &mut Context<Self>) {
+        cx.emit(PreviewEvent::Focus);
+        self.cursor = Some(at);
+        cx.emit(PreviewEvent::Selected);
+    }
+
     /// The item on the selected row.
     pub fn row_item(&self) -> Option<Arc<Item>> {
         match self.pieces.get(self.cursor?)? {

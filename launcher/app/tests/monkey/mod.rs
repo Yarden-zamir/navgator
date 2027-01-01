@@ -1,77 +1,15 @@
-//! Thousands of random keys, clicks and changes from outside. After each one,
-//! the app must be in a state that makes sense, and somebody who presses Esc
-//! must get out of it.
+//! Random keys, clicks and changes from outside. After each one, the rules
+//! below hold, whatever came before.
 //!
-//! `NAVGATOR_MONKEY=<seed>` runs it, with `NAVGATOR_STEPS=<count>`. The same
-//! seed does the same.
+//! Some run with the other checks. `NAVGATOR_MONKEY=<seed>` runs that one alone,
+//! with `NAVGATOR_STEPS=<count>` and `NAVGATOR_SEEDS=<count>`. The same seed does
+//! the same.
 
-use crate::{demo, Ui};
-use gpui::{point, px, size, Modifiers, MouseButton, Pixels, Point};
-use navgator_core::plugin::{Outcome, Step};
-use navgator_panel::shell::{Overlay, PaneId};
+use crate::{dice::Dice, world, Kind, Ui, PAGE};
+use gpui::{point, px, Modifiers, MouseButton, Pixels, Point};
+use navgator_core::{config::Config, world::Place};
+use navgator_panel::shell::PaneId;
 use std::panic::{catch_unwind, AssertUnwindSafe};
-
-struct Dice(u64);
-
-impl Dice {
-    fn roll(&mut self, sides: usize) -> usize {
-        // SplitMix64
-        self.0 = self.0.wrapping_add(0x9E37_79B9_7F4A_7C15);
-        let mut z = self.0;
-        z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
-        z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
-        ((z ^ (z >> 31)) % sides as u64) as usize
-    }
-
-    fn pick<'a, T: ?Sized>(&mut self, all: &[&'a T]) -> &'a T {
-        all[self.roll(all.len())]
-    }
-}
-
-/// Some are here more than once, because people press them more often.
-const KEYS: &str = "\
-    up down down left right right enter escape tab shift-tab shift-down shift-up shift-down \
-    cmd-c alt-up alt-down alt-1 alt-2 alt-3 alt-9 backspace delete space home end pageup \
-    pagedown cmd-up cmd-down cmd-1 cmd-2 cmd-a cmd-d cmd-f cmd-g cmd-j cmd-k cmd-n cmd-o \
-    cmd-p cmd-r cmd-s cmd-t cmd-w cmd-z cmd-shift-z cmd-, cmd-/ cmd-= cmd-- cmd-0 \
-    cmd-shift-] cmd-shift-[ cmd-shift-enter cmd-shift-c cmd-shift-n cmd-shift-p cmd-shift-r \
-    cmd-shift-left cmd-shift-right ctrl-enter ctrl-n ctrl-o ctrl-t ctrl-tab f1 f2 shift-f10 \
-    cmd-e cmd-backspace alt-right alt-right alt-left";
-const TEXTS: &[&str] = &[
-    "t",
-    "tide",
-    "lantern",
-    "zzz",
-    "#maps ",
-    "!#maps ",
-    "is:dirty ",
-    "@acorn ",
-    ">",
-    ">row",
-    "a b",
-    "kind:worktree ",
-    "\"",
-    ":",
-    "é漢🐊",
-    "both ",
-    "kind:pull ",
-    "in:hands ",
-    "hide",
-    "remove",
-    "1",
-    "/tmp/x",
-    "https://x.example/y",
-];
-const CONFIGS: &[&str] = &[
-    "",
-    "[preview]\nbottom = [\"hands/log\"]\n",
-    "[preview]\noff = [\"demo/about\"]\n",
-    "[preview]\noff = [\"demo/about\", \"hands/log\"]\n",
-    "[[preview.layouts]]\nwhen = \"kind:worktree\"\nbottom = [\"demo/about\"]\n",
-    "[list]\ngroup = true\nsort = \"name\"\n",
-    "[look]\ntheme = \"console\"\ndensity = \"compact\"\n",
-    "[[rules]]\nwhen = \"@acorn\"\nhide = true\n",
-];
 
 fn place(dice: &mut Dice) -> Point<Pixels> {
     // Rows and tabs are more interesting than the empty middle.
@@ -83,190 +21,170 @@ fn place(dice: &mut Dice) -> Point<Pixels> {
     point(px(dice.roll(1280) as f32), px(y as f32))
 }
 
+/// Some are here more than once, because people press them more often.
+const KEYS: &str = "\
+    up down down down left right right enter escape tab shift-tab shift-down shift-up shift-down \
+    cmd-c alt-up alt-down alt-1 alt-2 alt-3 alt-9 backspace delete space home end pageup \
+    pagedown cmd-up cmd-down cmd-1 cmd-2 cmd-a cmd-d cmd-f cmd-g cmd-j cmd-k cmd-n cmd-o \
+    cmd-p cmd-r cmd-s cmd-t cmd-w cmd-z cmd-shift-z cmd-, cmd-/ cmd-= cmd-- cmd-0 \
+    cmd-shift-] cmd-shift-[ cmd-shift-enter cmd-shift-c cmd-shift-n cmd-shift-p cmd-shift-r \
+    cmd-shift-left cmd-shift-right ctrl-enter ctrl-n ctrl-o ctrl-t ctrl-tab f1 f2 shift-f10 \
+    cmd-e cmd-backspace alt-right alt-right alt-left";
+const TEXTS: &str = "t tide lantern zzz '#maps ' '!#maps ' 'is:dirty ' '@acorn ' > '>row' 'a b' \
+    'kind:worktree ' \" : é漢🐊 'both ' 'kind:pull ' 'in:hands ' hide remove 1 /tmp/x \
+    https://x.example/y";
+const CONFIGS: &[&str] = &[
+    "",
+    "[preview]\nbottom = [\"hands/log\"]\n",
+    "[preview]\noff = [\"demo/about\"]\n",
+    "[preview]\noff = [\"demo/about\", \"hands/log\"]\n",
+    "[[preview.layouts]]\nwhen = \"kind:worktree\"\nbottom = [\"demo/about\"]\n",
+    "[list]\ngroup = true\nsort = \"name\"\n",
+    "[look]\ntheme = \"console\"\ndensity = \"compact\"\n",
+    "[[rules]]\nwhen = \"@acorn\"\nhide = true\n",
+];
+
 fn act(ui: &mut Ui, dice: &mut Dice) -> String {
-    let none = Modifiers::default();
     let window = ui.window;
     let what = match dice.roll(100) {
-        0..=54 => {
-            let key = dice.pick(&KEYS.split(' ').collect::<Vec<_>>());
-            ui.cx.simulate_keystrokes(window, key);
-            format!("key {key}")
-        }
-        55..=67 => {
-            let text = dice.pick(TEXTS);
-            ui.cx.simulate_input(window, text);
-            format!("text {text:?}")
-        }
-        68..=79 => {
+        0..=54 => dice.pick(&crate::words(KEYS)).to_string(),
+        55..=67 => format!("'{}'", dice.pick(&crate::words(TEXTS)).trim_matches('\'')),
+        68..=84 => {
             let (at, held) = (place(dice), dice.roll(6));
-            let held = match held {
-                0 => Modifiers::shift(),
-                1 => Modifiers::command(),
-                _ => none,
+            let (button, held) = match (dice.roll(4), held) {
+                (0, _) => (MouseButton::Right, Modifiers::default()),
+                (_, 0) => (MouseButton::Left, Modifiers::shift()),
+                (_, 1) => (MouseButton::Left, Modifiers::command()),
+                _ => (MouseButton::Left, Modifiers::default()),
             };
-            ui.cx.simulate_mouse_move(window, at, None, none);
-            ui.cx.simulate_click(window, at, held);
-            format!("click {at:?} {held:?}")
-        }
-        80..=84 => {
-            let at = place(dice);
-            ui.cx.simulate_mouse_down(window, at, MouseButton::Right, none);
-            ui.cx.simulate_mouse_up(window, at, MouseButton::Right, none);
-            format!("right click {at:?}")
+            ui.mouse(at, Some(button), held);
+            return format!("{button:?} {held:?} at {at:?}");
         }
         85..=88 => {
             let (from, to) = (place(dice), place(dice));
-            ui.cx.simulate_mouse_move(window, from, None, none);
-            ui.cx.simulate_mouse_down(window, from, MouseButton::Left, none);
-            ui.cx.simulate_mouse_move(window, to, MouseButton::Left, none);
-            ui.cx.run_until_parked();
-            ui.cx.simulate_mouse_move(window, to, MouseButton::Left, none);
-            ui.cx.simulate_mouse_up(window, to, MouseButton::Left, none);
-            format!("drag {from:?} {to:?}")
+            ui.drag(&[from, to, to], |_| {});
+            return format!("drag {from:?} {to:?}");
         }
-        89..=91 => {
-            let config = format!("{}{}", demo::CONFIG, dice.pick(CONFIGS));
-            ui.host.write_config(&config).expect("valid");
-            format!("config {config:?}")
-        }
-        92..=93 => {
-            ui.host.renew();
-            "look again".to_string()
-        }
-        94..=95 => {
-            for sink in std::mem::take(&mut *ui.plugin.waiting.lock().unwrap()) {
-                sink.put(Step::Finished(Outcome::default()));
-                sink.done(Ok(()));
-            }
-            for sink in std::mem::take(&mut *ui.plugin.looking.lock().unwrap()) {
-                sink.done(Ok(()));
-            }
-            "runs end".to_string()
-        }
-        96 => {
-            ui.with(|shell, window, cx| shell.dismiss(false, window, cx));
-            "hide".to_string()
-        }
-        97 => {
-            let held = [Modifiers::alt(), Modifiers::command(), none][dice.roll(3)];
-            ui.hold(held);
-            format!("hold {held:?}")
-        }
-        _ => {
-            ui.settle();
-            "wait".to_string()
-        }
+        89..=91 => format!("config:'{}'", dice.pick(CONFIGS)),
+        92..=93 => "renew:".to_string(),
+        94..=95 => "finish:all".to_string(),
+        96 => "hide:".to_string(),
+        97 => dice.pick(&["hold:alt", "hold:cmd", "hold:"]).to_string(),
+        _ => "wait:300".to_string(),
     };
-    ui.cx.run_until_parked();
-    if dice.roll(3) == 0 {
-        ui.settle();
+    match what.contains([':', '\'']) {
+        true => ui.keys(&what),
+        // Most people do not wait between two keys.
+        false => {
+            ui.cx.simulate_keystrokes(window, &what);
+            if dice.roll(3) == 0 {
+                ui.settle();
+            }
+        }
     }
     what
 }
 
 /// What is wrong now, in words.
 fn wrong(ui: &mut Ui) -> Option<String> {
-    let parsed = navgator_core::config::Config::parse(
-        &ui.host.world().read(navgator_core::world::Place::Config, "config.toml").ok()??,
-        &navgator_product::PRODUCT,
-    );
-    if let Err(problem) = parsed {
+    let text = ui.host.world().read(Place::Config, navgator_core::config::FILE).ok()??;
+    if let Err(problem) = Config::parse(&text, &navgator_product::PRODUCT) {
         return Some(format!("the config is broken: {problem:?}"));
     }
     ui.with(|shell, window, cx| {
         let list = shell.list.read(cx);
-        if !list.lines.is_empty() && list.at >= list.lines.len() {
-            return Some(format!("row {} of {}", list.at, list.lines.len()));
-        }
-        if shell.many.len() == 1 {
-            return Some("several items are one".to_string());
-        }
-        let below = shell.below.read(cx);
-        if shell.pane == PaneId::Below && !below.has_tabs() {
-            return Some("the keyboard is in a row that is gone".to_string());
-        }
-        if shell.visible && below.pinned().is_none() {
-            let (top, low) = (shell.preview.read(cx).item.clone(), below.item.clone());
-            if top.as_ref().map(|one| &one.id) != low.as_ref().map(|one| &one.id) {
-                return Some(format!("two rows, two items: {top:?} {low:?}"));
-            }
-            let id = list.item().map(|item| item.id.clone());
-            // A search for commands keeps the item from before.
-            let commands = list.search.read(cx).command().is_some();
-            if !commands && top.map(|one| one.id.clone()) != id {
-                return Some(format!("the preview is not of the selected item {id:?}"));
-            }
-        }
-        if shell.visible && window.focused(cx).is_none() {
-            return Some("nobody has the keyboard".to_string());
-        }
-        None
+        let (above, below) = (shell.preview.read(cx), shell.below.read(cx));
+        let id = |item: &Option<std::sync::Arc<navgator_core::item::Item>>| {
+            item.as_ref().map(|item| item.id.clone())
+        };
+        let (top, low, on) =
+            (id(&above.item), id(&below.item), list.item().map(|one| one.id.clone()));
+        // A search for commands keeps the item from before.
+        let commands = list.search.read(cx).command().is_some();
+        let follows = shell.visible && below.pinned().is_none();
+        let rules = [
+            (list.lines.is_empty() || list.at < list.lines.len(), "a row of the list is selected"),
+            (shell.many.len() != 1, "several items are not one"),
+            (
+                shell.pane != PaneId::Below || below.has_tabs(),
+                "the keyboard is in a row that is there",
+            ),
+            (!follows || top == low, "both rows of previews are about one item"),
+            (!follows || commands || top == on, "the preview is of the selected item"),
+            (!shell.visible || window.focused(cx).is_some(), "somebody has the keyboard"),
+        ];
+        let broken = rules.into_iter().find(|(holds, _)| !holds);
+        broken.map(|(_, rule)| format!("not so: {rule}: {top:?} {low:?} {on:?}"))
     })
 }
 
-/// Esc leads out of everything.
-fn stuck(ui: &mut Ui) -> Option<String> {
-    ui.with(|shell, window, cx| shell.show(window, cx));
-    ui.hold(Modifiers::default());
-    for _ in 0..14 {
-        ui.keys("escape");
-        if !ui.visible() {
-            ui.with(|shell, window, cx| shell.show(window, cx));
-            ui.settle();
-            return None;
+/// Esc leads out of everything. A panel that nobody sees looks for nothing, and
+/// what it shows then starts no look at the sources.
+fn leaves(ui: &mut Ui) -> Option<String> {
+    ui.keys("show: hold:");
+    let mut count = 0;
+    while ui.tell("shown") == "yes" {
+        count += 1;
+        if count > 14 {
+            return Some(format!("Esc does not lead out of {}", ui.tell("above")));
         }
+        ui.keys("escape");
     }
-    let above = ui.above();
-    Some(ui.with(|shell, _, cx| {
-        let run = matches!(shell.overlay, Some(Overlay::Progress(_)));
-        let text = shell.list.read(cx).search.read(cx).text();
-        format!("Esc does not lead out: {above}, run {run}, {:?}, {text:?}", shell.pane)
-    }))
+    for word in ["searched", "viewed"] {
+        ui.tell(word);
+    }
+    ui.keys("search:whal wait:1000");
+    let scans = ui.tell("scans");
+    let looked = ["searched", "viewed"].map(|word| ui.tell(word)).concat();
+    ui.keys("show:");
+    let quiet = looked.is_empty() && ui.tell("scans") == scans;
+    ui.keys("search:");
+    (!quiet).then(|| format!("it looked for {looked:?} while nobody did"))
 }
 
-pub fn run() {
+/// What one of them leads to.
+fn run(seed: u64, steps: usize) -> Result<(), String> {
+    let mut dice = Dice::new(seed, 0);
+    let mut ui = Ui::open(Kind::Demo, world::CONFIG, PAGE);
+    let mut done = Vec::new();
+    for step in 1..=steps {
+        let result = catch_unwind(AssertUnwindSafe(|| {
+            let (asked, on) = (ui.tell("above"), ui.tell("on"));
+            done.push(act(&mut ui, &mut dice));
+            let removed = ui.tell("ran").split(", ").any(|ran| ran.starts_with("remove"));
+            if removed && !matches!(&*asked, "confirm" | "many") {
+                return Some("something was removed without a question".to_string());
+            }
+            if done.last().is_some_and(|what| what == "renew:") && ui.tell("on") != on {
+                return Some(format!("news moved the selection away from {on}"));
+            }
+            let mut problem = wrong(&mut ui);
+            if problem.is_some() {
+                // News can be on their way.
+                ui.settle();
+                problem = wrong(&mut ui);
+            }
+            navgator_panel::platform::performed();
+            problem.or_else(|| (step % 25 == 0).then(|| leaves(&mut ui)).flatten())
+        }));
+        if let Some(problem) = result.unwrap_or_else(|_| Some("it panics".to_string())) {
+            let last = &done[done.len().saturating_sub(14)..];
+            return Err(format!("SEED {seed} STEP {step}: {problem}\n    {}", last.join("\n    ")));
+        }
+    }
+    // Closing it would take a second, and the process ends anyway.
+    std::mem::forget(ui);
+    Ok(())
+}
+
+pub fn check(_: &mut Ui) {
     let number = |name: &str, usual: u64| {
         let text = std::env::var(name).ok();
         text.and_then(|text| text.parse().ok()).unwrap_or(usual)
     };
-    let (first, steps) = (number("NAVGATOR_MONKEY", 1), number("NAVGATOR_STEPS", 400));
-    let mut failed = 0;
-    for seed in first..first + number("NAVGATOR_SEEDS", 1) {
-        let mut dice = Dice(seed);
-        let mut ui = Ui::open(demo::CONFIG, size(px(1280.), px(800.)));
-        let mut done = Vec::new();
-        for step in 0..steps {
-            let result = catch_unwind(AssertUnwindSafe(|| {
-                let what = act(&mut ui, &mut dice);
-                let mut problem = wrong(&mut ui);
-                if problem.is_some() {
-                    // News can be on their way.
-                    ui.settle();
-                    problem = wrong(&mut ui);
-                }
-                if problem.is_none() && step % 25 == 24 {
-                    problem = stuck(&mut ui);
-                }
-                navgator_panel::platform::performed();
-                (what, problem)
-            }));
-            let problem = match result {
-                Ok((what, problem)) => {
-                    done.push(what);
-                    problem
-                }
-                Err(_) => Some("it panics".to_string()),
-            };
-            if let Some(problem) = problem {
-                failed += 1;
-                let last = done.iter().rev().take(14).rev().cloned().collect::<Vec<_>>();
-                println!("SEED {seed} STEP {step}: {problem}\n    {}", last.join("\n    "));
-                break;
-            }
-        }
-        // Closing it would take a second, and the process ends anyway.
-        std::mem::forget(ui);
-    }
-    println!("{failed} seeds failed");
-    std::process::exit(i32::from(failed > 0));
+    let first = number("NAVGATOR_MONKEY", 1);
+    let steps = number("NAVGATOR_STEPS", 250) as usize;
+    let seeds = first..first + number("NAVGATOR_SEEDS", 2);
+    let failed = seeds.filter_map(|seed| run(seed, steps).err()).collect::<Vec<_>>();
+    assert!(failed.is_empty(), "{}", failed.join("\n"));
 }

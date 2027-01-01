@@ -112,37 +112,24 @@ fn best_in(folder: &Path) -> Option<((usize, usize), PathBuf)> {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    fn put(root: &Path, name: &str) -> Option<PathBuf> {
-        let path = root.join(name);
-        fs::create_dir_all(path.parent()?).expect("a folder");
-        fs::write(&path, "x").expect("writable");
-        Some(path)
-    }
+    use crate::desk::Desk;
 
     #[test]
     fn a_project_shows_its_own_picture() {
-        let folder = tempfile::tempdir().expect("a folder");
-        let root = folder.path();
-        put(root, "src/icon.rs");
-        assert_eq!(find(root), None);
-        // Each one is better than those before: the project before its parts.
-        for name in ["web/public/favicon.ico", "assets/Logo.png", "public/favicon.svg"] {
-            let better = put(root, name);
-            assert_eq!(find(root), better);
+        let desk = Desk::new();
+        desk.put("src/icon.rs", "x");
+        // Each one is better than those before: a worktree, the main one, a part
+        // of the project, and the project itself.
+        for (name, git) in [
+            ("feat/icon.png", "feat/.git"),
+            ("main/icon.png", "main/.git"),
+            ("web/public/favicon.ico", "x"),
+            ("assets/Logo.png", "x"),
+            ("public/favicon.svg", "x"),
+        ] {
+            desk.put(git, "");
+            let better = desk.put(name, "x");
+            assert_eq!(find(&desk.path("")), Some(better));
         }
-    }
-
-    #[test]
-    fn a_container_has_the_picture_of_its_main_worktree() {
-        let folder = tempfile::tempdir().expect("a folder");
-        let root = folder.path();
-        let [feat, main] = ["feat", "main"].map(|name| {
-            put(root, &format!("{name}/.git"));
-            put(root, &format!("{name}/icon.png"))
-        });
-        assert_eq!(find(root), main);
-        fs::remove_dir_all(root.join("main")).expect("removable");
-        assert_eq!(find(root), feat);
     }
 }

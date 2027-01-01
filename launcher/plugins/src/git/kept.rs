@@ -15,8 +15,8 @@ use std::{
 pub const KEPT: &str = "refs/navgator/kept";
 
 /// Keep what nothing leads to without the git folders `going`. The result
-/// says where it is, for the end of a message.
-pub fn keep(repo: &Repo, going: &[PathBuf]) -> Result<Option<String>, Failed> {
+/// says where it is, for the end of a message, or nothing.
+pub fn keep(repo: &Repo, going: &[PathBuf]) -> Result<String, Failed> {
     // The last commits of the lines that are only there.
     let mut only = BTreeSet::new();
     for gitdir in going {
@@ -50,9 +50,9 @@ pub fn keep(repo: &Repo, going: &[PathBuf]) -> Result<Option<String>, Failed> {
         git.set(&["update-ref", &format!("{KEPT}/{id}"), id])?;
     }
     Ok(match (only.len(), only.first()) {
-        (_, None) => None,
-        (1, Some(id)) => Some(format!("A commit that no branch has is kept as {KEPT}/{id}.")),
-        (all, _) => Some(format!("{all} commits that no branch has are kept under {KEPT}/.")),
+        (_, None) => String::new(),
+        (1, Some(id)) => format!(" A commit that no branch has is kept as {KEPT}/{id}."),
+        (all, _) => format!(" {all} commits that no branch has are kept under {KEPT}/."),
     })
 }
 

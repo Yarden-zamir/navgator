@@ -25,15 +25,12 @@ pub(super) const SHORT: Duration = Duration::from_secs(1);
 /// How soon it notices that nobody waits any more.
 const BLINK: Duration = Duration::from_millis(100);
 
-#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
-struct Listener {
-    port: u16,
-    folder: PathBuf,
-}
+/// Its port and its folder.
+pub(super) type Server = (u16, PathBuf);
 
 #[derive(Default)]
 pub(super) struct Servers {
-    seen: Mutex<Option<(Instant, Vec<Listener>)>>,
+    seen: Mutex<Option<(Instant, Vec<Server>)>>,
 }
 
 impl Servers {
@@ -42,12 +39,9 @@ impl Servers {
     pub fn sites(&self, folder: &Path, cancel: &Cancel) -> Result<Vec<String>, Problem> {
         // The kernel knows a folder by its real path.
         let folder = fs::canonicalize(folder).unwrap_or_else(|_| folder.to_path_buf());
-        let mut ports = self
-            .listeners()?
-            .into_iter()
-            .filter(|server| server.folder.starts_with(&folder))
-            .map(|server| server.port)
-            .collect::<Vec<_>>();
+        let mut mine = self.listeners()?;
+        mine.retain(|(_, at)| at.starts_with(&folder));
+        let mut ports = mine.iter().map(|(port, _)| *port).collect::<Vec<_>>();
         ports.dedup();
         let answers = pages(&ports, PATIENCE, cancel);
         let pages = ports.iter().zip(answers).filter(|(_, answer)| *answer == Some(true));
@@ -57,18 +51,14 @@ impl Servers {
 
     /// The programs that listen in a folder of the home folder, by their port.
     /// Those of macOS have no folder of the user.
-    pub fn running(&self, home: &Path) -> Result<Vec<(u16, PathBuf)>, Problem> {
-        let mine = self
-            .listeners()?
-            .into_iter()
-            .filter(|server| server.folder != home && server.folder.starts_with(home));
-        let mut mine = mine.map(|server| (server.port, server.folder)).collect::<Vec<_>>();
-        mine.sort();
+    pub fn running(&self, home: &Path) -> Result<Vec<Server>, Problem> {
+        let mut mine = self.listeners()?;
+        mine.retain(|(_, folder)| folder != home && folder.starts_with(home));
         mine.dedup_by_key(|(port, _)| *port);
         Ok(mine)
     }
 
-    fn listeners(&self) -> Result<Vec<Listener>, Problem> {
+    fn listeners(&self) -> Result<Vec<Server>, Problem> {
         let mut seen = self.seen.held();
         if let Some((_, listeners)) = seen.as_ref().filter(|(at, _)| at.elapsed() < FRESH) {
             return Ok(listeners.clone());
@@ -184,7 +174,8 @@ const STATE_LISTEN: i32 = 1;
 const ASK_SOCKET: c_int = 3;
 const FILE_IS_SOCKET: u32 = 2;
 
-fn listeners() -> std::io::Result<Vec<Listener>> {
+/// Sorted by their port.
+fn listeners() -> std::io::Result<Vec<Server>> {
     // SAFETY: without a buffer the call only counts.
     let count = unsafe { libc::proc_listallpids(std::ptr::null_mut(), 0) };
     if count <= 0 {
@@ -207,7 +198,7 @@ fn listeners() -> std::io::Result<Vec<Listener>> {
             continue;
         }
         if let Some(folder) = folder(pid).filter(|folder| folder != Path::new("/")) {
-            found.extend(ports.into_iter().map(|port| Listener { port, folder: folder.clone() }));
+            found.extend(ports.into_iter().map(|port| (port, folder.clone())));
         }
     }
     found.sort();
@@ -288,26 +279,7 @@ fn folder(pid: c_int) -> Option<PathBuf> {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn the_kernel_knows_our_own_server() {
-        let listener = std::net::TcpListener::bind("[::1]:0").expect("a port");
-        let port = listener.local_addr().expect("an address").port();
-        let start = Instant::now();
-        let found = listeners().expect("the kernel answers");
-        println!("{} servers in {:?}", found.len(), start.elapsed());
-        let here = std::env::current_dir().expect("a folder");
-        let mine = Listener { port, folder: here };
-        assert!(found.contains(&mine), "{found:?}");
-        drop(listener);
-        // A program that another test starts now holds a copy for a moment.
-        let gone = || !listeners().expect("the kernel answers").contains(&mine);
-        let end = Instant::now() + std::time::Duration::from_secs(5);
-        while !gone() {
-            assert!(Instant::now() < end, "the closed port is still there");
-            std::thread::sleep(std::time::Duration::from_millis(20));
-        }
-    }
+    use std::{net::TcpListener, sync::mpsc};
 
     #[test]
     fn only_a_server_with_pages_is_a_site() {
@@ -324,30 +296,28 @@ mod tests {
         }
     }
 
+    /// Each takes the question, and nobody ever answers it.
     #[test]
-    fn a_server_that_says_nothing_lets_go_after_a_cancel() {
-        let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("a port");
-        let port = listener.local_addr().expect("an address").port();
-        let cancel = Cancel::default();
-        let (send, answer) = std::sync::mpsc::channel();
-        let other = cancel.clone();
-        std::thread::spawn(move || send.send(pages(&[port], PATIENCE, &other)));
-        // It asked, so it waits for the answer now.
-        let (_caller, _) = listener.accept().expect("a caller");
-        let start = Instant::now();
-        cancel.cancel();
-        assert_eq!(answer.recv_timeout(PATIENCE * 5), Ok(vec![None]));
-        assert!(start.elapsed() < PATIENCE / 2, "{:?}", start.elapsed());
-    }
-
-    #[test]
-    fn servers_that_say_nothing_share_one_wait() {
-        // Each takes the question, and nobody ever answers it.
-        let silent = [(); 6].map(|()| std::net::TcpListener::bind("127.0.0.1:0").expect("a port"));
+    fn servers_that_say_nothing_share_one_wait_and_let_go_after_a_cancel() {
+        let silent = [(); 6].map(|()| TcpListener::bind("[::1]:0").expect("a port"));
         let ports = silent.each_ref().map(|one| one.local_addr().expect("an address").port());
+        let here = std::env::current_dir().expect("a folder");
+        let known = listeners().expect("the kernel answers");
+        assert!(ports.iter().all(|port| known.contains(&(*port, here.clone()))), "{known:?}");
+
         let start = Instant::now();
         let heard = pages(&ports, SHORT, &Cancel::default());
         assert_eq!(heard, [None; 6], "nobody knows yet, and that is no answer");
         assert!(start.elapsed() < SHORT * 3, "{:?}", start.elapsed());
+
+        let (cancel, (send, answer)) = (Cancel::default(), mpsc::channel());
+        let other = cancel.clone();
+        std::thread::spawn(move || send.send(pages(&ports[..1], PATIENCE, &other)));
+        // After the first round, this is the caller that waits now.
+        let _callers = [(); 2].map(|()| silent[0].accept().expect("a caller"));
+        let start = Instant::now();
+        cancel.cancel();
+        assert_eq!(answer.recv_timeout(PATIENCE * 5), Ok(vec![None]));
+        assert!(start.elapsed() < PATIENCE / 2, "{:?}", start.elapsed());
     }
 }

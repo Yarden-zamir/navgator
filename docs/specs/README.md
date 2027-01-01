@@ -30,7 +30,7 @@ One paragraph: what this is and for whom.
 ## How a spec is bound to the code
 
 - The code that owns the behavior has the line `// spec: docs/specs/list.md`. One for each owner, not one for each call.
-- A test that proves a requirement has the line `// spec: docs/specs/list.md#7`, or `#7,8` for two. A check of the app has it above its row in `launcher/app/tests/steps/mod.rs`.
+- A test that proves a requirement has the line `// spec: docs/specs/list.md#7`, or `#7,8` for two. A check of the app has it above its row in `launcher/app/tests/walks`.
 - The links go only from the code to the spec. They are the index: `rg 'docs/specs/list.md'` finds the owner and its tests.
 - `engine/core/tests/specs.rs` fails when an anchor points to nothing, when an implemented spec has no code in its part or no test, when a draft has an anchor, when a requirement has no test and does not say so, or when it says so and has one.
 

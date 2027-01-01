@@ -126,7 +126,7 @@ impl Shell {
         self.below.update(cx, |below, _| below.renew_pinned());
         let list = self.list.read(cx);
         let item = list.item().cloned().map(Arc::new);
-        let (target, many) = match self.about_row(cx).or_else(|| self.about_pinned(cx)) {
+        let (target, many) = match self.about_beside(cx) {
             Some(pinned) => (Some(pinned), Vec::new()),
             None => (
                 list.target().cloned().map(Arc::new),
@@ -204,6 +204,11 @@ impl Shell {
         Some(catalog.get(&row.id).map_or(row, |entry| Arc::new(entry.item.clone())))
     }
 
+    /// The item in a preview that the commands are for, while the keyboard is there.
+    fn about_beside(&self, cx: &App) -> Option<Arc<Item>> {
+        self.about_row(cx).or_else(|| self.about_pinned(cx))
+    }
+
     /// Go inside of what a part belongs to, and select the part.
     fn show_part(&mut self, id: &ItemId, window: &mut Window, cx: &mut Context<Self>) {
         let catalog = self.host.catalog();
@@ -230,7 +235,7 @@ impl Shell {
     /// The item that a command is for.
     pub(super) fn about(&self, cx: &App) -> Option<Arc<Item>> {
         let selected = || self.list.read(cx).item().cloned().map(Arc::new);
-        self.about_row(cx).or_else(|| self.about_pinned(cx)).or_else(selected)
+        self.about_beside(cx).or_else(selected)
     }
 
     // --------------------------------------------------------------- panes
@@ -274,13 +279,12 @@ impl Shell {
 
     pub fn focus(&mut self, pane: PaneId, window: &mut Window, cx: &mut Context<Self>) {
         self.wide &= pane != PaneId::List;
-        let here = |this: &Self, cx: &App| this.about_row(cx).or_else(|| this.about_pinned(cx));
-        let before = here(self, cx);
+        let before = self.about_beside(cx);
         self.pane = match pane {
             PaneId::Preview if self.skips_upper(cx) => PaneId::Below,
             pane => pane,
         };
-        if here(self, cx) != before {
+        if self.about_beside(cx) != before {
             self.selected(window, cx);
         }
         self.mark_panes(cx);

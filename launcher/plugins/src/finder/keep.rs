@@ -18,7 +18,7 @@ use navgator_mac::watch as events;
 use std::{
     collections::{BTreeMap, BTreeSet, HashSet},
     path::{Path, PathBuf},
-    sync::{atomic::AtomicBool, Arc, Mutex},
+    sync::{Arc, Mutex},
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
@@ -54,7 +54,6 @@ pub struct Keeper {
     state: Mutex<State>,
     /// One look at a time.
     busy: Mutex<()>,
-    stop: AtomicBool,
 }
 
 fn seconds() -> u64 {
@@ -69,7 +68,6 @@ impl Keeper {
             top: paths::real(top),
             state: Mutex::default(),
             busy: Mutex::default(),
-            stop: AtomicBool::new(false),
         }
     }
 
@@ -168,7 +166,7 @@ impl Keeper {
                 if late.contains_key(&path) {
                     continue;
                 }
-                for (path, inside) in crawl::all_in(path, disk, &self.stop) {
+                for (path, inside) in crawl::all_in(path, disk) {
                     let names = [inside.files, inside.folders].concat();
                     late.insert(path, names);
                 }
@@ -203,7 +201,7 @@ impl Keeper {
         let event = if view.is_some() { self.state.held().event } else { event };
         let old = view.zip(doubt.as_ref());
         let old_dates = view.map(|view| view.dated).filter(|_| !dates);
-        let list = crawl::grow(&self.top, old, event, seconds(), &self.stop);
+        let list = crawl::grow(&self.top, old, event, seconds());
         let list = list.map(|list| List { dated: old_dates.unwrap_or(list.made), ..list });
         let Some(list) = list.map(|list| tidy(list, view.map(|view| view.masks.len()))) else {
             return;
@@ -291,125 +289,81 @@ fn tidy(list: List, before: Option<usize>) -> List {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::dice::cases;
     use std::{fs, thread, time::Instant};
 
-    struct Home {
-        folder: tempfile::TempDir,
-        keeper: Keeper,
-    }
-
-    impl Home {
-        fn new() -> Self {
-            let folder = tempfile::tempdir().unwrap();
-            fs::create_dir_all(folder.path().join("home/docs")).unwrap();
-            let keeper = keeper(folder.path());
-            Self { folder, keeper }
-        }
-
-        fn write(&self, file: &str) {
-            let path = self.folder.path().join("home").join(file);
-            fs::create_dir_all(path.parent().unwrap()).unwrap();
-            fs::write(path, "").unwrap();
-        }
-
-        /// macOS writes down what changed a moment after it did.
-        fn until(&self, word: &str, there: bool) {
-            let start = Instant::now();
-            while found(&self.keeper, word).is_empty() == there {
-                assert!(start.elapsed() < Duration::from_secs(30), "{word}");
-                thread::sleep(Duration::from_millis(50));
-                self.keeper.refresh();
+    fn plain(folder: &Path, all: &mut BTreeSet<PathBuf>) {
+        for entry in fs::read_dir(folder).unwrap().map(Result::unwrap) {
+            let (path, name) = (entry.path(), entry.file_name().into_string().unwrap());
+            if !name.starts_with('.') {
+                if path.is_dir() && !["target", "x.app"].contains(&name.as_str()) {
+                    plain(&path, all);
+                }
+                all.insert(path);
             }
         }
     }
 
-    fn keeper(folder: &Path) -> Keeper {
-        Keeper::new(folder.join("list"), &folder.join("home"))
-    }
-
-    fn found(keeper: &Keeper, text: &str) -> Vec<PathBuf> {
-        let words = text.split(' ').map(str::to_string).collect::<Vec<_>>();
-        let ask = Ask { words: &words, ends: &[], fit: |_, _, _| 10, dull: |_| false, most: 99 };
-        let found = keeper.search(&ask).unwrap_or_default().into_iter();
-        found.map(|(path, _)| path).filter(|path| path.exists()).collect()
-    }
-
-    // spec: docs/specs/files.md#7,8,10
+    /// A home with files that come and go, beside a plain look at the disk.
+    // spec: docs/specs/files.md#1,7,8,9,10
     #[test]
-    fn a_new_file_is_found_without_a_new_list() {
-        let home = Home::new();
-        home.write("docs/tide.md");
-        assert!(!home.keeper.is_ready());
-        home.keeper.refresh();
-        assert_eq!(found(&home.keeper, "tide").len(), 1);
-        let list = fs::read(home.folder.path().join("list")).unwrap();
-
-        home.write("docs/moon.md");
-        home.until("moon", true);
-        home.write("new/deep/ferry.md");
-        home.until("ferry", true);
-        // In a folder that the saved list does not know.
-        home.write("new/deep/anchor.md");
-        home.until("anchor", true);
-        assert_eq!(found(&home.keeper, "new anchor").len(), 1, "a word of a folder");
-        fs::remove_file(home.folder.path().join("home/docs/tide.md")).unwrap();
-        home.until("tide", false);
-        assert_eq!(fs::read(home.folder.path().join("list")).unwrap(), list);
-
-        // The next start goes on where this one ended.
-        let next = keeper(home.folder.path());
-        next.refresh();
-        assert_eq!(found(&next, "anchor").len(), 1);
-    }
-
-    #[test]
-    fn a_new_list_has_what_was_beside_the_old_one() {
-        let home = Home::new();
-        home.write("docs/tide.md");
-        home.keeper.refresh();
-        home.write("new/deep/ferry.md");
-        home.until("ferry", true);
-        let now = home.keeper.state.held().now.clone();
-        home.keeper.renew(Some(now), false);
-        assert!(home.keeper.state.held().now.late.is_empty());
-        assert_eq!(found(&home.keeper, "ferry").len(), 1);
-        assert_eq!(found(&home.keeper, "tide").len(), 1);
-    }
-
-    // spec: docs/specs/files.md#9
-    #[test]
-    fn what_macos_lost_is_found_by_the_dates_of_folders() {
-        let home = Home::new();
-        home.write("docs/tide.md");
-        home.keeper.refresh();
-        home.write("docs/moon.md");
-        home.keeper.state.held().event = events::last();
-        home.keeper.look_again();
-        assert_eq!(found(&home.keeper, "moon").len(), 1);
-    }
-
-    // spec: docs/specs/files.md#9
-    #[test]
-    fn many_new_files_do_not_bring_a_look_at_every_date() {
-        let home = Home::new();
-        home.write("docs/tide.md");
-        home.keeper.refresh();
-        let dated = |keeper: &Keeper| {
-            keeper.state.held().now.saved.as_ref().map(|saved| saved.view().dated)
-        };
-        let first = dated(&home.keeper);
-        // macOS lost this one, and told that it lost something.
-        home.write("docs/moon.md");
-        home.keeper.state.held().event = events::last();
-        home.keeper.state.held().lost.insert(home.keeper.top.clone());
-        let now = home.keeper.state.held().now.clone();
-        home.keeper.renew(Some(now), false);
-        assert!(found(&home.keeper, "moon").is_empty());
-        assert_eq!(home.keeper.state.held().lost.len(), 1, "it still has to look");
-        assert_eq!(dated(&home.keeper), first);
-        home.keeper.look_again();
-        assert_eq!(found(&home.keeper, "moon").len(), 1);
-        assert!(home.keeper.state.held().lost.is_empty());
+    fn the_list_is_what_is_on_the_disk() {
+        const FOLDERS: &[&str] = &["x", "x/docs-x", "new-x/deep-x", "x/target", ".x", "x.app"];
+        cases(4, |dice| {
+            let all = tempfile::tempdir().unwrap();
+            let (top, list) = (paths::real(all.path()).join("home"), all.path().join("list"));
+            fs::create_dir(&top).unwrap();
+            let is_right = |keeper: &Keeper| {
+                let words = ["".to_string()];
+                let (fit, dull) = (|_: &str, _: &str, _| 10, |_: &Path| false);
+                let found = keeper.search(&Ask { words: &words, ends: &[], fit, dull, most: 999 });
+                let found = found.unwrap().into_iter().map(|(path, _)| path);
+                let found = found.filter(|path| *path != top && path.exists());
+                let mut wanted = BTreeSet::new();
+                plain(&top, &mut wanted);
+                found.collect::<BTreeSet<_>>() == wanted
+            };
+            let mut keeper = Keeper::new(list.clone(), &top);
+            assert!(!keeper.is_ready());
+            keeper.refresh();
+            for step in 0..12 {
+                let file = top.join(dice.pick(FOLDERS)).join(format!("x{}", dice.roll(4)));
+                if fs::remove_file(&file).is_err() {
+                    fs::create_dir_all(file.parent().unwrap()).unwrap();
+                    fs::write(&file, "").unwrap();
+                }
+                match dice.roll(4) {
+                    // The next start goes on where this one ended.
+                    0 => keeper = Keeper::new(list.clone(), &top),
+                    // macOS lost what happened, and told that it did.
+                    1 if keeper.is_ready() => {
+                        let now = |keeper: &Keeper| keeper.state.held().now.clone();
+                        let dated = |keeper: &Keeper| now(keeper).saved.unwrap().view().dated;
+                        let before = dated(&keeper);
+                        keeper.state.held().event = events::last();
+                        keeper.state.held().lost.insert(top.clone());
+                        keeper.renew(Some(now(&keeper)), false);
+                        // A new list for another reason, and it still has to look.
+                        assert_eq!((dated(&keeper), keeper.state.held().lost.len()), (before, 1));
+                        keeper.look_again();
+                        assert!(is_right(&keeper), "{step}");
+                        assert!(
+                            now(&keeper).late.is_empty() && keeper.state.held().lost.is_empty()
+                        );
+                    }
+                    _ => {}
+                }
+                let (start, before) = (Instant::now(), fs::read(&list).unwrap());
+                keeper.refresh();
+                // macOS writes down what changed a moment after it did.
+                while !is_right(&keeper) {
+                    assert!(start.elapsed() < Duration::from_secs(30), "{step}");
+                    thread::sleep(Duration::from_millis(50));
+                    keeper.refresh();
+                }
+                assert!(fs::read(&list).unwrap() == before, "news need no new list");
+            }
+        });
     }
 
     #[test]

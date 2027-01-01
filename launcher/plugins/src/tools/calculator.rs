@@ -92,16 +92,10 @@ impl Calculator {
 
 impl Plugin for Calculator {
     fn info(&self) -> Info {
-        Info {
-            id: ID.to_string(),
-            name: "Calculator".to_string(),
-            about: "Type a sum, such as 12% of 80, 5 ft to cm or 20 USD to EUR (fend; rates of the ECB, asked for when a sum has a currency and kept for 6 h)".to_string(),
-            icon: Icon::glyph("\u{f1ec}"),
-            source: Info::no_options(),
-            kinds: vec![Kind::new(RESULT, "Result", "")],
-            near: true,
-            ..Info::default()
-        }
+        Info::new(ID, "Calculator", Icon::glyph("\u{f1ec}"))
+            .about("Type a sum, such as 12% of 80, 5 ft to cm or 20 USD to EUR (fend; rates of the ECB, asked for when a sum has a currency and kept for 6 h)")
+            .brings([Kind::new(RESULT, "Result", "")])
+            .near()
     }
 
     fn search(&self, _: &Scan, text: &str, sink: Sink<Batch>) {
@@ -110,7 +104,7 @@ impl Plugin for Calculator {
             let result = result.trim_start_matches("approx. ");
             let mut item = item("calculator:result".to_string(), RESULT, result, "\u{f1ec}");
             item.about = Some(words);
-            item.facts.insert("holds".to_string(), text.to_string());
+            item.add_fact("holds", text);
             item.tier = Tier::Here;
             // Nothing else says more about a sum.
             item.changed = Some(crate::paths::now());
@@ -136,18 +130,28 @@ impl Plugin for Calculator {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::tests::{brings, table};
 
     #[test]
     fn a_sum_has_a_result_and_a_name_has_none() {
         let calculator = Calculator::default();
         let rates = "<Cube currency='USD' rate='1.25'/><Cube currency='GBP' rate='0.8'/>";
         *calculator.rates.held() = Some((Instant::now(), read(rates)));
-        let solve = |text: &str| calculator.solve(text, &Cancel::default());
-        assert_eq!(solve("12 * (3 + 4)").as_deref(), Some("84"));
-        assert_eq!(solve("5 ft to cm").as_deref(), Some("152.4 cm"));
-        assert_eq!(solve("10 EUR to USD").as_deref(), Some("12.5 USD"));
-        for text in ["2026", "2026-12-30", "mp4", "tide", "#12", "5 days", "v2.1.0"] {
-            assert_eq!(solve(text), None, "{text}");
+        for [text, result] in table(
+            "
+            12 * (3 + 4) | 84
+            5 ft to cm | 152.4 cm
+            10 EUR to USD | 12.5 USD
+            2026 |
+            2026-12-30 |
+            mp4 |
+            #12 |
+            5 days |
+            v2.1.0 |
+            ",
+        ) {
+            let found = brings(&calculator, Some(text)).into_iter().map(|item| item.name);
+            assert_eq!(found.collect::<String>(), result, "{text}");
         }
     }
 }

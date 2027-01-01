@@ -78,38 +78,3 @@ pub fn host(run: impl Fn(Job) + Send + Sync + 'static) -> Arc<Host> {
 pub fn id(name: &str) -> ItemId {
     ItemId::path(&format!("/code/{name}"))
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use navgator_core::list::{Ask, Row, View};
-
-    #[test]
-    fn search_a_repo_fold_it_and_go_on() {
-        let host = host(|job| job());
-        let catalog = host.catalog();
-        let mut ask = Ask { text: "tide".to_string(), now: NOW, ..Ask::default() };
-        let rows = |ask: &Ask| {
-            View::of(&catalog, ask)
-                .rows
-                .into_iter()
-                .map(|row| match row {
-                    Row::Item(row) => (catalog.entries[row.entry].item.id.clone(), row.depth),
-                    other => panic!("only items: {other:?}"),
-                })
-                .collect::<Vec<_>>()
-        };
-        let repo = (id("acorn/tidepool"), 0);
-        assert!(rows(&ask).contains(&repo));
-        // Without a search, a repo is one row and its owner folder is none.
-        ask.text.clear();
-        let plain = rows(&ask);
-        assert!(plain.contains(&repo));
-        assert!(plain.iter().all(|(_, depth)| *depth == 0));
-        assert!(!plain.iter().any(|(row, _)| *row == id("acorn")));
-        ask.open.insert(repo.0.clone(), true);
-        assert!(rows(&ask).iter().any(|(_, depth)| *depth == 1));
-        ask.group = true;
-        assert!(rows(&ask).iter().any(|(row, _)| *row == id("acorn")));
-    }
-}

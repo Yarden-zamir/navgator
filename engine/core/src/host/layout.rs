@@ -4,10 +4,7 @@
 
 // spec: docs/specs/previews.md
 
-use super::{
-    past::{Change, Turn},
-    Host,
-};
+use super::{past::Change, Host};
 use crate::{
     config::{
         change::{rewrite, with_value},
@@ -210,8 +207,8 @@ impl Host {
         if after.own != before.own {
             marked = self.mark(&item.id, |mark| mark.previews.clone_from(&after.own));
             if marked.is_ok() {
-                let turn = Turn { before: before.own, after: after.own };
-                changes.push(Change::Rows(item.id.clone(), turn));
+                let turn = (before.own, after.own);
+                changes.push(Change::said(&item.id, turn, |mark| &mut mark.previews));
             }
         }
         self.did(what, changes)?;

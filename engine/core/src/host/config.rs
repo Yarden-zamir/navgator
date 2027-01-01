@@ -141,7 +141,7 @@ impl Host {
             // The user changes what shows, so nothing of it is cut off.
             style.most = sample.len() as u32;
         } else {
-            let times = *MOST.end() as usize / sample.len() + 1;
+            let times = MOST as usize / sample.len() + 1;
             sample = vec![sample; times].concat();
         }
         self.show_popup(plugin, Ask::Sample(sample), style);

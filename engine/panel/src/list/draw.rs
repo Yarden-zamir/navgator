@@ -190,10 +190,12 @@ impl ListPane {
         if self.title(entry, &row.parts) != entry.item.name {
             words.push(div().min_w_0().truncate().child(entry.item.name.clone()));
         }
-        if let Some(state) = entry.item.state.as_ref().filter(|state| !state.text.is_empty()) {
-            let text = state.text.clone();
-            words.push(div().flex_none().text_color(palette.tone(state.tone)).child(text));
-        }
+        let state = |item: &Item| {
+            let state = item.state.as_ref().filter(|state| !state.text.is_empty())?;
+            let ink = palette.tone(state.tone);
+            Some(div().flex_none().text_color(ink).child(state.text.clone()))
+        };
+        words.extend(state(&entry.item));
         for part in &row.parts {
             let item = self.item_of(*part);
             let number = item.prefix.as_deref().map(str::trim).filter(|text| text.starts_with('#'));
@@ -204,10 +206,7 @@ impl ListPane {
                 .join(" ");
             words.push(div().flex_none().child("\u{b7}"));
             words.push(word(name));
-            if let Some(state) = item.state.as_ref().filter(|state| !state.text.is_empty()) {
-                let text = state.text.clone();
-                words.push(div().flex_none().text_color(palette.tone(state.tone)).child(text));
-            }
+            words.extend(state(item));
         }
         Some(
             div()

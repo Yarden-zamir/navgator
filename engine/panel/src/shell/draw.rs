@@ -349,22 +349,18 @@ impl Shell {
             return hints;
         }
         let target = self.target.as_ref();
+        let first = self.actions.first().map(|action| match action.hint.as_str() {
+            "" => action.label.clone(),
+            hint => format!("{} \u{b7} {hint}", action.label),
+        });
         if !in_list {
             hints.push(hint(Command::Back, "Back to the list"));
             if self.about_row(cx).is_some() {
-                let first = self.actions.first().map(|action| match action.hint.as_str() {
-                    "" => action.label.clone(),
-                    hint => format!("{} \u{b7} {hint}", action.label),
-                });
-                hints.extend(first.map(|label| (Command::Open, label)));
+                hints.extend(first.clone().map(|label| (Command::Open, label)));
             }
         } else if list.choice().is_some() {
             hints.push(hint(Command::Open, "Do it"));
         } else if let Some(target) = target {
-            let first = self.actions.first().map(|action| match action.hint.as_str() {
-                "" => action.label.clone(),
-                hint => format!("{} \u{b7} {hint}", action.label),
-            });
             let first = first.as_deref();
             let label = match target.kind.as_str() {
                 _ if self.is_picking() => Some("Give the path to the shell"),
@@ -472,7 +468,7 @@ impl Shell {
             Overlay::Problem(failure) => self.failure_card(failure, ui, cx),
             Overlay::Keys => self.keys_card(ui, cx),
             Overlay::Presets(presets) => self.presets_card(presets, ui, cx),
-            Overlay::Record(name) => self.record_card(name, ui),
+            Overlay::Record(record) => self.record_card(&record.name, ui),
         };
         Some(scrim(card, ui).into_any_element())
     }

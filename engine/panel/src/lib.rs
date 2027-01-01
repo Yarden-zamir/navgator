@@ -21,6 +21,10 @@ pub mod theme;
 pub mod time;
 pub mod ui;
 
+#[cfg(test)]
+#[path = "../../mac/tests/desk/mod.rs"]
+mod desk;
+
 use gpui::{prelude::*, App, Entity, Window};
 use gpui_component::Root;
 use navgator_core::{config::Config, host::Host, theme::Themes};

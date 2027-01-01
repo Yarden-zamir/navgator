@@ -4,32 +4,35 @@ use serde_json::{json, Value};
 use std::{
     fs,
     io::{BufRead, BufReader, Write},
-    os::unix::{
-        fs::{symlink, PermissionsExt},
-        net::UnixListener,
-    },
+    os::unix::net::UnixListener,
     path::{Path, PathBuf},
-    process::{Command, Output, Stdio},
+    process::{Command, Output},
     thread,
     time::Duration,
 };
+use talk::said;
 use tempfile::{tempdir_in, TempDir};
+
+mod talk;
+
+const CONFIG: &str = "config/config.toml";
+/// What the plugin of these tests reads, and how it says what it was asked. It
+/// gives the items of a file, and `one` hands over to `two`.
+const PLUGIN: &str = r#"read -r line
+case $line in
+*'"ask":"run"'*)
+  echo "$line" | sed 's/.*"item":\(.*\),"action":"\([a-z]*\)".*"values":\({[^}]*}\).*/\2 \3 \1/' >>"$HOME/ran"
+  case $line in
+  *'"action":"one"'*) echo '{"finished":{"say":"Did one","then":{"action":{"plugin":"acorn","id":"two","label":"Do two","values":{"target":"the ferry'"'"'s"}}}}}' ;;
+  *'"action":"make"'*) echo '{"finished":{"say":"Made it","select":"path:/c/moon"}}' ;;
+  *) echo '{"finished":{"say":"Done"}}' ;;
+  esac ;;
+*) cat "$HOME/items" ;;
+esac
+"#;
 
 /// A home folder with a config that asks for nothing.
 struct Home(TempDir);
-
-fn said(out: &Output) -> String {
-    String::from_utf8_lossy(&out.stderr).into_owned()
-}
-
-/// How fast a plugin answers says how busy this Mac is, and nothing about the
-/// command, so it gets all the time that it needs.
-fn patient(manifest: &Path) {
-    let text = fs::read_to_string(manifest).unwrap();
-    let limit = text.lines().find(|line| line.starts_with("timeout_ms"));
-    let text = text.replace(limit.expect("it has a limit"), "timeout_ms = 300000");
-    fs::write(manifest, text).unwrap();
-}
 
 impl Home {
     fn new() -> Self {
@@ -38,749 +41,435 @@ impl Home {
         let short = |folder: &PathBuf| folder.as_os_str().len() < 48;
         let folder = Some(std::env::temp_dir()).filter(short);
         let home = Self(tempdir_in(folder.unwrap_or("/tmp".into())).unwrap());
-        home.write("config/config.toml", "sources = []\nrules = []\n[look]\nsize = 12 # keep\n");
+        home.write(CONFIG, "sources = []\nrules = []\n[look]\nsize = 12 # keep\n");
         home
     }
+
+    /// One with a plugin that is a source, and its actions in the manifest. How
+    /// fast it answers says how busy this Mac is, so it gets all the time.
+    fn with_plugin(actions: &str) -> Self {
+        let home = Self::new();
+        home.write("config/plugins/acorn/main.sh", PLUGIN);
+        let manifest =
+            "id = \"acorn\"\nname = \"acorn\"\nprotocol = 1\nrun = [\"sh\", \"main.sh\"]\n\
+                        timeout_ms = 300000\n[source]\ntype = \"object\"\n";
+        home.write("config/plugins/acorn/plugin.toml", format!("{manifest}{actions}"));
+        home.write(CONFIG, "rules = []\n[[sources]]\nplugin = \"acorn\"\n");
+        home.brings(json!([{ "id": "acorn:acorn", "kind": "project", "name": "Acorn" }]));
+        home
+    }
+
+    fn brings(&self, items: Value) {
+        self.write("items", format!("{}\n\"complete\"\n", json!({ "put": items })));
+    }
+
     fn path(&self, name: &str) -> PathBuf {
         self.0.path().join(name)
     }
-    fn read(&self, name: &str) -> String {
-        fs::read_to_string(self.path(name)).unwrap()
-    }
+
     fn write(&self, name: &str, text: impl AsRef<[u8]>) {
         let path = self.path(name);
         fs::create_dir_all(path.parent().unwrap()).unwrap();
         fs::write(path, text).unwrap();
     }
-    /// A shell in this home, where `navgator` is the command.
-    fn shell(&self, script: &str) -> Command {
-        let mut command = Command::new("/bin/sh");
+
+    /// A shell in this home. `$C` is the config, and `$P` the plugin.
+    fn shell(&self, script: &str) -> Output {
         let bin = Path::new(env!("CARGO_BIN_EXE_navgator")).parent().unwrap();
-        let home = self.0.path().display();
-        command
-            .args(["-c", script])
-            .env("NAVGATOR_HOME", self.0.path())
-            .env("HOME", self.0.path())
-            .env("PATH", format!("{home}:{}:/usr/bin:/bin", bin.display()))
-            .env("GIT_CONFIG_GLOBAL", "/dev/null")
-            .env("GIT_CONFIG_NOSYSTEM", "1")
-            // Never the clipboard of the user.
-            .env("NAVGATOR_CLIPBOARD", self.path("clipboard"));
-        command
+        let path = format!("{}:{}:/usr/bin:/bin", self.path("bin").display(), bin.display());
+        let mut command = Command::new("/bin/sh");
+        command.args(["-c", script]).current_dir(self.0.path()).env("PATH", path);
+        for name in ["NAVGATOR_HOME", "HOME"] {
+            command.env(name, self.0.path());
+        }
+        for name in ["AUTHOR", "COMMITTER"] {
+            command.env(format!("GIT_{name}_NAME"), "Test");
+            command.env(format!("GIT_{name}_EMAIL"), "test@example.invalid");
+        }
+        command.env("C", CONFIG).env("P", "config/plugins/acorn");
+        command.env("GIT_CONFIG_GLOBAL", "/dev/null").env("GIT_CONFIG_NOSYSTEM", "1");
+        // Never the clipboard of the user.
+        command.env("NAVGATOR_CLIPBOARD", self.path("clipboard")).output().unwrap()
     }
-    fn exec(&self, args: &str) -> Output {
-        self.shell(&format!("exec navgator {args}")).output().unwrap()
-    }
-    fn ok(&self, args: &str) -> String {
-        let out = self.exec(args);
-        assert!(out.status.success(), "{args}: {}", said(&out));
-        String::from_utf8(out.stdout).unwrap().trim_end().to_owned()
-    }
-    fn json(&self, args: &str) -> Value {
-        serde_json::from_str(&self.ok(args)).unwrap()
-    }
-    /// What it says when it fails.
-    fn fails(&self, args: &str) -> String {
-        let out = self.exec(args);
-        assert_eq!(out.status.code(), Some(1), "{args}");
-        assert!(!out.stderr.is_empty(), "{args}");
-        said(&out)
-    }
-    /// A new plugin that is a source. Its item is `acorn:acorn`.
-    fn acorn(&self) {
-        self.ok("plugin new acorn");
-        patient(&self.path("config/plugins/acorn/plugin.toml"));
-        self.ok("source add acorn");
-    }
-    /// A program that only keeps what it got.
-    fn fake(&self, program: &str) {
-        self.write(program, "#!/bin/sh\nprintf '%s\\n' \"$@\" > \"$HOME/args\"\n/bin/cat > \"$HOME/input\"\necho active\n");
-        fs::set_permissions(self.path(program), fs::Permissions::from_mode(0o755)).unwrap()
-    }
-    /// What went to the clipboard: each type with its text.
-    fn clipboard(&self) -> Value {
-        serde_json::from_str(&self.read("clipboard")).unwrap()
-    }
-    /// The app, which gives these answers and tells what it was asked.
-    fn app(&self, answers: Vec<Value>) -> thread::JoinHandle<Vec<Value>> {
-        fs::create_dir(self.path("cache")).unwrap();
-        let server = UnixListener::bind(self.path("cache/app.sock")).unwrap();
-        thread::spawn(move || {
-            let answer = |reply: Value| {
-                let (mut socket, _) = server.accept().unwrap();
-                let mut line = String::new();
-                BufReader::new(&socket).read_line(&mut line).unwrap();
-                writeln!(socket, "{reply}").unwrap();
-                serde_json::from_str(&line).unwrap()
-            };
-            answers.into_iter().map(answer).collect()
-        })
+
+    fn talk(&self, lines: &str) {
+        talk::talk(|script| self.shell(script), lines);
     }
 }
-
-const CONFIG: &str = "config/config.toml";
-const MAIN: &str = "config/plugins/acorn/main.rb";
-const MANIFEST: &str = "config/plugins/acorn/plugin.toml";
 
 // spec: docs/specs/command-line.md#5
-#[test]
-fn config_edits_preserve_comments_and_defaults() {
-    let h = Home::new();
-    assert!(h.ok("config path").ends_with(CONFIG));
-    h.ok("config set look.size 14");
-    let before = h.read(CONFIG);
-    assert!(before.contains("14 # keep"), "{before}");
-    // A default needs no words.
-    for (set, has) in [
-        ("look.density roomy", true),
-        ("look.density normal", false),
-        ("list.group true", true),
-        ("list.group false", false),
-    ] {
-        h.ok(&format!("config set {set}"));
-        let (path, value) = set.split_once(' ').unwrap();
-        assert_eq!(h.json(&format!("config get {path}")).to_string().trim_matches('"'), value);
-        let name = path.split_once('.').unwrap().1;
-        assert_eq!(h.read(CONFIG).contains(name), has, "{set}");
-    }
-    assert_eq!(before, h.read(CONFIG));
-    h.fails("config set look.density unknown");
-    h.fails("source remove 0");
-    assert_eq!(before, h.read(CONFIG));
-    assert_eq!(h.json("config get look.size"), 14.0);
-    assert!(h.json("config schema").is_object());
-    h.ok("config check");
-    // What loads and does nothing is only a warning.
-    let quiet = h.exec("config check");
-    assert!(quiet.stderr.is_empty(), "{}", said(&quiet));
-    h.write(CONFIG, "[app]\nhotkey = \"banana\"\n[[sources]]\nplugin = \"gone\"\n");
-    let warned = h.exec("config check");
-    assert!(warned.status.success() && warned.stdout == b"OK\n", "{}", said(&warned));
-    assert!(said(&warned).contains("banana") && said(&warned).contains("gone"));
-    h.write(CONFIG, "");
-    let count = h.json("rule list").as_array().unwrap().len();
-    h.ok("rule add kind:host boost=4");
-    assert_eq!(h.json("rule list")[count]["boost"], 4);
-    for _ in 0..=count {
-        h.ok("rule remove 1");
-    }
-    assert_eq!(h.json("rule list"), json!([]));
-    // Each comment stays with its row, whichever way the rows are written.
-    let tables = "[[rules]] # one\nwhen = \"#a\"\nhide = true # why\n\n# two\n[[rules]]\nwhen = \"#b\"\nhide = true\n";
-    let inline = "rules = [\n  { when = \"#a\", hide = true }, # why\n  # two\n  { when = \"#b\", hide = true },\n]\n";
-    for text in [tables, inline] {
-        h.write(CONFIG, text);
-        h.ok("rule add '#c' boost=2 tags='[\"x\"]'");
-        let more = h.read(CONFIG);
-        assert!(more.contains("# why") && more.contains("# two"), "{more}");
-        assert_eq!(h.json("rule list")[2]["tags"], json!(["x"]));
-        h.ok("rule remove 1");
-        let less = h.read(CONFIG);
-        assert!(!less.contains("# why") && less.contains("# two"), "{less}");
-        h.ok("rule remove 2");
-        assert_eq!(h.json("rule list").as_array().unwrap().len(), 1);
-    }
-    for (args, says) in [
-        ("config set look.size.x 1", "expected a table in key path"),
-        ("config set look..size 1", "empty key"),
-        ("config set rules 1", ""),
-    ] {
-        h.write(CONFIG, "[look]\nsize = 12\n");
-        assert!(h.fails(args).contains(says), "{args}");
-    }
-    assert!(h.fails("config set look 1").contains("cannot replace a whole table"));
-    // Tables in one line, too.
-    h.write(CONFIG, "sources = []\nplugins = {}\nlook = { theme = \"quiet\", size = 12 } # keep\n");
-    h.ok("config set look.theme console");
-    h.ok("config set look.mode dark");
-    h.ok("config set plugins.acorn.depth 2");
-    assert_eq!(h.json("config get look.theme"), "console");
-    assert_eq!(h.json("config get look.mode"), "dark");
-    assert_eq!(h.json("config get plugins.acorn.depth"), 2);
-    let text = h.read(CONFIG);
-    assert!(text.contains("size = 12") && text.contains("# keep"), "{text}");
-}
-
 // spec: docs/specs/settings.md#12
 #[test]
-fn a_config_that_cannot_be_read_makes_way_for_a_new_one() {
-    for old in [&b"[paths]\nindex_folders = [\"/code\"]\n"[..], b"\xff\xfe\x80"] {
-        let h = Home::new();
-        h.write(CONFIG, old);
-        h.fails("list");
-        h.fails("config check");
-        h.ok("config fresh");
-        assert_eq!(fs::read(h.path("config/config.old.toml")).unwrap(), old);
-        assert_eq!(h.ok("config check"), "OK");
-    }
+fn config_edits_preserve_comments_and_defaults() {
+    Home::new().talk(
+        r##"
+        navgator config path => config/config.toml
+        navgator config set look.size 14 && cat $C => 14 # keep
+        cp $C before; navgator config set look.density roomy && cat $C => density
+        navgator config get look.density => ="roomy"
+        navgator config set list.group true && cat $C => group
+        navgator config set look.density normal && navgator config set list.group false
+        cmp $C before => =
+        navgator config set look.density unknown => !
+        navgator source remove 0 => ! positions start at 1
+        navgator source remove 1 => ! out of range
+        cmp $C before && navgator config schema => properties
+        navgator config check 2>&1 => =OK
+        printf '[app]\nhotkey = "banana"\n[[sources]]\nplugin = "gone"\n' >$C
+        navgator config check => =OK
+        navgator config check 2>&1 => banana & gone
+        : >$C; navgator rule add kind:host boost=4; navgator rule list => "when":"kind:host" & "boost":4 & "hide":true
+        while navgator rule remove 1 2>said; do :; done; navgator rule list => =[]
+        navgator rule add kind:host => ! hide=true
+
+        printf '[[rules]] # one\nwhen = "#a"\nhide = true # why\n\n# two\n[[rules]]\nwhen = "#b"\nhide = true\n' >$C
+        navgator rule add '#c' boost=2 tags='["x"]' && cat $C => # why & # two
+        navgator rule list => "tags":["x"]
+        navgator rule remove 1 && cat $C => ~# why & # two
+        navgator rule remove 2; navgator rule list => #b & ~#c
+        printf 'rules = [\n  { when = "#a", hide = true }, # why\n  # two\n  { when = "#b", hide = true },\n]\n' >$C
+        navgator rule add '#c' boost=2 && cat $C => # why & # two
+        navgator rule remove 1 && cat $C => ~# why & # two & #b
+
+        printf '[look]\nsize = 12\n' >$C; navgator config set look.size.x 1 => ! expected a table in key path
+        navgator config set look..size 1 => ! empty key
+        navgator config set rules 1 => !
+        navgator config set look 1 => ! cannot replace a whole table
+        printf 'sources = []\nplugins = {}\nlook = { theme = "quiet", size = 12 } # keep\n' >$C
+        navgator config set look.theme console; navgator config set look.mode dark; cat $C => size = 12 & # keep
+        navgator config set plugins.acorn.depth 2; navgator config get => "depth":2 & "theme":"console" & "mode":"dark"
+        navgator config get sources.0 => ! no config key
+
+        printf '[paths]\nindex_folders = ["/code"]\n' >$C; cp $C before; navgator list => !
+        navgator config check => !
+        navgator config fresh && cmp before config/config.old.toml && navgator config check => OK
+        printf '\377\376\200' >$C; cp $C before; navgator config fresh && ls config => config.old
+        for old in config/config.old*; do cmp -s before "$old" && echo kept; done; navgator config check => kept & OK
+        "##,
+    );
 }
 
 // spec: docs/specs/command-line.md#5
 #[test]
-fn config_edits_of_two_programs_add_up() {
+fn edits_of_two_programs_add_up() {
     let edit = |args: &str, kept: &str| {
-        let h = Home::new();
+        let home = Home::new();
         let before = "sources = []\n[[rules]]\nwhen = \"#old\"\nhide = true\n";
-        h.write(CONFIG, before);
+        home.write(CONFIG, before);
         // Another program is in the middle of its edit.
-        let lock = fs::File::create(h.path("config/config.toml.lock")).unwrap();
+        let lock = fs::File::create(home.path("config/config.toml.lock")).unwrap();
         lock.lock().unwrap();
         thread::scope(|scope| {
-            let edit = scope.spawn(|| h.ok(args));
+            let edit = scope.spawn(|| home.talk(&format!("navgator {args}")));
             thread::sleep(Duration::from_millis(700));
             assert!(!edit.is_finished(), "{args} waits");
-            h.write(CONFIG, format!("{before}[[rules]]\nwhen = \"#theirs\"\nhide = true\n"));
+            home.write(CONFIG, format!("{before}[[rules]]\nwhen = \"#theirs\"\nhide = true\n"));
             lock.unlock().unwrap();
             edit.join().unwrap();
         });
-        assert!(h.read(kept).contains("#theirs"), "{args}");
+        home.talk(&format!("cat {kept} => #theirs"));
     };
     thread::scope(|scope| {
-        for args in ["rule add '#mine' boost=1", "config set look.size 14", "rule remove 1"] {
-            scope.spawn(move || edit(args, CONFIG));
-        }
+        scope.spawn(|| edit("rule remove 1", CONFIG));
+        scope.spawn(|| edit("config set look.size 14", CONFIG));
         scope.spawn(|| edit("config fresh", "config/config.old.toml"));
     });
+    // Agents mark things at the same time.
+    Home::with_plugin("").talk(
+        "for at in 1 2 3 4 5 6 7 8; do navgator tag acorn:acorn +t$at & done; wait
+         navgator tag acorn:acorn => t1 & t2 & t3 & t4 & t5 & t6 & t7 & t8",
+    );
 }
 
+// spec: docs/specs/command-line.md#3,4,7
+// spec: docs/specs/plugins.md#7
+#[test]
+fn a_new_plugin_brings_items_to_mark_and_to_run() {
+    Home::new().talk(
+        r##"
+        navgator plugin new ../escape => !
+        navgator plugin new acorn => config/plugins/acorn
+        navgator plugin new acorn => !
+        sed -i '' 's/^timeout_ms.*/timeout_ms = 300000/' $P/plugin.toml; navgator source add acorn
+        navgator plugin list => "id":"acorn" & "id":"git"
+        navgator list --tsv => acorn:acorn	project	Acorn
+        navgator source remove 1; navgator source list => =[]
+
+        echo "File.write('ran', 'yes')" >$P/main.rb; navgator plugin check acorn => "name":"acorn"
+        navgator plugin check "$HOME/$P" >out && navgator plugin list >out && ls $P => ~ran
+        echo 'timout_ms=1000' >>$P/plugin.toml; sed -i '' '/source/,/type/d' $P/plugin.toml; navgator plugin check acorn => !
+        navgator plugin list => timout_ms
+        "##,
+    );
+    Home::with_plugin("").talk(
+        r##"
+        navgator tag acorn:acorn +green +green && navgator list '#green' --json => "id":"acorn:acorn" & "tags":["green"]
+        navgator tag acorn:acorn + => ! empty tag
+        navgator tag acorn:acorn -green; navgator tag acorn:acorn => =[]
+        navgator note acorn:acorn ready; navgator show acorn:acorn => "note":"ready" & "hidden":false
+        navgator --fresh note acorn:acorn keep --fresh; navgator note acorn:acorn => =keep --fresh
+        navgator note acorn:acorn --fresh; navgator note acorn:acorn => =--fresh
+        navgator note --fresh acorn:acorn -- -- x; navgator note acorn:acorn => =-- x
+        navgator list --fresh --json => acorn:acorn
+        navgator list -- --json => =acorn:acorn	Acorn
+        navgator show acorn:acorn --fresh => "id":"acorn:acorn"
+        navgator list --unknown => ! --unknown
+        navgator list --json --tsv => !
+        navgator hide acorn:acorn; navgator list --json => =[]
+        navgator hide acorn:acorn false; navgator list => Acorn
+        navgator action add print label=Print 'run=["/bin/echo","{name}"]' confirm=Print?
+        navgator run acorn:acorn print => ! --yes
+        navgator run acorn:acorn print --yes => =Acorn
+        navgator run acorn:acorn dance => ! unknown action
+        navgator show missing => ! no item
+        sed -i '' 's/^plugin.*/plugin = "acorn"\npath = "\/a reef"/' $C; navgator list => Acorn
+        echo "cat >asked; echo 'scan failed' >&2; exit 4" >$P/main.sh; navgator list >out => ! scan failed
+        cat out $P/asked => acorn:acorn	Acorn & "path":"/a reef"
+        echo broken >user/marks.json; navgator tag acorn:acorn new => ! Cannot read tags
+        cat user/marks.json => =broken
+        "##,
+    );
+}
+
+// spec: docs/specs/actions.md#2,6
 // spec: docs/specs/command-line.md#3
 #[test]
-fn scaffold_scan_mark_and_run() {
-    let h = Home::new();
-    h.fails("plugin new ../escape");
-    h.acorn();
-    h.fails("plugin new acorn");
-    let has_acorn = |list: Value| list.as_array().unwrap().iter().any(|one| one["id"] == "acorn");
-    assert!(has_acorn(h.json("plugin list")));
-    assert_eq!(h.json("list --json")[0]["id"], "acorn:acorn");
-    assert!(h.ok("list --tsv").starts_with("acorn:acorn\tproject\tAcorn"));
-    h.ok("tag acorn:acorn +green +green");
-    h.ok("note acorn:acorn ready");
-    assert_eq!(h.json("list '#green' --json")[0]["tags"], json!(["green"]));
-    assert_eq!(h.json("show acorn:acorn")["note"], "ready");
-    h.ok("tag acorn:acorn -green");
-    // Agents work at the same time.
-    thread::scope(|scope| {
-        for at in 0..8 {
-            let h = &h;
-            scope.spawn(move || h.ok(&format!("tag acorn:acorn +t{at}")));
-        }
-    });
-    assert_eq!(h.json("tag acorn:acorn").as_array().unwrap().len(), 8);
-    h.ok("hide acorn:acorn");
-    assert_eq!(h.json("list --json"), json!([]));
-    h.ok("hide acorn:acorn false");
-    h.ok(r#"action add print label=Print 'run=["/bin/echo","{name}"]' confirm=Print?"#);
-    h.fails("run acorn:acorn print");
-    assert_eq!(h.ok("run acorn:acorn print --yes"), "Acorn");
-    h.fails("show missing");
-    h.ok("source remove 1");
-    assert_eq!(h.json("source list"), json!([]));
-    // Marks that nobody can read are never written over.
-    h.ok("source add acorn");
-    h.write("user/marks.json", "broken");
-    h.fails("tag acorn:acorn new");
-    assert_eq!(h.read("user/marks.json"), "broken");
+fn a_yes_and_values_are_only_for_the_action_that_was_started() {
+    let action =
+        |id: &str, more: &str| format!("[[actions]]\nid = \"{id}\"\nlabel = \"Do {id}\"\n{more}\n");
+    let target = "fields = [{ id = \"target\", label = \"Target\" }]";
+    let ask = |id: &str| action(id, &format!("confirm = \"Do {id}?\"\n{target}"));
+    let home = Home::with_plugin(&(ask("one") + &ask("two")));
+    home.talk(
+        r#"
+        navgator run acorn:acorn one => ! Do one?
+        navgator run acorn:acorn one target=acorn --yes 2>said; cat said ran => Did one & Do two? & one {"target":"acorn"} & ~two {
+        sed -n 's/To confirm: //p' said >next; sh next => =Done
+        cat ran => two {"target":"the ferry's"}
+        grep -c one ran => =1
+        "#,
+    );
+    let depth = "fields = [{ id = \"depth\", label = \"Depth\", required = true }]";
+    Home::with_plugin(&(action("one", "") + &action("two", depth))).talk(
+        "navgator run acorn:acorn one depth=1 => ! Did one & navgator run acorn:acorn acorn:two & depth=...",
+    );
+    let make = action("make", "gives = true");
+    for (asks, lines) in [
+        (
+            "",
+            r#"navgator run acorn:pull edit 2>&1 => Made it & Done
+               cat ran => make {} & edit {} & "path":"/c/moon""#,
+        ),
+        // The yes came before there was a folder to open.
+        (
+            "confirm = \"Open it?\"",
+            "navgator run acorn:pull edit --yes => ! Open it? & navgator run --yes path:/c/moon acorn:edit
+             cat ran => make {} & ~edit",
+        ),
+    ] {
+        let edit = action("edit", &format!("folder = true\n{asks}"));
+        let home = Home::with_plugin(&format!("{make}{edit}"));
+        home.brings(json!([{ "id": "acorn:pull", "kind": "pull", "name": "Moon", "on": ["branch:gone"] }]));
+        home.talk(lines);
+    }
 }
 
-// spec: docs/specs/command-line.md#6
+/// A pull request stands on the line of its worktree in the app. A script asks
+/// for it alone, by the name of a view.
+// spec: docs/specs/command-line.md#1,2,11
+#[test]
+fn a_list_has_only_what_fits_exact_ids_and_no_control_characters() {
+    let home = Home::with_plugin("");
+    let pull = |id: &str, tag: &str| {
+        json!({ "id": id, "name": id, "kind": "pull", "tags": [tag],
+            "parent": "acorn:oak", "on": ["acorn:oak"], "part": true })
+    };
+    let oak = || json!({ "id": "acorn:oak", "name": "Oak", "kind": "repo" });
+    home.brings(json!([oak(), pull("acorn:1", "red"), pull("acorn:2", "green")]));
+    home.talk(
+        "printf '[[views]]\\nname = \"Needs me\"\\nshow = [\"kind:pull #red\"]\\n' >>$C
+         navgator list view:needs-me => =acorn:1	acorn:1
+         navgator list kind:pull => acorn:1 & acorn:2 & ~oak
+         navgator list view:nobody-knows --json => =[]",
+    );
+    for sign in ["\\t", "\\n", "\\r"] {
+        let id = serde_json::from_str::<String>(&format!("\"acorn:a{sign}b\"")).unwrap();
+        home.brings(json!([oak(), { "id": id, "name": "Odd", "kind": "repo" }]));
+        home.talk(&format!(
+            "navgator list >out => ! --json
+             navgator list --tsv >>out => ! --json
+             cat out => =
+             navgator list --json => acorn:a{sign}b"
+        ));
+    }
+    // A path is something to act on, too, and a name is not.
+    home.brings(json!([{ "id": "acorn:c", "name": "Odd\tone", "kind": "repo", "path": "/a\tb" }]));
+    home.talk("navgator list --tsv => ! path\nnavgator list => =acorn:c	Odd one");
+
+    // It would name the window of the terminal and clear it.
+    let name = "\u{1b}]0;owned\u{7}re\u{9b}2Jef";
+    home.brings(json!([{ "id": "acorn:c", "name": name, "kind": "x" }]));
+    let plugin = home.path("config/plugins/acorn/plugin.toml");
+    let manifest = fs::read_to_string(&plugin).unwrap();
+    fs::write(plugin, manifest.replace("name = \"acorn\"", "name = \"re\u{9b}2Jef\"")).unwrap();
+    home.talk("navgator rule add acorn 'tags=[\"re\u{9b}2Jef\"]'");
+    let clean = |args: &str| {
+        let out = home.shell(&format!("navgator {args} 2>&1"));
+        let text = String::from_utf8(out.stdout).unwrap();
+        assert!(text.contains("ef"), "{args}: {text:?}");
+        assert!(
+            !text.contains(|sign: char| sign.is_control() && !"\t\n".contains(sign)),
+            "{args}: {text:?}"
+        );
+        text
+    };
+    for args in ["plugin check acorn", "plugin list", "config get", "rule list"] {
+        assert!(clean(args).contains(r"\u009b"), "{args}");
+    }
+    clean("list");
+    clean("list --tsv");
+    // For a program each letter counts, and JSON can say it without the sign.
+    assert_eq!(serde_json::from_str::<Value>(&clean("list --json")).unwrap()[0]["name"], name);
+    home.write("items", json!({ "failed": { "title": name } }).to_string());
+    clean("list --fresh");
+}
+
+// spec: docs/specs/command-line.md#4,6
 #[test]
 fn the_app_answers_the_shell() {
-    let h = Home::new();
-    h.fails("pick");
-    let here = std::env::current_dir().unwrap();
+    let home = Home::new();
+    home.talk("navgator pick => ! Start the navgator app");
+    let here = home.0.path().canonicalize().unwrap();
+    let pick = |text: &str| json!({ "pick": { "query": text } });
+    let make = |text: &str| json!({ "make": { "text": text, "path": here } });
+    let open = |id: &str| json!({ "open": { "id": id } });
     let cancelled = || json!("cancelled");
     let cases = [
         // Words that look like options stay words.
-        ("pick a b", json!({"pick":{"query":"a b"}}), json!({"picked":"/a b"}), Ok("/a b\n")),
-        ("open x", json!({"open":{"id":"x"}}), json!("opened"), Ok("")),
-        ("pick", json!({"pick":{"query":""}}), cancelled(), Err(130)),
-        (
-            "create new tide",
-            json!({"make":{"text":"new tide","path":here}}),
-            json!({"made":"/n"}),
-            Ok("/n\n"),
-        ),
-        ("create", json!({"make":{"text":"","path":here}}), cancelled(), Err(130)),
-        ("open y", json!({"open":{"id":"y"}}), json!({"failed":{"title":"missing"}}), Err(1)),
-        ("pick --fresh", json!({"pick":{"query":"--fresh"}}), cancelled(), Err(130)),
-        ("create --fresh", json!({"make":{"text":"--fresh","path":here}}), cancelled(), Err(130)),
-        ("pick -- --fresh", json!({"pick":{"query":"--fresh"}}), cancelled(), Err(130)),
-        ("create -- --", json!({"make":{"text":"--","path":here}}), cancelled(), Err(130)),
-        ("--fresh pick a --fresh", json!({"pick":{"query":"a --fresh"}}), cancelled(), Err(130)),
+        ("pick a b", pick("a b"), json!({ "picked": "/a b" }), 0, "/a b\n"),
+        ("open x", open("x"), json!("opened"), 0, ""),
+        ("create new tide", make("new tide"), json!({ "made": "/n" }), 0, "/n\n"),
+        ("open y", open("y"), json!({ "failed": { "title": "missing" } }), 1, ""),
+        ("pick --fresh", pick("--fresh"), cancelled(), 130, ""),
+        ("pick -- --fresh", pick("--fresh"), cancelled(), 130, ""),
+        ("create -- --", make("--"), cancelled(), 130, ""),
+        ("--fresh pick a --fresh", pick("a --fresh"), cancelled(), 130, ""),
+        // More than fits into a socket, and the app ends while it reads it.
+        ("pick $(head -c 200000 /dev/zero | tr '\\0' a)", Value::Null, Value::Null, 1, ""),
     ];
-    let app = h.app(cases.iter().map(|case| case.2.clone()).collect());
-    for (args, _, _, end) in &cases {
-        let out = h.exec(args);
-        let printed = String::from_utf8_lossy(&out.stdout);
-        assert_eq!(out.status.code(), Some(end.err().unwrap_or(0)), "{args}");
-        assert_eq!(printed, end.unwrap_or_default(), "{args}");
-    }
-    let asked = cases.map(|case| case.1);
-    assert_eq!(app.join().unwrap(), asked);
-}
-
-// spec: docs/specs/command-line.md#4
-#[test]
-fn words_that_look_like_options_stay_words() {
-    let h = Home::new();
-    h.acorn();
-    for (args, note) in [
-        ("--fresh note acorn:acorn keep --fresh", "keep --fresh"),
-        ("note acorn:acorn --fresh", "--fresh"),
-        ("note --fresh acorn:acorn -- --fresh", "--fresh"),
-    ] {
-        h.ok(args);
-        assert_eq!(h.ok("note acorn:acorn"), note);
-    }
-    // Where it is an option, it may come anywhere before the marker.
-    assert_eq!(h.json("list --fresh --json")[0]["id"], "acorn:acorn");
-    assert_eq!(h.ok("list -- --json"), "acorn:acorn\tAcorn");
-    assert_eq!(h.json("show acorn:acorn --fresh")["id"], "acorn:acorn");
-    h.fails("list --unknown");
-}
-
-#[test]
-fn fleet_never_uses_real_ssh() {
-    let h = Home::new();
-    h.fake("ssh");
-    let fleet = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins/ssh-fleet");
-    // A plugin can be a link to its folder.
-    fs::create_dir_all(h.path("config/plugins")).unwrap();
-    fs::create_dir(h.path("fleet")).unwrap();
-    for file in ["plugin.toml", "fleet.rb"] {
-        fs::copy(fleet.join(file), h.path("fleet").join(file)).unwrap();
-    }
-    patient(&h.path("fleet/plugin.toml"));
-    symlink(h.path("fleet"), h.path("config/plugins/ssh-fleet")).unwrap();
-    h.write(".ssh/config", "Host * !skip -oProxyCommand=x\nHost acorn ferry\n");
-    h.write("hosts", "prod acorn api");
-    h.ok("source add ssh-fleet");
-    h.ok("config set plugins.ssh-fleet.inventory '~/hosts'");
-    let items = h.json("list kind:host --json");
-    assert_eq!(items.as_array().unwrap().len(), 2, "{items}");
-    let service = h.json("show ssh:acorn/api");
-    assert_eq!(service["parent"], "ssh:acorn");
-    assert!(!h.path("args").exists());
-    let ask = json!({"protocol": 1, "ask": "preview", "item": service, "tab": "status"});
-    let mut child = h.shell("exec ruby fleet/fleet.rb");
-    child.current_dir(h.0.path()).stdin(Stdio::piped()).stdout(Stdio::piped());
-    let mut child = child.spawn().unwrap();
-    writeln!(child.stdin.take().unwrap(), "{ask}").unwrap();
-    let doc = serde_json::from_slice::<Value>(&child.wait_with_output().unwrap().stdout).unwrap();
-    assert_eq!(doc["doc"]["blocks"][1]["text"], "active", "{doc}");
-    assert!(h.read("args").contains("systemctl is-active -- api"));
-    h.ok("run ssh:acorn ssh");
-    assert_eq!(h.read("args"), "--\nacorn\n");
-    h.ok("run ssh:acorn tunnel local=9000");
-    assert!(h.read("args").contains("127.0.0.1:9000:localhost:80"));
-    h.fails("run ssh:acorn tunnel remote=65536");
-    h.ok("run ssh:acorn copy");
-    assert_eq!(h.clipboard(), json!({ "public.utf8-plain-text": "acorn" }));
-    h.ok("run - ssh-fleet:add host=lantern environment=dev");
-    h.fails("run ssh:acorn add host=lantern environment=dev");
-    h.fails("run ssh:acorn add host=-bad environment=dev");
-    assert_eq!(h.json("show ssh:lantern")["facts"]["environment"], "dev");
-}
-
-// spec: docs/specs/command-line.md#7
-// spec: docs/specs/plugins.md#7
-#[test]
-fn source_options_reach_the_program_and_a_crash_keeps_the_list() {
-    let h = Home::new();
-    h.acorn();
-    let script = r#"require "json"
-request = JSON.parse(STDIN.readline)
-path = request.fetch("scan").fetch("options").fetch("path")
-puts JSON.generate(put: [{id: "acorn:reef", name: "Reef", kind: "repo", path: path}])
-puts JSON.generate("complete")
-"#;
-    h.write(MAIN, script);
-    h.ok("source remove 1");
-    h.ok("source add acorn 'path=/a reef'");
-    assert_eq!(h.json("list --json")[0]["path"], "/a reef");
-    h.write(MAIN, format!("warn 'scan failed'\nexit 4\n{script}"));
-    let failed = h.exec("list --json");
-    assert!(!failed.status.success() && said(&failed).contains("scan failed"));
-    let rows = serde_json::from_slice::<Value>(&failed.stdout).unwrap();
-    assert_eq!(rows[0]["id"], "acorn:reef");
-}
-
-#[test]
-fn checking_and_listing_read_only_the_manifest() {
-    let h = Home::new();
-    h.acorn();
-    h.write(MAIN, "File.write('ran', 'yes')");
-    let manifest = "id='acorn'\nname='Acorn'\nprotocol=1\nrun=['ruby','main.rb']\n";
-    h.write(MANIFEST, manifest);
-    h.ok("source remove 1");
-    assert_eq!(h.json("plugin check acorn")["name"], "Acorn");
-    assert_eq!(h.json("plugin check \"$HOME/config/plugins/acorn\"")["name"], "Acorn");
-    h.ok("plugin list");
-    assert!(!h.path("config/plugins/acorn/ran").exists());
-    h.write(MANIFEST, format!("{manifest}timout_ms=1000\n"));
-    h.fails("plugin check acorn");
-    let list = h.json("plugin list");
-    let plugin = list.as_array().unwrap().iter().find(|one| one["id"] == "acorn").unwrap();
-    assert!(plugin["problem"]["cause"].as_str().unwrap().contains("timout_ms"));
-}
-
-// spec: docs/specs/checkouts.md#1
-#[test]
-fn a_new_user_makes_a_worktree_of_a_plain_clone() {
-    let h = Home::new();
-    // Nothing is set up yet, only a repo is there.
-    fs::remove_file(h.path(CONFIG)).unwrap();
-    let git = "git -c user.name=Test -c user.email=test@example.invalid";
-    let made = h.shell(&format!(
-        "cd && git init -q -b main Github/acorn/reef && cd Github/acorn/reef && {git} commit -q --allow-empty -m start"
-    ));
-    assert!({ made }.status().unwrap().success());
-    // Without a gh on this PATH, GitHub is a problem but no reason to stop.
-    let json = |args: &str| serde_json::from_slice::<Value>(&h.exec(args).stdout).unwrap();
-    let listed = json("list kind:repo --json");
-    let id = listed[0]["id"].as_str().expect("the repo is there");
-    let actions = json(&format!("actions '{id}'"));
-    let worktree = |one: &&Value| one["plugin"] == "git" && one["id"] == "worktree";
-    assert_eq!(actions.as_array().unwrap().iter().filter(worktree).count(), 1);
-    h.ok(&format!("run '{id}' git:worktree branch=tide"));
-    assert!(h.path("Github/acorn/reef.tide").is_dir());
-}
-
-/// Two actions, of which the first hands over to the second. `one` and `two`
-/// are their lines in the manifest.
-fn chain(one: &str, two: &str) -> Home {
-    let h = Home::new();
-    h.acorn();
-    let mut manifest = h.read(MANIFEST);
-    for (id, more) in [("one", one), ("two", two)] {
-        manifest += &format!("\n[[actions]]\nid = \"{id}\"\nlabel = \"Do {id}\"\n{more}\n");
-    }
-    h.write(MANIFEST, manifest);
-    let head = r#"require "json"
-line = STDIN.readline
-request = JSON.parse(line)
-if request["ask"] == "run"
-  if request["action"] == "one"
-    File.write(File.join(ENV["HOME"], "ones"), "1", mode: "a")
-    puts JSON.generate(finished: {say: "Did one", then: {action: {plugin: "acorn", id: "two", label: "Do two", values: {target: "the ferry's"}}}})
-  else
-    puts JSON.generate(finished: {say: JSON.generate(request["values"])})
-  end
-  exit
-end
-STDIN.reopen(IO.popen(["printf", "%s", line]))
-"#;
-    h.write(MAIN, format!("{head}{}", h.read(MAIN)));
-    h
-}
-
-const TARGET: &str = "fields = [{ id = \"target\", label = \"Target\" }]";
-
-// spec: docs/specs/command-line.md#3
-#[test]
-fn a_yes_answers_only_the_question_of_the_action_that_was_started() {
-    let ask = |what: &str| format!("confirm = \"Do {what}?\"\n{TARGET}");
-    let h = chain(&ask("one"), &ask("two"));
-    assert!(h.fails("run acorn:acorn one").contains("Do one?"));
-    let out = h.exec("run acorn:acorn one target=acorn --yes");
-    let text = said(&out);
-    assert_eq!(out.status.code(), Some(1), "{text}");
-    assert!(out.stdout.is_empty(), "two never ran");
-    assert!(text.contains("Did one") && text.contains("Do two?"), "{text}");
-    // The command is ready for a shell, and does not repeat the first step.
-    let next = text.split_once("To confirm: ").expect("it says how to go on").1;
-    let out = h.shell(next).output().unwrap();
-    assert!(out.status.success(), "{next}: {}", said(&out));
-    let values: Value = serde_json::from_slice(&out.stdout).unwrap();
-    assert_eq!(values, json!({"target": "the ferry's"}));
-    assert_eq!(h.read("ones"), "1");
-}
-
-// spec: docs/specs/actions.md#2
-// spec: docs/specs/command-line.md#3
-#[test]
-fn what_needs_a_folder_gets_one_first() {
-    let script = r#"require "json"
-request = JSON.parse(STDIN.readline)
-if request["ask"] == "scan"
-  puts JSON.generate(put: [{id: "acorn:pull", kind: "pull", name: "Moon", on: ["branch:gone"]}])
-  puts JSON.generate("complete")
-else
-  action = request["action"]
-  File.write(File.join(ENV["HOME"], "ran"), [action, request["item"]["path"]].join(" ") + "\n", mode: "a")
-  made = {say: "Made it", select: "path:/c/moon"}
-  puts JSON.generate(finished: action == "make" ? made : {say: "Opened it"})
-end
-"#;
-    for asks in [false, true] {
-        let h = Home::new();
-        h.acorn();
-        let confirm = if asks { "confirm = \"Open it?\"\n" } else { "" };
-        let make = "[[actions]]\nid = \"make\"\nlabel = \"New worktree\"\ngives = true\n";
-        let edit =
-            format!("[[actions]]\nid = \"edit\"\nlabel = \"Edit\"\nfolder = true\n{confirm}");
-        h.write(MANIFEST, format!("{}\n{make}{edit}", h.read(MANIFEST)));
-        h.write(MAIN, script);
-        let out = h.exec("run acorn:pull edit --yes");
-        let text = said(&out);
-        if asks {
-            // The yes came before there was a folder to open.
-            assert!(!out.status.success() && text.contains("Open it?"), "{text}");
-            assert!(text.contains("navgator run --yes path:/c/moon acorn:edit"), "{text}");
-            assert_eq!(h.read("ran"), "make \n");
-        } else {
-            assert!(out.status.success() && text.contains("Made it"), "{text}");
-            assert_eq!(String::from_utf8_lossy(&out.stdout), "Opened it\n");
-            assert_eq!(h.read("ran"), "make \nedit /c/moon\n");
-        }
-    }
-}
-
-// spec: docs/specs/actions.md#6
-#[test]
-fn the_next_action_gets_only_what_was_handed_over() {
-    let h = chain(TARGET, TARGET);
-    let values = h.json("run acorn:acorn one target=acorn more=1");
-    assert_eq!(values, json!({"target": "the ferry's"}));
-    let h = chain("", "fields = [{ id = \"depth\", label = \"Depth\", required = true }]");
-    let text = h.fails("run acorn:acorn one depth=1");
-    for part in ["Did one", "navgator run acorn:acorn acorn:two", "depth=..."] {
-        assert!(text.contains(part), "{text}");
-    }
-}
-
-// spec: docs/specs/command-line.md#1
-/// A pull request stands on the line of its worktree in the app. A script asks
-/// for it alone, by the name of a view.
-#[test]
-fn a_view_lists_what_is_in_it_and_nothing_around_it() {
-    let h = Home::new();
-    h.acorn();
-    let mut config = h.read(CONFIG);
-    config.push_str("\n[[views]]\nname = \"Needs me\"\nshow = [\"kind:pull #red\"]\n");
-    h.write(CONFIG, config);
-    let pull = |id: &str, tag: &str| {
-        json!({"id": id, "name": id, "kind": "pull", "tags": [tag],
-            "parent": "acorn:oak", "on": ["acorn:oak"], "part": true})
-    };
-    let put = json!({"put": [{"id": "acorn:oak", "name": "Oak", "kind": "repo"},
-        pull("acorn:1", "red"), pull("acorn:2", "green")]});
-    h.write(MAIN, format!("puts <<'END'\n{put}\n\"complete\"\nEND\n"));
-    let ids = |args: &str| {
-        let rows = h.json(args);
-        let ids = rows.as_array().unwrap().iter().map(|row| row["id"].as_str().unwrap().to_owned());
-        ids.collect::<Vec<_>>()
-    };
-    assert_eq!(ids("list view:needs-me --json"), ["acorn:1"]);
-    assert_eq!(ids("list kind:pull --json").len(), 2);
-    assert!(ids("list view:nobody-knows --json").is_empty());
-}
-
-// spec: docs/specs/command-line.md#2
-#[test]
-fn text_never_shows_the_id_of_something_else() {
-    let h = Home::new();
-    h.acorn();
-    let script = |item: Value| {
-        let put = json!({"put": [{"id": "acorn:a b", "name": "Plain", "kind": "repo"}, item]});
-        h.write(MAIN, format!("puts <<'END'\n{put}\n\"complete\"\nEND\n"));
-    };
-    for id in ["acorn:a\tb", "acorn:a\nb", "acorn:a\rb"] {
-        script(json!({"id": id, "name": "Odd", "kind": "repo"}));
-        for args in ["list", "list --tsv"] {
-            let out = h.exec(args);
-            assert!(out.stdout.is_empty(), "{id:?}");
-            assert!(said(&out).contains("--json"), "{}", said(&out));
-        }
-        let rows = h.json("list --json");
-        assert!(rows.as_array().unwrap().iter().any(|row| row["id"] == id));
-    }
-    // A path is something to act on, too, and a name is not.
-    script(json!({"id": "acorn:c", "name": "Odd", "kind": "repo", "path": "/a\tb"}));
-    h.fails("list --tsv");
-    h.ok("list");
-    script(json!({"id": "acorn:c", "name": "Odd\tone", "kind": "repo"}));
-    assert!(h.ok("list --tsv").contains("acorn:c\trepo\tOdd one"));
-}
-
-// spec: docs/specs/command-line.md#6
-/// The app can end while it reads the question. That is no reader that left.
-#[test]
-fn an_app_that_ends_in_the_middle_is_named() {
-    let home = Home::new();
     fs::create_dir_all(home.path("cache")).unwrap();
-    let server = UnixListener::bind(home.path("cache/app.sock")).unwrap();
-    thread::spawn(move || drop(server.accept().unwrap()));
-    // More than fits into a socket.
-    let out = home.exec("pick $(head -c 200000 /dev/zero | tr '\\0' a)");
-    assert!(!out.status.success() && !said(&out).trim().is_empty(), "{}", said(&out));
+    let app = UnixListener::bind(home.path("cache/app.sock")).unwrap();
+    for (args, asked, answer, code, prints) in cases {
+        let out = thread::scope(|scope| {
+            scope.spawn(|| {
+                let (mut socket, _) = app.accept().unwrap();
+                if !asked.is_null() {
+                    let mut line = String::new();
+                    BufReader::new(&socket).read_line(&mut line).unwrap();
+                    writeln!(socket, "{answer}").unwrap();
+                    assert_eq!(serde_json::from_str::<Value>(&line).unwrap(), asked);
+                }
+            });
+            home.shell(&format!("exec navgator {args}"))
+        });
+        assert_eq!((out.status.code(), &*out.stdout), (Some(code), prints.as_bytes()), "{args}");
+        assert_eq!(said(&out).trim().is_empty(), code != 1, "{args}: {}", said(&out));
+    }
 }
 
 // spec: docs/specs/command-line.md#8
 #[test]
 fn a_reader_that_left_is_no_crash() {
-    let h = Home::new();
     for args in ["config schema 2>said", "config schema 2>&1", "--help 2>said", "show missing 2>&1"]
     {
         // The pipe is one of this shell, so no program of another test has it.
-        let script = format!(
-            "cd; rm -f gone said; {{ until test -e gone; do sleep 0.01; done; navgator {args}; echo $? >code; }} \
-             | {{ exec <&-; : >gone; }}"
-        );
-        assert!(h.shell(&script).status().unwrap().success());
-        assert_eq!(h.read("code"), "1\n", "{args}");
-        assert_eq!(fs::read_to_string(h.path("said")).unwrap_or_default(), "", "{args}");
+        Home::new().talk(&format!(
+            "{{ until test -e gone; do sleep 0.01; done; navgator {args}; echo $? >code; }} | {{ exec <&-; : >gone; }}
+             cat code => =1
+             touch said; cat said => ="
+        ));
     }
 }
 
-/// A picture with big square letters, as a BMP file without a library.
-fn picture(text: &str) -> Vec<u8> {
-    const LETTERS: &[(char, [u8; 7])] = &[
-        ('T', [31, 4, 4, 4, 4, 4, 4]),
-        ('I', [14, 4, 4, 4, 4, 4, 14]),
-        ('D', [30, 17, 17, 17, 17, 17, 30]),
-        ('E', [31, 16, 16, 30, 16, 16, 31]),
-        ('L', [16, 16, 16, 16, 16, 16, 31]),
-        ('N', [17, 25, 21, 19, 17, 17, 17]),
-    ];
-    const DOT: usize = 8;
-    let (wide, high) = ((text.len() * 6 + 8) * DOT, 24 * DOT);
-    let mut dots = vec![255_u8; wide * high * 4];
-    for (at, letter) in text.chars().enumerate() {
-        let (_, rows) = LETTERS.iter().find(|(one, _)| *one == letter).unwrap();
-        for y in 0..7 * DOT {
-            for x in (0..5 * DOT).filter(|x| rows[y / DOT] >> (4 - x / DOT) & 1 == 1) {
-                // The first line of the file is the lowest one.
-                let line = high - 1 - (y + 8 * DOT);
-                let dot = (line * wide + (at * 6 + 4) * DOT + x) * 4;
-                dots[dot..dot + 3].fill(0);
-            }
-        }
-    }
-    let number = |number: usize| u32::try_from(number).unwrap().to_le_bytes();
-    let mut file = b"BM".to_vec();
-    file.extend([number(54 + dots.len()), number(0), number(54), number(40)].concat());
-    file.extend([number(wide), number(high), 0x20_0001_u32.to_le_bytes()].concat());
-    file.extend([number(0), number(dots.len()), [0; 4], [0; 4], [0; 4], [0; 4]].concat());
-    file.extend(dots);
-    file
-}
-
-// spec: docs/specs/picture-text.md#8
+// spec: docs/specs/checkouts.md#1
 #[test]
-fn a_program_of_its_own_reads_a_picture() {
-    let home = Home::new();
-    let read = |content: &[u8]| {
-        let path = home.path("a.bmp");
-        fs::write(&path, content).unwrap();
-        let mut child = Command::new(env!("CARGO_BIN_EXE_navgator"))
-            .arg("--text-in-picture")
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .spawn()
-            .unwrap();
-        child.stdin.take().unwrap().write_all(path.to_str().unwrap().as_bytes()).unwrap();
-        child.wait_with_output().unwrap()
-    };
-    let out = read(&picture("TIDELINE"));
-    let text = String::from_utf8_lossy(&out.stdout).to_uppercase();
-    assert!(out.status.success() && text.contains("TIDE"), "{text:?} {}", said(&out));
-    let out = read(b"no picture");
-    assert!(!out.status.success() && out.stdout.is_empty() && !said(&out).is_empty());
-}
-
-// spec: docs/specs/command-line.md#11
-#[test]
-fn a_name_of_a_stranger_cannot_control_the_terminal() {
-    let home = Home::new();
-    home.acorn();
-    let name = r"\u001b]0;owned\u0007re\u009b2Jef";
-    let item = format!(r#"{{"id":"acorn:acorn","kind":"x","name":"{name}"}}"#);
-    let script = format!("echo '{{\"put\":[{item}]}}'\necho '\"complete\"'\n");
-    home.write("config/plugins/acorn/say.sh", script);
-    let manifest = home.read("config/plugins/acorn/plugin.toml");
-    let run = manifest.lines().find(|line| line.starts_with("run")).unwrap();
-    let ours = manifest.replace(run, "run = [\"sh\", \"say.sh\"]");
-    home.write("config/plugins/acorn/plugin.toml", &ours);
-    let controls = |text: &str| text.contains(|sign: char| sign.is_control() && sign != '\t');
-    let list = home.ok("list");
-    assert!(list.contains("ef") && !controls(&list), "{list:?}");
-    assert!(!controls(&home.ok("list --tsv")));
-    // What a folder and the config say of themselves is JSON too.
-    let named = ours.replace("name = \"acorn\"", &format!("name = \"{}\"", "re\u{9b}2Jef"));
-    assert_ne!(named, ours);
-    home.write("config/plugins/acorn/plugin.toml", &named);
-    home.ok("rule add acorn 'tags=[\"re\u{9b}2Jef\"]'");
-    for args in ["plugin check acorn", "plugin list", "config get", "rule list"] {
-        let said = home.ok(args);
-        assert!(said.contains(r"\u009b") && !controls(&said), "{args}: {said:?}");
-    }
-    // For a program each letter counts, and JSON can say it without the sign.
-    let all = home.ok("list --json");
-    assert!(!controls(&all), "{all:?}");
-    let exact = serde_json::from_str::<String>(&format!("\"{name}\"")).unwrap();
-    assert_eq!(serde_json::from_str::<Value>(&all).unwrap()[0]["name"], exact.as_str());
-    // A message on the error output, from a source that fails.
-    let bad = format!(r#"{{"failed":{{"title":"{name}"}}}}"#);
-    home.write("config/plugins/acorn/say.sh", format!("echo '{bad}'\n"));
-    let said = home.fails("list --fresh");
-    assert!(said.contains("ef") && !controls(&said.replace('\n', "")), "{said:?}");
-}
-
-// spec: docs/specs/clipboard.md#14
-#[test]
-fn a_new_password_is_copied_with_the_mark_of_a_secret() {
-    let home = Home::new();
-    home.write(CONFIG, "[[sources]]\nplugin = \"generator\"\n");
-    let out = home.exec("run generator:hex copy");
-    assert!(out.status.success(), "{}", said(&out));
-    let all = home.clipboard();
-    let secret = all["public.utf8-plain-text"].as_str().unwrap();
-    assert_eq!(secret.len(), 64);
-    assert_eq!(all["org.nspasteboard.ConcealedType"], "", "a history would keep it");
-    assert!(!said(&out).contains(secret) && out.stdout.is_empty());
-}
-
-// spec: docs/specs/clipboard.md#3,15
-#[test]
-fn the_command_marks_a_copy_as_secret() {
-    let home = Home::new();
-    home.write(CONFIG, "[[sources]]\nplugin = \"clipboard\"\n");
-    for (text, marks) in [("tide", true), ("a newer copy", false)] {
-        let clip = json!({ "clips": [{ "id": "a", "at": 1, "body": { "text": "tide" } }] });
-        home.write("user/clipboard/clips.json", clip.to_string());
-        home.write("clipboard", json!({ "public.utf8-plain-text": text }).to_string());
-        home.ok("list");
-        home.ok("run clip:a clipboard:secret");
-        assert!(!home.read("user/clipboard/clips.json").contains("tide"));
-        let all = home.clipboard();
-        assert_eq!(all["public.utf8-plain-text"], text, "the user can still paste it");
-        assert_eq!(all["org.nspasteboard.ConcealedType"] == "", marks);
-    }
-}
-
-// spec: docs/specs/picture-text.md#3,7
-#[test]
-fn the_command_copies_the_text_of_a_picture_and_never_lists_it() {
-    let home = Home::new();
-    home.write(
-        CONFIG,
-        "[[sources]]\nplugin = \"screenshots\"\n[plugins.screenshots]\ntext = false\n",
+fn a_new_user_makes_a_worktree_of_a_plain_clone() {
+    // Nothing is set up yet, only a repo is there. Without a gh on this PATH, GitHub
+    // is a problem but no reason to stop.
+    Home::new().talk(
+        r#"
+        rm $C; git init -q -b main Github/acorn/reef && git -C Github/acorn/reef commit -q --allow-empty -m start
+        navgator list kind:repo >list 2>said; cut -f1 list => path:
+        navgator actions "$(cut -f1 list)" 2>said | grep -o '"id":"worktree",[^}]*},"plugin":"git"' | grep -c . => =1
+        navgator run "$(cut -f1 list)" git:worktree branch=tide; ls Github/acorn => reef.tide
+        "#,
     );
-    home.write("Desktop/tide.bmp", picture("TIDELINE"));
-    let mark = "xattr -w com.apple.metadata:kMDItemScreenCaptureType x \"$HOME/Desktop/tide.bmp\"";
-    assert!(home.shell(mark).status().unwrap().success());
-    let id = format!("path:{}", home.path("Desktop/tide.bmp").display());
-    home.ok(&format!("run '{id}' copy-text"));
-    assert!(home.read("clipboard").to_uppercase().contains("TIDE"), "{}", home.read("clipboard"));
-    assert!(!home.path("user/screenshots").exists(), "it kept nothing");
+}
 
-    // Kept by the app, and still not for others.
-    home.write(CONFIG, "[[sources]]\nplugin = \"screenshots\"\n");
-    home.ok("list");
-    let all = ["list --json", "list --tsv", &format!("show '{id}'")].map(|args| home.ok(args));
-    assert!(all.iter().all(|text| text.contains("tide.bmp")));
-    assert!(all.iter().all(|text| !text.contains("inside")), "{all:?}");
+#[test]
+fn fleet_never_uses_real_ssh() {
+    let home = Home::new();
+    let fleet = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins/ssh-fleet");
+    home.write(".ssh/config", "Host * !skip -oProxyCommand=x\nHost acorn ferry\n");
+    // A program that only keeps what it got.
+    home.write(
+        "bin/ssh",
+        "#!/bin/sh\nprintf '%s\\n' \"$@\" >\"$HOME/args\"\ncat >\"$HOME/input\"\necho active\n",
+    );
+    // A plugin can be a link to its folder.
+    home.talk(&format!("cp -R '{}' fleet; chmod +x bin/ssh; mkdir config/plugins; ln -s ../../fleet config/plugins/ssh-fleet", fleet.display()));
+    home.talk(
+        r#"
+        sed -i '' 's/^timeout_ms.*/timeout_ms = 300000/' fleet/plugin.toml; echo 'prod acorn api' >hosts
+        navgator source add ssh-fleet; navgator config set plugins.ssh-fleet.inventory '~/hosts'
+        navgator list kind:host => ssh:acorn & ssh:ferry & ~skip & ~Proxy
+        navgator show ssh:acorn/api >service; cat service => "parent":"ssh:acorn"
+        ls => ~args
+        echo "{\"protocol\":1,\"ask\":\"preview\",\"item\":$(cat service),\"tab\":\"status\"}" | ruby fleet/fleet.rb => active
+        tr '\n' ' ' <args => systemctl is-active -- api
+        navgator run ssh:acorn ssh </dev/null >out; tr '\n' ' ' <args => =-- acorn
+        navgator run ssh:acorn tunnel local=9000 </dev/null; cat args => 127.0.0.1:9000:localhost:80
+        navgator run ssh:acorn tunnel remote=65536 => !
+        navgator run ssh:acorn copy; cat clipboard => ={"public.utf8-plain-text":"acorn"}
+        navgator run - ssh-fleet:add host=lantern environment=dev
+        navgator run ssh:acorn add host=lantern environment=dev => !
+        navgator run ssh:acorn add host=-bad environment=dev => !
+        navgator show ssh:lantern => "environment":"dev"
+        "#,
+    );
+}
+
+/// One of the screen with these words, and the program of its own that reads it.
+// spec: docs/specs/picture-text.md#1,3,7,8
+// spec: docs/specs/clipboard.md#3,14,15
+#[test]
+fn the_command_reads_a_picture_and_keeps_no_secret() {
+    let home = Home::new();
+    // It says "Lantern harbor 4821".
+    home.write("Desktop/tide.png", include_bytes!("../../../demo/words.png"));
+    home.talk(
+        r#"
+        xattr -w com.apple.metadata:kMDItemScreenCaptureType x Desktop/tide.png
+        printf %s "$HOME/Desktop/tide.png" | navgator --text-in-picture => Lantern & 4821
+        printf %s "$HOME/$C" | navgator --text-in-picture => !
+        printf '[[sources]]\nplugin = "screenshots"\n[plugins.screenshots]\ntext = false\n' >$C
+        navgator run "path:$HOME/Desktop/tide.png" copy-text; cat clipboard => Lantern
+        test ! -e user/screenshots
+        sed -i '' 's/text = false//' $C; navgator list --json => tide.png & ~inside & ~Lantern
+        navgator show "path:$HOME/Desktop/tide.png" => tide.png & ~inside
+
+        printf '[[sources]]\nplugin = "generator"\n' >$C; navgator run generator:hex copy >out 2>&1; cat out => =
+        grep -Ec '"public.utf8-plain-text":"[0-9a-f]{64}"' clipboard => =1
+        cat clipboard => "org.nspasteboard.ConcealedType":""
+
+        printf '[[sources]]\nplugin = "clipboard"\n' >$C; mkdir -p user/clipboard
+        echo '{"clips":[{"id":"a","at":1,"body":{"text":"tide"}}]}' >clips; cp clips user/clipboard/clips.json
+        echo '{"public.utf8-plain-text":"tide"}' >clipboard; navgator run clip:a clipboard:secret
+        cat user/clipboard/clips.json => ~tide
+        cat clipboard => "public.utf8-plain-text":"tide" & "org.nspasteboard.ConcealedType":""
+        cp clips user/clipboard/clips.json; echo '{"public.utf8-plain-text":"a newer copy"}' >clipboard
+        navgator run clip:a clipboard:secret; cat user/clipboard/clips.json => ~tide
+        cat clipboard => a newer copy & ~Concealed
+        "#,
+    );
 }

@@ -213,65 +213,60 @@ mod tests {
     use super::*;
     use std::fs;
 
-    fn labels(files: &[(&str, &str)]) -> Vec<String> {
-        let folder = tempfile::tempdir().expect("a folder");
-        for (name, text) in files {
-            let path = folder.path().join(name);
-            fs::create_dir_all(path.parent().expect("a parent")).expect("a folder");
-            fs::write(path, text).expect("writable");
-        }
-        let scripts = find(folder.path()).into_iter();
-        scripts.map(|script| script.label).collect()
-    }
-
     #[test]
-    fn scripts_use_the_package_manager_of_the_project() {
+    fn a_project_offers_what_its_files_can_run() {
         let package = r#"{"scripts": {"zip": "x", "prebuild": "x", "build": "x",
             "prepare": "x", "preview": "x", "dev": "x"}}"#;
-        assert_eq!(
-            labels(&[("package.json", package), ("pnpm-lock.yaml", "")]),
-            ["pnpm dev", "pnpm build", "pnpm preview", "pnpm zip"]
-        );
-        let named = r#"{"packageManager": "yarn@4.1.0", "scripts": {"dev": "x"}}"#;
-        assert_eq!(labels(&[("package.json", named)]), ["yarn dev"]);
-        let plain = r#"{"scripts": {"dev": "x"}}"#;
-        assert_eq!(labels(&[("package.json", plain)]), ["npm run dev"]);
-        assert!(labels(&[("package.json", "{ broken")]).is_empty());
-    }
-
-    #[test]
-    fn a_makefile_shows_commands_and_no_files() {
-        let text = "CC := gcc\nX = a:b\n.PHONY: all \\\n  clean\nall: out.o\n\tcc a:b\n\
-                    out.o: a.c\n\tcc\nclean:\n\trm x\n%.o: %.c\n";
-        assert_eq!(targets(text), ["all", "clean"]);
-        assert_eq!(targets("a.o: a.c\ntest:\n\tx\n"), ["test"]);
-    }
-
-    #[test]
-    fn a_justfile_shows_what_runs_without_an_argument() {
-        let text = "set shell := [\"sh\"]\nname := \"x\"\n# note: this\n@build target='x':\n  a: b\n\
+        let t3 = r#"{"scripts": [{"name": "Preview", "command": "a && b"}]}"#;
+        let just = "set shell := [\"sh\"]\nname := \"x\"\n# note: this\n@zip target='x':\n  a: b\n\
                     deploy where:\n  x\n[private]\nhidden:\n  x\n_helper:\n  x\ntest *args: build\n  x\n";
-        assert_eq!(recipes(text), ["build", "test"]);
-    }
-
-    #[test]
-    fn other_tools_count_too() {
-        assert_eq!(
-            labels(&[
-                ("Cargo.toml", "[package]\nname = \"x\"\n"),
-                ("src/main.rs", ""),
-                ("compose.yaml", ""),
-                ("mise.toml", "[tasks.deploy]\nrun = \"x\"\n"),
-                ("t3.json", r#"{"scripts": [{"name": "Preview", "command": "a && b"}]}"#),
-            ]),
-            [
-                "Preview",
-                "cargo run",
-                "docker compose up",
-                "cargo test",
-                "cargo build --release",
-                "mise run deploy"
-            ]
-        );
+        let make = "CC := gcc\nX = a:b\n.PHONY: all \\\n  clean\nall: out.o\n\tcc a:b\n\
+                    out.o: a.c\n\tcc\nclean:\n\trm x\n%.o: %.c\n";
+        for (files, scripts) in [
+            (
+                vec![("package.json", package), ("pnpm-lock.yaml", "")],
+                "pnpm dev, pnpm build, pnpm preview, pnpm zip",
+            ),
+            (
+                vec![(
+                    "package.json",
+                    r#"{"packageManager": "yarn@4.1.0", "scripts": {"dev": "x"}}"#,
+                )],
+                "yarn dev",
+            ),
+            (vec![("package.json", r#"{"scripts": {"dev": "x"}}"#)], "npm run dev"),
+            (vec![("package.json", "{ broken")], ""),
+            (vec![("deno.json", r#"{"tasks": {"dev": "x"}}"#)], "deno task dev"),
+            (vec![("go.mod", ""), ("main.go", "")], "go run ., go test ./..."),
+            (
+                vec![("pyproject.toml", "[project.scripts]\ntide = \"x\"\n"), ("uv.lock", "")],
+                "uv run tide",
+            ),
+            (
+                vec![
+                    ("Cargo.toml", "[package]\nname = \"x\"\n"),
+                    ("src/main.rs", ""),
+                    ("compose.yaml", ""),
+                    ("mise.toml", "[tasks.deploy]\nrun = \"x\"\n"),
+                    ("t3.json", t3),
+                ],
+                "Preview, cargo run, docker compose up, cargo test, cargo build --release, \
+                 mise run deploy",
+            ),
+            // Only what runs without an argument, and what is no file.
+            (vec![("justfile", just)], "just test, just zip"),
+            (vec![("Makefile", make)], "make all, make clean"),
+            (vec![("Makefile", "a.o: a.c\ntest:\n\tx\n")], "make test"),
+        ] {
+            let folder = tempfile::tempdir().expect("a folder");
+            for (name, text) in files {
+                let path = folder.path().join(name);
+                fs::create_dir_all(path.parent().expect("a parent")).expect("a folder");
+                fs::write(path, text).expect("writable");
+            }
+            let found = find(folder.path());
+            let labels = found.iter().map(|script| &*script.label).collect::<Vec<_>>();
+            assert_eq!(labels.join(", "), scripts);
+        }
     }
 }

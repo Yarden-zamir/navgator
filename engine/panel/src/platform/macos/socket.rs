@@ -112,81 +112,58 @@ fn read(stream: &UnixStream) -> Result<remote::Request, Problem> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::desk::{until, Desk};
 
-    fn file(name: &str) -> std::path::PathBuf {
-        std::env::temp_dir().join(format!("engine-{name}-{}", std::process::id()))
-    }
-
-    // spec: docs/specs/panel.md#7
+    // spec: docs/specs/panel.md#6,7
     #[test]
-    fn requests_arrive_and_get_their_answer() {
-        let path = file("socket");
-        assert_eq!(send(&path, &remote::Request::Show), Ok(None), "no app runs");
+    fn one_process_is_the_app_and_answers_the_others() {
+        use remote::Request::*;
+        let desk = Desk::new();
+        let (path, lock) = (desk.path("s"), desk.path("lock"));
+        let owner = own(&lock).unwrap().expect("it is free");
+        assert!(own(&lock).unwrap().is_none());
+        assert_eq!(send(&path, &Show), Ok(None), "no app runs");
         let (requests, mut incoming) = tokio::sync::mpsc::unbounded_channel();
-        listen(&path, requests).expect("the socket opens");
+        listen(&path, requests).unwrap();
         let app = std::thread::spawn(move || {
-            let mut seen = 0;
-            while let Some(request) = incoming.blocking_recv() {
-                seen += 1;
-                match request {
-                    Request::Pick { text, answer } if text == "tide" => {
-                        answer(Reply::Picked("/code/tidepool".to_string()));
-                    }
+            for seen in 1.. {
+                match incoming.blocking_recv().unwrap() {
                     // Dropping the answer is what a dismissed panel does.
-                    Request::Pick { .. } => {}
-                    Request::Make { text, near, answer } if text == "tide" => {
-                        answer(Reply::Made(format!("{}/tide", near.unwrap_or_default())));
+                    Request::Pick { text, answer } if text == "tide" => {
+                        answer(Reply::Picked("/tide".to_string()));
                     }
-                    Request::Make { .. } => {}
+                    Request::Make { near, answer, .. } => answer(Reply::Made(near.unwrap())),
                     Request::Quit => return seen,
                     _ => {}
                 }
             }
-            seen
+            0
         });
-        let pick = |query: &str| {
-            let query = query.to_string();
-            send(&path, &remote::Request::Pick { query })
+        let hang_up = |text: &[u8], read: bool| {
+            let mut stream = UnixStream::connect(&path).unwrap();
+            stream.write_all(text).unwrap();
+            let mut answer = String::new();
+            read.then(|| stream.read_to_string(&mut answer).unwrap());
+            answer
         };
-        assert_eq!(pick("tide"), Ok(Some(Reply::Picked("/code/tidepool".to_string()))));
-        assert_eq!(pick("reef"), Ok(Some(Reply::Cancelled)));
-        let make = |text: &str| {
-            let request =
-                remote::Request::Make { text: text.to_string(), path: Some("/code".to_string()) };
-            send(&path, &request)
-        };
-        assert_eq!(make("tide"), Ok(Some(Reply::Made("/code/tide".to_string()))));
-        assert_eq!(make("reef"), Ok(Some(Reply::Cancelled)));
-        assert_eq!(send(&path, &remote::Request::Show), Ok(Some(Reply::Opened)));
         // One that hangs up without waiting still arrives.
-        let mut rude = UnixStream::connect(&path).expect("the app listens");
-        rude.write_all(b"\"toggle\"\n").expect("the text goes out");
-        drop(rude);
-        let mut odd = UnixStream::connect(&path).expect("the app listens");
-        odd.write_all(b"\"dance\"\n").expect("the text goes out");
-        let mut answer = String::new();
-        odd.read_to_string(&mut answer).expect("an answer");
-        assert!(answer.contains("does not know"), "{answer}");
+        hang_up(b"\"toggle\"\n", false);
+        assert!(hang_up(b"\"dance\"\n", true).contains("does not know"));
+        let text = "reef".to_string();
+        for (request, reply) in [
+            (Pick { query: "tide".to_string() }, Reply::Picked("/tide".to_string())),
+            (Pick { query: text.clone() }, Reply::Cancelled),
+            (Make { text, path: Some("/code".to_string()) }, Reply::Made("/code".to_string())),
+            (Show, Reply::Opened),
+        ] {
+            assert_eq!(send(&path, &request), Ok(Some(reply)));
+        }
         // Give the rude one time to arrive before the end.
         std::thread::sleep(Duration::from_millis(100));
-        assert_eq!(send(&path, &remote::Request::Quit), Ok(Some(Reply::Opened)));
-        assert_eq!(app.join().expect("the app ends"), 7);
-        fs::remove_file(&path).expect("clean up");
-    }
-
-    // spec: docs/specs/panel.md#6
-    #[test]
-    fn only_one_process_owns_the_app() {
-        let path = file("lock");
-        let owner = own(&path).expect("the lock opens").expect("it is free");
-        assert!(own(&path).expect("the lock opens").is_none());
+        assert_eq!(send(&path, &Quit), Ok(Some(Reply::Opened)));
+        assert_eq!(app.join().unwrap(), 6);
         drop(owner);
         // A program that another test starts now holds a copy for a moment.
-        let end = std::time::Instant::now() + Duration::from_secs(5);
-        while own(&path).expect("the lock opens").is_none() {
-            assert!(std::time::Instant::now() < end, "the lock is still held");
-            std::thread::sleep(Duration::from_millis(20));
-        }
-        fs::remove_file(&path).expect("clean up");
+        until("lock", || own(&lock).unwrap().is_some());
     }
 }

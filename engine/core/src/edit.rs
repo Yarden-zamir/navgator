@@ -371,6 +371,7 @@ fn new_value(value: &Value) -> Result<toml_edit::Value, Problem> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::dice::{cases, Dice};
 
     // spec: docs/specs/settings.md#22
     #[test]
@@ -394,167 +395,136 @@ mod tests {
         assert_eq!(line_of("not = toml = x", &["not".to_string()]), None);
     }
 
-    const CONFIG: &str = r#"# My navgator config
-[look]
-theme = "quiet" # calm
-
-# How to sort
-[list]
-sort = "recent"
-
-# First action
-[[actions]]
-id = "one"
-label = "One"
-
-[[actions.fields]]
-name = "a"
-
-# Second action
-[[actions]]
-id = "two"
-label = "Two"
-
-[[actions.fields]]
-name = "b"
-
-[keys]
-"cmd+j" = "actions"
-"#;
-
-    /// Every edit holds exactly the new values.
-    fn edit(change: impl FnOnce(&mut Value)) -> String {
-        let mut values = toml_to_json(CONFIG).expect("valid config");
-        change(&mut values);
-        let text = apply_values(CONFIG, &values).expect("the edit applies");
-        assert_eq!(toml_to_json(&text).expect("valid result"), values, "{text}");
-        text
-    }
-
     fn set(text: &str, path: &str, value: Value) -> String {
         set_path(text, path, &value).expect("the edit applies")
     }
 
-    fn actions(values: &mut Value) -> &mut Vec<Value> {
-        values["actions"].as_array_mut().expect("a list")
+    fn values(text: &str) -> Value {
+        toml_to_json(text).expect("valid")
     }
 
-    // spec: docs/specs/settings.md#3
-    #[test]
-    fn an_edit_keeps_the_rest_of_the_text() {
-        assert_eq!(edit(|_| {}), CONFIG);
-        let new = CONFIG.replace("\"quiet\"", "\"console\"");
-        assert_eq!(set(CONFIG, "look.theme", json!("console")), new);
-        let own = set(CONFIG, "plugins.tide.deep", json!(true));
-        assert!(own.starts_with(CONFIG) && own.contains("[plugins.tide]"), "{own}");
-        assert!(!own.contains("[plugins]\n"), "a table of tables needs no header");
-    }
-
-    // spec: docs/specs/settings.md#3
-    #[test]
-    fn comments_move_with_their_entry() {
-        let places = |text: &str| {
-            let parts =
-                ["# First", "id = \"one\"", "name = \"a\"", "# Second", "id = \"two\"", "[keys]"];
-            parts.map(|part| text.find(part))
+    /// Any table, with values, lists, tables and lists of tables in it.
+    fn table(dice: &mut Dice, depth: usize) -> Value {
+        let one = |dice: &mut Dice| match dice.roll(3) {
+            0 => json!(dice.roll(3)),
+            1 => json!(dice.coin()),
+            _ => json!(dice.text("ab \"#", 3)),
         };
-        let swapped = edit(|values| actions(values).swap(0, 1));
-        let [first, one, field, second, two, keys] = places(&swapped);
-        assert!([second, two, first, one, field, keys].is_sorted(), "{swapped}");
-        let doubled = edit(|values| {
-            let mut copy = actions(values)[0].clone();
-            copy["id"] = json!("copy");
-            actions(values).insert(1, copy);
+        let all = dice.some(5, |dice| {
+            let kind = dice.roll(if depth > 0 { 4 } else { 2 });
+            let value = match kind {
+                0 => one(dice),
+                1 => Value::Array(dice.some(3, one)),
+                2 => table(dice, depth - 1),
+                _ => Value::Array(dice.some(3, |dice| table(dice, depth - 1))),
+            };
+            (["id", "b", "c d", "e"][kind].to_string(), value)
         });
-        assert!(doubled.contains("# Second action\n[[actions]]\nid = \"two\""), "{doubled}");
-        assert!(places(&doubled).is_sorted(), "{doubled}");
-        let less = edit(|values| drop(actions(values).remove(0)));
-        assert!(!less.contains("# First") && less.contains("# Second"), "{less}");
+        // A table with nothing in it says nothing, and is not written.
+        let rest = ("z".to_string(), json!(0));
+        Value::Object(all.into_iter().chain([rest]).collect())
+    }
+
+    // spec: docs/specs/settings.md#3,5
+    #[test]
+    fn an_edit_says_the_new_values_and_undo_takes_it_back() {
+        cases(600, |dice| {
+            let bare = apply_values("", &table(dice, 2)).expect("it writes");
+            // A comment above each line, and one behind it, that name the line.
+            let text = bare.lines().filter(|line| !line.is_empty()).map(|line| {
+                let name = line.split(" = ").next().unwrap_or_default();
+                format!("# {name}\n{line} # mine\n")
+            });
+            let text = text.collect::<String>();
+            let old = values(&text);
+            assert_eq!(apply_values(&text, &old).expect("it writes"), text, "nothing changed");
+            let mut new = old.clone();
+            let other = table(dice, 2);
+            for (key, value) in other.as_object().into_iter().flatten() {
+                match dice.roll(3) {
+                    0 => drop(new.as_object_mut().expect("a table").remove(key)),
+                    _ => new[key] = value.clone(),
+                }
+            }
+            let edited = apply_values(&text, &new).expect("it writes");
+            assert_eq!(values(&edited), new, "{text}\n->\n{edited}");
+            // What nobody touched is there as it was.
+            for (key, value) in old.as_object().into_iter().flatten() {
+                let top = text.split("\n[").next().unwrap_or_default();
+                let line = top.lines().find(|line| line.starts_with(&format!("{key} = ")));
+                if let Some(line) = line.filter(|_| new.get(key) == Some(value)) {
+                    assert!(edited.contains(&format!("# {key}\n{line}\n")), "{edited}");
+                }
+            }
+            assert_eq!(undo(&text, &edited, &edited).expect("undo"), text);
+            // Another program writes meanwhile. That stays, both ways, also in a section
+            // that is new.
+            let path = *dice.pick(&["other.key", "c d.other"]);
+            let now = set(&edited, path, json!(1));
+            let back = undo(&text, &edited, &now).expect("undo");
+            assert_eq!(values(&back), values(&set(&text, path, json!(1))));
+            let again = undo(&edited, &text, &back).expect("redo");
+            assert_eq!(values(&again), values(&now));
+        });
+        let (before, after) = ("a = 1\n", "a = 2\n");
+        let clash = undo(before, after, "a = 3\n").expect_err("it changed again");
+        assert!(clash.title.starts_with("a changed on disk"), "{clash}");
     }
 
     // spec: docs/specs/settings.md#3
     #[test]
-    fn comments_in_a_list_stay_with_their_value() {
-        let list = "off = [\n  # loud\n  \"horn\", # at night\n  \"buoy\" # far\n]\n";
+    fn comments_stay_with_their_entry() {
+        let list = "[\n  # loud\n  \"horn\", # at night\n  \"buoy\" # far\n]";
         let horn = "  # loud\n  \"horn\"";
-        for (now, text) in [
-            (
-                json!(["horn", "buoy", "tide"]),
-                format!("[\n{horn}, # at night\n  \"buoy\", # far\n  \"tide\"\n]"),
-            ),
-            (json!(["buoy", "horn"]), format!("[\n  \"buoy\", # far\n{horn} # at night\n]")),
-            (json!(["horn"]), format!("[\n{horn} # at night\n]")),
-            (json!(["buoy"]), "[\n  \"buoy\" # far\n]".to_string()),
-        ] {
-            assert_eq!(set(list, "off", now), format!("off = {text}\n"));
-        }
+        let rows = "[\n  { when = \"a\", hide = true }, # why\n]";
         for (text, now, then) in [
+            (
+                list,
+                json!(["horn", "buoy", "tide"]),
+                &*format!("[\n{horn}, # at night\n  \"buoy\", # far\n  \"tide\"\n]"),
+            ),
+            (list, json!(["buoy", "horn"]), &format!("[\n  \"buoy\", # far\n{horn} # at night\n]")),
+            (list, json!(["horn"]), &format!("[\n{horn} # at night\n]")),
+            (list, json!(["buoy"]), "[\n  \"buoy\" # far\n]"),
             ("[\"a\", \"b\"]", json!(["b", "c"]), "[\"b\", \"c\"]"),
             ("[]", json!(["a", "b"]), "[\"a\", \"b\"]"),
             ("[\n  1,\n  2, # two\n]", json!([1, 2, 3]), "[\n  1,\n  2, # two\n  3,\n]"),
             ("[\n  1, # one\n]", json!([]), "[\n]"),
+            (
+                rows,
+                json!([{ "when": "a", "hide": false }, { "when": "b" }]),
+                "[\n  { when = \"a\", hide = false }, # why\n  { when = \"b\" },\n]",
+            ),
         ] {
-            assert_eq!(set(&format!("x = {text}"), "x", now), format!("x = {then}\n"));
+            assert_eq!(set(&format!("x = {text}\n"), "x", now), format!("x = {then}\n"));
         }
-        let rows = "rules = [\n  { when = \"a\", hide = true }, # why\n]\n";
-        let more = json!([{ "when": "a", "hide": false }, { "when": "b" }]);
-        let then = "[\n  { when = \"a\", hide = false }, # why\n  { when = \"b\" },\n]";
-        assert_eq!(set(rows, "rules", more), format!("rules = {then}\n"));
-    }
-
-    #[test]
-    fn a_list_can_get_empty_and_full_again() {
-        let empty = set(CONFIG, "actions", json!([]));
-        // A missing list would mean the default one.
-        assert_eq!(toml_to_json(&empty).expect("valid")["actions"], json!([]));
-        let full = set(&empty, "actions", json!([{ "id": "b" }]));
-        assert!(full.starts_with("# My navgator") && full.contains("[[actions]]"), "{full}");
-    }
-
-    #[test]
-    fn an_empty_section_goes_unless_it_has_a_comment() {
+        let one = |id: &str| {
+            format!("# {id}\n[[all]]\nid = \"{id}\" # its name\n\n# in {id}\n[[all.x]]\ny = 1\n\n")
+        };
+        let all = ["one", "two", "three"].map(one);
+        let text = format!("# My config\n{}# Last\n[end]\nz = 1\n", all.concat());
+        for order in [&[1, 0, 2][..], &[2, 1], &[0], &[2, 0, 1]] {
+            let mut now = values(&text);
+            now["all"] = order.iter().map(|at| values(&text)["all"][*at].clone()).collect();
+            let edited = apply_values(&text, &now).expect("it writes");
+            let wanted = order.iter().map(|at| all[*at].as_str()).collect::<String>();
+            let lines = |text: &str| text.replace("# My config\n", "").replace("\n\n", "\n");
+            assert_eq!(lines(&edited).trim(), lines(&(wanted + "# Last\n[end]\nz = 1")));
+        }
+        // A missing one would mean the default.
+        let none = set(&text, "all", json!([]));
+        assert_eq!(values(&none)["all"], json!([]));
+        assert!(set(&none, "all", json!([{ "id": "b" }])).contains("\n[[all]]\nid = \"b\"\n"));
         let gone = |text: &str| set(text, "look.mode", Value::Null);
         assert_eq!(gone("[look]\nmode = \"dark\"\n"), "");
         assert!(gone("# Mine\n[look]\nmode = \"dark\"\n").contains("# Mine"));
-        assert!(gone("[look]\nmode = \"dark\"\nsize = 12\n").contains("[look]"));
+        assert_eq!(set("", "a.b.c", json!(1)), "[a.b]\nc = 1\n");
         let text = "[look]\n# At night\nmode = \"dark\"\nsize = 12 # small\ntheme = \"x\"\n";
-        for (path, has) in [("mode", true), ("size", true), ("theme", false)] {
-            assert_eq!(has_comment(text, &["look", path]).expect("valid"), has);
-        }
-    }
-
-    // spec: docs/specs/settings.md#3
-    #[test]
-    fn an_edit_keeps_what_another_program_wrote_meanwhile() {
-        let base = json!({ "list": { "sort": "name" }, "look": { "mode": "dark" } });
-        let edited = json!({ "list": {}, "look": { "mode": "light" } });
-        let mut now = json!({ "list": { "sort": "name", "group": true }, "look": { "mode": "dark" }, "app": {} });
-        let merged = json!({ "list": { "group": true }, "look": { "mode": "light" }, "app": {} });
-        assert_eq!(merge(&base, &now, &edited, "").expect("no conflict"), merged);
-        now["look"]["mode"] = json!("auto");
-        let error = merge(&base, &now, &edited, "").expect_err("a conflict");
-        assert!(error.title.starts_with("look.mode changed on disk"), "{error}");
-    }
-
-    // spec: docs/specs/settings.md#5
-    #[test]
-    fn undo_leaves_the_work_of_others_alone() {
-        let values = |text: &str| toml_to_json(text).expect("valid");
-        for before in [CONFIG, ""] {
-            let after = set(before, "look.density", json!("compact"));
-            assert_eq!(undo(before, &after, &after).expect("undo"), before);
-            // Also what they put into a section that is new.
-            let now = set(&after, "look.mode", json!("dark"));
-            let back = undo(before, &after, &now).expect("undo");
-            assert_eq!(values(&back), values(&set(before, "look.mode", json!("dark"))));
-            let again = undo(&after, before, &back).expect("redo");
-            assert_eq!(values(&again), values(&now));
-            let clash = set(&after, "look.density", json!("roomy"));
-            assert!(undo(before, &after, &clash).is_err(), "it changed again");
-        }
-        let after = set("", "look.density", json!("compact"));
-        let back = undo("", &after, &format!("{after}\n# Later\n[app]\nhotkey = \"off\"\n"));
-        let back = back.expect("undo");
-        assert!(!back.contains("[look]") && back.contains("# Later\n[app]"), "{back}");
+        let comment = |key| has_comment(text, &["look", key]).expect("valid");
+        assert_eq!(["mode", "size", "theme"].map(comment), [true, true, false]);
+        assert_eq!(
+            ["look", "look.mode", "x"].map(|path| is_section(text, path)),
+            [Ok(true), Ok(false), Ok(false)]
+        );
     }
 }

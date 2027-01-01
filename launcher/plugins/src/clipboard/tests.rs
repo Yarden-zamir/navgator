@@ -151,9 +151,7 @@ fn what_goes_is_gone_from_every_file_for_every_program() {
         shelf.change(put).expect("saved");
     };
     let text = |text: &str| copy(Body::Text(text.to_string()));
-    let drawn = home.path().join("drawn.png");
-    crate::picture_text::tests::draw(&drawn, "Lantern");
-    let picture = store::save_picture(folder, &fs::read(&drawn).expect("a picture"));
+    let picture = store::save_picture(folder, include_bytes!("../../../../demo/words.png"));
     let name = picture.expect("saved");
     let (key, png) = (name.trim_end_matches(".png"), folder.join(&name));
     paths::replace(&png.with_extension("txt"), b"hunter2lantern").expect("written");
@@ -254,7 +252,6 @@ fn what_goes_is_gone_from_every_file_for_every_program() {
     let secrets = json!(store().secrets);
     assert!(store().secrets.key != [0; 16] && secrets["prints"][2].as_u64() < Some(1 << 20));
     host.refresh_plugin(ID);
-    fs::remove_file(drawn).expect("removed");
     let ids = all.iter().map(|item| item.id.as_str()).collect::<Vec<_>>();
     let gone = [&words[..], &ids].concat();
     wait("they are gone", &|| clips().len() == 1 && traces(home.path(), &gone).is_empty());

@@ -1,28 +1,56 @@
 //! A plugin with every kind of preview.
 
+use super::Handle;
 use navgator_core::{
     doc::{Block, Doc, Fact, Link, Node, Row, Span, Tone},
     item::{Icon, Item, ItemId, Site},
     plugin::{Action, Info, Load, Outcome, Plugin, Sink, Step, Tab, Values},
-    problem::Problem,
 };
-use std::sync::{Arc, Mutex};
-
-/// What the checks steer and look at.
-#[derive(Clone, Default)]
-pub struct Handle {
-    /// The website of the tab that wants to come to the front.
-    pub site: Arc<Mutex<Option<String>>>,
-    /// A website of a stranger.
-    pub stranger: Arc<Mutex<Option<String>>>,
-    pub fails: Arc<Mutex<bool>>,
-    pub ran: Arc<Mutex<Vec<String>>>,
-    pub picture: Arc<Mutex<String>>,
-    /// Previews that wait for the check to answer.
-    pub waiting: Arc<Mutex<Vec<Sink<Doc>>>>,
-}
+use std::{
+    io::{Read, Write},
+    net::TcpListener,
+    path::PathBuf,
+};
 
 pub struct Looks(pub Handle);
+
+const SHOT: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" width="640" height="240" viewBox="0 0 640 240"><rect width="640" height="240" fill="#0b4f6c"/><path d="M0 150 Q80 90 160 150 T320 150 T480 150 T640 150 V240 H0Z" fill="#20bf9f"/><circle cx="520" cy="60" r="28" fill="#fbe5a2"/></svg>"##;
+
+/// Of this run alone: the picture in the README, and the websites of the app.
+pub fn folder() -> PathBuf {
+    std::env::temp_dir().join(format!("navgator-looks-{}", std::process::id()))
+}
+
+fn picture() -> String {
+    let path = folder().join("shot.svg");
+    if !path.exists() {
+        std::fs::create_dir_all(folder()).expect("a folder");
+        std::fs::write(&path, SHOT).expect("writable");
+    }
+    path.to_string_lossy().into_owned()
+}
+
+/// A small website on this Mac.
+pub fn server() -> String {
+    let listener = TcpListener::bind("127.0.0.1:0").expect("a port");
+    let url = format!("http://{}", listener.local_addr().expect("an address"));
+    std::thread::spawn(move || {
+        for mut stream in listener.incoming().flatten() {
+            let mut bytes = [0; 4096];
+            let read = stream.read(&mut bytes).unwrap_or(0);
+            let missing = bytes[..read].starts_with(b"GET /missing");
+            let status = if missing { "404 Not Found" } else { "200 OK" };
+            let body = "<title>tides</title><h1>Tides</h1><input autofocus>";
+            // A page that went away hears nothing.
+            let _ = write!(
+                stream,
+                "HTTP/1.1 {status}\r\nContent-Type: text/html\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            );
+        }
+    });
+    url
+}
 
 /// Where a row of the overview leads.
 pub const PAGE: &str = "https://github.com/acorn/tidepool/pull/12";
@@ -68,17 +96,6 @@ tide watch --port 4000
 - [ ] storms
 "##;
 
-impl Handle {
-    /// Answer the preview that waited last.
-    pub fn answer(&self, doc: Option<Doc>) {
-        let sink = self.waiting.lock().unwrap().pop().expect("it waits");
-        if let Some(doc) = doc {
-            sink.put(doc);
-        }
-        sink.done(Ok(()));
-    }
-}
-
 fn overview() -> Vec<Block> {
     let item = Link::Item(ItemId::path("/code/acorn/tidepool/moon-phase"));
     let action = Link::action(Action::new("worktree", "New worktree", ""));
@@ -91,7 +108,7 @@ fn overview() -> Vec<Block> {
             Span::new("-3", Tone::Bad),
         ],
         vec![Span::new("? ", Tone::Quiet), Span::new("notes.md", Tone::Cyan)],
-        vec![Span::new(long, Tone::Purple).bold()],
+        vec![Span { bold: true, ..Span::new(long, Tone::Purple) }],
     ];
     let nodes = vec![
         node("src", Some(vec![node("main.rs", None), node("tides.rs", None)])),
@@ -153,22 +170,17 @@ impl Plugin for Looks {
     }
 
     fn preview(&self, _: &Item, tab: &str, sink: Sink<Doc>) {
-        let handle = &self.0;
-        let site = |url: &Mutex<Option<String>>, trusted| {
-            let url = url.lock().unwrap().clone();
-            url.map(|url| Block::Site(Site { url, trusted }))
+        let mut hands = self.0.lock();
+        let site = |url: &Option<String>, trusted| {
+            url.clone().map(|url| Block::Site(Site { url, trusted })).into_iter().collect()
         };
         let blocks = match tab {
             "all" => overview(),
-            "readme" => {
-                let picture = handle.picture.lock().unwrap().clone();
-                let folder = picture.rsplit_once('/').map(|(folder, _)| folder.to_string());
-                vec![Block::Markdown {
-                    pictures: folder,
-                    text: README.replace("PICTURE", &picture),
-                    base: Some("https://github.com/acorn/tidepool/blob/main/README.md".into()),
-                }]
-            }
+            "readme" => vec![Block::Markdown {
+                pictures: Some(folder().to_string_lossy().into_owned()),
+                text: README.replace("PICTURE", &picture()),
+                base: Some("https://github.com/acorn/tidepool/blob/main/README.md".into()),
+            }],
             "code" => {
                 let line = |n: usize| {
                     vec![
@@ -179,17 +191,14 @@ impl Plugin for Looks {
                 };
                 vec![Block::Lines { lines: (1..=3000).map(line).collect() }]
             }
-            "picture" => {
-                vec![Block::Image { icon: Icon::File(handle.picture.lock().unwrap().clone()) }]
-            }
-            "site" => site(&handle.site, true).into_iter().collect(),
-            "stranger" => site(&handle.stranger, false).into_iter().collect(),
-            "fail" if *handle.fails.lock().unwrap() => {
-                let problem = Problem::new("No issues").because("GitHub does not answer");
-                return sink.done(Err(problem.try_again()));
-            }
-            "wait" => return handle.waiting.lock().unwrap().push(sink),
-            _ => vec![Block::note("It works again")],
+            "picture" => vec![Block::Image { icon: Icon::File(picture()) }],
+            "site" => site(&hands.site, true),
+            "stranger" => site(&hands.stranger, false),
+            "fail" => match hands.trouble.clone() {
+                Some(trouble) => return sink.done(Err(trouble.try_again())),
+                None => vec![Block::note("It works again")],
+            },
+            _ => return hands.loading.push(sink),
         };
         if !blocks.is_empty() {
             sink.put(Doc::of(blocks));
@@ -199,7 +208,7 @@ impl Plugin for Looks {
 
     fn run(&self, item: Option<&Item>, action: &str, _: &Values, sink: Sink<Step>) {
         let name = item.map_or("-", |item| &item.name);
-        self.0.ran.lock().unwrap().push(format!("{action} {name}"));
+        self.0.lock().ran.push(format!("{action} {name}"));
         sink.finish(Ok(Outcome::default()));
     }
 }

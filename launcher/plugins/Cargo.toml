@@ -34,5 +34,4 @@ default-features = false
 features = ["std", "libc", "objc2-core-graphics", "objc2-uniform-type-identifiers", "NSBitmapImageRep", "NSEvent", "NSGraphics", "NSGraphicsContext", "NSImage", "NSImageRep", "NSPasteboard", "NSPasteboardItem", "NSRunningApplication", "NSScreen", "NSWorkspace"]
 
 [dev-dependencies]
-objc2-app-kit = { version = "0.3", default-features = false, features = ["objc2-core-foundation", "NSColor", "NSFont", "NSAttributedString", "NSStringDrawing"] }
 tempfile = "3"

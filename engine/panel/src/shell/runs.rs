@@ -331,17 +331,14 @@ impl Shell {
                     .because("Run it for this one alone.");
                 self.ended(id, Err(problem), window, cx);
             }
-            // What the user stopped goes no step further.
-            Next::Set { .. } | Next::Perform(_) if stopped => {
+            // What the user stopped goes no step further, and a shell goes there
+            // itself.
+            next if stopped || caller.is_some() && matches!(next, Next::Perform(_)) => {
                 self.on_performed(Some(id), nothing, window, cx);
             }
             Next::Set { path, value } => {
                 let set = self.host.set(&label, &path, &value);
                 self.on_performed(Some(id), set.map(|()| String::new()), window, cx);
-            }
-            // A shell goes there itself.
-            Next::Perform(_) if caller.is_some() => {
-                self.on_performed(Some(id), nothing, window, cx);
             }
             Next::Perform(Effect::Search(text)) => {
                 let run = self.runs.get(&id.0);
@@ -369,9 +366,7 @@ impl Shell {
     fn go_on(&mut self, id: u64, next: &Action, window: &mut Window, cx: &mut Context<Self>) {
         let Some(mut run) = self.runs.remove(&id) else { return };
         let awaited = self.is_awaited(id, &run, cx);
-        if self.shows(id) {
-            self.close(window, cx);
-        }
+        self.close_run(id, window, cx);
         let flow = run.tasks.remove(0).flow;
         match flow.hand_over(&self.host, next) {
             Ok(job) if awaited => self.start(job, window, cx),
@@ -458,9 +453,7 @@ impl Shell {
         }
         let awaited = self.is_awaited(id, &run, cx);
         if run.together {
-            if self.shows(id) {
-                self.close(window, cx);
-            }
+            self.close_run(id, window, cx);
             return self.all_ended(run, awaited, window, cx);
         }
         match run.tasks[0].problem.take() {
@@ -469,9 +462,7 @@ impl Shell {
             Some(problem) => self.failed(id, awaited, run, problem, window, cx),
             None if run.stopped => self.done_anyway(&run.tasks[0].flow, cx),
             None => {
-                if self.shows(id) {
-                    self.close(window, cx);
-                }
+                self.close_run(id, window, cx);
                 self.succeeded(awaited, &run.tasks[0].flow, window, cx);
             }
         }
@@ -559,9 +550,7 @@ impl Shell {
             let again = vec![job.clone().again()];
             let failure = Failure { problem, item: job.item, again, together: false };
             if !awaited {
-                if self.shows(id) {
-                    self.close(window, cx);
-                }
+                self.close_run(id, window, cx);
                 return self.fail(failure, cx);
             }
             self.show_overlay(Overlay::Problem(failure), window, cx);
@@ -658,11 +647,17 @@ impl Shell {
 
     /// The dialog on the screen belongs to this run.
     fn shows(&self, id: u64) -> bool {
-        matches!(self.overlay, Some(Overlay::Progress(shown)) if shown == id) || self.form_runs(id)
+        match &self.overlay {
+            Some(Overlay::Progress(shown)) => *shown == id,
+            Some(Overlay::Form(form)) => form.running == Some(id),
+            _ => false,
+        }
     }
 
-    fn form_runs(&self, id: u64) -> bool {
-        matches!(&self.overlay, Some(Overlay::Form(form)) if form.running == Some(id))
+    fn close_run(&mut self, id: u64, window: &mut Window, cx: &mut Context<Self>) {
+        if self.shows(id) {
+            self.close(window, cx);
+        }
     }
 
     /// All that is left of the run are programs that the user works in now, such

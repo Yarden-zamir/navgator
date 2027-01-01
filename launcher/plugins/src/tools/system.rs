@@ -4,12 +4,10 @@ use super::{item, unknown, COMMAND, COMMAND_SIGN};
 use crate::run;
 use navgator_core::{
     item::{Icon, Item, Tier},
-    plugin::{Action, Batch, Cancel, Info, Kind, Outcome, Plugin, Scan, Sink, Step, Values},
+    plugin::{Action, Batch, Cancel, Info, Kind, Plugin, Scan, Sink, Step, Values},
     problem::Problem,
 };
 use std::ffi::{c_int, c_void};
-
-const ID: &str = "system";
 
 enum How {
     Lock,
@@ -171,16 +169,9 @@ fn command_of(item: &Item) -> Option<&'static Command> {
 
 impl Plugin for System {
     fn info(&self) -> Info {
-        Info {
-            id: ID.to_string(),
-            name: "System".to_string(),
-            about: "Lock, sleep (pmset), sound and dark mode (osascript), and the pages of the System Settings (x-apple.systempreferences)"
-                .to_string(),
-            icon: Icon::glyph("\u{f013}"),
-            source: Info::no_options(),
-            kinds: vec![Kind::new(COMMAND, "Command", COMMAND_SIGN)],
-            ..Info::default()
-        }
+        Info::new("system", "System", Icon::glyph("\u{f013}"))
+            .about("Lock, sleep (pmset), sound and dark mode (osascript), and the pages of the System Settings (x-apple.systempreferences)")
+            .brings([Kind::new(COMMAND, "Command", COMMAND_SIGN)])
     }
 
     fn scan(&self, _: &Scan, sink: Sink<Batch>) {
@@ -188,14 +179,14 @@ impl Plugin for System {
             let id = format!("system:{}", command.id);
             let mut item = item(id, COMMAND, command.name, command.sign);
             item.tier = Tier::Here;
-            item.facts.insert("holds".to_string(), command.words.to_string());
+            item.add_fact("holds", command.words);
             item
         });
         let pages = PAGES.iter().map(|(name, id, words)| {
             let mut item = item(format!("system:page:{id}"), COMMAND, name, "");
             item.icon = Some(Icon::App("com.apple.systempreferences".to_string()));
             item.about = Some("In the System Settings".to_string());
-            item.facts.insert("holds".to_string(), format!("settings {words}"));
+            item.add_fact("holds", format!("settings {words}"));
             item
         });
         sink.list(Ok(commands.chain(pages).collect()));
@@ -224,7 +215,7 @@ impl Plugin for System {
             },
             _ => Err(unknown()),
         };
-        sink.finish(result.map(|()| Outcome::default()));
+        sink.finish(result);
     }
 }
 
@@ -254,25 +245,5 @@ fn lock() -> Result<(), Problem> {
         Ok(())
     } else {
         Err(no())
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use navgator_core::memory::hear;
-
-    // spec: docs/specs/actions.md#3
-    #[test]
-    fn what_cannot_be_undone_asks_first() {
-        let heard = hear(&Cancel::default(), |sink| System.scan(&Scan::default(), sink));
-        let Some(Batch::Put(items)) = heard.items.first() else { panic!("items come first") };
-        assert_eq!(items.len(), ALL.len() + PAGES.len());
-        for item in items {
-            let action = System.actions(item).remove(0);
-            let hard = ["empty", "restart", "shut", "log-out"];
-            let hard = hard.iter().any(|word| item.id.as_str().contains(word));
-            assert_eq!(action.confirm.is_some(), hard, "{}", item.name);
-        }
     }
 }

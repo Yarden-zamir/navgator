@@ -444,6 +444,3 @@ impl List<'_> {
         }
     }
 }
-
-#[cfg(test)]
-mod tests;

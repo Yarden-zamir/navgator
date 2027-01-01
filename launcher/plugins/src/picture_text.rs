@@ -419,4 +419,4 @@ fn rests() -> bool {
 }
 
 #[cfg(test)]
-pub mod tests;
+mod tests;

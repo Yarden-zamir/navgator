@@ -227,6 +227,7 @@ local_only='
 sdk="$(xcrun --sdk macosx --show-sdk-path)"
 
 # Runs a command in the fence. `env -i` drops all variables of the service of kitshn. It gives way to all other work.
+# Without a name, git asks the network for the one of this Mac at each step, and waits 5 seconds for nothing.
 fenced() {
     nice -n 10 sandbox-exec -p "$fence" \
         -D HOME="$home" -D CACHE="$cache" -D TOOLS="$tools" -D USER_TMP="$user_tmp" -D CARGO="$cache/cargo" -D TARGET="$cache/target" \
@@ -236,6 +237,7 @@ fenced() {
         CARGO_HOME="$cache/cargo" CARGO_TARGET_DIR="$cache/target" CARGO_BUILD_JOBS="$jobs" \
         CARGO_NET_OFFLINE="$([ "$fence" = "$profile" ] && echo false || echo true)" \
         CARGO_TERM_COLOR=never GIT_CONFIG_NOSYSTEM=1 SDKROOT="$sdk" \
+        GIT_COMMITTER_NAME=Test GIT_COMMITTER_EMAIL=test@example.invalid \
         "$@" 9>&-
 }
 

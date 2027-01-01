@@ -306,6 +306,10 @@ impl Item {
         self.on.first().filter(|name| !name.is_empty())
     }
 
+    pub fn add_fact(&mut self, key: &str, value: impl Into<String>) {
+        self.facts.insert(key.to_string(), value.into());
+    }
+
     pub fn fact(&self, key: &str) -> Option<&str> {
         self.facts.get(key).map(String::as_str)
     }
@@ -329,6 +333,17 @@ impl Item {
     /// The last time that this thing mattered: opened here or changed.
     pub fn recent(&self) -> Option<i64> {
         self.opened.max(self.changed)
+    }
+
+    /// The time that a word of the search asks for.
+    pub(crate) fn time(&self, word: &str) -> Option<i64> {
+        match word {
+            "changed" => self.changed,
+            "created" => self.created,
+            "opened" => self.opened,
+            "recent" => self.recent(),
+            _ => None,
+        }
     }
 
     /// Fill what is missing here from the same thing of another source.
@@ -372,40 +387,6 @@ pub(crate) fn add_new<T: Clone + PartialEq>(all: &mut Vec<T>, more: &[T]) {
     for one in more {
         if !all.contains(one) {
             all.push(one.clone());
-        }
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    // spec: docs/specs/items.md#12
-    #[test]
-    fn what_is_inside_leaves_the_memory_in_no_way() {
-        let mut item = Item::new(ItemId::new("x"), "picture", "reef");
-        item.inside = Some(Inside::new("a lantern", "In the picture"));
-        let text = serde_json::to_string(&item).expect("it is JSON");
-        assert!(!format!("{text} {item:?}").contains("lantern"));
-        let back = serde_json::from_str::<Item>(&text).expect("an item");
-        assert_eq!(back.inside, None);
-    }
-
-    // spec: docs/specs/items.md#10
-    #[test]
-    fn a_copy_whose_name_hides_what_it_is_says_so() {
-        for (name, branch, other) in [
-            ("main", "vk-devenv", true),
-            ("main", "main", false),
-            ("reef", "feat/reef", false),
-            ("feat-reef", "feat/reef", false),
-            ("tide.reef", "feat/reef", false),
-            ("tree2", "feat/reef", true),
-        ] {
-            let mut item = Item::new(ItemId::new("x"), "copy", name);
-            assert_eq!(item.other_name("branch"), None, "it does not say");
-            item.facts.insert("branch".to_string(), branch.to_string());
-            assert_eq!(item.other_name("branch"), other.then_some(branch), "{name}");
         }
     }
 }

@@ -19,8 +19,7 @@ use navgator_core::{
     doc::Tone,
     item::{Icon, Item, State},
     plugin::{
-        self, Action, Base, Batch, Effect, Info, Kind, Outcome, Plugin, Scan, Sink, Step,
-        Suggestion, Values,
+        self, Action, Base, Batch, Effect, Info, Kind, Plugin, Scan, Sink, Step, Suggestion, Values,
     },
     popup::{Ask, Popup},
     problem::Problem,
@@ -119,30 +118,6 @@ impl Default for Settings {
             modifiers: Modifiers::default(),
         }
     }
-}
-
-fn schema() -> Value {
-    let mut schema = json!(schemars::schema_for!(Settings));
-    let properties = &mut schema["properties"];
-    properties["never"]["keys"] = json!(true);
-    properties["always"]["keys"] = json!(true);
-    properties["not_in"]["suggest"] = json!(true);
-    schema["order"] = json!([
-        "on",
-        "shortcuts",
-        "special",
-        "alone",
-        "media",
-        "mouse",
-        "letters",
-        "capitals",
-        "digits",
-        "never",
-        "always",
-        "not_in",
-        "modifiers"
-    ]);
-    schema
 }
 
 /// What the settings come to.
@@ -387,7 +362,7 @@ impl Keys {
         let is_on = self.wanted.held().settings.on;
         let mut item = item(SCREEN.to_string(), COMMAND, "Keys on screen", "\u{f11c}");
         item.about = Some("Show which keys you press, over all apps".to_string());
-        item.facts.insert("holds".to_string(), "show my keys keystrokes keycast".to_string());
+        item.add_fact("holds", "show my keys keystrokes keycast");
         if is_on {
             item.flags.insert("on".to_string());
             item.state = Some(State { tone: Tone::Good, text: "on".to_string() });
@@ -398,17 +373,32 @@ impl Keys {
 
 impl Plugin for Keys {
     fn info(&self) -> Info {
-        Info {
-            id: ID.to_string(),
-            name: "Keys on screen".to_string(),
-            about: "Shows the keys that you press, over all apps (listen-only event tap at the HID level)".to_string(),
-            icon: Icon::glyph("\u{f11c}"),
-            source: Info::no_options(),
-            settings: Some(schema()),
-            popup: true,
-            kinds: vec![Kind::new(COMMAND, "Command", COMMAND_SIGN)],
-            ..Info::default()
+        let mut info = Info::new(ID, "Keys on screen", Icon::glyph("\u{f11c}"))
+            .about("Shows the keys that you press, over all apps (listen-only event tap at the HID level)")
+            .settings::<Settings>()
+            .brings([Kind::new(COMMAND, "Command", COMMAND_SIGN)]);
+        info.popup = true;
+        if let Some(schema) = &mut info.settings {
+            schema["properties"]["never"]["keys"] = json!(true);
+            schema["properties"]["always"]["keys"] = json!(true);
+            schema["properties"]["not_in"]["suggest"] = json!(true);
+            schema["order"] = json!([
+                "on",
+                "shortcuts",
+                "special",
+                "alone",
+                "media",
+                "mouse",
+                "letters",
+                "capitals",
+                "digits",
+                "never",
+                "always",
+                "not_in",
+                "modifiers"
+            ]);
         }
+        info
     }
 
     fn configure(&self, settings: &Value) -> Result<(), Problem> {
@@ -465,12 +455,12 @@ impl Plugin for Keys {
 
     fn run(&self, item: Option<&Item>, action: &str, _: &Values, sink: Sink<Step>) {
         if item.is_none_or(|item| item.id.as_str() != SCREEN) || action != TOGGLE {
-            return sink.finish(Err(unknown()));
+            return sink.done(Err(unknown()));
         }
         // What is now, and not when the list was made.
         let on = !self.wanted.held().settings.on;
         let set = Effect::Set { name: "on".to_string(), value: json!(on) };
-        sink.finish(Ok(Outcome::default().then(set)));
+        sink.finish(Ok(set));
     }
 }
 

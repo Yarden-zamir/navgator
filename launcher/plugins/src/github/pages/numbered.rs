@@ -13,7 +13,7 @@ impl Desk<'_> {
              orderBy:{{field:UPDATED_AT,direction:DESC}}){{totalCount nodes{{...P}}}}}}}} {}",
             pulls::FIELDS
         );
-        let ask = about_repo(full, PULLS, "pull requests", &query, branch);
+        let ask = about_repo(full, PULLS, &query, branch);
         let is_mine = |pull: &&Value| pull["viewerDidAuthor"] == true;
         let doc = |body: &Value| {
             // The fork of a stranger can have a branch of the same name. The newest
@@ -28,19 +28,11 @@ impl Desk<'_> {
                 .filter(|pull| Some(&pull["number"]) != here.map(|here| &here["number"]));
             let (yours, others) = others.partition::<Vec<_>, _>(is_mine);
             let missing = branch.filter(|_| here.is_none());
-            let mut blocks = Vec::new();
-            blocks.extend(missing.map(|name| Block::note(format!("No pull request for {name}"))));
-            for (title, pulls) in
-                [("This branch", Vec::from_iter(here)), ("Yours", yours), ("Open", others)]
-            {
-                if !pulls.is_empty() {
-                    blocks.push(Block::items(
-                        title,
-                        pulls.into_iter().filter_map(|pull| pulls::pull(pull, full)),
-                    ));
-                }
-            }
-            self.list(blocks, full, PULLS, &body["open"])
+            let missing = missing.map(|name| Block::note(format!("No pull request for {name}")));
+            let groups =
+                [("This branch", Vec::from_iter(here)), ("Yours", yours), ("Open", others)];
+            let groups = groups.map(|(title, pulls)| (title, items(&pulls, full, pulls::pull)));
+            list(missing.into_iter().collect(), groups, full, PULLS, &body["open"])
         };
         self.show(&[ask], |answers| answers[0].as_ref().map(doc)).map(drop)
     }
@@ -52,7 +44,7 @@ impl Desk<'_> {
             nodes{number title url createdAt updatedAt author{login avatarUrl(size:64)} comments{totalCount} \
             repository{nameWithOwner} \
             labels(first:4){nodes{name}} assignees(first:5){nodes{login}}}}}}";
-        let ask = about_repo(full, ISSUES, "issues", QUERY, None);
+        let ask = about_repo(full, ISSUES, QUERY, None);
         let me = lists::known_me(self.api).map(|me| me.login);
         let is_yours = |issue: &&Value| {
             let mut all = issue["assignees"]["nodes"].list().iter();
@@ -64,15 +56,9 @@ impl Desk<'_> {
             }
             let issues = body["issues"]["nodes"].list();
             let (yours, others) = issues.iter().partition::<Vec<_>, _>(is_yours);
-            let groups = [("Yours", yours), ("Open", others)].into_iter();
-            let groups = groups.filter(|(_, issues)| !issues.is_empty());
-            let blocks = groups.map(|(title, issues)| {
-                Block::items(
-                    title,
-                    issues.into_iter().filter_map(|issue| pulls::issue(issue, full)),
-                )
-            });
-            self.list(blocks.collect(), full, ISSUES, &body["issues"])
+            let groups = [("Yours", yours), ("Open", others)];
+            let groups = groups.map(|(title, issues)| (title, items(&issues, full, pulls::issue)));
+            list(Vec::new(), groups, full, ISSUES, &body["issues"])
         };
         self.show(&[ask], |answers| answers[0].as_ref().map(doc)).map(drop)
     }
@@ -107,16 +93,27 @@ impl Desk<'_> {
         };
         self.show(&asks, doc).map(drop)
     }
+}
 
-    /// The end of a page: `all` has the open ones and their number.
-    fn list(&self, mut blocks: Vec<Block>, full: &str, tab: &str, all: &Value) -> Doc {
-        let total = all["totalCount"].count();
-        if total == 0 {
-            let what = if tab == PULLS { "pull requests" } else { "issues" };
-            blocks.push(Block::note(format!("No open {what}")));
-        }
-        let shown = all["nodes"].list().len();
-        blocks.extend(rest(total, shown, format!("{}/{tab}", page(full))));
-        Doc { blocks }
+fn items(nodes: &[&Value], full: &str, read: fn(&Value, &str) -> Option<Item>) -> Vec<Item> {
+    nodes.iter().filter_map(|node| read(node, full)).collect()
+}
+
+/// A page with these groups. `all` has the open ones and their number.
+fn list<const N: usize>(
+    mut blocks: Vec<Block>,
+    groups: [(&str, Vec<Item>); N],
+    full: &str,
+    tab: &str,
+    all: &Value,
+) -> Doc {
+    let groups = groups.into_iter().filter(|(_, items)| !items.is_empty());
+    blocks.extend(groups.map(|(title, items)| Block::items(title, items)));
+    let total = all["totalCount"].count();
+    if total == 0 {
+        blocks.push(Block::note(format!("No open {}", words(tab))));
     }
+    let shown = all["nodes"].list().len();
+    blocks.extend(rest(total, shown, format!("{}/{tab}", page(full))));
+    Doc { blocks }
 }

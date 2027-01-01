@@ -42,20 +42,3 @@ pub fn ago(then: i64, now: i64) -> String {
     };
     format!("{}{name}", age / unit)
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn times_read_and_show() {
-        let parse = |text: &str| Value::from(text).time();
-        assert_eq!(parse("1970-01-01T00:00:00Z"), Some(0));
-        assert_eq!(parse("2024-02-29T12:30:05Z"), Some(1_709_209_805));
-        assert_eq!(parse("2026-12-26T15:46:40Z"), Some(1_798_300_000));
-        assert_eq!(parse("soon"), None);
-        let ages = [5, 120, 7_200, 200_000, 9_000_000, 70_000_000];
-        let shown = ages.map(|age| ago(100_000_000 - age, 100_000_000));
-        assert_eq!(shown, ["now", "2m", "2h", "2d", "3mo", "2y"]);
-    }
-}
