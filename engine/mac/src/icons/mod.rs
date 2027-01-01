@@ -194,15 +194,8 @@ impl Icons {
         news: impl Fn() + Send + Sync + 'static,
     ) -> Arc<Self> {
         let folder = cache.join("drawn");
-        // Older versions also kept small copies of the files of the user, under
-        // names that do not tell which.
-        let (own, before) = (folder.clone(), cache.join("icons"));
-        let work = move || {
-            // Without it, there is nothing to forget.
-            let _ = fs::remove_dir_all(before);
-            forget_old(&own);
-        };
-        world.spawn(false, Box::new(work));
+        let own = folder.clone();
+        world.spawn(false, Box::new(move || forget_old(&own)));
         Arc::new(Self { world, folder, known: Mutex::default(), news: Box::new(news) })
     }
 

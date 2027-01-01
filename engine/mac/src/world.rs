@@ -106,22 +106,6 @@ impl Mac {
     }
 }
 
-impl Mac {
-    /// Older versions left some folders open, and not each of them gets a new
-    /// file soon.
-    pub fn close_folders(&self) {
-        for place in [&self.cache, &self.user] {
-            for entry in fs::read_dir(place).into_iter().flatten().flatten() {
-                // A link leads to a folder that is not ours.
-                if entry.file_type().is_ok_and(|kind| kind.is_dir()) {
-                    // The next write into it says what is wrong.
-                    let _ = paths::private(&entry.path());
-                }
-            }
-        }
-    }
-}
-
 impl Drop for Mac {
     fn drop(&mut self) {
         let (queue, news) = &*self.queue;
@@ -539,16 +523,6 @@ mod tests {
         // Each folder and file is closed, also when someone opens the one above.
         assert_eq!((mode("user/a"), mode("user/a/b.json")), (0o700, 0o600));
         assert_eq!((mode("cache/a"), mode("cache/a/b.json")), (0o700, 0o600));
-        let open = |name: &str, mode| {
-            fs::set_permissions(home.path(name), fs::Permissions::from_mode(mode))
-                .expect("changed");
-        };
-        open("cache/a", 0o755);
-        open("cache/a/b.json", 0o644);
-        home.mac.close_folders();
-        assert_eq!(mode("cache/a"), 0o700, "one of an older version");
-        home.write(Place::Cache, "a/b.json", "2");
-        assert_eq!(mode("cache/a/b.json"), 0o600);
         home.write(Place::Config, "config.toml", "1");
         fs::set_permissions(home.path(CONFIG), fs::Permissions::from_mode(0o600)).expect("changed");
         home.write(Place::Config, "config.toml", "2");

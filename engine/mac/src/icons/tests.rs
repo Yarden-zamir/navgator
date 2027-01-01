@@ -252,7 +252,6 @@ fn the_memory_for_pictures_has_an_end() {
 #[test]
 fn no_copy_of_a_file_of_the_user_is_kept() {
     let room = Room::new();
-    let old = room.put("cache/icons/a@64.png", "an older version");
     let svg = r##"<svg xmlns="http://www.w3.org/2000/svg" width="8" height="8"><rect width="8" height="8" fill="#f80"/></svg>"##;
     let path = room.put("tide.svg", svg);
     let text = room.put("tide.txt", "x");
@@ -260,7 +259,6 @@ fn no_copy_of_a_file_of_the_user_is_kept() {
     for want in [Want::File(path), Want::File(text), Want::Photo(address)] {
         assert!(room.get(&want, 32).is_some(), "{want:?}");
     }
-    assert!(!old.exists());
     let kept = fs::read_dir(room.folder.path().join("cache/drawn"));
     assert_eq!(kept.map_or(0, Iterator::count), 0);
 }
