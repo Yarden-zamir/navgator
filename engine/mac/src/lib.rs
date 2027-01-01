@@ -14,6 +14,7 @@ pub mod paths;
 pub mod remote;
 pub mod run;
 pub mod strike;
+pub mod tap;
 pub mod watch;
 pub mod world;
 

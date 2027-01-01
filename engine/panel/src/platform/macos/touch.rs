@@ -8,21 +8,18 @@
 
 // spec: docs/specs/shortcuts.md
 
+use navgator_core::sync::Held;
 use navgator_mac::{
     access,
-    strike::{self, Point},
+    strike::{self, Stroke},
+    tap::{self, At, Event, Tap},
 };
+use objc2_core_graphics::{CGEventField, CGEventType};
+use objc2_foundation::NSPoint;
 use std::{
     collections::BTreeSet,
-    ffi::c_void,
-    ptr,
-    sync::{Mutex, MutexGuard, OnceLock, PoisonError},
-    thread,
-    time::Duration,
+    sync::{Mutex, OnceLock},
 };
-
-/// Until the user allows it.
-const LATER: Duration = Duration::from_secs(2);
 
 /// The deep press. The buttons have the number that macOS gives them, after
 /// this one.
@@ -55,6 +52,8 @@ enum Heard {
     LeftDragged,
     OtherDown(i64),
     OtherUp(i64),
+    /// Nobody knows what came meanwhile.
+    Gap,
 }
 
 /// Knows what is going on. Each press of the user goes through it once.
@@ -72,6 +71,11 @@ impl Fingers {
     fn hear(&mut self, what: Heard) -> Verdict {
         let button = |number: i64| u16::try_from(number).ok().map(|number| DEEP + number);
         match what {
+            Heard::Gap => {
+                let wanted = std::mem::take(&mut self.wanted);
+                *self = Self { wanted, ..Self::default() };
+                Verdict::Pass
+            }
             Heard::LeftDown => {
                 // The rest of an old press never came.
                 (self.down, self.taken) = (true, false);
@@ -118,50 +122,25 @@ struct Hands {
 }
 
 static HANDS: OnceLock<Hands> = OnceLock::new();
-static TAP: Mutex<usize> = Mutex::new(0);
+/// Whoever turns it on or off holds the lock, also while they look at what is
+/// wanted. The thread of the tap never asks for it.
+static TAP: Mutex<Option<Tap>> = Mutex::new(None);
 
-fn held<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
-    mutex.lock().unwrap_or_else(PoisonError::into_inner)
-}
-
-type Ref = *mut c_void;
-type Call = extern "C" fn(Ref, u32, Ref, Ref) -> Ref;
-
-const LEFT_DOWN: u32 = 1;
-const LEFT_UP: u32 = 2;
-const LEFT_DRAGGED: u32 = 6;
-const OTHER_DOWN: u32 = 25;
-const OTHER_UP: u32 = 26;
 /// Everything of the trackpad. Apple does not document what is in it.
-const GESTURE: u32 = 29;
+const GESTURE: CGEventType = CGEventType(29);
 /// What kind of gesture it is, and the number for a press.
-const SORT: u32 = 110;
+const SORT: CGEventField = CGEventField(110);
 const PRESS: i64 = 32;
 /// How deep a press is: 1 is a click, 2 the one below it.
-const STAGE: u32 = 143;
-const BUTTON: u32 = 3;
-/// macOS turned the tap off, because it was slow or by itself.
-const OFF: [u32; 2] = [0xffff_fffe, 0xffff_ffff];
-
-#[link(name = "ApplicationServices", kind = "framework")]
-extern "C" {
-    fn CGEventTapCreate(at: u32, place: u32, how: u32, mask: u64, call: Call, info: Ref) -> Ref;
-    fn CGEventTapEnable(tap: Ref, on: bool);
-    fn CGEventTapPostEvent(proxy: Ref, event: Ref);
-    fn CGEventCreateMouseEvent(source: Ref, kind: u32, at: Point, button: u32) -> Ref;
-    fn CGEventGetIntegerValueField(event: Ref, field: u32) -> i64;
-    fn CGEventSetIntegerValueField(event: Ref, field: u32, value: i64);
-}
-
-#[link(name = "CoreFoundation", kind = "framework")]
-extern "C" {
-    static kCFRunLoopCommonModes: Ref;
-    fn CFMachPortCreateRunLoopSource(allocator: Ref, port: Ref, order: isize) -> Ref;
-    fn CFRunLoopGetCurrent() -> Ref;
-    fn CFRunLoopAddSource(run: Ref, source: Ref, mode: Ref);
-    fn CFRunLoopRun();
-    fn CFRelease(what: *const c_void);
-}
+const STAGE: CGEventField = CGEventField(143);
+const KINDS: &[CGEventType] = &[
+    CGEventType::LeftMouseDown,
+    CGEventType::LeftMouseUp,
+    CGEventType::LeftMouseDragged,
+    CGEventType::OtherMouseDown,
+    CGEventType::OtherMouseUp,
+    GESTURE,
+];
 
 /// How the click ends that an app has seen, so that it does nothing.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -186,65 +165,54 @@ impl End {
     }
 }
 
-fn forget_click(proxy: Ref) {
-    const NOWHERE: Point = Point { x: -20_000., y: -20_000. };
+fn forget_click(event: &Event) {
+    const NOWHERE: NSPoint = NSPoint::new(-20_000., -20_000.);
     let at = strike::pointer();
     let end = End::on(access::role_at(at.x, at.y).as_deref());
-    let send = |kind: u32, at: Point| {
-        // SAFETY: no source is allowed, and the event is released once.
-        unsafe {
-            let event = CGEventCreateMouseEvent(ptr::null_mut(), kind, at, 0);
-            if !event.is_null() {
-                CGEventSetIntegerValueField(event, strike::MARK, strike::OURS);
-                CGEventTapPostEvent(proxy, event);
-                CFRelease(event);
-            }
+    let send = |kind: CGEventType, at: NSPoint| {
+        if let Some(stroke) = Stroke::mouse(kind, at, 0) {
+            event.send(&stroke);
         }
     };
     if end == End::Moved {
-        send(LEFT_DRAGGED, NOWHERE);
+        send(CGEventType::LeftMouseDragged, NOWHERE);
     }
-    send(LEFT_UP, if end == End::Here { at } else { NOWHERE });
+    send(CGEventType::LeftMouseUp, if end == End::Here { at } else { NOWHERE });
 }
 
-extern "C" fn hear(proxy: Ref, kind: u32, event: Ref, _: Ref) -> Ref {
-    if OFF.contains(&kind) {
-        let tap = *held(&TAP) as Ref;
-        if !tap.is_null() {
-            // SAFETY: the tap lives as long as the process.
-            unsafe { CGEventTapEnable(tap, true) };
-        }
-        return event;
-    }
-    // SAFETY: the event is alive during the call.
-    let number = |field: u32| unsafe { CGEventGetIntegerValueField(event, field) };
-    let heard = match kind {
-        GESTURE if number(SORT) == PRESS => Heard::Press(number(STAGE)),
+fn heard(event: &Event) -> Option<Heard> {
+    let button = || event.number(CGEventField::MouseEventButtonNumber);
+    Some(match event.kind {
+        GESTURE if event.number(SORT) == PRESS => Heard::Press(event.number(STAGE)),
         // Most of them: two fingers that scroll.
-        GESTURE => return event,
-        _ if number(strike::MARK) == strike::OURS => return event,
-        LEFT_DOWN => Heard::LeftDown,
-        LEFT_UP => Heard::LeftUp,
-        LEFT_DRAGGED => Heard::LeftDragged,
-        OTHER_DOWN => Heard::OtherDown(number(BUTTON)),
-        OTHER_UP => Heard::OtherUp(number(BUTTON)),
-        _ => return event,
+        GESTURE => return None,
+        _ if event.is_ours() => return None,
+        CGEventType::LeftMouseDown => Heard::LeftDown,
+        CGEventType::LeftMouseUp => Heard::LeftUp,
+        CGEventType::LeftMouseDragged => Heard::LeftDragged,
+        CGEventType::OtherMouseDown => Heard::OtherDown(button()),
+        CGEventType::OtherMouseUp => Heard::OtherUp(button()),
+        _ => return None,
+    })
+}
+
+fn hear(what: tap::Heard) -> tap::Verdict {
+    let (heard, event) = match &what {
+        tap::Heard::Gap => (Some(Heard::Gap), None),
+        tap::Heard::Event(event) => (heard(event), Some(event)),
     };
-    let Some(hands) = HANDS.get() else { return event };
-    let verdict = held(&hands.fingers).hear(heard);
+    let (Some(heard), Some(hands)) = (heard, HANDS.get()) else { return tap::Verdict::Pass };
+    let verdict = hands.fingers.held().hear(heard);
     match verdict {
-        Verdict::Pass => event,
-        Verdict::Drop => ptr::null_mut(),
+        Verdict::Pass => return tap::Verdict::Pass,
+        Verdict::Drop => {}
         Verdict::Take(code) => {
-            forget_click(proxy);
+            event.map(forget_click);
             (hands.tell)(code);
-            ptr::null_mut()
         }
-        Verdict::Run(code) => {
-            (hands.tell)(code);
-            ptr::null_mut()
-        }
+        Verdict::Run(code) => (hands.tell)(code),
     }
+    tap::Verdict::Drop
 }
 
 /// Get ready to call `tell`. Nothing is in the way before someone wants it.
@@ -258,43 +226,18 @@ pub fn want(codes: BTreeSet<u16>) {
     static LISTENS: OnceLock<()> = OnceLock::new();
     let Some(hands) = HANDS.get() else { return };
     let some = !codes.is_empty();
-    held(&hands.fingers).wanted = codes;
-    let tap = *held(&TAP) as Ref;
-    if !tap.is_null() {
+    let tap = TAP.held();
+    hands.fingers.held().wanted = codes;
+    if let Some(tap) = &*tap {
         // Out of the way again when nobody wants anything.
-        // SAFETY: the tap lives as long as the process.
-        unsafe { CGEventTapEnable(tap, some) };
+        tap.enable(some);
     } else if some && LISTENS.set(()).is_ok() {
-        thread::spawn(listen);
-    }
-}
-
-fn listen() {
-    // The first question shows the user where to allow it.
-    let mut allowed = access::is_allowed(true);
-    while !allowed {
-        thread::sleep(LATER);
-        allowed = access::is_allowed(false);
-    }
-    const SESSION: u32 = 1;
-    const FIRST: u32 = 0;
-    const MAY_CHANGE: u32 = 0;
-    let kinds = [LEFT_DOWN, LEFT_UP, LEFT_DRAGGED, OTHER_DOWN, OTHER_UP, GESTURE];
-    let mask = kinds.iter().fold(0, |mask, kind| mask | 1_u64 << kind);
-    // SAFETY: `hear` has the right shape and needs no `info`. The tap and its
-    // source stay until the process ends, and the loop is that of this thread.
-    unsafe {
-        let make = || CGEventTapCreate(SESSION, FIRST, MAY_CHANGE, mask, hear, ptr::null_mut());
-        let mut tap = make();
-        while tap.is_null() {
-            thread::sleep(LATER);
-            tap = make();
-        }
-        *held(&TAP) = tap as usize;
-        let source = CFMachPortCreateRunLoopSource(ptr::null_mut(), tap, 0);
-        CFRunLoopAddSource(CFRunLoopGetCurrent(), source, kCFRunLoopCommonModes);
-        CGEventTapEnable(tap, true);
-        CFRunLoopRun();
+        Tap::listen_once_allowed(At::InTheWay, KINDS.to_vec(), hear, |tap| {
+            // The user can want nothing by now.
+            let mut ours = TAP.held();
+            tap.enable(!hands.fingers.held().wanted.is_empty());
+            *ours = Some(tap);
+        });
     }
 }
 
@@ -355,5 +298,14 @@ mod tests {
     fn an_extra_button_goes_as_a_whole() {
         let heard = [OtherDown(3), OtherUp(3), OtherDown(4), OtherUp(4), OtherUp(3), OtherDown(-1)];
         assert_eq!(all(&["mouse-4"], &heard), [Run(203), Drop, Pass, Pass, Pass, Pass]);
+    }
+
+    // spec: docs/specs/shortcuts.md#7
+    #[test]
+    fn what_was_held_before_a_gap_belongs_to_the_app() {
+        let heard = [OtherDown(3), Gap, OtherUp(3), LeftDown, Press(2), Gap, LeftDragged, LeftUp];
+        let verdicts = [Run(203), Pass, Pass, Pass, Take(200), Pass, Pass, Pass];
+        assert_eq!(all(&["mouse-4", "force-click"], &heard), verdicts);
+        assert_eq!(all(&["mouse-4"], &[Gap, OtherDown(3)]), [Pass, Run(203)], "still wanted");
     }
 }

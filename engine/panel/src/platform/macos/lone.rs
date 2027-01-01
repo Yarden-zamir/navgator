@@ -10,24 +10,28 @@
 
 // spec: docs/specs/shortcuts.md
 
+use navgator_core::sync::Held;
 use navgator_mac::{
-    access,
     hear::{HELD, MODIFIERS},
+    tap::{At, Heard, Tap, Verdict},
 };
+use objc2_core_graphics::{CGEventField, CGEventSource, CGEventSourceStateID, CGEventType};
 use std::{
     collections::BTreeSet,
-    ffi::c_void,
-    ptr,
-    sync::{Mutex, OnceLock, PoisonError},
-    thread,
+    sync::{Mutex, OnceLock},
     time::{Duration, Instant},
 };
 
 /// Longer is not a tap: the user thought about a shortcut.
 const LONGEST: Duration = Duration::from_millis(400);
-/// Until the user allows it.
-const LATER: Duration = Duration::from_secs(2);
-
+/// What makes a shortcut of a modifier that is down.
+const PRESSES: [CGEventType; 5] = [
+    CGEventType::LeftMouseDown,
+    CGEventType::RightMouseDown,
+    CGEventType::KeyDown,
+    CGEventType::ScrollWheel,
+    CGEventType::OtherMouseDown,
+];
 pub fn code(name: &str) -> Option<u16> {
     MODIFIERS.iter().find(|key| key.0 == name).map(|key| key.1)
 }
@@ -66,89 +70,44 @@ impl Taps {
     }
 }
 
-type Heard = Box<dyn Fn(u16) + Send + Sync>;
+type Tell = Box<dyn Fn(u16) + Send + Sync>;
 
 struct Ears {
     taps: Mutex<Taps>,
     wanted: Mutex<BTreeSet<u16>>,
-    heard: Heard,
+    tell: Tell,
 }
 
 static EARS: OnceLock<Ears> = OnceLock::new();
-static TAP: Mutex<usize> = Mutex::new(0);
-
-fn held<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
-    mutex.lock().unwrap_or_else(PoisonError::into_inner)
-}
-
-type Ref = *mut c_void;
-type Call = extern "C" fn(Ref, u32, Ref, Ref) -> Ref;
-
-const LEFT_DOWN: u32 = 1;
-const RIGHT_DOWN: u32 = 3;
-const KEY_DOWN: u32 = 10;
-const FLAGS_CHANGED: u32 = 12;
-const SCROLL: u32 = 22;
-const OTHER_DOWN: u32 = 25;
-/// What makes a shortcut of a modifier that is down.
-const PRESSES: [u32; 5] = [LEFT_DOWN, RIGHT_DOWN, KEY_DOWN, SCROLL, OTHER_DOWN];
-/// macOS turned it off, because it was slow or by itself.
-const OFF: [u32; 2] = [0xffff_fffe, 0xffff_ffff];
-const KEY_CODE: u32 = 9;
-
-#[link(name = "ApplicationServices", kind = "framework")]
-extern "C" {
-    fn CGEventTapCreate(at: u32, place: u32, how: u32, mask: u64, call: Call, info: Ref) -> Ref;
-    fn CGEventTapEnable(tap: Ref, on: bool);
-    fn CGEventGetFlags(event: Ref) -> u64;
-    fn CGEventSourceCounterForEventType(state: i32, kind: u32) -> u32;
-    fn CGEventGetIntegerValueField(event: Ref, field: u32) -> i64;
-}
-
-#[link(name = "CoreFoundation", kind = "framework")]
-extern "C" {
-    static kCFRunLoopCommonModes: Ref;
-    fn CFMachPortCreateRunLoopSource(allocator: Ref, port: Ref, order: isize) -> Ref;
-    fn CFRunLoopGetCurrent() -> Ref;
-    fn CFRunLoopAddSource(run: Ref, source: Ref, mode: Ref);
-    fn CFRunLoopRun();
-}
 
 /// What the hardware counted. The count of the session lacks what was taken.
 fn count() -> Count {
-    const HARDWARE: i32 = 1;
-    // SAFETY: it takes two numbers and gives one.
-    PRESSES.map(|kind| unsafe { CGEventSourceCounterForEventType(HARDWARE, kind) })
+    PRESSES.map(|kind| {
+        CGEventSource::counter_for_event_type(CGEventSourceStateID::HIDSystemState, kind)
+    })
 }
 
-extern "C" fn hear(_: Ref, kind: u32, event: Ref, _: Ref) -> Ref {
-    let Some(ears) = EARS.get() else { return event };
-    let mut taps = held(&ears.taps);
-    if OFF.contains(&kind) {
-        taps.other();
-        let tap = *held(&TAP) as Ref;
-        if !tap.is_null() {
-            // SAFETY: the tap lives as long as the process.
-            unsafe { CGEventTapEnable(tap, true) };
+fn hear(heard: Heard) -> Verdict {
+    let Some(ears) = EARS.get() else { return Verdict::Pass };
+    let tapped = match heard {
+        Heard::Event(event) if event.kind == CGEventType::FlagsChanged => {
+            let code = event.number(CGEventField::KeyboardEventKeycode) as u16;
+            ears.taps.held().change(code, event.held(), Instant::now(), count())
         }
-    } else if kind == FLAGS_CHANGED {
-        // SAFETY: the event is alive during the call.
-        let (code, flags) =
-            unsafe { (CGEventGetIntegerValueField(event, KEY_CODE), CGEventGetFlags(event)) };
-        let tapped = taps.change(code as u16, flags, Instant::now(), count());
-        drop(taps);
-        if let Some(code) = tapped.filter(|code| held(&ears.wanted).contains(code)) {
-            (ears.heard)(code);
+        _ => {
+            ears.taps.held().other();
+            None
         }
-    } else {
-        taps.other();
+    };
+    if let Some(code) = tapped.filter(|code| ears.wanted.held().contains(code)) {
+        (ears.tell)(code);
     }
-    event
+    Verdict::Pass
 }
 
-/// Get ready to call `heard`. Nothing listens before someone wants a key.
-pub fn on_tap(heard: impl Fn(u16) + Send + Sync + 'static) {
-    let ears = Ears { taps: Mutex::default(), wanted: Mutex::default(), heard: Box::new(heard) };
+/// Get ready to call `tell`. Nothing listens before someone wants a key.
+pub fn on_tap(tell: impl Fn(u16) + Send + Sync + 'static) {
+    let ears = Ears { taps: Mutex::default(), wanted: Mutex::default(), tell: Box::new(tell) };
     // The app calls it once.
     let _ = EARS.set(ears);
 }
@@ -156,38 +115,16 @@ pub fn on_tap(heard: impl Fn(u16) + Send + Sync + 'static) {
 /// Listen for these keys from now on, in place of those before.
 pub fn want(codes: BTreeSet<u16>) {
     static LISTENS: OnceLock<()> = OnceLock::new();
+    static TAP: OnceLock<Tap> = OnceLock::new();
     let Some(ears) = EARS.get() else { return };
     let some = !codes.is_empty();
-    *held(&ears.wanted) = codes;
+    *ears.wanted.held() = codes;
     if some && LISTENS.set(()).is_ok() {
-        thread::spawn(listen);
-    }
-}
-
-fn listen() {
-    // The first question shows the user where to allow it.
-    let mut allowed = access::is_allowed(true);
-    while !allowed {
-        thread::sleep(LATER);
-        allowed = access::is_allowed(false);
-    }
-    const SESSION: u32 = 1;
-    const LAST: u32 = 1;
-    const ONLY_LISTEN: u32 = 1;
-    let mask = PRESSES.iter().fold(1_u64 << FLAGS_CHANGED, |mask, kind| mask | 1 << kind);
-    // SAFETY: `hear` has the right shape and needs no `info`. The tap and its
-    // source stay until the process ends, and the loop is that of this thread.
-    unsafe {
-        let mut tap = CGEventTapCreate(SESSION, LAST, ONLY_LISTEN, mask, hear, ptr::null_mut());
-        while tap.is_null() {
-            thread::sleep(LATER);
-            tap = CGEventTapCreate(SESSION, LAST, ONLY_LISTEN, mask, hear, ptr::null_mut());
-        }
-        *held(&TAP) = tap as usize;
-        let source = CFMachPortCreateRunLoopSource(ptr::null_mut(), tap, 0);
-        CFRunLoopAddSource(CFRunLoopGetCurrent(), source, kCFRunLoopCommonModes);
-        CGEventTapEnable(tap, true);
-        CFRunLoopRun();
+        let kinds = [&PRESSES[..], &[CGEventType::FlagsChanged]].concat();
+        Tap::listen_once_allowed(At::Last, kinds, hear, |tap| {
+            // It stays until the app ends.
+            let _ = TAP.set(tap);
+        });
     }
 }
 
@@ -259,7 +196,7 @@ mod tests {
             let mut after = before;
             // The count starts again at zero after the highest number.
             after[hidden] = after[hidden].wrapping_add(1);
-            assert_eq!(tap(&mut taps, &mut now, before, after), None, "{}", PRESSES[hidden]);
+            assert_eq!(tap(&mut taps, &mut now, before, after), None, "{:?}", PRESSES[hidden]);
             // The next one is clean, and so is the one right after it.
             assert_eq!(tap(&mut taps, &mut now, after, after), Some(55));
             assert_eq!(tap(&mut taps, &mut now, after, after), Some(55));

@@ -6,17 +6,15 @@
 
 // spec: docs/specs/popup.md
 
-use crate::strike;
+use crate::tap::{self, At, Event, Tap, Verdict};
 use objc2::rc::Retained;
 use objc2_app_kit::NSEvent;
-use objc2_core_graphics::CGEvent;
+use objc2_core_graphics::{CGEvent, CGEventField, CGEventType};
 use objc2_foundation::{NSNumber, NSString};
 use std::{
-    cell::Cell,
     ffi::{c_char, c_void},
     ptr,
-    sync::{mpsc, OnceLock},
-    thread,
+    sync::OnceLock,
 };
 
 /// The name in the config, the number of the key, and its bit while it is down.
@@ -60,39 +58,21 @@ pub enum What {
 }
 
 type Ref = *mut c_void;
-type Call = extern "C" fn(Ref, u32, Ref, Ref) -> Ref;
 
-const LEFT_DOWN: u32 = 1;
-const RIGHT_DOWN: u32 = 3;
-const KEY_DOWN: u32 = 10;
-const FLAGS_CHANGED: u32 = 12;
-const SPECIAL: u32 = 14;
-const SCROLL: u32 = 22;
-const OTHER_DOWN: u32 = 25;
-/// macOS turned it off, because it was slow or by itself.
-const OFF: [u32; 2] = [0xffff_fffe, 0xffff_ffff];
-const BUTTON: u32 = 3;
-const AGAIN: u32 = 8;
-const CODE: u32 = 9;
-
-#[link(name = "ApplicationServices", kind = "framework")]
-extern "C" {
-    fn CGEventTapCreate(at: u32, place: u32, how: u32, mask: u64, call: Call, info: Ref) -> Ref;
-    fn CGEventTapEnable(tap: Ref, on: bool);
-    fn CGEventGetFlags(event: Ref) -> u64;
-    fn CGEventGetIntegerValueField(event: Ref, field: u32) -> i64;
-}
+/// A key for the sound and the like. macOS has no public name for it.
+const SPECIAL: CGEventType = CGEventType(14);
+const KINDS: &[CGEventType] = &[
+    CGEventType::LeftMouseDown,
+    CGEventType::RightMouseDown,
+    CGEventType::KeyDown,
+    CGEventType::FlagsChanged,
+    SPECIAL,
+    CGEventType::ScrollWheel,
+    CGEventType::OtherMouseDown,
+];
 
 #[link(name = "CoreFoundation", kind = "framework")]
 extern "C" {
-    static kCFRunLoopCommonModes: Ref;
-    fn CFMachPortCreateRunLoopSource(allocator: Ref, port: Ref, order: isize) -> Ref;
-    fn CFMachPortInvalidate(port: Ref);
-    fn CFRunLoopGetCurrent() -> Ref;
-    fn CFRunLoopAddSource(run: Ref, source: Ref, mode: Ref);
-    fn CFRunLoopRun();
-    fn CFRunLoopStop(run: Ref);
-    fn CFRetain(what: *const c_void) -> *const c_void;
     fn CFRelease(what: Ref);
 }
 
@@ -121,115 +101,46 @@ pub fn is_secret() -> bool {
     unsafe { IsSecureEventInputEnabled() != 0 }
 }
 
-struct Info {
-    tell: Box<dyn Fn(Heard)>,
-    tap: Cell<Ref>,
-}
-
-/// Listens until it goes.
-pub struct Ear {
-    tap: usize,
-    run: usize,
-}
-
-impl Drop for Ear {
-    fn drop(&mut self) {
-        let (tap, run) = (self.tap as Ref, self.run as Ref);
-        // SAFETY: both belong to us until here. Without its port the loop of the
-        // thread has nothing left and ends, also when it did not start yet.
-        unsafe {
-            CGEventTapEnable(tap, false);
-            CFMachPortInvalidate(tap);
-            CFRunLoopStop(run);
-            CFRelease(tap);
-            CFRelease(run);
-        }
-    }
-}
-
-/// Tell of everything that the user presses from now on, on a thread of its
-/// own. `None` when macOS does not allow it.
-pub fn listen(tell: impl Fn(Heard) + Send + 'static) -> Option<Ear> {
-    let (send, ear) = mpsc::channel();
-    let work = move || {
-        const HARDWARE: u32 = 0;
-        const LAST: u32 = 1;
-        const ONLY_LISTEN: u32 = 1;
-        let kinds = [LEFT_DOWN, RIGHT_DOWN, KEY_DOWN, FLAGS_CHANGED, SPECIAL, SCROLL, OTHER_DOWN];
-        let mask = kinds.iter().fold(0, |mask, kind| mask | 1_u64 << kind);
-        let info = Info { tell: Box::new(tell), tap: Cell::new(ptr::null_mut()) };
-        let at = ptr::from_ref(&info).cast_mut().cast();
-        // SAFETY: `hear` has the right shape, and `info` lives until the loop of
-        // this thread, which alone calls it, came to its end.
-        unsafe {
-            let tap = CGEventTapCreate(HARDWARE, LAST, ONLY_LISTEN, mask, hear, at);
-            if tap.is_null() {
-                // The one who asked waits for this.
-                let _ = send.send(None);
-                return;
+/// Tell of everything that the user presses, until the tap goes. `None` when
+/// macOS does not allow it.
+pub fn listen(tell: impl Fn(Heard) + Send + 'static) -> Option<Tap> {
+    Tap::listen(At::Hardware, KINDS, move |heard| {
+        if let tap::Heard::Event(event) = heard {
+            // What we press for the user is not what they pressed.
+            if let Some(what) = what(&event).filter(|_| !event.is_ours()) {
+                tell(Heard { what, held: event.held(), from: sender(event.raw()) });
             }
-            info.tap.set(tap);
-            let run = CFRunLoopGetCurrent();
-            let source = CFMachPortCreateRunLoopSource(ptr::null_mut(), tap, 0);
-            CFRunLoopAddSource(run, source, kCFRunLoopCommonModes);
-            CGEventTapEnable(tap, true);
-            CFRetain(tap);
-            // When nobody waits any more, it goes at once and ends the loop.
-            let _ = send.send(Some(Ear { tap: tap as usize, run: CFRetain(run) as usize }));
-            CFRunLoopRun();
-            CFRelease(source);
-            CFRelease(tap);
         }
-    };
-    let thread = thread::Builder::new().name("hear".to_string());
-    thread.spawn(work).ok()?;
-    ear.recv().ok()?
+        Verdict::Pass
+    })
 }
 
-extern "C" fn hear(_: Ref, kind: u32, event: Ref, info: Ref) -> Ref {
-    // SAFETY: `listen` keeps it for as long as this can be called.
-    let info = unsafe { &*info.cast::<Info>() };
-    if OFF.contains(&kind) {
-        // SAFETY: the tap lives as long as `info`.
-        unsafe { CGEventTapEnable(info.tap.get(), true) };
-        return event;
-    }
-    // SAFETY: the event is alive during the call.
-    let number = |field: u32| unsafe { CGEventGetIntegerValueField(event, field) };
-    // What we press for the user is not what they pressed.
-    if number(strike::MARK) == strike::OURS {
-        return event;
-    }
-    let again = || number(AGAIN) != 0;
-    // SAFETY: as above.
-    let held = unsafe { CGEventGetFlags(event) };
-    let what = match kind {
-        KEY_DOWN => What::Key { code: number(CODE) as u16, again: again() },
-        FLAGS_CHANGED => What::Modifier { code: number(CODE) as u16 },
-        LEFT_DOWN => What::Button(1),
-        RIGHT_DOWN => What::Button(2),
-        OTHER_DOWN => What::Button((number(BUTTON) + 1).clamp(3, 99) as u8),
+fn what(event: &Event) -> Option<What> {
+    let code = || event.number(CGEventField::KeyboardEventKeycode) as u16;
+    Some(match event.kind {
+        CGEventType::KeyDown => {
+            let again = event.number(CGEventField::KeyboardEventAutorepeat) != 0;
+            What::Key { code: code(), again }
+        }
+        CGEventType::FlagsChanged => What::Modifier { code: code() },
+        CGEventType::LeftMouseDown => What::Button(1),
+        CGEventType::RightMouseDown => What::Button(2),
+        CGEventType::OtherMouseDown => {
+            let number = event.number(CGEventField::MouseEventButtonNumber);
+            What::Button((number + 1).clamp(3, 99) as u8)
+        }
         // Most of them come alone, and nobody needs those.
-        SCROLL if held & HELD != 0 => What::Scroll,
-        SPECIAL => match special(event) {
-            Some(what) => what,
-            None => return event,
-        },
-        _ => return event,
-    };
-    (info.tell)(Heard { what, held, from: sender(event) });
-    event
+        CGEventType::ScrollWheel if event.held() & HELD != 0 => What::Scroll,
+        SPECIAL => {
+            let event = NSEvent::eventWithCGEvent(event.raw())?;
+            return media(event.subtype().0, event.data1());
+        }
+        _ => return None,
+    })
 }
 
 /// A key for the sound and the like is an event of the system with a number in
 /// it: the key, whether it is down, and whether the user holds it.
-fn special(event: Ref) -> Option<What> {
-    // SAFETY: a live event of the kind that this class is for.
-    let event = unsafe { event.cast::<CGEvent>().as_ref() }?;
-    let event = NSEvent::eventWithCGEvent(event)?;
-    media(event.subtype().0, event.data1())
-}
-
 fn media(kind: i16, data: isize) -> Option<What> {
     let is_down = (data >> 8) & 0xff == 0xa;
     let key = u8::try_from((data >> 16) & 0xffff).ok()?;
@@ -237,8 +148,8 @@ fn media(kind: i16, data: isize) -> Option<What> {
 }
 
 /// The number of the keyboard. Apple does not document it, so it may be missing.
-fn sender(event: Ref) -> u64 {
-    type Copy = unsafe extern "C" fn(Ref) -> Ref;
+fn sender(event: &CGEvent) -> u64 {
+    type Copy = unsafe extern "C" fn(&CGEvent) -> Ref;
     type Sender = unsafe extern "C" fn(Ref) -> u64;
     static CALLS: OnceLock<Option<(Copy, Sender)>> = OnceLock::new();
     let calls = CALLS.get_or_init(|| {

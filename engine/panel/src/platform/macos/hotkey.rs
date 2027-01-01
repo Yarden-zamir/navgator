@@ -5,12 +5,12 @@
 use super::{lone, panel, touch};
 use crate::shell::Request;
 use global_hotkey::{hotkey::HotKey, GlobalHotKeyEvent, GlobalHotKeyManager, HotKeyState};
-use navgator_core::{command::Chord, config::Shortcut, problem::Problem};
+use navgator_core::{command::Chord, config::Shortcut, problem::Problem, sync::Held};
 use navgator_mac::{access, strike};
 use std::{
     cell::RefCell,
     collections::{BTreeMap, BTreeSet},
-    sync::{Mutex, PoisonError},
+    sync::Mutex,
 };
 use tokio::sync::mpsc::UnboundedSender;
 
@@ -93,7 +93,7 @@ pub fn listen(requests: UnboundedSender<Request>) -> Result<(), Problem> {
         .map_err(|error| Problem::new("There is no key from everywhere").because(error))?;
     HOTKEYS.set(Some(Hotkeys { manager, current: None, jumps: Vec::new() }));
     let pressed = move |id: u32| {
-        let shortcuts = SHORTCUTS.lock().unwrap_or_else(PoisonError::into_inner);
+        let shortcuts = SHORTCUTS.held();
         // A closed channel means that the app quits.
         let _ = requests.send(match shortcuts.get(&id) {
             Some(Shortcut::Search(text)) if text.trim().is_empty() => Request::Toggle,
@@ -182,7 +182,7 @@ pub fn set_shortcuts(wanted: &BTreeMap<String, Shortcut>) -> Result<(), Problem>
                 Err(error) => wrong.push(format!("{key}: {error}")),
             }
         }
-        *SHORTCUTS.lock().unwrap_or_else(PoisonError::into_inner) = known;
+        *SHORTCUTS.held() = known;
         hotkeys.listen();
         match wrong.is_empty() {
             true => Ok(()),
