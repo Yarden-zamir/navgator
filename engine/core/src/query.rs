@@ -239,6 +239,11 @@ impl Test {
             }
             Self::Says { key, op, values } => (key, *op, values),
         };
+        if *key == Key::Is {
+            // Asked of every item while the user types, so it makes no list.
+            let mut have = item.flags.iter().chain([&item.kind]);
+            return have.any(|have| values.iter().any(|value| op.fits(key, have, value)));
+        }
         let mut have = says(item, key);
         match key {
             // `changed:<7d`: the change is less than seven days old.
@@ -253,7 +258,6 @@ impl Test {
                 let folder = item.path.as_deref().and_then(|path| path.rsplit_once('/'));
                 have.extend(folder.into_iter().flat_map(|(folder, _)| folder.split('/')));
             }
-            Key::Is => have.push(&item.kind),
             _ => {}
         }
         have.iter().any(|have| values.iter().any(|value| op.fits(key, have, value)))

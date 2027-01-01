@@ -3,7 +3,7 @@
 // spec: docs/specs/search.md
 
 use crate::{
-    catalog::Catalog,
+    catalog::{Catalog, Entry},
     query::{self, places, quoted, says, split_key, Key, Test},
     rank::{self, Fit},
 };
@@ -49,8 +49,11 @@ pub fn starts(catalog: &Catalog) -> Vec<Start> {
     /// More values than this are names and not kinds of something.
     const FEW: usize = 40;
     const FACTS: usize = 5;
+    /// So many items are enough for examples, however many there are.
+    const LOOKED: usize = 1000;
+    let some = || catalog.entries.iter().step_by(catalog.entries.len() / LOOKED + 1);
     let mut facts = BTreeMap::<&str, (usize, HashSet<&str>)>::new();
-    for (key, value) in catalog.entries.iter().flat_map(|entry| &entry.item.facts) {
+    for (key, value) in some().flat_map(|entry| &entry.item.facts) {
         let (count, values) = facts.entry(key).or_default();
         *count += 1;
         values.insert(value);
@@ -64,11 +67,18 @@ pub fn starts(catalog: &Catalog) -> Vec<Start> {
     let own = own.into_iter().chain([("in:", "source"), ("changed:", "changed")]);
     let all = own.map(|(text, name)| (text.to_string(), name)).chain(facts);
     let all = all.filter_map(|(text, name)| {
-        let values = complete(catalog, &text, text.len()).into_iter().take(3);
-        let values = values.map(|one| one.text[text.len()..].replace('"', ""));
-        let such = match text.as_str() {
-            "changed:" => "in the last day, over a year ago".to_string(),
-            _ => values.collect::<Vec<_>>().join(", "),
+        let (key, _) = split_key(&text)?;
+        let such = match key {
+            Key::Time(_) => "in the last day, over a year ago".to_string(),
+            key => {
+                let mut counts = count(some(), &key);
+                if counts.is_empty() {
+                    counts = count(catalog.entries.iter(), &key);
+                }
+                let mut all = counts.into_iter().collect::<Vec<_>>();
+                all.sort_by_key(|(_, count)| Reverse(*count));
+                all.into_iter().take(3).map(|(value, _)| value).collect::<Vec<_>>().join(", ")
+            }
         };
         let name = name[..1].to_uppercase() + &name[1..];
         (!such.is_empty()).then_some(Start { text, name, such })
@@ -78,6 +88,29 @@ pub fn starts(catalog: &Catalog) -> Vec<Start> {
 
 /// A longer value is a text, such as something copied, and nobody types it.
 const LONGEST: usize = 80;
+
+/// How many of these items say each value, such as each tag.
+fn count<'a>(entries: impl Iterator<Item = &'a Entry>, key: &Key) -> BTreeMap<&'a str, usize> {
+    let mut counts = BTreeMap::new();
+    for entry in entries {
+        let mut all = says(&entry.item, key);
+        all.retain(|value| {
+            !value.is_empty() && value.len() <= LONGEST && !value.contains(char::is_control)
+        });
+        // An item counts once, however it writes the value. Most have only a few,
+        // and those need no copies to compare.
+        let small = all.len() <= 4 && all.iter().all(|value| value.is_ascii());
+        let twice = |at: usize| all[..at].iter().any(|one| one.eq_ignore_ascii_case(all[at]));
+        if !small || (1..all.len()).any(twice) {
+            let mut seen = HashSet::new();
+            all.retain(|value| seen.insert(value.to_lowercase()));
+        }
+        for value in all {
+            *counts.entry(value).or_default() += 1;
+        }
+    }
+    counts
+}
 
 /// What can follow at `cursor`: tags after `#`, places after `@`, and values
 /// after `is:`, `in:`, `kind:`, `has:`, `lang:` and any fact. The best match
@@ -109,17 +142,7 @@ pub fn complete(catalog: &Catalog, text: &str, cursor: usize) -> Vec<Completion>
     let last = value.rfind('|').filter(|_| key.has_choices()).map_or(0, |at| at + 1);
     let (kept, needle) = value.split_at(last);
 
-    let mut counts = BTreeMap::<&str, usize>::new();
-    for entry in &catalog.entries {
-        let mut seen = HashSet::new();
-        for value in says(&entry.item, &key) {
-            let fits =
-                !value.is_empty() && value.len() <= LONGEST && !value.contains(char::is_control);
-            if fits && seen.insert(value.to_lowercase()) {
-                *counts.entry(value).or_default() += 1;
-            }
-        }
-    }
+    let counts = count(catalog.entries.iter(), &key);
     let found = counts.into_iter().filter_map(|(value, count)| {
         let score = match needle {
             "" => 0,

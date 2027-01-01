@@ -50,7 +50,17 @@ impl Editor {
                 self.looked = self.host.catalog();
                 self.look_up(&text)
             }
-            (_, Shape::Query) => complete(&self.host, &text, cursor),
+            (_, Shape::Query) => {
+                let asks = (self.host.catalog().version, text, cursor);
+                match &self.follows {
+                    Some((had, all)) if *had == asks => all.clone(),
+                    _ => {
+                        let all = complete(&self.host, &asks.1, cursor);
+                        self.follows = Some((asks, all.clone()));
+                        all
+                    }
+                }
+            }
             (_, Shape::Icon) => signs(&text),
             (Some((plugin, what)), _) if field.plan.suggests => {
                 let (later, values) = (self.later.clone(), self.fields.values(cx));
