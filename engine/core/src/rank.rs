@@ -510,26 +510,18 @@ mod tests {
 
     #[test]
     fn the_fast_way_finds_the_same_place() {
-        let mut seed = 7_u32;
-        let mut next = |most: usize| {
-            seed = seed.wrapping_mul(1_103_515_245).wrapping_add(12_345);
-            (seed >> 16) as usize % most
-        };
-        for _ in 0..60_000 {
-            let mut text =
-                |size: usize| (0..size).map(|_| b"aAbBt- /."[next(9)]).collect::<Vec<_>>();
-            let word = text(3);
-            let (word, text) = (&word[..1 + text(1)[0] as usize % 3], text(70));
-            let text = &text[..text.len() - usize::from(text[0]) % 68];
+        crate::dice::cases(60_000, |dice| {
+            let [word, text] = [3, 70].map(|most| dice.text("aAbBt- /.", most));
+            let (word, text) = (word.as_bytes(), text.as_bytes());
             assert_eq!(run(word, text), plain(word, text), "{word:?} in {text:?}");
             let chars = |text: &[u8]| text.iter().map(|b| char::from(*b)).collect::<Vec<_>>();
             assert_eq!(run(&chars(word), &chars(text)), plain(word, text));
             // At the start of the text, `run` is the one that counts.
-            if let Some((start @ 1.., score)) = run(&word[..1], text) {
+            if let Some((start @ 1.., score)) = run(&word[..word.len().min(1)], text) {
                 let hits = std::iter::once(start..start + 1).collect::<Vec<_>>();
                 assert_eq!(align(&word[..1], text), Some((score, hits)), "{word:?} in {text:?}");
             }
-        }
+        });
     }
 
     // spec: docs/specs/search.md#4
