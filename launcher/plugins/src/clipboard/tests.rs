@@ -187,6 +187,13 @@ fn what_goes_is_gone_from_every_file_for_every_program() {
     assert!(!all[2].site.as_ref().expect("a website").trusted, "it asks first");
     let swatch = traces(folder, &["12ab34ff.png"]).pop().expect("a picture of the color");
     assert_eq!(all[0].icon, Some(Icon::File(swatch.display().to_string())));
+    let act = |item: &Item, action: &str| {
+        let run = |sink| command.run(Some(item), action, &Values::new(), sink);
+        match hear(&Cancel::default(), run).last() {
+            Ok(Step::Finished(outcome)) => outcome,
+            other => panic!("{action}: {other:?}"),
+        }
+    };
     for (at, action, want) in [
         (1, "copy", "Picture("),
         (0, "as:rgb", "Text(\"rgb(18, 171, 52)\"), paste: true"),
@@ -195,7 +202,7 @@ fn what_goes_is_gone_from_every_file_for_every_program() {
         (3, "paste", "more\"), paste: true"),
         (3, "copy", "more\"), paste: false"),
     ] {
-        let then = format!("{:?}", command.act(&all[at], action).expect("it works").then);
+        let then = format!("{:?}", act(&all[at], action).then);
         assert!(then.contains(want), "{action}: {then}");
         assert!(command.actions(&all[at]).iter().any(|one| one.id == action), "{action}");
     }
@@ -213,8 +220,9 @@ fn what_goes_is_gone_from_every_file_for_every_program() {
         let actions = command.actions(item);
         let away = actions.iter().filter(|one| one.takes_away).map(|one| (&*one.id, &one.confirm));
         assert!(away.eq([("forget", &None)]), "one key and no question");
+        let has = ["secret", picture_text::COPY].map(|id| actions.iter().any(|one| one.id == id));
         let text = item.fact("what") != Some("picture");
-        assert_eq!(actions.iter().any(|one| one.id == "secret"), text);
+        assert_eq!((has, command.tabs(item).len()), ([text, !text], 1));
     }
     assert!(traces(&cache, &words).is_empty(), "{:?}", traces(&cache, &words));
     for path in [vec![folder.clone()], traces(folder, &[""])].concat() {
@@ -233,13 +241,12 @@ fn what_goes_is_gone_from_every_file_for_every_program() {
     assert_eq!(there.map(|path| path.exists()), [true, true, true, false]);
 
     // The command marks while the app copies the same again and again.
-    let act = |item: &Item, action: &str| command.act(item, action).expect("it works").say;
     thread::scope(|scope| {
         scope.spawn(|| (0..99).for_each(|at| text(["pw  hunter2lantern\nmore", "kelp"][at % 2])));
         for item in &all {
             match item.fact("what") {
-                Some("picture") => assert_eq!(act(item, "forget"), "Forgotten"),
-                _ => assert!(act(item, "secret").contains("marked for other histories")),
+                Some("picture") => assert_eq!(act(item, "forget").say, "Forgotten"),
+                _ => assert!(act(item, "secret").say.contains("marked for other histories")),
             }
         }
     });
@@ -271,8 +278,9 @@ fn what_goes_is_gone_from_every_file_for_every_program() {
         ("forget-secrets", 1, 0, "What pause forget-all"),
         ("forget-all", 0, 0, "What pause forget-all"),
     ] {
-        act(kelp, action);
+        assert_eq!(act(kelp, action).say == "Nothing new is kept", action == "pause");
         let items = scan();
+        assert_eq!(command.tabs(&items[0]).len(), 1, "the shelf has a preview");
         let about = items[0].about.as_ref().and_then(|about| about.split(' ').next());
         let offers = command.actions(&items[0]).into_iter().map(|one| one.id);
         let have = about.map(str::to_string).into_iter().chain(offers).collect::<Vec<_>>();
@@ -304,7 +312,8 @@ fn a_text_says_what_it_is() {
         ),
         ("#1234", "text"),
         ("#ééé", "text"),
-        ("{\"a\":1}", "json|{\n  \"a\": 1\n}"),
+        ("{\n\"a\":1}", "json|{\n  \"a\": 1\n}|{\"a\":1}"),
+        ("", "text"),
         ("{tide}", "text"),
         ("~/code/tidepool", "path"),
         ("// a remark", "code"),
