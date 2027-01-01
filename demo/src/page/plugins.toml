@@ -117,6 +117,7 @@ icon.glyph = "\uf1f8"
 rank = -10
 stay = true
 confirm = "Remove the worktree {name}? The branch stays, and nothing goes that is only here."
+takes_away = true
 
 [[git.create]]
 when = "in:path kind:repo|worktree"

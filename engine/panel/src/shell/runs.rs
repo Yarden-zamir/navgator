@@ -105,23 +105,34 @@ impl Shell {
 
     /// Run the action with this name, for a key of the config.
     pub fn start_named(&mut self, name: &ActionName, window: &mut Window, cx: &mut Context<Self>) {
-        let named = |all: &[Action]| name.find(all).cloned();
+        let none = format!("{:?} does not fit this item", name.as_str());
+        self.start_that(|all| name.find(all).cloned(), none, window, cx);
+    }
+
+    /// Run the action that `find` picks. Without one, say `none`.
+    pub(super) fn start_that(
+        &mut self,
+        find: impl Fn(&[Action]) -> Option<Action>,
+        none: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         if !self.many.is_empty() {
-            return match named(&self.common) {
+            return match find(&self.common) {
                 Some(action) => self.start_many(&action, window, cx),
                 None => self.say("It does not fit all selected items", cx),
             };
         }
-        let found = named(&self.actions).map(|action| Job::new(action, self.target.clone()));
+        let found = find(&self.actions).map(|action| Job::new(action, self.target.clone()));
         // The repo itself may have it when the worktree does not.
         let found = found.or_else(|| {
             let item = self.about(cx)?;
-            let action = named(&self.host.actions(&item))?;
+            let action = find(&self.host.actions(&item))?;
             Some(Job::new(action, Some(item)))
         });
         match found {
             Some(job) => self.start(job, window, cx),
-            None => self.say(format!("{:?} does not fit this item", name.as_str()), cx),
+            None => self.say(none, cx),
         }
     }
 

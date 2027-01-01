@@ -1,7 +1,7 @@
 //! The things that the user copied, on the disk of this Mac and nowhere else.
 
 use super::{swatch, what::What};
-use crate::{paths, world::Mac};
+use crate::{paths, tools::generator::bytes as random, world::Mac};
 use navgator_core::{
     problem::Problem,
     sync::Held,
@@ -9,8 +9,9 @@ use navgator_core::{
 };
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
+use siphasher::sip::SipHasher24;
 use std::{
-    collections::HashSet,
+    collections::{BTreeSet, HashSet},
     fs,
     os::unix::fs::MetadataExt,
     path::{Path, PathBuf},
@@ -76,10 +77,40 @@ pub struct Clip {
     pub body: Body,
 }
 
+/// What the user marked as secret, to know it again and not to have it: a few bits
+/// of a hash (SipHash-2-4) with a key that only this file has. About one text in a
+/// million has the same bits, so they prove nothing about a guess.
+#[derive(Clone, Default, Serialize, Deserialize)]
+pub struct Secrets {
+    pub(super) key: [u8; 16],
+    prints: BTreeSet<u32>,
+}
+
+impl Secrets {
+    pub fn is_empty(&self) -> bool {
+        self.prints.is_empty()
+    }
+
+    pub fn len(&self) -> usize {
+        self.prints.len()
+    }
+
+    /// Space around it is no part of a secret.
+    fn print(&self, text: &str) -> u32 {
+        (SipHasher24::new_with_key(&self.key).hash(text.trim().as_bytes()) >> 44) as u32
+    }
+
+    fn has(&self, text: &str) -> bool {
+        self.prints.contains(&self.print(text))
+    }
+}
+
 #[derive(Clone, Default, Serialize, Deserialize)]
 pub struct Store {
     /// The newest first.
     pub clips: Vec<Clip>,
+    #[serde(default, skip_serializing_if = "Secrets::is_empty")]
+    pub secrets: Secrets,
     /// The user does not want it to look for now.
     #[serde(default)]
     pub paused: bool,
@@ -94,7 +125,7 @@ pub struct Store {
 }
 
 impl Store {
-    fn parse(text: Option<String>) -> Result<Self, Problem> {
+    pub fn parse(text: Option<String>) -> Result<Self, Problem> {
         let store = text.map_or_else(|| Ok(Self::default()), |text| serde_json::from_str(&text));
         store.map_err(|error| Problem::new("Cannot read what you copied").because(error))
     }
@@ -108,8 +139,23 @@ impl Store {
         format!("{now:x}-{:x}", self.next)
     }
 
-    /// What was copied before comes to the front and stays the same clip.
+    /// Forget the text, and do not keep it again.
+    pub fn hide(&mut self, text: &str) -> Result<(), Problem> {
+        if self.secrets.key == [0; 16] {
+            self.secrets.key = random()?;
+        }
+        self.secrets.prints.insert(self.secrets.print(text));
+        let is = |body: &Body| matches!(body, Body::Text(one) if one.trim() == text.trim());
+        self.clips.retain(|clip| !is(&clip.body));
+        Ok(())
+    }
+
+    /// What was copied before comes to the front and stays the same clip. A secret
+    /// stays out, and so does everything while the history is paused.
     pub fn put(&mut self, body: Body, from: Option<String>, at: i64) {
+        if self.paused || matches!(&body, Body::Text(text) if self.secrets.has(text)) {
+            return;
+        }
         let old = self.clips.iter().position(|clip| clip.body == body);
         let clip = match old {
             Some(old) => {
@@ -119,20 +165,6 @@ impl Store {
             None => Clip { id: self.id(at), at, from, kept: false, body },
         };
         self.clips.insert(0, clip);
-    }
-
-    /// Add old ones of another app, where nothing newer is the same.
-    pub fn take_in(&mut self, clips: impl IntoIterator<Item = Clip>) -> usize {
-        let before = self.clips.len();
-        for mut clip in clips {
-            if self.clips.iter().any(|have| have.body == clip.body) {
-                continue;
-            }
-            clip.id = self.id(clip.at);
-            self.clips.push(clip);
-        }
-        self.clips.sort_by_key(|clip| std::cmp::Reverse(clip.at));
-        self.clips.len() - before
     }
 
     /// The clock says this now. More than a day since the last look is a jump: the
@@ -166,7 +198,7 @@ impl Store {
     }
 
     /// Something is too old or too much by now, or it is time to note the clock.
-    fn is_due(&self, now: i64, limits: Limits) -> bool {
+    pub fn is_due(&self, now: i64, limits: Limits) -> bool {
         let looked = (0..DAY / 4).contains(&now.saturating_sub(self.seen));
         !self.clips.is_empty() && !looked || self.stay(now, limits).contains(&false)
     }
@@ -175,6 +207,19 @@ impl Store {
     fn trim(&mut self, now: i64, limits: Limits) {
         let mut stay = self.stay(now, limits).into_iter();
         self.clips.retain(|_| stay.next().unwrap_or(true));
+    }
+
+    /// Everything that changes it goes through here.
+    pub fn turn<T>(
+        &mut self,
+        now: i64,
+        limits: Limits,
+        work: impl FnOnce(&mut Self) -> Result<T, Problem>,
+    ) -> Result<T, Problem> {
+        self.tick(now);
+        let result = work(self)?;
+        self.trim(now, limits);
+        Ok(result)
     }
 
     fn pictures(&self) -> HashSet<String> {
@@ -275,10 +320,8 @@ impl Shelf {
         let (mut work, mut done) = (Some(work), None);
         world.change(Place::User, FILE, &mut |text| {
             let mut store = Store::parse(text)?;
-            let (had, now) = (store.pictures(), world.now());
-            store.tick(now);
-            let result = work.take().ok_or_else(failed)?(&mut store)?;
-            store.trim(now, limits);
+            let had = store.pictures();
+            let result = store.turn(world.now(), limits, work.take().ok_or_else(failed)?)?;
             let text = serde_json::to_string(&store).map_err(|error| failed().because(error));
             done = Some((store, had, result));
             text
@@ -309,104 +352,4 @@ pub fn save_picture(folder: &Path, png: &[u8]) -> std::io::Result<String> {
         paths::replace(&path, png)?;
     }
     Ok(name)
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn text(text: &str) -> Body {
-        Body::Text(text.to_string())
-    }
-
-    // spec: docs/specs/clipboard.md#4
-    #[test]
-    fn a_second_copy_moves_to_the_front() {
-        let mut store = Store::default();
-        for (at, word) in ["tide", "moon", "tide"].into_iter().enumerate() {
-            store.put(text(word), None, at as i64);
-        }
-        let bodies = store.clips.iter().map(|clip| &clip.body).collect::<Vec<_>>();
-        assert_eq!(bodies, [&text("tide"), &text("moon")]);
-        assert_eq!(store.clips[0].at, 2);
-        assert_ne!(store.clips[0].id, store.clips[1].id);
-    }
-
-    // spec: docs/specs/clipboard.md#5
-    #[test]
-    fn what_the_user_keeps_never_goes() {
-        let mut store = Store::default();
-        store.put(text("old and kept"), None, 0);
-        store.clips[0].kept = true;
-        store.put(text("old"), None, 1);
-        let limits = Limits { most: 20, pictures: 5, days: 90, text: false };
-        let now = 91 * 86_400;
-        for at in 0..=20 {
-            store.put(text(&at.to_string()), None, now + at);
-        }
-        let none = Limits { most: 0, pictures: 0, days: 0, text: false };
-        store.trim(now + 20, none);
-        assert_eq!(store.clips.len(), 23, "without limits, nothing goes");
-        store.trim(now + 20, limits);
-        assert_eq!(store.clips.len(), 21);
-        assert_eq!(store.clips.last().map(|clip| &clip.body), Some(&text("old and kept")));
-    }
-
-    // spec: docs/specs/clipboard.md#9
-    #[test]
-    fn old_ones_come_in_once() {
-        let mut store = Store::default();
-        store.put(text("tide"), None, 50);
-        let old =
-            |at, word| Clip { id: String::new(), at, from: None, kept: false, body: text(word) };
-        assert_eq!(store.take_in([old(9, "tide"), old(60, "moon"), old(3, "moon")]), 1);
-        assert_eq!(store.clips[0].body, text("moon"));
-        assert!(!store.clips[0].id.is_empty());
-    }
-
-    /// The day on which a clip goes, with looks at these hours of the days.
-    fn goes(looks: impl Fn(i64) -> bool) -> Option<i64> {
-        const START: i64 = 1_798_300_000;
-        let limits = Limits { days: 90, ..Limits::default() };
-        let mut store = Store::default();
-        store.tick(START);
-        store.put(text("tide"), None, START);
-        let gone = (1..400 * 24).filter(|hour| looks(*hour)).find(|hour| {
-            let now = START + hour * 3_600;
-            store.tick(now);
-            store.trim(now, limits);
-            store.clips.is_empty()
-        });
-        gone.map(|hour| hour / 24)
-    }
-
-    // spec: docs/specs/clipboard.md#5
-    #[test]
-    fn ninety_days_are_ninety_days_also_for_a_mac_that_sleeps() {
-        let weekday = |hour: i64| hour / 24 % 7 < 5;
-        assert_eq!(goes(|_| true), Some(90));
-        assert!(goes(weekday).is_some_and(|day| (90..=93).contains(&day)));
-        assert!(goes(|hour| hour % 48 < 2).is_some_and(|day| (90..=94).contains(&day)));
-        assert!(goes(|hour| hour % (7 * 24) < 2).is_some_and(|day| day < 90 + 3 * 7));
-    }
-
-    // spec: docs/specs/clipboard.md#5
-    #[test]
-    fn a_jump_of_the_clock_takes_nothing_for_a_day() {
-        let old = r#"{"clips":[{"id":"a","at":1798300000,"body":{"text":"tide"}}]}"#;
-        let mut store = Store::parse(Some(old.to_string())).expect("it reads");
-        let (start, limits) = (1_798_300_000, Limits { days: 90, ..Limits::default() });
-        let mut look = |now: i64| {
-            store.tick(now);
-            store.trim(now, limits);
-            store.clips.len()
-        };
-        let wrong = start + 4_000 * DAY;
-        // The first look of this version, years ahead, back, again, and far back.
-        let looks = [start, wrong, wrong + DAY - 1, start + 60, wrong, start - wrong, start + 90];
-        for now in looks {
-            assert_eq!(look(now), 1, "{now}");
-        }
-        assert_eq!([look(wrong), look(wrong + DAY)], [1, 0], "then the clock is right");
-    }
 }

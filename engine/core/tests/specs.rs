@@ -219,7 +219,6 @@ const WORDS: &[&str] = &[
     "agent",
     "agents",
     "atuin",
-    "tinycast",
     "raycast",
     "slack",
     "vscode",

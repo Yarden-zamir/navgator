@@ -1,383 +1,303 @@
 use super::*;
-use navgator_core::{
-    flow::{Flow, Job},
-    plugin::{Cancel, Event},
-};
-use navgator_product::PRODUCT;
+use navgator_core::{host::Host, host::Preview, memory::hear, plugin::Cancel, world::Place};
+use navgator_mac::icons::{Icons, Want};
+use objc2::AnyThread;
+use std::{collections::BTreeSet, fs, os::unix::fs::PermissionsExt, sync::mpsc};
 
-struct Desk {
-    _folder: tempfile::TempDir,
-    world: Arc<Mac>,
-    clipboard: Clipboard,
-}
+const DAY: i64 = 86_400;
 
-fn desk() -> Desk {
-    let folder = tempfile::tempdir().expect("a folder");
-    let at = |name: &str| folder.path().join(name);
-    let world = Arc::new(Mac::at(
-        &PRODUCT,
-        crate::first::text,
-        at("home"),
-        at("config"),
-        at("user"),
-        at("cache"),
-    ));
-    let clipboard = Clipboard::open(&world);
-    Desk { _folder: folder, world, clipboard }
-}
-
-impl Desk {
-    fn copy(&self, text: &str, at: i64) {
-        let body = Body::Text(text.to_string());
-        let put = |store: &mut Store| {
-            store.put(body, None, self.world.now() - 1000 + at);
-            Ok(())
-        };
-        self.clipboard.shelf.change(put).expect("saved");
-    }
-
-    fn items(&self) -> Vec<Item> {
-        let items = Arc::new(Mutex::new(Vec::new()));
-        let put = Arc::clone(&items);
-        let sink = Sink::new(Cancel::default(), move |event| {
-            if let Event::Item(Batch::Put(items)) = event {
-                put.held().extend(items);
+/// Any order of what the app and the command line do, at any time of any clock,
+/// beside a plain list with the rules.
+// spec: docs/specs/clipboard.md#3,4,5,8,15,16
+#[test]
+fn the_store_keeps_what_it_should_and_nothing_else() {
+    const TEXTS: [&str; 5] = [" reef\n", "reef", "tide", "moon", "kelp"];
+    const JUMPS: [i64; 11] = [
+        0,
+        DAY / 4,
+        DAY - 1,
+        DAY,
+        DAY + 1,
+        29 * DAY,
+        30 * DAY,
+        90 * DAY,
+        4_000 * DAY,
+        -1,
+        -99 * DAY,
+    ];
+    let limits = Limits { most: 4, pictures: 2, days: 90, text: false };
+    let body = |which: usize| match TEXTS.get(which) {
+        Some(text) => Body::Text(text.to_string()),
+        None => Body::Picture { name: which.to_string(), width: 1, height: 1 },
+    };
+    let mut seed = 7_u64;
+    let mut dice = |most: usize| {
+        seed = seed.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1_442_695_040_888_963_407);
+        (seed >> 33) as usize % most
+    };
+    let (mut file, mut now, mut seen, mut jumped) = (None, 1_798_300_000, 0, 0);
+    // Which one, its id, when and whether the user keeps it.
+    let mut want = Vec::<(usize, String, i64, bool)>::new();
+    let (mut ids, mut secrets, mut paused) = (BTreeSet::new(), BTreeSet::new(), false);
+    for step in 0..60_000 {
+        now += if dice(3) == 0 { JUMPS[dice(11)] } else { dice(9_000) as i64 };
+        let (which, what) = (dice(8), dice(200));
+        let mut store = Store::parse(file).expect("it reads back");
+        let old = |at: i64, jumped: i64| now >= jumped + DAY && now - at >= 90 * DAY;
+        let unseen = !want.is_empty() && !(0..DAY / 4).contains(&(now - seen));
+        let due = unseen || want.iter().any(|(_, _, at, kept)| !kept && old(*at, jumped));
+        assert_eq!(store.is_due(now, limits), due, "{step}");
+        let agrees = seen < jumped + DAY && (DAY..30 * DAY).contains(&(now - jumped));
+        jumped = if (now - seen).abs() > DAY && !agrees { now } else { jumped };
+        seen = now;
+        let work = |store: &mut Store| {
+            match what {
+                0..10 => store.clips.retain(|clip| clip.body != body(which)),
+                10..20 => {
+                    store.clips.iter_mut().for_each(|one| one.kept ^= one.body == body(which))
+                }
+                20..30 => store.paused ^= true,
+                30 => store.secrets = Secrets::default(),
+                31..40 if which < 5 => {
+                    // The same key in each run of the test.
+                    store.secrets.key[0] |= 1;
+                    store.hide(TEXTS[which])?;
+                }
+                _ => store.put(body(which), None, now),
             }
-        });
-        self.clipboard.scan(&Scan::default(), sink);
-        let items = items.held().clone();
-        items
-    }
-
-    fn act(&self, item: &Item, action: &str) -> Outcome {
-        self.clipboard.act(item, action).expect("it works")
-    }
-}
-
-#[test]
-fn the_newest_copy_is_found_by_what_it_holds() {
-    let desk = desk();
-    desk.copy("high tide\nat noon", 1);
-    desk.copy("https://github.com/ferry/tide?utm_source=mail", 2);
-    let items = desk.items();
-    let [shelf, link, text] = &items[..] else {
-        panic!("a shelf and two clips: {items:?}");
-    };
-    assert_eq!(shelf.kind, kind::SHELF);
-    assert_eq!(text.name, "high tide");
-    assert!(text.facts["holds"].contains("noon"));
-    assert_eq!(link.facts["what"], "link");
-    assert!(!link.site.as_ref().expect("a website").trusted, "it asks first");
-    let labels = desk.clipboard.actions(link).into_iter().map(|one| one.id);
-    let labels = labels.collect::<Vec<_>>();
-    assert_eq!(labels[0], "paste");
-    assert!(labels.contains(&"clone".to_string()));
-    assert_eq!(
-        desk.act(link, "as:clean").then,
-        Some(Effect::Hand {
-            what: Hand::Text("https://github.com/ferry/tide".to_string()),
-            paste: true
-        })
-    );
-    let Some(Effect::Action(clone)) = desk.act(link, "clone").then else {
-        panic!("it goes on with git");
-    };
-    assert_eq!(clone.values[git::ADDRESS], "https://github.com/ferry/tide");
-}
-
-// spec: docs/specs/clipboard.md#3
-#[test]
-fn what_is_forgotten_is_gone_from_the_disk() {
-    let desk = desk();
-    desk.copy("moon", 1);
-    desk.copy("tide", 2);
-    let items = desk.items();
-    desk.act(&items[1], "forget");
-    let file = desk.world.folder(Place::User).join("clipboard/clips.json");
-    let text = std::fs::read_to_string(&file).expect("the file");
-    assert!(!text.contains("tide") && text.contains("moon"), "{text}");
-    desk.act(&items[2], "keep");
-    desk.act(&items[0], "forget-all");
-    assert_eq!(desk.items().len(), 2, "the shelf and what the user keeps");
-    assert!(desk.clipboard.act(&items[1], "paste").is_err());
-}
-
-// spec: docs/specs/clipboard.md#2
-#[test]
-fn only_the_user_can_read_it() {
-    use std::os::unix::fs::PermissionsExt;
-    let desk = desk();
-    desk.copy("moon", 1);
-    let name = store::save_picture(&desk.clipboard.shelf.folder, b"tide").expect("saved");
-    let mode = |name: &str| {
-        let about = std::fs::metadata(desk.clipboard.shelf.folder.join(name));
-        about.expect("it is there").permissions().mode() & 0o077
-    };
-    // Nobody else gets into the folder, so the modes inside matter less.
-    assert_eq!(mode(""), 0);
-    assert_eq!(mode(&name), 0);
-}
-
-// spec: docs/specs/clipboard.md#6
-#[test]
-fn a_text_stays_a_text() {
-    let Block::Markdown { text, .. } = fence("text", "a\n````\nb") else {
-        panic!("Markdown");
-    };
-    assert!(text.starts_with("`````text\n"), "{text}");
-}
-
-// spec: docs/specs/clipboard.md#8
-#[test]
-fn a_pause_says_so_and_ends() {
-    let desk = desk();
-    desk.copy("high tide", 1);
-    let shelf = |desk: &Desk| desk.items()[0].clone();
-    let before = shelf(&desk);
-    assert_eq!(desk.act(&before, "pause").say, "Nothing new is kept");
-    let paused = shelf(&desk);
-    assert!(paused.is("paused") && paused.about.unwrap().starts_with("Paused"));
-    assert_eq!(desk.items().len(), 2, "what is there stays");
-    desk.act(&before, "resume");
-    assert_eq!(shelf(&desk), before);
-}
-
-// spec: docs/specs/clipboard.md#10,11
-#[test]
-fn a_copied_picture_is_found_by_its_text_only_if_the_user_wants() {
-    let desk = desk();
-    let own = &desk.clipboard.shelf.folder;
-    let name = store::save_picture(own, b"a picture").expect("saved");
-    let text = own.join(&name).with_extension("txt");
-    let put = |name: &str| {
-        let body = Body::Picture { name: name.to_string(), width: 9, height: 9 };
-        let put = |store: &mut Store| {
-            store.put(body, None, desk.world.now());
             Ok(())
         };
-        desk.clipboard.shelf.change(put).expect("saved");
-    };
-    put(&name);
-    let write = || std::fs::write(&text, "a lantern").expect("written");
-    write();
-    desk.clipboard.configure(&Value::Null).expect("valid");
-    assert!(!text.exists(), "off is the start, and nothing is kept");
-    assert!(desk.items()[1].inside.is_none());
-    let actions = desk.clipboard.actions(&desk.items()[1]);
-    assert!(actions.iter().any(|one| one.id == picture_text::COPY), "it reads when asked");
-    write();
-    desk.clipboard.configure(&json!({ "text": true })).expect("valid");
-    let clip = desk.items().remove(1);
-    assert_eq!(clip.inside.as_ref().expect("its words").text(), "a lantern");
-    desk.act(&clip, "forget");
-    assert!(!text.exists() && !own.join(&name).exists(), "both are gone");
-}
-
-// spec: docs/specs/clipboard.md#13
-#[test]
-fn an_old_clip_goes_without_a_new_copy() {
-    let desk = desk();
-    // The clock did not jump.
-    let seen = json!({ "clips": [], "seen": desk.world.now() }).to_string();
-    desk.world.write(Place::User, "clipboard/clips.json", &seen).expect("written");
-    desk.copy("a lantern", -100 * 86_400);
-    desk.copy("#ff8800", 1);
-    let swatch = desk.clipboard.shelf.folder.join("swatches/ff8800ff.png");
-    // Kept longer than the start allows.
-    let shelf = &desk.clipboard.shelf;
-    let usual = std::mem::replace(&mut shelf.limits.held().days, 0);
-    let old = Body::Text("an old anchor".to_string());
-    let bring = |store: &mut Store| {
-        store.take_in([Clip { id: "old".to_string(), at: 5, from: None, kept: false, body: old }]);
-        Ok(())
-    };
-    shelf.change(bring).expect("saved");
-    shelf.limits.held().days = usual;
-    let file = desk.clipboard.shelf.folder.join("clips.json");
-    let read = || std::fs::read_to_string(&file).expect("the file");
-    assert!(read().contains("anchor") && !read().contains("lantern"));
-    let items = desk.items();
-    assert_eq!(items.len(), 2, "the shelf and the color: {items:?}");
-    assert!(!read().contains("anchor"));
-    assert!(swatch.exists());
-    desk.act(&items[1], "forget");
-    assert!(!swatch.exists(), "its name says the color");
-}
-
-/// Every file below a folder whose name or content has one of these.
-fn traces(folder: &Path, words: &[&str]) -> Vec<String> {
-    let mut found = Vec::new();
-    for entry in std::fs::read_dir(folder).into_iter().flatten().flatten() {
-        let path = entry.path();
-        let name = entry.file_name().to_string_lossy().into_owned();
-        let content = std::fs::read(&path).unwrap_or_default();
-        let text = String::from_utf8_lossy(&content);
-        if words.iter().any(|word| name.contains(word) || text.contains(word)) {
-            found.push(path.to_string_lossy().into_owned());
+        store.turn(now, limits, work).expect("it works");
+        match what {
+            0..10 => want.retain(|one| one.0 != which),
+            10..20 => want.iter_mut().for_each(|one| one.3 ^= one.0 == which),
+            20..30 => paused ^= true,
+            30 => secrets.clear(),
+            31..40 if which < 5 => {
+                // The first two are the same but for the space around.
+                want.retain(|one| one.0.max(1) != which.max(1));
+                secrets.insert(which.max(1));
+            }
+            _ if paused || secrets.contains(&which.max(1)) => {}
+            _ => {
+                let had = want.iter().position(|one| one.0 == which).map(|at| want.remove(at));
+                let new = || (which, store.clips[0].id.clone(), now, false);
+                let (_, id, _, kept) = had.unwrap_or_else(|| {
+                    assert!(ids.insert(new().1), "a new id");
+                    new()
+                });
+                want.insert(0, (which, id, now, kept));
+            }
         }
-        if path.is_dir() {
-            found.extend(traces(&path, words));
-        }
+        let (mut all, mut pictures) = (0, 0);
+        want.retain(|(which, _, at, kept)| {
+            (all, pictures) = (all + 1, pictures + usize::from(*which > 4));
+            *kept || all <= 4 && (*which < 5 || pictures <= 2) && !old(*at, jumped)
+        });
+        let have = store.clips.iter().map(|clip| (&clip.body, &clip.id, clip.at, clip.kept));
+        let bodies = want.iter().map(|one| body(one.0)).collect::<Vec<_>>();
+        let listed = bodies.iter().zip(&want).map(|(body, one)| (body, &one.1, one.2, one.3));
+        assert!(have.eq(listed), "{step}: {want:?} {:?}", store.clips);
+        assert_eq!((store.paused, store.secrets.len()), (paused, secrets.len()), "{step}");
+        file = Some(serde_json::to_string(&store).expect("JSON"));
     }
-    found
 }
 
-// spec: docs/specs/clipboard.md#12,13
+/// Every file and folder below this one whose name or content has one of these.
+fn traces(folder: &Path, words: &[&str]) -> Vec<PathBuf> {
+    let all = fs::read_dir(folder).into_iter().flatten().flatten().map(|entry| entry.path());
+    let all = all.flat_map(|path| [traces(&path, words), vec![path]].concat());
+    let text = |path: &Path| fs::read(path).unwrap_or_default();
+    let text = |path: &Path| format!("{path:?}{}", String::from_utf8_lossy(&text(path)));
+    all.filter(|path| words.iter().any(|word| text(path).contains(word))).collect()
+}
+
+/// The app with all that shows something of a clip, and the command beside it.
+// spec: docs/specs/clipboard.md#2,3,6,7,8,10,11,12,13,15,16
+// spec: docs/specs/user-data.md#6
 #[test]
-fn a_secret_that_was_copied_is_nowhere_but_in_the_store() {
-    use navgator_core::{host::Host, plugin::Plugin};
-    use navgator_mac::icons::{Icons, Want};
-
-    const WORDS: &[&str] = &["hunter2lantern", "12ab34", "p1c7ure"];
-    let desk = desk();
-    let picture = desk.clipboard.shelf.folder.join("p1c7ure.png");
-    std::fs::create_dir_all(&desk.clipboard.shelf.folder).expect("a folder");
-    desk.copy("password hunter2lantern", 1);
-    desk.copy("https://tides.example.com/?key=hunter2lantern", 2);
-    desk.copy("#12ab34", 3);
-    // A copy sweeps out the pictures that no clip has.
-    crate::picture_text::tests::draw(&picture, "Lantern");
-    let body = Body::Picture { name: "p1c7ure.png".to_string(), width: 9, height: 9 };
-    let put = |store: &mut Store| {
-        store.put(body, None, desk.world.now());
-        Ok(())
+fn what_goes_is_gone_from_every_file_for_every_program() {
+    let home = tempfile::tempdir().expect("a folder");
+    let [house, config, user, cache] =
+        ["home", "config", "user", "cache"].map(|name| home.path().join(name));
+    let (product, first) = (&navgator_product::PRODUCT, crate::first::text);
+    let world = Arc::new(Mac::at(product, first, house, config, user, cache.clone()));
+    let config = "[[sources]]\nplugin = \"clipboard\"\n[plugins.clipboard]\ntext = true\n";
+    world.write(Place::Config, "config.toml", config).expect("written");
+    let command = Clipboard { conceal: |_| Ok(true), ..Clipboard::open(&world) };
+    let (shelf, folder) = (&command.shelf, &command.shelf.folder);
+    let store = || shelf.now().expect("it reads");
+    let copy = |body: Body| {
+        let now = world.now();
+        let put = |store: &mut Store| {
+            store.put(body, None, now);
+            Ok(())
+        };
+        shelf.change(put).expect("saved");
     };
-    desk.clipboard.shelf.change(put).expect("saved");
-    let config = "[[sources]]\nplugin = \"clipboard\"\n";
-    desk.world.write(Place::Config, "config.toml", config).expect("written");
-    let cache = desk.world.folder(Place::Cache).to_path_buf();
-    // What older versions left.
-    let old = json!({ "source": { "plugin": "clipboard" }, "items": [], "x": "hunter2lantern" });
-    desk.world.write(Place::Cache, "items/old.json", &old.to_string()).expect("written");
-    desk.world.write(Place::Cache, "swatches/12ab34ff.png", "x").expect("written");
-    desk.world.write(Place::Cache, "previews/x.json", "hunter2lantern").expect("written");
+    let text = |text: &str| copy(Body::Text(text.to_string()));
+    let drawn = home.path().join("drawn.png");
+    crate::picture_text::tests::draw(&drawn, "Lantern");
+    let picture = store::save_picture(folder, &fs::read(&drawn).expect("a picture"));
+    let name = picture.expect("saved");
+    let (key, png) = (name.trim_end_matches(".png"), folder.join(&name));
+    paths::replace(&png.with_extension("txt"), b"hunter2lantern").expect("written");
+    let words = ["hunter2lantern", "12ab34", key];
+    let link = "https://github.com/ferry/tide?utm_id=hunter2lantern";
+    ["\npw  hunter2lantern\nmore", link, "#12ab34"].into_iter().for_each(text);
+    copy(Body::Picture { name: name.clone(), width: 9, height: 9 });
 
-    // Everything that shows something of an item, not only the clipboard.
-    let plugins = crate::plugins(&desk.world).into_iter();
     let shows = ["clipboard", "files", "web", "finder", "git", "dev", "apps"];
-    let plugins = plugins.filter(|one| shows.contains(&one.info().id.as_str()));
-    let host = Host::start(Arc::clone(&desk.world) as _, plugins.collect::<Vec<Arc<dyn Plugin>>>());
-    let wait = |what: &str, done: &dyn Fn() -> bool| {
-        let end = std::time::Instant::now() + Duration::from_secs(20);
-        while !done() {
-            assert!(std::time::Instant::now() < end, "{what}: {:?}", traces(&cache, WORDS));
-            thread::sleep(Duration::from_millis(20));
-        }
-    };
+    let plugins = crate::plugins(&world).into_iter();
+    let plugins = plugins.filter(|one| shows.contains(&&*one.info().id));
+    let host = Host::start(Arc::clone(&world) as _, plugins.collect());
     let clips = || {
         let catalog = host.catalog();
         let items = catalog.entries.iter().map(|entry| Item::clone(&entry.item));
         items.filter(|item| item.kind == kind::CLIP).collect::<Vec<_>>()
     };
-    wait("the clips are there", &|| clips().len() == 4);
-    let icons = Icons::new(Arc::clone(&desk.world) as _, &cache, || {});
-    let photo = Want::Photo(picture.to_string_lossy().into_owned());
-    wait("a picture", &|| icons.get(std::slice::from_ref(&photo), 200).is_some());
-    let ended = Arc::new(std::sync::atomic::AtomicUsize::new(0));
-    let mut asked = 0;
-    for item in clips() {
-        let wants = Want::item(&item);
+    let wait = |what: &str, done: &dyn Fn() -> bool| {
+        let end = Instant::now() + Duration::from_secs(20);
+        while !done() {
+            assert!(Instant::now() < end, "{what}: {:?}", traces(home.path(), &words));
+            thread::sleep(Duration::from_millis(20));
+        }
+    };
+    wait("the text in the picture", &|| clips().iter().any(|item| item.inside.is_some()));
+    let icons = Icons::new(Arc::clone(&world) as _, &cache, || {});
+    let mut all = clips();
+    all.sort_by(|one, other| one.name.cmp(&other.name));
+    let names = all.iter().map(|item| item.name.as_str()).collect::<Vec<_>>();
+    assert_eq!(names, ["#12ab34", "Picture 9 × 9", link, "pw hunter2lantern"]);
+    assert!(!all[2].site.as_ref().expect("a website").trusted, "it asks first");
+    for (at, action, want) in [
+        (1, "copy", "Picture("),
+        (0, "as:rgb", "Text(\"rgb(18, 171, 52)\"), paste: true"),
+        (2, "clone", "https://github.com/ferry/tide\""),
+        (2, "link", "OpenUrl("),
+        (3, "paste", "more\"), paste: true"),
+        (3, "copy", "more\"), paste: false"),
+    ] {
+        let then = format!("{:?}", command.act(&all[at], action).expect("it works").then);
+        assert!(then.contains(want), "{action}: {then}");
+        assert!(command.actions(&all[at]).iter().any(|one| one.id == action), "{action}");
+    }
+    for item in &all {
+        let wants = Want::item(item);
         wait("an icon", &|| wants.is_empty() || icons.get(&wants, 32).is_some());
-        for tab in host.all_tabs(&item) {
-            asked += 1;
-            let ended = Arc::clone(&ended);
-            host.preview(&item, &tab, move |said| {
-                if let navgator_core::host::Preview::Done(_) = said {
-                    ended.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-                }
+        for tab in host.all_tabs(item) {
+            let (send, said) = mpsc::channel();
+            host.preview(item, &tab, move |said| {
+                let _ = send.send(matches!(said, Preview::Done(_)));
             });
+            assert!(said.iter().any(|done| done), "a preview");
         }
         host.opened(&item.id).expect("it saves");
+        let actions = command.actions(item);
+        let away = actions.iter().filter(|one| one.takes_away).map(|one| (&*one.id, &one.confirm));
+        assert!(away.eq([("forget", &None)]), "one key and no question");
+        let text = item.fact("what") != Some("picture");
+        assert_eq!(actions.iter().any(|one| one.id == "secret"), text);
     }
-    assert!(asked > 4, "the link has a website too");
-    wait("the previews", &|| ended.load(std::sync::atomic::Ordering::SeqCst) == asked);
-    wait("nothing in the cache", &|| traces(&cache, WORDS).is_empty());
-    assert!(!traces(&desk.clipboard.shelf.folder, WORDS).is_empty(), "the store has them");
-
-    // Forgotten, and nowhere at all, also not that it was used.
-    let ids = clips().into_iter().map(|clip| clip.id.to_string()).collect::<Vec<_>>();
-    for clip in clips() {
-        let action = host.actions(&clip).into_iter().find(|one| one.id == "forget");
-        let job = Job::new(action.expect("it can go"), Some(Arc::new(clip)));
-        Flow::new(job, &host.config()).run(&host, |_| {});
+    assert!(traces(&cache, &words).is_empty(), "{:?}", traces(&cache, &words));
+    for path in [vec![folder.clone()], traces(folder, &[""])].concat() {
+        let about = fs::metadata(&path).expect("there");
+        assert!(about.len() == 0 || about.permissions().mode() & 0o077 == 0, "{path:?}");
     }
-    let all = desk._folder.path();
-    wait("they are gone", &|| traces(all, WORDS).is_empty());
-    host.refresh_plugin(ID);
-    let ids = ids.iter().map(String::as_str).collect::<Vec<_>>();
-    wait("no note of them", &|| clips().is_empty() && traces(all, &ids).is_empty());
-}
 
-// spec: docs/specs/user-data.md#6
-#[test]
-fn what_is_private_is_closed_by_itself() {
-    use std::{
-        fs::{self, Permissions},
-        os::unix::fs::PermissionsExt,
-    };
-    let home = tempfile::tempdir().expect("a folder");
-    let folder = home.path().join("open");
-    fs::create_dir(&folder).expect("made");
-    let open = || fs::set_permissions(&folder, Permissions::from_mode(0o755)).expect("open");
-    let mode = |path: &Path| {
-        let about = fs::metadata(path).expect("it is there");
-        about.permissions().mode() & 0o777
-    };
-    open();
-    let color = swatch::save(&folder, [1, 2, 3, 4]).expect("saved");
-    assert_eq!((mode(&color), mode(&folder)), (0o600, 0o700), "the color is its name");
-    open();
-    let picture = folder.join(store::save_picture(&folder, b"tide").expect("saved"));
-    assert_eq!((mode(&picture), mode(&folder)), (0o600, 0o700));
-}
-
-/// The app runs, and `navgator run clip:… forget` is another program.
-// spec: docs/specs/clipboard.md#3,8
-#[test]
-fn what_another_program_does_counts() {
-    let app = desk();
-    app.copy("moon", 1);
-    app.copy("reef", 2);
-    let command = Desk {
-        _folder: tempfile::tempdir().expect("a folder"),
-        world: Arc::clone(&app.world),
-        clipboard: Clipboard::open(&app.world),
-    };
-    let items = command.items();
-    command.act(&items[2], "forget");
-    command.act(&items[1], "keep");
-    command.act(&items[0], "pause");
-    let file = app.world.folder(Place::User).join("clipboard/clips.json");
-    let text = || std::fs::read_to_string(&file).expect("the file");
-    assert!(!text().contains("moon"), "the command forgets it");
-    app.copy("tide", 3);
-    assert!(!text().contains("moon"), "it is back after the next copy: {}", text());
-    let items = app.items();
-    assert!(items[0].is("paused") && items[2].is(flag::KEPT), "{items:?}");
-}
-
-/// Both save something at once, and each has a picture without a clip for a
-/// moment.
-// spec: docs/specs/clipboard.md#3
-#[test]
-fn two_programs_lose_no_copy_of_each_other() {
-    let app = desk();
-    let other = Clipboard::open(&app.world);
-    let folder = &app.clipboard.shelf.folder;
-    let waits = store::save_picture(folder, b"the other one").expect("saved");
-    std::thread::scope(|scope| {
-        for (name, shelf) in [("app", &app.clipboard.shelf), ("command", &other.shelf)] {
-            scope.spawn(move || {
-                for at in 0..40 {
-                    let put = |store: &mut Store| {
-                        store.put(Body::Text(format!("{name} {at}")), None, 1_798_300_000 + at);
-                        Ok(())
-                    };
-                    shelf.change(put).expect("saved");
-                }
-            });
+    // The command marks while the app copies the same again and again.
+    let act = |item: &Item, action: &str| command.act(item, action).expect("it works").say;
+    thread::scope(|scope| {
+        scope.spawn(|| (0..99).for_each(|at| text(["pw  hunter2lantern\nmore", "kelp"][at % 2])));
+        for item in &all {
+            match item.fact("what") {
+                Some("picture") => assert_eq!(act(item, "forget"), "Forgotten"),
+                _ => assert!(act(item, "secret").contains("marked for other histories")),
+            }
         }
     });
-    assert_eq!(app.clipboard.shelf.now().expect("it reads").clips.len(), 80);
-    assert!(folder.join(waits).exists(), "it can still get its clip");
+    text("#12ab34");
+    let secrets = json!(store().secrets);
+    assert!(store().secrets.key != [0; 16] && secrets["prints"][2].as_u64() < Some(1 << 20));
+    host.refresh_plugin(ID);
+    fs::remove_file(drawn).expect("removed");
+    let ids = all.iter().map(|item| item.id.as_str()).collect::<Vec<_>>();
+    let gone = [&words[..], &ids].concat();
+    wait("they are gone", &|| clips().len() == 1 && traces(home.path(), &gone).is_empty());
+
+    let scan = || {
+        let heard = hear(&Cancel::default(), |sink| command.scan(&Scan::default(), sink));
+        let items = heard.items.into_iter().filter_map(|batch| match batch {
+            Batch::Put(items) => Some(items),
+            _ => None,
+        });
+        items.flatten().collect::<Vec<_>>()
+    };
+    let kelp = &clips()[0];
+    // What the shelf says and offers then.
+    for (action, count, kept, shelf) in [
+        ("keep", 1, 1, "What pause forget-secrets forget-all"),
+        ("pause", 1, 1, "Paused: resume forget-secrets forget-all"),
+        ("forget-all", 1, 1, "Paused: resume forget-secrets forget-all"),
+        ("let-go", 1, 0, "Paused: resume forget-secrets forget-all"),
+        ("resume", 1, 0, "What pause forget-secrets forget-all"),
+        ("forget-secrets", 1, 0, "What pause forget-all"),
+        ("forget-all", 0, 0, "What pause forget-all"),
+    ] {
+        act(kelp, action);
+        let items = scan();
+        let about = items[0].about.as_ref().and_then(|about| about.split(' ').next());
+        let offers = command.actions(&items[0]).into_iter().map(|one| one.id);
+        let have = about.map(str::to_string).into_iter().chain(offers).collect::<Vec<_>>();
+        let keeps = items.iter().filter(|item| item.is(flag::KEPT)).count();
+        assert_eq!((items.len() - 1, keeps, &*have.join(" ")), (count, kept, shelf), "{action}");
+    }
+    // An old one goes without a new copy.
+    let old = json!({ "id": "a", "at": 1, "body": { "text": "an anchor" } });
+    let old = json!({ "clips": [old], "seen": world.now() }).to_string();
+    world.write(Place::User, "clipboard/clips.json", &old).expect("written");
+    assert!(scan().len() == 1 && traces(folder, &["anchor"]).is_empty());
+    fs::write(folder.join("x.txt"), "a lantern").expect("written");
+    command.configure(&Value::Null).expect("valid");
+    assert!(!folder.join("x.txt").exists(), "off is the start, and nothing is kept");
+}
+
+/// What it is, and the other ways to paste it.
+// spec: docs/specs/clipboard.md#6
+#[test]
+fn a_text_says_what_it_is() {
+    for (text, want) in [
+        ("https://a.example/x?utm_id=1&page=2&si=9#top", "link|https://a.example/x?page=2#top"),
+        ("https://a.example/x?q=a%20b", "link|[a.example](https://a.example/x?q=a%20b)"),
+        ("see https://a.example", "text"),
+        ("#f80", "color|#ff8800|rgb(255, 136, 0)|hsl(32, 100%, 50%)"),
+        (
+            "hsl(32deg 100% 50% / 50%)",
+            "color|#ff880080|rgba(255, 136, 0, 0.5)|hsla(32, 100%, 50%, 0.5)",
+        ),
+        ("#1234", "text"),
+        ("#ééé", "text"),
+        ("{\"a\":1}", "json|{\n  \"a\": 1\n}"),
+        ("{tide}", "text"),
+        ("~/code/tidepool", "path"),
+        ("// a remark", "code"),
+        ("ada@a.example", "mail"),
+        ("git@github.com:ferry/tide.git", "text"),
+        ("High tide.\nBring boots. ", "text|High tide. Bring boots.|High tide.\nBring boots."),
+    ] {
+        let what = What::of(text);
+        let ways = what.ways(text).into_iter().map(|(_, _, way)| way);
+        let have = [what.word().to_string()].into_iter().chain(ways).collect::<Vec<_>>().join("|");
+        assert!(have == want || what.word() == "link" && have.contains(&want[5..]), "{have}");
+    }
+    let repo = |path: &str| what::repo(&format!("https://github.com/{path}").parse().ok()?);
+    assert_eq!(repo("ferry/tide.git/pull/7").as_deref(), Some("https://github.com/ferry/tide"));
+    assert_eq!(repo("ferry").or(repo("settings/keys")), None);
+    // macOS can read the picture of a color.
+    let folder = tempfile::tempdir().expect("a folder");
+    let file = swatch::save(folder.path(), [255, 136, 0, 255]).expect("saved");
+    let data = objc2_foundation::NSData::with_bytes(&fs::read(file).expect("a file"));
+    let empty = objc2_app_kit::NSBitmapImageRep::alloc();
+    let picture = objc2_app_kit::NSBitmapImageRep::initWithData(empty, &data).expect("a picture");
+    assert_eq!((picture.pixelsWide(), picture.pixelsHigh()), (160, 160));
 }
