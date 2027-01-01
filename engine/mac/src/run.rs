@@ -455,7 +455,8 @@ mod tests {
         output_for("/bin/sh", &["-c", script], folder, &Cancel::default(), patience)
     }
 
-    // spec: docs/specs/clipboard.md#9, checkouts.md#10
+    // spec: docs/specs/clipboard.md#9
+    // spec: docs/specs/checkouts.md#10
     #[test]
     fn a_program_gives_all_of_its_output_or_says_why_not() {
         let desk = Desk::new();
