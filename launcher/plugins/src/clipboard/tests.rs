@@ -170,6 +170,8 @@ fn what_goes_is_gone_from_every_file_for_every_program() {
     let names = all.iter().map(|item| item.name.as_str()).collect::<Vec<_>>();
     assert_eq!(names, ["#12ab34", "Picture 9 × 9", link, "pw hunter2lantern"]);
     assert!(!all[2].site.as_ref().expect("a website").trusted, "it asks first");
+    let swatch = traces(folder, &["12ab34ff.png"]).pop().expect("a picture of the color");
+    assert_eq!(all[0].icon, Some(Icon::File(swatch.display().to_string())));
     for (at, action, want) in [
         (1, "copy", "Picture("),
         (0, "as:rgb", "Text(\"rgb(18, 171, 52)\"), paste: true"),
