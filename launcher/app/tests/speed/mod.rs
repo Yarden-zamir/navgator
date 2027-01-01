@@ -1,12 +1,16 @@
 //! How long the user waits, with 5,000 items. Build it with `--release`.
 
-use crate::{demo, Ui};
+use crate::{
+    walks,
+    world::{self, Kind},
+    Ui,
+};
 use gpui::{point, px, size, Context, ScrollDelta, ScrollEvent};
 use navgator_core::{
     host::Host,
-    list::{Ask, View},
+    list::{complete, Ask, Row, View},
 };
-use navgator_panel::shell::{Overlay, Page, Section};
+use navgator_panel::shell::{Page, Section};
 use std::{
     cell::Cell,
     rc::Rc,
@@ -25,90 +29,12 @@ pub fn report(what: &str, mut times: Vec<Duration>) {
     println!("{what}: median {half:.2} ms, p95 {most:.2} ms");
 }
 
-/// The host with the real files, once its lists are complete or so many seconds
-/// went by.
-fn real_host(most: u64) -> Arc<Host> {
-    let start = Instant::now();
-    let host = navgator_plugins::start(Arc::new(navgator_plugins::mac()));
-    println!("start: {:.1} ms", start.elapsed().as_secs_f32() * 1e3);
-    let loading = || host.catalog().sources.iter().any(|one| one.loading);
-    while loading() && start.elapsed().as_secs() < most {
-        std::thread::sleep(Duration::from_millis(5));
+pub fn run() {
+    if std::env::var_os("NAVGATOR_REAL").is_some() {
+        return wake();
     }
-    println!("lists after {:.2} s", start.elapsed().as_secs_f32());
-    host
-}
-
-/// Counts how often the list asked for a frame.
-fn frames(ui: &mut Ui) -> Rc<Cell<usize>> {
-    let frames = Rc::new(Cell::new(0));
-    let list = ui.with(|shell, _, _| shell.list.clone());
-    let count = Rc::clone(&frames);
-    ui.cx.update(|cx| {
-        cx.observe(&list, move |_, _| count.set(count.get() + 1)).detach();
-    });
-    frames
-}
-
-/// One key, until its frame is ready for the GPU. The key itself has to bring
-/// that frame: a window that changed draws before the call returns.
-fn key(ui: &mut Ui, frames: &Cell<usize>, key: &str) -> Duration {
-    let before = frames.get();
-    let start = Instant::now();
-    ui.panel.cx.simulate_keystrokes(ui.panel.window, key);
-    let took = start.elapsed();
-    assert!(frames.get() > before, "{key} changed nothing on the screen");
-    took
-}
-
-fn until_drawn(ui: &mut Ui, work: impl FnOnce(&mut Ui)) -> Duration {
-    let start = Instant::now();
-    work(ui);
-    ui.cx.run_until_parked();
-    start.elapsed()
-}
-
-fn open(ui: &mut Ui, section: Section) {
-    ui.with(|shell, window, cx| shell.open_settings(section, window, cx));
-}
-
-/// The same with the real host, once its lists are complete or 40 s went by.
-pub fn real() {
-    // The settings are about what is there, which the cache brings.
-    let host = real_host(if only_settings() { 10 } else { 40 });
-    if only_settings() {
-        let page = size(px(1728.), px(1080.));
-        return walk_settings(&mut Ui::on(host, demo::Handle::default(), page));
-    }
-    for one in &host.catalog().sources {
-        println!("{}: {} items, problem: {}", one.source, one.items, one.problem.is_some());
-    }
-    let mut ui = Ui::on(Arc::clone(&host), demo::Handle::default(), size(px(1728.), px(1080.)));
-    ui.picture("start");
-    ui.text("nav");
-    std::thread::sleep(Duration::from_millis(300));
-    ui.settle();
-    ui.picture("search");
-    ui.keys("cmd-k");
-    ui.picture("actions");
-    ui.keys("escape");
-    let mut opened = Vec::new();
-    for section in Section::ALL {
-        opened.push(until_drawn(&mut ui, |ui| open(ui, section)));
-        // The plugins look around in the background.
-        std::thread::sleep(Duration::from_millis(900));
-        ui.settle();
-        ui.picture(&format!("settings-{}", section.title().to_lowercase()));
-    }
-    report("a section of the settings", opened);
-    walk_settings(&mut ui);
-    drop(ui);
-    measure(host);
-}
-
-/// `NAVGATOR_SPEED=settings` leaves out the list.
-fn only_settings() -> bool {
-    std::env::var("NAVGATOR_SPEED").is_ok_and(|what| what == "settings")
+    walks::speed();
+    measure();
 }
 
 unsafe extern "C" {
@@ -124,31 +50,28 @@ fn worked() -> Duration {
 
 /// What the user waits, and what of it is work.
 fn both(what: &str, count: usize, mut step: impl FnMut(usize)) {
-    let mut times = (0..count).map(|at| {
+    let times = (0..count).map(|at| {
         let (start, before) = (Instant::now(), worked());
         step(at);
         (worked().checked_sub(before).unwrap_or_default(), start.elapsed())
     });
-    let (mut work, mut wait): (Vec<_>, Vec<_>) = times.by_ref().unzip();
-    println!(
-        "{what}: work {:.2}, most {:.2} | wait {:.2}, p95 {:.2} ms",
-        within(&mut work, 0.5),
-        within(&mut work, 1.),
-        within(&mut wait, 0.5),
-        within(&mut wait, 0.95),
-    );
+    let (mut work, mut wait): (Vec<_>, Vec<_>) = times.unzip();
+    let [half, most] = [0.5, 1.].map(|share| within(&mut work, share));
+    let [usual, rare] = [0.5, 0.95].map(|share| within(&mut wait, share));
+    println!("{what}: work {half:.2}, most {most:.2} | wait {usual:.2}, p95 {rare:.2} ms");
 }
 
 /// Every step in the settings: open, walk, scroll and search them.
-fn walk_settings(ui: &mut Ui) {
-    fn page<R>(ui: &mut Ui, work: impl FnOnce(&mut Page, &mut Context<Page>) -> R) -> R {
-        ui.with(|shell, _, cx| match &shell.overlay {
-            Some(Overlay::Settings(page)) => page.update(cx, work),
-            _ => panic!("the settings are open"),
-        })
-    }
+fn settings(ui: &mut Ui) {
+    let page = |ui: &mut Ui, work: fn(&mut Page, &mut Context<Page>)| {
+        let page = ui.page().expect("the settings are open");
+        ui.cx.update(|cx| page.update(cx, work));
+    };
+    let parts = |ui: &mut Ui| ui.settings(|page, _| page.parts.len());
     let press = |ui: &mut Ui, keys: &str| ui.panel.cx.simulate_keystrokes(ui.panel.window, keys);
-    ui.keys("escape");
+    let open = |ui: &mut Ui, section: Section| {
+        ui.with(|shell, window, cx| shell.open_settings(section, window, cx));
+    };
     for section in Section::ALL {
         both(&format!("{}, for the first time", section.title()), 1, |_| open(ui, section));
     }
@@ -159,22 +82,16 @@ fn walk_settings(ui: &mut Ui) {
     for section in Section::ALL {
         open(ui, section);
         ui.settle();
-        let rows = page(ui, |page, _| page.parts.len());
-        let name = format!("{}, {rows} parts", section.title());
+        let name = format!("{}, {} parts", section.title(), parts(ui));
         both(&format!("{name}, read"), 20, |_| page(ui, Page::refresh));
-        both(&format!("{name}, news of a plugin"), 5, |_| {
-            page(ui, |page, cx| page.news(true, cx));
-        });
+        both(&format!("{name}, news of a plugin"), 5, |_| page(ui, |page, cx| page.news(true, cx)));
         std::thread::sleep(Duration::from_millis(500));
         ui.settle();
         both(&format!("{name}, a step"), 40, |at| press(ui, if at < 30 { "down" } else { "up" }));
         both(&format!("{name}, scroll"), 40, |at| {
-            let by = if at < 25 { -60. } else { 60. };
-            let event = ScrollEvent {
-                position: point(px(1300.), px(500.)),
-                delta: ScrollDelta::Pixels(point(px(0.), px(by))),
-                ..Default::default()
-            };
+            let delta = ScrollDelta::Pixels(point(px(0.), px(if at < 25 { -60. } else { 60. })));
+            let position = point(px(1300.), px(500.));
+            let event = ScrollEvent { position, delta, ..Default::default() };
             ui.panel.cx.simulate_event(ui.panel.window, event);
         });
     }
@@ -189,35 +106,47 @@ fn walk_settings(ui: &mut Ui) {
     both("to the next section", 45, |_| press(ui, "tab"));
     for letter in ["o", "p", "e", "n"] {
         both(&format!("the letter {letter}"), 1, |_| press(ui, letter));
-        let rows = page(ui, |page, _| page.parts.len());
-        both(&format!("{rows} parts found, a step"), 10, |_| press(ui, "down"));
-        both(&format!("{rows} parts found, read"), 5, |_| page(ui, Page::refresh));
+        let found = parts(ui);
+        both(&format!("{found} parts found, a step"), 10, |_| press(ui, "down"));
+        both(&format!("{found} parts found, read"), 5, |_| page(ui, Page::refresh));
     }
     both("a letter less", 4, |_| press(ui, "backspace"));
     ui.keys("escape");
 }
 
+/// The panel comes, until its frame is ready for the GPU.
+fn show(ui: &mut Ui) -> Duration {
+    let start = Instant::now();
+    ui.with(|shell, window, cx| {
+        shell.show(window, cx);
+        window.refresh();
+    });
+    start.elapsed()
+}
+
 /// The first letters after the panel opens, as a person types them, while the
 /// real sources look again. `NAVGATOR_HOME` has a copy of real lists.
-pub fn wake() {
-    let host = real_host(25);
-    println!("{} items", host.catalog().entries.len());
-    let mut ui = Ui::on(Arc::clone(&host), demo::Handle::default(), size(px(1728.), px(1080.)));
-    let (mut shown, mut letters, mut between) = (Vec::new(), Vec::new(), Vec::new());
+fn wake() {
+    assert!(std::env::var_os("NAVGATOR_HOME").is_some(), "set NAVGATOR_HOME to a temp folder");
+    let (start, host) =
+        (Instant::now(), navgator_plugins::start(Arc::new(navgator_plugins::mac())));
+    while host.catalog().sources.iter().any(|one| one.loading) && start.elapsed().as_secs() < 25 {
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    let page = size(px(1728.), px(1080.));
+    let mut ui = Ui::on(host, world::Handle::default(), Kind::Demo, "", page);
+    let word = ["n", "a", "v", "g", "a", "t"];
+    let (mut shown, mut letters) = (Vec::new(), [const { Vec::new() }; 6]);
+    let mut between = Vec::new();
     for _ in 0..12 {
-        ui.with(|shell, window, cx| shell.dismiss(true, window, cx));
-        ui.settle();
+        ui.keys("hide:reset");
         std::thread::sleep(Duration::from_millis(1_200));
-        let begin = Instant::now();
-        ui.with(|shell, window, cx| {
-            shell.show(window, cx);
-            window.refresh();
-        });
-        shown.push(begin.elapsed());
-        for letter in ["n", "a", "v", "g", "a", "t"] {
+        // What it still has to do then is in the time of the first letter.
+        shown.push(show(&mut ui));
+        for (letter, times) in word.iter().zip(&mut letters) {
             let begin = Instant::now();
             ui.panel.cx.simulate_keystrokes(ui.panel.window, letter);
-            letters.push(begin.elapsed());
+            times.push(begin.elapsed());
             // What else the main thread does until the next letter: each turn of
             // it holds up a letter that comes meanwhile.
             let next = Instant::now() + Duration::from_millis(90);
@@ -225,114 +154,115 @@ pub fn wake() {
                 let begin = Instant::now();
                 ui.cx.advance_clock(Duration::from_millis(5));
                 ui.cx.run_until_parked();
-                let took = begin.elapsed();
-                if took > Duration::from_millis(1) {
-                    between.push(took);
+                if begin.elapsed() > Duration::from_millis(1) {
+                    between.push(begin.elapsed());
                 }
                 std::thread::sleep(Duration::from_millis(2));
             }
         }
     }
-    for (at, letter) in ["n", "a", "v", "g", "a", "t"].iter().enumerate() {
-        let one = letters.iter().skip(at).step_by(6).copied().collect();
-        report(&format!("letter {} ({letter})", at + 1), one);
-    }
-    parts(&host);
+    parts(&ui.host);
     println!("{} other turns of the main thread over 1 ms", between.len());
-    for (what, all) in [("show", &shown), ("letter", &letters), ("between", &between)] {
+    for (what, all) in [("show", &shown), ("letter", &letters.concat()), ("between", &between)] {
         let worst = all.iter().max().map_or(0., |one| one.as_secs_f32() * 1e3);
         println!("{what}: worst {worst:.1} ms");
     }
     report("show the panel", shown);
-    report("one of the first letters", letters);
-    report("a turn between two letters", between);
+    report("one of the first letters", letters.concat());
+    if !between.is_empty() {
+        report("a turn between two letters", between);
+    }
+    for ((at, letter), times) in (1..).zip(word).zip(letters) {
+        report(&format!("letter {at} ({letter})"), times);
+    }
 }
 
 /// What one letter is made of, each part alone.
 fn parts(host: &Arc<Host>) {
-    let catalog = host.catalog();
-    let now = host.world().now();
-    let time = |work: &dyn Fn()| {
-        let one = || {
+    let (catalog, now) = (host.catalog(), host.world().now());
+    let time = |what: &str, work: &dyn Fn()| {
+        let one = |_| {
             let start = Instant::now();
             work();
             start.elapsed()
         };
-        (0..15).map(|_| one()).collect::<Vec<_>>()
+        report(&format!("  {what}"), (0..15).map(one).collect());
     };
     for text in ["", "n", "na", "nav", "navgat"] {
         let ask = Ask { text: text.to_string(), now, ..Ask::default() };
-        report(&format!("  rank {text:?}"), time(&|| drop(View::of(&catalog, &ask))));
-        let complete = || drop(navgator_core::list::complete(&catalog, text, text.len()));
-        report(&format!("  complete {text:?}"), time(&complete));
+        time(&format!("rank {text:?}"), &|| drop(View::of(&catalog, &ask)));
+        time(&format!("complete {text:?}"), &|| drop(complete(&catalog, text, text.len())));
         let view = View::of(&catalog, &ask);
-        let item = view.rows.iter().find_map(|row| match row {
-            navgator_core::list::Row::Item(row) => Some(&catalog.entries[row.entry].item),
+        let first = view.rows.iter().find_map(|row| match row {
+            Row::Item(row) => Some(&catalog.entries[row.entry].item),
             _ => None,
         });
-        if let Some(item) = item {
-            report(&format!("  actions of {}", item.kind), time(&|| drop(host.actions(item))));
-            report("  tabs", time(&|| drop(host.tabs(item))));
-            report("  learn", time(&|| host.learn(item)));
-        }
+        let Some(item) = first else { continue };
+        time(&format!("actions of {}", item.kind), &|| drop(host.actions(item)));
+        time("tabs", &|| drop(host.tabs(item)));
+        time("learn", &|| host.learn(item));
     }
-    let copy = || drop(std::hint::black_box((*catalog).clone()));
-    report("  a copy of the catalog", time(&copy));
+    time("a copy of the catalog", &|| drop(std::hint::black_box((*catalog).clone())));
 }
 
-pub fn measure(host: Arc<Host>) {
-    let mut ui = Ui::on(host, demo::Handle::default(), size(px(1728.), px(1080.)));
-    if only_settings() {
-        return walk_settings(&mut ui);
-    }
-    let frames = frames(&mut ui);
-    let [mut typed, mut moved, mut shown, mut settings] = [const { Vec::new() }; 4];
-    for section in Section::ALL.into_iter().cycle().take(45) {
-        settings.push(until_drawn(&mut ui, |ui| open(ui, section)));
-    }
-    walk_settings(&mut ui);
+fn measure() {
+    let config = "[[sources]]\nplugin = \"many\"\n";
+    let mut ui = Ui::open(Kind::Many(5_000), config, size(px(1728.), px(1080.)));
+    let sections = Section::ALL.into_iter().cycle().take(45);
+    let opened = sections.map(|section| {
+        let start = Instant::now();
+        ui.with(|shell, window, cx| shell.open_settings(section, window, cx));
+        ui.cx.run_until_parked();
+        start.elapsed()
+    });
+    let opened = opened.collect();
+    ui.keys("escape");
+    settings(&mut ui);
+    // One key, until its frame is ready for the GPU. The key itself has to bring
+    // that frame: a window that changed draws before the call returns.
+    let (frames, list) = (Rc::new(Cell::new(0)), ui.with(|shell, _, _| shell.list.clone()));
+    let count = Rc::clone(&frames);
+    ui.cx.update(|cx| cx.observe(&list, move |_, _| count.set(count.get() + 1)).detach());
+    let key = |ui: &mut Ui, key: &str| {
+        let (before, start) = (frames.get(), Instant::now());
+        ui.panel.cx.simulate_keystrokes(ui.panel.window, key);
+        let took = start.elapsed();
+        assert!(frames.get() > before, "{key} changed nothing on the screen");
+        took
+    };
+    let (mut typed, mut moved, mut shown) = (Vec::new(), Vec::new(), Vec::new());
     for _ in 0..20 {
-        for letter in ["t", "i", "d", "e", "space", "l", "a"] {
-            typed.push(key(&mut ui, &frames, letter));
-        }
+        typed.extend(["t", "i", "d", "e", "space", "l", "a"].map(|letter| key(&mut ui, letter)));
         ui.keys("cmd-a backspace");
-        for _ in 0..10 {
-            moved.push(key(&mut ui, &frames, "down"));
-        }
-        ui.with(|shell, window, cx| shell.dismiss(true, window, cx));
-        ui.settle();
-        shown.push(until_drawn(&mut ui, |ui| {
-            ui.with(|shell, window, cx| {
-                shell.show(window, cx);
-                window.refresh();
-            });
-        }));
+        moved.extend([(); 10].map(|()| key(&mut ui, "down")));
+        ui.keys("hide:reset");
+        let start = Instant::now();
+        show(&mut ui);
+        ui.cx.run_until_parked();
+        shown.push(start.elapsed());
         ui.settle();
     }
     // What comes after the wait for a held modifier.
-    let mut held = Vec::new();
-    for _ in 0..40 {
-        for mods in [Some(navgator_core::command::Mods { cmd: true, ..Default::default() }), None] {
-            held.push(until_drawn(&mut ui, |ui| {
-                ui.with(|_, _, cx| navgator_panel::ui::Ui::change(cx, |ui| ui.held = mods));
-            }));
-        }
-    }
-    report("show or hide the keys", held);
+    let held = (0..80).map(|at| {
+        let mods = navgator_core::command::Mods { cmd: true, ..Default::default() };
+        let (held, start) = ((at % 2 == 0).then_some(mods), Instant::now());
+        ui.with(|_, _, cx| navgator_panel::ui::Ui::change(cx, |ui| ui.held = held));
+        ui.cx.run_until_parked();
+        start.elapsed()
+    });
+    report("show or hide the keys", held.collect());
     // The same letters without the app: what the ranking takes of them.
     let (catalog, now) = (ui.host.catalog(), ui.host.world().now());
-    let mut ranked = Vec::new();
-    for _ in 0..20 {
-        for text in ["t", "ti", "tid", "tide", "tide ", "tide l", "tide la"] {
-            let ask = Ask { text: text.to_string(), now, ..Ask::default() };
-            let start = Instant::now();
-            std::hint::black_box(View::of(&catalog, &ask));
-            ranked.push(start.elapsed());
-        }
-    }
-    report("ranking of a letter", ranked);
+    let texts = ["t", "ti", "tid", "tide", "tide ", "tide l", "tide la"].into_iter().cycle();
+    let ranked = texts.take(140).map(|text| {
+        let ask = Ask { text: text.to_string(), now, ..Ask::default() };
+        let start = Instant::now();
+        std::hint::black_box(View::of(&catalog, &ask));
+        start.elapsed()
+    });
+    report("ranking of a letter", ranked.collect());
     report("a letter in the search", typed);
     report("a step in the list", moved);
     report("show the panel", shown);
-    report("a section of the settings", settings);
+    report("a section of the settings", opened);
 }

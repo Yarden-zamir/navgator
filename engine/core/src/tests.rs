@@ -189,7 +189,7 @@ fn search_a_repo_fold_it_and_go_to_the_next_one() {
     assert!(matches!(&view.rows[0], Row::Item(row) if row.hits[0] == (0..8)));
     assert_eq!((view.next_sibling(0), view.prev_sibling(5)), (Some(5), Some(0)));
     assert_eq!((view.parent_row(2), view.parent_row(0)), (Some(0), None));
-    let fold = |ask: &mut Ask| drop(ask.open.insert(ItemId::new("tidepool"), false));
+    let fold = |ask: &mut Ask| ask.open = [(ItemId::new("tidepool"), false)].into();
     let folded = "tidepool+(moon-phase)[From elsewhere], tidepool-docs";
     assert_eq!(see(&all, "tidepool", fold), folded);
 }

@@ -7,14 +7,14 @@ use gpui::{
     WindowOptions,
 };
 use navgator_core::command::Keymap;
-use navgator_panel::platform::site::{reserve_keys, shield, SiteEvent, Sites, State};
-use objc2::{msg_send, rc::Retained, runtime::AnyObject, MainThreadMarker, MainThreadOnly};
+use navgator_panel::platform::site::{reserve_keys, SiteEvent, Sites, State};
+use objc2::{msg_send, rc::Retained, runtime::AnyObject, MainThreadMarker};
 use objc2_app_kit::{
     NSApplication, NSApplicationActivationPolicy, NSEvent, NSEventModifierFlags, NSEventType,
     NSView, NSWindow,
 };
-use objc2_foundation::{NSDate, NSPoint, NSRect, NSRunLoop, NSSize, NSString, NSURL};
-use objc2_web_kit::{WKWebView, WKWebViewConfiguration};
+use objc2_foundation::{NSDate, NSPoint, NSRunLoop, NSString, NSURL};
+use objc2_web_kit::WKWebView;
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 use std::{
     cell::RefCell,
@@ -319,6 +319,9 @@ fn page(path: &str) -> (&'static str, &'static str, &'static str) {
             onkeydown = e => { seen.push((e.metaKey ? 'cmd-' : '') + e.key); tell() };
             oninput = tell; onfocus = () => i.focus(); i.focus(); tell()</script>"
         }
+        "/own" => {
+            "<title>x</title><script>fetch('/own').then(() => document.title = 'reached')</script>"
+        }
         "/link" => {
             "<title>link</title><body style='margin:0'>
             <a target=_blank href=https://a.example/ style='display:block;height:300px'>a</a>
@@ -502,50 +505,46 @@ fn the_pool_keeps_what_is_on_the_screen(bench: &mut Bench, server: &Server) {
     bench.update(|sites, _| sites.hide());
 }
 
-/// A public page, without the network: WebKit takes the text and the address.
-fn a_public_page_cannot_ask_this_mac(bench: &mut Bench, server: &Server, cache: &Path) {
-    let main = MainThreadMarker::new().expect("the main thread");
-    let rules = Rc::new(RefCell::new(None));
-    let put = Rc::clone(&rules);
-    shield::compile(&cache.join("shield"), main, move |rules| {
-        *put.borrow_mut() = Some(rules.expect("the rules are valid"));
-    });
-    bench.until("rules", |_| rules.borrow().is_some());
-    // Without the rules, only this Mac answers.
-    let hosts = ["127.0.0.1", "localhost", "[::1]", "10.0.0.1", "router"].map(|host| (host, true));
-    for (host, guarded) in [("127.0.0.1", false)].into_iter().chain(hosts) {
+/// The web view of the page that shows.
+fn web_view(view: &NSView) -> Option<Retained<WKWebView>> {
+    view.subviews().iter().find_map(|view| match view.downcast::<WKWebView>() {
+        Ok(web) => Some(web),
+        Err(view) => web_view(&view),
+    })
+}
+
+/// A page of the user's own server may ask it. Then the same view goes on to a
+/// public page, without the network: WebKit takes its text and its address.
+// spec: docs/specs/strangers.md#2
+fn a_public_page_cannot_ask_this_mac(bench: &mut Bench, server: &Server) {
+    let own = server.at("/own");
+    bench.open_site(&own);
+    bench.until_title(&own, "reached");
+    let content = bench.native().contentView().expect("a content view");
+    let web = web_view(&content).expect("the page shows");
+    // The first one is this server. Only when it is safe do the others get asked.
+    let hosts = ["127.0.0.1", "localhost", "[::1]", "192.168.1.1", "printer.local", "router"];
+    for host in hosts {
+        let there = format!("http://{host}:{}/own", server.port);
         let html = format!(
-            "<title>wait</title><script>const s = performance.now();
-                fetch('http://{host}:{}/asked', {{mode: 'no-cors'}})
-                .then(() => document.title = 'reached',
-                      () => document.title = performance.now() - s < 2000 ? 'blocked' : 'late')
-                </script>",
-            server.port
+            "<title>wait</title><iframe src='{there}'></iframe><script>
+                const s = performance.now();
+                fetch('{there}', {{mode: 'no-cors'}}).then(() => 'reached',
+                    () => performance.now() - s < 2000 ? 'blocked' : 'late').then(went => {{
+                        setTimeout(() => location = '{there}', 50);
+                        setTimeout(() => document.title = went, 300)
+                    }})</script>"
         );
+        let base = NSURL::URLWithString(&NSString::from_str("http://site.example/"));
         // SAFETY: calls without conditions, on the main thread.
-        let web = unsafe {
-            let config = WKWebViewConfiguration::new(main);
-            if guarded {
-                let rules = rules.borrow();
-                let rules = rules.as_ref().expect("the rules");
-                config.userContentController().addContentRuleList(rules);
-            }
-            let frame = NSRect::new(NSPoint::new(0., 0.), NSSize::new(300., 300.));
-            let web =
-                WKWebView::initWithFrame_configuration(WKWebView::alloc(main), frame, &config);
-            let base = NSURL::URLWithString(&NSString::from_str("http://site.example/"));
-            web.loadHTMLString_baseURL(&NSString::from_str(&html), base.as_deref());
-            web
-        };
-        // SAFETY: a getter without conditions.
-        let title = || unsafe { web.title() }.map(|title| title.to_string());
-        bench.until("answer of the page", |_| {
-            title().is_some_and(|title| !title.is_empty() && title != "wait")
-        });
-        let wanted = if guarded { "blocked" } else { "reached" };
-        assert_eq!(title().as_deref(), Some(wanted), "{host}");
+        let title = || unsafe { web.title() }.map(|title| title.to_string()).unwrap_or_default();
+        // SAFETY: as above.
+        unsafe { web.loadHTMLString_baseURL(&NSString::from_str(&html), base.as_deref()) };
+        bench.until("public page", |_| title() == "wait");
+        bench.until("answer of the page", |_| title() != "wait");
+        assert_eq!(title(), "blocked", "{host}");
+        assert_eq!(server.calls("/own"), 2, "its own page, and what that one asked");
     }
-    assert_eq!(server.calls("/asked"), 1, "only the page without rules");
 }
 
 fn main() {
@@ -575,9 +574,7 @@ fn main() {
     run("tricks", &|b| a_page_cannot_do_things_by_itself(b, &server));
     run("click", &|b| a_click_opens_the_browser(b, &server));
     run("pool", &|b| the_pool_keeps_what_is_on_the_screen(b, &server));
-    run("shield", &|b| {
-        a_public_page_cannot_ask_this_mac(b, &server, cache.path());
-    });
+    run("shield", &|b| a_public_page_cannot_ask_this_mac(b, &server));
     drop(cache);
     // Web views that live until the end must not outlast the window.
     std::process::exit(0);
