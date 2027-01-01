@@ -128,7 +128,11 @@ impl Page {
 
     /// One step back. `false` when there is none, so the page can close.
     fn back(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
-        if self.searches() {
+        if let Some(row) = self.came_from.take() {
+            self.open(Section::Plugins, window, cx);
+            self.select(&row, cx);
+            return true;
+        } else if self.searches() {
             self.clear_search(window, cx);
             self.problem = None;
         } else if self.pressed.is_some() {

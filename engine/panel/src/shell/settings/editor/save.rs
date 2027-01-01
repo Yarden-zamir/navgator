@@ -190,6 +190,7 @@ impl Editor {
         let (plans, old) = self.edit.form(&self.host, false);
         let (active, scroll) = (self.fields.active, self.fields.scroll.clone());
         self.fields = Fields::new(plans, &old, scroll, window, cx);
+        self.add_keys(window, cx);
         self.fields.all_saved(cx);
         self.fields.active = active;
         self.known = old;

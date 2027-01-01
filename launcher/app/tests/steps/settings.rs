@@ -879,6 +879,72 @@ pub fn plugins(_: &mut Ui) {
     assert!(page.edits(), "there is one with this name");
 }
 
+pub fn keys_of_a_plugin(_: &mut Ui) {
+    let more = "\"cmd+h\" = \"horn\"\n\n[shortcuts]\n\"force-click\" = \"in:harbor\"\n\
+                \"alt+h\" = { run = \"harbor:horn\", on = \"boat:x\" }\n\"alt+t\" = \"lang:rust\"\n";
+    let keys = |page: &mut Settings| {
+        page.form(|form| {
+            let all = form.fields.all.iter().filter(|field| field.plan.key.starts_with("#key-"));
+            let all = all.map(|field| format!("{}: {}", field.plan.label, field.plan.hint));
+            all.collect::<Vec<_>>()
+        })
+    };
+    for off in ["", "off = [\"harbor\"]\n"] {
+        let mut page = with(&format!("{off}{CONFIG}{more}"), Section::Plugins);
+        page.go("plugin:harbor", "enter");
+        page.field("#key-0");
+        page.shot(if off.is_empty() { "settings-plugin-keys" } else { "settings-plugin-keys-off" });
+        let wanted = [
+            "⌘H: Sound the horn, in the panel",
+            "⌥H: Sound the horn: boat:x, in every app",
+            "force click: Search in:harbor, in every app",
+            "Add a key…: For an action of this plugin (in [keys])",
+        ];
+        let count = if off.is_empty() { 4 } else { 3 };
+        assert_eq!(keys(&mut page), wanted[..count], "a plugin that is off gets no new key");
+        // Enter leads to the row of the key, where it can change and go.
+        page.keys("enter");
+        assert_eq!(
+            (page.section(), page.selected()),
+            (Section::Keys, "yours:key:action/horn".into())
+        );
+        page.keys("escape");
+        assert_eq!((page.section(), page.selected()), (Section::Plugins, "plugin:harbor".into()));
+        page.open(Section::Keys);
+        page.text("keys harbor");
+        let rows = page.rows();
+        for key in ["key:action/horn", "shortcut:force-click", "shortcut:alt+h"] {
+            assert!(rows.iter().any(|row| row == key), "{key} is not in {rows:?}");
+        }
+        assert!(!rows.iter().any(|row| row == "shortcut:alt+t"), "{rows:?}");
+    }
+    let mut page = at(Section::Plugins);
+    page.go("plugin:harbor", "enter");
+    page.field("#key-0");
+    page.keys("enter");
+    assert_eq!(page.rows(), ["key:action/horn"], "what can get one");
+    page.shot("settings-plugin-add-key");
+    page.keys("enter cmd-h");
+    assert_eq!(page.bound(), ["cmd+h horn", "cmd+j tests"]);
+    page.keys("escape");
+    assert_eq!(page.selected(), "plugin:harbor", "back where it began");
+
+    // Tab goes to each field and round, and each one is in sight.
+    let mut page = sized(CONFIG, 1000., 460.);
+    page.open(Section::Plugins);
+    page.go("plugin:harbor", "enter");
+    let count = page.form(|form| form.fields.all.len());
+    for at in (1..count).chain([0]) {
+        page.keys("tab");
+        assert_eq!(page.form(|form| form.fields.active), at);
+        page.shot(&format!("settings-plugin-tab-{at}"));
+    }
+    page.keys("up");
+    assert_eq!(page.form(|form| form.fields.active), count - 1);
+    page.keys("escape");
+    assert_eq!(page.selected(), "plugin:harbor");
+}
+
 pub fn app(_: &mut Ui) {
     let mut page = at(Section::App);
     page.shot("settings-app");
@@ -1156,9 +1222,9 @@ pub fn by_keyboard(_: &mut Ui) {
     let about = page.form(|form| form.about.clone());
     assert_eq!(about[0], ("Settings", "This plugin has none".to_string()));
     let hints = page.update(|page, _, cx| page.hinted(cx));
-    assert_eq!(hints, [(Command::Back, "Done".into())], "there is nothing to save");
+    assert_eq!(hints[0], (Command::Confirm, "Show it".into()), "only a new key is left to add");
     page.shot("settings-configure-nothing");
-    page.keys("enter");
+    page.keys("escape");
     assert!(!page.edits());
     // The arrows go around, and a letter goes on with the search.
     page.open(Section::Look);

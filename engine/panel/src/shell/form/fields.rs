@@ -440,7 +440,10 @@ impl Fields {
         match self.field().map(|field| &field.plan.shape) {
             _ if self.suggestions.picked.is_some() => Some("Take it"),
             Some(Shape::Keys) => Some("Record a key"),
-            Some(Shape::Press) => Some("Try it"),
+            Some(Shape::Press) if self.field().is_some_and(|one| one.plan.key == "#try") => {
+                Some("Try it")
+            }
+            Some(Shape::Press) => Some("Show it"),
             _ => None,
         }
     }

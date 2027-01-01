@@ -256,6 +256,8 @@ pub const STEPS: &[Step] = &[
     // spec: docs/specs/plugins.md#3
     // spec: docs/specs/settings.md#20
     ("plugins say what they bring and what is wrong", settings::plugins),
+    // spec: docs/specs/settings.md#21
+    ("a plugin shows its keys, on and off", settings::keys_of_a_plugin),
     // spec: docs/specs/list.md#14
     ("Enter adds the first source", settings::first_source),
     // spec: docs/specs/user-data.md#1

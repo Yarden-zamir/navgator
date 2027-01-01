@@ -13,6 +13,8 @@ const FAR: i32 = 5;
 const WHEN: &str = "As in the search box, such as lang:rust or has:package.json. Empty means all.";
 /// The keys of an action are in another part of the config.
 const KEYS: &str = "#keys";
+/// Runs an action as it is in the form.
+pub(super) const TRY: &str = "#try";
 /// Which of two things an entry does. The form asks; the config shows it by the
 /// key that is there.
 const DOES: &str = "#does";
@@ -70,7 +72,7 @@ fn action_plans(tries: bool) -> Vec<Plan> {
             .hint("Higher comes first. Without it, yours come first in the order of this list."),
     ];
     if tries {
-        plans.push(Plan::new("#try", "Try it", Shape::Press).hint("On the selected item, unsaved"));
+        plans.push(Plan::new(TRY, "Try it", Shape::Press).hint("On the selected item, unsaved"));
     }
     plans
 }

@@ -316,6 +316,12 @@ impl Host {
         (0..all.len()).map(move |at| all[at].0.clone())
     }
 
+    /// The id and the name of each, without the rest of its description.
+    pub fn plugin_names(&self) -> Vec<(String, String)> {
+        let all = self.every_plugin();
+        all.iter().map(|(info, _)| (info.id.clone(), info.name.clone())).collect()
+    }
+
     /// Whether the plugin with this id wants nothing of its items on the disk.
     fn is_private_plugin(&self, id: &str) -> bool {
         self.every_plugin().iter().any(|(info, _)| info.private && info.id == id)

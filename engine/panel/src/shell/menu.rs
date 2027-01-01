@@ -468,7 +468,10 @@ impl Shell {
                 }
             }
             // An action leads nowhere else.
-            EditorEvent::Focus | EditorEvent::Tell(_) | EditorEvent::Sources => {}
+            EditorEvent::Focus
+            | EditorEvent::Tell(_)
+            | EditorEvent::Sources
+            | EditorEvent::Keys(_) => {}
         }
         self.apply_focus(window, cx);
         cx.notify();

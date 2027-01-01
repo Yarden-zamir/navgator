@@ -7,9 +7,11 @@ mod find;
 mod forms;
 mod save;
 
+use forms::TRY;
 pub(super) use save::remove;
 
 use super::{
+    keymap::PluginKey,
     keys::{command_at, Took},
     known::AllBrings,
     trial::Trial,
@@ -20,7 +22,7 @@ use crate::{
     shell::form::{
         fields::Fields,
         filled::Filled,
-        plan::Shape,
+        plan::{Plan, Shape},
         recorder::{self, Ask, Heard},
     },
 };
@@ -43,6 +45,9 @@ use std::{
     collections::{BTreeMap, BTreeSet},
     sync::Arc,
 };
+
+/// Starts the name of the row for a key of a plugin.
+const KEY: &str = "#key-";
 
 /// What the form is for.
 #[derive(Clone, Debug, PartialEq)]
@@ -121,6 +126,16 @@ pub enum EditorEvent {
     Tell(SettingsEvent),
     /// Show where the items come from.
     Sources,
+    Keys(ShowKeys),
+}
+
+/// What of the keys page to show.
+#[derive(Clone, Debug, PartialEq)]
+pub enum ShowKeys {
+    /// This row.
+    One(String),
+    /// What the plugin with this name has or could have a key for.
+    Of(String),
 }
 
 pub struct Editor {
@@ -139,6 +154,8 @@ pub struct Editor {
     pub about: Vec<(&'static str, String)>,
     /// What the plugins bring, for the names of their actions.
     pub(super) brings: AllBrings,
+    /// The keys of a plugin.
+    pub(super) keys: Vec<PluginKey>,
     pub problem: Option<Problem>,
     pub trial: Option<Trial>,
     /// The list that the answers of the lookup come from.
@@ -188,6 +205,7 @@ impl Editor {
             item,
             about: Vec::new(),
             brings: AllBrings::default(),
+            keys: Vec::new(),
             problem: None,
             trial: None,
             looked: Arc::default(),
@@ -202,6 +220,23 @@ impl Editor {
         };
         editor.ask(true, window, cx);
         editor
+    }
+
+    /// A row for each key of the plugin, and one for another key.
+    pub(super) fn add_keys(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Edit::Plugin(id) = &self.edit else { return };
+        let brings = self.brings.get(id);
+        // While it is off, a new key would do nothing.
+        let acts = brings.is_some_and(|one| !one.actions.is_empty());
+        let keys = self.keys.iter().map(|key| (key.signs.clone(), key.does.clone()));
+        let more = acts.then(|| {
+            ("Add a key…".to_string(), "For an action of this plugin (in [keys])".to_string())
+        });
+        let all = keys.chain(more).collect::<Vec<_>>();
+        for (at, (label, hint)) in all.into_iter().enumerate() {
+            let plan = Plan::new(&format!("{KEY}{at}"), label, Shape::Press).hint(hint);
+            self.fields.add(plan, &Map::new(), None, window, cx);
+        }
     }
 
     /// `None` when something else than a text has the keyboard.
@@ -368,8 +403,18 @@ impl Filled for Editor {
 
     fn press(&mut self, at: usize, _: &mut Window, cx: &mut Context<Self>) {
         match self.fields.asks.take() {
-            _ if self.fields.all[at].plan.shape != Shape::Keys => {
-                self.problem = self.try_it(cx).err();
+            _ if self.fields.all[at].plan.key == TRY => self.problem = self.try_it(cx).err(),
+            _ if self.fields.all[at].plan.shape == Shape::Press => {
+                let Edit::Plugin(id) = &self.edit else { return };
+                let number = self.fields.all[at].plan.key.strip_prefix(KEY);
+                let key = number.and_then(|number| self.keys.get(number.parse::<usize>().ok()?));
+                let show = key.map(|key| ShowKeys::One(key.row.clone())).unwrap_or_else(|| {
+                    let mut all = self.host.plugin_names().into_iter();
+                    let name = all.find(|(have, _)| have == id).map(|(_, name)| name);
+                    ShowKeys::Of(name.unwrap_or_default())
+                });
+                self.write(cx);
+                return cx.emit(EditorEvent::Keys(show));
             }
             Some(Ask::Taken(taken)) => self.add_key(taken.chord, taken.owners),
             Some(Ask::Press) => {}

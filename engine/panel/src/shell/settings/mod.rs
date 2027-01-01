@@ -17,7 +17,7 @@ mod rules;
 mod sources;
 mod trial;
 
-pub use editor::{Edit, Editor, EditorEvent};
+pub use editor::{Edit, Editor, EditorEvent, ShowKeys};
 pub use keys::Took;
 pub use known::{Known, Shared};
 pub use parts::{Control, Part, Row};
@@ -132,6 +132,8 @@ pub struct Page {
     pub picked: Option<SharedString>,
     /// Show only what this key does.
     pressed: Option<Chord>,
+    /// The row whose form led to the keys. Back goes there.
+    pub(super) came_from: Option<SharedString>,
     /// What went wrong, and at which row.
     pub problem: Option<(SharedString, Problem)>,
     known: Shared,
@@ -166,6 +168,7 @@ impl Page {
             InputEvent::Change => {
                 let text = input.read(cx).value().trim().to_lowercase();
                 if text != this.text {
+                    this.came_from = None;
                     this.text = text;
                     this.start_over(cx);
                 }
@@ -193,6 +196,7 @@ impl Page {
             recording: None,
             picked: None,
             pressed: None,
+            came_from: None,
             problem: None,
             known,
             asked: known::Asked::default(),
@@ -231,6 +235,7 @@ impl Page {
     /// Another section, from the top.
     pub fn open(&mut self, section: Section, window: &mut Window, cx: &mut Context<Self>) {
         self.section = section;
+        self.came_from = None;
         self.stop_recording(cx);
         self.clear_search(window, cx);
         self.start_over(cx);
@@ -518,7 +523,14 @@ impl Page {
         let (item, scroll) = (self.item.clone(), self.scroll.clone());
         let editor = cx.new(|cx| Editor::new(host, edit, item, scroll, window, cx));
         let brings = self.brings();
-        editor.update(cx, |editor, _| (editor.about, editor.brings) = (about, brings));
+        let keys = match &editor.read(cx).edit {
+            Edit::Plugin(id) => self.keys_of_plugins().remove(id).unwrap_or_default(),
+            _ => Vec::new(),
+        };
+        editor.update(cx, |editor, cx| {
+            (editor.about, editor.brings, editor.keys) = (about, brings, keys);
+            editor.add_keys(window, cx);
+        });
         cx.subscribe_in(&editor, window, Self::on_editor).detach();
         self.editor = Some(editor);
         self.scroll.scroll_to_item(self.at);
@@ -543,6 +555,7 @@ impl Page {
             EditorEvent::Focus => {}
             EditorEvent::Tell(event) => cx.emit(event.clone()),
             EditorEvent::Sources => self.open(Section::Sources, window, cx),
+            EditorEvent::Keys(show) => self.show_keys(show, window, cx),
         }
         self.focus(window, cx);
     }

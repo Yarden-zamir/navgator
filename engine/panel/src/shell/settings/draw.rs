@@ -409,6 +409,8 @@ impl Page {
             hints.extend((!self.offers().is_empty()).then_some((Command::Actions, "More".into())));
         }
         hints.extend(self.pressed.is_some().then_some((Command::Back, "All keys".into())));
+        let back = self.came_from.is_some();
+        hints.extend(back.then_some((Command::Back, "Back to the plugin".into())));
         hints.push((Command::NextPane, "Next section".into()));
         hints
     }

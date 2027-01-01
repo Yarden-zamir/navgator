@@ -81,7 +81,8 @@ pub fn name_of(host: &Host, brings: &BTreeMap<String, Brings>, bound: &Bound) ->
             let own = config.actions.iter().find(|action| name.fits(user::ID, &action.id));
             let brought = || {
                 let all = brings.iter().flat_map(|(plugin, one)| {
-                    one.actions.iter().map(move |(id, label)| (plugin, id, label))
+                    let all = one.actions.iter().chain(&one.asleep);
+                    all.map(move |(id, label)| (plugin, id, label))
                 });
                 let mut all = all.filter(|(plugin, id, _)| name.fits(plugin, id));
                 all.next().map(|(_, _, label)| label.clone())
