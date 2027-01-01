@@ -244,7 +244,7 @@ fn a_small_look_is_as_good_as_a_full_one() {
                 path.display()
             );
             desk.sh(".", &script);
-            let (put, end) = host.ask(&[path.clone()], None);
+            let (put, end) = host.ask(std::slice::from_ref(&path), None);
             assert_eq!(end, Ok(()));
             assert_eq!(host.items, Host::of(&desk).items, "step {step}: {at}");
             if small && path.exists() {
