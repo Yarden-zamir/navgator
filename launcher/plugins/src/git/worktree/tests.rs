@@ -273,7 +273,7 @@ fn only_a_worktree_that_is_lost_for_sure_is_forgotten() {
     let path = desk.clone_of("acorn/tidepool");
     desk.sh(&path, "mkdir ../disk; for name in disk/far locked lost bad shut taken; do
             git worktree add -q --detach ../$name; done
-        git worktree lock ../locked; : >.git/worktrees/bad/HEAD
+        git worktree add -q --detach --relative-paths ../near; git worktree lock ../locked; : >.git/worktrees/bad/HEAD
         cd ../disk/far; echo >staged; git add staged; cd ../..; mv disk away; rm -r locked lost bad taken; chmod 0 shut
         git init -q o; cd o; save x; git worktree add -q --detach ../taken");
     let place = |name: &str| {
@@ -285,7 +285,7 @@ fn only_a_worktree_that_is_lost_for_sure_is_forgotten() {
     let fix = place("lost").expect_err("git still knows it").fixes.remove(0);
     assert!(fix.id == "prune" && fix.confirm.is_some_and(|text| text.contains("2 worktrees ")));
     assert_eq!(prune(&repo(&path)).expect("pruned").say, "Forgot 2 worktrees.");
-    assert_eq!(desk.sh(&path, "ls .git/worktrees"), "bad\nfar\nlocked\nshut");
+    assert_eq!(desk.sh(&path, "ls .git/worktrees"), "bad\nfar\nlocked\nnear\nshut");
     desk.sh(&path, "chmod 755 ../shut");
     let bad = path.join(".git/worktrees/bad");
     kept::keep(&repo(&path), &[bad]).expect_err("nobody knows what it was on");
@@ -444,6 +444,10 @@ fn a_branch_follows_its_remote_and_never_at_the_price_of_work_here() {
         assert_eq!(desk.sh(tree, "cat file.txt"), text);
         close();
     }
+    // One that follows another name was only made from it.
+    desk.sh(&path, "git branch -q --track mine origin/main");
+    let (say, made) = open(&path, "mine").expect("a worktree");
+    assert_eq!(say, format!("mine is in {}", paths::show(&made)));
     for (script, says) in [
         ("mv .git away", "does not answer"),
         ("mv away .git; git branch -D feat/reef", "origin has no feat/reef any more"),
@@ -601,11 +605,20 @@ fn a_clone_and_a_bare_repo_can_do_the_same() {
             assert_eq!(desk.sh(made.on_disk().expect("a folder"), "cat file.txt"), text);
         }
 
+        // A branch here with a slash is not one of a remote.
+        let (reef, from) =
+            (tree(&path, "feat/reef"), [("branch", "on-reef"), ("base", "feat/reef")]);
+        desk.sh(&reef, "save mine");
+        usual(&path, &from).expect("a worktree");
+        assert_eq!(desk.sh(tree(&path, "on-reef"), "cat file.txt"), "mine");
+
         // Without a network, from the last known state.
         desk.sh(".", "mv origin away");
         assert_eq!(desk.sh(tree(&path, "offline"), "cat file.txt"), "newer");
-        let problem = open(&path, "#8").expect_err("nobody answers").to_string();
-        assert!(problem.starts_with("Cannot get pull request 8: "), "{problem}");
+        for (branch, what) in [("#8", "pull request 8"), ("origin/nope", "nope from origin")] {
+            let problem = open(&path, branch).expect_err("nobody answers").to_string();
+            assert!(problem.starts_with(&format!("Cannot get {what}: ")), "{problem}");
+        }
         desk.sh(".", "git init -q empty");
         let problem = open(&desk.path("empty"), "x").expect_err("nothing to start from");
         assert!(problem.to_string().contains("no commit yet"), "{problem}");
