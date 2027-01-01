@@ -12,7 +12,7 @@ use std::{
         fd::{AsRawFd, OwnedFd},
         unix::{fs::PermissionsExt, process::CommandExt},
     },
-    path::Path,
+    path::{Path, PathBuf},
     process::{Child, Command, ExitStatus, Stdio},
     time::{Duration, Instant},
 };
@@ -268,26 +268,23 @@ fn found(command: &Command, path: &OsStr) -> Option<Command> {
 }
 
 /// Where a program of the user is.
-pub fn find(program: &str) -> Option<std::path::PathBuf> {
+pub fn find(program: &str) -> Option<PathBuf> {
     let full = found(&Command::new(program), &path())?;
-    Some(std::path::PathBuf::from(full.get_program()))
+    Some(PathBuf::from(full.get_program()))
 }
 
-/// An app from the Dock has a short `PATH` without the tools of the user.
-fn path() -> OsString {
+/// An app from the Dock has a short `PATH` without git, gh and the other tools of
+/// the user.
+pub fn path() -> OsString {
+    let now = env::var_os("PATH").unwrap_or_default();
     let mut folders =
-        env::split_paths(&env::var_os("PATH").unwrap_or_default()).collect::<Vec<_>>();
-    let home = home();
-    for usual in [
-        "/opt/homebrew/bin".into(),
-        "/usr/local/bin".into(),
-        home.join(".local/bin"),
-        home.join(".nix-profile/bin"),
-        "/usr/bin".into(),
-        "/bin".into(),
-    ] {
-        if !folders.contains(&usual) {
-            folders.push(usual);
+        env::split_paths(&now).filter(|part| part.components().count() > 0).collect::<Vec<_>>();
+    let own = [".local/bin", ".cargo/bin", ".bun/bin", ".nix-profile/bin"];
+    let own = own.map(|name| home().join(name));
+    let usual = ["/opt/homebrew/bin", "/usr/local/bin"].map(PathBuf::from);
+    for folder in usual.into_iter().chain(own).chain(["/usr/bin", "/bin"].map(PathBuf::from)) {
+        if !folders.contains(&folder) {
+            folders.push(folder);
         }
     }
     env::join_paths(folders).unwrap_or_default()

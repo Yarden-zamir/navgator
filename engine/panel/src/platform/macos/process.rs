@@ -182,7 +182,8 @@ fn begin(
         return if quiet { Ok(()) } else { hand_over(&socket, &request) };
     };
     note_crashes(product);
-    extend_path();
+    // The workers of the world wait for their first job and read no variables.
+    std::env::set_var("PATH", navgator_mac::run::path());
 
     // Listen first: the first look at the folders can wait for a permission of
     // macOS, and a later process must find this one meanwhile.
@@ -341,28 +342,6 @@ fn alert(product: &Product, problem: &Problem) {
     if let Err(error) = shown {
         eprintln!("{}: cannot show a notification: {error}", program(product));
     }
-}
-
-/// launchd starts apps with a bare PATH. Add the folders where git, gh and the
-/// user's own tools live.
-fn extend_path() {
-    let current = std::env::var("PATH").unwrap_or_default();
-    let mut parts =
-        current.split(':').filter(|part| !part.is_empty()).map(str::to_string).collect::<Vec<_>>();
-    let home = std::env::var("HOME").unwrap_or_default();
-    for extra in [
-        "/opt/homebrew/bin".to_string(),
-        "/usr/local/bin".to_string(),
-        format!("{home}/.local/bin"),
-        format!("{home}/.cargo/bin"),
-        format!("{home}/.bun/bin"),
-    ] {
-        if !parts.contains(&extra) {
-            parts.push(extra);
-        }
-    }
-    // The workers of the world wait for their first job and read no variables.
-    std::env::set_var("PATH", parts.join(":"));
 }
 
 #[cfg(test)]
