@@ -65,6 +65,7 @@ pub struct Palette {
     pub cards: bool,
     /// One monospaced font for everything.
     pub mono: bool,
+    /// The font of names, titles and buttons.
     pub sans: &'static str,
     pub strong: f32,
 }
@@ -126,11 +127,6 @@ impl Palette {
             sans: font(&shape.sans),
             strong: f32::from(shape.strong_weight),
         }
-    }
-
-    /// The font of names, titles and buttons.
-    pub fn sans(&self) -> &'static str {
-        self.sans
     }
 
     /// The weight of titles.
@@ -206,7 +202,7 @@ impl Palette {
         gpui_component::Theme::change(mode, None, cx);
         let palette = *self;
         gpui_component::Theme::update(cx, move |theme| {
-            theme.font_family = palette.sans().into();
+            theme.font_family = palette.sans.into();
             theme.mono_font_family = MONO.into();
             theme.radius = palette.corner();
             let colors = &mut theme.colors;

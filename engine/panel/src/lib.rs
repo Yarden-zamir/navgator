@@ -4,6 +4,9 @@
 pub mod choice;
 pub mod components;
 pub mod context;
+#[cfg(test)]
+#[path = "../../core/tests/dice/mod.rs"]
+mod dice;
 pub mod keys;
 mod later;
 pub mod list;

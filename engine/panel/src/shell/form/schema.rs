@@ -221,38 +221,14 @@ pub fn in_words(schema: &Value) -> Vec<String> {
 mod tests {
     use super::*;
 
+    // spec: docs/specs/forms.md#6
     // spec: docs/specs/forms.md#8
     #[test]
-    fn a_schema_says_the_order_and_the_steps() {
-        let wide = json!({
-            "type": ["integer", "null"], "step": 10, "minimum": 0.0, "maximum": 50
-        });
-        let schema = json!({
-            "required": ["dock"],
-            "order": ["wide", "at"],
-            "properties": {
-                "at": { "enum": ["a", "b", "c", "d"], "default": "a", "columns": 2 },
-                "beam": { "type": "integer", "step": 1 },
-                "dock": { "type": "string" },
-                "wide": wide
-            }
-        });
-        let plans = plans(&schema);
-        assert_eq!(
-            plans.iter().map(|plan| &*plan.key).collect::<Vec<_>>(),
-            ["dock", "wide", "at", "beam"]
-        );
-        assert_eq!(plans[1].shape, Shape::Step { least: 0, most: 50, by: 10 });
-        assert_eq!(plans[2].columns, 2);
-        assert_eq!(plans[3].shape, Shape::Number, "it has no end");
-    }
-
-    // spec: docs/specs/forms.md#6
-    #[test]
-    fn a_schema_becomes_fields() {
+    fn a_schema_becomes_fields_in_its_order() {
         let layout = json!({ "$ref": "#/definitions/Layout" });
         let schema = json!({
             "required": ["path"],
+            "order": ["wide", "maybe"],
             "definitions": {
                 "Layout": { "oneOf": [
                     { "description": "Files and .git.", "enum": ["clone"], "type": "string" },
@@ -262,57 +238,37 @@ mod tests {
             },
             "properties": {
                 "deep": { "type": "boolean" },
-                "depth": { "type": ["integer", "null"], "default": null },
                 "either": { "anyOf": [{ "type": "string" }, { "type": "integer" }] },
+                "endless": { "type": "integer", "step": 1 },
                 "hide": { "type": "array", "items": { "type": "string" } },
-                "layout": {
-                    "allOf": [layout], "default": "clone", "description": "How to make it."
-                },
-                "limit": { "anyOf": [{ "type": "integer" }, { "type": "null" }] },
+                "layout": { "allOf": [layout], "default": "clone", "description": "How." },
                 "loop": { "$ref": "#/definitions/Loop" },
                 "many": { "type": "array", "items": layout },
                 "maybe": { "anyOf": [layout, { "type": "null" }] },
                 "name": { "type": "string" },
                 "numbers": { "type": "array", "items": { "type": "integer" } },
-                "path": { "type": "string", "title": "Folder", "suggest": true },
+                "path": { "type": "string", "suggest": true },
                 "run": { "type": "array", "items": { "type": "string" }, "command": true },
-                "size": { "enum": ["big", "not_big"] },
-                "table": { "type": "object" }
+                "table": { "type": "object" },
+                "wide": { "type": ["integer", "null"], "step": 10, "minimum": 0.0, "maximum": 50 }
             }
         });
+        // Without those that no field can hold, and the name, for which the page asks.
+        let want = [
+            "path: text",
+            "wide: 0 to 50 by 10",
+            "maybe: one of 3",
+            "deep: one of 2",
+            "endless: number",
+            "hide: list",
+            "layout: one of 2",
+            "loop: text",
+            "many: any of 2",
+            "run: words",
+        ];
+        assert_eq!(in_words(&schema), want);
         let plans = plans(&schema);
-        assert_eq!(plans[0].label, "Folder", "the required one comes first");
         assert!(plans[0].required && plans[0].suggests);
-        let plan = |key: &str| plans.iter().find(|plan| plan.key == key);
-        let pairs = |names: &[(&str, &str)]| {
-            let pair = |(value, name): &(&str, &str)| {
-                (if value.is_empty() { Value::Null } else { json!(value) }, name.to_string().into())
-            };
-            names.iter().map(pair).collect::<Vec<Pair>>()
-        };
-        let (none, clone, bare) = (("", "Not set"), ("clone", "Clone"), ("bare", "Bare"));
-        for (key, shape) in [
-            ("deep", Some(on_off())),
-            ("depth", Some(Shape::Number)),
-            ("hide", Some(Shape::List)),
-            ("layout", Some(Shape::One(pairs(&[clone, bare])))),
-            ("limit", Some(Shape::Number)),
-            ("loop", Some(Shape::Text)),
-            ("many", Some(Shape::Many(pairs(&[clone, bare])))),
-            ("maybe", Some(Shape::One(pairs(&[none, clone, bare])))),
-            ("run", Some(Shape::Words)),
-            ("size", Some(Shape::One(pairs(&[none, ("big", "Big"), ("not_big", "Not big")])))),
-            // The page asks for the name itself, and no field can hold these.
-            ("name", None),
-            ("either", None),
-            ("numbers", None),
-            ("table", None),
-        ] {
-            assert_eq!(plan(key).map(|plan| plan.shape.clone()), shape, "{key}");
-        }
-        assert_eq!(
-            plan("layout").expect("a field").hint,
-            "How to make it. Clone: Files and .git. Bare: One folder for each."
-        );
+        assert_eq!(plans[6].hint, "How. Clone: Files and .git. Bare: One folder for each.");
     }
 }

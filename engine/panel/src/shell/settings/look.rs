@@ -1,7 +1,7 @@
 //! Sections: how it looks, and how the list is ordered.
 
 use super::{
-    parts::{act, show_folder, Control, Parts, Row},
+    parts::{act, set, show_folder, Control, Parts, Row},
     Page, Section,
 };
 use crate::{setting, shell::form::words::count};
@@ -63,7 +63,7 @@ impl Page {
         };
         let step = |by: f32| {
             let size = (size + by).round().clamp(SMALLEST, BIGGEST);
-            super::parts::set(format!("Text size: {size}"), "look.size".into(), json!(size as i64))
+            set(format!("Text size: {size}"), "look.size".into(), json!(size as i64))
         };
         let text = SharedString::from(size.to_string());
         parts.row(

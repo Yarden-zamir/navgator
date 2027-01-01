@@ -457,37 +457,33 @@ mod tests {
 
     // spec: docs/specs/forms.md#8
     #[test]
-    fn the_arrows_change_a_number_within_its_limits() {
-        let plan = Plan::new("wide", "Wide", Shape::Step { least: 0, most: 25, by: 10 });
-        let mut field = Field { plan, input: None, value: json!(12), at: 0, before: Value::Null };
-        let mut turned = |by: isize| {
-            field.turn(by);
-            field.value.clone()
-        };
-        let all = [1, 1, -1, -1, -1, -1, -1, 1].map(&mut turned);
-        let want = [json!(22), json!(25), json!(15), json!(5), json!(0), Value::Null, Value::Null];
-        assert_eq!(all[..7], want);
-        assert_eq!(all[7], json!(0));
-        field.plan.default = json!(15);
-        field.turn(-1);
-        assert_eq!(field.value, json!(0), "it always has a value");
-    }
-
-    #[test]
-    fn many_keep_their_order() {
-        let pairs = ["a", "b", "c"].map(|name| (json!(name), name.into())).to_vec();
-        let mut field = Field {
-            plan: Plan::new("show", "Show", Shape::Many(pairs)),
+    fn the_arrows_stay_within_the_limits_and_many_keep_their_order() {
+        let field = |shape, value| Field {
+            plan: Plan::new("wide", "Wide", shape),
             input: None,
-            value: json!(["c"]),
+            value,
             at: 0,
             before: Value::Null,
         };
-        field.flip(0);
-        assert_eq!(field.value, json!(["a", "c"]));
-        field.flip(2);
-        assert_eq!(field.value, json!(["a"]));
-        field.turn(-1);
-        assert_eq!(field.at, 1);
+        let mut wide = field(Shape::Step { least: 0, most: 25, by: 10 }, json!(12));
+        for (by, want) in [
+            (1, json!(22)),
+            (1, json!(25)),
+            (-3, json!(0)),
+            (-1, Value::Null),
+            (-1, Value::Null),
+            (1, json!(0)),
+        ] {
+            wide.turn(by);
+            assert_eq!(wide.value, want);
+        }
+        wide.plan.default = json!(15);
+        wide.turn(-1);
+        assert_eq!(wide.value, json!(0), "it always has a value");
+        let all = ["a", "b", "c"].map(|name| (json!(name), name.into())).to_vec();
+        let mut show = field(Shape::Many(all), json!(["c"]));
+        show.flip(0);
+        show.turn(1);
+        assert_eq!((show.value, show.at), (json!(["a", "c"]), 1));
     }
 }

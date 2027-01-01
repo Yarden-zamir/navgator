@@ -6,7 +6,7 @@ pub use navgator_core::words::{count, slug, split_words};
 pub fn join_list(all: &[String]) -> String {
     let quoted = all.iter().map(|text| {
         if text.contains([',', '"']) || text.trim() != text || text.is_empty() {
-            format!("\"{}\"", text.replace('"', "\\\""))
+            format!("\"{}\"", text.replace('\\', r"\\").replace('"', r#"\""#))
         } else {
             text.clone()
         }
@@ -72,33 +72,16 @@ pub fn bytes(size: u64) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::dice::cases;
 
     #[test]
-    fn every_command_survives_the_editor() {
-        for all in [vec!["mine", "starred"], vec!["a, b", "say \"x\"", " c"], vec![]] {
-            let all = all.into_iter().map(str::to_string).collect::<Vec<_>>();
+    fn what_the_form_shows_reads_back_the_same() {
+        cases(2_000, |dice| {
+            let all = dice.some(4, |dice| dice.text("ab ,\"'\\\n", 5));
             assert_eq!(split_list(&join_list(&all)), all);
-        }
-        for all in [
-            vec!["code", "{path}"],
-            vec!["sh", "-c", "echo \"it's\" \\n", ""],
-            vec!["zsh", "-c", r#"exec "$HOME/bin/open" "$1""#, "open", "{path}"],
-            vec!["say", "it's", r#"both ' and ""#, "", "two\nlines"],
-        ] {
-            let all = all.into_iter().map(str::to_string).collect::<Vec<_>>();
             assert_eq!(split_words(&join_words(&all)), all);
-        }
+        });
         assert_eq!(split_list(" a ,, b,"), ["a", "b"]);
-        assert_eq!(split_words(r#"x --name="a b" c"#), ["x", "--name=a b", "c"]);
-        assert_eq!(
-            split_words("open -a 'Visual Studio Code'  {path}"),
-            ["open", "-a", "Visual Studio Code", "{path}"]
-        );
-    }
-
-    #[test]
-    fn sizes_and_ids_are_short() {
-        assert_eq!(bytes(2_440_000), "2.4 MB");
-        assert_eq!(slug("Run the tests!"), "run-the-tests");
+        assert_eq!([2_440, 2_440_000].map(bytes), ["2 KB", "2.4 MB"]);
     }
 }

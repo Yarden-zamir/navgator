@@ -1,6 +1,6 @@
 //! From the form to the config: the entry, its keys, and nothing else.
 
-use super::{super::parts::entry_key, Edit, Editor, EditorEvent, SettingsEvent};
+use super::{super::parts::entry_key, address, Edit, Editor, EditorEvent, SettingsEvent};
 use crate::shell::{
     form::{plan::Shape, recorder::name_of, words::slug},
     settings::open_folder,
@@ -17,6 +17,14 @@ use navgator_core::{
 };
 use serde_json::{json, Map, Value};
 use std::sync::Arc;
+
+/// What the user calls an entry of any list. A source can have options with the
+/// other names.
+fn name(entry: &Map<String, Value>) -> &str {
+    let keys = ["name", "plugin", "label", "title", "when"];
+    let mut names = keys.iter().filter_map(|key| entry.get(*key)?.as_str());
+    names.find(|name| !name.is_empty()).unwrap_or_default()
+}
 
 impl Editor {
     /// The entry with the changes of the user and nothing else changed.
@@ -47,14 +55,7 @@ impl Editor {
         cx: &mut Context<Self>,
     ) -> Result<String, Problem> {
         let draft = self.draft(cx);
-        let text = |key: &str| draft.get(key).and_then(Value::as_str).unwrap_or_default();
-        let (name, address) = match list {
-            "sources" if text("name").is_empty() => (text("plugin"), None),
-            "sources" => (text("name"), None),
-            "rules" => (text("when"), None),
-            "actions" => (text("label"), Some("open")),
-            _ => (text("title"), Some("site")),
-        };
+        let (name, address) = (name(&draft), address(list));
         if list == "rules" && draft.keys().all(|key| key == "when") {
             return Err(Problem::new("This rule changes nothing")
                 .because("Say what happens to the items that it finds."));
@@ -65,7 +66,7 @@ impl Editor {
         }
         let word = if self.edit.is_new() { "Add" } else { "Change" };
         let (id, place) = self.host.change(&format!("{word} {name}"), |now| {
-            let id = match self.edit.text("id").unwrap_or_default() {
+            let id = match self.edit.id() {
                 "" if address.is_some() => now.config.free_id(name),
                 id => id.to_string(),
             };
@@ -118,12 +119,9 @@ impl Editor {
     }
 
     pub fn remove(&mut self, cx: &mut Context<Self>) {
-        let Edit::Entry(list, was) = &self.edit else {
-            return;
-        };
-        let name = ["label", "title", "when", "name", "plugin"];
-        let name = name.iter().find_map(|key| was[*key].as_str()).unwrap_or_default();
-        match remove(&self.host, &format!("Remove {name}"), list, was) {
+        let Edit::Entry(list, was) = &self.edit else { return };
+        let what = format!("Remove {}", name(&self.edit.entry()));
+        match remove(&self.host, &what, list, was) {
             Ok(()) => cx.emit(EditorEvent::Removed),
             Err(problem) => self.problem = Some(problem),
         }

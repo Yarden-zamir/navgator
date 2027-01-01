@@ -557,16 +557,14 @@ impl Page {
     }
 }
 
-fn open(args: Vec<String>) -> Effect {
-    Effect::launch("/usr/bin/open", args)
-}
+const OPEN: &str = "/usr/bin/open";
 
 fn open_folder(path: String) -> Effect {
-    open(vec![path])
+    Effect::launch(OPEN, [path])
 }
 
 /// What opens one of our files, such as the config.
 pub fn open_effect(host: &Host, name: &str) -> Option<Effect> {
     let path = host.world().path(Place::Config, name)?;
-    Some(open(vec!["-t".to_string(), path]))
+    Some(Effect::launch(OPEN, ["-t", &*path]))
 }

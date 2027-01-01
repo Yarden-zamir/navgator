@@ -2,7 +2,7 @@
 
 use super::{
     editor::Edit,
-    parts::{edit, show_folder, Group, Parts, Row},
+    parts::{edit, show_folder, turn, Group, Parts, Row},
     Page, Section,
 };
 use crate::shell::form::{schema::plans, words::count};
@@ -31,7 +31,7 @@ impl Page {
         parts.row(new);
         let ours = ours.into_iter().map(|info| self.plugin_row(info)).collect::<Vec<_>>();
         let group = Group {
-            key: "fold:plugins",
+            key: "fold:plugins".into(),
             title: "Built in",
             note: "",
             holds: count(ours.len(), "plugin"),
@@ -63,27 +63,14 @@ impl Page {
             .value(has.join(" · "))
             .words(format!("plugin {} {}", info.id, names.join(" ")));
         if let Some(folder) = info.folder {
-            let open = show_folder(folder);
-            row = row.more("Open its folder", open);
+            row = row.more("Open its folder", show_folder(folder));
         }
         // Without settings, the form says so and what the plugin brings.
         row = row.button("Configure", edit(Edit::Plugin(info.id.clone())));
         let off = config.off.contains(&info.id);
-        let id = info.id.clone();
-        let turn = Rc::new(move |page: &mut Self, _: &mut Window, cx: &mut Context<Self>| {
-            let what = format!("{id}: {}", if off { "on" } else { "off" });
-            let result = page.host.adjust(&what, "off", |config| {
-                let mut all = config.off.clone();
-                all.retain(|have| *have != id);
-                if !off {
-                    all.push(id.clone());
-                }
-                Ok(serde_json::json!(all))
-            });
-            page.did(result, cx);
-        });
+        let turn = turn(&info.id, "off", info.id.clone(), !off, |config| &config.off);
         if off {
-            row = row.value("off".to_string());
+            row = row.value("off");
         }
         row = row.more(if off { "Turn on" } else { "Turn off" }, turn);
         if lacks_source && info.problem.is_none() {
