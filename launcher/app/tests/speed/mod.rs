@@ -8,7 +8,7 @@ use crate::{
 use gpui::{point, px, size, Context, ScrollDelta, ScrollEvent};
 use navgator_core::{
     host::Host,
-    list::{complete, Ask, Row, View},
+    list::{complete, starts, Ask, Row, View},
 };
 use navgator_panel::shell::{Page, Section};
 use std::{
@@ -33,6 +33,9 @@ pub fn run() {
     if std::env::var_os("NAVGATOR_REAL").is_some() {
         return wake();
     }
+    if std::env::var_os("NAVGATOR_SPEED").is_some_and(|what| what == "picker") {
+        return picker();
+    }
     walks::speed();
     measure();
 }
@@ -55,7 +58,11 @@ fn both(what: &str, count: usize, mut step: impl FnMut(usize)) {
         step(at);
         (worked().checked_sub(before).unwrap_or_default(), start.elapsed())
     });
-    let (mut work, mut wait): (Vec<_>, Vec<_>) = times.unzip();
+    say(what, times.collect());
+}
+
+fn say(what: &str, times: Vec<(Duration, Duration)>) {
+    let (mut work, mut wait): (Vec<_>, Vec<_>) = times.into_iter().unzip();
     let [half, most] = [0.5, 1.].map(|share| within(&mut work, share));
     let [usual, rare] = [0.5, 0.95].map(|share| within(&mut wait, share));
     println!("{what}: work {half:.2}, most {most:.2} | wait {usual:.2}, p95 {rare:.2} ms");
@@ -268,4 +275,48 @@ fn measure() {
     report("a step in the list", moved);
     report("show the panel", shown);
     report("a section of the settings", opened);
+}
+
+/// What the user does, one after the other, and the text that it leads to.
+const PICKS: [(&str, &str, &str); 5] = [
+    ("go to State", "down", ""),
+    ("pick State", "enter", "is:"),
+    ("a letter", "l", "is:l"),
+    ("go to its value", "down", "is:l"),
+    ("pick the value", "enter", "is:local "),
+];
+
+/// The search of a rule, picked word by word. `NAVGATOR_SPEED=picker` measures
+/// only this.
+fn picker() {
+    for count in [5_000, 20_000] {
+        let mut ui = Ui::open(Kind::Many(count), "", size(px(1728.), px(1080.)));
+        let catalog = ui.host.catalog();
+        let of = |what: &str| format!("{count} items, {what}");
+        both(&of("what there is to pick"), 20, |_| drop(starts(&catalog)));
+        for text in ["is:", "#", "lang:r", "changed:"] {
+            both(&of(text), 20, |_| drop(complete(&catalog, text, text.len())));
+        }
+        let press =
+            |ui: &mut Ui, keys: &str| ui.panel.cx.simulate_keystrokes(ui.panel.window, keys);
+        ui.keys("section:rules go:add:rule");
+        // The form stays as it is, so the next round begins like the first.
+        both(&of("the first list"), 20, |at| {
+            press(&mut ui, if at % 2 == 0 { "enter" } else { "cmd-alt-z escape" });
+        });
+        press(&mut ui, "enter");
+        for (at, (what, keys, leads)) in PICKS.into_iter().enumerate() {
+            let times = (0..15).map(|_| {
+                // Another text first, so that the list begins anew.
+                press(&mut ui, "x cmd-a backspace");
+                PICKS[..at].iter().for_each(|(_, keys, _)| press(&mut ui, keys));
+                ui.settle();
+                let (start, before) = (Instant::now(), worked());
+                press(&mut ui, keys);
+                (worked().saturating_sub(before), start.elapsed())
+            });
+            say(&of(what), times.collect());
+            assert!(ui.tell("typed").contains(&format!("{leads:?}")), "{what}");
+        }
+    }
 }

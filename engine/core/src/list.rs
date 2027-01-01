@@ -16,7 +16,7 @@ use std::{
     ops::Range,
 };
 
-pub use crate::list_complete::{chips, complete, Completion};
+pub use crate::list_complete::{chips, complete, starts, Completion};
 pub use crate::list_rules::{rule_matches, suggest_rules, Matches, Suggested};
 
 /// Of the children that show only because their parent fits, this many show.

@@ -33,6 +33,7 @@ use navgator_core::{
     item::{Item, ItemId},
     list::{self, Matches},
     name::ActionName,
+    plugin::Suggestion,
     problem::Problem,
     rebind::Owner,
     user,
@@ -162,6 +163,11 @@ pub struct Editor {
     looked: Arc<Catalog>,
     /// What the search in the form finds.
     pub matches: Option<Matches>,
+    /// What `matches` is for: the list and the text. A pick asks twice, once
+    /// itself and once as the text changes.
+    counted: Option<(u64, String)>,
+    /// The same for what can follow at a place of the text.
+    follows: Option<((u64, String, usize), Vec<Suggestion>)>,
     /// `false` when its owner has a place for them.
     pub has_buttons: bool,
     /// The user pressed "Try it" once on something that asks first.
@@ -246,6 +252,8 @@ impl Editor {
             trial: None,
             looked: Arc::default(),
             matches: None,
+            counted: None,
+            follows: None,
             has_buttons: true,
             sure: false,
             opened: Vec::new(),
@@ -477,8 +485,12 @@ impl Filled for Editor {
             // is for all items.
             let when = when.filter(|field| !field.is_missing(cx));
             let (catalog, now) = (self.host.catalog(), self.host.world().now());
-            self.matches =
-                when.map(|field| list::rule_matches(&catalog, &field.text(cx).into(), now, 4));
+            let asks = when.map(|field| (catalog.version, field.text(cx)));
+            if asks.is_none() || asks != self.counted {
+                let text = asks.as_ref().map(|(_, text)| text.as_str().into());
+                self.matches = text.map(|text| list::rule_matches(&catalog, &text, now, 4));
+                self.counted = asks;
+            }
             self.try_soon(cx);
             if let Edit::Plugin(id) = &self.edit {
                 let config = self.host.config();

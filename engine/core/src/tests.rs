@@ -6,12 +6,12 @@ use crate::{
     dice::cases,
     doc::Block,
     item::{Inside, Item, ItemId, Tier},
-    list::{chips, complete, rule_matches, suggest_rules, Ask, Row, View},
+    list::{chips, complete, rule_matches, starts, suggest_rules, Ask, Row, View},
     memory::{Memory, NOW},
     plugin::{Effect, Hand},
     presets,
     product::Product,
-    query::Query,
+    query::{told, Query},
     secret::Secret,
     starter, user, user_preview, words,
     world::{hash, Place, World},
@@ -540,4 +540,28 @@ fn what_is_new_takes_the_place_of_nothing() {
     }
     // Another number would lose what the cache has.
     assert_eq!(["", "a"].map(hash), [0xcbf2_9ce4_8422_2325, 0xaf63_dc4c_8601_ec8c]);
+}
+
+// spec: docs/specs/forms.md#12
+#[test]
+fn a_search_can_be_picked_and_reads_in_plain_words() {
+    let repo = |name: &str, lang: &str| {
+        let mut item = Item::new(ItemId::new(name), "repo", name);
+        item.facts.insert("lang".to_string(), lang.to_string());
+        item.facts.insert("files".to_string(), name.to_string());
+        item
+    };
+    let items = [repo("tide", "Rust"), repo("reef", "Go")];
+    let catalog = build(items.iter().map(|item| ("code", item)), &Marks::new(), &[], 0);
+    let all = starts(&catalog).into_iter().map(|one| format!("{}={}", one.name, one.such));
+    let want =
+        ["Kind=repo", "Source=code", "Changed=in the last day, over a year ago", "Lang=Go, Rust"];
+    assert_eq!(all.collect::<Vec<_>>(), want, "nothing that no item has");
+    let text = "!is:archived lang:rust|go changed:>90d opened:<1w #maps stars:>5 tide";
+    let told = told(text).into_iter().map(|(_, told)| told).collect::<Vec<_>>();
+    assert_eq!(
+        told.join(", "),
+        "Not archived, Lang: rust or go, Changed over 90 days ago, Opened in the last week, \
+         Tag maps, Stars: above 5, Says “tide”"
+    );
 }

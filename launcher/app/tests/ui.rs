@@ -35,7 +35,7 @@ use navgator_core::{
 use navgator_demo::id;
 use navgator_panel::{
     platform,
-    shell::{Request, Section, Shell},
+    shell::{Did, Filled, Request, Section, Shell},
 };
 use std::{
     ops::{Deref, DerefMut},
@@ -269,6 +269,23 @@ impl Ui {
             "field" => {
                 let to = |ui: &mut Self| ui.tell("field") == what;
                 self.until_key("tab", to);
+            }
+            // One of the suggestions, by its name.
+            "choose" => {
+                let editor = self.editor().expect("a form");
+                let at = self.with(|_, _, cx| {
+                    let all = &editor.read(cx).fields.suggestions.all;
+                    all.iter().position(|one| one.label == what)
+                });
+                let at = at.unwrap_or_else(|| panic!("no {what} in {}", self.tell("offers")));
+                self.panel.keys(&["down"; 40][..=at].join(" "));
+                self.panel.keys("enter");
+            }
+            "drop-part" => {
+                let editor = self.editor().expect("a form");
+                self.with(|_, window, cx| {
+                    editor.update(cx, |editor, cx| editor.did(Did::Drop(0, 0), window, cx));
+                });
             }
             // The previews.
             "tab" => {

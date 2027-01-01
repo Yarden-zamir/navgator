@@ -359,6 +359,9 @@ fn fence(language: &str, text: &str) -> Block {
 impl Plugin for Clipboard {
     fn info(&self) -> Info {
         let mut settings = json!(schemars::schema_for!(Limits));
+        settings["properties"]["days"]["enum"] = json!([7, 30, 90, 365, 0]);
+        let names = ["A week", "A month", "3 months", "A year", "For ever"];
+        settings["properties"]["days"]["names"] = json!(names);
         picture_text::explain(&mut settings, self.texts.folder(), "each copied picture");
         Info {
             id: ID.to_string(),

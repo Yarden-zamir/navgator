@@ -191,6 +191,15 @@ impl Plugin for Many {
         let item = |at: usize| Item {
             path: Some(format!("/many/{at}")),
             tags: vec![words[at % 5].to_string()],
+            prefix: Some(format!("{}/", words[at % 6])),
+            flags: ["local", if at % 3 == 0 { "mine" } else { "remote" }].map(String::from).into(),
+            facts: [
+                ("lang", words[at % 7].to_string()),
+                ("stars", at.to_string()),
+                ("files", "Cargo.toml\nREADME.md\nsrc\ntests\njustfile".to_string()),
+            ]
+            .map(|(key, value)| (key.to_string(), value))
+            .into(),
             changed: Some(NOW - at as i64 * 977),
             ..Item::new(
                 ItemId::new(format!("many:{at}")),

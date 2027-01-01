@@ -4,6 +4,7 @@
 use super::{fields::Fields, plan::Shape};
 use crate::components::click;
 use gpui::{App, ClickEvent, Context, EntityId, Window};
+use navgator_core::query;
 use std::rc::Rc;
 
 /// What the user did with a field, by key or by mouse.
@@ -125,6 +126,13 @@ pub trait Filled: Sized + 'static {
                         let gap = field.plan.shape == Shape::Words && !apart;
                         let gap = if gap { " " } else { "" };
                         fields.set_text(active, &format!("{text}{gap}{more}"), window, cx);
+                    }
+                    Did::Drop(_, index) if field.plan.shape == Shape::Query => {
+                        if let Some((place, _)) = query::told(&text).into_iter().nth(index) {
+                            let (before, after) = (&text[..place.start], &text[place.end..]);
+                            let rest = format!("{}{after}", before.trim_end());
+                            fields.set_text(active, rest.trim_start(), window, cx);
+                        }
                     }
                     Did::Drop(_, index) => {
                         let all = field.value.as_array_mut().filter(|all| index < all.len());

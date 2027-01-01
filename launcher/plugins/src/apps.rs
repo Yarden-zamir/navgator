@@ -373,7 +373,7 @@ impl Plugin for Apps {
                 "description": about,
             })
         };
-        let info = Info::new("apps", "Apps", Some(Icon::App("com.apple.finder".to_string())))
+        let info = Info::new("apps", "Open with", Some(Icon::App("com.apple.finder".to_string())))
             .about("Opens items in the editors, terminals and browsers of this Mac (found with NSWorkspace, started with /usr/bin/open)");
         Info {
             settings: Some(json!({

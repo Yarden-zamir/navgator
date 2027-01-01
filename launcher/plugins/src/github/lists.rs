@@ -108,6 +108,14 @@ impl Options {
     pub fn schema() -> Value {
         let mut schema = json!(schemars::schema_for!(Self));
         schema["properties"]["show"]["uniqueItems"] = true.into();
+        let all = [
+            ("active", ["30d", "90d", "1y", "all"], ["A month", "3 months", "A year", "All"]),
+            ("every", ["5m", "15m", "1h", "1d"], ["5 minutes", "15 minutes", "An hour", "A day"]),
+        ];
+        for (key, values, names) in all {
+            schema["properties"][key]["enum"] = json!(values);
+            schema["properties"][key]["names"] = json!(names);
+        }
         schema
     }
 }

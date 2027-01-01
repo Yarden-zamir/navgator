@@ -420,8 +420,7 @@ impl Plugin for Keyboard {
     fn info(&self) -> Info {
         let mut info = Info::new(ID, "Keyboard", Icon::glyph("\u{f11c}"))
             .about("Keys that act as other keys, on the keyboards that you choose (hidutil UserKeyMapping: macOS swaps them, also for passwords)")
-            .settings::<Settings>()
-            .brings([]);
+            .settings::<Settings>();
         let schema = info.settings.as_mut().and_then(|all| all["properties"].as_object_mut());
         for (_, field) in schema.into_iter().flatten() {
             field["suggest"] = json!(true);

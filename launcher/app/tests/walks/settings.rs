@@ -112,6 +112,16 @@ pub const CHECKS: &[Check] = &[
     Page("a form says which key removes its entry", "rules", &[
         ("go:rule:0 enter shot:01-settings-form-remove cmd-shift-backspace", "rules=[]"),
     ]),
+    // spec: docs/specs/forms.md#12
+    Page("a search is picked, and its text says the same", "rules", &[
+        ("go:add:rule enter shot:01-settings-search-starts choose:State shot:02-settings-search-values", "offers~'Archived: 2 items'"),
+        ("choose:Archived", "typed~'\"is:archived \"' matches=2"),
+        ("choose:Not… choose:Changed", "offers~'Not changed in the last 7 days: ' offers!': ,'"),
+        ("choose:'Not changed in the last 7 days'", "typed~'\"is:archived !changed:<7d \"'"),
+        ("shot:03-settings-search-picked", "offers~'Kind: ' offers!'Kind: ,'"),
+        // Out with the first part: the rest stays as it was.
+        ("drop-part:", "typed~'\"!changed:<7d \"'"),
+    ]),
     Page("a suggested rule is one click", "rules", &[
         ("", "shows='idea:is:remote kind:repo !is:mine !is:starred changed:>90d' shows!idea:is:archived"),
         ("shot:01-settings-rules go:'idea:is:remote kind:repo !is:mine !is:starred changed:>90d'", "has=pelican"),
