@@ -11,7 +11,8 @@ use serde_json::{json, Map, Value};
 /// How far "earlier" moves an item. Opened today counts about as much.
 const FAR: i32 = 5;
 const RANK: Shape = Shape::Step { least: -1000, most: 1000, by: 10 };
-const WHEN: &str = "As in the search box, such as lang:rust or has:package.json. Empty means all.";
+const WHEN: &str =
+    "Pick what they are. Empty means all. The text is as in the search box, such as lang:rust or has:package.json";
 /// The keys of an action are in another part of the config.
 const KEYS: &str = "#keys";
 /// Runs an action as it is in the form.
@@ -41,7 +42,7 @@ fn icon(app: &str) -> Plan {
 }
 
 fn when() -> Plan {
-    Plan::new("when", "Only for items that this search finds", Shape::Query).hint(WHEN)
+    Plan::new("when", "Only for these items", Shape::Query).hint(WHEN)
 }
 
 fn program() -> Plan {
@@ -104,8 +105,8 @@ fn rule_plans(boost: &Value) -> Vec<Plan> {
         places.insert(0, pair(boost.clone(), format!("By {boost}")));
     }
     vec![
-        Plan::new("when", "Items that this search finds", Shape::Query)
-            .hint("As in the search box: is:archived, @acorn, #work, lang:rust, changed:>90d, !is:mine")
+        Plan::new("when", "These items", Shape::Query)
+            .hint("Pick what they are. The text is as in the search box: is:archived, @acorn, #work, lang:rust, changed:>90d, !is:mine")
             .required(),
         Plan::new("hide", "In the list", yes_or_no("Hide", "Show"))
             .hint("A search for the name still finds what is hidden"),

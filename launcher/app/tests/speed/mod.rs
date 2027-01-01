@@ -4,7 +4,7 @@ use crate::{demo, Ui};
 use gpui::{point, px, size, Context, ScrollDelta, ScrollEvent};
 use navgator_core::{
     host::Host,
-    list::{Ask, View},
+    list::{self, Ask, View},
 };
 use navgator_panel::shell::{Overlay, Page, Section};
 use std::{
@@ -340,4 +340,84 @@ pub fn measure(host: Arc<Host>) {
     report("a step in the list", moved);
     report("show the panel", shown);
     report("a section of the settings", settings);
+}
+
+/// What the user does, one after the other, and the text that it leads to.
+const PICKS: [(&str, &str, &str); 5] = [
+    ("go to State", "down", ""),
+    ("pick State", "enter", "is:"),
+    ("a letter", "l", "is:l"),
+    ("go to its value", "down", "is:l"),
+    ("pick the value", "enter", "is:local "),
+];
+
+/// The search of a rule, picked word by word. `NAVGATOR_SPEED=picker` measures
+/// only this.
+pub fn picker() {
+    for count in [5_000, 20_000] {
+        let host = demo::many(count);
+        let catalog = host.catalog();
+        let of = |what: &str| format!("{count} items, {what}");
+        both(&of("what there is to pick"), 20, |_| drop(list::starts(&catalog)));
+        for text in ["is:", "#", "lang:r", "changed:"] {
+            both(&of(text), 20, |_| drop(list::complete(&catalog, text, text.len())));
+        }
+        let page = size(px(1728.), px(1080.));
+        let mut ui = Ui::on(host, demo::Handle::default(), page);
+        let press = |ui: &mut Ui, keys: &str| {
+            ui.panel.cx.simulate_keystrokes(ui.panel.window, keys);
+        };
+        open(&mut ui, Section::Rules);
+        ui.settle();
+        ui.with(|shell, _, cx| match &shell.overlay {
+            Some(Overlay::Settings(page)) => page.update(cx, |page, _| {
+                let is = |key: &str| key == "add:rule";
+                let rows = page.parts.iter();
+                page.at = rows
+                    .clone()
+                    .position(|part| part.row().is_some_and(|row| is(&row.key)))
+                    .expect("a rule can be added");
+            }),
+            _ => panic!("the settings are open"),
+        });
+        // The form stays as it is, so the next round begins like the first.
+        both(&of("the first list"), 20, |at| {
+            press(&mut ui, if at % 2 == 0 { "enter" } else { "cmd-alt-z escape" });
+        });
+        press(&mut ui, "enter");
+        for (what, keys, leads) in PICKS {
+            let mut times = Vec::new();
+            for _ in 0..15 {
+                // Another text first, so that the list begins anew.
+                press(&mut ui, "x cmd-a backspace");
+                for (before, keys, _) in PICKS {
+                    if before == what {
+                        break;
+                    }
+                    press(&mut ui, keys);
+                }
+                ui.settle();
+                let (start, before) = (Instant::now(), worked());
+                press(&mut ui, keys);
+                times.push((worked().saturating_sub(before), start.elapsed()));
+            }
+            let text = ui.with(|shell, _, cx| match &shell.overlay {
+                Some(Overlay::Settings(page)) => {
+                    let editor = page.read(cx).editor.clone().expect("the form is open");
+                    editor.read(cx).fields.all[0].text(cx)
+                }
+                _ => panic!("the settings are open"),
+            });
+            assert_eq!(text, leads, "{what}");
+            let mut times = times.into_iter();
+            let (mut work, mut wait): (Vec<_>, Vec<_>) = times.by_ref().unzip();
+            println!(
+                "{}: work {:.2}, most {:.2} | wait {:.2} ms",
+                of(what),
+                within(&mut work, 0.5),
+                within(&mut work, 1.),
+                within(&mut wait, 0.5),
+            );
+        }
+    }
 }

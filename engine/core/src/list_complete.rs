@@ -3,8 +3,8 @@
 // spec: docs/specs/search.md
 
 use crate::{
-    catalog::Catalog,
-    query::{self, places, quoted, says, split_key, Test},
+    catalog::{Catalog, Entry},
+    query::{self, places, quoted, says, split_key, Key, Test},
     rank::{self, Fit},
 };
 use std::{
@@ -34,8 +34,83 @@ pub fn chips(text: &str) -> Vec<Range<usize>> {
     finished.map(|(range, _)| range).filter(is_filter).collect()
 }
 
+/// Something that a search can ask about: what it starts with, its name and
+/// some values that there are.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Start {
+    pub text: String,
+    pub name: String,
+    pub such: String,
+}
+
+/// What a search can ask about these items, for somebody who does not know how
+/// it is written.
+pub fn starts(catalog: &Catalog) -> Vec<Start> {
+    /// More values than this are names and not kinds of something.
+    const FEW: usize = 40;
+    const FACTS: usize = 5;
+    /// So many items are enough for examples, however many there are.
+    const LOOKED: usize = 1000;
+    let some = || catalog.entries.iter().step_by(catalog.entries.len() / LOOKED + 1);
+    let mut facts = BTreeMap::<&str, (usize, HashSet<&str>)>::new();
+    for (key, value) in some().flat_map(|entry| &entry.item.facts) {
+        let (count, values) = facts.entry(key).or_default();
+        *count += 1;
+        values.insert(value);
+    }
+    let known = ["files", "view", "changed", "created", "opened", "recent"];
+    facts.retain(|key, (_, values)| (2..=FEW).contains(&values.len()) && !known.contains(key));
+    let mut facts = facts.into_iter().collect::<Vec<_>>();
+    facts.sort_by_key(|(_, (count, _))| Reverse(*count));
+    let facts = facts.into_iter().take(FACTS).map(|(key, _)| (format!("{key}:"), key));
+    let own = [("is:", "state"), ("kind:", "kind"), ("#", "tag"), ("@", "inside of")];
+    let own = own.into_iter().chain([("in:", "source"), ("changed:", "changed")]);
+    let all = own.map(|(text, name)| (text.to_string(), name)).chain(facts);
+    let all = all.filter_map(|(text, name)| {
+        let (key, _) = split_key(&text)?;
+        let such = match key {
+            Key::Time(_) => "in the last day, over a year ago".to_string(),
+            key => {
+                let mut counts = count(some(), &key);
+                if counts.is_empty() {
+                    counts = count(catalog.entries.iter(), &key);
+                }
+                let mut all = counts.into_iter().collect::<Vec<_>>();
+                all.sort_by_key(|(_, count)| Reverse(*count));
+                all.into_iter().take(3).map(|(value, _)| value).collect::<Vec<_>>().join(", ")
+            }
+        };
+        let name = name[..1].to_uppercase() + &name[1..];
+        (!such.is_empty()).then_some(Start { text, name, such })
+    });
+    all.collect()
+}
+
 /// A longer value is a text, such as something copied, and nobody types it.
 const LONGEST: usize = 80;
+
+/// How many of these items say each value, such as each tag.
+fn count<'a>(entries: impl Iterator<Item = &'a Entry>, key: &Key) -> BTreeMap<&'a str, usize> {
+    let mut counts = BTreeMap::new();
+    for entry in entries {
+        let mut all = says(&entry.item, key);
+        all.retain(|value| {
+            !value.is_empty() && value.len() <= LONGEST && !value.contains(char::is_control)
+        });
+        // An item counts once, however it writes the value. Most have only a few,
+        // and those need no copies to compare.
+        let small = all.len() <= 4 && all.iter().all(|value| value.is_ascii());
+        let twice = |at: usize| all[..at].iter().any(|one| one.eq_ignore_ascii_case(all[at]));
+        if !small || (1..all.len()).any(twice) {
+            let mut seen = HashSet::new();
+            all.retain(|value| seen.insert(value.to_lowercase()));
+        }
+        for value in all {
+            *counts.entry(value).or_default() += 1;
+        }
+    }
+    counts
+}
 
 /// What can follow at `cursor`: tags after `#`, places after `@`, and values
 /// after `is:`, `in:`, `kind:`, `has:`, `lang:` and any fact. The best match
@@ -52,23 +127,22 @@ pub fn complete(catalog: &Catalog, text: &str, cursor: usize) -> Vec<Completion>
         return Vec::new();
     };
     let start = &typed[..typed.len() - value.len()];
+    if let Key::Time(_) = key {
+        let ages = ["<1d", "<7d", "<30d", ">30d", ">90d", ">1y"].into_iter();
+        let ages = ages.filter(|age| age.starts_with(value)).map(|age| {
+            let text = format!("{start}{age}");
+            let about = query::told(&text).pop().map(|(_, told)| told).unwrap_or_default();
+            Completion { range: range.clone(), text, about }
+        });
+        return ages.collect();
+    }
     // The quotes go around the whole value again.
     let value = value.replace('"', "");
     // Of a list such as `rust|go`, only the last one.
     let last = value.rfind('|').filter(|_| key.has_choices()).map_or(0, |at| at + 1);
     let (kept, needle) = value.split_at(last);
 
-    let mut counts = BTreeMap::<&str, usize>::new();
-    for entry in &catalog.entries {
-        let mut seen = HashSet::new();
-        for value in says(&entry.item, &key) {
-            let fits =
-                !value.is_empty() && value.len() <= LONGEST && !value.contains(char::is_control);
-            if fits && seen.insert(value.to_lowercase()) {
-                *counts.entry(value).or_default() += 1;
-            }
-        }
-    }
+    let counts = count(catalog.entries.iter(), &key);
     let found = counts.into_iter().filter_map(|(value, count)| {
         let score = match needle {
             "" => 0,
@@ -153,6 +227,34 @@ mod tests {
         let found = complete(&catalog, "holds:", 6);
         let texts = found.iter().map(|one| one.text.as_str()).collect::<Vec<_>>();
         assert_eq!(texts, ["holds:moon"]);
+    }
+
+    // spec: docs/specs/forms.md#12
+    #[test]
+    fn a_search_can_be_picked_and_reads_in_plain_words() {
+        let repo = |name: &str, lang: &str| {
+            let mut item = Item::new(ItemId::new(name), "repo", name);
+            item.facts.insert("lang".to_string(), lang.to_string());
+            item.facts.insert("files".to_string(), name.to_string());
+            item
+        };
+        let items = [repo("tide", "Rust"), repo("reef", "Go")];
+        let catalog = build(items.iter().map(|item| ("code", item)), &Marks::new(), &[], 0);
+        let all = starts(&catalog).into_iter().map(|one| format!("{}={}", one.name, one.such));
+        let want = [
+            "Kind=repo",
+            "Source=code",
+            "Changed=in the last day, over a year ago",
+            "Lang=Go, Rust",
+        ];
+        assert_eq!(all.collect::<Vec<_>>(), want, "nothing that no item has");
+        let text = "!is:archived lang:rust|go changed:>90d opened:<1w #maps stars:>5 tide";
+        let told = query::told(text).into_iter().map(|(_, told)| told).collect::<Vec<_>>();
+        assert_eq!(
+            told.join(", "),
+            "Not archived, Lang: rust or go, Changed over 90 days ago, Opened in the last week, \
+             Tag maps, Stars: above 5, Says “tide”"
+        );
     }
 
     // spec: docs/specs/search.md#7

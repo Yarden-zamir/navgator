@@ -183,6 +183,8 @@ pub const STEPS: &[Step] = &[
     ("every button of a dialog and a menu has a way by keyboard", forms::every_button),
     // spec: docs/specs/settings.md#24
     ("a setting says what it does, and how once it counts", settings::says_how),
+    // spec: docs/specs/forms.md#12
+    ("a search is picked, and its text says the same", settings::picks_a_search),
     // spec: docs/specs/forms.md#9
     ("each field shows that it has the keyboard", forms::shows_the_keyboard),
     // spec: docs/specs/forms.md#3

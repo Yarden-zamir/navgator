@@ -139,6 +139,13 @@ impl Plugin for Many {
             let mut item = Item::new(ItemId::new(format!("many:{at}")), "repo", name);
             item.path = Some(format!("/many/{at}"));
             item.tags = vec![words[at % 5].to_string()];
+            item.prefix = Some(format!("{}/", words[at % 6]));
+            item.flags =
+                ["local", if at % 3 == 0 { "mine" } else { "remote" }].map(String::from).into();
+            let facts = [("lang", words[at % 7].to_string()), ("stars", at.to_string())];
+            let files = "Cargo.toml\nREADME.md\nsrc\ntests\njustfile".to_string();
+            let facts = facts.into_iter().chain([("files", files)]);
+            item.facts = facts.map(|(key, value)| (key.to_string(), value)).collect();
             item.changed = Some(navgator_demo::NOW - at as i64 * 977);
             item
         });

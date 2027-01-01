@@ -1,7 +1,7 @@
 //! What can follow in a field, and what the lookup of an item answers.
 
 use super::{Edit, Editor};
-use crate::shell::form::{plan::Shape, VALUES};
+use crate::shell::form::{plan::Shape, words::count, VALUES};
 use gpui::Context;
 use navgator_core::{
     catalog::Hidden,
@@ -9,7 +9,7 @@ use navgator_core::{
     item::Item,
     list,
     plugin::{Action, Event, Suggestion, Values, SETTINGS, SOURCE},
-    user,
+    query, user,
 };
 use serde_json::json;
 
@@ -50,7 +50,17 @@ impl Editor {
                 self.looked = self.host.catalog();
                 self.look_up(&text)
             }
-            (_, Shape::Query) => complete(&self.host, &text, cursor),
+            (_, Shape::Query) => {
+                let asks = (self.host.catalog().version, text, cursor);
+                match &self.follows {
+                    Some((had, all)) if *had == asks => all.clone(),
+                    _ => {
+                        let all = complete(&self.host, &asks.1, cursor);
+                        self.follows = Some((asks, all.clone()));
+                        all
+                    }
+                }
+            }
             (_, Shape::Icon) => signs(&text),
             (Some((plugin, what)), _) if field.plan.suggests => {
                 let (later, values) = (self.later.clone(), self.fields.values(cx));
@@ -136,20 +146,36 @@ impl Editor {
     }
 }
 
-/// Ways to go on with a search. The value is the whole new text.
+/// Ways to go on with a search: what it can ask about, then the values that
+/// there are. The value is the whole new text.
 fn complete(host: &Host, text: &str, cursor: usize) -> Vec<Suggestion> {
-    let options = list::complete(&host.catalog(), text, cursor);
-    if options.iter().any(|one| one.text == text[one.range.clone()]) {
-        return Vec::new();
+    let (catalog, now) = (host.catalog(), host.world().now());
+    let (before, after) = text.split_at(text.floor_char_boundary(cursor));
+    let options = list::complete(&catalog, text, cursor);
+    let whole = options.iter().any(|one| one.text == text[one.range.clone()]);
+    let begins = matches!(before.rsplit(' ').next(), None | Some("" | "!"));
+    if whole || begins {
+        let gap = if begins { "" } else { " " };
+        let to = |more: &str| format!("{before}{gap}{more}{after}");
+        let all = list::starts(&catalog).into_iter();
+        let all = all.map(|one| Suggestion::new(to(&one.text)).label(one.name).about(one.such));
+        let not = (!before.ends_with('!')).then(|| {
+            Suggestion::new(to("!")).label("Not…").about("what the next one says does not fit")
+        });
+        return all.chain(not).collect();
     }
-    let options = options.into_iter().take(SHOWN).map(|one| {
+    let options = options.into_iter().map(|one| {
         let mut value = text.to_string();
-        value.replace_range(one.range, &one.text);
-        // `lang:` waits for its value; anything else is finished.
-        if !value.ends_with(':') {
-            value.push(' ');
-        }
-        Suggestion::new(value).label(one.text).about(one.about)
+        value.replace_range(one.range, &format!("{} ", one.text));
+        let told = query::told(&one.text).pop().map_or_else(|| one.text.clone(), |(_, told)| told);
+        // No item says such a time, so they are counted.
+        let about = if told == one.about {
+            let fits = list::rule_matches(&catalog, &one.text.as_str().into(), now, 0);
+            count(fits.count, "item")
+        } else {
+            one.about
+        };
+        Suggestion::new(value).label(told).about(about)
     });
     options.collect()
 }

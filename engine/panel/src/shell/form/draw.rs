@@ -23,7 +23,7 @@ use gpui::{
 };
 use navgator_core::{
     command::{Chord, Command, Mods},
-    config,
+    config, query,
 };
 
 /// Values of an item that a text can hold.
@@ -71,6 +71,7 @@ fn one(fields: &Fields, at: usize, hear: &Hear, ui: &Ui, cx: &App) -> AnyElement
         required: own.plan.required,
         active,
         short: own.plan.shape == Shape::Number,
+        above: (own.plan.shape == Shape::Query).then(|| told(&own.text(cx), at, hear, ui)),
     };
     let control = match (&own.plan.shape, own.control()) {
         (Shape::Icon, Some(input)) => {
@@ -193,18 +194,28 @@ fn many(own: &Field, all: &[Pair], at: usize, active: bool, hear: &Hear, ui: &Ui
     div().ml(rems(-0.22)).wrap(0.1).children(all.iter().enumerate().map(chip))
 }
 
+/// One of several things, with a way to take it out.
+fn chip(at: usize, index: usize, name: String, hear: &Hear, ui: &Ui) -> Div {
+    let palette = ui.palette;
+    let name = div().small(ui).text_color(palette.ink).child(name);
+    let id = (SharedString::from(format!("drop-{at}")), index).into();
+    let drop = (id, hear.on(Did::Drop(at, index)));
+    held(name, Some(drop), ui).pl(rems(0.35)).outlined(&palette).bg(palette.raised)
+}
+
+/// A search in plain words. All of them have to fit.
+fn told(text: &str, at: usize, hear: &Hear, ui: &Ui) -> Div {
+    let all = query::told(text).into_iter().enumerate().flat_map(|(index, (_, told))| {
+        let and = (index > 0).then(|| div().quiet(ui).child("and"));
+        and.into_iter().chain([chip(at, index, told, hear, ui)])
+    });
+    div().across(0.35).flex_wrap().children(all)
+}
+
 /// What is in the list, and the text that finds more.
 fn picked(own: &Field, at: usize, input: Div, hear: &Hear, ui: &Ui) -> Div {
-    let palette = ui.palette;
     let have = own.value.as_array().into_iter().flatten().filter_map(serde_json::Value::as_str);
-    let chip = |(index, name): (usize, &str)| {
-        let name = div().small(ui).text_color(palette.ink).child(name.to_string());
-        let drop = (
-            (SharedString::from(format!("drop-{at}")), index).into(),
-            hear.on(Did::Drop(at, index)),
-        );
-        held(name, Some(drop), ui).pl(rems(0.35)).outlined(&palette).bg(palette.raised)
-    };
+    let chip = |(index, name): (usize, &str)| chip(at, index, name.to_string(), hear, ui);
     let chips = have.enumerate().map(chip).collect::<Vec<_>>();
     div()
         .w_full()
@@ -293,7 +304,7 @@ fn suggestions(fields: &Fields, hear: &Hear, ui: &Ui) -> Option<AnyElement> {
     });
     let rows = div()
         .id("suggestions")
-        .max_h(rems(ui.size.row * 7.))
+        .max_h(rems(ui.size.row * 7.5))
         .overflow_y_scroll()
         .track_scroll(&list.scroll)
         .bg(palette.surface)

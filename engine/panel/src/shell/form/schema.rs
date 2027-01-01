@@ -96,8 +96,13 @@ impl Part {
     }
 
     fn pairs(&self) -> Vec<Pair> {
-        let values = self.values.iter();
-        values.map(|(value, _)| (value.clone(), name(value))).collect()
+        let names = self.keys.get("names").and_then(Value::as_array);
+        let name = |at: usize, value| {
+            let own = names.and_then(|all| all.get(at)?.as_str());
+            own.map_or_else(|| name(value), |own| own.to_string().into())
+        };
+        let values = self.values.iter().enumerate();
+        values.map(|(at, (value, _))| (value.clone(), name(at, value))).collect()
     }
 
     /// `None` for what no field can hold, such as an object. It stays in the
@@ -239,7 +244,7 @@ pub fn in_words(schema: &Value) -> Vec<String> {
 mod tests {
     use super::*;
 
-    // spec: docs/specs/forms.md#6,8,9
+    // spec: docs/specs/forms.md#6,8,11,13
     #[test]
     fn a_schema_becomes_fields_in_its_order() {
         let layout = json!({ "$ref": "#/definitions/Layout" });
@@ -254,6 +259,7 @@ mod tests {
                 "Loop": { "$ref": "#/definitions/Loop" }
             },
             "properties": {
+                "ages": { "enum": [7, 0], "default": 7, "names": ["A week", "For ever"] },
                 "deep": { "type": "boolean" },
                 "either": { "anyOf": [{ "type": "string" }, { "type": "integer" }] },
                 "endless": { "type": "integer", "step": 1 },
@@ -277,6 +283,7 @@ mod tests {
             "path: text",
             "wide: 0 to 50 by 10",
             "maybe: one of 3",
+            "ages: one of 2",
             "deep: one of 2",
             "endless: number by 1",
             "hide: list",
@@ -289,7 +296,9 @@ mod tests {
         ];
         assert_eq!(in_words(&schema), want);
         let plans = plans(&schema);
+        let Shape::One(ages) = &plans[3].shape else { panic!("a choice") };
+        assert_eq!(ages[1], (json!(0), "For ever".into()));
         assert!(plans[0].required && plans[0].suggests);
-        assert_eq!(plans[6].hint, "How.\nClone: Files and .git.\nBare: One folder for each.");
+        assert_eq!(plans[7].hint, "How.\nClone: Files and .git.\nBare: One folder for each.");
     }
 }
