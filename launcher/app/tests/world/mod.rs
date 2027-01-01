@@ -192,7 +192,9 @@ impl Plugin for Many {
             path: Some(format!("/many/{at}")),
             tags: vec![words[at % 5].to_string()],
             prefix: Some(format!("{}/", words[at % 6])),
-            flags: ["local", if at % 3 == 0 { "mine" } else { "remote" }].map(String::from).into(),
+            flags: ["local", if at.is_multiple_of(3) { "mine" } else { "remote" }]
+                .map(String::from)
+                .into(),
             facts: [
                 ("lang", words[at % 7].to_string()),
                 ("stars", at.to_string()),
