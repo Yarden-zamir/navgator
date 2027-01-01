@@ -150,6 +150,8 @@ pub struct Page {
     /// The user pressed once on something that cannot be undone.
     sure: bool,
     later: Later<Self>,
+    /// There is no room below the rows, so each one says all that it has to say.
+    low: bool,
     /// The row under the mouse.
     pub over: Option<usize>,
     /// The form that just opened may be out of sight.
@@ -213,6 +215,7 @@ impl Page {
             layouts: None,
             sure: false,
             later: Later::new(cx),
+            low: false,
             over: None,
             bring: Rc::default(),
             scroll: ScrollHandle::new(),
@@ -570,7 +573,7 @@ impl Page {
             editor.add_keys(window, cx);
         });
         // The line below the rows says how the field with the keyboard works.
-        editor.update(cx, |editor, _| editor.fields.brief = true);
+        editor.update(cx, |editor, _| editor.fields.brief = !self.low);
         let hears = cx.subscribe_in(&editor, window, Self::on_editor);
         self.hears = Some(Subscription::join(hears, cx.observe(&editor, |_, _, cx| cx.notify())));
         self.editor = Some(editor);

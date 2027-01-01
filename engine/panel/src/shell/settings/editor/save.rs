@@ -102,7 +102,7 @@ impl Editor {
         if !matches!(self.edit, Edit::Plugin(_)) {
             return;
         }
-        let types = self.fields.field().is_some_and(Field::is_typed);
+        let types = self.fields.field().is_some_and(Field::is_begun);
         if !changed || !types {
             return self.write(cx);
         }

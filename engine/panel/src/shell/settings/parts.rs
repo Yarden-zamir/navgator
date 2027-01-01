@@ -229,6 +229,8 @@ pub fn entry_key(list: &str, at: usize) -> String {
 
 #[derive(Clone, Default)]
 pub struct Row {
+    /// The text is of the plugin, also where the row is an entry of the user.
+    pub ours: bool,
     /// It keeps the selection on the row when others come and go.
     pub key: SharedString,
     /// The selection follows the entry when the list around it changes. It can
@@ -401,12 +403,11 @@ impl Row {
         })
     }
 
-    /// What it does in one sentence, and how. The words of an entry are of the
-    /// user, and stay as they are.
+    /// What it does in one sentence, and how. What the user wrote stays as it is.
     pub fn says(&self) -> (String, String) {
-        match self.entry {
-            Some(_) => (self.about.to_string(), String::new()),
-            None => plain(&self.about),
+        match self.entry.is_some() && !self.ours {
+            true => (self.about.to_string(), String::new()),
+            false => plain(&self.about),
         }
     }
 

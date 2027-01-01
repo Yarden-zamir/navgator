@@ -25,6 +25,8 @@ use std::rc::Rc;
 
 /// Below this width in rems the sections are icons.
 const NARROW: f32 = 40.;
+/// Below this height in rems nothing but the rows has room.
+const LOW: f32 = 34.;
 
 /// Some keys of the list work here too, after those of the page.
 const WITH_THE_LIST: &[Where] = &[Where::Settings, Where::Menu, Where::Always, Where::List];
@@ -60,6 +62,12 @@ impl Render for Page {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let ui = Ui::get(cx).clone();
         let narrow = window.viewport_size().width < px(ui.rem * NARROW * 1.2);
+        let low = window.viewport_size().height < px(ui.rem * LOW);
+        if std::mem::replace(&mut self.low, low) != low {
+            if let Some(editor) = &self.editor {
+                editor.update(cx, |editor, _| editor.fields.brief = !low);
+            }
+        }
         let parts = (0..self.parts.len()).map(|at| self.part(at, &ui, cx)).collect::<Vec<_>>();
         let rows = v_flex()
             .id("setting-rows")
@@ -87,7 +95,7 @@ impl Render for Page {
             }))
             .child(self.header(&ui))
             .child(div().flex_1().min_h_0().flex().child(sections).child(rows))
-            .child(self.how_it_works(&ui, cx))
+            .children((!low).then(|| self.how_it_works(&ui, cx)))
             .child(self.footer(&ui, cx))
             .text_color(ui.palette.ink)
     }
@@ -175,7 +183,7 @@ impl Page {
     /// mouse. It has a place of its own, so that nothing moves when it changes.
     /// What needs more lines grows over the rows.
     fn how_it_works(&self, ui: &Ui, cx: &App) -> Div {
-        const LINES: f32 = 3.;
+        const LINES: f32 = 2.;
         let palette = ui.palette;
         let line = ui.size.small * 1.4;
         let text = self.how(cx).map(|how| {
@@ -257,7 +265,8 @@ impl Page {
             .when(row.code, |label| label.font_family(MONO).text_size(rems(ui.size.text * 0.92)))
             .when(row.off, |label| label.text_color(muted))
             .child(row.label.clone());
-        let about = div().quiet(ui).line_height(rems(ui.size.small * 1.4)).child(row.says().0);
+        let about = if self.low { row.about.clone() } else { row.says().0.into() };
+        let about = div().quiet(ui).line_height(rems(ui.size.small * 1.4)).child(about);
         let has_about = !row.about.is_empty();
         let value = div().quiet(ui).flex_none().child(row.value.clone());
         h_flex()

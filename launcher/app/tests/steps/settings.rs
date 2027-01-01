@@ -460,7 +460,7 @@ pub fn search(_: &mut Ui) {
     page.shot("settings-search");
     page.keys("cmd-a backspace");
     page.text("whale");
-    assert!(page.rows().is_empty());
+    assert_eq!(page.rows(), ["found.clear", "found.file"], "only ways on");
     page.keys("escape");
     assert!(!page.update(|page, _, _| page.searches()), "first the search goes");
     page.keys("escape");
@@ -739,7 +739,7 @@ pub fn find_key(_: &mut Ui) {
     page.shot("settings-find-key");
     page.keys("escape");
     assert!(page.rows().len() > 20);
-    page.keys("enter enter tab shift-tab");
+    page.keys("enter enter ctrl-tab ctrl-shift-tab");
     assert!(page.rows().len() > 20, "another section forgets the key");
 }
 

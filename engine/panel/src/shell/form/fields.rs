@@ -183,6 +183,11 @@ impl Field {
         }
     }
 
+    /// The user may be in the middle of it.
+    pub fn is_begun(&self) -> bool {
+        self.is_typed() || self.types
+    }
+
     /// The value, or the one that holds without it.
     pub fn number(&self) -> &Value {
         if self.value.is_null() {
